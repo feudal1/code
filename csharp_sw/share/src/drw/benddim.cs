@@ -353,7 +353,8 @@ namespace tools
             {
                 node.BendAngleDeg = angDeg;
                 if (BendNodeSkipsSketchPointDimensions(node))
-                    Console.WriteLine($"折弯「{bendFeat.Name}」角度≈90°（{angDeg:F1}°），跳过草图点画点类标注");
+                    Console.WriteLine(
+                        $"折弯「{bendFeat.Name}」角度≈90°（{angDeg:F1}°，容差±{BendAngleNear90SkipSketchPointDimsTolDeg:F0}°），跳过草图点画点/内弧草图点类标注（规则如此，与 k 因子无关）");
             }
 
             // 1. 找最大圆柱面（节点主圆柱）
@@ -1525,18 +1526,34 @@ namespace tools
             View view,
             ModelDoc2 swModel,
             double[] model3,
-            out double[] sketch3)
+            out double[] sketch3,
+            out string? transformFailDetail)
         {
             sketch3 = Array.Empty<double>();
+            transformFailDetail = null;
             try
             {
                 var math = swApp.IGetMathUtility();
-                if (math == null) return false;
+                if (math == null)
+                {
+                    transformFailDetail = "IGetMathUtility 为空";
+                    return false;
+                }
+
                 var mp = (MathPoint)math.CreatePoint(model3);
-                if (mp == null) return false;
+                if (mp == null)
+                {
+                    transformFailDetail = "MathUtility.CreatePoint(模型点) 返回空";
+                    return false;
+                }
 
                 var modelToSheet = (MathTransform)view.ModelToViewTransform;
-                if (modelToSheet == null) return false;
+                if (modelToSheet == null)
+                {
+                    transformFailDetail = "view.ModelToViewTransform 为空";
+                    return false;
+                }
+
                 mp = (MathPoint)mp.MultiplyTransform(modelToSheet);
 
                 Sketch? sk = null;
@@ -1562,21 +1579,61 @@ namespace tools
                     }
                 }
 
-                if (sk == null) return false;
+                if (sk == null)
+                {
+                    transformFailDetail = "无法取得视图草图(ActiveSketch 与 view.GetSketch 均为空)";
+                    return false;
+                }
 
                 var sheetToSketch = (MathTransform)sk.ModelToSketchTransform;
-                if (sheetToSketch == null) return false;
+                if (sheetToSketch == null)
+                {
+                    transformFailDetail = "sketch.ModelToSketchTransform 为空";
+                    return false;
+                }
+
                 mp = (MathPoint)mp.MultiplyTransform(sheetToSketch);
 
                 var arr = (double[])mp.ArrayData;
-                if (arr == null || arr.Length < 3) return false;
+                if (arr == null || arr.Length < 3)
+                {
+                    transformFailDetail = "变换后 ArrayData 无效";
+                    return false;
+                }
+
+                if (double.IsNaN(arr[0]) || double.IsInfinity(arr[0])
+                    || double.IsNaN(arr[1]) || double.IsInfinity(arr[1])
+                    || double.IsNaN(arr[2]) || double.IsInfinity(arr[2]))
+                {
+                    transformFailDetail =
+                        $"变换后坐标非有限值 ({arr[0]:G},{arr[1]:G},{arr[2]:G})";
+                    return false;
+                }
+
                 sketch3 = new[] { arr[0], arr[1], arr[2] };
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
+                transformFailDetail = "异常: " + ex.Message;
                 return false;
             }
+        }
+
+        static void BendDimLogSketchCreatePointFailure(
+            string pathTag,
+            View view,
+            double[] modelMeters,
+            double[]? sketchLocalMeters,
+            string detail)
+        {
+            static string Mm3(double[] m) =>
+                $"({m[0] * 1000:F3},{m[1] * 1000:F3},{m[2] * 1000:F3})";
+            string sk = sketchLocalMeters == null
+                ? "—"
+                : $"({sketchLocalMeters[0]:G9},{sketchLocalMeters[1]:G9},{sketchLocalMeters[2]:G9})";
+            Console.WriteLine(
+                $"[benddim 草图建点] {pathTag} · 视图「{view?.Name ?? "?"}」 · 模型mm{Mm3(modelMeters)} · 草图局部 {sk} · {detail}");
         }
 
         static void ExitDrawingSketchIfActive(ModelDoc2 swModel)
@@ -1945,9 +2002,11 @@ namespace tools
 
                 swModel.SketchManager.InsertSketch(true);
 
-                if (!TryModelPointToDrawingViewSketchLocal(swApp, view, swModel, modelA, out var skA))
+                if (!TryModelPointToDrawingViewSketchLocal(
+                        swApp, view, swModel, modelA, out var skA, out var tfA))
                 {
-                    failReason = "点A模型到草图坐标失败";
+                    failReason = "点A模型到草图坐标失败(" + (tfA ?? "?") + ")";
+                    BendDimLogSketchCreatePointFailure("节点间/双点·点A变换", view, modelA, null, tfA ?? "");
                     return false;
                 }
 
@@ -1957,13 +2016,24 @@ namespace tools
                 {
                     swModel.SketchManager.AddToDB = false;
                     failReason = "CreatePoint_A失败";
+                    BendDimLogSketchCreatePointFailure(
+                        "节点间/双点·CreatePoint_A",
+                        view, modelA, skA, "SketchManager.CreatePoint 返回 null（草图可能未进入编辑/坐标越界/互操作状态异常）");
                     return false;
                 }
 
-                if (!TryModelPointToDrawingViewSketchLocal(swApp, view, swModel, modelB, out var skB))
+                if (TryCoerceCreatePointResultToSketchPoint(retA) == null)
+                {
+                    Console.WriteLine(
+                        $"[benddim 草图建点] CreatePoint_A 返回非 SketchPoint 可识别类型: {retA.GetType().FullName}");
+                }
+
+                if (!TryModelPointToDrawingViewSketchLocal(
+                        swApp, view, swModel, modelB, out var skB, out var tfB))
                 {
                     swModel.SketchManager.AddToDB = false;
-                    failReason = "点B模型到草图坐标失败";
+                    failReason = "点B模型到草图坐标失败(" + (tfB ?? "?") + ")";
+                    BendDimLogSketchCreatePointFailure("节点间/双点·点B变换", view, modelB, null, tfB ?? "");
                     return false;
                 }
 
@@ -1972,7 +2042,16 @@ namespace tools
                 {
                     swModel.SketchManager.AddToDB = false;
                     failReason = "CreatePoint_B失败";
+                    BendDimLogSketchCreatePointFailure(
+                        "节点间/双点·CreatePoint_B",
+                        view, modelB, skB, "SketchManager.CreatePoint 返回 null");
                     return false;
+                }
+
+                if (TryCoerceCreatePointResultToSketchPoint(retB) == null)
+                {
+                    Console.WriteLine(
+                        $"[benddim 草图建点] CreatePoint_B 返回非 SketchPoint 可识别类型: {retB.GetType().FullName}");
                 }
 
                 swModel.SketchManager.AddToDB = false;
@@ -2019,12 +2098,18 @@ namespace tools
 
                 if (spA == null)
                 {
+                    int nPt = CollectSketchPointsFromSketch(vSketch).Count;
+                    Console.WriteLine(
+                        $"[benddim 草图点解析] 双点距·点A 未匹配 · 视图「{view.Name}」 · 模型mm({modelA[0] * 1000:F3},{modelA[1] * 1000:F3},{modelA[2] * 1000:F3}) · 草图局部({skA[0]:G9},{skA[1]:G9},{skA[2]:G9}) · 视图草图内点数={nPt}");
                     failReason = "无法识别新建草图点A(草图坐标/模型校验)";
                     return false;
                 }
 
                 if (spB == null)
                 {
+                    int nPt = CollectSketchPointsFromSketch(vSketch).Count;
+                    Console.WriteLine(
+                        $"[benddim 草图点解析] 双点距·点B 未匹配 · 视图「{view.Name}」 · 模型mm({modelB[0] * 1000:F3},{modelB[1] * 1000:F3},{modelB[2] * 1000:F3}) · 草图局部({skB[0]:G9},{skB[1]:G9},{skB[2]:G9}) · 视图草图内点数={nPt}");
                     failReason = "无法识别新建草图点B(草图坐标/模型校验)";
                     return false;
                 }
@@ -2094,7 +2179,7 @@ namespace tools
 
             if (BendNodeSkipsSketchPointDimensions(node))
             {
-                failReason = "折弯角约90°跳过草图点画点标注";
+                failReason = $"折弯角约90°(±{BendAngleNear90SkipSketchPointDimsTolDeg:F0}°)跳过内弧草图点路径";
                 return false;
             }
 
@@ -2130,9 +2215,12 @@ namespace tools
 
                 swModel.SketchManager.InsertSketch(true);
 
-                if (!TryModelPointToDrawingViewSketchLocal(swApp, view, swModel, modelCenter, out var skCoords))
+                if (!TryModelPointToDrawingViewSketchLocal(
+                        swApp, view, swModel, modelCenter, out var skCoords, out var tfArc))
                 {
-                    failReason = "模型点到视图草图局部坐标变换失败";
+                    failReason = "模型点到视图草图局部坐标变换失败(" + (tfArc ?? "?") + ")";
+                    BendDimLogSketchCreatePointFailure(
+                        "内弧中点—二级边·变换", view, modelCenter, null, tfArc ?? "");
                     return false;
                 }
 
@@ -2142,7 +2230,16 @@ namespace tools
                 {
                     swModel.SketchManager.AddToDB = false;
                     failReason = "CreatePoint失败";
+                    BendDimLogSketchCreatePointFailure(
+                        "内弧中点—二级边·CreatePoint",
+                        view, modelCenter, skCoords, "SketchManager.CreatePoint 返回 null");
                     return false;
+                }
+
+                if (TryCoerceCreatePointResultToSketchPoint(retPt) == null)
+                {
+                    Console.WriteLine(
+                        $"[benddim 草图建点] 内弧中点 CreatePoint 返回非 SketchPoint 可识别类型: {retPt.GetType().FullName}");
                 }
 
                 swModel.SketchManager.AddToDB = false;
@@ -2179,6 +2276,9 @@ namespace tools
 
                 if (skPointResolved == null)
                 {
+                    int nPt = CollectSketchPointsFromSketch(vSketch).Count;
+                    Console.WriteLine(
+                        $"[benddim 草图点解析] 内弧中点—二级边·点未匹配 · 视图「{view.Name}」 · 模型mm({modelCenter[0] * 1000:F3},{modelCenter[1] * 1000:F3},{modelCenter[2] * 1000:F3}) · 草图局部({skCoords[0]:G9},{skCoords[1]:G9},{skCoords[2]:G9}) · 视图草图内点数={nPt}");
                     failReason = "无法识别新建草图点(与边标注·草图坐标/模型校验)";
                     return false;
                 }

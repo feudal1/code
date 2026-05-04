@@ -160,7 +160,8 @@ namespace SolidWorksAddinStudy.Services
                     part.PartType ?? string.Empty,
                     part.Dimension ?? string.Empty,
                     part.IsDrawn ?? "未出图",
-                    part.Quantity ?? string.Empty));
+                    part.Quantity ?? string.Empty,
+                    part.PartPath ?? string.Empty));
 
                 disk.PartDrawnByName[part.PartName] = part.IsDrawn ?? "未出图";
             }
@@ -241,7 +242,8 @@ namespace SolidWorksAddinStudy.Services
                     p.PartType ?? string.Empty,
                     p.Dimension ?? string.Empty,
                     p.IsDrawn ?? "未出图",
-                    p.Quantity ?? string.Empty));
+                    p.Quantity ?? string.Empty,
+                    p.PartPath ?? string.Empty));
             }
 
             return cloned;

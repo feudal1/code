@@ -34,10 +34,9 @@ namespace SolidWorksAddinStudy
         private static System.Threading.SynchronizationContext? mainSynchronizationContext;
         private static EscCancelMessageFilter? escCancelMessageFilter;
         
-        // 任务窗格相关
-        private static ITaskpaneView? partStatusTaskPaneView;
+        /// <summary>隐藏宿主窗体：承载原任务窗格控件，不在 SolidWorks 中显示任务窗格；由 TS 等通过本机 HTTP 命令桥调用。</summary>
+        private static Form? pluginControlHostForm;
         private static PartStatusControl? partStatusTaskPaneControl;
-        private static ITaskpaneView? equationModelTaskPaneView;
         private static EquationModelTaskPaneControl? equationModelTaskPaneControl;
 
         /// <summary>最近一次「导出选中子装配体为 SLDPRT」成功后的文件完整路径。</summary>
@@ -367,45 +366,57 @@ namespace SolidWorksAddinStudy
         #endregion SolidWorks Registration
 
         /// <summary>
-        /// 初始化任务窗格
+        /// 初始化远程 UI 宿主：创建原任务窗格控件但不挂到 SolidWorks 任务窗格（界面在 TS / Electron 侧）。
         /// </summary>
         private void InitializeTaskPane()
         {
             try
             {
                 if (swApp == null) return;
-                
-                // 如果已经存在任务窗格，先清理
+
                 CleanupTaskPane();
 
                 MachineProjectContext.LoadFromDisk();
+                WorkProjectContext.LoadFromDisk();
 
-                partStatusTaskPaneView = swApp.CreateTaskpaneView2("", "零件状态");
-                if (partStatusTaskPaneView != null)
+                pluginControlHostForm = new Form
                 {
-                    partStatusTaskPaneControl = new PartStatusControl(swApp);
-                    partStatusTaskPaneView.DisplayWindowFromHandlex64(partStatusTaskPaneControl.Handle.ToInt64());
-                    Debug.WriteLine("零件状态任务窗格已初始化（随当前装配体）");
-                }
+                    ShowInTaskbar = false,
+                    FormBorderStyle = FormBorderStyle.None,
+                    Size = new Size(800, 600),
+                    StartPosition = FormStartPosition.Manual,
+                    Location = new Point(-12000, -12000),
+                    Opacity = 0,
+                    Enabled = false,
+                };
 
-                equationModelTaskPaneView = swApp.CreateTaskpaneView2("", "机型管理");
-                if (equationModelTaskPaneView != null)
+                var stack = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+                partStatusTaskPaneControl = new PartStatusControl(swApp)
                 {
-                    equationModelTaskPaneControl = new EquationModelTaskPaneControl();
-                    equationModelTaskPaneView.DisplayWindowFromHandlex64(equationModelTaskPaneControl.Handle.ToInt64());
-                    Debug.WriteLine("机型管理任务窗格已初始化");
-                }
+                    Dock = DockStyle.Top,
+                    Height = 420,
+                };
+                equationModelTaskPaneControl = new EquationModelTaskPaneControl
+                {
+                    Dock = DockStyle.Top,
+                    Height = 420,
+                };
+                stack.Controls.Add(equationModelTaskPaneControl);
+                stack.Controls.Add(partStatusTaskPaneControl);
+                pluginControlHostForm.Controls.Add(stack);
 
+                pluginControlHostForm.CreateControl();
+                partStatusTaskPaneControl.CreateControl();
+                equationModelTaskPaneControl.CreateControl();
+
+                Debug.WriteLine("远程 UI 宿主已创建（无 SW 任务窗格，供命名管道调用）");
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"初始化任务窗格失败: {ex.Message}");
+                Debug.WriteLine($"初始化远程 UI 宿主失败: {ex.Message}");
             }
         }
-        
-        /// <summary>
-        /// 清理任务窗格
-        /// </summary>
+
         private void CleanupTaskPane()
         {
             try
@@ -421,50 +432,31 @@ namespace SolidWorksAddinStudy
                     equationModelTaskPaneControl.Dispose();
                     equationModelTaskPaneControl = null;
                 }
-                
-                if (partStatusTaskPaneView != null)
-                {
-                    partStatusTaskPaneView.DeleteView();
-                    partStatusTaskPaneView = null;
-                }
 
-                if (equationModelTaskPaneView != null)
+                if (pluginControlHostForm != null)
                 {
-                    equationModelTaskPaneView.DeleteView();
-                    equationModelTaskPaneView = null;
+                    pluginControlHostForm.Dispose();
+                    pluginControlHostForm = null;
                 }
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"清理任务窗格失败: {ex.Message}");
+                Debug.WriteLine($"清理远程 UI 宿主失败: {ex.Message}");
             }
         }
         
         /// <summary>
-        /// 获取任务窗格控件实例
+        /// 零件状态控件（无 SW 任务窗格时仍可用于远程逻辑）。
         /// </summary>
         public static PartStatusControl? GetTaskPaneControl()
         {
             return partStatusTaskPaneControl;
         }
 
+        /// <summary>任务窗格已迁移至 TS；不再提供 SW 侧聚焦。</summary>
         public static bool FocusPartStatusTaskPane()
         {
-            if (partStatusTaskPaneControl == null)
-            {
-                return false;
-            }
-
-            try
-            {
-                partStatusTaskPaneControl.Select();
-                partStatusTaskPaneControl.Focus();
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
+            return false;
         }
 
         public static EquationModelTaskPaneControl? GetEquationModelTaskPaneControl()
