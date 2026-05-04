@@ -16,7 +16,6 @@ namespace tools
         static private Dictionary<string, int> docnameCount = new Dictionary<string, int>();
         static private Dictionary<string, int> dwgExportCount = new Dictionary<string, int>();
         static private readonly object _swApiLock = new object();
-        static private string[] currentFilterKeywords = null;
 
         public delegate int SolidWorksAction( ModelDoc2 swModel,SldWorks swApp=null);
 

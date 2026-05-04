@@ -15,11 +15,6 @@ namespace SolidWorksAddinStudy
     [ProgId("SolidWorksAddinStudy.WorkProjectTaskPaneControl")]
     public class WorkProjectTaskPaneControl : UserControl
     {
-        private readonly ListBox projectListBox;
-        private readonly TextBox projectNameTextBox;
-        private readonly Button addProjectButton;
-        private readonly Button removeProjectButton;
-
         private readonly TextBox rollerOutputTextBox;
         private readonly TextBox rollerFollowUpTextBox;
         private readonly TextBox pipeOutputTextBox;
@@ -49,12 +44,8 @@ namespace SolidWorksAddinStudy
         private bool isLoadingProject;
         private bool isReadAddressMode;
 
-        private readonly string saveFilePath;
-
         public WorkProjectTaskPaneControl()
         {
-            saveFilePath = BuildSavePath();
-
             Dock = DockStyle.Fill;
             AutoScaleMode = AutoScaleMode.Dpi;
             MinimumSize = new System.Drawing.Size(320, 240);
@@ -62,74 +53,24 @@ namespace SolidWorksAddinStudy
             var header = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 96,
+                Height = 56,
                 Padding = new Padding(8)
             };
 
-            var projectNameLabel = new Label
-            {
-                Text = "项目名:",
-                AutoSize = true,
-                Left = 4,
-                Top = 12
-            };
-
-            projectNameTextBox = new TextBox
-            {
-                Left = 62,
-                Top = 8,
-                Width = 170
-            };
-            projectNameTextBox.KeyDown += ProjectNameTextBox_KeyDown;
-
-            addProjectButton = new Button
-            {
-                Text = "新建项目",
-                Left = 240,
-                Top = 6,
-                Width = 82,
-                Height = 28
-            };
-            addProjectButton.Click += AddProjectButton_Click;
-
-            removeProjectButton = new Button
-            {
-                Text = "删除项目",
-                Left = 330,
-                Top = 6,
-                Width = 82,
-                Height = 28
-            };
-            removeProjectButton.Click += RemoveProjectButton_Click;
-
             statusLabel = new Label
             {
-                Text = "工作项目列表",
+                Text = "装配体流程（目录下「日志」文件夹保存缓存）",
                 AutoSize = true,
                 Left = 4,
-                Top = 42
+                Top = 14
             };
 
-            header.Controls.Add(projectNameLabel);
-            header.Controls.Add(projectNameTextBox);
-            header.Controls.Add(addProjectButton);
-            header.Controls.Add(removeProjectButton);
             header.Controls.Add(statusLabel);
 
-            var body = new SplitContainer
-            {
-                Dock = DockStyle.Fill,
-                Orientation = Orientation.Vertical,
-                SplitterDistance = 150,
-                FixedPanel = FixedPanel.Panel1
-            };
-
-            projectListBox = new ListBox
+            var body = new Panel
             {
                 Dock = DockStyle.Fill
             };
-            projectListBox.SelectedIndexChanged += ProjectListBox_SelectedIndexChanged;
-            body.Panel1.Controls.Add(projectListBox);
 
             var detailsPanel = new TableLayoutPanel
             {
@@ -249,8 +190,8 @@ namespace SolidWorksAddinStudy
             };
             detailsPanel.SizeChanged += (sender, args) => RefreshDetailsScrollRange(detailsScrollPanel, detailsPanel);
 
-            body.Panel2.Controls.Add(detailsScrollPanel);
-            body.Panel2.Controls.Add(folderPanel);
+            body.Controls.Add(detailsScrollPanel);
+            body.Controls.Add(folderPanel);
 
             Controls.Add(body);
             Controls.Add(header);
@@ -259,7 +200,8 @@ namespace SolidWorksAddinStudy
             HookOutputPathOpenEvents();
             UpdateAddressModeUi();
             LoadProjectsFromLocal();
-            RefreshProjectList();
+            EnsureSingleProjectSlot();
+            LoadSelectedProjectToEditor();
             UpdateDetailAreaEnabledState();
             RefreshDetailsScrollRange(detailsScrollPanel, detailsPanel);
             WorkProjectContext.Changed += OnSharedProjectContextChanged;
@@ -285,18 +227,29 @@ namespace SolidWorksAddinStudy
             SyncCurrentProjectAssemblyToContext();
         }
 
-        private static string BuildSavePath()
+        /// <summary>根据当前编辑中的装配体路径解析 XML 保存位置（优先装配体目录「日志」，否则回退 AppData）。</summary>
+        private string ResolveSavePath()
         {
-            string dir = Path.Combine(
-                global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.LocalApplicationData),
-                "SolidWorksAddinStudy");
+            string asm = GetCurrentProject()?.ProjectAssemblyPath?.Trim() ?? "";
+            if (!string.IsNullOrEmpty(asm) &&
+                WorkProjectStorePaths.TryGetWorkProjectsXmlPathForAssembly(asm, out string path))
+            {
+                string? logDir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(logDir))
+                {
+                    Directory.CreateDirectory(logDir);
+                }
 
+                return path;
+            }
+
+            string dir = WorkProjectStorePaths.AppDataRoot;
             if (!Directory.Exists(dir))
             {
                 Directory.CreateDirectory(dir);
             }
 
-            return Path.Combine(dir, "work_projects.xml");
+            return WorkProjectStorePaths.LegacyWorkProjectsXmlPath;
         }
 
         /// <summary>
@@ -674,31 +627,6 @@ namespace SolidWorksAddinStudy
             }
         }
 
-        private void ProjectNameTextBox_KeyDown(object sender, KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Enter)
-            {
-                e.Handled = true;
-                e.SuppressKeyPress = true;
-                AddProject();
-            }
-        }
-
-        private void AddProjectButton_Click(object sender, EventArgs e)
-        {
-            AddProject();
-        }
-
-        private void RemoveProjectButton_Click(object sender, EventArgs e)
-        {
-            RemoveCurrentProject();
-        }
-
-        private void ProjectListBox_SelectedIndexChanged(object sender, EventArgs e)
-        {
-            LoadSelectedProjectToEditor();
-        }
-
         private void FolderPathTextBox_TextChanged(object sender, EventArgs e)
         {
             if (isLoadingProject)
@@ -713,6 +641,7 @@ namespace SolidWorksAddinStudy
             }
 
             current.ProjectAssemblyPath = folderPathTextBox.Text?.Trim() ?? string.Empty;
+            UpdateProjectNameFromAssembly(current, current.ProjectAssemblyPath);
             SaveProjectsToLocal();
             SyncCurrentProjectAssemblyToContext();
             statusLabel.Text = $"已保存: {current.ProjectName}";
@@ -764,15 +693,11 @@ namespace SolidWorksAddinStudy
 
         private void ChooseFolderButton_Click(object sender, EventArgs e)
         {
-            var current = GetCurrentProject();
-            if (current == null)
-            {
-                return;
-            }
+            EnsureSingleProjectSlot();
 
             using (var dialog = new OpenFileDialog())
             {
-                dialog.Title = "选择项目装配体";
+                dialog.Title = "选择当前装配体";
                 dialog.Filter = "SolidWorks 装配体 (*.sldasm)|*.sldasm|所有文件 (*.*)|*.*";
                 dialog.CheckFileExists = true;
                 dialog.Multiselect = false;
@@ -791,11 +716,29 @@ namespace SolidWorksAddinStudy
                     }
                 }
 
-                if (dialog.ShowDialog() == DialogResult.OK)
+                if (dialog.ShowDialog() != DialogResult.OK)
                 {
-                    folderPathTextBox.Text = dialog.FileName;
-                    statusLabel.Text = $"已选择装配体: {Path.GetFileName(dialog.FileName)}";
+                    return;
                 }
+
+                string picked = dialog.FileName;
+                if (!TryReloadProjectsForAssemblyPath(picked))
+                {
+                    var cur = GetCurrentProject();
+                    if (cur != null)
+                    {
+                        cur.ProjectAssemblyPath = picked;
+                        UpdateProjectNameFromAssembly(cur, picked);
+                        isLoadingProject = true;
+                        folderPathTextBox.Text = picked;
+                        isLoadingProject = false;
+                        SaveProjectsToLocal();
+                        SyncCurrentProjectAssemblyToContext();
+                        LoadSelectedProjectToEditor();
+                    }
+                }
+
+                statusLabel.Text = $"已选择装配体: {Path.GetFileName(picked)}";
             }
         }
 
@@ -835,7 +778,7 @@ namespace SolidWorksAddinStudy
             var current = GetCurrentProject();
             if (current == null)
             {
-                MessageBox.Show("请先选中项目", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("请设置装配体路径", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -850,7 +793,7 @@ namespace SolidWorksAddinStudy
             var current = GetCurrentProject();
             if (current == null)
             {
-                MessageBox.Show("请先选中项目", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("请设置装配体路径", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -913,102 +856,29 @@ namespace SolidWorksAddinStudy
             WorkProjectContext.SetBoundAssembly(assemblyPath);
         }
 
-        private void AddProject()
-        {
-            string projectName = (projectNameTextBox.Text ?? string.Empty).Trim();
-            AddProjectCore(projectName, clearInputAfterAdd: true, out _);
-        }
-
-        private bool AddProjectCore(string projectName, bool clearInputAfterAdd, out string message)
-        {
-            if (string.IsNullOrWhiteSpace(projectName))
-            {
-                message = "请输入项目名";
-                return false;
-            }
-
-            if (projects.Exists(p => string.Equals(p.ProjectName, projectName, StringComparison.OrdinalIgnoreCase)))
-            {
-                message = "该项目已存在，请使用不同名称";
-                return false;
-            }
-
-            var item = new WorkProjectItem
-            {
-                ProjectName = projectName
-            };
-            projects.Add(item);
-
-            SaveProjectsToLocal();
-            RefreshProjectList();
-
-            projectListBox.SelectedItem = projectName;
-            if (clearInputAfterAdd)
-            {
-                projectNameTextBox.Clear();
-            }
-            statusLabel.Text = $"已新建项目: {projectName}";
-            message = statusLabel.Text;
-            return true;
-        }
-
         public bool TryCreateProjectFromManager(string projectName, out string message)
         {
-            if (InvokeRequired)
-            {
-                object invokeResult = Invoke(new Func<(bool Ok, string Msg)>(() =>
-                {
-                    bool ok = AddProjectCore((projectName ?? string.Empty).Trim(), clearInputAfterAdd: false, out string msg);
-                    return (ok, msg);
-                }));
-
-                if (invokeResult is ValueTuple<bool, string> tuple)
-                {
-                    message = tuple.Item2;
-                    return tuple.Item1;
-                }
-
-                message = "新建项目失败：线程调度异常";
-                return false;
-            }
-
-            return AddProjectCore((projectName ?? string.Empty).Trim(), clearInputAfterAdd: false, out message);
-        }
-
-        private void RemoveCurrentProject()
-        {
-            var current = GetCurrentProject();
-            if (current == null)
-            {
-                return;
-            }
-
-            var result = MessageBox.Show(
-                $"确认删除项目“{current.ProjectName}”？",
-                "删除确认",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question);
-
-            if (result != DialogResult.Yes)
-            {
-                return;
-            }
-
-            projects.Remove(current);
-            SaveProjectsToLocal();
-            RefreshProjectList();
-
-            statusLabel.Text = "项目已删除";
+            message = "已改为按装配体关联的流程模式，请在流程中指定装配体路径";
+            return false;
         }
 
         private WorkProjectItem GetCurrentProject()
         {
-            if (projectListBox.SelectedIndex < 0 || projectListBox.SelectedIndex >= projects.Count)
+            return projects.Count > 0 ? projects[0] : null;
+        }
+
+        private static void UpdateProjectNameFromAssembly(WorkProjectItem item, string assemblyFullPath)
+        {
+            if (item == null)
             {
-                return null;
+                return;
             }
 
-            return projects[projectListBox.SelectedIndex];
+            string file = Path.GetFileNameWithoutExtension((assemblyFullPath ?? "").Trim());
+            if (!string.IsNullOrEmpty(file))
+            {
+                item.ProjectName = file;
+            }
         }
 
         private void LoadSelectedProjectToEditor()
@@ -1039,7 +909,7 @@ namespace SolidWorksAddinStudy
                     cylinderSelectionFollowUpTextBox.Text = string.Empty;
                     countersinkMarkingOutputTextBox.Text = string.Empty;
                     countersinkMarkingFollowUpTextBox.Text = string.Empty;
-                    statusLabel.Text = "请选择或新建项目";
+                    statusLabel.Text = "请设置装配体路径";
                     return;
                 }
 
@@ -1074,7 +944,7 @@ namespace SolidWorksAddinStudy
 
         private void UpdateDetailAreaEnabledState()
         {
-            bool enabled = projectListBox.SelectedIndex >= 0;
+            bool enabled = projects.Count > 0;
             folderPathTextBox.Enabled = enabled;
             chooseFolderButton.Enabled = enabled;
             openFolderButton.Enabled = enabled;
@@ -1097,51 +967,17 @@ namespace SolidWorksAddinStudy
             cylinderSelectionFollowUpTextBox.Enabled = enabled;
             countersinkMarkingOutputTextBox.Enabled = enabled;
             countersinkMarkingFollowUpTextBox.Enabled = enabled;
-            removeProjectButton.Enabled = enabled;
-        }
-
-        private void RefreshProjectList()
-        {
-            int selectedIndex = projectListBox.SelectedIndex;
-
-            projectListBox.BeginUpdate();
-            try
-            {
-                projectListBox.Items.Clear();
-                foreach (var project in projects)
-                {
-                    projectListBox.Items.Add(project.ProjectName);
-                }
-            }
-            finally
-            {
-                projectListBox.EndUpdate();
-            }
-
-            if (projectListBox.Items.Count == 0)
-            {
-                projectListBox.SelectedIndex = -1;
-                UpdateDetailAreaEnabledState();
-                statusLabel.Text = "暂无项目，请先新建";
-                return;
-            }
-
-            if (selectedIndex < 0 || selectedIndex >= projectListBox.Items.Count)
-            {
-                selectedIndex = 0;
-            }
-
-            projectListBox.SelectedIndex = selectedIndex;
         }
 
         private void SaveProjectsToLocal()
         {
             try
             {
+                string targetPath = ResolveSavePath();
                 var serializer = new XmlSerializer(typeof(WorkProjectStore));
                 var store = new WorkProjectStore { Projects = projects };
 
-                using (var fs = new FileStream(saveFilePath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var fs = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
                     serializer.Serialize(fs, store);
                 }
@@ -1156,25 +992,106 @@ namespace SolidWorksAddinStudy
         {
             try
             {
-                if (!File.Exists(saveFilePath))
+                projects.Clear();
+                string? loadPath = null;
+
+                if (WorkProjectStorePaths.TryGetBoundWorkProjectsXmlPath(out string boundXml) &&
+                    File.Exists(boundXml))
+                {
+                    loadPath = boundXml;
+                }
+                else if (File.Exists(WorkProjectStorePaths.LegacyWorkProjectsXmlPath))
+                {
+                    loadPath = WorkProjectStorePaths.LegacyWorkProjectsXmlPath;
+                }
+
+                if (loadPath == null)
                 {
                     return;
                 }
 
                 var serializer = new XmlSerializer(typeof(WorkProjectStore));
-                using (var fs = new FileStream(saveFilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var fs = new FileStream(loadPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     var store = serializer.Deserialize(fs) as WorkProjectStore;
                     if (store?.Projects != null)
                     {
-                        projects.Clear();
                         projects.AddRange(store.Projects);
                     }
                 }
+
+                CollapseToSingleProject();
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"读取工作项目失败: {ex.Message}");
+            }
+        }
+
+        private static void CollapseToSingleProject(List<WorkProjectItem> list)
+        {
+            if (list.Count <= 1)
+            {
+                return;
+            }
+
+            list.RemoveRange(1, list.Count - 1);
+        }
+
+        private void CollapseToSingleProject()
+        {
+            CollapseToSingleProject(projects);
+        }
+
+        private void EnsureSingleProjectSlot()
+        {
+            if (projects.Count > 0)
+            {
+                CollapseToSingleProject();
+                return;
+            }
+
+            projects.Add(new WorkProjectItem { ProjectName = "当前装配体" });
+        }
+
+        /// <summary>切换装配体文件后尝试加载对应「日志」目录下的 XML；成功则返回 true。</summary>
+        private bool TryReloadProjectsForAssemblyPath(string assemblyFullPath)
+        {
+            string p = (assemblyFullPath ?? "").Trim();
+            if (string.IsNullOrEmpty(p) ||
+                !WorkProjectStorePaths.TryGetWorkProjectsXmlPathForAssembly(p, out string xmlPath) ||
+                !File.Exists(xmlPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                var serializer = new XmlSerializer(typeof(WorkProjectStore));
+                using (var fs = new FileStream(xmlPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (serializer.Deserialize(fs) is WorkProjectStore store && store.Projects != null &&
+                        store.Projects.Count > 0)
+                    {
+                        projects.Clear();
+                        projects.Add(store.Projects[0]);
+                        projects[0].ProjectAssemblyPath = p;
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+
+                CollapseToSingleProject();
+                LoadSelectedProjectToEditor();
+                statusLabel.Text = $"已载入「日志」缓存: {Path.GetFileName(xmlPath)}";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"载入装配体流程缓存失败: {ex.Message}");
+                return false;
             }
         }
 

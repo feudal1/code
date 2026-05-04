@@ -17,7 +17,6 @@ namespace SolidWorksAddinStudy
         private Label statusLabel;
         private readonly Panel pageHostPanel;
         private readonly Control managerPage;
-        private readonly WorkProjectTaskPaneControl workflowPage;
         private readonly PartStatusControl partStatusPage;
         private readonly Panel workflowContainer;
         private readonly Panel partStatusContainer;
@@ -35,11 +34,9 @@ namespace SolidWorksAddinStudy
             };
 
             managerPage = BuildManagerPage();
-            workflowPage = new WorkProjectTaskPaneControl { Dock = DockStyle.Fill };
-            workflowPage.PromptFollowUpRemindersAtStartup();
             SldWorks sw = AddinStudy.GetSwApp();
             partStatusPage = new PartStatusControl(sw) { Dock = DockStyle.Fill };
-            workflowContainer = BuildChildPageContainer("项目流程", workflowPage);
+            workflowContainer = BuildChildPageContainer("项目流程", BuildWorkflowPlaceholderPage());
             partStatusContainer = BuildChildPageContainer("零件状态", partStatusPage);
 
             pageHostPanel.Controls.Add(managerPage);
@@ -48,6 +45,21 @@ namespace SolidWorksAddinStudy
             Controls.Add(pageHostPanel);
 
             ShowManagerPage();
+        }
+
+        private static Control BuildWorkflowPlaceholderPage()
+        {
+            var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12) };
+            var label = new Label
+            {
+                Dock = DockStyle.Fill,
+                Text =
+                    "项目流程（路径、分类地址等）在「工作项目助手」的「流程管理」中编辑，数据按当前装配体保存在装配体目录下的「日志」文件夹中的 work_projects.xml。\r\n\r\n"
+                    + "SolidWorks 加载本插件后，应用通过命名管道 my_c_sw_command_bridge_v1 同步 XML 与绑定装配体路径。",
+                AutoSize = false
+            };
+            panel.Controls.Add(label);
+            return panel;
         }
 
         private Control BuildManagerPage()
@@ -102,17 +114,17 @@ namespace SolidWorksAddinStudy
 
             gotoFlowPageButton = new Button
             {
-                Text = "进入项目流程",
+                Text = "进入项目流程说明",
                 AutoSize = true
             };
-            gotoFlowPageButton.Click += (sender, e) => ShowWorkflowPage();
+            gotoFlowPageButton.Click += (_, _) => ShowWorkflowPage();
 
             gotoPartStatusPageButton = new Button
             {
                 Text = "进入零件状态",
                 AutoSize = true
             };
-            gotoPartStatusPageButton.Click += (sender, e) => ShowPartStatusPage();
+            gotoPartStatusPageButton.Click += (_, _) => ShowPartStatusPage();
 
             buttonPanel.Controls.Add(createProjectButton);
             buttonPanel.Controls.Add(gotoFlowPageButton);
@@ -120,7 +132,7 @@ namespace SolidWorksAddinStudy
 
             statusLabel = new Label
             {
-                Text = "项目窗格内可切换：母窗格 / 项目流程 / 零件状态。",
+                Text = "项目窗格内可切换：母窗格 / 项目流程说明 / 零件状态。",
                 AutoSize = true,
                 ForeColor = System.Drawing.Color.DimGray
             };
@@ -164,7 +176,7 @@ namespace SolidWorksAddinStudy
                 Left = 140,
                 Top = 6
             };
-            backButton.Click += (sender, e) => ShowManagerPage();
+            backButton.Click += (_, _) => ShowManagerPage();
 
             header.Controls.Add(titleLabel);
             header.Controls.Add(backButton);
@@ -192,31 +204,13 @@ namespace SolidWorksAddinStudy
 
         private void CreateProjectFromInput()
         {
-            string projectName = (projectNameTextBox.Text ?? string.Empty).Trim();
-            if (string.IsNullOrWhiteSpace(projectName))
-            {
-                MessageBox.Show("请输入项目名", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            if (workflowPage == null)
-            {
-                MessageBox.Show("项目流程页面尚未初始化。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            bool ok = workflowPage.TryCreateProjectFromManager(projectName, out string message);
-            statusLabel.Text = message;
-            if (ok)
-            {
-                projectNameTextBox.Clear();
-                ShowWorkflowPage();
-            }
-        }
-
-        public WorkProjectTaskPaneControl GetWorkProjectPageControl()
-        {
-            return workflowPage;
+            _ = (projectNameTextBox.Text ?? string.Empty).Trim();
+            MessageBox.Show(
+                "项目与流程请在「工作项目助手」应用的「流程管理」中创建与编辑；数据会通过命令桥接写入插件使用的本地 XML。",
+                "提示",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            statusLabel.Text = "请在「工作项目助手」中管理项目。";
         }
 
         public PartStatusControl GetPartStatusPageControl()

@@ -23,6 +23,8 @@ namespace tools
         public string Dimension { get; set; } = string.Empty;
         public string IsDrawn { get; set; } = "未出图";
         public string Quantity { get; set; } = string.Empty;
+        /// <summary>零件文档完整路径（用于方管 STEP 路径推断等）。</summary>
+        public string PartPath { get; set; } = string.Empty;
     }
 
     public class asm2bom
@@ -643,6 +645,7 @@ namespace tools
                 if (taskPaneCollectionMode)
                 {
                     _lastTaskPaneCollection = ExtractTaskPaneRowsFromBomTable(swTableAnnotation);
+                    AttachPartPathsToTaskPaneRows(_lastTaskPaneCollection, bomPartsForExport);
                 }
                 else
                 {
@@ -885,6 +888,35 @@ namespace tools
             }
 
             return rows;
+        }
+
+        private static void AttachPartPathsToTaskPaneRows(
+            List<TaskPaneBomPartRow>? rows,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport)
+        {
+            if (rows == null || rows.Count == 0 || bomPartsForExport == null || bomPartsForExport.Count == 0)
+            {
+                return;
+            }
+
+            foreach (TaskPaneBomPartRow row in rows)
+            {
+                if (row == null || string.IsNullOrWhiteSpace(row.PartName))
+                {
+                    continue;
+                }
+
+                foreach (BomPartExportInfo info in bomPartsForExport.Values)
+                {
+                    if (info != null
+                        && string.Equals(info.PartName, row.PartName, StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(info.PartPath))
+                    {
+                        row.PartPath = info.PartPath.Trim();
+                        break;
+                    }
+                }
+            }
         }
 
         /// <summary>

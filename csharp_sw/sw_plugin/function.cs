@@ -270,7 +270,7 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
            
-            // 使用 share 项目中的 drw2dwg 方法转换 DWG
+            // opendwg 内会先 drw2dwg 再选择 CAD/CAXA 打开
             opendwg.run(swModel, swApp);
 
 
@@ -1277,6 +1277,30 @@ using SolidWorksAddinStudy.Services;
         {
             Debug.WriteLine($"复制上次导出的机型 SLDPRT 到剪贴板失败: {ex.Message}");
             swApp?.SendMsgToUser($"复制到剪贴板失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 装配体出图流程：与任务窗格「刷新数据」同源，并写入助手可读的最新 JSON。
+    /// </summary>
+    [SolidWorksAddinStudy.Command(1028, "刷新模型", "刷新 BOM 出图状态、方管 STEP 判定并同步装配体日志目录流程 XML", "refresh_model_and_workflow", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false)]
+    private void ToolbarRefreshPartDrawingStatus()
+    {
+        try
+        {
+            var control = AddinStudy.GetTaskPaneControl();
+            if (control == null)
+            {
+                swApp?.SendMsgToUser("零件状态控件未初始化");
+                return;
+            }
+
+            control.RefreshFromCommand();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"ToolbarRefreshPartDrawingStatus: {ex.Message}");
+            swApp?.SendMsgToUser($"刷新零件出图状态失败: {ex.Message}");
         }
     }
 

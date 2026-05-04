@@ -66,11 +66,35 @@ using Newtonsoft.Json;
         }
 
         /// <summary>
-        /// 按命令名执行插件命令（供 sw_ai / AI 桥接层调用）
+        /// 按命令名执行插件命令（供 npm run sw-ai / AI 桥接层调用）
         /// </summary>
         public bool ExecuteCommandByName(string commandName)
         {
             return ExecuteCommandByName(commandName, null);
+        }
+
+        /// <summary>
+        /// 按命令 ID 执行（供命名管道 MCP 风格 <c>call_tool</c> 等远程调用，不依赖任务窗格）。
+        /// </summary>
+        public bool TryExecuteCommandById(int commandId, out string errorMessage)
+        {
+            errorMessage = "";
+            if (!_commandRegistry.TryGetValue(commandId, out var method))
+            {
+                errorMessage = $"未找到命令 ID: {commandId}";
+                return false;
+            }
+
+            try
+            {
+                ExecuteRegisteredMethod(method);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = ex.Message;
+                return false;
+            }
         }
 
         public bool ExecuteCommandByName(string commandName, CommandSource? source)
@@ -126,6 +150,11 @@ using Newtonsoft.Json;
             finally
             {
                 WriteCommandActionLog(cmdAttr, method.Name, success, message);
+                if (success)
+                {
+                    string label = cmdAttr?.LocalizedName ?? cmdAttr?.Name ?? method.Name;
+                    SwToolbarEnqueueClient.TryEnqueue(label);
+                }
             }
         }
 

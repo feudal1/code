@@ -31,7 +31,10 @@ namespace SolidWorksAddinStudy
 
         /// <summary>当前绑定的装配体完整路径，用于按项目持久化出图状态。</summary>
         private string boundAssemblyPath = string.Empty;
-        
+
+        /// <summary>程序刷新表格时禁止联动 SolidWorks 选中，避免刷新/筛选时误选组件。</summary>
+        private bool suppressGridSelectionSync;
+
         // SolidWorks应用实例
         private SldWorks swApp;
         
@@ -94,7 +97,7 @@ namespace SolidWorksAddinStudy
             
             // 创建刷新按钮
             refreshButton = new Button();
-            refreshButton.Text = "刷新数据";
+            refreshButton.Text = "刷新模型";
             refreshButton.Location = new System.Drawing.Point(480, 14);
             refreshButton.Size = new System.Drawing.Size(90, 30);
             refreshButton.Font = new System.Drawing.Font("Microsoft YaHei", 9F);
@@ -133,7 +136,7 @@ namespace SolidWorksAddinStudy
             statusGrid.Columns.Add(CreateTextColumn("是否出图", 80));
             statusGrid.Columns.Add(CreateTextColumn("数量", 60));
             
-            // 添加单元格点击事件
+            statusGrid.SelectionChanged += StatusGrid_SelectionChanged;
             statusGrid.CellClick += StatusGrid_CellClick;
 
             typeFilterComboBox.SelectedIndexChanged += TypeFilterComboBox_SelectedIndexChanged;
@@ -285,10 +288,11 @@ namespace SolidWorksAddinStudy
                         var partInfoList = new List<PartStatusInfo>();
                         foreach (TaskPaneBomPartRow r in rows)
                         {
-                            partInfoList.Add(new PartStatusInfo(r.PartName, r.PartType, r.Dimension, r.IsDrawn, r.Quantity));
+                            partInfoList.Add(new PartStatusInfo(r.PartName, r.PartType, r.Dimension, r.IsDrawn, r.Quantity, r.PartPath ?? ""));
                         }
 
                         PartStatusProjectStore.MergePersistedDrawn(assemblyPath, partInfoList);
+                        string workflowNote = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
 
                         this.Invoke(new Action(() =>
                         {
@@ -297,7 +301,9 @@ namespace SolidWorksAddinStudy
                             LoadFromBomData(partInfoList);
                             refreshButton.Enabled = true;
                             infoLabel.Text = $"零件处理状态监控 (共 {partStatusList.Count} 条记录)";
-                            LogTaskPane($"刷新完成：共 {partStatusList.Count} 条记录");
+                            LogTaskPane(string.IsNullOrEmpty(workflowNote)
+                                ? $"刷新完成：共 {partStatusList.Count} 条记录"
+                                : $"刷新完成：共 {partStatusList.Count} 条记录；流程：{workflowNote}");
                         }));
                     }
                     catch (Exception ex)
@@ -377,10 +383,11 @@ namespace SolidWorksAddinStudy
                         var partInfoList = new List<PartStatusInfo>();
                         foreach (TaskPaneBomPartRow r in rows)
                         {
-                            partInfoList.Add(new PartStatusInfo(r.PartName, r.PartType, r.Dimension, r.IsDrawn, r.Quantity));
+                            partInfoList.Add(new PartStatusInfo(r.PartName, r.PartType, r.Dimension, r.IsDrawn, r.Quantity, r.PartPath ?? ""));
                         }
 
                         PartStatusProjectStore.MergePersistedDrawn(assemblyPath, partInfoList);
+                        string workflowNoteRc = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
 
                         this.Invoke(new Action(() =>
                         {
@@ -389,7 +396,9 @@ namespace SolidWorksAddinStudy
                             LoadFromBomData(partInfoList);
                             refreshButton.Enabled = true;
                             infoLabel.Text = $"零件处理状态监控 (共 {partStatusList.Count} 条记录)";
-                            LogTaskPane($"RefreshFromCommand 完成：共 {partStatusList.Count} 条记录");
+                            LogTaskPane(string.IsNullOrEmpty(workflowNoteRc)
+                                ? $"RefreshFromCommand 完成：共 {partStatusList.Count} 条记录"
+                                : $"RefreshFromCommand 完成：共 {partStatusList.Count} 条；流程：{workflowNoteRc}");
                         }));
                     }
                     catch (Exception ex)
@@ -414,55 +423,72 @@ namespace SolidWorksAddinStudy
         }
         
         /// <summary>
-        /// 单元格点击事件 - 选中零件
+        /// 行选中变化时在装配体中选中对应组件（键盘方向键等）。
+        /// 延迟到消息队列末尾，避免 CurrentRow 尚未提交导致索引不对。
         /// </summary>
+        private void StatusGrid_SelectionChanged(object sender, EventArgs e)
+        {
+            if (suppressGridSelectionSync || !IsHandleCreated)
+            {
+                return;
+            }
+
+            BeginInvoke(new Action(() =>
+            {
+                if (suppressGridSelectionSync)
+                {
+                    return;
+                }
+
+                DataGridViewRow? current = statusGrid.CurrentRow;
+                if (current == null || current.Index < 0)
+                {
+                    return;
+                }
+
+                TrySelectSwPartForGridRow(current.Index);
+            }));
+        }
+
+        /// <summary>鼠标点击任意列时联动（比仅 SelectionChanged 更可靠）。</summary>
         private void StatusGrid_CellClick(object sender, DataGridViewCellEventArgs e)
         {
-            if (e.RowIndex < 0 || e.ColumnIndex != 0) return; // 只响应零件名称列的点击
-            
+            if (suppressGridSelectionSync || e.RowIndex < 0)
+            {
+                return;
+            }
+
+            if (!IsHandleCreated)
+            {
+                return;
+            }
+
+            BeginInvoke(new Action(() => TrySelectSwPartForGridRow(e.RowIndex)));
+        }
+
+        /// <summary>与 <c>PartDrawingAssemblySelection</c>（Electron 与桥接共用）相同逻辑。</summary>
+        private void TrySelectSwPartForGridRow(int rowIndex)
+        {
+            if (rowIndex < 0 || rowIndex >= statusGrid.Rows.Count)
+            {
+                return;
+            }
+
             try
             {
-                string partName = statusGrid.Rows[e.RowIndex].Cells[0].Value?.ToString();
-                if (string.IsNullOrEmpty(partName) || swApp == null) return;
-                
-                ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
-                if (swModel == null || swModel.GetType() != (int)SolidWorks.Interop.swconst.swDocumentTypes_e.swDocASSEMBLY) return;
-                
-                AssemblyDoc swAssembly = (AssemblyDoc)swModel;
-                
-                // 遍历组件查找匹配的零件
-                object[] components = (object[])swAssembly.GetComponents(false);
-                foreach (object compObj in components)
+                string rawName = statusGrid.Rows[rowIndex].Cells[0].Value?.ToString() ?? "";
+                string? asmHint = string.IsNullOrWhiteSpace(boundAssemblyPath) ? null : boundAssemblyPath.Trim();
+                if (PartDrawingAssemblySelection.TrySelectByBomPartName(
+                        AddinStudy.GetSwApp() ?? swApp,
+                        asmHint,
+                        rawName,
+                        out string msg))
                 {
-                    Component2 component = (Component2)compObj;
-                    string componentName = component.Name2;
-                    
-                    // 去掉"/"号及之前的文字
-                    int slashIndex = componentName.LastIndexOf('/');
-                    if (slashIndex >= 0 && slashIndex < componentName.Length - 1)
-                    {
-                        componentName = componentName.Substring(slashIndex + 1);
-                    }
-                    
-                    // 去掉末尾的"-数字"部分
-                    int lastDashIndex = componentName.LastIndexOf('-');
-                    if (lastDashIndex > 0 && lastDashIndex < componentName.Length - 1)
-                    {
-                        string suffix = componentName.Substring(lastDashIndex + 1);
-                        if (int.TryParse(suffix, out _))
-                        {
-                            componentName = componentName.Substring(0, lastDashIndex);
-                        }
-                    }
-                    
-                    // 找到匹配的组件并选中
-                    if (componentName.Equals(partName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        component.Select(false);
-                        swModel.ViewZoomtofit2();
-                        Debug.WriteLine($"已选中零件: {partName}");
-                        break;
-                    }
+                    Debug.WriteLine(msg);
+                }
+                else
+                {
+                    Debug.WriteLine($"零件出图联动：{msg}");
                 }
             }
             catch (Exception ex)
@@ -470,7 +496,7 @@ namespace SolidWorksAddinStudy
                 Debug.WriteLine($"选中零件失败: {ex.Message}");
             }
         }
-        
+
         /// <summary>
         /// 从 BOM 数据加载零件状态
         /// </summary>
@@ -489,6 +515,33 @@ namespace SolidWorksAddinStudy
             {
                 PartStatusProjectStore.SaveSnapshot(boundAssemblyPath, partStatusList);
             }
+
+            PublishLatestToAssistant();
+        }
+
+        private void PublishLatestToAssistant()
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(boundAssemblyPath))
+                {
+                    return;
+                }
+
+                PartDrawingStatusPublisher.WriteLatest(boundAssemblyPath, partStatusList);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PublishLatestToAssistant: {ex.Message}");
+            }
+        }
+
+        /// <summary>由命名管道等外部路径刷新 UI（与「刷新数据」结果一致）。</summary>
+        public void ApplyExternalRefresh(string assemblyFullPath, List<PartStatusInfo> mergedParts)
+        {
+            boundAssemblyPath = assemblyFullPath?.Trim() ?? string.Empty;
+            SyncAssemblyPathLabel();
+            LoadFromBomData(mergedParts);
         }
         
         /// <summary>
@@ -515,6 +568,7 @@ namespace SolidWorksAddinStudy
                 }
 
                 RefreshStatusDisplay();
+                PublishLatestToAssistant();
                 Debug.WriteLine($"已更新零件 '{partName}' 的出图状态为: {isDrawn}");
             }
         }
@@ -558,40 +612,48 @@ namespace SolidWorksAddinStudy
                 return;
             }
 
-            statusGrid.Rows.Clear();
-
-            string selectedType = typeFilterComboBox?.SelectedItem?.ToString() ?? "全部";
-            int visibleCount = 0;
-
-            foreach (var status in partStatusList)
+            suppressGridSelectionSync = true;
+            try
             {
-                if (!string.Equals(selectedType, "全部", StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(status.PartType ?? string.Empty, selectedType, StringComparison.OrdinalIgnoreCase))
+                statusGrid.Rows.Clear();
+
+                string selectedType = typeFilterComboBox?.SelectedItem?.ToString() ?? "全部";
+                int visibleCount = 0;
+
+                foreach (var status in partStatusList)
                 {
-                    continue;
+                    if (!string.Equals(selectedType, "全部", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(status.PartType ?? string.Empty, selectedType, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    int rowIndex = statusGrid.Rows.Add();
+                    statusGrid.Rows[rowIndex].Cells[0].Value = status.PartName;
+                    statusGrid.Rows[rowIndex].Cells[1].Value = status.PartType;
+                    statusGrid.Rows[rowIndex].Cells[2].Value = status.Dimension;
+                    statusGrid.Rows[rowIndex].Cells[3].Value = status.IsDrawn;
+                    statusGrid.Rows[rowIndex].Cells[4].Value = status.Quantity;
+
+                    // 根据是否出图设置颜色
+                    if (status.IsDrawn == "已出图")
+                    {
+                        statusGrid.Rows[rowIndex].DefaultCellStyle.BackColor = System.Drawing.Color.LightGreen;
+                    }
+                    else
+                    {
+                        statusGrid.Rows[rowIndex].DefaultCellStyle.BackColor = System.Drawing.Color.LightYellow;
+                    }
+
+                    visibleCount++;
                 }
 
-                int rowIndex = statusGrid.Rows.Add();
-                statusGrid.Rows[rowIndex].Cells[0].Value = status.PartName;
-                statusGrid.Rows[rowIndex].Cells[1].Value = status.PartType;
-                statusGrid.Rows[rowIndex].Cells[2].Value = status.Dimension;
-                statusGrid.Rows[rowIndex].Cells[3].Value = status.IsDrawn;
-                statusGrid.Rows[rowIndex].Cells[4].Value = status.Quantity;
-                
-                // 根据是否出图设置颜色
-                if (status.IsDrawn == "已出图")
-                {
-                    statusGrid.Rows[rowIndex].DefaultCellStyle.BackColor = System.Drawing.Color.LightGreen;
-                }
-                else
-                {
-                    statusGrid.Rows[rowIndex].DefaultCellStyle.BackColor = System.Drawing.Color.LightYellow;
-                }
-
-                visibleCount++;
+                infoLabel.Text = $"零件处理状态监控 (显示 {visibleCount} / 总计 {partStatusList.Count})";
             }
-
-            infoLabel.Text = $"零件处理状态监控 (显示 {visibleCount} / 总计 {partStatusList.Count})";
+            finally
+            {
+                suppressGridSelectionSync = false;
+            }
         }
 
         private void RefreshTypeFilterOptions()
@@ -646,34 +708,6 @@ namespace SolidWorksAddinStudy
                 Width = width,
                 ReadOnly = true
             };
-        }
-
-        private string NormalizeComponentName(string componentName)
-        {
-            if (string.IsNullOrWhiteSpace(componentName))
-            {
-                return string.Empty;
-            }
-
-            // 去掉"/"号及之前的文字
-            int slashIndex = componentName.LastIndexOf('/');
-            if (slashIndex >= 0 && slashIndex < componentName.Length - 1)
-            {
-                componentName = componentName.Substring(slashIndex + 1);
-            }
-
-            // 去掉末尾的"-数字"实例后缀
-            int lastDashIndex = componentName.LastIndexOf('-');
-            if (lastDashIndex > 0 && lastDashIndex < componentName.Length - 1)
-            {
-                string suffix = componentName.Substring(lastDashIndex + 1);
-                if (int.TryParse(suffix, out _))
-                {
-                    componentName = componentName.Substring(0, lastDashIndex);
-                }
-            }
-
-            return componentName;
         }
     }
 

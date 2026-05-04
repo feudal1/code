@@ -1,135 +1,24 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
-using System.IO.Pipes;
 using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Xml.Serialization;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SolidWorksAddinStudy.AiBridge;
+using SolidWorksAddinStudy.Services;
+using tools;
 
 namespace SolidWorksAddinStudy
 {
-    internal sealed class CommandBridgeServer : IDisposable
-    {
-        private readonly string _pipeName;
-        private readonly Func<BridgeRequest, BridgeResponse> _requestHandler;
-        private Thread? _workerThread;
-        private volatile bool _running;
-
-        public CommandBridgeServer(string pipeName, Func<BridgeRequest, BridgeResponse> requestHandler)
-        {
-            _pipeName = pipeName;
-            _requestHandler = requestHandler;
-        }
-
-        public void Start()
-        {
-            if (_running)
-            {
-                return;
-            }
-
-            _running = true;
-            _workerThread = new Thread(ListenLoop)
-            {
-                IsBackground = true,
-                Name = "SW-CommandBridge"
-            };
-            _workerThread.Start();
-        }
-
-        public void Stop()
-        {
-            if (!_running)
-            {
-                return;
-            }
-
-            _running = false;
-            TryWakeListener();
-        }
-
-        private void ListenLoop()
-        {
-            while (_running)
-            {
-                try
-                {
-                    using var pipe = new NamedPipeServerStream(
-                        _pipeName,
-                        PipeDirection.InOut,
-                        1,
-                        PipeTransmissionMode.Message,
-                        PipeOptions.None);
-
-                    pipe.WaitForConnection();
-                    if (!_running)
-                    {
-                        break;
-                    }
-
-                    using var reader = new StreamReader(pipe, Encoding.UTF8, false, 4096, true);
-                    using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 4096, true)
-                    {
-                        AutoFlush = true
-                    };
-
-                    string? line = reader.ReadLine();
-                    if (string.IsNullOrWhiteSpace(line))
-                    {
-                        continue;
-                    }
-
-                    var request = JsonConvert.DeserializeObject<BridgeRequest>(line) ?? new BridgeRequest();
-                    BridgeResponse response;
-                    try
-                    {
-                        response = _requestHandler(request);
-                    }
-                    catch (Exception ex)
-                    {
-                        response = BridgeResponse.Fail($"处理请求异常: {ex.Message}");
-                    }
-
-                    writer.WriteLine(JsonConvert.SerializeObject(response));
-                }
-                catch (IOException)
-                {
-                    // 客户端断连时忽略，继续监听
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"命令桥接监听异常: {ex.Message}");
-                }
-            }
-        }
-
-        private void TryWakeListener()
-        {
-            try
-            {
-                using var client = new NamedPipeClientStream(".", _pipeName, PipeDirection.Out);
-                client.Connect(300);
-                using var writer = new StreamWriter(client, new UTF8Encoding(false), 1024, true)
-                {
-                    AutoFlush = true
-                };
-                writer.WriteLine("{}");
-            }
-            catch
-            {
-                // 唤醒失败可忽略
-            }
-        }
-
-        public void Dispose()
-        {
-            Stop();
-        }
-    }
-
     internal sealed class BridgeRequest
     {
         [JsonProperty("action")]
@@ -158,6 +47,28 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("applyNow")]
         public bool ApplyNow { get; set; } = true;
+
+        /// <summary>完整 work_projects.xml 文本（与 <see cref="WorkProjectStore"/> 序列化格式一致）。</summary>
+        [JsonProperty("workProjectsXml")]
+        public string WorkProjectsXml { get; set; } = "";
+
+        [JsonProperty("boundAssemblyPath")]
+        public string BoundAssemblyPath { get; set; } = "";
+
+        /// <summary>选零件用（<c>select_part_drawing_row</c>），与 BOM 第一列一致。</summary>
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        /// <summary>选零件用：若提供则优先激活该已打开装配体；缺省则使用当前活动装配体。</summary>
+        [JsonProperty("assemblyPath")]
+        public string AssemblyPath { get; set; } = "";
+
+        /// <summary>MCP 风格 <c>call_tool</c> 的工具名（与 <see cref="BridgeMcpToolInfo.Name"/> 一致）。</summary>
+        [JsonProperty("toolName")]
+        public string ToolName { get; set; } = "";
+
+        [JsonProperty("arguments", NullValueHandling = NullValueHandling.Ignore)]
+        public JObject? Arguments { get; set; }
     }
 
     internal sealed class BridgeResponse
@@ -176,6 +87,27 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("equations", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeEquationInfo>? Equations { get; set; }
+
+        [JsonProperty("workProjectsXml", NullValueHandling = NullValueHandling.Ignore)]
+        public string? WorkProjectsXml { get; set; }
+
+        [JsonProperty("boundAssemblyPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? BoundAssemblyPath { get; set; }
+
+        /// <summary>当前刷新的装配体完整路径（<c>refresh_part_drawing_status</c>）。</summary>
+        [JsonProperty("assemblyPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? AssemblyPath { get; set; }
+
+        /// <summary>当前活动装配体文件名（含扩展名，<c>ai_get_active_assembly_name</c>）。</summary>
+        [JsonProperty("assemblyName", NullValueHandling = NullValueHandling.Ignore)]
+        public string? AssemblyName { get; set; }
+
+        /// <summary>零件出图状态行（<c>refresh_part_drawing_status</c>）。</summary>
+        [JsonProperty("partDrawingRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgePartDrawingRow>? PartDrawingRows { get; set; }
+
+        [JsonProperty("tools", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeMcpToolInfo>? Tools { get; set; }
 
         public static BridgeResponse Ok(string message)
         {
@@ -227,27 +159,66 @@ namespace SolidWorksAddinStudy
         public string Value { get; set; } = "";
     }
 
+    internal sealed class BridgePartDrawingRow
+    {
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("partType")]
+        public string PartType { get; set; } = "";
+
+        [JsonProperty("dimension")]
+        public string Dimension { get; set; } = "";
+
+        [JsonProperty("isDrawn")]
+        public string IsDrawn { get; set; } = "";
+
+        [JsonProperty("quantity")]
+        public string Quantity { get; set; } = "";
+    }
+
+    /// <summary>与 MCP tools/list 类似的元数据（供 TS / AI 发现能力）。</summary>
+    internal sealed class BridgeMcpToolInfo
+    {
+        [JsonProperty("name")]
+        public string Name { get; set; } = "";
+
+        [JsonProperty("description")]
+        public string Description { get; set; } = "";
+
+        [JsonProperty("inputSchema")]
+        public JObject InputSchema { get; set; } = new JObject();
+    }
+
     public partial class AddinStudy
     {
-        private const string CommandBridgePipeName = "my_c_sw_command_bridge_v1";
-        private static CommandBridgeServer? _commandBridgeServer;
+        private static CommandBridgeHttpServer? _commandBridgeHttpServer;
 
         private void StartCommandBridgeServer()
         {
             try
             {
-                if (_commandBridgeServer != null)
+                if (_commandBridgeHttpServer != null)
                 {
                     return;
                 }
 
-                _commandBridgeServer = new CommandBridgeServer(CommandBridgePipeName, HandleBridgeRequest);
-                _commandBridgeServer.Start();
-                Debug.WriteLine($"命令桥接已启动: {CommandBridgePipeName}");
+                int port = 8789;
+                string? portEnv = global::System.Environment.GetEnvironmentVariable("MY_C_SW_BRIDGE_HTTP_PORT");
+                if (!string.IsNullOrWhiteSpace(portEnv)
+                    && int.TryParse(portEnv.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int p)
+                    && p > 0
+                    && p <= 65535)
+                {
+                    port = p;
+                }
+
+                _commandBridgeHttpServer = new CommandBridgeHttpServer(port, HandleBridgeRequest);
+                _commandBridgeHttpServer.Start();
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"命令桥接启动失败: {ex.Message}");
+                Debug.WriteLine($"命令桥接 HTTP 启动失败: {ex.Message}");
             }
         }
 
@@ -255,9 +226,9 @@ namespace SolidWorksAddinStudy
         {
             try
             {
-                _commandBridgeServer?.Stop();
-                _commandBridgeServer = null;
-                Debug.WriteLine("命令桥接已停止");
+                _commandBridgeHttpServer?.Dispose();
+                _commandBridgeHttpServer = null;
+                Debug.WriteLine("命令桥接 HTTP 已停止");
             }
             catch (Exception ex)
             {
@@ -267,7 +238,223 @@ namespace SolidWorksAddinStudy
 
         private BridgeResponse HandleBridgeRequest(BridgeRequest request)
         {
+            string rawAction = request?.Action?.Trim() ?? "";
+            if (string.Equals(rawAction, "refresh_part_drawing_status", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rawAction, "refresh_model_and_workflow", StringComparison.OrdinalIgnoreCase))
+            {
+                return RefreshPartDrawingStatusBridge();
+            }
+
             return RunOnMainThread(() => HandleBridgeRequestCore(request));
+        }
+
+        /// <summary>
+        /// 在后台线程完成 BOM 采集（避免 UI 线程死锁），再通过主线程上下文更新任务窗格控件。
+        /// </summary>
+        private BridgeResponse RefreshPartDrawingStatusBridge()
+        {
+            var mainContext = GetMainSynchronizationContext();
+            if (mainContext == null)
+            {
+                return BridgeResponse.Fail("主线程上下文未初始化");
+            }
+
+            SldWorks? swAppInstance = null;
+            ModelDoc2? asmModel = null;
+            string assemblyPath = "";
+            string? gateError = null;
+
+            mainContext.Send(
+                _ =>
+                {
+                    try
+                    {
+                        swAppInstance = GetSwApp();
+                        if (swAppInstance == null)
+                        {
+                            gateError = "SolidWorks 未连接";
+                            return;
+                        }
+
+                        ModelDoc2 doc = (ModelDoc2)swAppInstance.ActiveDoc;
+                        if (doc == null)
+                        {
+                            gateError = "没有打开的文档";
+                            return;
+                        }
+
+                        if (doc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                        {
+                            gateError = "当前文档不是装配体";
+                            return;
+                        }
+
+                        string p = doc.GetPathName()?.Trim() ?? "";
+                        if (string.IsNullOrEmpty(p))
+                        {
+                            gateError = "请先保存装配体文件，以便保存出图状态。";
+                            return;
+                        }
+
+                        asmModel = doc;
+                        assemblyPath = p;
+                    }
+                    catch (Exception ex)
+                    {
+                        gateError = ex.Message;
+                    }
+                },
+                null);
+
+            if (!string.IsNullOrEmpty(gateError))
+            {
+                return BridgeResponse.Fail(gateError);
+            }
+
+            if (swAppInstance == null || asmModel == null || string.IsNullOrWhiteSpace(assemblyPath))
+            {
+                return BridgeResponse.Fail("无法获取当前装配体");
+            }
+
+            List<TaskPaneBomPartRow>? rows;
+            try
+            {
+                rows = Task.Run(async () => await asm2bom.CollectPartRowsForTaskPaneAsync(swAppInstance, asmModel))
+                    .GetAwaiter()
+                    .GetResult();
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"采集 BOM 失败: {ex.Message}");
+            }
+
+            if (rows == null)
+            {
+                return BridgeResponse.Fail("采集 BOM 失败（返回为空）");
+            }
+
+            var partInfoList = new List<PartStatusInfo>();
+            foreach (TaskPaneBomPartRow r in rows)
+            {
+                partInfoList.Add(new PartStatusInfo(r.PartName, r.PartType, r.Dimension, r.IsDrawn, r.Quantity, r.PartPath ?? ""));
+            }
+
+            PartStatusProjectStore.MergePersistedDrawn(assemblyPath, partInfoList);
+            string workflowSummary = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
+
+            var bridgeRows = partInfoList
+                .Select(p => new BridgePartDrawingRow
+                {
+                    PartName = p.PartName ?? "",
+                    PartType = p.PartType ?? "",
+                    Dimension = p.Dimension ?? "",
+                    IsDrawn = p.IsDrawn ?? "",
+                    Quantity = p.Quantity ?? ""
+                })
+                .ToList();
+
+            PartDrawingStatusPublisher.WriteLatest(assemblyPath, partInfoList);
+
+            mainContext.Post(
+                _ =>
+                {
+                    try
+                    {
+                        PartStatusControl? c = GetTaskPaneControl();
+                        c?.ApplyExternalRefresh(assemblyPath, partInfoList);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"ApplyExternalRefresh: {ex.Message}");
+                    }
+                },
+                null);
+
+            string msg = $"已刷新 {bridgeRows.Count} 条零件出图状态";
+            if (!string.IsNullOrEmpty(workflowSummary))
+            {
+                msg += $"；{workflowSummary}";
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = msg,
+                AssemblyPath = assemblyPath,
+                PartDrawingRows = bridgeRows
+            };
+        }
+
+        /// <summary>Electron「零件出图状态」点行：在装配体中选中对应组件。</summary>
+        private BridgeResponse SelectPartDrawingRowBridge(BridgeRequest request)
+        {
+            string partName = (request?.PartName ?? request?.Argument ?? string.Empty).Trim();
+            string asmPath = (request?.AssemblyPath ?? request?.BoundAssemblyPath ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(partName))
+            {
+                return BridgeResponse.Fail("partName 不能为空（可用字段 partName 或 argument）");
+            }
+
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string? preferred = string.IsNullOrEmpty(asmPath) ? null : asmPath;
+            if (PartDrawingAssemblySelection.TrySelectByBomPartName(app, preferred, partName, out string message))
+            {
+                return BridgeResponse.Ok(message);
+            }
+
+            return BridgeResponse.Fail(message);
+        }
+
+        /// <summary>当前 SolidWorks 活动文档若为已保存装配体，返回其完整路径（响应 assemblyPath）。</summary>
+        private BridgeResponse GetActiveAssemblyPathBridge()
+        {
+            try
+            {
+                if (!AiActiveAssemblyContext.TryGetActiveSavedAssemblyPath(GetSwApp(), out string p, out string err))
+                {
+                    return BridgeResponse.Fail(err);
+                }
+
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok",
+                    AssemblyPath = p
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail(ex.Message);
+            }
+        }
+
+        /// <summary>AI 专用：返回当前活动已保存装配体的显示用文件名与完整路径（响应 assemblyName、assemblyPath）。</summary>
+        private BridgeResponse GetActiveAssemblyNameBridge()
+        {
+            try
+            {
+                if (!AiActiveAssemblyContext.TryGetActiveSavedAssemblyPath(GetSwApp(), out string p, out string err))
+                {
+                    return BridgeResponse.Fail(err);
+                }
+
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok",
+                    AssemblyPath = p,
+                    AssemblyName = AiActiveAssemblyContext.AssemblyFileNameFromPath(p)
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail(ex.Message);
+            }
         }
 
         private BridgeResponse HandleBridgeRequestCore(BridgeRequest request)
@@ -316,7 +503,7 @@ namespace SolidWorksAddinStudy
                         var control = GetEquationModelTaskPaneControl();
                         if (control == null)
                         {
-                            return BridgeResponse.Fail("机型方程式任务窗格未初始化");
+                            return BridgeResponse.Fail("机型方程式控件未初始化");
                         }
 
                         bool createOk = control.TryCreateVariantFromAi(request.VariantName.Trim(), out string createMessage);
@@ -327,7 +514,7 @@ namespace SolidWorksAddinStudy
                         var control = GetEquationModelTaskPaneControl();
                         if (control == null)
                         {
-                            return BridgeResponse.Fail("机型方程式任务窗格未初始化");
+                            return BridgeResponse.Fail("机型方程式控件未初始化");
                         }
 
                         bool captureOk = control.TryCaptureAssemblyEquationsFromAi(out string captureMessage);
@@ -339,6 +526,37 @@ namespace SolidWorksAddinStudy
                     return ListCurrentVariantEquations(request.Keyword);
                 case "update_current_variant_equation":
                     return UpdateCurrentVariantEquation(request);
+                case "get_work_projects_xml":
+                    return GetWorkProjectsXmlBridge();
+                case "set_work_projects_xml":
+                    return SetWorkProjectsXmlBridge(request);
+                case "get_bound_assembly":
+                    return new BridgeResponse
+                    {
+                        Success = true,
+                        Message = "ok",
+                        BoundAssemblyPath = WorkProjectContext.BoundAssemblyFullPath
+                    };
+                case "get_active_assembly_path":
+                    return GetActiveAssemblyPathBridge();
+                case "ai_get_active_assembly_name":
+                    return GetActiveAssemblyNameBridge();
+                case "set_bound_assembly":
+                    return SetBoundAssemblyBridge(request);
+                case "refresh_part_drawing_status":
+                case "refresh_model_and_workflow":
+                    return RefreshPartDrawingStatusBridge();
+                case "select_part_drawing_row":
+                    return SelectPartDrawingRowBridge(request);
+                case "list_tools":
+                    return new BridgeResponse
+                    {
+                        Success = true,
+                        Message = "ok",
+                        Tools = GetMcpToolsSnapshot()
+                    };
+                case "call_tool":
+                    return CallToolBridge(request);
                 default:
                     return BridgeResponse.Fail($"未知 action: {request.Action}");
             }
@@ -352,13 +570,13 @@ namespace SolidWorksAddinStudy
                 return BridgeResponse.Fail("actionName 不能为空");
             }
 
-            // 优先处理任务窗格动作
+            // 优先处理机型 / 流程等结构化动作
             if (string.Equals(actionName, "create_variant", StringComparison.OrdinalIgnoreCase))
             {
                 var control = GetEquationModelTaskPaneControl();
                 if (control == null)
                 {
-                    return BridgeResponse.Fail("机型方程式任务窗格未初始化");
+                    return BridgeResponse.Fail("机型方程式控件未初始化");
                 }
 
                 string variantName = (request.Argument ?? request.VariantName ?? string.Empty).Trim();
@@ -376,7 +594,7 @@ namespace SolidWorksAddinStudy
                 var control = GetEquationModelTaskPaneControl();
                 if (control == null)
                 {
-                    return BridgeResponse.Fail("机型方程式任务窗格未初始化");
+                    return BridgeResponse.Fail("机型方程式控件未初始化");
                 }
 
                 bool ok = control.TryCaptureAssemblyEquationsFromAi(out string msg);
@@ -392,6 +610,69 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "update_current_variant_equation", StringComparison.OrdinalIgnoreCase))
             {
                 return UpdateCurrentVariantEquation(request);
+            }
+
+            if (string.Equals(actionName, "get_work_projects_xml", StringComparison.OrdinalIgnoreCase))
+            {
+                return GetWorkProjectsXmlBridge();
+            }
+
+            if (string.Equals(actionName, "set_work_projects_xml", StringComparison.OrdinalIgnoreCase))
+            {
+                return SetWorkProjectsXmlBridge(request);
+            }
+
+            if (string.Equals(actionName, "get_bound_assembly", StringComparison.OrdinalIgnoreCase))
+            {
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok",
+                    BoundAssemblyPath = WorkProjectContext.BoundAssemblyFullPath
+                };
+            }
+
+            if (string.Equals(actionName, "get_active_assembly_path", StringComparison.OrdinalIgnoreCase))
+            {
+                return GetActiveAssemblyPathBridge();
+            }
+
+            if (string.Equals(actionName, "ai_get_active_assembly_name", StringComparison.OrdinalIgnoreCase))
+            {
+                return GetActiveAssemblyNameBridge();
+            }
+
+            if (string.Equals(actionName, "set_bound_assembly", StringComparison.OrdinalIgnoreCase))
+            {
+                return SetBoundAssemblyBridge(request);
+            }
+
+            if (string.Equals(actionName, "refresh_part_drawing_status", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(actionName, "refresh_model_and_workflow", StringComparison.OrdinalIgnoreCase))
+            {
+                return RefreshPartDrawingStatusBridge();
+            }
+
+            if (string.Equals(actionName, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase))
+            {
+                string pn = (request.Argument ?? request.PartName ?? string.Empty).Trim();
+                var sub = new BridgeRequest { PartName = pn, AssemblyPath = request.AssemblyPath, BoundAssemblyPath = request.BoundAssemblyPath };
+                return SelectPartDrawingRowBridge(sub);
+            }
+
+            if (string.Equals(actionName, "list_tools", StringComparison.OrdinalIgnoreCase))
+            {
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok",
+                    Tools = GetMcpToolsSnapshot()
+                };
+            }
+
+            if (string.Equals(actionName, "call_tool", StringComparison.OrdinalIgnoreCase))
+            {
+                return BridgeResponse.Fail("call_tool 请使用 action=call_tool，并设置 toolName、arguments（invoke_action 无法携带完整参数）");
             }
 
             // 回退：把 actionName 当作命令名执行（支持 Name / LocalizedName）
@@ -453,6 +734,61 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "update_current_variant_equation",
                     Description = "更新当前机型方程值（参数: equationVariable, equationValue, applyNow）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "get_work_projects_xml",
+                    Description = "读取插件本地 work_projects.xml（响应字段 workProjectsXml）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "set_work_projects_xml",
+                    Description = "写入 work_projects.xml（参数: workProjectsXml）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "get_bound_assembly",
+                    Description = "读取当前绑定装配体路径（响应 boundAssemblyPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "get_active_assembly_path",
+                    Description = "读取 SolidWorks 当前活动已保存装配体路径（响应 assemblyPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "ai_get_active_assembly_name",
+                    Description = "（AI 专用）当前活动已保存装配体文件名与路径（响应 assemblyName、assemblyPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "set_bound_assembly",
+                    Description = "设置绑定装配体（参数: boundAssemblyPath 或 argument，空则清空）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "refresh_part_drawing_status",
+                    Description = "从当前装配体 BOM 刷新零件出图状态，并同步钣金/管件流程（方管按 STEP）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "refresh_model_and_workflow",
+                    Description = "与 refresh_part_drawing_status 相同：刷新出图状态并写流程 work_projects.xml"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "select_part_drawing_row",
+                    Description = "在装配体中选中 BOM 行对应零件（参数: partName；可选 assemblyPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "list_tools",
+                    Description = "MCP 风格：列出全部可调用工具（含 sw_cmd_{id} 与流程/机型工具）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "call_tool",
+                    Description = "请改用 action=call_tool + toolName + arguments（JSON 对象）"
                 }
             };
 
@@ -477,7 +813,7 @@ namespace SolidWorksAddinStudy
             var control = GetEquationModelTaskPaneControl();
             if (control == null)
             {
-                return BridgeResponse.Fail("机型方程式任务窗格未初始化");
+                return BridgeResponse.Fail("机型方程式控件未初始化");
             }
 
             bool ok = control.TryGetCurrentVariantEquationsFromAi(keyword, out var equations, out string message);
@@ -507,7 +843,7 @@ namespace SolidWorksAddinStudy
             var control = GetEquationModelTaskPaneControl();
             if (control == null)
             {
-                return BridgeResponse.Fail("机型方程式任务窗格未初始化");
+                return BridgeResponse.Fail("机型方程式控件未初始化");
             }
 
             string variableName = (request.EquationVariable ?? string.Empty).Trim();
@@ -530,6 +866,472 @@ namespace SolidWorksAddinStudy
 
             bool ok = control.TryUpdateCurrentVariantEquationFromAi(variableName, newValue, request.ApplyNow, out string message);
             return ok ? BridgeResponse.Ok(message) : BridgeResponse.Fail(message);
+        }
+
+        private static JObject McpObjectSchema(string description, params (string prop, string type, string propDesc)[] props)
+        {
+            var properties = new JObject();
+            foreach (var (prop, type, propDesc) in props)
+            {
+                var p = new JObject { ["type"] = type };
+                if (!string.IsNullOrEmpty(propDesc))
+                {
+                    p["description"] = propDesc;
+                }
+
+                properties[prop] = p;
+            }
+
+            var root = new JObject
+            {
+                ["type"] = "object",
+                ["properties"] = properties
+            };
+            if (!string.IsNullOrEmpty(description))
+            {
+                root["description"] = description;
+            }
+
+            return root;
+        }
+
+        private static JObject McpNoArgsSchema(string description)
+        {
+            var root = new JObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JObject()
+            };
+            if (!string.IsNullOrEmpty(description))
+            {
+                root["description"] = description;
+            }
+
+            return root;
+        }
+
+        private List<BridgeMcpToolInfo> GetMcpToolsSnapshot()
+        {
+            var tools = new List<BridgeMcpToolInfo>();
+            foreach (var kv in _commandRegistry.OrderBy(x => x.Key))
+            {
+                var attr = kv.Value.GetCustomAttribute<CommandAttribute>();
+                if (attr == null)
+                {
+                    continue;
+                }
+
+                tools.Add(
+                    new BridgeMcpToolInfo
+                    {
+                        Name = $"sw_cmd_{attr.Id}",
+                        Description =
+                            $"[Command {attr.Id}] {attr.LocalizedName} / {attr.Name} — {attr.Tooltip}",
+                        InputSchema = McpNoArgsSchema("无参数；依赖 SolidWorks 当前文档。")
+                    });
+            }
+
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "get_work_projects_xml",
+                    Description = "读取本地 work_projects.xml",
+                    InputSchema = McpNoArgsSchema("")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "set_work_projects_xml",
+                    Description = "写入 work_projects.xml",
+                    InputSchema = McpObjectSchema(
+                        "arguments.workProjectsXml 必填",
+                        ("workProjectsXml", "string", "完整 XML 文本"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "get_bound_assembly",
+                    Description = "读取 WorkProjectContext 绑定装配体路径",
+                    InputSchema = McpNoArgsSchema("")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "get_active_assembly_path",
+                    Description = "读取当前活动文档若为已保存装配体则返回其完整路径（响应 assemblyPath）",
+                    InputSchema = McpNoArgsSchema("")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "ai_get_active_assembly_name",
+                    Description = "【AiBridge】读取当前活动已保存装配体显示名（文件名，响应 assemblyName）及完整路径（assemblyPath）",
+                    InputSchema = McpNoArgsSchema("无参数；与 get_active_assembly_path 并存，多返回 assemblyName。")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "set_bound_assembly",
+                    Description = "设置绑定装配体（空字符串清除）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.boundAssemblyPath 可选",
+                        ("boundAssemblyPath", "string", "完整路径"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "create_variant",
+                    Description = "新建机型变体",
+                    InputSchema = McpObjectSchema(
+                        "arguments.variantName 必填",
+                        ("variantName", "string", "机型名称"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "capture_assembly_equations",
+                    Description = "从当前装配体采集方程式到当前机型",
+                    InputSchema = McpNoArgsSchema("")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "list_current_variant_equations",
+                    Description = "列出当前机型方程式",
+                    InputSchema = McpObjectSchema(
+                        "arguments.keyword 可选",
+                        ("keyword", "string", "过滤关键词"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "update_current_variant_equation",
+                    Description = "更新当前机型某条方程式",
+                    InputSchema = McpObjectSchema(
+                        "arguments.equationVariable / equationValue 必填",
+                        ("equationVariable", "string", "变量名"),
+                        ("equationValue", "string", "新值表达式"),
+                        ("applyNow", "boolean", "是否立即应用到模型"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "refresh_part_drawing_status",
+                    Description = "从当前装配体 BOM 刷新零件出图状态，并同步钣金/管件流程（方管按 STEP 文件）",
+                    InputSchema = McpNoArgsSchema("")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "refresh_model_and_workflow",
+                    Description = "与 refresh_part_drawing_status 相同：刷新出图并更新日志目录 work_projects.xml",
+                    InputSchema = McpNoArgsSchema("")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "select_part_drawing_row",
+                    Description = "在已打开装配体中选中与 BOM 名称匹配的零件实例（Electron 零件出图表联动）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.partName 必填；assemblyPath 可选（与刷新快照一致）",
+                        ("partName", "string", "BOM 零件名称列文本"),
+                        ("assemblyPath", "string", "已保存装配体完整路径（若当前活动文档不是该装配体则用于切换）"))
+                });
+            return tools;
+        }
+
+        /// <summary>call_tool 成功时记入本机 drain 队列，供 Electron 对话区显示 <c>[SolidWorks 插件] …</c>（与工具栏一致）。</summary>
+        private static BridgeResponse WithSwChatToolLog(string toolName, BridgeResponse response)
+        {
+            if (response != null && response.Success)
+            {
+                string t = (toolName ?? string.Empty).Trim();
+                if (t.Length > 0)
+                {
+                    CommandBridgeHttpServer.EnqueueToolbarName(t);
+                }
+            }
+
+            return response;
+        }
+
+        private BridgeResponse CallToolBridge(BridgeRequest request)
+        {
+            string name = (request.ToolName ?? string.Empty).Trim();
+            JObject? args = request.Arguments;
+            if (string.IsNullOrEmpty(name))
+            {
+                return BridgeResponse.Fail("call_tool 需要 toolName");
+            }
+
+            if (name.Length > 7
+                && name.StartsWith("sw_cmd_", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(name.Substring("sw_cmd_".Length), out int cmdId))
+            {
+                if (!TryExecuteCommandById(cmdId, out string err))
+                {
+                    return BridgeResponse.Fail(err);
+                }
+
+                return BridgeResponse.Ok($"已执行 {name}");
+            }
+
+            string lower = name.ToLowerInvariant();
+            switch (lower)
+            {
+                case "get_work_projects_xml":
+                    return WithSwChatToolLog(name, GetWorkProjectsXmlBridge());
+                case "set_work_projects_xml":
+                {
+                    string xml = (request.WorkProjectsXml ?? args?["workProjectsXml"]?.ToString() ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { WorkProjectsXml = xml };
+                    return WithSwChatToolLog(name, SetWorkProjectsXmlBridge(sub));
+                }
+                case "get_bound_assembly":
+                    return WithSwChatToolLog(
+                        name,
+                        new BridgeResponse
+                        {
+                            Success = true,
+                            Message = "ok",
+                            BoundAssemblyPath = WorkProjectContext.BoundAssemblyFullPath
+                        });
+                case "get_active_assembly_path":
+                    return WithSwChatToolLog(name, GetActiveAssemblyPathBridge());
+                case "ai_get_active_assembly_name":
+                    return WithSwChatToolLog(name, GetActiveAssemblyNameBridge());
+                case "set_bound_assembly":
+                {
+                    string path = (
+                        request.BoundAssemblyPath
+                        ?? args?["boundAssemblyPath"]?.ToString()
+                        ?? args?["path"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { BoundAssemblyPath = path };
+                    return WithSwChatToolLog(name, SetBoundAssemblyBridge(sub));
+                }
+                case "create_variant":
+                {
+                    string vn = (
+                        request.VariantName
+                        ?? args?["variantName"]?.ToString()
+                        ?? args?["name"]?.ToString()
+                        ?? string.Empty).Trim();
+                    if (string.IsNullOrEmpty(vn))
+                    {
+                        return BridgeResponse.Fail("variantName 不能为空");
+                    }
+
+                    var control = GetEquationModelTaskPaneControl();
+                    if (control == null)
+                    {
+                        return BridgeResponse.Fail("机型方程式控件未初始化");
+                    }
+
+                    bool createOk = control.TryCreateVariantFromAi(vn, out string createMessage);
+                    return WithSwChatToolLog(
+                        name,
+                        createOk ? BridgeResponse.Ok(createMessage) : BridgeResponse.Fail(createMessage));
+                }
+                case "capture_assembly_equations":
+                {
+                    var control = GetEquationModelTaskPaneControl();
+                    if (control == null)
+                    {
+                        return BridgeResponse.Fail("机型方程式控件未初始化");
+                    }
+
+                    bool captureOk = control.TryCaptureAssemblyEquationsFromAi(out string captureMessage);
+                    return WithSwChatToolLog(
+                        name,
+                        captureOk ? BridgeResponse.Ok(captureMessage) : BridgeResponse.Fail(captureMessage));
+                }
+                case "list_current_variant_equations":
+                {
+                    string kw = (request.Keyword ?? args?["keyword"]?.ToString() ?? string.Empty).Trim();
+                    return WithSwChatToolLog(name, ListCurrentVariantEquations(kw));
+                }
+                case "update_current_variant_equation":
+                {
+                    string variable = (
+                        request.EquationVariable
+                        ?? args?["equationVariable"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string value = (
+                        request.EquationValue
+                        ?? args?["equationValue"]?.ToString()
+                        ?? string.Empty).Trim();
+                    bool apply = request.ApplyNow;
+                    if (args?["applyNow"] != null && bool.TryParse(args["applyNow"]!.ToString(), out bool ap))
+                    {
+                        apply = ap;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        EquationVariable = variable,
+                        EquationValue = value,
+                        Argument = request.Argument,
+                        ApplyNow = apply
+                    };
+                    return WithSwChatToolLog(name, UpdateCurrentVariantEquation(sub));
+                }
+                case "refresh_part_drawing_status":
+                case "refresh_model_and_workflow":
+                    return WithSwChatToolLog(name, RefreshPartDrawingStatusBridge());
+                case "select_part_drawing_row":
+                {
+                    string pn = (
+                        request.PartName
+                        ?? args?["partName"]?.ToString()
+                        ?? args?["name"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { PartName = pn, AssemblyPath = ap };
+                    return WithSwChatToolLog(name, SelectPartDrawingRowBridge(sub));
+                }
+            }
+
+            if (ExecuteCommandByName(name))
+            {
+                return BridgeResponse.Ok($"已执行命令: {name}");
+            }
+
+            return BridgeResponse.Fail($"未知 tool: {name}");
+        }
+
+        private BridgeResponse GetWorkProjectsXmlBridge()
+        {
+            try
+            {
+                string primary = "";
+                if (WorkProjectStorePaths.TryGetBoundWorkProjectsXmlPath(out string boundXml))
+                {
+                    primary = boundXml;
+                    if (File.Exists(primary))
+                    {
+                        string xml = File.ReadAllText(primary, Encoding.UTF8);
+                        return new BridgeResponse { Success = true, Message = "ok", WorkProjectsXml = xml };
+                    }
+                }
+
+                string legacy = WorkProjectStorePaths.LegacyWorkProjectsXmlPath;
+                if (File.Exists(legacy))
+                {
+                    string xml = File.ReadAllText(legacy, Encoding.UTF8);
+                    return new BridgeResponse { Success = true, Message = "ok（旧版 AppData，将迁移至装配体「日志」）", WorkProjectsXml = xml };
+                }
+
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = string.IsNullOrEmpty(primary)
+                        ? "本地尚无 work_projects.xml（请先绑定已保存的装配体）"
+                        : "装配体「日志」目录下尚无 work_projects.xml",
+                    WorkProjectsXml = ""
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"读取工作项目 XML 失败: {ex.Message}");
+            }
+        }
+
+        private BridgeResponse SetWorkProjectsXmlBridge(BridgeRequest request)
+        {
+            string xml = (request.WorkProjectsXml ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(xml))
+            {
+                return BridgeResponse.Fail("workProjectsXml 不能为空");
+            }
+
+            WorkProjectStore? parsedStore;
+            try
+            {
+                var serializer = new XmlSerializer(typeof(WorkProjectStore));
+                using var reader = new StringReader(xml);
+                if (serializer.Deserialize(reader) is not WorkProjectStore store || store.Projects == null)
+                {
+                    return BridgeResponse.Fail("XML 反序列化结果无效");
+                }
+
+                parsedStore = store;
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"XML 格式无效: {ex.Message}");
+            }
+
+            string asmPath = ExtractAssemblyPathFromStore(parsedStore);
+            if (string.IsNullOrEmpty(asmPath))
+            {
+                asmPath = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? "";
+            }
+
+            if (string.IsNullOrEmpty(asmPath))
+            {
+                return BridgeResponse.Fail("未指定装配体路径，无法写入装配体目录下的「日志」文件夹（请在流程中填写「项目装配体」路径）");
+            }
+
+            if (!WorkProjectStorePaths.TryGetWorkProjectsXmlPathForAssembly(asmPath, out string targetPath))
+            {
+                return BridgeResponse.Fail("装配体路径无效，无法生成「日志」目录下的保存路径");
+            }
+
+            try
+            {
+                string? logDir = Path.GetDirectoryName(targetPath);
+                if (!string.IsNullOrEmpty(logDir))
+                {
+                    Directory.CreateDirectory(logDir);
+                }
+
+                File.WriteAllText(
+                    targetPath,
+                    xml,
+                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                WorkProjectContext.SetBoundAssembly(asmPath);
+                return BridgeResponse.Ok($"已写入 {targetPath}");
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"写入失败: {ex.Message}");
+            }
+        }
+
+        private static string ExtractAssemblyPathFromStore(WorkProjectStore store)
+        {
+            if (store.Projects == null)
+            {
+                return "";
+            }
+
+            foreach (WorkProjectItem item in store.Projects)
+            {
+                string p = item.ProjectAssemblyPath?.Trim() ?? "";
+                if (!string.IsNullOrEmpty(p))
+                {
+                    return p;
+                }
+            }
+
+            return "";
+        }
+
+        private static BridgeResponse SetBoundAssemblyBridge(BridgeRequest request)
+        {
+            string path = (request.BoundAssemblyPath ?? request.Argument ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(path))
+            {
+                WorkProjectContext.ClearBoundAssembly();
+                return BridgeResponse.Ok("已清空绑定装配体");
+            }
+
+            WorkProjectContext.SetBoundAssembly(path);
+            return BridgeResponse.Ok("已设置绑定装配体");
         }
 
         private static void ParseEquationArgument(string argument, out string variableName, out string value)
