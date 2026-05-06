@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -236,6 +237,55 @@ namespace SolidWorksAddinStudy
 
             return true;
         }
+
+        /// <summary>
+        /// 在控件 STA 线程上执行 BOM 采集（SolidWorks COM 禁止在线程池上调用）。
+        /// </summary>
+        private async Task RunTaskPaneBomRefreshAsync(SldWorks app, ModelDoc2 model, string assemblyPath, bool fromCommand)
+        {
+            try
+            {
+                List<TaskPaneBomPartRow>? rows = await asm2bom.CollectPartRowsForTaskPaneAsync(app, model).ConfigureAwait(true);
+                if (rows == null)
+                {
+                    throw new InvalidOperationException("采集失败（装配体或 BOM 插入异常）");
+                }
+
+                var partInfoList = new List<PartStatusInfo>();
+                foreach (TaskPaneBomPartRow r in rows)
+                {
+                    partInfoList.Add(new PartStatusInfo(r.PartName, r.PartType, r.Dimension, r.IsDrawn, r.Quantity, r.PartPath ?? ""));
+                }
+
+                PartStatusProjectStore.MergePersistedDrawn(assemblyPath, partInfoList);
+                string workflowNote = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
+
+                boundAssemblyPath = assemblyPath;
+                SyncAssemblyPathLabel();
+                LoadFromBomData(partInfoList);
+                refreshButton.Enabled = true;
+                infoLabel.Text = $"零件处理状态监控 (共 {partStatusList.Count} 条记录)";
+                if (fromCommand)
+                {
+                    LogTaskPane(string.IsNullOrEmpty(workflowNote)
+                        ? $"RefreshFromCommand 完成：共 {partStatusList.Count} 条记录"
+                        : $"RefreshFromCommand 完成：共 {partStatusList.Count} 条；流程：{workflowNote}");
+                }
+                else
+                {
+                    LogTaskPane(string.IsNullOrEmpty(workflowNote)
+                        ? $"刷新完成：共 {partStatusList.Count} 条记录"
+                        : $"刷新完成：共 {partStatusList.Count} 条记录；流程：{workflowNote}");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"刷新任务窗格 BOM 失败: {ex.Message}");
+                infoLabel.Text = $"刷新失败: {ex.Message}";
+                refreshButton.Enabled = true;
+                LogTaskPane(fromCommand ? $"RefreshFromCommand 失败：{ex.Message}" : $"刷新失败：{ex.Message}");
+            }
+        }
         
         /// <summary>
         /// 刷新按钮点击事件
@@ -275,48 +325,7 @@ namespace SolidWorksAddinStudy
                 infoLabel.Text = "正在刷新数据...";
                 refreshButton.Enabled = false;
 
-                System.Threading.Tasks.Task.Run(async () =>
-                {
-                    try
-                    {
-                        List<TaskPaneBomPartRow>? rows = await asm2bom.CollectPartRowsForTaskPaneAsync(swApp, swModel);
-                        if (rows == null)
-                        {
-                            throw new InvalidOperationException("采集失败（装配体或 BOM 插入异常）");
-                        }
-
-                        var partInfoList = new List<PartStatusInfo>();
-                        foreach (TaskPaneBomPartRow r in rows)
-                        {
-                            partInfoList.Add(new PartStatusInfo(r.PartName, r.PartType, r.Dimension, r.IsDrawn, r.Quantity, r.PartPath ?? ""));
-                        }
-
-                        PartStatusProjectStore.MergePersistedDrawn(assemblyPath, partInfoList);
-                        string workflowNote = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
-
-                        this.Invoke(new Action(() =>
-                        {
-                            boundAssemblyPath = assemblyPath;
-                            SyncAssemblyPathLabel();
-                            LoadFromBomData(partInfoList);
-                            refreshButton.Enabled = true;
-                            infoLabel.Text = $"零件处理状态监控 (共 {partStatusList.Count} 条记录)";
-                            LogTaskPane(string.IsNullOrEmpty(workflowNote)
-                                ? $"刷新完成：共 {partStatusList.Count} 条记录"
-                                : $"刷新完成：共 {partStatusList.Count} 条记录；流程：{workflowNote}");
-                        }));
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"刷新任务窗格 BOM 失败: {ex.Message}");
-                        this.Invoke(new Action(() =>
-                        {
-                            infoLabel.Text = $"刷新失败: {ex.Message}";
-                            refreshButton.Enabled = true;
-                            LogTaskPane($"刷新失败：{ex.Message}");
-                        }));
-                    }
-                });
+                _ = RunTaskPaneBomRefreshAsync(swApp, swModel, assemblyPath, fromCommand: false);
             }
             catch (Exception ex)
             {
@@ -370,48 +379,7 @@ namespace SolidWorksAddinStudy
                 infoLabel.Text = "正在刷新数据...";
                 refreshButton.Enabled = false;
 
-                System.Threading.Tasks.Task.Run(async () =>
-                {
-                    try
-                    {
-                        List<TaskPaneBomPartRow>? rows = await asm2bom.CollectPartRowsForTaskPaneAsync(swApp, swModel);
-                        if (rows == null)
-                        {
-                            throw new InvalidOperationException("采集失败（装配体或 BOM 插入异常）");
-                        }
-
-                        var partInfoList = new List<PartStatusInfo>();
-                        foreach (TaskPaneBomPartRow r in rows)
-                        {
-                            partInfoList.Add(new PartStatusInfo(r.PartName, r.PartType, r.Dimension, r.IsDrawn, r.Quantity, r.PartPath ?? ""));
-                        }
-
-                        PartStatusProjectStore.MergePersistedDrawn(assemblyPath, partInfoList);
-                        string workflowNoteRc = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
-
-                        this.Invoke(new Action(() =>
-                        {
-                            boundAssemblyPath = assemblyPath;
-                            SyncAssemblyPathLabel();
-                            LoadFromBomData(partInfoList);
-                            refreshButton.Enabled = true;
-                            infoLabel.Text = $"零件处理状态监控 (共 {partStatusList.Count} 条记录)";
-                            LogTaskPane(string.IsNullOrEmpty(workflowNoteRc)
-                                ? $"RefreshFromCommand 完成：共 {partStatusList.Count} 条记录"
-                                : $"RefreshFromCommand 完成：共 {partStatusList.Count} 条；流程：{workflowNoteRc}");
-                        }));
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"刷新任务窗格 BOM 失败: {ex.Message}");
-                        this.Invoke(new Action(() =>
-                        {
-                            infoLabel.Text = $"刷新失败: {ex.Message}";
-                            refreshButton.Enabled = true;
-                            LogTaskPane($"RefreshFromCommand 失败：{ex.Message}");
-                        }));
-                    }
-                });
+                _ = RunTaskPaneBomRefreshAsync(swApp, swModel, assemblyPath, fromCommand: true);
             }
             catch (Exception ex)
             {

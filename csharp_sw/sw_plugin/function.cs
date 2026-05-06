@@ -118,47 +118,6 @@ using SolidWorksAddinStudy.Services;
             swApp?.SendMsgToUser($"工程图转换失败：{ex.Message}");
         }
     }
-  
-    [SolidWorksAddinStudy.Command(1003, "工程图转 DWG", "将当前工程图转换为 DWG 格式并打开", "drw2dwg", (int)swDocumentTypes_e.swDocDRAWING)]
-    private void Drw2Dwg()
-    {
-        try
-        {
-            StartCancelableCommand();
-            if (swApp == null)
-            {
-                Debug.WriteLine("SolidWorks 未初始化");
-                return;
-            }
-
-            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
-            
-            if (swModel == null)
-            {
-                Debug.WriteLine("没有打开的文档");
-                swApp.SendMsgToUser("请先打开一个工程图文档");
-                return;
-            }
-           
-            // 使用 share 项目中的 drw2dwg 方法转换 DWG
-            var dwgFileName = drw2dwg.run(swModel, swApp);
-            
-            // 更新任务窗格中对应零件的出图状态
-            UpdatePartDrawnStatusFromDrawing(swModel);
-
-           
-            Debug.WriteLine($"工程图已转换为 DWG: {dwgFileName}");
-        }
-        catch (OperationCanceledException)
-        {
-            swApp?.SendMsgToUser("命令已中止");
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"工程图转换失败：{ex.Message}");
-            swApp?.SendMsgToUser($"工程图转换失败：{ex.Message}");
-        }
-    }
 
     [SolidWorksAddinStudy.Command(1004, "新建工程图", "为当前零件创建工程图并添加视图", "newdrw", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
     private void NewDrw()
@@ -272,9 +231,7 @@ using SolidWorksAddinStudy.Services;
            
             // opendwg 内会先 drw2dwg 再选择 CAD/CAXA 打开
             opendwg.run(swModel, swApp);
-
-
-           
+            UpdatePartDrawnStatusFromDrawing(swModel);
         }
         catch (OperationCanceledException)
         {
@@ -913,6 +870,7 @@ using SolidWorksAddinStudy.Services;
                     {
                         filePath = exportedDwgPath;
                         Console.WriteLine($"导出DWG成功: {filePath}");
+                        UpdatePartDrawnStatusFromDrawing(swModel);
                     }
                     else
                     {
@@ -1301,6 +1259,138 @@ using SolidWorksAddinStudy.Services;
         {
             Debug.WriteLine($"ToolbarRefreshPartDrawingStatus: {ex.Message}");
             swApp?.SendMsgToUser($"刷新零件出图状态失败: {ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1029, "DWG归集到所选文件夹根", "选择文件夹：将子目录中的 DWG 移到该文件夹根（同名自动改名），并删除空子文件夹", "gather_dwg_to_folder_root", 0, ShowOutputWindow = true)]
+    private void GatherDwgToSelectedFolderRoot()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            string? root = FolderPicker.SelectFolder();
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            {
+                return;
+            }
+
+            root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            int moved = 0;
+            int alreadyAtRoot = 0;
+            int failed = 0;
+
+            string[] dwgPaths = Directory.GetFiles(root, "*.dwg", SearchOption.AllDirectories);
+            foreach (string filePath in dwgPaths)
+            {
+                CommandCancelManager.ThrowIfCancellationRequested();
+                string? dir = Path.GetDirectoryName(filePath);
+                if (string.IsNullOrEmpty(dir))
+                {
+                    continue;
+                }
+
+                string fullDir = Path.GetFullPath(dir);
+                if (string.Equals(fullDir, root, StringComparison.OrdinalIgnoreCase))
+                {
+                    alreadyAtRoot++;
+                    continue;
+                }
+
+                if (!File.Exists(filePath))
+                {
+                    continue;
+                }
+
+                string targetName = Path.GetFileName(filePath);
+                string destPath = MakeUniqueFilePathInDirectory(root, targetName);
+                try
+                {
+                    File.Move(filePath, destPath);
+                    moved++;
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    Debug.WriteLine($"DWG 移动失败: {filePath} -> {destPath}, {ex.Message}");
+                }
+            }
+
+            DeleteEmptySubdirectoriesOnly(root);
+
+            string msg =
+                $"DWG 归集完成：已移动 {moved} 个，根目录已有 {alreadyAtRoot} 个，失败 {failed} 个。";
+            swApp.SendMsgToUser(msg);
+            Debug.WriteLine(msg);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"DWG 归集失败：{ex.Message}");
+            swApp?.SendMsgToUser($"DWG 归集失败：{ex.Message}");
+        }
+    }
+
+    private static string MakeUniqueFilePathInDirectory(string directory, string fileName)
+    {
+        string destPath = Path.Combine(directory, fileName);
+        if (!File.Exists(destPath))
+        {
+            return destPath;
+        }
+
+        string nameNoExt = Path.GetFileNameWithoutExtension(fileName);
+        string ext = Path.GetExtension(fileName);
+        for (int i = 2; ; i++)
+        {
+            string candidate = Path.Combine(directory, $"{nameNoExt}_{i}{ext}");
+            if (!File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 自下而上删除 <paramref name="root"/> 下的空子目录（不删除 root 本身）。
+    /// </summary>
+    private static void DeleteEmptySubdirectoriesOnly(string root)
+    {
+        root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (!Directory.Exists(root))
+        {
+            return;
+        }
+
+        foreach (string dir in Directory.GetDirectories(root, "*", SearchOption.AllDirectories)
+                     .OrderByDescending(static d => d.Length))
+        {
+            try
+            {
+                if (!Directory.Exists(dir))
+                {
+                    continue;
+                }
+
+                if (Directory.EnumerateFileSystemEntries(dir).Any())
+                {
+                    continue;
+                }
+
+                Directory.Delete(dir, recursive: false);
+            }
+            catch
+            {
+                // 只读或占用时跳过
+            }
         }
     }
 

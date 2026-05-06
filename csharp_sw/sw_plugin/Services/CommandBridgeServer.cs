@@ -6,8 +6,6 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
 using System.Xml.Serialization;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -249,7 +247,7 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
-        /// 在后台线程完成 BOM 采集（避免 UI 线程死锁），再通过主线程上下文更新任务窗格控件。
+        /// 在 SolidWorks 所属的 STA 线程上完成 BOM 采集（COM 对象不可在线程池上调用），再通过主线程上下文更新任务窗格控件。
         /// </summary>
         private BridgeResponse RefreshPartDrawingStatusBridge()
         {
@@ -263,6 +261,8 @@ namespace SolidWorksAddinStudy
             ModelDoc2? asmModel = null;
             string assemblyPath = "";
             string? gateError = null;
+            List<TaskPaneBomPartRow>? rows = null;
+            Exception? collectEx = null;
 
             mainContext.Send(
                 _ =>
@@ -298,10 +298,14 @@ namespace SolidWorksAddinStudy
 
                         asmModel = doc;
                         assemblyPath = p;
+
+                        rows = asm2bom.CollectPartRowsForTaskPaneAsync(swAppInstance, asmModel)
+                            .GetAwaiter()
+                            .GetResult();
                     }
                     catch (Exception ex)
                     {
-                        gateError = ex.Message;
+                        collectEx = ex;
                     }
                 },
                 null);
@@ -311,21 +315,14 @@ namespace SolidWorksAddinStudy
                 return BridgeResponse.Fail(gateError);
             }
 
+            if (collectEx != null)
+            {
+                return BridgeResponse.Fail($"采集 BOM 失败: {collectEx.Message}");
+            }
+
             if (swAppInstance == null || asmModel == null || string.IsNullOrWhiteSpace(assemblyPath))
             {
                 return BridgeResponse.Fail("无法获取当前装配体");
-            }
-
-            List<TaskPaneBomPartRow>? rows;
-            try
-            {
-                rows = Task.Run(async () => await asm2bom.CollectPartRowsForTaskPaneAsync(swAppInstance, asmModel))
-                    .GetAwaiter()
-                    .GetResult();
-            }
-            catch (Exception ex)
-            {
-                return BridgeResponse.Fail($"采集 BOM 失败: {ex.Message}");
             }
 
             if (rows == null)
@@ -1354,6 +1351,11 @@ namespace SolidWorksAddinStudy
             value = text.Substring(idx + 1).Trim();
         }
 
+        /// <summary>
+        /// 将桥接命令封送到 SolidWorks/WinForms 的 STA 主上下文。
+        /// 使用 <see cref="SynchronizationContext.Send"/>（等价于控件线程上的同步 Invoke），避免 Post+Wait 与消息泵错位；
+        /// 长耗时 COM 仍可能阻塞该线程，见 asm2bom 任务窗格模式下的消息泵送。
+        /// </summary>
         private BridgeResponse RunOnMainThread(Func<BridgeResponse> action)
         {
             var mainContext = GetMainSynchronizationContext();
@@ -1364,28 +1366,20 @@ namespace SolidWorksAddinStudy
 
             BridgeResponse? result = null;
             Exception? dispatchException = null;
-            using var done = new ManualResetEventSlim(false);
 
-            mainContext.Post(_ =>
-            {
-                try
+            mainContext.Send(
+                _ =>
                 {
-                    result = action();
-                }
-                catch (Exception ex)
-                {
-                    dispatchException = ex;
-                }
-                finally
-                {
-                    done.Set();
-                }
-            }, null);
-
-            if (!done.Wait(TimeSpan.FromSeconds(120)))
-            {
-                return BridgeResponse.Fail("命令执行超时");
-            }
+                    try
+                    {
+                        result = action();
+                    }
+                    catch (Exception ex)
+                    {
+                        dispatchException = ex;
+                    }
+                },
+                null);
 
             if (dispatchException != null)
             {
