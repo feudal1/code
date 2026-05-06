@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.IO;
+using System.Windows.Forms;
 
 namespace tools
 {
@@ -105,6 +106,24 @@ namespace tools
                 _lastBomAssemblyFullPath = null;
             }
         }
+
+        /// <summary>
+        /// 宿主已建立 WinForms 消息循环时泵送消息，减轻 STA 长时间不处理队列导致的 ContextSwitchDeadlock (MDA) 与 COM 封送超时。
+        /// </summary>
+        private static void PumpStaMessagesIfHosted()
+        {
+            try
+            {
+                if (Application.MessageLoop)
+                {
+                    Application.DoEvents();
+                }
+            }
+            catch
+            {
+                // 忽略：非 GUI 宿主或 MessageLoop 不可用
+            }
+        }
         
         /// <summary>
         /// 运行BOM导出
@@ -146,7 +165,33 @@ namespace tools
                 }
                 string assemblyDirectory = Path.GetDirectoryName(fullPath) ?? string.Empty;
                 string assemblyFolderName = Path.GetFileName(assemblyDirectory);
-                string outputRootName = string.IsNullOrWhiteSpace(assemblyFolderName) ? "钣金" : $"{assemblyFolderName}钣金";
+
+                string exportType = string.IsNullOrWhiteSpace(pardoc) ? "零件" : pardoc.Trim();
+                bool isAssemblyMode = string.Equals(exportType, "装配体", StringComparison.OrdinalIgnoreCase);
+                bool filterSheetMetal = string.Equals(exportType, "钣金件", StringComparison.OrdinalIgnoreCase);
+                bool filterTube = string.Equals(exportType, "管件", StringComparison.OrdinalIgnoreCase);
+                bool filterPart = string.Equals(exportType, "零件", StringComparison.OrdinalIgnoreCase);
+                bool isValidType = isAssemblyMode || filterSheetMetal || filterTube || filterPart;
+                if (!isValidType)
+                {
+                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件/管件/装配体/零件");
+                    return -1;
+                }
+
+                // 钣金 BOM 与方管 BOM 的产出目录、DWG 预扫根目录与各自分类一致
+                string outputRootName;
+                if (filterSheetMetal)
+                {
+                    outputRootName = string.IsNullOrWhiteSpace(assemblyFolderName) ? "钣金" : $"{assemblyFolderName}钣金";
+                }
+                else if (filterTube)
+                {
+                    outputRootName = string.IsNullOrWhiteSpace(assemblyFolderName) ? "方管" : $"{assemblyFolderName}方管";
+                }
+                else
+                {
+                    outputRootName = string.IsNullOrWhiteSpace(assemblyFolderName) ? "钣金" : $"{assemblyFolderName}钣金";
+                }
 
                 var drawingSearchRoots = new List<string>();
                 string currentDrawingRoot = Path.Combine(assemblyDirectory, outputRootName);
@@ -162,20 +207,9 @@ namespace tools
                 tableTemplate = "C:\\Program Files\\SOLIDWORKS Corp\\SOLIDWORKS\\lang\\chinese-simplified\\bom-standard.sldbomtbt";
                 
                 string Configuration = swApp.GetActiveConfigurationName(swModel.GetPathName());
-                string exportType = string.IsNullOrWhiteSpace(pardoc) ? "零件" : pardoc.Trim();
-                bool isAssemblyMode = string.Equals(exportType, "装配体", StringComparison.OrdinalIgnoreCase);
-                bool filterSheetMetal = string.Equals(exportType, "钣金件", StringComparison.OrdinalIgnoreCase);
-                bool filterTube = string.Equals(exportType, "管件", StringComparison.OrdinalIgnoreCase);
-                bool filterPart = string.Equals(exportType, "零件", StringComparison.OrdinalIgnoreCase);
-                bool isValidType = isAssemblyMode || filterSheetMetal || filterTube || filterPart;
                 List<string> suspectedUnconvertedSheetMetalParts = new List<string>();
                 int materialPropWriteCount = 0;
                 int quantityPropWriteCount = 0;
-                if (!isValidType)
-                {
-                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件/管件/装配体/零件");
-                    return -1;
-                }
 
                 // 根据导出类型选择 BOM 类型
                 bool DetailedCutList=false;
@@ -205,18 +239,22 @@ namespace tools
                     return -1;
                 }
 
+                PumpStaMessagesIfHosted();
+
                 // 获取 BOM 表注释信息
                 swTableAnnotation = (TableAnnotation)swBOMAnnotation;
                 var swBOMAnnotation2 = swBOMAnnotation;
                 var colunmname = swTableAnnotation.GetColumnTitle2(2, false);
                 var deleteresult=swTableAnnotation.DeleteColumn2(2, false);
                 swModel.EditRebuild3();
+                PumpStaMessagesIfHosted();
                 Console.WriteLine($"deleteresult:{deleteresult},colunmname{colunmname}");
                 swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After,2,"规格尺寸",(int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                 swTableAnnotation.SetColumnTitle(2,"单套数量");
                 swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After,3,"类别",(int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                 swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After,4,"是否出图",(int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                 swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After,5,"总数",(int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                PumpStaMessagesIfHosted();
                 var count = swTableAnnotation.RowCount;
    
                 // 获取零件文档 - 使用 GetComponents 方法遍历所有组件来查找
@@ -232,8 +270,15 @@ namespace tools
                 // 优化：预先构建组件名称到组件的映射字典，避免每次都遍历所有组件
                 Console.WriteLine($"正在构建组件索引，共 {allComponents.Length} 个组件...");
                 Dictionary<string, Component2> componentMap = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
+                int componentLoopIndex = 0;
                 foreach (object compObj in allComponents)
                 {
+                    componentLoopIndex++;
+                    if ((componentLoopIndex & 511) == 0)
+                    {
+                        PumpStaMessagesIfHosted();
+                    }
+
                     Component2 component = (Component2)compObj;
                     string componentName = component.Name2;
                     
@@ -274,9 +319,15 @@ namespace tools
                         continue;
                     }
 
-                    string[] allDwgFiles = Directory.GetFiles(searchRoot, "*.dwg", SearchOption.AllDirectories);
-                    foreach (string dwgFile in allDwgFiles)
+                    int dwgFoundInRoot = 0;
+                    foreach (string dwgFile in Directory.EnumerateFiles(searchRoot, "*.dwg", SearchOption.AllDirectories))
                     {
+                        dwgFoundInRoot++;
+                        if ((dwgFoundInRoot & 511) == 0)
+                        {
+                            PumpStaMessagesIfHosted();
+                        }
+
                         string fileNameWithoutExt = Path.GetFileNameWithoutExtension(dwgFile);
                         // 存储原始名称和清理后的名称
                         dwgFileCache[fileNameWithoutExt] = true;
@@ -285,16 +336,21 @@ namespace tools
                         string cleanName = fileNameWithoutExt.Replace(" ", "").Replace("-", "").Replace("_", "");
                         dwgFileCache[cleanName] = true;
                     }
-                    Console.WriteLine($"预扫描目录: {searchRoot}，新增 {allDwgFiles.Length} 个DWG文件，耗时: {stopwatch.ElapsedMilliseconds}ms");
+                    Console.WriteLine($"预扫描目录: {searchRoot}，新增 {dwgFoundInRoot} 个DWG文件，耗时: {stopwatch.ElapsedMilliseconds}ms");
                 }
                 Console.WriteLine($"预扫描结束，DWG索引共 {dwgFileCache.Count} 条，耗时: {stopwatch.ElapsedMilliseconds}ms");
                 
                 // 正向遍历BOM表行
                 int currentRowCount = count;
                 int asmfactor = 1;
+                PumpStaMessagesIfHosted();
                 for (int i = 1; i <= currentRowCount; i++)
                 {
-                
+                    if ((i & 7) == 0)
+                    {
+                        PumpStaMessagesIfHosted();
+                    }
+
                     var cellText = swTableAnnotation.get_Text(i, 1);
                     if (cellText == null)
                     {
@@ -628,11 +684,20 @@ namespace tools
 
                
                 
-                string excelpath = swModel.GetPathName().Replace("SLDASM", "xlsx");
-                if (filterPart) excelpath = swModel.GetPathName().Replace(".SLDASM", "_part.xlsx");
-                if (filterSheetMetal) excelpath = swModel.GetPathName().Replace(".SLDASM", "_sheetmetal.xlsx");
-                if (filterTube) excelpath = swModel.GetPathName().Replace(".SLDASM", "_tube.xlsx");
-                if (isAssemblyMode) excelpath = swModel.GetPathName().Replace(".SLDASM", "_asm.xlsx");
+                string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
+                string excelFileName = asmBase + ".xlsx";
+                if (filterPart) excelFileName = asmBase + "_part.xlsx";
+                if (filterSheetMetal) excelFileName = asmBase + "_钣金.xlsx";
+                if (filterTube) excelFileName = asmBase + "_方管.xlsx";
+                if (isAssemblyMode) excelFileName = asmBase + "_asm.xlsx";
+
+                string bomExcelDir = assemblyDirectory;
+                if (filterSheetMetal || filterTube)
+                {
+                    bomExcelDir = Path.Combine(assemblyDirectory, outputRootName);
+                    Directory.CreateDirectory(bomExcelDir);
+                }
+                string excelpath = Path.Combine(bomExcelDir, excelFileName);
                 
                 // 只在需要导出Excel时保存
                 if (exportExcel)
