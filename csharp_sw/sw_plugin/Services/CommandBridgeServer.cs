@@ -53,7 +53,7 @@ namespace SolidWorksAddinStudy
         [JsonProperty("boundAssemblyPath")]
         public string BoundAssemblyPath { get; set; } = "";
 
-        /// <summary>选零件用（<c>select_part_drawing_row</c>），与 BOM 第一列一致。</summary>
+        /// <summary>选零件用（<c>select_part_drawing_row</c>），与 BOM 零件名称列一致（与插件导出表中表示零件名的列相同）。</summary>
         [JsonProperty("partName")]
         public string PartName { get; set; } = "";
 
@@ -103,6 +103,14 @@ namespace SolidWorksAddinStudy
         /// <summary>零件出图状态行（<c>refresh_part_drawing_status</c>）。</summary>
         [JsonProperty("partDrawingRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgePartDrawingRow>? PartDrawingRows { get; set; }
+
+        /// <summary>仅读缓存 <c>part_drawing_status_latest.json</c> 时的更新时间（毫秒时间戳）。</summary>
+        [JsonProperty("partDrawingSnapshotUpdatedAt", NullValueHandling = NullValueHandling.Ignore)]
+        public long? PartDrawingSnapshotUpdatedAt { get; set; }
+
+        /// <summary>工程图转 DWG 等成功后：与当前 SLDDRW 主文件名（无扩展名）一致或宽松匹配 BOM 零件名，供 TS 直接标「已出图」。</summary>
+        [JsonProperty("partDrawingMarkDrawnHints", NullValueHandling = NullValueHandling.Ignore)]
+        public List<string>? PartDrawingMarkDrawnHints { get; set; }
 
         [JsonProperty("tools", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeMcpToolInfo>? Tools { get; set; }
@@ -243,103 +251,25 @@ namespace SolidWorksAddinStudy
                 return RefreshPartDrawingStatusBridge();
             }
 
+            if (string.Equals(rawAction, "read_part_drawing_status_latest", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadPartDrawingStatusLatestBridge();
+            }
+
             return RunOnMainThread(() => HandleBridgeRequestCore(request));
         }
 
         /// <summary>
-        /// 在 SolidWorks 所属的 STA 线程上完成 BOM 采集（COM 对象不可在线程池上调用），再通过主线程上下文更新任务窗格控件。
+        /// 仅读取 %AppData%\SolidWorksAddinStudy\part_drawing_status_latest.json，不访问 SolidWorks。
         /// </summary>
-        private BridgeResponse RefreshPartDrawingStatusBridge()
+        private static BridgeResponse ReadPartDrawingStatusLatestBridge()
         {
-            var mainContext = GetMainSynchronizationContext();
-            if (mainContext == null)
+            if (!PartDrawingStatusPublisher.TryReadLatestParts(out string asm, out long updatedAt, out List<PartStatusInfo> parts))
             {
-                return BridgeResponse.Fail("主线程上下文未初始化");
+                return BridgeResponse.Fail("尚无零件出图缓存 JSON，请先在装配体上执行刷新（refresh_part_drawing_status）。");
             }
 
-            SldWorks? swAppInstance = null;
-            ModelDoc2? asmModel = null;
-            string assemblyPath = "";
-            string? gateError = null;
-            List<TaskPaneBomPartRow>? rows = null;
-            Exception? collectEx = null;
-
-            mainContext.Send(
-                _ =>
-                {
-                    try
-                    {
-                        swAppInstance = GetSwApp();
-                        if (swAppInstance == null)
-                        {
-                            gateError = "SolidWorks 未连接";
-                            return;
-                        }
-
-                        ModelDoc2 doc = (ModelDoc2)swAppInstance.ActiveDoc;
-                        if (doc == null)
-                        {
-                            gateError = "没有打开的文档";
-                            return;
-                        }
-
-                        if (doc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-                        {
-                            gateError = "当前文档不是装配体";
-                            return;
-                        }
-
-                        string p = doc.GetPathName()?.Trim() ?? "";
-                        if (string.IsNullOrEmpty(p))
-                        {
-                            gateError = "请先保存装配体文件，以便保存出图状态。";
-                            return;
-                        }
-
-                        asmModel = doc;
-                        assemblyPath = p;
-
-                        rows = asm2bom.CollectPartRowsForTaskPaneAsync(swAppInstance, asmModel)
-                            .GetAwaiter()
-                            .GetResult();
-                    }
-                    catch (Exception ex)
-                    {
-                        collectEx = ex;
-                    }
-                },
-                null);
-
-            if (!string.IsNullOrEmpty(gateError))
-            {
-                return BridgeResponse.Fail(gateError);
-            }
-
-            if (collectEx != null)
-            {
-                return BridgeResponse.Fail($"采集 BOM 失败: {collectEx.Message}");
-            }
-
-            if (swAppInstance == null || asmModel == null || string.IsNullOrWhiteSpace(assemblyPath))
-            {
-                return BridgeResponse.Fail("无法获取当前装配体");
-            }
-
-            if (rows == null)
-            {
-                return BridgeResponse.Fail("采集 BOM 失败（返回为空）");
-            }
-
-            var partInfoList = new List<PartStatusInfo>();
-            foreach (TaskPaneBomPartRow r in rows)
-            {
-                partInfoList.Add(new PartStatusInfo(r.PartName, r.PartType, r.Dimension, r.IsDrawn, r.Quantity, r.PartPath ?? ""));
-            }
-
-            PartStatusProjectStore.MergePersistedDrawn(assemblyPath, partInfoList);
-            string workflowSummary = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
-
-            var bridgeRows = partInfoList
+            List<BridgePartDrawingRow> bridgeRows = parts
                 .Select(p => new BridgePartDrawingRow
                 {
                     PartName = p.PartName ?? "",
@@ -350,7 +280,83 @@ namespace SolidWorksAddinStudy
                 })
                 .ToList();
 
-            PartDrawingStatusPublisher.WriteLatest(assemblyPath, partInfoList);
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = "ok",
+                AssemblyPath = asm,
+                PartDrawingRows = bridgeRows,
+                PartDrawingSnapshotUpdatedAt = updatedAt
+            };
+        }
+
+        /// <summary>
+        /// 在 SolidWorks STA 主线程上调用 <see cref="PartDrawingStatusService"/>；持久化不依赖任务窗格。
+        /// </summary>
+        private BridgeResponse RefreshPartDrawingStatusBridge()
+        {
+            var mainContext = GetMainSynchronizationContext();
+            if (mainContext == null)
+            {
+                return BridgeResponse.Fail("主线程上下文未初始化");
+            }
+
+            PartDrawingRefreshOutcome? outcome = null;
+            Exception? dispatchEx = null;
+
+            mainContext.Send(
+                _ =>
+                {
+                    try
+                    {
+                        SldWorks? app = GetSwApp();
+                        if (app == null)
+                        {
+                            outcome = new PartDrawingRefreshOutcome { ErrorMessage = "SolidWorks 未连接" };
+                            return;
+                        }
+
+                        ModelDoc2 doc = (ModelDoc2)app.ActiveDoc;
+                        if (doc == null)
+                        {
+                            outcome = new PartDrawingRefreshOutcome { ErrorMessage = "没有打开的文档" };
+                            return;
+                        }
+
+                        outcome = PartDrawingStatusService.RefreshFromAssemblyModel(app, doc);
+                    }
+                    catch (Exception ex)
+                    {
+                        dispatchEx = ex;
+                    }
+                },
+                null);
+
+            if (dispatchEx != null)
+            {
+                return BridgeResponse.Fail($"刷新失败: {dispatchEx.Message}");
+            }
+
+            if (outcome == null)
+            {
+                return BridgeResponse.Fail("刷新失败：无结果");
+            }
+
+            if (!outcome.Ok)
+            {
+                return BridgeResponse.Fail(outcome.ErrorMessage);
+            }
+
+            var bridgeRows = outcome.Parts
+                .Select(p => new BridgePartDrawingRow
+                {
+                    PartName = p.PartName ?? "",
+                    PartType = p.PartType ?? "",
+                    Dimension = p.Dimension ?? "",
+                    IsDrawn = p.IsDrawn ?? "",
+                    Quantity = p.Quantity ?? ""
+                })
+                .ToList();
 
             mainContext.Post(
                 _ =>
@@ -358,7 +364,7 @@ namespace SolidWorksAddinStudy
                     try
                     {
                         PartStatusControl? c = GetTaskPaneControl();
-                        c?.ApplyExternalRefresh(assemblyPath, partInfoList);
+                        c?.ApplyExternalRefresh(outcome.AssemblyPath, outcome.Parts, persistToDisk: false);
                     }
                     catch (Exception ex)
                     {
@@ -368,16 +374,16 @@ namespace SolidWorksAddinStudy
                 null);
 
             string msg = $"已刷新 {bridgeRows.Count} 条零件出图状态";
-            if (!string.IsNullOrEmpty(workflowSummary))
+            if (!string.IsNullOrEmpty(outcome.WorkflowSummary))
             {
-                msg += $"；{workflowSummary}";
+                msg += $"；{outcome.WorkflowSummary}";
             }
 
             return new BridgeResponse
             {
                 Success = true,
                 Message = msg,
-                AssemblyPath = assemblyPath,
+                AssemblyPath = outcome.AssemblyPath,
                 PartDrawingRows = bridgeRows
             };
         }
@@ -454,6 +460,31 @@ namespace SolidWorksAddinStudy
             }
         }
 
+        private static void AttachConsumedDwgMarkHintsIfAny(BridgeResponse response)
+        {
+            if (response == null || !response.Success)
+            {
+                return;
+            }
+
+            List<string> hints = PartDrawingStatusPublisher.ConsumePendingDwgExportPartNameHints();
+            if (hints.Count > 0)
+            {
+                response.PartDrawingMarkDrawnHints = hints;
+            }
+        }
+
+        private static bool IsDwgExportStatusBridgeCommandName(string commandName)
+        {
+            string n = (commandName ?? string.Empty).Trim().ToLowerInvariant();
+            return n == "drw2dwg" || n == "opendwg" || n == "asm_all_drw2dwg";
+        }
+
+        private static bool IsDwgExportStatusBridgeCommandId(int commandId)
+        {
+            return commandId == 1003 || commandId == 1006 || commandId == 1019;
+        }
+
         private BridgeResponse HandleBridgeRequestCore(BridgeRequest request)
         {
             if (request == null || string.IsNullOrWhiteSpace(request.Action))
@@ -486,10 +517,25 @@ namespace SolidWorksAddinStudy
                         return BridgeResponse.Fail("commandName 不能为空");
                     }
 
-                    bool ok = ExecuteCommandByName(request.CommandName.Trim());
-                    return ok
-                        ? BridgeResponse.Ok($"已执行命令: {request.CommandName}")
-                        : BridgeResponse.Fail($"未找到命令: {request.CommandName}");
+                    string cmdLine = request.CommandName.Trim();
+                    if (IsDwgExportStatusBridgeCommandName(cmdLine))
+                    {
+                        PartDrawingStatusPublisher.ConsumePendingDwgExportPartNameHints();
+                    }
+
+                    bool ok = ExecuteCommandByName(cmdLine);
+                    if (!ok)
+                    {
+                        return BridgeResponse.Fail($"未找到命令: {request.CommandName}");
+                    }
+
+                    BridgeResponse okResp = BridgeResponse.Ok($"已执行命令: {request.CommandName}");
+                    if (IsDwgExportStatusBridgeCommandName(cmdLine))
+                    {
+                        AttachConsumedDwgMarkHintsIfAny(okResp);
+                    }
+
+                    return okResp;
                 case "create_variant":
                     {
                         if (string.IsNullOrWhiteSpace(request.VariantName))
@@ -543,6 +589,8 @@ namespace SolidWorksAddinStudy
                 case "refresh_part_drawing_status":
                 case "refresh_model_and_workflow":
                     return RefreshPartDrawingStatusBridge();
+                case "read_part_drawing_status_latest":
+                    return ReadPartDrawingStatusLatestBridge();
                 case "select_part_drawing_row":
                     return SelectPartDrawingRowBridge(request);
                 case "list_tools":
@@ -650,6 +698,11 @@ namespace SolidWorksAddinStudy
                 return RefreshPartDrawingStatusBridge();
             }
 
+            if (string.Equals(actionName, "read_part_drawing_status_latest", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadPartDrawingStatusLatestBridge();
+            }
+
             if (string.Equals(actionName, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase))
             {
                 string pn = (request.Argument ?? request.PartName ?? string.Empty).Trim();
@@ -673,10 +726,21 @@ namespace SolidWorksAddinStudy
             }
 
             // 回退：把 actionName 当作命令名执行（支持 Name / LocalizedName）
+            if (IsDwgExportStatusBridgeCommandName(actionName))
+            {
+                PartDrawingStatusPublisher.ConsumePendingDwgExportPartNameHints();
+            }
+
             bool commandOk = ExecuteCommandByName(actionName);
             if (commandOk)
             {
-                return BridgeResponse.Ok($"已执行命令: {actionName}");
+                BridgeResponse okResp = BridgeResponse.Ok($"已执行命令: {actionName}");
+                if (IsDwgExportStatusBridgeCommandName(actionName))
+                {
+                    AttachConsumedDwgMarkHintsIfAny(okResp);
+                }
+
+                return okResp;
             }
 
             return BridgeResponse.Fail($"未找到可执行动作: {actionName}");
@@ -771,6 +835,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "refresh_model_and_workflow",
                     Description = "与 refresh_part_drawing_status 相同：刷新出图状态并写流程 work_projects.xml"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "read_part_drawing_status_latest",
+                    Description = "仅读 %AppData% 下 part_drawing_status_latest.json（不访问 SolidWorks；响应当前列表与时间戳）"
                 },
                 new BridgeActionInfo
                 {
@@ -1027,6 +1096,13 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "read_part_drawing_status_latest",
+                    Description = "只读 part_drawing_status_latest.json，不打开 SolidWorks",
+                    InputSchema = McpNoArgsSchema("")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "select_part_drawing_row",
                     Description = "在已打开装配体中选中与 BOM 名称匹配的零件实例（Electron 零件出图表联动）",
                     InputSchema = McpObjectSchema(
@@ -1065,12 +1141,23 @@ namespace SolidWorksAddinStudy
                 && name.StartsWith("sw_cmd_", StringComparison.OrdinalIgnoreCase)
                 && int.TryParse(name.Substring("sw_cmd_".Length), out int cmdId))
             {
+                if (IsDwgExportStatusBridgeCommandId(cmdId))
+                {
+                    PartDrawingStatusPublisher.ConsumePendingDwgExportPartNameHints();
+                }
+
                 if (!TryExecuteCommandById(cmdId, out string err))
                 {
                     return BridgeResponse.Fail(err);
                 }
 
-                return BridgeResponse.Ok($"已执行 {name}");
+                BridgeResponse toolOk = BridgeResponse.Ok($"已执行 {name}");
+                if (IsDwgExportStatusBridgeCommandId(cmdId))
+                {
+                    AttachConsumedDwgMarkHintsIfAny(toolOk);
+                }
+
+                return WithSwChatToolLog(name, toolOk);
             }
 
             string lower = name.ToLowerInvariant();
@@ -1176,6 +1263,8 @@ namespace SolidWorksAddinStudy
                 case "refresh_part_drawing_status":
                 case "refresh_model_and_workflow":
                     return WithSwChatToolLog(name, RefreshPartDrawingStatusBridge());
+                case "read_part_drawing_status_latest":
+                    return WithSwChatToolLog(name, ReadPartDrawingStatusLatestBridge());
                 case "select_part_drawing_row":
                 {
                     string pn = (

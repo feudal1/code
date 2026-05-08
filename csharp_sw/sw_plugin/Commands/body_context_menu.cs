@@ -10,7 +10,7 @@ using tools;
 namespace SolidWorksAddinStudy
 {
     /// <summary>
-    /// 右键菜单管理器 - 使用 AddMenuPopupItem4 为 FeatureManager 设计树中的实体添加右键菜单
+    /// 原右键菜单回调入口（<c>AddMenuPopupItem2</c> 已停用）；逻辑仍可由 TS 经 HTTP 桥按名称调用。
     /// </summary>
   public partial class AddinStudy 
 {
@@ -85,6 +85,7 @@ namespace SolidWorksAddinStudy
                       $"K因子检查发现 {checkResult.ErrorCount} 个错误，请先处理后再出图。",
                       (int)swMessageBoxIcon_e.swMbWarning,
                       (int)swMessageBoxBtn_e.swMbOk);
+                  return;
               }
               New_drw.run(swApp, targetPart);
           }
@@ -775,67 +776,6 @@ namespace SolidWorksAddinStudy
                return (null, null);
            }
        }
-
-   
-
-
-        /// <summary>
-        /// 初始化实体右键菜单
-        /// </summary>
-        public void PopupMenuInitialize()
-        {
-            try
-            {
-                if (swApp == null || iCmdMgr == null)
-                {
-                    Debug.WriteLine("SolidWorks 未初始化");
-                    return;
-                }
-
-                RegisterContextMenuForCommonSelections("new_drw", "new_drawing_from_part");
-                RegisterContextMenuForCommonSelections("new_drw_cnc", "new_drw_cnc_menu");
-                RegisterContextMenuForCommonSelections("export_step", "export_selected_to_step");
-                RegisterContextMenuForCommonSelections("check_k_factor", "check_k_factor");
-                RegisterContextMenuForCommonSelections("修正折弯K", "fix_bends_kcheck_menu");
-                RegisterContextMenuForCommonSelections("modify_equations", "modify_equations");
-                RegisterContextMenuForCommonSelections("标注当前零件为方管", "mark_square_tube");
-                RegisterContextMenuForCommonSelections("从拓扑库删除当前零件", "mark_part_for_deletion");
-
-                      
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[实体右键菜单] 初始化失败：{ex.Message}");
-            }
-        }
-
-        private void RegisterContextMenuForCommonSelections(string menuText, string callbackName)
-        {
-            int[] docTypes =
-            {
-                (int)swDocumentTypes_e.swDocPART,
-                (int)swDocumentTypes_e.swDocASSEMBLY
-            };
-
-            int[] selectTypes =
-            {
-                (int)swSelectType_e.swSelFACES,
-                (int)swSelectType_e.swSelSOLIDBODIES,
-                (int)swSelectType_e.swSelCOMPONENTS
-            };
-
-            foreach (int docType in docTypes)
-            {
-                foreach (int selectType in selectTypes)
-                {
-                    swApp.AddMenuPopupItem2(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
-                }
-            }
-        }
-
-      
-
-   
 
        
     }

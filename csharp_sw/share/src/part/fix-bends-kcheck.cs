@@ -85,8 +85,10 @@ public static class fix_bends_kcheck
         || string.Equals(sub.GetTypeName2(), "OneBend", StringComparison.Ordinal)
         || FeatureDefinesOneBendData(sub);
 
+    /// <summary>顶层特征 TypeName2：在此类特征的一层 GetFirstSubFeature 链上枚举 OneBend（含绘制的折弯 SM3dBend）。</summary>
     private static bool IsWorkshopLinearBendParentType(string? parentTypeName2) =>
-        parentTypeName2 is "SMBaseFlange" or "SMMiteredFlange" or "SolidToSheetMetal" or "LPattern" or "EdgeFlange";
+        parentTypeName2 is "SMBaseFlange" or "SMMiteredFlange" or "SolidToSheetMetal" or "LPattern" or "EdgeFlange"
+        or "SM3dBend";
 
     /// <summary>仅一层 GetFirstSubFeature 链（与车间特征读取相同），不递归子特征的子特征。</summary>
     private static void ForEachLinearSubFeature(Feature top, Action<Feature> onSub)
@@ -246,7 +248,7 @@ public static class fix_bends_kcheck
         public int Errors { get; set; }
     }
 
-    /// <summary>修正当前零件：钣金默认仍扫顶层 SheetMetal；折弯 K 检查与车间 <c>特征读取()</c> 一致——顶层 <see cref="ModelDoc2.FirstFeature"/>/<see cref="Feature.GetNextFeature"/>，仅在 SMBaseFlange/SMMiteredFlange/EdgeFlange/SolidToSheetMetal/LPattern 的一层 <see cref="Feature.GetFirstSubFeature"/> 链上枚举 OneBend（含 <see cref="OneBendFeatureData"/> 子特征）。</summary>
+    /// <summary>修正当前零件：钣金默认仍扫顶层 SheetMetal；折弯 K 检查与车间 <c>特征读取()</c> 一致——顶层 <see cref="ModelDoc2.FirstFeature"/>/<see cref="Feature.GetNextFeature"/>，在 SMBaseFlange/SMMiteredFlange/EdgeFlange/SolidToSheetMetal/LPattern/SM3dBend（绘制的折弯）的一层 <see cref="Feature.GetFirstSubFeature"/> 链上枚举 OneBend。</summary>
     public static FixStats Run(SldWorks? swApp, ModelDoc2? swModel)
     {
         var stats = new FixStats();
@@ -342,7 +344,7 @@ public static class fix_bends_kcheck
         int bendsProbed = bendsProbedBox[0];
 
         Console.WriteLine(
-            $"fix_bends_kcheck: 按车间特征读取路径共探测 {bendsProbed} 处折弯（一层子链：OneBend / OneBendFeatureData），静默 K 通过跳过 {stats.BendsSkipped}，入队待写回 {jobs.Count}。");
+            $"fix_bends_kcheck: 按车间特征读取路径共探测 {bendsProbed} 处折弯（一层子链：基体/边线/SM3dBend 等上的 OneBend / OneBendFeatureData），静默 K 通过跳过 {stats.BendsSkipped}，入队待写回 {jobs.Count}。");
 
         foreach (KcheckFixJob job in jobs)
         {

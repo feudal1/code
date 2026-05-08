@@ -241,28 +241,21 @@ namespace SolidWorksAddinStudy
         /// <summary>
         /// 在控件 STA 线程上执行 BOM 采集（SolidWorks COM 禁止在线程池上调用）。
         /// </summary>
-        private async Task RunTaskPaneBomRefreshAsync(SldWorks app, ModelDoc2 model, string assemblyPath, bool fromCommand)
+        private Task RunTaskPaneBomRefreshAsync(SldWorks app, ModelDoc2 model, string _assemblyPath, bool fromCommand)
         {
             try
             {
-                List<TaskPaneBomPartRow>? rows = await asm2bom.CollectPartRowsForTaskPaneAsync(app, model).ConfigureAwait(true);
-                if (rows == null)
+                PartDrawingRefreshOutcome outcome = PartDrawingStatusService.RefreshFromAssemblyModel(app, model);
+
+                if (!outcome.Ok)
                 {
-                    throw new InvalidOperationException("采集失败（装配体或 BOM 插入异常）");
+                    throw new InvalidOperationException(outcome.ErrorMessage);
                 }
 
-                var partInfoList = new List<PartStatusInfo>();
-                foreach (TaskPaneBomPartRow r in rows)
-                {
-                    partInfoList.Add(new PartStatusInfo(r.PartName, r.PartType, r.Dimension, r.IsDrawn, r.Quantity, r.PartPath ?? ""));
-                }
-
-                PartStatusProjectStore.MergePersistedDrawn(assemblyPath, partInfoList);
-                string workflowNote = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
-
-                boundAssemblyPath = assemblyPath;
+                string workflowNote = outcome.WorkflowSummary;
+                boundAssemblyPath = outcome.AssemblyPath;
                 SyncAssemblyPathLabel();
-                LoadFromBomData(partInfoList);
+                LoadFromBomData(outcome.Parts, persistToDisk: false);
                 refreshButton.Enabled = true;
                 infoLabel.Text = $"零件处理状态监控 (共 {partStatusList.Count} 条记录)";
                 if (fromCommand)
@@ -285,6 +278,8 @@ namespace SolidWorksAddinStudy
                 refreshButton.Enabled = true;
                 LogTaskPane(fromCommand ? $"RefreshFromCommand 失败：{ex.Message}" : $"刷新失败：{ex.Message}");
             }
+
+            return Task.CompletedTask;
         }
         
         /// <summary>
@@ -468,7 +463,8 @@ namespace SolidWorksAddinStudy
         /// <summary>
         /// 从 BOM 数据加载零件状态
         /// </summary>
-        public void LoadFromBomData(List<PartStatusInfo> bomData)
+        /// <param name="persistToDisk">为 false 时由 <see cref="PartDrawingStatusService"/> 等已写过快照/JSON，仅更新网格。</param>
+        public void LoadFromBomData(List<PartStatusInfo> bomData, bool persistToDisk = true)
         {
             partStatusList.Clear();
                     
@@ -479,24 +475,33 @@ namespace SolidWorksAddinStudy
 
             RefreshTypeFilterOptions();
             RefreshStatusDisplay();
-            if (!string.IsNullOrWhiteSpace(boundAssemblyPath))
+            if (persistToDisk && !string.IsNullOrWhiteSpace(boundAssemblyPath))
             {
                 PartStatusProjectStore.SaveSnapshot(boundAssemblyPath, partStatusList);
             }
 
-            PublishLatestToAssistant();
+            if (persistToDisk)
+            {
+                PublishLatestToAssistant();
+            }
         }
 
         private void PublishLatestToAssistant()
         {
             try
             {
-                if (string.IsNullOrWhiteSpace(boundAssemblyPath))
+                string asm = boundAssemblyPath?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(asm))
+                {
+                    asm = ResolveAssemblyPathForPersistence();
+                }
+
+                if (string.IsNullOrWhiteSpace(asm))
                 {
                     return;
                 }
 
-                PartDrawingStatusPublisher.WriteLatest(boundAssemblyPath, partStatusList);
+                PartDrawingStatusPublisher.WriteLatest(asm, partStatusList);
             }
             catch (Exception ex)
             {
@@ -504,12 +509,12 @@ namespace SolidWorksAddinStudy
             }
         }
 
-        /// <summary>由命名管道等外部路径刷新 UI（与「刷新数据」结果一致）。</summary>
-        public void ApplyExternalRefresh(string assemblyFullPath, List<PartStatusInfo> mergedParts)
+        /// <summary>由桥接等外部路径刷新 UI（数据已由 <see cref="PartDrawingStatusService"/> 持久化时可传 persistToDisk:false）。</summary>
+        public void ApplyExternalRefresh(string assemblyFullPath, List<PartStatusInfo> mergedParts, bool persistToDisk = true)
         {
             boundAssemblyPath = assemblyFullPath?.Trim() ?? string.Empty;
             SyncAssemblyPathLabel();
-            LoadFromBomData(mergedParts);
+            LoadFromBomData(mergedParts, persistToDisk);
         }
         
         /// <summary>
@@ -520,25 +525,141 @@ namespace SolidWorksAddinStudy
             return partStatusList.Count;
         }
         
-        /// <summary>
-        /// 更新零件的出图状态
-        /// </summary>
-        public void UpdatePartDrawnStatus(string partName, string isDrawn)
+        private static string NormalizePartNameLoose(string name)
         {
-            var part = partStatusList.Find(p => p.PartName == partName);
-            if (part != null)
+            if (string.IsNullOrWhiteSpace(name))
             {
-                part.IsDrawn = isDrawn;
-                if (!string.IsNullOrWhiteSpace(boundAssemblyPath))
+                return string.Empty;
+            }
+
+            return name.Replace(" ", string.Empty).Replace("-", string.Empty).Replace("_", string.Empty);
+        }
+
+        /// <summary>按工程图引用路径 / BOM 名称（含宽松比较）在列表中查找一行。</summary>
+        private PartStatusInfo FindPartStatusRow(string partFilePath, string partNameHint)
+        {
+            string fp = partFilePath?.Trim() ?? string.Empty;
+            string hint = partNameHint?.Trim() ?? string.Empty;
+
+            if (fp.Length > 0)
+            {
+                try
                 {
-                    PartStatusProjectStore.SavePartDrawn(boundAssemblyPath, partName, isDrawn);
-                    PartStatusProjectStore.SaveSnapshot(boundAssemblyPath, partStatusList);
+                    string fpNorm = Path.GetFullPath(fp);
+                    foreach (PartStatusInfo p in partStatusList)
+                    {
+                        string rowPath = p.PartPath?.Trim() ?? string.Empty;
+                        if (rowPath.Length == 0)
+                        {
+                            continue;
+                        }
+
+                        try
+                        {
+                            if (string.Equals(Path.GetFullPath(rowPath), fpNorm, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return p;
+                            }
+                        }
+                        catch
+                        {
+                            if (string.Equals(rowPath, fp, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return p;
+                            }
+                        }
+
+                        string fRow = Path.GetFileName(rowPath);
+                        string fRef = Path.GetFileName(fp);
+                        if (fRow.Length > 0 && string.Equals(fRow, fRef, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return p;
+                        }
+                    }
+                }
+                catch
+                {
+                    // 路径无效时退回名称匹配
+                }
+            }
+
+            foreach (PartStatusInfo p in partStatusList)
+            {
+                if (string.Equals(p.PartName ?? string.Empty, hint, StringComparison.OrdinalIgnoreCase))
+                {
+                    return p;
+                }
+            }
+
+            string looseHint = NormalizePartNameLoose(hint);
+            if (looseHint.Length > 0)
+            {
+                foreach (PartStatusInfo p in partStatusList)
+                {
+                    if (NormalizePartNameLoose(p.PartName ?? string.Empty) == looseHint)
+                    {
+                        return p;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private string ResolveAssemblyPathForPersistence()
+        {
+            if (!string.IsNullOrWhiteSpace(boundAssemblyPath))
+            {
+                return boundAssemblyPath.Trim();
+            }
+
+            string w = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(w))
+            {
+                return w;
+            }
+
+            if (PartStatusProjectStore.TryLoadLatestSnapshot(out string asm, out _) && !string.IsNullOrWhiteSpace(asm))
+            {
+                return asm.Trim();
+            }
+
+            return string.Empty;
+        }
+
+        /// <summary>
+        /// 更新零件的出图状态（<paramref name="partFilePath"/> 为工程图引用文档路径时匹配更可靠）。
+        /// </summary>
+        public void UpdatePartDrawnStatus(string partName, string isDrawn, string partFilePath = null)
+        {
+            PartStatusInfo part = FindPartStatusRow(partFilePath ?? string.Empty, partName);
+            if (part == null)
+            {
+                return;
+            }
+
+            part.IsDrawn = isDrawn;
+            string asm = boundAssemblyPath?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(asm))
+            {
+                asm = ResolveAssemblyPathForPersistence();
+            }
+
+            if (!string.IsNullOrWhiteSpace(asm))
+            {
+                if (string.IsNullOrWhiteSpace(boundAssemblyPath))
+                {
+                    boundAssemblyPath = asm;
+                    SyncAssemblyPathLabel();
                 }
 
-                RefreshStatusDisplay();
-                PublishLatestToAssistant();
-                Debug.WriteLine($"已更新零件 '{partName}' 的出图状态为: {isDrawn}");
+                PartStatusProjectStore.SavePartDrawn(asm, part.PartName, isDrawn);
+                PartStatusProjectStore.SaveSnapshot(asm, partStatusList);
             }
+
+            RefreshStatusDisplay();
+            PublishLatestToAssistant();
+            Debug.WriteLine($"已更新零件 '{part.PartName}' 的出图状态为: {isDrawn}");
         }
         
         /// <summary>

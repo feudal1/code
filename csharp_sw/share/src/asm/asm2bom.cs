@@ -42,6 +42,254 @@ namespace tools
         /// <summary>最近一次写入 <see cref="_lastBomParts"/> 的装配体完整路径（任务窗格采集模式不会更新此项）。</summary>
         private static string? _lastBomAssemblyFullPath;
 
+        /// <summary>
+        /// 删「说明」等列后，在零件号后依次插入 4 列；标准模板「数量」列保留在表最右侧。列索引由 <see cref="ResolveBomColumnIndicesFromTitles"/> 按标题解析。
+        /// </summary>
+        private const int BomColPartName = 0;
+        /// <summary>无「单套数量」列时，数量读写在标准「数量」列，删说明/项目号并插入 4 列后典型为索引 5。</summary>
+        private const int BomColQty = 5;
+        private const int BomColDimension = 1;
+        private const int BomColCategory = 2;
+        private const int BomColDrawn = 3;
+
+        /// <summary>横向扫描 BOM 表列标题时的上限（SolidWorks 返回无效列索引时会抛异常，用 continue 跳过而非 break）。</summary>
+        private const int BomTableMaxColumnScan = 64;
+
+        /// <summary>BOM 数据列索引（按 <see cref="GetColumnTitle2"/> 解析）；与删「说明」后插入列逻辑无关的模板可在前面增加「文档预览」「项目号」等列。</summary>
+        private readonly struct BomColumnIndices
+        {
+            public readonly int PartName;
+            /// <summary>数量读写的列（标准「数量」列，与插入的「规格尺寸」等并列时由标题解析）。</summary>
+            public readonly int Qty;
+            /// <summary>第二处「数量」列（极少见）；无「单套数量」时一般为 -1。</summary>
+            public readonly int QtyFallbackRead;
+            public readonly int Dimension;
+            public readonly int Category;
+            public readonly int Drawn;
+            /// <summary>解析到「规格尺寸」列标题时为 true；未找到则不写入尺寸以免写到错误列。</summary>
+            public readonly bool HasDimensionColumn;
+
+            public BomColumnIndices(int partName, int qty, int qtyFallbackRead, int dimension, int category, int drawn, bool hasDimensionColumn)
+            {
+                PartName = partName;
+                Qty = qty;
+                QtyFallbackRead = qtyFallbackRead;
+                Dimension = dimension;
+                Category = category;
+                Drawn = drawn;
+                HasDimensionColumn = hasDimensionColumn;
+            }
+        }
+
+        private static bool IsBomPartNameColumnTitle(string n)
+        {
+            return string.Equals(n, "零件号", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "PART NUMBER", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "PART NO", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "PART NO.", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "零件名称", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "名称", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "NAME", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>按标题未认出零件名列时：跳过数量类与插件固定列，取第一个疑似零件名称列（隐藏列后勿默认用索引 0）。</summary>
+        private static int GuessBomPartNameColumnIndexFromTitles(TableAnnotation table)
+        {
+            for (int c = 0; c < BomTableMaxColumnScan; c++)
+            {
+                try
+                {
+                    string raw = table.GetColumnTitle2(c, false);
+                    if (string.IsNullOrEmpty(raw))
+                    {
+                        continue;
+                    }
+
+                    string n = NormalizeBomColumnTitleForMatch(raw);
+                    if (string.IsNullOrEmpty(n))
+                    {
+                        continue;
+                    }
+
+                    if (IsBomTotalQtyColumnTitle(n) || IsBomQtyPerSetColumnTitle(n))
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(n, "规格尺寸", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "类别", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "是否出图", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "总数", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    return c;
+                }
+                catch
+                {
+                    continue;
+                }
+            }
+
+            return -1;
+        }
+
+        /// <summary>「单套数量」——常与装配/BOM 规则联动，部分模板由「数量」派生。</summary>
+        private static bool IsBomQtyPerSetColumnTitle(string n)
+        {
+            return string.Equals(n, "单套数量", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>标准模板「数量」列标题（不含「总数」）。未插入「单套数量」时即数量主列。</summary>
+        private static bool IsBomTotalQtyColumnTitle(string n)
+        {
+            if (string.Equals(n, "总数", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return string.Equals(n, "数量", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "QUANTITY", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "QTY", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// 数量主列索引：若存在「单套数量」列则优先；否则使用标准「数量」列。
+        /// </summary>
+        private static int ResolveQtyPrimaryColumnIndex(int colQtyPerSet, int colQuantity)
+        {
+            if (colQtyPerSet >= 0)
+            {
+                return colQtyPerSet;
+            }
+
+            if (colQuantity >= 0)
+            {
+                return colQuantity;
+            }
+
+            return BomColQty;
+        }
+
+        /// <summary>根据列标题解析零件名、数量、规格尺寸、类别、是否出图列索引；解析不到的项沿用删列后的默认索引。</summary>
+        private static BomColumnIndices ResolveBomColumnIndicesFromTitles(TableAnnotation table)
+        {
+            int part = BomColPartName;
+            int qty = BomColQty;
+            int dim = BomColDimension;
+            int cat = BomColCategory;
+            int drawn = BomColDrawn;
+
+            int foundPart = -1;
+            int foundQtyPerSet = -1;
+            int foundQuantity = -1;
+            int foundDim = -1;
+            int foundCat = -1;
+            int foundDrawn = -1;
+
+            for (int c = 0; c < BomTableMaxColumnScan; c++)
+            {
+                try
+                {
+                    string raw = table.GetColumnTitle2(c, false);
+                    if (string.IsNullOrEmpty(raw))
+                    {
+                        continue;
+                    }
+
+                    string n = NormalizeBomColumnTitleForMatch(raw);
+                    if (string.IsNullOrEmpty(n))
+                    {
+                        continue;
+                    }
+
+                    if (foundPart < 0 && IsBomPartNameColumnTitle(n))
+                    {
+                        foundPart = c;
+                    }
+
+                    if (foundQtyPerSet < 0 && IsBomQtyPerSetColumnTitle(n))
+                    {
+                        foundQtyPerSet = c;
+                    }
+
+                    if (foundQuantity < 0 && IsBomTotalQtyColumnTitle(n))
+                    {
+                        foundQuantity = c;
+                    }
+
+                    if (foundDim < 0 && string.Equals(n, "规格尺寸", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundDim = c;
+                    }
+
+                    if (foundCat < 0 && string.Equals(n, "类别", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundCat = c;
+                    }
+
+                    if (foundDrawn < 0 && string.Equals(n, "是否出图", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundDrawn = c;
+                    }
+                }
+                catch
+                {
+                    continue;
+                }
+            }
+
+            if (foundPart >= 0)
+            {
+                part = foundPart;
+            }
+            else
+            {
+                int guessed = GuessBomPartNameColumnIndexFromTitles(table);
+                if (guessed >= 0)
+                {
+                    part = guessed;
+                }
+            }
+
+            // 列错乱时「模板数量」可能与零件名列索引冲突，禁止把同一列既当零件名又当数量回退。
+            if (foundQuantity >= 0 && foundQuantity == part)
+            {
+                foundQuantity = -1;
+            }
+
+            if (foundQtyPerSet >= 0 || foundQuantity >= 0)
+            {
+                qty = ResolveQtyPrimaryColumnIndex(foundQtyPerSet, foundQuantity);
+            }
+
+            int qtyFallbackRead = -1;
+            if (foundQuantity >= 0 && foundQuantity != qty && foundQuantity != part)
+            {
+                qtyFallbackRead = foundQuantity;
+            }
+
+            bool hasDim = foundDim >= 0;
+            if (hasDim)
+            {
+                dim = foundDim;
+            }
+
+            if (foundCat >= 0)
+            {
+                cat = foundCat;
+            }
+
+            if (foundDrawn >= 0)
+            {
+                drawn = foundDrawn;
+            }
+
+            Console.WriteLine($"BOM 列索引（0 起始，按列标题解析）: 零件号={part}, 数量列={qty}{(qtyFallbackRead >= 0 ? $", 数量读数回退列={qtyFallbackRead}" : "")}, 规格尺寸={(hasDim ? dim.ToString() : "未找到")}, 类别={cat}, 是否出图={drawn}");
+            return new BomColumnIndices(part, qty, qtyFallbackRead, dim, cat, drawn, hasDim);
+        }
+
         public static bool HasGeneratedPartList()
         {
             lock (_bomCacheLock)
@@ -244,17 +492,18 @@ namespace tools
                 // 获取 BOM 表注释信息
                 swTableAnnotation = (TableAnnotation)swBOMAnnotation;
                 var swBOMAnnotation2 = swBOMAnnotation;
-                var colunmname = swTableAnnotation.GetColumnTitle2(2, false);
-                var deleteresult=swTableAnnotation.DeleteColumn2(2, false);
-                swModel.EditRebuild3();
+                TryDeleteBomDescriptionColumn(swTableAnnotation, swModel);
+                // 标准模板每次插入都会带「项目号」；仅删「说明」不会去掉该项，故紧跟删除项目号列。
+                TryDeleteBomItemNumberColumn(swTableAnnotation, swModel);
+                // 在零件号列后依次插入自定义列；不再插入「单套数量」，数量直接使用 SolidWorks 模板自带的「数量」列（位于最右侧）。
+                const int afterPart = 1;
+                swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart, "规格尺寸", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 1, "类别", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 2, "是否出图", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 3, "总数", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                 PumpStaMessagesIfHosted();
-                Console.WriteLine($"deleteresult:{deleteresult},colunmname{colunmname}");
-                swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After,2,"规格尺寸",(int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
-                swTableAnnotation.SetColumnTitle(2,"单套数量");
-                swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After,3,"类别",(int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
-                swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After,4,"是否出图",(int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
-                swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After,5,"总数",(int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
-                PumpStaMessagesIfHosted();
+
+                BomColumnIndices bomCols = ResolveBomColumnIndicesFromTitles(swTableAnnotation);
                 var count = swTableAnnotation.RowCount;
    
                 // 获取零件文档 - 使用 GetComponents 方法遍历所有组件来查找
@@ -351,14 +600,19 @@ namespace tools
                         PumpStaMessagesIfHosted();
                     }
 
-                    var cellText = swTableAnnotation.get_Text(i, 1);
+                    var cellText = swTableAnnotation.get_Text(i, bomCols.PartName);
                     if (cellText == null)
                     {
-                        Console.WriteLine($"警告：第 {i} 行第 1 列的单元格为空，跳过。");
+                        Console.WriteLine($"警告：第 {i} 行列索引 {bomCols.PartName}（0 起始，零件名）单元格为空，跳过。");
                         continue;
                     }
                     var partname = cellText.Trim();
-                    swTableAnnotation.set_Text(i, 1, partname.Replace("=", ""));
+                    if (IsLikelyBomHeaderTitleCell(partname))
+                    {
+                        continue;
+                    }
+
+                    swTableAnnotation.set_Text(i, bomCols.PartName, partname.Replace("=", ""));
                     Debug.WriteLine($"partname:{partname}");
 
 
@@ -379,22 +633,27 @@ namespace tools
          
                         if (dwgExists)
                         {
-                            swTableAnnotation.set_Text(i, 5, "已出图");
+                            swTableAnnotation.set_Text(i, bomCols.Drawn, "已出图");
                         }
-                        // 安全地获取并解析数量值
-                        string itemCountText = swTableAnnotation.get_Text(i, 2);
+                        // 数量：写入标准「数量」列（解析得到的 qty）；若另有第二数量列则回退读数
+                        string itemCountText = swTableAnnotation.get_Text(i, bomCols.Qty)?.Trim() ?? "";
+                        if (string.IsNullOrEmpty(itemCountText) && bomCols.QtyFallbackRead >= 0)
+                        {
+                            itemCountText = swTableAnnotation.get_Text(i, bomCols.QtyFallbackRead)?.Trim() ?? "";
+                        }
+
                         int itemcount = 0;
                         if (!string.IsNullOrEmpty(itemCountText))
                         {
                             if (!int.TryParse(itemCountText, out itemcount))
                             {
-                                Console.WriteLine($"警告：{partname}第 {i} 行第 2 列的数量值 '{itemCountText}' 无法转换为整数，使用默认值 0。");
+                                Console.WriteLine($"警告：{partname}第 {i} 行数量列'{itemCountText}' 无法转换为整数，使用默认值 0。");
                                 itemcount = 0;
                             }
                         }
                         else
                         {
-                            Console.WriteLine($"警告：第 {i} 行第 2 列的数量值为空，使用默认值 0。");
+                            Console.WriteLine($"警告：第 {i} 行数量列及回退列为空，使用默认值 0。");
                         }
                  
     
@@ -416,6 +675,25 @@ namespace tools
                                 targetComponent = foundComponent;
                                 ModelDoc2 partDoc = (ModelDoc2)targetComponent.GetModelDoc2();
                                 int rowDocType = partDoc?.GetType() ?? -1;
+
+                                // 预扫 DWG 仅在装配体侧「outputRootName」目录下，与 drw2dwg 写入的「模型目录\钣金\…」常不一致；此处按 DwgOutputPaths 再判一次
+                                if (!dwgExists && partDoc != null)
+                                {
+                                    try
+                                    {
+                                        string modelPath = partDoc.GetPathName();
+                                        if (!string.IsNullOrEmpty(modelPath)
+                                            && DwgOutputPaths.ExportedDrawingDwgExists(modelPath, partDoc))
+                                        {
+                                            dwgExists = true;
+                                            swTableAnnotation.set_Text(i, bomCols.Drawn, "已出图");
+                                        }
+                                    }
+                                    catch (Exception dwgEx)
+                                    {
+                                        Debug.WriteLine($"DWG 路径校验({partname}): {dwgEx.Message}");
+                                    }
+                                }
 
                                 // 装配体模式时，只保留该行对应组件文档类型为装配体的行
                                 if (isAssemblyMode && rowDocType != (int)swDocumentTypes_e.swDocASSEMBLY)
@@ -635,11 +913,15 @@ namespace tools
                                     // 优化4: 批量设置表格文本，减少COM调用
                                     List<(int row, int col, string text)> pendingUpdates = new List<(int, int, string)>();
                                     
-                                    pendingUpdates.Add((i, 3, dimensionStr));
-                                    pendingUpdates.Add((i, 4, categoryStr));
+                                    if (bomCols.HasDimensionColumn)
+                                    {
+                                        pendingUpdates.Add((i, bomCols.Dimension, dimensionStr));
+                                    }
+
+                                    pendingUpdates.Add((i, bomCols.Category, categoryStr));
                                 
                                     itemcount = itemcount*asmfactor;
-                                    pendingUpdates.Add((i, 2, itemcount.ToString()));
+                                    pendingUpdates.Add((i, bomCols.Qty, itemcount.ToString()));
                                     
                                     if (!taskPaneCollectionMode || writePartCustomPropertiesInTaskPaneMode)
                                     {
@@ -698,7 +980,7 @@ namespace tools
                     Directory.CreateDirectory(bomExcelDir);
                 }
                 string excelpath = Path.Combine(bomExcelDir, excelFileName);
-                
+
                 // 只在需要导出Excel时保存
                 if (exportExcel)
                 {
@@ -919,20 +1201,288 @@ namespace tools
             return string.IsNullOrWhiteSpace(title) ? string.Empty : $"title:{title}";
         }
 
+        private static string NormalizeBomColumnTitleForMatch(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return string.Empty;
+            }
+
+            bool inTag = false;
+            var sb = new System.Text.StringBuilder(raw.Length);
+            foreach (char ch in raw)
+            {
+                if (ch == '<')
+                {
+                    inTag = true;
+                }
+                else if (ch == '>')
+                {
+                    inTag = false;
+                }
+                else if (!inTag)
+                {
+                    sb.Append(ch);
+                }
+            }
+
+            string s = sb.ToString();
+            s = s.Replace('\u00A0', ' ').Replace('\u3000', ' ');
+            while (s.Contains("  "))
+            {
+                s = s.Replace("  ", " ");
+            }
+
+            return s.Trim();
+        }
+
+        /// <summary>仅匹配「说明」列标题（英文 DESCRIPTION），不误认「名称」「零件号」等。</summary>
+        private static bool IsDescriptionColumnTitleNormalized(string normalizedTitle)
+        {
+            if (string.IsNullOrEmpty(normalizedTitle))
+            {
+                return false;
+            }
+
+            string t = normalizedTitle.Trim();
+            if (string.Equals(t, "名称", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            return string.Equals(t, "说明", StringComparison.Ordinal)
+                || string.Equals(t, "DESCRIPTION", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>装配体 BOM 模板自带的「项目号 / ITEM NO」列（非零件号）。</summary>
+        private static bool IsItemNumberColumnTitleNormalized(string normalizedTitle)
+        {
+            if (string.IsNullOrEmpty(normalizedTitle))
+            {
+                return false;
+            }
+
+            string t = normalizedTitle.Trim();
+            return string.Equals(t, "项目号", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "ITEM NO.", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "ITEM NO", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "ITEM NUMBER", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>查找标题为「项目号」等序号列（0 起始）；找不到返回 -1。</summary>
+        private static int FindItemNumberColumnIndex0Based(TableAnnotation table)
+        {
+            for (int c = 0; c < BomTableMaxColumnScan; c++)
+            {
+                try
+                {
+                    string raw = table.GetColumnTitle2(c, false);
+                    if (string.IsNullOrEmpty(raw))
+                    {
+                        continue;
+                    }
+
+                    string n = NormalizeBomColumnTitleForMatch(raw);
+                    if (IsItemNumberColumnTitleNormalized(n))
+                    {
+                        return c;
+                    }
+                }
+                catch
+                {
+                    continue;
+                }
+            }
+
+            return -1;
+        }
+
+        /// <summary>按列标题删除「项目号」列；每次插入 BOM 都会从模板带出该列，故需在导出流程中显式删除。</summary>
+        public static bool TryDeleteBomItemNumberColumn(TableAnnotation swTableAnnotation, ModelDoc2 swModel)
+        {
+            int idx = FindItemNumberColumnIndex0Based(swTableAnnotation);
+            if (idx < 0)
+            {
+                Console.WriteLine("提示：未找到标题为「项目号」的列，跳过删列。");
+                return false;
+            }
+
+            string title = swTableAnnotation.GetColumnTitle2(idx, false) ?? "";
+            LogBomTableAllColumns(swTableAnnotation, "删「项目号」列前");
+            bool ok = swTableAnnotation.DeleteColumn2(idx, false);
+            // 不 EditRebuild3：避免重建后模板「数量」列再次出现。
+            PumpStaMessagesIfHosted();
+            Console.WriteLine($"删「项目号」列: index={idx}, title={title}, result={ok}");
+            LogBomTableAllColumns(swTableAnnotation, "删「项目号」列后");
+            return ok;
+        }
+
+        /// <summary>调试：打印 BOM 列（删列时对照）。默认只列「有标题 / Hidden / 宽度≠0 / 读取出错」的索引；末尾一行汇总「索引→规范化标题」。</summary>
+        private static void LogBomTableAllColumns(TableAnnotation table, string phaseNote)
+        {
+            Console.WriteLine($"--- BOM 列 [{phaseNote}]（扫描 0..{BomTableMaxColumnScan - 1}，空占位槽不逐行打印）---");
+            var summaryPairs = new List<string>();
+            int placeholderSlots = 0;
+
+            for (int c = 0; c < BomTableMaxColumnScan; c++)
+            {
+                try
+                {
+                    string raw = table.GetColumnTitle2(c, false) ?? "";
+                    bool hidden = false;
+                    try
+                    {
+                        hidden = table.ColumnHidden[c];
+                    }
+                    catch
+                    {
+                    }
+
+                    double w = 0;
+                    bool gotW = false;
+                    try
+                    {
+                        w = table.GetColumnWidth(c);
+                        gotW = true;
+                    }
+                    catch
+                    {
+                    }
+
+                    bool hasTitle = !string.IsNullOrWhiteSpace(raw);
+                    bool wideEnough = gotW && Math.Abs(w) > 1e-15;
+                    bool interesting = hasTitle || hidden || wideEnough;
+
+                    if (hasTitle)
+                    {
+                        string n = NormalizeBomColumnTitleForMatch(raw);
+                        summaryPairs.Add($"{c}→{(string.IsNullOrEmpty(n) ? "?" : n)}");
+                    }
+
+                    if (!interesting)
+                    {
+                        placeholderSlots++;
+                        continue;
+                    }
+
+                    string norm = hasTitle ? NormalizeBomColumnTitleForMatch(raw) : "";
+                    string titleDisp = hasTitle ? raw.Replace("\r", " ").Replace("\n", " ") : "(无标题)";
+                    string normDisp = string.IsNullOrEmpty(norm) ? "-" : norm;
+                    string widthStr = gotW ? w.ToString(System.Globalization.CultureInfo.InvariantCulture) : "?";
+                    Console.WriteLine($"  [{c,2}] title={titleDisp} norm=<{normDisp}> Hidden={hidden} Width={widthStr}");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"  [{c,2}] 读取失败: {ex.Message}");
+                }
+            }
+
+            if (summaryPairs.Count > 0)
+            {
+                Console.WriteLine($"  索引→norm标题: {string.Join(", ", summaryPairs)}");
+            }
+
+            if (placeholderSlots > 0)
+            {
+                Console.WriteLine($"  （省略 {placeholderSlots} 个占位索引：无标题且宽度为 0）");
+            }
+
+            Console.WriteLine("--- BOM 列 结束 ---");
+        }
+
+        /// <summary>历史 API：曾尝试删除/抑制模板「数量」列；当前流程保留该列并直接写入件数，此方法恒为 no-op。</summary>
+        public static bool TryDeleteBomSwDefaultQuantityColumn(TableAnnotation swTableAnnotation, ModelDoc2 swModel)
+        {
+            return false;
+        }
+
+        /// <summary>查找标题为「说明」的列（0 起始）；找不到返回 -1。</summary>
+        private static int FindDescriptionColumnIndex0Based(TableAnnotation table)
+        {
+            for (int c = 0; c < BomTableMaxColumnScan; c++)
+            {
+                try
+                {
+                    string raw = table.GetColumnTitle2(c, false);
+                    if (string.IsNullOrEmpty(raw))
+                    {
+                        continue;
+                    }
+
+                    string n = NormalizeBomColumnTitleForMatch(raw);
+                    if (IsDescriptionColumnTitleNormalized(n))
+                    {
+                        return c;
+                    }
+                }
+                catch
+                {
+                    continue;
+                }
+            }
+
+            return -1;
+        }
+
+        /// <summary>按列标题删除「说明」列；不误删「名称」。无「说明」列则跳过。</summary>
+        public static bool TryDeleteBomDescriptionColumn(TableAnnotation swTableAnnotation, ModelDoc2 swModel)
+        {
+            int idx = FindDescriptionColumnIndex0Based(swTableAnnotation);
+            if (idx < 0)
+            {
+                Console.WriteLine("提示：未找到标题为「说明」的列，跳过删列（保留名称等列）。");
+                return false;
+            }
+
+            string title = swTableAnnotation.GetColumnTitle2(idx, false) ?? "";
+            LogBomTableAllColumns(swTableAnnotation, "删「说明」列前");
+            bool ok = swTableAnnotation.DeleteColumn2(idx, false);
+            // 不 EditRebuild3：整模重建会把标准 BOM 模板「数量」列再次对齐出来。
+            PumpStaMessagesIfHosted();
+            Console.WriteLine($"删「说明」列: index={idx}, title={title}, result={ok}");
+            LogBomTableAllColumns(swTableAnnotation, "删「说明」列后");
+            return ok;
+        }
+
+        static bool IsLikelyBomHeaderTitleCell(string partColumnText)
+        {
+            if (string.IsNullOrWhiteSpace(partColumnText))
+            {
+                return false;
+            }
+
+            string t = partColumnText.Trim();
+            return string.Equals(t, "零件号", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "PART NUMBER", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "零件名称", StringComparison.OrdinalIgnoreCase);
+        }
+
         /// <summary>从 BOM 表提取任务窗格用零件行（不触发任务窗格 UI）。</summary>
         static private List<TaskPaneBomPartRow> ExtractTaskPaneRowsFromBomTable(TableAnnotation swTableAnnotation)
         {
             var rows = new List<TaskPaneBomPartRow>();
             try
             {
+                BomColumnIndices cols = ResolveBomColumnIndicesFromTitles(swTableAnnotation);
                 int rowCount = swTableAnnotation.RowCount;
                 for (int i = 1; i < rowCount; i++)
                 {
-                    string partName = swTableAnnotation.get_Text(i, 1)?.Trim() ?? "";
-                    string quantity = swTableAnnotation.get_Text(i, 2)?.Trim() ?? "";
-                    string dimension = swTableAnnotation.get_Text(i, 3)?.Trim() ?? "";
-                    string partType = swTableAnnotation.get_Text(i, 4)?.Trim() ?? "";
-                    string isDrawn = swTableAnnotation.get_Text(i, 5)?.Trim() ?? "未出图";
+                    string partName = swTableAnnotation.get_Text(i, cols.PartName)?.Trim() ?? "";
+                    if (IsLikelyBomHeaderTitleCell(partName))
+                    {
+                        continue;
+                    }
+
+                    string quantity = swTableAnnotation.get_Text(i, cols.Qty)?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(quantity) && cols.QtyFallbackRead >= 0)
+                    {
+                        quantity = swTableAnnotation.get_Text(i, cols.QtyFallbackRead)?.Trim() ?? "";
+                    }
+                    string dimension = cols.HasDimensionColumn
+                        ? (swTableAnnotation.get_Text(i, cols.Dimension)?.Trim() ?? "")
+                        : string.Empty;
+                    string partType = swTableAnnotation.get_Text(i, cols.Category)?.Trim() ?? "";
+                    string isDrawn = swTableAnnotation.get_Text(i, cols.Drawn)?.Trim() ?? "未出图";
 
                     if (!string.IsNullOrEmpty(partName))
                     {

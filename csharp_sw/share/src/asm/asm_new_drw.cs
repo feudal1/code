@@ -105,6 +105,11 @@ namespace tools
                     {
                         Console.WriteLine("警告：BOM 表插入失败");
                     }
+                    else
+                    {
+                        var bomTbl = (TableAnnotation)bomTable;
+                        asm2bom.TryDeleteBomDescriptionColumn(bomTbl, swModel);
+                    }
                    swModel.Extension.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingAutoInsertCenterMarksForHoles,
                     0, false);
            

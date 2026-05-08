@@ -119,6 +119,68 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1003, "工程图转DWG", "将当前工程图导出为 DWG（仅导出，不打开 CAD）", "drw2dwg", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
+    private void Drw2Dwg()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个工程图文档");
+                return;
+            }
+
+            string filePath = swModel.GetPathName();
+            if (string.IsNullOrEmpty(filePath))
+            {
+                swApp.SendMsgToUser("当前文档尚未保存，请先保存文档");
+                return;
+            }
+
+            if (!filePath.EndsWith(".slddrw", StringComparison.OrdinalIgnoreCase))
+            {
+                swApp.SendMsgToUser("当前文档不是工程图（SLDDRW）");
+                return;
+            }
+        
+            string exportedDwgPath = drw2dwg.run(swModel, swApp);
+            if (!string.IsNullOrEmpty(exportedDwgPath) && File.Exists(exportedDwgPath))
+            {
+                Console.WriteLine($"已导出 DWG:\n{exportedDwgPath}");
+                UpdatePartDrawnStatusFromDrawing(swModel);
+            }
+            else if (drw2dwg.TryFindExistingDwgFile(swModel, out string existingDwgPath)
+                     && !string.IsNullOrEmpty(existingDwgPath)
+                     && File.Exists(existingDwgPath))
+            {
+                UpdatePartDrawnStatusFromDrawing(swModel);
+                swApp.SendMsgToUser($"使用已有 DWG:\n{existingDwgPath}");
+            }
+            else
+            {
+                swApp.SendMsgToUser("导出 DWG 失败");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"工程图转 DWG 失败：{ex.Message}");
+            swApp?.SendMsgToUser($"工程图转 DWG 失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1004, "新建工程图", "为当前零件创建工程图并添加视图", "newdrw", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
     private void NewDrw()
     {
@@ -150,8 +212,9 @@ using SolidWorksAddinStudy.Services;
                     $"K因子检查发现 {checkResult.ErrorCount} 个错误，请先处理后再出图。",
                     (int)swMessageBoxIcon_e.swMbWarning,
                     (int)swMessageBoxBtn_e.swMbOk);
+                return;
             }
-          
+
             // 创建新工程图
             New_drw.run(swApp, swModel);
             
@@ -776,6 +839,22 @@ using SolidWorksAddinStudy.Services;
             string resultMessage = $"批量完成：成功 {successCount}，缺少工程图 {missingDrwCount}，失败 {failedCount}";
             swApp.SendMsgToUser(resultMessage);
             Debug.WriteLine(resultMessage);
+
+            if (successCount > 0)
+            {
+                try
+                {
+                    PartDrawingRefreshOutcome refreshed = PartDrawingStatusService.RefreshFromAssemblyModel(swApp, swModel);
+                    if (refreshed.Ok)
+                    {
+                        Debug.WriteLine($"批量转 DWG 后已刷新零件出图状态（{refreshed.Parts?.Count ?? 0} 行）");
+                    }
+                }
+                catch (Exception rex)
+                {
+                    Debug.WriteLine($"批量转 DWG 后刷新出图状态失败: {rex.Message}");
+                }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -871,6 +950,13 @@ using SolidWorksAddinStudy.Services;
                         filePath = exportedDwgPath;
                         Console.WriteLine($"导出DWG成功: {filePath}");
                         UpdatePartDrawnStatusFromDrawing(swModel);
+                    }
+                    else if (drw2dwg.TryFindExistingDwgFile(swModel, out string existingDwgPath)
+                             && !string.IsNullOrEmpty(existingDwgPath)
+                             && File.Exists(existingDwgPath))
+                    {
+                        filePath = existingDwgPath;
+                        Console.WriteLine($"导出未生成文件，使用已有 DWG: {filePath}");
                     }
                     else
                     {
@@ -1086,6 +1172,38 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1031, "螺纹孔视图标注", "选中视图：列举零件特征类型或标注螺纹孔直径（见 threadhol_dim 开关）", "dimension_thread_holes", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
+    private void DimensionThreadHoles()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开工程图");
+                return;
+            }
+
+            threadhol_dim.DimensionSelectedViewThreadHoles(swApp);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"DimensionThreadHoles failed: {ex.Message}");
+            swApp?.SendMsgToUser($"螺纹孔标注失败: {ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1023, "选中视图注解字号", "仅修改选中视图注解文字大小", "set_selected_view_note_size", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
     private void SetSelectedViewNoteSize()
     {
@@ -1239,21 +1357,46 @@ using SolidWorksAddinStudy.Services;
     }
 
     /// <summary>
-    /// 装配体出图流程：与任务窗格「刷新数据」同源，并写入助手可读的最新 JSON。
+    /// 装配体出图流程：与 HTTP 桥 <c>refresh_part_drawing_status</c> 同源（<see cref="PartDrawingStatusService"/>），不依赖任务窗格。
     /// </summary>
     [SolidWorksAddinStudy.Command(1028, "刷新模型", "刷新 BOM 出图状态、方管 STEP 判定并同步装配体日志目录流程 XML", "refresh_model_and_workflow", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false)]
     private void ToolbarRefreshPartDrawingStatus()
     {
         try
         {
-            var control = AddinStudy.GetTaskPaneControl();
-            if (control == null)
+            if (swApp == null)
             {
-                swApp?.SendMsgToUser("零件状态控件未初始化");
+                Debug.WriteLine("SolidWorks 未初始化");
                 return;
             }
 
-            control.RefreshFromCommand();
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("没有打开的文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体");
+                return;
+            }
+
+            PartDrawingRefreshOutcome outcome = PartDrawingStatusService.RefreshFromAssemblyModel(swApp, swModel);
+            if (!outcome.Ok)
+            {
+                swApp.SendMsgToUser(outcome.ErrorMessage);
+                return;
+            }
+
+            PartStatusControl? control = AddinStudy.GetTaskPaneControl();
+            control?.ApplyExternalRefresh(outcome.AssemblyPath, outcome.Parts, persistToDisk: false);
+
+            string tip = string.IsNullOrEmpty(outcome.WorkflowSummary)
+                ? $"已刷新 {outcome.Parts.Count} 条零件出图状态。"
+                : $"已刷新 {outcome.Parts.Count} 条；{outcome.WorkflowSummary}";
+            swApp.SendMsgToUser(tip);
         }
         catch (Exception ex)
         {
@@ -1339,6 +1482,49 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1030, "保存并关闭文档", "保存当前文档到磁盘后关闭", "save_close_active_doc", 0, ShowOutputWindow = false)]
+    private void SaveCloseActiveDoc()
+    {
+        try
+        {
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("没有打开的文档");
+                return;
+            }
+
+            string path = swModel.GetPathName()?.Trim() ?? "";
+            if (string.IsNullOrEmpty(path))
+            {
+                swApp.SendMsgToUser("当前文档尚未保存到磁盘，请先「另存为」后再使用本命令。");
+                return;
+            }
+
+            int errors = 0;
+            int warnings = 0;
+            if (!swModel.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings))
+            {
+                swApp.SendMsgToUser($"保存失败（errors={errors}, warnings={warnings}），未关闭文档。");
+                return;
+            }
+
+            path = swModel.GetPathName()?.Trim() ?? path;
+            swApp.CloseDoc(path);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"保存并关闭文档失败: {ex.Message}");
+            swApp?.SendMsgToUser($"保存并关闭文档失败: {ex.Message}");
+        }
+    }
+
     private static string MakeUniqueFilePathInDirectory(string directory, string fileName)
     {
         string destPath = Path.Combine(directory, fileName);
@@ -1395,50 +1581,50 @@ using SolidWorksAddinStudy.Services;
     }
 
     /// <summary>
-    /// 从工程图更新对应零件的出图状态
+    /// 工程图转 DWG 成功后：用 SLDDRW 主文件名 + 图纸主视图引用模型主文件名（无扩展名）在
+    /// <c>part_drawing_status_latest.json</c> 中标「已出图」，并让桥接 <c>partDrawingMarkDrawnHints</c> 与 TS 表格匹配。
+    /// BOM「零件名称」常与引用零件文件名一致，与工程图文件名可能不同。
     /// </summary>
     private void UpdatePartDrawnStatusFromDrawing(ModelDoc2 drawingModel)
     {
         try
         {
-            var taskPaneControl = AddinStudy.GetTaskPaneControl();
-            if (taskPaneControl == null) return;
-            
-            // 获取工程图引用的零件/装配体名称
-            DrawingDoc drawingDoc = (DrawingDoc)drawingModel;
-            object[] views = (object[])drawingDoc.GetViews();
-            
-            if (views == null || views.Length == 0) return;
-            
-            // 遍历所有视图
-            foreach (object viewObj in views)
+            string drwPath = drawingModel?.GetPathName();
+            if (string.IsNullOrWhiteSpace(drwPath))
             {
-                CommandCancelManager.ThrowIfCancellationRequested();
-                object[] viewArray = (object[])viewObj;
-                foreach (object vObj in viewArray)
-                {
-                    CommandCancelManager.ThrowIfCancellationRequested();
-                    SolidWorks.Interop.sldworks.View view = (SolidWorks.Interop.sldworks.View)vObj;
-                    ModelDoc2 referencedModel = (ModelDoc2)view.ReferencedDocument;
-                    
-                    if (referencedModel != null)
-                    {
-                        string refPath = referencedModel.GetPathName();
-                        if (!string.IsNullOrEmpty(refPath))
-                        {
-                            string partName = System.IO.Path.GetFileNameWithoutExtension(refPath);
-                            
-                            // 更新任务窗格中的出图状态
-                            taskPaneControl.UpdatePartDrawnStatus(partName, "已出图");
-                            Debug.WriteLine($"已更新零件 '{partName}' 的出图状态");
-                        }
-                    }
-                }
+                return;
             }
+
+            var hints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string drawingBase = Path.GetFileNameWithoutExtension(drwPath.Trim());
+            if (!string.IsNullOrWhiteSpace(drawingBase))
+            {
+                hints.Add(drawingBase.Trim());
+            }
+
+            if (drw2dwg.TryGetReferencedModelBaseName(drawingModel, out string refModelBase)
+                && !string.IsNullOrWhiteSpace(refModelBase))
+            {
+                hints.Add(refModelBase.Trim());
+            }
+
+            if (hints.Count == 0)
+            {
+                return;
+            }
+
+            List<string> hintList = hints.ToList();
+            if (drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refDoc))
+            {
+                PartDrawingStatusPublisher.ApplyDrawnFromReferencedModelDisk(refDoc, hintList);
+            }
+
+            PartDrawingStatusPublisher.EnqueueDwgExportPartNameHints(hintList);
+            PartDrawingStatusPublisher.ApplyDrawnAfterDwgExport(hintList);
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"更新出图状态失败: {ex.Message}");
+            Debug.WriteLine($"更新出图状态 JSON 失败: {ex.Message}");
         }
     }
 

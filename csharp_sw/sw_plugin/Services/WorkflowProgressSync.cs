@@ -14,7 +14,7 @@ namespace SolidWorksAddinStudy.Services
     public static class WorkflowProgressSync
     {
         /// <summary>
-        /// 在 MergePersistedDrawn 之后调用：按 STEP 覆盖名称含「方管」的管件出图状态，并更新流程 XML。
+        /// 在 BOM 采集与工程图存在性校验之后调用：按 STEP 覆盖名称含「方管」的管件出图状态，并更新流程 XML。
         /// </summary>
         public static string RunAfterBomMerge(string assemblyFullPath, List<PartStatusInfo> parts)
         {
