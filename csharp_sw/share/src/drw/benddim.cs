@@ -338,6 +338,36 @@ namespace tools
             return false;
         }
 
+        /// <summary>
+        /// Feature.GetFaces() 可能为 null；COM 在仅一面时有时返回单个 <see cref="Face"/> 而非 object[]。
+        /// </summary>
+        static IEnumerable<Face> EnumerateFeatureFaces(Feature feat)
+        {
+            if (feat == null) yield break;
+            object raw;
+            try
+            {
+                raw = feat.GetFaces();
+            }
+            catch
+            {
+                yield break;
+            }
+
+            if (raw == null) yield break;
+            if (raw is object[] arr)
+            {
+                foreach (var o in arr)
+                {
+                    if (o is Face f) yield return f;
+                }
+
+                yield break;
+            }
+
+            if (raw is Face one) yield return one;
+        }
+
         /// <summary>折弯角约 90° 时跳过所有依赖视图草图 CreatePoint 的标注路径。</summary>
         static bool BendNodeSkipsSketchPointDimensions(BendNode node)
         {
@@ -363,20 +393,17 @@ namespace tools
             double[] center = null;
             double maxArea = 0;
 
-            foreach (Face f in (object[])bendFeat.GetFaces())
+            foreach (Face f in EnumerateFeatureFaces(bendFeat))
             {
-                var s = (Surface)f.GetSurface();
-                if (s.IsCylinder())
+                if (!TryGetCylinderData(f, out var ctr, out var ax, out _)) continue;
+
+                double area = f.GetArea();
+                if (area > maxArea)
                 {
-                    double area = f.GetArea();
-                    if (area > maxArea)
-                    {
-                        maxArea = area;
-                        var p = (double[])s.CylinderParams;
-                        axis = new[] { p[3], p[4], p[5] };
-                        center = new[] { p[0], p[1], p[2] };
-                        cylFace = f;
-                    }
+                    maxArea = area;
+                    axis = ax;
+                    center = ctr;
+                    cylFace = f;
                 }
             }
             if (cylFace == null) return null;
@@ -390,7 +417,7 @@ namespace tools
             Face bendOuterCylinderFace = null;
             double minRadius = double.MaxValue;
             double maxRadius = double.MinValue;
-            foreach (Face f in (object[])bendFeat.GetFaces())
+            foreach (Face f in EnumerateFeatureFaces(bendFeat))
             {
                 if (!TryGetCylinderData(f, out _, out var cylAxis, out var radius)) continue;
                 if (!IsParallel(cylAxis, axis)) continue;
@@ -2736,8 +2763,10 @@ namespace tools
             axis = Array.Empty<double>();
             radius = 0;
 
+            if (face == null) return false;
+
             var s = (Surface)face.GetSurface();
-            if (!s.IsCylinder()) return false;
+            if (s == null || !s.IsCylinder()) return false;
 
             var p = (double[])s.CylinderParams;
             if (p == null || p.Length < 7) return false;

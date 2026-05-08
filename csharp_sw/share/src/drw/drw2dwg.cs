@@ -26,11 +26,6 @@ namespace tools
                 Console.WriteLine("错误：无法获取文件所在目录。");
                 return string.Empty;
             }
-            string outputRoot = DwgOutputPaths.ResolveOutputRoot(directory);
-            var pathSettings = DwgOutputPaths.Get();
-            
-          
-         
             Debug.WriteLine($"正在转换Drw为DWG。{fullpath}");
             // 设置自定义映射文件
             if (swApp != null)
@@ -89,46 +84,13 @@ namespace tools
             
             swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfOutputNoScale, 1); 
             
-            string outputfile;
-            
-            // 先判断是否为装配体，是装配体就不是 CNC
-            if (partDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
-            {
-                Debug.WriteLine($"{partDoc.GetPathName()},type:assembly");
-
-                outputfile = Path.Combine(outputRoot, pathSettings.WeldmentFolder);
-            }
-            else
-            {
-                var thickness = get_thickness.run(partDoc);
-                Debug.WriteLine($"{partDoc.GetPathName()},thickness:{thickness}");
-                
-                if (thickness == 0)
-                {
-                    
-                    outputfile = Path.Combine(outputRoot, pathSettings.CncFolder);
-                }
-                else
-                {
-                  
-  
-                    var meterialDB = "";
-                    string meterial=((PartDoc)partDoc).GetMaterialPropertyName( out meterialDB);
-                    
-                    var meterialthick = thickness.ToString();
-                    Debug.WriteLine("meterial:"+meterial);
-                    if (meterial.ToLower().Contains("sus"))meterialthick= pathSettings.SusThicknessPrefix + thickness.ToString() ;
-                    outputfile = Path.Combine(outputRoot, pathSettings.EngineeringFolder, meterialthick);
-                    
-                }
-            }
-            
- 
-            if (!Directory.Exists(outputfile))
+            Debug.WriteLine($"{partDoc.GetPathName()}, ref type:{partDoc.GetType()}");
+            string dwgFileName = DwgOutputPaths.GetDrawingDwgFilePath(fullpath, partDoc);
+            string? outputfile = Path.GetDirectoryName(dwgFileName);
+            if (!string.IsNullOrEmpty(outputfile) && !Directory.Exists(outputfile))
             {
                 Directory.CreateDirectory(outputfile);
             }
-            string dwgFileName = Path.Combine(outputfile, Path.GetFileNameWithoutExtension(fullpath) + ".dwg");
             int errors=0, warnings=0;
             var result = swModel.SaveAs4(
                 dwgFileName, 
@@ -139,6 +101,122 @@ namespace tools
                 
             Console.WriteLine($"{result}，已创建工程图{dwgFileName}");
             return dwgFileName;
+        }
+
+        /// <summary>
+        /// 从当前图纸活动页、与 <see cref="run"/> 相同的第二个视图读取引用模型的路径，返回其主文件名（无扩展名）。
+        /// BOM「零件名称」通常与该名一致；工程图 .slddrw 文件名可能与之不同。
+        /// </summary>
+        public static bool TryGetReferencedModelBaseName(ModelDoc2 swModel, out string baseName)
+        {
+            baseName = string.Empty;
+            try
+            {
+                var drawingDoc = (DrawingDoc)swModel;
+                var swSheet = drawingDoc.IGetCurrentSheet() as Sheet;
+                if (swSheet == null)
+                {
+                    return false;
+                }
+
+                var swViews = swSheet.GetViews() as object[];
+                if (swViews == null || swViews.Length < 2)
+                {
+                    return false;
+                }
+
+                var baseView = swViews[1] as View;
+                var refDoc = baseView?.ReferencedDocument;
+                if (refDoc == null)
+                {
+                    return false;
+                }
+
+                string path = refDoc.GetPathName();
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    return false;
+                }
+
+                baseName = Path.GetFileNameWithoutExtension(path.Trim());
+                return baseName.Length > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>按当前规则及旧版「工程图\板厚」目录查找已存在的 DWG（不导出）。</summary>
+        public static bool TryFindExistingDwgFile(ModelDoc2 swModel, out string dwgPath)
+        {
+            dwgPath = string.Empty;
+            string fullpath = swModel.GetPathName();
+            string? directory = Path.GetDirectoryName(fullpath);
+            if (string.IsNullOrEmpty(directory))
+            {
+                return false;
+            }
+
+            var drawingDoc = (DrawingDoc)swModel;
+            var swSheet = drawingDoc.IGetCurrentSheet() as Sheet;
+            if (swSheet == null)
+            {
+                return false;
+            }
+
+            var swViews = swSheet.GetViews() as object[];
+            if (swViews == null || swViews.Length < 2)
+            {
+                return false;
+            }
+
+            var baseView = swViews[1] as SolidWorks.Interop.sldworks.View;
+            var refDoc = baseView?.ReferencedDocument;
+            if (refDoc == null)
+            {
+                return false;
+            }
+
+            return DwgOutputPaths.TryResolveExistingDrawingDwgPath(fullpath, refDoc, out dwgPath);
+        }
+
+        /// <summary>
+        /// 与 <see cref="run"/> 相同的视图链读取当前工程图主视图所引用的模型文档（零件或装配体）。
+        /// </summary>
+        public static bool TryGetReferencedDocument(ModelDoc2 drawingModel, out ModelDoc2 referencedDocument)
+        {
+            referencedDocument = null;
+            try
+            {
+                string path = drawingModel?.GetPathName() ?? string.Empty;
+                if (!path.EndsWith(".slddrw", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                var drawingDoc = (DrawingDoc)drawingModel;
+                Sheet swSheet = drawingDoc.IGetCurrentSheet() as Sheet;
+                if (swSheet == null)
+                {
+                    return false;
+                }
+
+                object[] swViews = swSheet.GetViews() as object[];
+                if (swViews == null || swViews.Length < 2)
+                {
+                    return false;
+                }
+
+                View baseView = swViews[1] as View;
+                referencedDocument = baseView?.ReferencedDocument as ModelDoc2;
+                return referencedDocument != null;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetReferencedDocument: {ex.Message}");
+                return false;
+            }
         }
     }
 }

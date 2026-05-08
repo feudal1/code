@@ -9,6 +9,7 @@ using System.Text;
 using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using SolidWorksAddinStudy.Services;
 
 namespace SolidWorksAddinStudy
 {
@@ -146,9 +147,23 @@ namespace SolidWorksAddinStudy
                     return;
                 }
 
+                string pTrim = path ?? "/";
+                int qmEarly = pTrim.IndexOf('?');
+                if (qmEarly >= 0)
+                {
+                    pTrim = pTrim.Substring(0, qmEarly);
+                }
+
+                if (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(pTrim, "/api/sw-plugin-log", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePlainTextUtf8(stream, PluginRuntimeLog.ReadUtf8Tail());
+                    return;
+                }
+
                 if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
                 {
-                    WriteJson(stream, 405, BridgeResponse.Fail("仅支持 POST"));
+                    WriteJson(stream, 405, BridgeResponse.Fail("仅支持 POST（插件日志除外：GET /api/sw-plugin-log）"));
                     return;
                 }
 
@@ -251,6 +266,20 @@ namespace SolidWorksAddinStudy
 
                 WriteJson(stream, 200, response);
             }
+        }
+
+        private static void WritePlainTextUtf8(NetworkStream stream, string body)
+        {
+            byte[] bodyBytes = Encoding.UTF8.GetBytes(body ?? "");
+            const string reason = "OK";
+            string head =
+                $"HTTP/1.1 200 {reason}\r\n"
+                + "Access-Control-Allow-Origin: *\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: "
+                + bodyBytes.Length.ToString(CultureInfo.InvariantCulture)
+                + "\r\nConnection: close\r\n\r\n";
+            byte[] h = Encoding.UTF8.GetBytes(head);
+            stream.Write(h, 0, h.Length);
+            stream.Write(bodyBytes, 0, bodyBytes.Length);
         }
 
         private static string EscapeJsonString(string s)

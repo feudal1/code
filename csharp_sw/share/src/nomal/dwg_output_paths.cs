@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using Newtonsoft.Json;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 
 namespace tools
 {
@@ -80,6 +81,122 @@ namespace tools
             }
 
             return thickness;
+        }
+
+        /// <summary>与 drw2dwg 一致：工程图转 DWG 时的输出目录（钣金零件不再使用「工程图\板厚」子目录）。</summary>
+        public static string ResolveDrawingDwgOutputDirectory(string drawingFileDirectory, ModelDoc2 referencedDocument)
+        {
+            string outputRoot = ResolveOutputRoot(drawingFileDirectory);
+            var pathSettings = Get();
+            if (referencedDocument.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return Path.Combine(outputRoot, pathSettings.WeldmentFolder);
+            }
+
+            double thickness = get_thickness.run(referencedDocument);
+            if (thickness == 0)
+            {
+                return Path.Combine(outputRoot, pathSettings.CncFolder);
+            }
+
+            return Path.Combine(outputRoot, pathSettings.EngineeringFolder);
+        }
+
+        /// <summary>当前规则下工程图 DWG 的完整路径（不含兼容旧目录）。</summary>
+        public static string GetDrawingDwgFilePath(string drawingFullPath, ModelDoc2 referencedDocument)
+        {
+            string? dir = Path.GetDirectoryName(drawingFullPath);
+            if (string.IsNullOrEmpty(dir))
+            {
+                return string.Empty;
+            }
+
+            string folder = ResolveDrawingDwgOutputDirectory(dir, referencedDocument);
+            string baseName = Path.GetFileNameWithoutExtension(drawingFullPath);
+            return Path.Combine(folder, baseName + ".dwg");
+        }
+
+        /// <summary>查找已存在的工程图 DWG：先试当前规则路径，再兼容旧版「工程图\板厚或 sus 前缀\」。</summary>
+        public static bool TryResolveExistingDrawingDwgPath(string drawingFullPath, ModelDoc2 referencedDocument, out string dwgPath)
+        {
+            dwgPath = GetDrawingDwgFilePath(drawingFullPath, referencedDocument);
+            if (!string.IsNullOrEmpty(dwgPath) && File.Exists(dwgPath))
+            {
+                return true;
+            }
+
+            string? dir = Path.GetDirectoryName(drawingFullPath);
+            string baseName = Path.GetFileNameWithoutExtension(drawingFullPath);
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(baseName))
+            {
+                return false;
+            }
+
+            if (referencedDocument.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return false;
+            }
+
+            if (get_thickness.run(referencedDocument) == 0)
+            {
+                return false;
+            }
+
+            var pathSettings = Get();
+            string outputRoot = ResolveOutputRoot(dir);
+            string engRoot = Path.Combine(outputRoot, pathSettings.EngineeringFolder);
+            if (!Directory.Exists(engRoot))
+            {
+                return false;
+            }
+
+            try
+            {
+                foreach (string sub in Directory.GetDirectories(engRoot))
+                {
+                    string candidate = Path.Combine(sub, baseName + ".dwg");
+                    if (File.Exists(candidate))
+                    {
+                        dwgPath = candidate;
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryResolveExistingDrawingDwgPath 扫描旧目录失败: {ex.Message}");
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 与 <see cref="drw2dwg"/> 导出位置一致：模型同目录、同主文件名的 <c>.slddrw</c> 所对应的 DWG 是否已存在（含旧版「工程图\板厚」子目录）。
+        /// BOM 表原先用装配体下单一「{文件夹}钣金」目录递归扫 DWG，与零件子目录下的实际输出路径不一致时会导致已有 DWG 仍显示未出图。
+        /// </summary>
+        public static bool ExportedDrawingDwgExists(string modelFullPath, ModelDoc2 modelDoc)
+        {
+            if (string.IsNullOrWhiteSpace(modelFullPath) || modelDoc == null)
+            {
+                return false;
+            }
+
+            string? dir = Path.GetDirectoryName(modelFullPath);
+            string modelBase = Path.GetFileNameWithoutExtension(modelFullPath);
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(modelBase))
+            {
+                return false;
+            }
+
+            string primaryDrw = Path.Combine(dir, modelBase + ".slddrw");
+            if (!File.Exists(primaryDrw))
+            {
+                return false;
+            }
+
+            return TryResolveExistingDrawingDwgPath(primaryDrw, modelDoc, out string dwgPath)
+                && !string.IsNullOrEmpty(dwgPath)
+                && File.Exists(dwgPath);
         }
 
         private static DwgOutputPathSettings LoadSettings()

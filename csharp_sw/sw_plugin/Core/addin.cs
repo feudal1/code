@@ -13,6 +13,7 @@ using System.Drawing;
 using System.Windows.Forms;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace SolidWorksAddinStudy
@@ -27,7 +28,6 @@ namespace SolidWorksAddinStudy
     {
         
         private static SldWorks? swApp;
-        private static ICommandManager? iCmdMgr;
         private static int addinCookieID;
         private static bool consoleOpened = false;
         private static ConsoleOutputForm? consoleForm;
@@ -43,37 +43,30 @@ namespace SolidWorksAddinStudy
         public static string? LastExportedSubAsmSldprtPath { get; set; }
 
         /// <summary>
-        /// 显示输出窗口
+        /// 原「实时输出」WinForms 窗体会阻塞 SOLIDWORKS 主线程；现仅挂载 Console 到 AppData 日志，由 TS「插件日志」页查看。
         /// </summary>
         public static void ShowOutputWindow()
         {
-            if (consoleForm == null || consoleForm.IsDisposed)
-            {
-                consoleForm = new ConsoleOutputForm();
-               // 设置窗口置顶
-                consoleForm.Show();
-                consoleForm.StartIntercept();
-            }
-            else
-            {
-                if (consoleForm.WindowState == FormWindowState.Minimized)
-                {
-                    consoleForm.WindowState = FormWindowState.Normal;
-                }
-              
-                consoleForm.BringToFront();
-            }
+            PluginRuntimeLog.EnsureConsoleMirroring();
         }
 
         /// <summary>
-        /// 关闭输出窗口
+        /// 已无独立输出窗；保留方法以免旧调用编译失败。
         /// </summary>
         public static void CloseOutputWindow()
         {
             if (consoleForm != null && !consoleForm.IsDisposed)
             {
-                consoleForm.StopIntercept();
-                consoleForm.Close();
+                try
+                {
+                    consoleForm.StopIntercept();
+                    consoleForm.Close();
+                }
+                catch
+                {
+                    // ignore
+                }
+
                 consoleForm = null;
             }
         }
@@ -107,10 +100,16 @@ namespace SolidWorksAddinStudy
         public bool ConnectToSW(object ThisSW, int Cookie)
         {
             swApp = (SldWorks)ThisSW;
-            mainSynchronizationContext = System.Threading.SynchronizationContext.Current;
+            // SW 在非 WinForms Application.Run 宿主下加载插件时 Current 常为 null，
+            // 导致命令桥 BOM 刷新等无法 marshal 回 STA 线程；显式安装 UI 上下文。
+            if (SynchronizationContext.Current == null)
+            {
+                SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            }
+
+            mainSynchronizationContext = SynchronizationContext.Current;
             addinCookieID = Cookie;
             swApp.SetAddinCallbackInfo(0, this, addinCookieID);
-            iCmdMgr = swApp.GetCommandManager(addinCookieID);
             
             Debug.WriteLine("插件已加载...");
             
@@ -120,13 +119,9 @@ namespace SolidWorksAddinStudy
             
             // 初始化命令注册表
             InitializeCommandRegistry();
-            
 
- 
-            AddCommandMgr();
+            // 不在 SW 内注册工具栏/命令标签/右键菜单；命令由 TS/Electron 经本机 HTTP 桥调用。
             ShowWelcomeImage();
-            
-            PopupMenuInitialize();
             
             // 初始化任务窗格
             InitializeTaskPane();
@@ -138,6 +133,7 @@ namespace SolidWorksAddinStudy
             }
 
             StartCommandBridgeServer();
+            PluginRuntimeLog.EnsureConsoleMirroring();
 
             return true;
         }
@@ -261,32 +257,6 @@ namespace SolidWorksAddinStudy
 
 
   
-
-        /// <summary>
-        /// 比较 ID 集
-        /// </summary>
-        private bool CompareIDs(int[] storedIDs, int[] addinIDs)
-        {
-            List<int> storedList = new List<int>(storedIDs);
-            List<int> addinList = new List<int>(addinIDs);
-
-            addinList.Sort();
-            storedList.Sort();
-
-            if (addinList.Count != storedList.Count)
-            {
-                return false;
-            }
-
-            for (int i = 0; i < addinList.Count; i++)
-            {
-                if (addinList[i] != storedList[i])
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
 
  #region SolidWorks Registration
  

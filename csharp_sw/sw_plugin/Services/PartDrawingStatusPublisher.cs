@@ -5,6 +5,10 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using Newtonsoft.Json;
+using SolidWorks.Interop.sldworks;
+using SolidWorksAddinStudy;
+using tools;
+using Environment = System.Environment;
 
 namespace SolidWorksAddinStudy.Services
 {
@@ -15,12 +19,110 @@ namespace SolidWorksAddinStudy.Services
     {
         private static readonly object FileLock = new object();
 
+        private static readonly object PendingHintsLock = new object();
+
+        /// <summary>
+        /// 工程图转 DWG 成功后由插件入队；HTTP 桥在响应中带出供 TS 直接改界面（不依赖 JSON 是否匹配）。
+        /// </summary>
+        private static readonly List<string> PendingDwgExportPartNameHints = new List<string>();
+
         /// <summary>与 Roaming AppData 下插件数据目录一致：<c>%AppData%\SolidWorksAddinStudy\part_drawing_status_latest.json</c>。</summary>
         public static string LatestJsonPath =>
             Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "SolidWorksAddinStudy",
                 "part_drawing_status_latest.json");
+
+        public static void EnqueueDwgExportPartNameHints(IEnumerable<string> hints)
+        {
+            if (hints == null)
+            {
+                return;
+            }
+
+            lock (PendingHintsLock)
+            {
+                foreach (string s in hints)
+                {
+                    string t = (s ?? string.Empty).Trim();
+                    if (t.Length > 0)
+                    {
+                        PendingDwgExportPartNameHints.Add(t);
+                    }
+                }
+            }
+        }
+
+        /// <summary>取出并入队以来累计的工程图基名提示，随后清空队列（单次 HTTP 响应消费）。</summary>
+        public static List<string> ConsumePendingDwgExportPartNameHints()
+        {
+            lock (PendingHintsLock)
+            {
+                if (PendingDwgExportPartNameHints.Count == 0)
+                {
+                    return new List<string>();
+                }
+
+                List<string> copy = PendingDwgExportPartNameHints.ToList();
+                PendingDwgExportPartNameHints.Clear();
+                return copy;
+            }
+        }
+
+        /// <summary>
+        /// 读取助手用 <see cref="LatestJsonPath"/>（无需 SolidWorks）。失败返回 false。
+        /// </summary>
+        public static bool TryReadLatestParts(out string assemblyPath, out long updatedAtMs, out List<PartStatusInfo> parts)
+        {
+            assemblyPath = string.Empty;
+            updatedAtMs = 0;
+            parts = new List<PartStatusInfo>();
+
+            lock (FileLock)
+            {
+                try
+                {
+                    if (!File.Exists(LatestJsonPath))
+                    {
+                        return false;
+                    }
+
+                    string text = File.ReadAllText(LatestJsonPath, Encoding.UTF8);
+                    PartDrawingStatusFileDto? dto = JsonConvert.DeserializeObject<PartDrawingStatusFileDto>(text);
+                    if (dto?.Parts == null)
+                    {
+                        return false;
+                    }
+
+                    assemblyPath = dto.AssemblyPath?.Trim() ?? string.Empty;
+                    updatedAtMs = dto.UpdatedAt;
+
+                    foreach (PartDrawingStatusPartDto row in dto.Parts)
+                    {
+                        if (row == null)
+                        {
+                            continue;
+                        }
+
+                        parts.Add(
+                            new PartStatusInfo(
+                                row.PartName ?? string.Empty,
+                                row.PartType ?? string.Empty,
+                                row.Dimension ?? string.Empty,
+                                row.IsDrawn ?? "未出图",
+                                row.Quantity ?? string.Empty,
+                                string.Empty));
+                    }
+
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"PartDrawingStatusPublisher.TryReadLatestParts: {ex.Message}");
+                    return false;
+                }
+            }
+        }
 
         public static void WriteLatest(string assemblyFullPath, IReadOnlyList<PartStatusInfo> parts)
         {
@@ -58,6 +160,337 @@ namespace SolidWorksAddinStudy.Services
             {
                 Debug.WriteLine($"PartDrawingStatusPublisher.WriteLatest: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// <c>drw2dwg</c> / TS 桥调用导出后：按引用模型路径与 <see cref="DwgOutputPaths.ExportedDrawingDwgExists"/> 确认磁盘上已有 DWG，
+        /// 再将 JSON 中名称匹配的零件标为「已出图」（补全仅靠字符串匹配可能遗漏的情形）。
+        /// </summary>
+        public static void ApplyDrawnFromReferencedModelDisk(ModelDoc2 referencedModel, IEnumerable<string> extraPartNameHints)
+        {
+            if (referencedModel == null)
+            {
+                return;
+            }
+
+            string modelPath = referencedModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(modelPath))
+            {
+                return;
+            }
+
+            if (!DwgOutputPaths.ExportedDrawingDwgExists(modelPath, referencedModel))
+            {
+                return;
+            }
+
+            var hints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string baseFromPath = Path.GetFileNameWithoutExtension(modelPath);
+            if (!string.IsNullOrEmpty(baseFromPath))
+            {
+                hints.Add(baseFromPath);
+            }
+
+            if (extraPartNameHints != null)
+            {
+                foreach (string s in extraPartNameHints)
+                {
+                    string t = (s ?? string.Empty).Trim();
+                    if (t.Length > 0)
+                    {
+                        hints.Add(t);
+                    }
+                }
+            }
+
+            var looseHints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string h in hints)
+            {
+                string l = NormalizePartNameLoose(h);
+                if (l.Length > 0)
+                {
+                    looseHints.Add(l);
+                }
+            }
+
+            lock (FileLock)
+            {
+                try
+                {
+                    if (!File.Exists(LatestJsonPath))
+                    {
+                        return;
+                    }
+
+                    string text = File.ReadAllText(LatestJsonPath, Encoding.UTF8);
+                    PartDrawingStatusFileDto? dto = JsonConvert.DeserializeObject<PartDrawingStatusFileDto>(text);
+                    if (dto?.Parts == null || dto.Parts.Count == 0)
+                    {
+                        return;
+                    }
+
+                    bool changed = false;
+                    foreach (PartDrawingStatusPartDto p in dto.Parts)
+                    {
+                        string n = p.PartName?.Trim() ?? string.Empty;
+                        if (n.Length == 0)
+                        {
+                            continue;
+                        }
+
+                        bool match = hints.Contains(n)
+                            || (looseHints.Count > 0 && looseHints.Contains(NormalizePartNameLoose(n)));
+                        if (!match)
+                        {
+                            continue;
+                        }
+
+                        if (IsDrawnYes(p.IsDrawn))
+                        {
+                            continue;
+                        }
+
+                        p.IsDrawn = "已出图";
+                        changed = true;
+                    }
+
+                    if (!changed)
+                    {
+                        return;
+                    }
+
+                    dto.UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    string json = JsonConvert.SerializeObject(dto, Formatting.Indented);
+                    File.WriteAllText(LatestJsonPath, json, Encoding.UTF8);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"PartDrawingStatusPublisher.ApplyDrawnFromReferencedModelDisk: {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// <c>drw2dwg</c> 成功后仅改 assistant 读的 JSON（不触动任务窗格 / 不出图项目库），单次读-改-写、单锁。
+        /// </summary>
+        public static void ApplyDrawnAfterDwgExport(IEnumerable<string> partBaseNameHints)
+        {
+            if (partBaseNameHints == null)
+            {
+                return;
+            }
+
+            var hints = new HashSet<string>(
+                partBaseNameHints
+                    .Select(s => (s ?? string.Empty).Trim())
+                    .Where(s => s.Length > 0),
+                StringComparer.OrdinalIgnoreCase);
+            if (hints.Count == 0)
+            {
+                return;
+            }
+
+            var looseHints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string h in hints)
+            {
+                string l = NormalizePartNameLoose(h);
+                if (l.Length > 0)
+                {
+                    looseHints.Add(l);
+                }
+            }
+
+            lock (FileLock)
+            {
+                try
+                {
+                    if (!File.Exists(LatestJsonPath))
+                    {
+                        return;
+                    }
+
+                    string text = File.ReadAllText(LatestJsonPath, Encoding.UTF8);
+                    PartDrawingStatusFileDto? dto = JsonConvert.DeserializeObject<PartDrawingStatusFileDto>(text);
+                    if (dto?.Parts == null || dto.Parts.Count == 0)
+                    {
+                        return;
+                    }
+
+                    bool changed = false;
+                    foreach (PartDrawingStatusPartDto p in dto.Parts)
+                    {
+                        string n = p.PartName?.Trim() ?? "";
+                        if (n.Length == 0)
+                        {
+                            continue;
+                        }
+
+                        bool match = hints.Contains(n)
+                            || (looseHints.Count > 0
+                                && looseHints.Contains(NormalizePartNameLoose(n)));
+                        if (!match)
+                        {
+                            continue;
+                        }
+
+                        if (!IsDrawnYes(p.IsDrawn))
+                        {
+                            p.IsDrawn = "已出图";
+                            changed = true;
+                        }
+                    }
+
+                    if (!changed)
+                    {
+                        return;
+                    }
+
+                    dto.UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    string json = JsonConvert.SerializeObject(dto, Formatting.Indented);
+                    File.WriteAllText(LatestJsonPath, json, Encoding.UTF8);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"PartDrawingStatusPublisher.ApplyDrawnAfterDwgExport: {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// 刷新模型 / 任务窗格采集 BOM 后：把助手用 <see cref="WriteLatest"/> 与 <see cref="ApplyDrawnAfterDwgExport"/> 维护的 JSON 里已为「已出图」的行合并进来，
+        /// 避免因项目缓存仍为「未出图」而看起来像刷新不更新。（装配体路径不一致则不合并，避免串项。）
+        /// </summary>
+        /// <param name="bomPartNamesMarkedNotDrawnExact">本次从 BOM 读到的零件名（列值为「未出图」），不得以 JSON 旧数据抬成「已出图」。</param>
+        public static void MergeLatestAssistantDrawnIntoParts(
+            string assemblyFullPath,
+            List<PartStatusInfo> parts,
+            ISet<string>? bomPartNamesMarkedNotDrawnExact = null,
+            ISet<string>? bomPartNamesMarkedNotDrawnLoose = null)
+        {
+            if (parts == null || parts.Count == 0)
+            {
+                return;
+            }
+
+            string targetAsm = (assemblyFullPath ?? string.Empty).Trim();
+
+            lock (FileLock)
+            {
+                try
+                {
+                    if (!File.Exists(LatestJsonPath))
+                    {
+                        return;
+                    }
+
+                    string text = File.ReadAllText(LatestJsonPath, Encoding.UTF8);
+                    PartDrawingStatusFileDto? dto = JsonConvert.DeserializeObject<PartDrawingStatusFileDto>(text);
+                    if (dto?.Parts == null || dto.Parts.Count == 0)
+                    {
+                        return;
+                    }
+
+                    string fileAsm = (dto.AssemblyPath ?? string.Empty).Trim();
+                    if (fileAsm.Length > 0 && targetAsm.Length > 0
+                        && !string.Equals(fileAsm, targetAsm, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+
+                    var drawnExact = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var drawnLoose = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                    foreach (PartDrawingStatusPartDto row in dto.Parts)
+                    {
+                        if (!IsDrawnYes(row?.IsDrawn))
+                        {
+                            continue;
+                        }
+
+                        string n = (row?.PartName ?? string.Empty).Trim();
+                        if (n.Length == 0)
+                        {
+                            continue;
+                        }
+
+                        drawnExact.Add(n);
+                        string loose = NormalizePartNameLoose(n);
+                        if (loose.Length > 0)
+                        {
+                            drawnLoose.Add(loose);
+                        }
+                    }
+
+                    foreach (PartStatusInfo p in parts)
+                    {
+                        if (p == null || string.IsNullOrWhiteSpace(p.PartName))
+                        {
+                            continue;
+                        }
+
+                        if (IsDrawnYes(p.IsDrawn))
+                        {
+                            continue;
+                        }
+
+                        string name = (p.PartName ?? string.Empty).Trim();
+                        if (IsBomLockedNotDrawn(name, bomPartNamesMarkedNotDrawnExact, bomPartNamesMarkedNotDrawnLoose))
+                        {
+                            continue;
+                        }
+
+                        if (drawnExact.Contains(name))
+                        {
+                            p.IsDrawn = "已出图";
+                            continue;
+                        }
+
+                        string nl = NormalizePartNameLoose(name);
+                        if (nl.Length > 0 && drawnLoose.Contains(nl))
+                        {
+                            p.IsDrawn = "已出图";
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"PartDrawingStatusPublisher.MergeLatestAssistantDrawnIntoParts: {ex.Message}");
+                }
+            }
+        }
+
+        private static bool IsDrawnYes(string? isDrawn)
+        {
+            return string.Equals((isDrawn ?? string.Empty).Trim(), "已出图", StringComparison.Ordinal);
+        }
+
+        private static bool IsBomLockedNotDrawn(
+            string partNameTrimmed,
+            ISet<string>? exact,
+            ISet<string>? loose)
+        {
+            if (exact != null && exact.Count > 0 && exact.Contains(partNameTrimmed))
+            {
+                return true;
+            }
+
+            if (loose == null || loose.Count == 0)
+            {
+                return false;
+            }
+
+            string nl = NormalizePartNameLoose(partNameTrimmed);
+            return nl.Length > 0 && loose.Contains(nl);
+        }
+
+        private static string NormalizePartNameLoose(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return string.Empty;
+            }
+
+            return name.Replace(" ", string.Empty).Replace("-", string.Empty).Replace("_", string.Empty);
         }
 
         private sealed class PartDrawingStatusFileDto
