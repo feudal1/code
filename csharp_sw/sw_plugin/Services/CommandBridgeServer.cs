@@ -112,6 +112,18 @@ namespace SolidWorksAddinStudy
         [JsonProperty("partDrawingMarkDrawnHints", NullValueHandling = NullValueHandling.Ignore)]
         public List<string>? PartDrawingMarkDrawnHints { get; set; }
 
+        /// <summary>当前活动已保存零件/装配/工程图路径（<c>get_active_document_path</c>）。</summary>
+        [JsonProperty("activeDocumentPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ActiveDocumentPath { get; set; }
+
+        /// <summary>小写扩展名：<c>.sldprt</c> / <c>.sldasm</c> / <c>.slddrw</c>。</summary>
+        [JsonProperty("activeDocumentExtension", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ActiveDocumentExtension { get; set; }
+
+        /// <summary>文件名（含扩展名）。</summary>
+        [JsonProperty("activeDocumentFileName", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ActiveDocumentFileName { get; set; }
+
         [JsonProperty("tools", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeMcpToolInfo>? Tools { get; set; }
 
@@ -460,6 +472,35 @@ namespace SolidWorksAddinStudy
             }
         }
 
+        /// <summary>当前活动文档为已保存的零件、装配或工程图时返回路径与扩展名。</summary>
+        private BridgeResponse GetActiveDocumentPathBridge()
+        {
+            try
+            {
+                if (!AiActiveDocumentContext.TryGetActiveSavedSwModelPath(
+                        GetSwApp(),
+                        out string p,
+                        out string ext,
+                        out string err))
+                {
+                    return BridgeResponse.Fail(err);
+                }
+
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok",
+                    ActiveDocumentPath = p,
+                    ActiveDocumentExtension = ext,
+                    ActiveDocumentFileName = Path.GetFileName(p)
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail(ex.Message);
+            }
+        }
+
         private static void AttachConsumedDwgMarkHintsIfAny(BridgeResponse response)
         {
             if (response == null || !response.Success)
@@ -584,6 +625,8 @@ namespace SolidWorksAddinStudy
                     return GetActiveAssemblyPathBridge();
                 case "ai_get_active_assembly_name":
                     return GetActiveAssemblyNameBridge();
+                case "get_active_document_path":
+                    return GetActiveDocumentPathBridge();
                 case "set_bound_assembly":
                     return SetBoundAssemblyBridge(request);
                 case "refresh_part_drawing_status":
@@ -685,6 +728,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "ai_get_active_assembly_name", StringComparison.OrdinalIgnoreCase))
             {
                 return GetActiveAssemblyNameBridge();
+            }
+
+            if (string.Equals(actionName, "get_active_document_path", StringComparison.OrdinalIgnoreCase))
+            {
+                return GetActiveDocumentPathBridge();
             }
 
             if (string.Equals(actionName, "set_bound_assembly", StringComparison.OrdinalIgnoreCase))
@@ -820,6 +868,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "ai_get_active_assembly_name",
                     Description = "（AI 专用）当前活动已保存装配体文件名与路径（响应 assemblyName、assemblyPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "get_active_document_path",
+                    Description = "当前活动已保存零件/装配/工程图路径（响应 activeDocumentPath、activeDocumentExtension、activeDocumentFileName）"
                 },
                 new BridgeActionInfo
                 {
@@ -1037,6 +1090,13 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "get_active_document_path",
+                    Description = "读取当前活动已保存的零件/装配/工程图完整路径（activeDocumentPath）与扩展名（.sldprt/.sldasm/.slddrw）",
+                    InputSchema = McpNoArgsSchema("无参数；需对应类型文档已保存。")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "set_bound_assembly",
                     Description = "设置绑定装配体（空字符串清除）",
                     InputSchema = McpObjectSchema(
@@ -1184,6 +1244,8 @@ namespace SolidWorksAddinStudy
                     return WithSwChatToolLog(name, GetActiveAssemblyPathBridge());
                 case "ai_get_active_assembly_name":
                     return WithSwChatToolLog(name, GetActiveAssemblyNameBridge());
+                case "get_active_document_path":
+                    return WithSwChatToolLog(name, GetActiveDocumentPathBridge());
                 case "set_bound_assembly":
                 {
                     string path = (
