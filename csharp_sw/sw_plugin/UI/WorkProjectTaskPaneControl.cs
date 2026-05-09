@@ -1111,6 +1111,7 @@ namespace SolidWorksAddinStudy
     public class WorkProjectItem
     {
         public string ProjectName { get; set; } = string.Empty;
+        public bool ProjectCompleted { get; set; }
         public string ProjectAssemblyPath { get; set; } = string.Empty;
         [XmlElement("FolderPath")]
         public string LegacyFolderPath

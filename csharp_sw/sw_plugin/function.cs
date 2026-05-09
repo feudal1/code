@@ -503,6 +503,38 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1033, "面上最短边线段", "选中面：最短两边沿边绘约10mm线段（边更短则全长）", "face_shortest_edge_rects", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
+    private void FaceShortestEdgeRectsOnSketch()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开零件文档");
+                return;
+            }
+
+            face_shortest_edges_rectangles.run(swApp, swModel);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"面上最短边线段失败：{ex.Message}");
+            swApp?.SendMsgToUser($"面上最短边线段失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1011, "导出BOM（装配体）", "导出装配体层级BOM到Excel（仅装配体项）", "export_bom_assembly", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void Asm2bom()
     {
@@ -1068,6 +1100,123 @@ using SolidWorksAddinStudy.Services;
         {
             Debug.WriteLine($"复制当前零件失败: {ex.Message}");
             swApp?.SendMsgToUser($"复制当前零件失败: {ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1032, "零件生成装配体", "多实体则拆分为多个零件文件后，新建装配体并插入；单实体则插入当前零件", "part_to_new_assembly", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
+    private void PartToNewAssembly()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开一个零件文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                swApp.SendMsgToUser("当前文档不是零件文档");
+                return;
+            }
+
+            string sourcePath = swModel.GetPathName();
+            if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+            {
+                swApp.SendMsgToUser("当前零件尚未保存或文件不存在，请先保存零件。");
+                return;
+            }
+
+            int saveErrors = 0;
+            int saveWarnings = 0;
+            swModel.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref saveErrors, ref saveWarnings);
+
+            List<string> partPaths = Create_new_assembly.SplitBodiesToPartFiles(swApp, swModel);
+            if (partPaths == null || partPaths.Count == 0)
+            {
+                string detail = Create_new_assembly.LastSplitErrorSummary;
+                swApp.SendMsgToUser(string.IsNullOrWhiteSpace(detail)
+                    ? "未能得到可插入的零件文件列表。"
+                    : detail);
+                return;
+            }
+
+            string initialDir = Path.GetDirectoryName(sourcePath) ?? string.Empty;
+            string defaultAsmName = Path.GetFileNameWithoutExtension(sourcePath) + ".sldasm";
+            string assemblyPath;
+            using (var dlg = new SaveFileDialog())
+            {
+                dlg.Title = "保存新装配体";
+                dlg.Filter = "SolidWorks 装配体 (*.sldasm)|*.sldasm|所有文件 (*.*)|*.*";
+                dlg.DefaultExt = "sldasm";
+                dlg.AddExtension = true;
+                dlg.OverwritePrompt = true;
+                dlg.FileName = defaultAsmName;
+                if (!string.IsNullOrWhiteSpace(initialDir) && Directory.Exists(initialDir))
+                {
+                    dlg.InitialDirectory = initialDir;
+                }
+
+                if (dlg.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.FileName))
+                {
+                    return;
+                }
+
+                assemblyPath = dlg.FileName.Trim();
+            }
+
+            if (!assemblyPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                assemblyPath += ".sldasm";
+            }
+
+            int rc = Create_new_assembly.run(swApp, assemblyPath, partPaths);
+            switch (rc)
+            {
+                case Create_new_assembly.Ok:
+                    Debug.WriteLine($"已生成装配体: {assemblyPath}");
+                    swApp.SendMsgToUser($"已生成装配体:\n{assemblyPath}");
+                    int openErrors = 0;
+                    int openWarnings = 0;
+                    swApp.OpenDoc6(
+                        assemblyPath,
+                        (int)swDocumentTypes_e.swDocASSEMBLY,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                        "",
+                        ref openErrors,
+                        ref openWarnings);
+                    break;
+                case Create_new_assembly.ErrTemplate:
+                    swApp.SendMsgToUser("未找到装配体模板（.asmdot），请检查 SOLIDWORKS 模板路径。");
+                    break;
+                case Create_new_assembly.ErrCreateDoc:
+                    swApp.SendMsgToUser("无法新建装配体文档。");
+                    break;
+                case Create_new_assembly.ErrSave:
+                    swApp.SendMsgToUser($"无法保存装配体到:\n{assemblyPath}");
+                    break;
+                case Create_new_assembly.ErrInsert:
+                default:
+                    swApp.SendMsgToUser("生成装配体失败：未能插入零件或参数无效。");
+                    break;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"零件生成装配体失败: {ex.Message}");
+            swApp?.SendMsgToUser($"零件生成装配体失败: {ex.Message}");
         }
     }
 
