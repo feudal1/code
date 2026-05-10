@@ -412,7 +412,6 @@ namespace tools
                     return -1;
                 }
                 string assemblyDirectory = Path.GetDirectoryName(fullPath) ?? string.Empty;
-                string assemblyFolderName = Path.GetFileName(assemblyDirectory);
 
                 string exportType = string.IsNullOrWhiteSpace(pardoc) ? "零件" : pardoc.Trim();
                 bool isAssemblyMode = string.Equals(exportType, "装配体", StringComparison.OrdinalIgnoreCase);
@@ -426,19 +425,19 @@ namespace tools
                     return -1;
                 }
 
-                // 钣金 BOM 与方管 BOM 的产出目录、DWG 预扫根目录与各自分类一致
+                // 钣金/方管 BOM 产出目录分别为模型目录下「钣金」「方管」；装配体/零件 BOM 的 DWG 预扫根与 drw2dwg 一致用「钣金」（不再拼接装配文件夹名前缀）
                 string outputRootName;
                 if (filterSheetMetal)
                 {
-                    outputRootName = string.IsNullOrWhiteSpace(assemblyFolderName) ? "钣金" : $"{assemblyFolderName}钣金";
+                    outputRootName = "钣金";
                 }
                 else if (filterTube)
                 {
-                    outputRootName = string.IsNullOrWhiteSpace(assemblyFolderName) ? "方管" : $"{assemblyFolderName}方管";
+                    outputRootName = "方管";
                 }
                 else
                 {
-                    outputRootName = string.IsNullOrWhiteSpace(assemblyFolderName) ? "钣金" : $"{assemblyFolderName}钣金";
+                    outputRootName = "钣金";
                 }
 
                 var drawingSearchRoots = new List<string>();

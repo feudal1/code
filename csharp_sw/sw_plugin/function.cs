@@ -503,7 +503,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1033, "面上最短边线段", "选中面：最短两边沿边绘约10mm线段（边更短则全长）", "face_shortest_edge_rects", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1033, "面上最短边线段", "选中面：取直线边≥20mm 中最短两边，沿边绘约10mm线段（边更短则全长）", "face_shortest_edge_rects", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
     private void FaceShortestEdgeRectsOnSketch()
     {
         try
@@ -532,6 +532,38 @@ using SolidWorksAddinStudy.Services;
         {
             Debug.WriteLine($"面上最短边线段失败：{ex.Message}");
             swApp?.SendMsgToUser($"面上最短边线段失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1034, "面上最短边线段（装配）", "装配体中选面：直线边≥20mm 中最短两边，同零件版命令", "face_shortest_edge_rects_asm", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void FaceShortestEdgeRectsFromAssembly()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开装配体文档");
+                return;
+            }
+
+            face_shortest_edges_rectangles.run_from_assembly(swApp, swModel);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"面上最短边线段（装配）失败：{ex.Message}");
+            swApp?.SendMsgToUser($"面上最短边线段（装配）失败：{ex.Message}");
         }
     }
 
