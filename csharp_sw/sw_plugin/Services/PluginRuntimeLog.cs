@@ -12,6 +12,7 @@ namespace SolidWorksAddinStudy.Services
     {
         private static readonly object AttachLock = new object();
         private static bool attached;
+        private static DuplexConsoleWriter? activeDuplex;
 
         public static string LogFilePath =>
             Path.Combine(
@@ -43,7 +44,8 @@ namespace SolidWorksAddinStudy.Services
                     }
 
                     TextWriter prev = Console.Out;
-                    Console.SetOut(new DuplexConsoleWriter(prev ?? TextWriter.Null, LogFilePath));
+                    activeDuplex = new DuplexConsoleWriter(prev ?? TextWriter.Null, LogFilePath);
+                    Console.SetOut(activeDuplex);
                     attached = true;
                     Debug.WriteLine("Console 已镜像到 AppData SolidWorksAddinStudy\\plugin_runtime_log.txt（无实时窗口）");
                 }
@@ -52,6 +54,40 @@ namespace SolidWorksAddinStudy.Services
                     Debug.WriteLine($"PluginRuntimeLog.EnsureConsoleMirroring: {ex.Message}");
                 }
             }
+        }
+
+        /// <summary>清空日志文件并重建 Console 镜像（HTTP <c>DELETE /api/sw-plugin-log</c>）。成功返回空串。</summary>
+        public static string ClearUtf8Log()
+        {
+            lock (AttachLock)
+            {
+                try
+                {
+                    if (activeDuplex != null)
+                    {
+                        TextWriter orig = activeDuplex.OriginalWriter;
+                        Console.SetOut(orig);
+                        activeDuplex.Dispose();
+                        activeDuplex = null;
+                        attached = false;
+                    }
+
+                    string dir = Path.GetDirectoryName(LogFilePath);
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
+
+                    File.WriteAllText(LogFilePath, "", new UTF8Encoding(false));
+                }
+                catch (Exception ex)
+                {
+                    return ex.Message;
+                }
+            }
+
+            EnsureConsoleMirroring();
+            return "";
         }
 
         /// <summary>供 HTTP <c>/api/sw-plugin-log</c> 读取 UTF-8 尾部文本。</summary>
@@ -104,6 +140,8 @@ namespace SolidWorksAddinStudy.Services
             private readonly TextWriter original;
             private readonly StreamWriter file;
             private readonly object gate = new object();
+
+            internal TextWriter OriginalWriter => original;
 
             public DuplexConsoleWriter(TextWriter original, string logPath)
             {

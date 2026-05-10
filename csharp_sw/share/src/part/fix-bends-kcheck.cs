@@ -85,7 +85,7 @@ public static class fix_bends_kcheck
         || string.Equals(sub.GetTypeName2(), "OneBend", StringComparison.Ordinal)
         || FeatureDefinesOneBendData(sub);
 
-    /// <summary>顶层特征 TypeName2：在此类特征的一层 GetFirstSubFeature 链上枚举 OneBend（含绘制的折弯 SM3dBend）。</summary>
+    /// <summary>顶层特征 TypeName2：在此类特征的一层 GetFirstSubFeature 链上枚举 OneBend（含绘制的折弯 SM3dBend、转换实体的 SolidToSheetMetal）。</summary>
     private static bool IsWorkshopLinearBendParentType(string? parentTypeName2) =>
         parentTypeName2 is "SMBaseFlange" or "SMMiteredFlange" or "SolidToSheetMetal" or "LPattern" or "EdgeFlange"
         or "SM3dBend";
@@ -248,7 +248,7 @@ public static class fix_bends_kcheck
         public int Errors { get; set; }
     }
 
-    /// <summary>修正当前零件：钣金默认仍扫顶层 SheetMetal；折弯 K 检查与车间 <c>特征读取()</c> 一致——顶层 <see cref="ModelDoc2.FirstFeature"/>/<see cref="Feature.GetNextFeature"/>，在 SMBaseFlange/SMMiteredFlange/EdgeFlange/SolidToSheetMetal/LPattern/SM3dBend（绘制的折弯）的一层 <see cref="Feature.GetFirstSubFeature"/> 链上枚举 OneBend。</summary>
+    /// <summary>修正当前零件：钣金默认仍扫顶层 SheetMetal；折弯 K 检查与车间 <c>特征读取()</c> 一致——顶层 <see cref="ModelDoc2.FirstFeature"/>/<see cref="Feature.GetNextFeature"/>，在 SMBaseFlange/SMMiteredFlange/EdgeFlange/SolidToSheetMetal/LPattern/SM3dBend（绘制的折弯/转换实体）的一层 <see cref="Feature.GetFirstSubFeature"/> 链上枚举 OneBend。</summary>
     public static FixStats Run(SldWorks? swApp, ModelDoc2? swModel)
     {
         var stats = new FixStats();
@@ -337,14 +337,14 @@ public static class fix_bends_kcheck
             thicknessMm = thAfterSm;
         }
 
-        // 先只读收集任务再逐项修改：与车间特征读取() 相同——顶层 GetNextFeature + 基体/斜接/边线等的一层子链；不扫平板型式。
+        // 先只读收集任务再逐项修改：与车间特征读取() 相同——顶层 GetNextFeature + 基体/斜接/边线/转换实体等的一层子链；不扫平板型式。
         var jobs = new List<KcheckFixJob>();
         int[] bendsProbedBox = new int[1];
         CollectKcheckJobsWorkshopStyleWalk(swModel, modelName, thicknessMm, stats, jobs, bendsProbedBox);
         int bendsProbed = bendsProbedBox[0];
 
         Console.WriteLine(
-            $"fix_bends_kcheck: 按车间特征读取路径共探测 {bendsProbed} 处折弯（一层子链：基体/边线/SM3dBend 等上的 OneBend / OneBendFeatureData），静默 K 通过跳过 {stats.BendsSkipped}，入队待写回 {jobs.Count}。");
+            $"fix_bends_kcheck: 按车间特征读取路径共探测 {bendsProbed} 处折弯（一层子链：基体/边线/转换实体/SM3dBend 等上的 OneBend / OneBendFeatureData），静默 K 通过跳过 {stats.BendsSkipped}，入队待写回 {jobs.Count}。");
 
         foreach (KcheckFixJob job in jobs)
         {

@@ -4,7 +4,7 @@ using SolidWorks.Interop.swconst;
 public class one2step
 {
     /// <summary>
-    /// 与 <see cref="run"/> 中 SaveAs 目标一致：零件同目录下「{文件夹名}方管」或「{文件夹名}钣金」内的 .STEP 路径。
+    /// 与 <see cref="run"/> 中 SaveAs 目标一致：名称含「方管」的零件为同目录下「方管」内的 .STEP；否则为「{文件夹名}钣金」内。
     /// </summary>
     public static string? GetExpectedStepOutputPath(string? partFullPath, string? rootFolderName = null)
     {
@@ -29,7 +29,8 @@ public class one2step
         }
 
         string safeRootName = SanitizeFolderName(effectiveRootName ?? string.Empty);
-        string targetFolderName = isSquareTube ? $"{safeRootName}方管" : $"{safeRootName}钣金";
+        // 与「导出 BOM（方管）」一致：方管件落在零件所在目录下的「方管」文件夹，不再使用「{文件夹名}方管」
+        string targetFolderName = isSquareTube ? "方管" : $"{safeRootName}钣金";
         return Path.Combine(currentDirectory, targetFolderName, $"{partname}.STEP");
     }
 

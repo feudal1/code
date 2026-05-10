@@ -161,9 +161,25 @@ namespace SolidWorksAddinStudy
                     return;
                 }
 
+                if (string.Equals(method, "DELETE", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(pTrim, "/api/sw-plugin-log", StringComparison.OrdinalIgnoreCase))
+                {
+                    string err = PluginRuntimeLog.ClearUtf8Log();
+                    if (!string.IsNullOrEmpty(err))
+                    {
+                        WriteText(stream, 500, err, "text/plain");
+                    }
+                    else
+                    {
+                        WritePlainTextUtf8(stream, "ok");
+                    }
+
+                    return;
+                }
+
                 if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
                 {
-                    WriteJson(stream, 405, BridgeResponse.Fail("仅支持 POST（插件日志除外：GET /api/sw-plugin-log）"));
+                    WriteJson(stream, 405, BridgeResponse.Fail("仅支持 POST（插件日志除外：GET/DELETE /api/sw-plugin-log）"));
                     return;
                 }
 
@@ -441,7 +457,7 @@ namespace SolidWorksAddinStudy
                 "HTTP/1.1 204 No Content\r\n"
                 + "Access-Control-Allow-Origin: *\r\n"
                 + "Access-Control-Allow-Headers: Content-Type\r\n"
-                + "Access-Control-Allow-Methods: POST, OPTIONS\r\n"
+                + "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
                 + "Connection: close\r\n"
                 + "\r\n";
             byte[] buf = Encoding.UTF8.GetBytes(text);
