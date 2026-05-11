@@ -1706,6 +1706,49 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1035, "删除报错配合", "重建装配体后删除特征树中带重建错误的配合（GetErrorCode2≠0）", "delete_broken_mates", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void DeleteBrokenMates()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体");
+                return;
+            }
+
+            int deleted = tools.delete_broken_mates.Run(swModel);
+            string msg = deleted == 0
+                ? "未发现带重建错误的配合（请先查看特征树是否确有报错配合）。"
+                : $"已删除 {deleted} 个报错配合。";
+            swApp.SendMsgToUser(msg);
+            Debug.WriteLine(msg);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"删除报错配合失败：{ex.Message}");
+            swApp?.SendMsgToUser($"删除报错配合失败：{ex.Message}");
+        }
+    }
+
     private static string MakeUniqueFilePathInDirectory(string directory, string fileName)
     {
         string destPath = Path.Combine(directory, fileName);

@@ -70,6 +70,57 @@ namespace SolidWorksAddinStudy
           return true;
       }
 
+      /// <summary>
+      /// 供 HTTP 命令桥：解析拓扑查询的目标零件。活动文档为已保存零件时直接使用；装配体中须选中目标上的对象。
+      /// </summary>
+      internal bool TryResolveTopologyQueryTargetPart(out ModelDoc2 targetPart, out string errorMessage)
+      {
+          targetPart = null;
+          errorMessage = null;
+
+          if (swApp == null)
+          {
+              errorMessage = "SolidWorks 未初始化";
+              return false;
+          }
+
+          var activeModel = (ModelDoc2)swApp.ActiveDoc;
+          if (activeModel == null)
+          {
+              errorMessage = "没有打开的文档";
+              return false;
+          }
+
+          if (activeModel.GetType() == (int)swDocumentTypes_e.swDocPART)
+          {
+              if (string.IsNullOrWhiteSpace(activeModel.GetPathName()))
+              {
+                  errorMessage = "当前零件尚未保存";
+                  return false;
+              }
+
+              targetPart = activeModel;
+              return true;
+          }
+
+          var selectedParts = CollectSelectedPartDocuments(activeModel);
+          if (selectedParts.Count == 0)
+          {
+              errorMessage = "请在装配体中选中目标零件上的对象（面/实体/组件），或打开已保存的零件文档";
+              return false;
+          }
+
+          targetPart = selectedParts[0];
+          if (string.IsNullOrWhiteSpace(targetPart.GetPathName()))
+          {
+              errorMessage = "选中的零件尚未保存";
+              targetPart = null;
+              return false;
+          }
+
+          return true;
+      }
+
       private void CreateDrawingFromSelectedPartWithLegacyFlow()
       {
           try
@@ -312,10 +363,12 @@ namespace SolidWorksAddinStudy
           string labelNote,
           out int labeledCount,
           out string displayPartName,
+          out string labeledPartFullPath,
           out string errorMessage)
       {
           labeledCount = 0;
           displayPartName = null;
+          labeledPartFullPath = null;
           errorMessage = null;
 
           if (swApp == null)
@@ -379,6 +432,7 @@ namespace SolidWorksAddinStudy
               labeledCount++;
           }
 
+          labeledPartFullPath = partPath;
           displayPartName = Path.GetFileNameWithoutExtension(partPath);
           return true;
       }
@@ -454,14 +508,27 @@ namespace SolidWorksAddinStudy
       {
           try
           {
-              if (!TryAddTopologyUserLabelsForContextPart("零件类别", "方管", "右键手工标注", out int labeledCount, out string displayName, out string err))
+              if (!TryAddTopologyUserLabelsForContextPart("零件类别", "方管", "右键手工标注", out int labeledCount, out string displayName, out string labeledFullPath, out string err))
               {
                   return err;
               }
 
               string msg = $"已标注方管: {displayName}，Body 数={labeledCount}";
               Debug.WriteLine(msg);
-              swApp.SendMsgToUser(msg);
+
+              // 与「修改方程式」一致：在标注流程内已解析到的零件路径关闭文档，勿再次读选择集（BuildGraphs 等会清空选择）。
+              if (!string.IsNullOrWhiteSpace(labeledFullPath))
+              {
+                  try
+                  {
+                      swApp.CloseDoc(labeledFullPath);
+                  }
+                  catch (Exception closeEx)
+                  {
+                      Debug.WriteLine($"标注方管后关闭零件文档失败：{closeEx.Message}");
+                  }
+              }
+
               return msg;
           }
           catch (Exception ex)
@@ -469,6 +536,37 @@ namespace SolidWorksAddinStudy
               Debug.WriteLine($"右键标注方管失败：{ex.Message}");
               swApp?.SendMsgToUser($"右键标注方管失败：{ex.Message}");
               return $"右键标注方管失败：{ex.Message}";
+          }
+      }
+
+      /// <summary>
+      /// 与 HTTP 桥 <c>QueryCurrentPartCategoryTypeBridge</c> 同源逻辑；注册后可通过 <c>list_commands</c> / <c>execute_command</c>（commandName=<c>query_current_part_category_type</c>）执行。
+      /// </summary>
+      [SolidWorksAddinStudy.Command(2009, "查询零件拓扑类别", "查询拓扑库「零件类别」标注（如方管）；零件窗口用活动文档，装配体须选中零件上的对象", "query_current_part_category_type", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string QueryCurrentPartCategoryTypeCommand()
+      {
+          try
+          {
+              var r = QueryCurrentPartCategoryTypeBridge();
+              if (!r.Success)
+              {
+                  swApp?.SendMsgToUser(r.Message ?? "查询失败");
+                  return r.Message ?? "查询失败";
+              }
+
+              string cat = string.IsNullOrEmpty(r.PartCategoryType) ? "(未标注)" : r.PartCategoryType!;
+              string reg = r.TopologyPartRegistered == true ? "已建档" : "未建档";
+              string name = r.ResolvedPartName ?? "";
+              string msg = $"零件类别: {cat}；拓扑库: {reg}；{name}";
+              Debug.WriteLine(msg);
+              swApp?.SendMsgToUser(msg);
+              return msg;
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"查询零件拓扑类别失败：{ex.Message}");
+              swApp?.SendMsgToUser($"查询失败：{ex.Message}");
+              return ex.Message;
           }
       }
 

@@ -124,6 +124,22 @@ namespace SolidWorksAddinStudy
         [JsonProperty("activeDocumentFileName", NullValueHandling = NullValueHandling.Ignore)]
         public string? ActiveDocumentFileName { get; set; }
 
+        /// <summary>拓扑库用户标注「零件类别」的值（如 方管）；未标注或非该类别时省略。</summary>
+        [JsonProperty("partCategoryType", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PartCategoryType { get; set; }
+
+        /// <summary>解析到的零件是否已在拓扑库中有记录。</summary>
+        [JsonProperty("topologyPartRegistered", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? TopologyPartRegistered { get; set; }
+
+        /// <summary>解析到的目标零件完整路径。</summary>
+        [JsonProperty("resolvedPartPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ResolvedPartPath { get; set; }
+
+        /// <summary>解析到的零件文件名（无扩展名）。</summary>
+        [JsonProperty("resolvedPartName", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ResolvedPartName { get; set; }
+
         [JsonProperty("tools", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeMcpToolInfo>? Tools { get; set; }
 
@@ -501,6 +517,65 @@ namespace SolidWorksAddinStudy
             }
         }
 
+        /// <summary>
+        /// 查询当前解析到的零件在拓扑库中的「零件类别」（如方管）。活动文档为零件时直接用该零件；装配体中须在选中目标上的对象。
+        /// </summary>
+        private BridgeResponse QueryCurrentPartCategoryTypeBridge()
+        {
+            try
+            {
+                if (!TryResolveTopologyQueryTargetPart(out ModelDoc2 part, out string resolveErr))
+                {
+                    return BridgeResponse.Fail(resolveErr);
+                }
+
+                string partPath = part.GetPathName();
+                string partTitle = part.GetTitle();
+
+                TopologyLabeler.Initialize();
+                TopologyDatabase? db = TopologyLabeler.GetDatabase();
+                if (db == null)
+                {
+                    return BridgeResponse.Fail("拓扑数据库未初始化");
+                }
+
+                bool registered = db.TryGetPartIdByNameAndPath(partTitle, partPath) != null;
+                string? category = db.TryGetUserPartCategoryType(partTitle, partPath);
+
+                var resp = new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok",
+                    TopologyPartRegistered = registered,
+                    ResolvedPartPath = partPath,
+                    ResolvedPartName = Path.GetFileNameWithoutExtension(partPath),
+                };
+                if (!string.IsNullOrEmpty(category))
+                {
+                    resp.PartCategoryType = category;
+                }
+
+                // 与「标注为方管」一致：成功后关闭目标零件文档（已解析的完整路径），不关装配体。
+                if (swApp != null && !string.IsNullOrWhiteSpace(partPath))
+                {
+                    try
+                    {
+                        swApp.CloseDoc(partPath);
+                    }
+                    catch (Exception closeEx)
+                    {
+                        Debug.WriteLine($"查询拓扑类别后关闭零件文档失败：{closeEx.Message}");
+                    }
+                }
+
+                return resp;
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail(ex.Message);
+            }
+        }
+
         private static void AttachConsumedDwgMarkHintsIfAny(BridgeResponse response)
         {
             if (response == null || !response.Success)
@@ -627,6 +702,8 @@ namespace SolidWorksAddinStudy
                     return GetActiveAssemblyNameBridge();
                 case "get_active_document_path":
                     return GetActiveDocumentPathBridge();
+                case "query_current_part_category_type":
+                    return QueryCurrentPartCategoryTypeBridge();
                 case "set_bound_assembly":
                     return SetBoundAssemblyBridge(request);
                 case "refresh_part_drawing_status":
@@ -1341,6 +1418,8 @@ namespace SolidWorksAddinStudy
                     var sub = new BridgeRequest { PartName = pn, AssemblyPath = ap };
                     return WithSwChatToolLog(name, SelectPartDrawingRowBridge(sub));
                 }
+                case "query_current_part_category_type":
+                    return WithSwChatToolLog(name, QueryCurrentPartCategoryTypeBridge());
             }
 
             if (ExecuteCommandByName(name))
