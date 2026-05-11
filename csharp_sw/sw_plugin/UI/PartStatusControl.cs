@@ -790,13 +790,19 @@ namespace SolidWorksAddinStudy
 
         private DataGridViewTextBoxColumn CreateTextColumn(string name, int width)
         {
-            return new DataGridViewTextBoxColumn
+            var col = new DataGridViewTextBoxColumn
             {
                 Name = name,
                 HeaderText = name,
                 Width = width,
-                ReadOnly = true
+                ReadOnly = true,
+                DefaultCellStyle =
+                {
+                    Alignment = DataGridViewContentAlignment.MiddleCenter
+                }
             };
+            col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            return col;
         }
     }
 

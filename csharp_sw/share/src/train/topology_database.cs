@@ -787,6 +787,43 @@ namespace tools
         }
 
         /// <summary>
+        /// 读取拓扑库中该零件用户标注的「零件类别」值（如 方管）。
+        /// 零件无记录、或无任何「零件类别」标注时返回 null。
+        /// </summary>
+        public string? TryGetUserPartCategoryType(string partName, string filePath)
+        {
+            const string categoryKey = "零件类别";
+            int? pid = TryGetPartIdByNameAndPath(partName, filePath);
+            if (pid == null)
+            {
+                return null;
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string q = @"
+                    SELECT ul.label_value
+                    FROM user_labels ul
+                    INNER JOIN bodies b ON b.id = ul.body_id
+                    WHERE b.part_id = @part_id AND ul.label_category = @category
+                    LIMIT 1";
+                using (var cmd = new SQLiteCommand(q, connection))
+                {
+                    cmd.Parameters.AddWithValue("@part_id", pid.Value);
+                    cmd.Parameters.AddWithValue("@category", categoryKey);
+                    object? o = cmd.ExecuteScalar();
+                    if (o == null || o == DBNull.Value)
+                    {
+                        return null;
+                    }
+
+                    return Convert.ToString(o);
+                }
+            }
+        }
+
+        /// <summary>
         /// 按与 <see cref="UpsertPartWithBodies"/> 一致的零件名、文件路径查找零件主键；无记录时返回 null。
         /// </summary>
         public int? TryGetPartIdByNameAndPath(string partName, string filePath)
