@@ -23,7 +23,7 @@ namespace SolidWorksAddinStudy.Services
                 return string.Empty;
             }
 
-            ApplySquareTubeStepStatus(parts);
+            ApplySquareTubeStepStatus(assemblyFullPath, parts);
 
             if (string.IsNullOrWhiteSpace(assemblyFullPath))
             {
@@ -33,8 +33,9 @@ namespace SolidWorksAddinStudy.Services
             return TryUpdateWorkProjectsXml(assemblyFullPath.Trim(), parts);
         }
 
-        private static void ApplySquareTubeStepStatus(List<PartStatusInfo> parts)
+        private static void ApplySquareTubeStepStatus(string assemblyFullPath, List<PartStatusInfo> parts)
         {
+            string? asmParent = Path.GetDirectoryName(assemblyFullPath.Trim());
             foreach (PartStatusInfo p in parts)
             {
                 if (p == null || string.IsNullOrWhiteSpace(p.PartName))
@@ -54,8 +55,8 @@ namespace SolidWorksAddinStudy.Services
                     continue;
                 }
 
-                string? step = one2step.GetExpectedStepOutputPath(path);
-                if (!string.IsNullOrEmpty(step) && File.Exists(step))
+                bool stepOk = one2step.TryGetExistingSquareTubeStepPath(path, asmParent, out _);
+                if (stepOk)
                 {
                     p.IsDrawn = "已出图";
                 }
@@ -70,6 +71,7 @@ namespace SolidWorksAddinStudy.Services
         {
             try
             {
+                string? asmParentForXml = Path.GetDirectoryName(assemblyPath.Trim());
                 if (!WorkProjectStorePaths.TryGetWorkProjectsXmlPathForAssembly(assemblyPath, out string xmlPath))
                 {
                     return string.Empty;
@@ -115,8 +117,7 @@ namespace SolidWorksAddinStudy.Services
                                 return false;
                             }
 
-                            string? step = one2step.GetExpectedStepOutputPath(path);
-                            return !string.IsNullOrEmpty(step) && File.Exists(step);
+                            return one2step.TryGetExistingSquareTubeStepPath(path, asmParentForXml, out _);
                         }
 
                         return string.Equals((p.IsDrawn ?? "").Trim(), "已出图", StringComparison.Ordinal);
