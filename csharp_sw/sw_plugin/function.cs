@@ -703,6 +703,86 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1036, "生成BOM缩略图", "按上次 BOM 清单向「(缩略图)」导出缺失的 PNG；已有文件跳过。无缓存请先导出 BOM", "export_bom_thumbnails", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void ExportBomThumbnailsOnly()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            if (asm2bom.TryExportBomThumbnailsFromCachedBom(swApp, swModel, overwriteExisting: false, out string? err))
+            {
+                swApp.SendMsgToUser("已处理 BOM 缩略图（仅补充缺失；详见输出窗口）。导出 Excel 前可先执行本命令，再导出 BOM。");
+            }
+            else
+            {
+                swApp.SendMsgToUser(err ?? "生成 BOM 缩略图失败。");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"生成 BOM 缩略图失败：{ex.Message}");
+            swApp?.SendMsgToUser($"生成 BOM 缩略图失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1037, "强制重新生成BOM缩略图", "按上次 BOM 清单覆盖「(缩略图)」下全部 PNG。无缓存请先导出 BOM", "force_regenerate_bom_thumbnails", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void ForceRegenerateBomThumbnailsOnly()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            if (asm2bom.TryExportBomThumbnailsFromCachedBom(swApp, swModel, overwriteExisting: true, out string? err))
+            {
+                swApp.SendMsgToUser("已强制重新生成「(缩略图)」目录下全部 PNG，详见输出窗口。");
+            }
+            else
+            {
+                swApp.SendMsgToUser(err ?? "强制重新生成 BOM 缩略图失败。");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"强制重新生成 BOM 缩略图失败：{ex.Message}");
+            swApp?.SendMsgToUser($"强制重新生成 BOM 缩略图失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1013, "导出STEP（全部零件）", "将装配体中的全部零件批量导出为STEP", "export_step_all_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmBatchStep()
     {
@@ -724,10 +804,11 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
            
+            string? asmParentDir = Path.GetDirectoryName(swModel.GetPathName());
             asm2do.run(swApp, swModel, (model, app) =>
             {
                 CommandCancelManager.ThrowIfCancellationRequested();
-                return one2step.run(model);
+                return one2step.run(model, null, asmParentDir);
             });
             
             Debug.WriteLine("装配体零件 STEP 导出完成");
@@ -768,10 +849,11 @@ using SolidWorksAddinStudy.Services;
            
             // 使用过滤器只处理包含"方管"的零件
             string[] filterKeywords = new string[] { "方管" };
+            string? asmParentDir = Path.GetDirectoryName(swModel.GetPathName());
             asm2do.run(swApp, swModel, (model, app) =>
             {
                 CommandCancelManager.ThrowIfCancellationRequested();
-                return one2step.run(model);
+                return one2step.run(model, null, asmParentDir);
             }, filterKeywords);
             
             Debug.WriteLine("方管件 STEP 导出完成");

@@ -550,7 +550,8 @@ namespace tools
         /// <param name="pardoc">导出类型：钣金件/管件/装配体/零件</param>
         /// <param name="exportExcel">是否导出并打开Excel（默认true）</param>
         /// <param name="embedThumbnailsInExcel">
-        /// 为 <c>false</c> 时仍会先导出「装配体目录\(缩略图)」下的 PNG，但 Excel 首列不留图片（便于单独检查 PNG 格式/内容是否为 EPPlus 插图问题）。
+        /// 为 <c>true</c> 时 Excel 首列「缩略图」仅嵌入装配体目录下「(缩略图)」中<strong>已存在</strong>的 PNG；无对应文件则该格留空（不随 BOM 导出生成 PNG，请用 <see cref="TryExportBomThumbnailsFromCachedBom"/> 单独生成）。
+        /// 为 <c>false</c> 时不插图，仅导出表格。
         /// </param>
         static public async Task<int> run(
             SldWorks swApp,
@@ -1183,28 +1184,17 @@ namespace tools
                 }
                 string excelpath = Path.Combine(bomExcelDir, excelFileName);
 
-                // 只在需要导出Excel时保存：从 TableAnnotation 读单元格用 EPPlus 写 xlsx，不调用 BomTableAnnotation.SaveAsExcel。
-                // 流程：先 ExportBomModelThumbnails 写 PNG →（可选）等待文件出现在磁盘 → 再 TryWriteBomExcelFromSolidWorksTable 插图。
+                // 只在需要导出 Excel 时保存：从 TableAnnotation 读单元格用 EPPlus 写 xlsx，不调用 BomTableAnnotation.SaveAsExcel。
+                // 缩略图 PNG 不在此流程生成；若 embedThumbnailsInExcel 为 true，仅当「(缩略图)」目录下已有匹配文件时才插图，否则留空。
                 if (exportExcel)
                 {
                     string thumbDirUnderAsm = Path.Combine(assemblyDirectory, BomThumbnailSubfolderName);
-                    if (!taskPaneCollectionMode && bomPartsForExport.Count > 0)
-                    {
-                        Console.WriteLine("=== BOM：开始导出缩略图 PNG（先于 Excel）===");
-                        ExportBomModelThumbnails(swApp, fullPath, bomPartsForExport.Values);
-                        Console.WriteLine("=== BOM：PNG 导出阶段结束 ===");
-                        if (embedThumbnailsInExcel)
-                        {
-                            await TryWaitForExportedThumbnailPngsAsync(thumbDirUnderAsm, bomPartsForExport.Values).ConfigureAwait(false);
-                        }
-                    }
-
                     string? thumbDirForExcel = taskPaneCollectionMode
                         ? null
                         : (embedThumbnailsInExcel ? thumbDirUnderAsm : null);
                     Console.WriteLine(embedThumbnailsInExcel
-                        ? "=== BOM：开始写入 Excel（含缩略图列）==="
-                        : "=== BOM：开始写入 Excel（不含插图，仅表格；PNG 已先于本步导出）===");
+                        ? "=== BOM：开始写入 Excel（缩略图列仅嵌入已有 PNG，缺失则留空）==="
+                        : "=== BOM：开始写入 Excel（不含缩略图插图，仅表格）===");
                     if (!TryWriteBomExcelFromSolidWorksTable(swTableAnnotation, bomCols, currentRowCount, excelpath, thumbDirForExcel, bomPartsForExport.Values, out string? writeErr))
                     {
                         swApp.SendMsgToUser2(
@@ -1270,7 +1260,8 @@ namespace tools
         /// 将 BOM 每一行导出为一张 PNG：文件名采用 BOM 零件名（镜像等与同名零件区分）。
         /// 优先 <see cref="TryExportBomThumbnailViaSaveBmp"/>（<c>ModelDoc2.SaveBMP(path,0,0)</c> 抓当前视区），失败再用 <see cref="ISldWorks.GetPreviewBitmapFile"/>（不打开零件）。
         /// </summary>
-        private static void ExportBomModelThumbnails(SldWorks swApp, string assemblyFullPath, IEnumerable<BomPartExportInfo> bomParts)
+        /// <param name="skipExistingThumbnailFiles">为 <c>true</c> 时若目标 PNG 已存在则不再导出（缩短 BOM 导出耗时）。</param>
+        private static void ExportBomModelThumbnails(SldWorks swApp, string assemblyFullPath, IEnumerable<BomPartExportInfo> bomParts, bool skipExistingThumbnailFiles = true)
         {
             if (swApp == null || string.IsNullOrWhiteSpace(assemblyFullPath))
             {
@@ -1295,6 +1286,7 @@ namespace tools
             }
 
             int ok = 0;
+            int reusedExisting = 0;
             int fail = 0;
 
             foreach (BomPartExportInfo info in bomParts)
@@ -1320,6 +1312,13 @@ namespace tools
 
                 string pngBase = SanitizeThumbnailBaseFileName(info.PartName, modelPath);
                 string pngPath = Path.Combine(thumbDir, pngBase + ".png");
+                if (skipExistingThumbnailFiles && File.Exists(pngPath))
+                {
+                    reusedExisting++;
+                    PumpStaMessagesIfHosted();
+                    continue;
+                }
+
                 bool got = TryExportBomThumbnailViaSaveBmp(swApp, info, modelPath, pngPath);
                 if (!got)
                 {
@@ -1338,44 +1337,62 @@ namespace tools
                 PumpStaMessagesIfHosted();
             }
 
-            Console.WriteLine($"BOM 缩略图：成功 {ok} 个，失败/跳过 {fail} 个，目录：{thumbDir}");
+            if (skipExistingThumbnailFiles && reusedExisting > 0)
+            {
+                Console.WriteLine($"BOM 缩略图：新导出 {ok} 个，沿用已有 {reusedExisting} 个，失败/跳过 {fail} 个，目录：{thumbDir}");
+            }
+            else
+            {
+                Console.WriteLine($"BOM 缩略图：成功 {ok} 个，失败/跳过 {fail} 个，目录：{thumbDir}");
+            }
         }
 
         /// <summary>
-        /// Excel 插图前短暂等待预期 PNG 出现在磁盘上（与 <see cref="ExportBomModelThumbnails"/> 命名规则一致），减轻杀毒/索引延迟导致的「表里没图」。
+        /// 按 <see cref="GetLastBomParts"/> 缓存向装配体目录「(缩略图)」导出 PNG（与 BOM 导出 Excel 解耦）。
         /// </summary>
-        private static async Task TryWaitForExportedThumbnailPngsAsync(string thumbnailDirectory, IEnumerable<BomPartExportInfo> bomParts)
+        /// <param name="overwriteExisting">为 <c>false</c> 时已存在的同名 PNG 跳过；为 <c>true</c> 时全部重新导出。</param>
+        /// <returns>是否已开始导出（装配体、缓存、清单有效）。</returns>
+        public static bool TryExportBomThumbnailsFromCachedBom(SldWorks swApp, ModelDoc2 assemblyModel, bool overwriteExisting, out string? failureReason)
         {
-            if (string.IsNullOrWhiteSpace(thumbnailDirectory))
+            failureReason = null;
+            if (swApp == null || assemblyModel == null)
             {
-                return;
+                failureReason = "SolidWorks 或文档无效。";
+                return false;
             }
 
-            try
+            if (assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
             {
-                Directory.CreateDirectory(thumbnailDirectory);
-            }
-            catch
-            {
-                return;
+                failureReason = "当前文档不是装配体。";
+                return false;
             }
 
-            foreach (BomPartExportInfo info in bomParts)
+            string fullPath = assemblyModel.GetPathName();
+            if (string.IsNullOrWhiteSpace(fullPath))
             {
-                string modelPath = info.PartPath?.Trim() ?? "";
-                string pngBase = SanitizeThumbnailBaseFileName(info.PartName, modelPath);
-                string pngPath = Path.Combine(thumbnailDirectory, pngBase + ".png");
-                for (int attempt = 0; attempt < 15 && !File.Exists(pngPath); attempt++)
-                {
-                    PumpStaMessagesIfHosted();
-                    await Task.Delay(40).ConfigureAwait(false);
-                }
-
-                if (!File.Exists(pngPath))
-                {
-                    Console.WriteLine($"BOM 缩略图等待超时仍未找到文件：{pngPath}");
-                }
+                failureReason = "装配体尚未保存，无法确定缩略图输出目录。";
+                return false;
             }
+
+            if (!HasBomPartListForAssembly(assemblyModel))
+            {
+                failureReason = "无与本装配体一致的 BOM 零件缓存，请先执行一次「导出BOM」类命令生成清单。";
+                return false;
+            }
+
+            List<BomPartExportInfo> parts = GetLastBomParts();
+            if (parts == null || parts.Count == 0)
+            {
+                failureReason = "BOM 零件清单为空。";
+                return false;
+            }
+
+            Console.WriteLine(overwriteExisting
+                ? "=== BOM 缩略图：强制重新导出全部 PNG ==="
+                : "=== BOM 缩略图：导出缺失 PNG（已存在文件跳过）===");
+            ExportBomModelThumbnails(swApp, fullPath, parts, skipExistingThumbnailFiles: !overwriteExisting);
+            Console.WriteLine("=== BOM 缩略图：导出结束 ===");
+            return true;
         }
 
         /// <summary>
