@@ -6,7 +6,8 @@
     <Nullable>annotations</Nullable>
     <EnableComHosting>true</EnableComHosting>
     <ComVisible>true</ComVisible>
-    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <!-- 由 Properties/AssemblyInfo.cs 统一声明版本类特性，避免与 SDK 自动生成的 obj\*.AssemblyInfo.cs 重复 -->
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <LangVersion>10.0</LangVersion>
     <PlatformTarget>x64</PlatformTarget>
     <OutputType>Library</OutputType>

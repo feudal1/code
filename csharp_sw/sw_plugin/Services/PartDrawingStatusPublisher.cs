@@ -166,7 +166,11 @@ namespace SolidWorksAddinStudy.Services
         /// <c>drw2dwg</c> / TS 桥调用导出后：按引用模型路径与 <see cref="DwgOutputPaths.ExportedDrawingDwgExists"/> 确认磁盘上已有 DWG，
         /// 再将 JSON 中名称匹配的零件标为「已出图」（补全仅靠字符串匹配可能遗漏的情形）。
         /// </summary>
-        public static void ApplyDrawnFromReferencedModelDisk(ModelDoc2 referencedModel, IEnumerable<string> extraPartNameHints)
+        /// <param name="dwgOutputRootModelDirectoryOverride">与 <c>drw2dwg.run</c> 一致的主装配体所在目录；优先于任务窗格绑定的装配体路径。</param>
+        public static void ApplyDrawnFromReferencedModelDisk(
+            ModelDoc2 referencedModel,
+            IEnumerable<string> extraPartNameHints,
+            string? dwgOutputRootModelDirectoryOverride = null)
         {
             if (referencedModel == null)
             {
@@ -179,7 +183,26 @@ namespace SolidWorksAddinStudy.Services
                 return;
             }
 
-            if (!DwgOutputPaths.ExportedDrawingDwgExists(modelPath, referencedModel))
+            string? asmOutputRoot = null;
+            string explicitRoot = (dwgOutputRootModelDirectoryOverride ?? string.Empty).Trim();
+            if (explicitRoot.Length > 0)
+            {
+                asmOutputRoot = explicitRoot;
+            }
+            else
+            {
+                string boundAsm = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? string.Empty;
+                if (!string.IsNullOrEmpty(boundAsm))
+                {
+                    asmOutputRoot = Path.GetDirectoryName(boundAsm);
+                    if (string.IsNullOrEmpty(asmOutputRoot))
+                    {
+                        asmOutputRoot = null;
+                    }
+                }
+            }
+
+            if (!DwgOutputPaths.ExportedDrawingDwgExists(modelPath, referencedModel, asmOutputRoot))
             {
                 return;
             }

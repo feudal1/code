@@ -8,10 +8,11 @@ namespace tools
 {
     public class opendwg
     {
-        static public void run(ModelDoc2 swModel, SldWorks swApp)
+        /// <param name="dwgOutputRootModelDirectoryOverride">与 <see cref="drw2dwg.run"/> 一致；主装配体目录时 DWG 落在装配体侧。</param>
+        static public void run(ModelDoc2 swModel, SldWorks swApp, string? dwgOutputRootModelDirectoryOverride = null)
         {
             // 打开 DWG 前始终先导出（与 drw2dwg 一致的路径与映射），保证为最新
-            string dwgFileName = drw2dwg.run(swModel, swApp);
+            string dwgFileName = drw2dwg.run(swModel, swApp, dwgOutputRootModelDirectoryOverride);
 
             if (string.IsNullOrEmpty(dwgFileName) || !File.Exists(dwgFileName))
             {

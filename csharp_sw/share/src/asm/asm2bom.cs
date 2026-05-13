@@ -51,6 +51,353 @@ namespace tools
 
     public class asm2bom
     {
+        /// <summary>与 BOM 表「规格尺寸」「类别」列写入逻辑同源（钣金件 / 钣金件展开错误 / 管件 / 组合件 / 其他）；若零件上存在「文档类别」等自定义属性则<strong>优先</strong>采用，与几何推断不一致时以文档为准。</summary>
+        public readonly struct BomPartCategoryResolution
+        {
+            public string Category { get; }
+            public string DimensionDisplay { get; }
+            public double CutListBlankAreaSum { get; }
+            public bool HasCutListBlankAreaProp { get; }
+            public int MaterialCustomPropertyWrites { get; }
+            /// <summary>非钣金分支时切割清单外排序后的最小包围尺寸（mm），供钣金导出模式「疑似未转钣金」提示；钣金分支为 null。</summary>
+            public double? NonSheetMetalSortedMinDimensionMm { get; }
+
+            public BomPartCategoryResolution(
+                string category,
+                string dimensionDisplay,
+                double cutListBlankAreaSum,
+                bool hasCutListBlankAreaProp,
+                int materialCustomPropertyWrites,
+                double? nonSheetMetalSortedMinDimensionMm)
+            {
+                Category = category;
+                DimensionDisplay = dimensionDisplay;
+                CutListBlankAreaSum = cutListBlankAreaSum;
+                HasCutListBlankAreaProp = hasCutListBlankAreaProp;
+                MaterialCustomPropertyWrites = materialCustomPropertyWrites;
+                NonSheetMetalSortedMinDimensionMm = nonSheetMetalSortedMinDimensionMm;
+            }
+        }
+
+        /// <summary>
+        /// 计算与 <see cref="run"/> 中 BOM 行更新一致的零件类别与规格尺寸字符串（不含写回数量等其它副作用）。
+        /// 类别：若零件自定义属性「文档类别」「零件类别」或「类别」有值且可映射为 BOM 标准类别，则覆盖切割清单/拓扑推断。
+        /// </summary>
+        /// <param name="allowMaterialPropertyWrite">为 true 时，在识别到钣金厚度后可能写入「材料」自定义属性（与导出流程一致）。</param>
+        /// <param name="logPartName">写入材料属性时的日志用零件名，可为 null 时用文档标题。</param>
+        public static BomPartCategoryResolution ComputeBomStylePartCategory(
+            ModelDoc2 partDoc,
+            Component2? targetComponent,
+            bool allowMaterialPropertyWrite,
+            string? logPartName = null)
+        {
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return new BomPartCategoryResolution("", "", 0, false, 0, null);
+            }
+
+            string partLogName = string.IsNullOrWhiteSpace(logPartName) ? (partDoc.GetTitle() ?? "") : logPartName;
+
+            PartDoc part = (PartDoc)partDoc;
+            Feature swFeature = (Feature)part.FirstFeature();
+            bool isSheetMetal = false;
+            double thickness = 0;
+            double boundingBoxLength = 0;
+            double boundingBoxWidth = 0;
+            double cutListBlankAreaSum = 0;
+            bool hasCutListBlankAreaProp = false;
+            int materialWrites = 0;
+
+            Feature cutListFolder = null;
+            while (swFeature != null)
+            {
+                if (swFeature.GetTypeName2() == "SolidBodyFolder")
+                {
+                    cutListFolder = swFeature;
+                    break;
+                }
+                swFeature = (Feature)swFeature.GetNextFeature();
+            }
+
+            if (cutListFolder != null)
+            {
+                BodyFolder swBodyFolder = (BodyFolder)cutListFolder.GetSpecificFeature2();
+                swBodyFolder.SetAutomaticCutList(true);
+                swBodyFolder.SetAutomaticUpdate(true);
+
+                Feature subfeat = (Feature)cutListFolder.GetFirstSubFeature();
+
+                while (subfeat != null)
+                {
+                    var manger = subfeat.CustomPropertyManager;
+                    object vPropNames = null;
+                    object vPropTypes = null;
+                    object vPropValues = null;
+                    object resolved = null;
+                    object linkProp = null;
+
+                    manger.GetAll3(ref vPropNames, ref vPropTypes, ref vPropValues, ref resolved, ref linkProp);
+
+                    if (vPropValues != null && vPropNames != null)
+                    {
+                        string[] propValues = (string[])vPropValues;
+                        string[] propNames = (string[])vPropNames;
+
+                        for (int j = 0; j < propNames.Length; j++)
+                        {
+                            if ((propNames[j] == "边界框长度" || propNames[j] == "Bounding Box Length") &&
+                                double.TryParse(propValues[j], out double length))
+                            {
+                                boundingBoxLength = length;
+                            }
+                            if ((propNames[j] == "边界框宽度" || propNames[j] == "Bounding Box Width") &&
+                                double.TryParse(propValues[j], out double width))
+                            {
+                                boundingBoxWidth = width;
+                            }
+                            if (IsBlankBoundingBoxAreaCutListProperty(propNames[j])
+                                && TryParseCutListNumeric(propValues[j], out double blankAreaMm2))
+                            {
+                                cutListBlankAreaSum += blankAreaMm2;
+                                hasCutListBlankAreaProp = true;
+                            }
+                            if ((propNames[j] == "钣金厚度" || propNames[j] == "Thickness") &&
+                                double.TryParse(propValues[j], out double thicknessValue))
+                            {
+                                thickness = thicknessValue;
+                                if (thicknessValue > 0.1)
+                                {
+                                    isSheetMetal = true;
+
+                                    string material = "SPPC " + thickness.ToString("F2");
+                                    string materialdataname = "";
+                                    string materialConfig = targetComponent?.ReferencedConfiguration ?? "";
+                                    if (string.IsNullOrWhiteSpace(materialConfig))
+                                    {
+                                        materialConfig = "Default";
+                                    }
+                                    string materialname = part.GetMaterialPropertyName2(materialConfig, out materialdataname) ?? string.Empty;
+                                    if (string.IsNullOrWhiteSpace(materialname) && !string.Equals(materialConfig, "Default", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        materialname = part.GetMaterialPropertyName2("Default", out materialdataname) ?? string.Empty;
+                                    }
+                                    if (IsStainlessMaterial(materialname) || IsStainlessMaterial(materialdataname))
+                                    {
+                                        material = "SUS " + thickness.ToString("F2");
+                                    }
+                                    if (allowMaterialPropertyWrite)
+                                    {
+                                        partDoc.DeleteCustomInfo2("", "材料");
+                                        bool materialResult = partDoc.AddCustomInfo2("材料", (int)swCustomInfoType_e.swCustomInfoText, material);
+                                        if (materialResult)
+                                        {
+                                            materialWrites++;
+                                        }
+                                        Console.WriteLine($"添加材料自定义信息结果: {materialResult},partname:{partLogName},material:{material}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    subfeat = (Feature)subfeat.GetNextSubFeature();
+                }
+            }
+
+            string dimensionStr = "";
+            string categoryStr = "";
+            double? nonSheetMinDim = null;
+
+            if (isSheetMetal && boundingBoxLength > 0 && boundingBoxWidth > 0)
+            {
+                double maxLength = Math.Max(boundingBoxLength, boundingBoxWidth);
+                double minLength = Math.Min(boundingBoxLength, boundingBoxWidth);
+                double[] dimensions = new double[] { maxLength, minLength, thickness };
+                Array.Sort(dimensions);
+                dimensionStr = $"{FormatDimension(dimensions[0])}x{FormatDimension(dimensions[1])}x{FormatDimension(dimensions[2])}";
+                categoryStr = "钣金件";
+
+                Debug.WriteLine($"钣金件 '{partLogName}' 下料尺寸: {dimensionStr}, 类别: {categoryStr}");
+            }
+            else if (isSheetMetal)
+            {
+                PartDimensionHelper.GetPartDimensions(part);
+                dimensionStr = "000";
+                categoryStr = "钣金件展开错误";
+            }
+            else
+            {
+                var dimensions = PartDimensionHelper.GetPartDimensions(part);
+
+                double[] dims = new double[] { dimensions.length, dimensions.width, dimensions.height };
+                Array.Sort(dims);
+                nonSheetMinDim = dims[0];
+                dimensionStr = $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
+
+                bool isTubePart = IsTubePart(partDoc);
+                if (isTubePart)
+                {
+                    categoryStr = "管件";
+                    Console.WriteLine($"管件 '{partLogName}' 尺寸: {dimensionStr}");
+                }
+                else
+                {
+                    object[] children = targetComponent != null ? (object[])targetComponent.GetChildren() : null;
+                    if (children != null && children.Length > 0)
+                    {
+                        categoryStr = "组合件";
+                        Console.WriteLine($"组合件 '{partLogName}' 尺寸: {dimensionStr}");
+                    }
+                    else
+                    {
+                        categoryStr = "其他";
+                    }
+                }
+            }
+
+            if (TryResolveBomCategoryFromPartDocumentCustomProperties(partDoc, out string docCategory))
+            {
+                categoryStr = docCategory;
+            }
+
+            return new BomPartCategoryResolution(
+                categoryStr,
+                dimensionStr,
+                cutListBlankAreaSum,
+                hasCutListBlankAreaProp,
+                materialWrites,
+                nonSheetMinDim);
+        }
+
+        /// <summary>从零件文件自定义属性读取「文档类别」等并映射为 BOM 标准类别；无有效映射时返回 false。</summary>
+        private static bool TryResolveBomCategoryFromPartDocumentCustomProperties(ModelDoc2 partDoc, out string bomCategory)
+        {
+            bomCategory = "";
+            if (partDoc == null)
+            {
+                return false;
+            }
+
+            foreach (string key in DocumentCategoryCustomPropertyKeys)
+            {
+                string raw;
+                try
+                {
+                    raw = partDoc.GetCustomInfoValue("", key)?.Trim() ?? "";
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (string.IsNullOrEmpty(raw))
+                {
+                    continue;
+                }
+
+                if (TryMapRawDocumentCategoryToBomCategory(raw, out string mapped))
+                {
+                    bomCategory = mapped;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>与 PDM/企业模板常见字段一致：按顺序尝试，先命中的为准。</summary>
+        private static readonly string[] DocumentCategoryCustomPropertyKeys =
+        {
+            "文档类别",
+            "零件类别",
+            "类别",
+        };
+
+        /// <summary>将属性中的文字映射为 BOM「类别」列五类之一；无法识别则返回 false。</summary>
+        private static bool TryMapRawDocumentCategoryToBomCategory(string raw, out string mapped)
+        {
+            mapped = "";
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return false;
+            }
+
+            string s = raw.Trim();
+            if (string.Equals(s, "钣金件", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "钣金件展开错误", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "管件", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "组合件", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "其他", StringComparison.OrdinalIgnoreCase))
+            {
+                mapped = s;
+                return true;
+            }
+
+            string compact = s.Replace(" ", "").Replace("\t", "");
+            if (compact.Length == 0)
+            {
+                return false;
+            }
+
+            if (compact.Contains("展开") && (compact.Contains("错") || compact.Contains("誤")))
+            {
+                mapped = "钣金件展开错误";
+                return true;
+            }
+
+            if (compact.Contains("钣金") || compact.Contains("板金"))
+            {
+                mapped = "钣金件";
+                return true;
+            }
+
+            if (compact.Contains("方管")
+                || compact.Contains("管件")
+                || compact.Contains("圆管")
+                || compact.Contains("焊管")
+                || compact.Contains("管材"))
+            {
+                mapped = "管件";
+                return true;
+            }
+
+            if (compact.Contains("组合"))
+            {
+                mapped = "组合件";
+                return true;
+            }
+
+            if (compact.Contains("其他") || compact.Contains("其它"))
+            {
+                mapped = "其他";
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>钣金/方管专项 BOM 需打开零件；轻化时 <c>GetModelDoc2</c> 常为 null。还原失败时忽略，由后续「非零件行」逻辑删行。</summary>
+        private static void TryResolveLightweightComponentForBomFilter(Component2? component)
+        {
+            if (component == null)
+            {
+                return;
+            }
+
+            try
+            {
+                int sup = component.GetSuppression();
+                if (sup == (int)swComponentSuppressionState_e.swComponentLightweight)
+                {
+                    component.SetSuppression2((int)swComponentSuppressionState_e.swComponentFullyResolved);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryResolveLightweightComponentForBomFilter: {ex.Message}");
+            }
+        }
+
         private static readonly object _bomCacheLock = new object();
         private static readonly object _topologyMatchLock = new object();
         private static readonly object _topologyResultCacheLock = new object();
@@ -837,6 +1184,11 @@ namespace tools
                                 }
 
                                 targetComponent = foundComponent;
+                                if (filterSheetMetal || filterTube)
+                                {
+                                    TryResolveLightweightComponentForBomFilter(targetComponent);
+                                }
+
                                 ModelDoc2 partDoc = (ModelDoc2)targetComponent.GetModelDoc2();
                                 int rowDocType = partDoc?.GetType() ?? -1;
 
@@ -847,7 +1199,7 @@ namespace tools
                                     {
                                         string modelPath = partDoc.GetPathName();
                                         if (!string.IsNullOrEmpty(modelPath)
-                                            && DwgOutputPaths.ExportedDrawingDwgExists(modelPath, partDoc))
+                                            && DwgOutputPaths.ExportedDrawingDwgExists(modelPath, partDoc, assemblyDirectory))
                                         {
                                             dwgExists = true;
                                             swTableAnnotation.set_Text(i, bomCols.Drawn, "已出图");
@@ -869,6 +1221,17 @@ namespace tools
                                     continue;
                                 }
 
+                                // 钣金/方管专项：必须能打开零件并写入类别；否则行留在表里无「类别」、专项筛选也未执行，会混入 Excel。
+                                if ((filterSheetMetal || filterTube)
+                                    && (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART))
+                                {
+                                    bool deleted = swTableAnnotation.DeleteRow2(i, false);
+                                    Console.WriteLine($"删除专项BOM非零件或未加载行: row={i}, part={partname}, docNull={partDoc == null}, docType={rowDocType}, result={deleted}");
+                                    currentRowCount--;
+                                    i--;
+                                    continue;
+                                }
+
                                 if (partDoc != null && partDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
                                 {
                                     string partPath = partDoc.GetPathName();
@@ -877,195 +1240,30 @@ namespace tools
                                         partPath = targetComponent.GetPathName() ?? "";
                                     }
 
-                                    string rowKey = MakeBomPartExportRowKey(partPath, partname);
-                                    if (!string.IsNullOrEmpty(rowKey) && !bomPartsForExport.ContainsKey(rowKey))
-                                    {
-                                        bomPartsForExport[rowKey] = new BomPartExportInfo
-                                        {
-                                            PartName = partname,
-                                            PartPath = partPath,
-                                            ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? ""
-                                        };
-                                    }
+                                    bool allowMaterialWrite = !taskPaneCollectionMode || writePartCustomPropertiesInTaskPaneMode;
+                                    BomPartCategoryResolution catRes = ComputeBomStylePartCategory(
+                                        partDoc,
+                                        targetComponent,
+                                        allowMaterialWrite,
+                                        partname);
+                                    materialPropWriteCount += catRes.MaterialCustomPropertyWrites;
+                                    string dimensionStr = catRes.DimensionDisplay;
+                                    string categoryStr = catRes.Category;
+                                    bool hasCutListBlankAreaProp = catRes.HasCutListBlankAreaProp;
+                                    double cutListBlankAreaSum = catRes.CutListBlankAreaSum;
 
-                                    PartDoc part = (PartDoc)partDoc;
-                                    
-                                    // 优化3: 批量获取自定义属性，减少COM调用次数
-                                    Feature swFeature = (Feature)part.FirstFeature();
-                                    bool isSheetMetal = false;
-                                    double thickness = 0;
-                                    double boundingBoxLength = 0;
-                                    double boundingBoxWidth = 0;
-                                    double cutListBlankAreaSum = 0;
-                                    bool hasCutListBlankAreaProp = false;
-
-                                    // 先尝试从切割清单直接获取属性
-                                    Feature cutListFolder = null;
-                                    while (swFeature != null)
+                                    if (filterSheetMetal
+                                        && catRes.Category != "钣金件"
+                                        && catRes.NonSheetMetalSortedMinDimensionMm is double minDimMm
+                                        && minDimMm < 10)
                                     {
-                                        if (swFeature.GetTypeName2() == "SolidBodyFolder")
+                                        string suspect = $"{partname}({FormatDimension(minDimMm)}mm)";
+                                        if (!suspectedUnconvertedSheetMetalParts.Contains(suspect))
                                         {
-                                            cutListFolder = swFeature;
-                                            break;
-                                        }
-                                        swFeature = (Feature)swFeature.GetNextFeature();
-                                    }
-                                    
-                                    if (cutListFolder != null)
-                                    {
-                                        BodyFolder swBodyFolder = (BodyFolder)cutListFolder.GetSpecificFeature2();
-                                        swBodyFolder.SetAutomaticCutList(true);
-                                        swBodyFolder.SetAutomaticUpdate(true);
-                                        
-                                        Feature subfeat = (Feature)cutListFolder.GetFirstSubFeature();
-                                        
-                                        while (subfeat != null)
-                                        {
-                                            IBodyFolder solidBodyFolder = (IBodyFolder)subfeat.GetSpecificFeature2();
-                                            
-                                            var manger = subfeat.CustomPropertyManager;
-                                            object vPropNames = null;
-                                            object vPropTypes = null;
-                                            object vPropValues = null;
-                                            object resolved = null;
-                                            object linkProp = null;
-                                            
-                                            manger.GetAll3(ref vPropNames, ref vPropTypes, ref vPropValues, ref resolved, ref linkProp);
-                                            
-                                            if (vPropValues != null && vPropNames != null)
-                                            {
-                                                string[] propValues = (string[])vPropValues;
-                                                string[] propNames = (string[])vPropNames;
-                                                
-                                                for (int j = 0; j < propNames.Length; j++)
-                                                {
-                                                    if ((propNames[j] == "边界框长度" || propNames[j] == "Bounding Box Length") && 
-                                                        double.TryParse(propValues[j], out double length))
-                                                    {
-                                                        boundingBoxLength = length;
-                                                    }
-                                                    if ((propNames[j] == "边界框宽度" || propNames[j] == "Bounding Box Width") && 
-                                                        double.TryParse(propValues[j], out double width))
-                                                    {
-                                                        boundingBoxWidth = width;
-                                                    }
-                                                    if (IsBlankBoundingBoxAreaCutListProperty(propNames[j])
-                                                        && TryParseCutListNumeric(propValues[j], out double blankAreaMm2))
-                                                    {
-                                                        cutListBlankAreaSum += blankAreaMm2;
-                                                        hasCutListBlankAreaProp = true;
-                                                    }
-                                                    if ((propNames[j] == "钣金厚度" || propNames[j] == "Thickness") && 
-                                                        double.TryParse(propValues[j], out double thicknessValue))
-                                                    {
-                                                        thickness = thicknessValue;
-                                                        if (thicknessValue > 0.1) 
-                                                        {
-                                                            isSheetMetal = true;
-                                                            
-                                                            string material = "SPPC " + thickness.ToString("F2");
-                                                            string materialdataname = "";
-                                                            string materialConfig = targetComponent.ReferencedConfiguration;
-                                                            if (string.IsNullOrWhiteSpace(materialConfig))
-                                                            {
-                                                                materialConfig = "Default";
-                                                            }
-                                                            string materialname = part.GetMaterialPropertyName2(materialConfig, out materialdataname) ?? string.Empty;
-                                                            if (string.IsNullOrWhiteSpace(materialname) && !string.Equals(materialConfig, "Default", StringComparison.OrdinalIgnoreCase))
-                                                            {
-                                                                materialname = part.GetMaterialPropertyName2("Default", out materialdataname) ?? string.Empty;
-                                                            }
-                                                            if (IsStainlessMaterial(materialname) || IsStainlessMaterial(materialdataname))
-                                                            {
-                                                                material = "SUS " + thickness.ToString("F2");
-                                                            }
-                                                          if (!taskPaneCollectionMode || writePartCustomPropertiesInTaskPaneMode)
-                                                            {
-                                                                partDoc.DeleteCustomInfo2("", "材料");
-                                                                bool materialResult = partDoc.AddCustomInfo2("材料", (int)swCustomInfoType_e.swCustomInfoText, material);
-                                                                if (materialResult)
-                                                                {
-                                                                    materialPropWriteCount++;
-                                                                }
-                                                                Console.WriteLine($"添加材料自定义信息结果: {materialResult},partname:{partname},material:{material}");
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            
-                                            subfeat = (Feature)subfeat.GetNextSubFeature();
+                                            suspectedUnconvertedSheetMetalParts.Add(suspect);
                                         }
                                     }
-                                    
-                                    string dimensionStr = "";
-                                    string categoryStr = ""; // 类别：钣金件/管件/其他
-                                    
-                                    if (isSheetMetal && boundingBoxLength > 0 && boundingBoxWidth > 0)
-                                    {
-                                        // 使用切割清单中的边界框尺寸作为下料尺寸
-                                        double maxLength = Math.Max(boundingBoxLength, boundingBoxWidth);
-                                        double minLength = Math.Min(boundingBoxLength, boundingBoxWidth);
-                                        // 将尺寸放入数组并排序
-                                        double[] dimensions = new double[] { maxLength, minLength, thickness };
-                                        Array.Sort(dimensions);
-                                        dimensionStr = $"{FormatDimension(dimensions[0])}x{FormatDimension(dimensions[1])}x{FormatDimension(dimensions[2])}";
-                                    categoryStr = "钣金件";
-                                        
-                                        Debug.WriteLine($"钣金件 '{partname}' 下料尺寸: {dimensionStr}, 类别: {categoryStr}");
-                                    }
-                                    else if (isSheetMetal)
-                                    {
-                                        // 如果没有找到切割清单信息，使用普通边界框
-                                        var dimensions = PartDimensionHelper.GetPartDimensions(part);
-                                        dimensionStr = $"000";
-                                        categoryStr = "钣金件展开错误";
-                                    }
-                                    else
-                                    {
-                                        double minDimensionMm = double.MaxValue;
 
-                                        // 非钣金件统一使用零件文档尺寸计算，避免 GetBox 受全局坐标方向影响
-                                        var dimensions = PartDimensionHelper.GetPartDimensions(part);
-
-                                        // 将尺寸放入数组并排序
-                                        double[] dims = new double[] { dimensions.length, dimensions.width, dimensions.height };
-                                        Array.Sort(dims);
-                                        minDimensionMm = dims[0];
-                                        dimensionStr = $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
-
-                                        bool isTubePart = IsTubePart(partDoc);
-                                        if (isTubePart)
-                                        {
-                                            categoryStr = "管件";
-                                            Console.WriteLine($"管件 '{partname}' 尺寸: {dimensionStr}");
-                                        }
-                                        else
-                                        {
-                                            // 检查是否有子组件，判断是否为子装配体
-                                            object[] children = (object[])targetComponent.GetChildren();
-                                            if (children != null && children.Length > 0)
-                                            {
-                                                categoryStr = "组合件";
-                                                Console.WriteLine($"组合件 '{partname}' 尺寸: {dimensionStr}");
-                                            }
-                                            else
-                                            {
-                                                categoryStr = "其他";
-                                            }
-                                        }
-
-                                        // 钣金BOM模式下，非钣金件若最小尺寸<10mm，提示可能存在未转换的钣金件
-                                        if (filterSheetMetal && categoryStr != "钣金件" && minDimensionMm < 10)
-                                        {
-                                            string suspect = $"{partname}({FormatDimension(minDimensionMm)}mm)";
-                                            if (!suspectedUnconvertedSheetMetalParts.Contains(suspect))
-                                            {
-                                                suspectedUnconvertedSheetMetalParts.Add(suspect);
-                                            }
-                                        }
-                                    }
-                                    
                                     // 过滤模式：只保留匹配类型
                                     bool shouldKeepRow = true;
                                     if (filterSheetMetal)
@@ -1084,6 +1282,17 @@ namespace tools
                                         currentRowCount--;
                                         i--;
                                         continue;
+                                    }
+
+                                    string rowKey = MakeBomPartExportRowKey(partPath, partname);
+                                    if (!string.IsNullOrEmpty(rowKey) && !bomPartsForExport.ContainsKey(rowKey))
+                                    {
+                                        bomPartsForExport[rowKey] = new BomPartExportInfo
+                                        {
+                                            PartName = partname,
+                                            PartPath = partPath,
+                                            ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? ""
+                                        };
                                     }
 
                                     // 优化4: 批量设置表格文本，减少COM调用
@@ -1151,6 +1360,22 @@ namespace tools
                             catch (Exception ex)
                             {
                                 Debug.WriteLine($"获取管件 '{partname}' 尺寸时出错: {ex.Message}");
+                                if (filterSheetMetal || filterTube)
+                                {
+                                    try
+                                    {
+                                        bool deleted = swTableAnnotation.DeleteRow2(i, false);
+                                        Console.WriteLine($"专项BOM因异常删除行: row={i}, part={partname}, result={deleted}");
+                                        currentRowCount--;
+                                        i--;
+                                    }
+                                    catch (Exception delEx)
+                                    {
+                                        Debug.WriteLine($"专项BOM异常后删行失败: {delEx.Message}");
+                                    }
+
+                                    continue;
+                                }
                             }
                     
                     

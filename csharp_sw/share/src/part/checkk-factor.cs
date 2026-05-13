@@ -83,6 +83,7 @@ public class checkk_factor
         else if (swCustBend.Type == 4)
         {
             // Type=4：仅按表校验“折弯扣除”(BendDeduction)，未命中板厚时取最近板厚。
+            // 板厚未落在表列上时：约 90° 且 R<6 对扣除按 1.7 倍（非 90°、大半径等不走此倍率）。
             const double tableTolMm = 0.2;
             if (!Type4BendTable.TryGetNearest(thickness, out var tableThickness, out var deduction))
             {
@@ -91,10 +92,19 @@ public class checkk_factor
                 return true;
             }
 
-            if (Math.Abs(debuct_factor - deduction) > tableTolMm)
+            double expectDeduction = Type4BendTable.DeductionMmAfterOffTable17xRule(
+                thickness,
+                angle,
+                BendRadius,
+                bendradius_limit,
+                0.5,
+                deduction);
+            bool scaleOffTable17 = Math.Abs(expectDeduction - deduction) > 1e-6;
+
+            if (Math.Abs(debuct_factor - expectDeduction) > tableTolMm)
             {
                 KcLog(
-                    $"k 因子错误，{modelname}+{FeatureName}，Type=4 折弯扣除与表不一致：最近表列板厚 {tableThickness:F2}mm 对应扣除≈{deduction:F2}mm，当前 {debuct_factor:F2}mm");
+                    $"k 因子错误，{modelname}+{FeatureName}，Type=4 折弯扣除与表不一致：最近表列板厚 {tableThickness:F2}mm 对应扣除≈{expectDeduction:F2}mm{(scaleOffTable17 ? "（板厚非表列×1.7）" : "")}，当前 {debuct_factor:F2}mm");
                 return true;
             }
 
@@ -115,11 +125,20 @@ public class checkk_factor
                 return true;
             }
 
-            double expectAllow = 2.0 * thickness - deduction + 2.0 * BendRadius;
+            double deductionUse = Type4BendTable.DeductionMmAfterOffTable17xRule(
+                thickness,
+                angle,
+                BendRadius,
+                bendradius_limit,
+                0.5,
+                deduction);
+            bool scaleOffTable17 = Math.Abs(deductionUse - deduction) > 1e-6;
+
+            double expectAllow = 2.0 * thickness - deductionUse + 2.0 * BendRadius;
             if (Math.Abs(allow_factor - expectAllow) > tableTolMm)
             {
                 KcLog(
-                    $"k 因子错误，{modelname}+{FeatureName}，Type=3 补偿与公式不一致：最近表列板厚 {tableThickness:F2}mm，补偿≈2×{thickness:F2}-{deduction:F2}+2×{BendRadius:F2}={expectAllow:F2}mm，当前 {allow_factor:F2}mm");
+                    $"k 因子错误，{modelname}+{FeatureName}，Type=3 补偿与公式不一致：最近表列板厚 {tableThickness:F2}mm，补偿≈2×{thickness:F2}-{deductionUse:F2}+2×{BendRadius:F2}={expectAllow:F2}mm{(scaleOffTable17 ? "（板厚非表列扣除×1.7）" : "")}，当前 {allow_factor:F2}mm");
                 return true;
             }
 
@@ -324,9 +343,31 @@ public class checkk_factor
 /// <summary>Type=4 板厚→扣除 (mm)，来自 type4_deduction_table.json；未命中时取最近板厚。</summary>
 internal static class Type4BendTable
 {
+    /// <summary>与表列板厚视为一致的最大偏差 (mm)。</summary>
+    public const double ThicknessOnTableTolMm = 0.05;
+
     private static readonly object LoadLock = new();
     private static List<(double Thickness, double Deduction)>? _rows;
     private static bool _loadFailed;
+
+    /// <summary>零件板厚是否落在表的某一行的板厚上（非「仅最近邻」）。</summary>
+    public static bool IsThicknessOnTable(double thicknessMm)
+    {
+        if (!EnsureLoaded() || _rows == null || _rows.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var row in _rows)
+        {
+            if (Math.Abs(row.Thickness - thicknessMm) <= ThicknessOnTableTolMm)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     public static bool TryGetNearest(double thicknessMm, out double tableThicknessMm, out double deductionMm)
     {
@@ -350,6 +391,26 @@ internal static class Type4BendTable
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// 板厚未落在表列、且为约 90° 小半径折弯时，对「最近邻」扣除乘 1.7；大半径或非 90° 返回原值。
+    /// </summary>
+    public static double DeductionMmAfterOffTable17xRule(
+        double thicknessMm,
+        double angleDeg,
+        double bendRadiusMm,
+        double bendRadiusLimitMm,
+        double angle90TolDeg,
+        double deductionMmFromNearestRow)
+    {
+        if (bendRadiusMm >= bendRadiusLimitMm || Math.Abs(angleDeg - 90.0) > angle90TolDeg
+            || IsThicknessOnTable(thicknessMm))
+        {
+            return deductionMmFromNearestRow;
+        }
+
+        return deductionMmFromNearestRow * 1.7;
     }
 
     private static bool EnsureLoaded()

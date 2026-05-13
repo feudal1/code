@@ -75,7 +75,16 @@ namespace SolidWorksAddinStudy
       /// </summary>
       internal bool TryResolveTopologyQueryTargetPart(out ModelDoc2 targetPart, out string errorMessage)
       {
+          return TryResolveTopologyQueryTargetPart(out targetPart, out _, out errorMessage);
+      }
+
+      /// <summary>
+      /// 与两参数重载 <c>TryResolveTopologyQueryTargetPart</c> 相同，额外返回装配体中选区对应的 <see cref="Component2"/>（用于与 BOM 一致的「组合件」判定）；单独打开零件文档时为 null。
+      /// </summary>
+      internal bool TryResolveTopologyQueryTargetPart(out ModelDoc2 targetPart, out Component2? assemblyContextComponent, out string errorMessage)
+      {
           targetPart = null;
+          assemblyContextComponent = null;
           errorMessage = null;
 
           if (swApp == null)
@@ -100,25 +109,128 @@ namespace SolidWorksAddinStudy
               }
 
               targetPart = activeModel;
+              assemblyContextComponent = null;
               return true;
           }
 
-          var selectedParts = CollectSelectedPartDocuments(activeModel);
-          if (selectedParts.Count == 0)
+          if (activeModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
           {
               errorMessage = "请在装配体中选中目标零件上的对象（面/实体/组件），或打开已保存的零件文档";
               return false;
           }
 
-          targetPart = selectedParts[0];
-          if (string.IsNullOrWhiteSpace(targetPart.GetPathName()))
+          var swSelMgr = (SelectionMgr)activeModel.SelectionManager;
+          int n = swSelMgr.GetSelectedObjectCount2(-1);
+          if (n <= 0)
           {
-              errorMessage = "选中的零件尚未保存";
-              targetPart = null;
+              errorMessage = "请在装配体中选中目标零件上的对象（面/实体/组件），或打开已保存的零件文档";
               return false;
           }
 
-          return true;
+          for (int i = 1; i <= n; i++)
+          {
+              object selObj = swSelMgr.GetSelectedObject6(i, -1);
+              var comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
+              if (comp == null && selObj is Component2 directComp)
+              {
+                  comp = directComp;
+              }
+
+              if (comp != null)
+              {
+                  ModelDoc2? partModelFromComp = EnsurePartDocVisibleFromComponent(swApp, comp);
+                  if (partModelFromComp != null && !string.IsNullOrWhiteSpace(partModelFromComp.GetPathName()))
+                  {
+                      targetPart = partModelFromComp;
+                      assemblyContextComponent = comp;
+                      return true;
+                  }
+
+                  continue;
+              }
+
+              IBody2 body = null;
+              if (selObj is Face2 face)
+              {
+                  body = (IBody2)face.GetBody();
+              }
+              else if (selObj is IBody2 b)
+              {
+                  body = b;
+              }
+
+              if (body == null)
+              {
+                  continue;
+              }
+
+              comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
+              if (comp == null)
+              {
+                  continue;
+              }
+
+              ModelDoc2? partModel = EnsurePartDocVisibleFromComponent(swApp, comp);
+              if (partModel != null && !string.IsNullOrWhiteSpace(partModel.GetPathName()))
+              {
+                  targetPart = partModel;
+                  assemblyContextComponent = comp;
+                  return true;
+              }
+          }
+
+          errorMessage = "请在装配体中选中目标零件上的对象（面/实体/组件），或打开已保存的零件文档";
+          return false;
+      }
+
+      /// <summary>从组件取零件文档（必要时静默打开），与多选收集逻辑一致。</summary>
+      private static ModelDoc2? EnsurePartDocVisibleFromComponent(SldWorks? swApp, Component2 comp)
+      {
+          if (comp == null)
+          {
+              return null;
+          }
+
+          ModelDoc2? partDoc = comp.GetModelDoc2() as ModelDoc2;
+          if (partDoc == null)
+          {
+              string path = comp.GetPathName();
+              if (!string.IsNullOrEmpty(path) && swApp != null)
+              {
+                  try
+                  {
+                      int errors = 0;
+                      int warnings = 0;
+                      partDoc = swApp.OpenDoc6(
+                          path,
+                          (int)swDocumentTypes_e.swDocPART,
+                          (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                          "",
+                          ref errors,
+                          ref warnings) as ModelDoc2;
+                  }
+                  catch (Exception ex)
+                  {
+                      Debug.WriteLine($"打开零件文档失败: {path}, {ex.Message}");
+                  }
+              }
+          }
+
+          if (partDoc == null)
+          {
+              return null;
+          }
+
+          try
+          {
+              partDoc.Visible = true;
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"设置零件可见失败: {partDoc.GetTitle()}, {ex.Message}");
+          }
+
+          return partDoc.Visible ? partDoc : null;
       }
 
       private void CreateDrawingFromSelectedPartWithLegacyFlow()
@@ -540,9 +652,9 @@ namespace SolidWorksAddinStudy
       }
 
       /// <summary>
-      /// 与 HTTP 桥 <c>QueryCurrentPartCategoryTypeBridge</c> 同源逻辑；注册后可通过 <c>list_commands</c> / <c>execute_command</c>（commandName=<c>query_current_part_category_type</c>）执行。
+      /// 与 HTTP 桥 <c>QueryCurrentPartCategoryTypeBridge</c> 同源逻辑；注册后可通过 <c>list_commands</c> / <c>execute_command</c>（commandName=<c>query_current_part_category_type</c>）执行。返回与 BOM「类别」列一致的分类及可选拓扑库用户标注。
       /// </summary>
-      [SolidWorksAddinStudy.Command(2009, "查询零件拓扑类别", "查询拓扑库「零件类别」标注（如方管）；零件窗口用活动文档，装配体须选中零件上的对象", "query_current_part_category_type", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2009, "查询零件类别", "与 BOM「类别」列一致（钣金件/管件/其他等）；并提示拓扑库用户标注。零件窗口用活动文档，装配体须选中零件上的对象", "query_current_part_category_type", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string QueryCurrentPartCategoryTypeCommand()
       {
           try
@@ -554,17 +666,21 @@ namespace SolidWorksAddinStudy
                   return r.Message ?? "查询失败";
               }
 
-              string cat = string.IsNullOrEmpty(r.PartCategoryType) ? "(未标注)" : r.PartCategoryType!;
+              string bomCat = string.IsNullOrEmpty(r.PartCategoryType) ? "(空)" : r.PartCategoryType!;
+              string dim = string.IsNullOrEmpty(r.BomPartDimensionDisplay) ? "" : $"规格: {r.BomPartDimensionDisplay}；";
+              string topo = string.IsNullOrEmpty(r.TopologyAnnotatedPartCategory)
+                  ? ""
+                  : $"拓扑库标注: {r.TopologyAnnotatedPartCategory}；";
               string reg = r.TopologyPartRegistered == true ? "已建档" : "未建档";
               string name = r.ResolvedPartName ?? "";
-              string msg = $"零件类别: {cat}；拓扑库: {reg}；{name}";
+              string msg = $"{dim}BOM类别: {bomCat}；{topo}拓扑库: {reg}；{name}";
               Debug.WriteLine(msg);
               swApp?.SendMsgToUser(msg);
               return msg;
           }
           catch (Exception ex)
           {
-              Debug.WriteLine($"查询零件拓扑类别失败：{ex.Message}");
+              Debug.WriteLine($"查询零件类别失败：{ex.Message}");
               swApp?.SendMsgToUser($"查询失败：{ex.Message}");
               return ex.Message;
           }
@@ -685,51 +801,7 @@ namespace SolidWorksAddinStudy
 
           ModelDoc2? EnsurePartDocVisible(Component2 comp)
           {
-              if (comp == null)
-              {
-                  return null;
-              }
-
-              ModelDoc2? partDoc = comp.GetModelDoc2() as ModelDoc2;
-              if (partDoc == null)
-              {
-                  string path = comp.GetPathName();
-                  if (!string.IsNullOrEmpty(path) && swApp != null)
-                  {
-                      try
-                      {
-                          int errors = 0;
-                          int warnings = 0;
-                          partDoc = swApp.OpenDoc6(
-                              path,
-                              (int)swDocumentTypes_e.swDocPART,
-                              (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
-                              "",
-                              ref errors,
-                              ref warnings) as ModelDoc2;
-                      }
-                      catch (Exception ex)
-                      {
-                          Debug.WriteLine($"打开零件文档失败: {path}, {ex.Message}");
-                      }
-                  }
-              }
-
-              if (partDoc == null)
-              {
-                  return null;
-              }
-
-              try
-              {
-                  partDoc.Visible = true;
-              }
-              catch (Exception ex)
-              {
-                  Debug.WriteLine($"设置零件可见失败: {partDoc.GetTitle()}, {ex.Message}");
-              }
-
-              return partDoc.Visible ? partDoc : null;
+              return EnsurePartDocVisibleFromComponent(swApp, comp);
           }
 
           var swSelMgr = (SelectionMgr)activeDoc.SelectionManager;

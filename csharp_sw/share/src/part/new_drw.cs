@@ -308,8 +308,9 @@ namespace tools
 
         /// <summary>
         /// 在若干候选方向中创建并比较视图外框面积，保留面积最大的视图作为主视图。
+        /// 机加工程图 <see cref="New_drw_cnc"/> 与钣金共用同一套主视图选取逻辑。
         /// </summary>
-        private static View? CreateLargestAreaModelView(ModelDoc2 swModel, DrawingDoc drawingDoc, string modelPath, double x, double y)
+        internal static View? CreateLargestAreaModelView(ModelDoc2 swModel, DrawingDoc drawingDoc, string modelPath, double x, double y)
         {
             // 常规只在三个主方向中选主视图，兼顾速度与稳定性
             string[] candidateNames = new[]
