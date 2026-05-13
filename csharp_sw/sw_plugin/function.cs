@@ -119,6 +119,50 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    /// <summary>已绑定工作项目主装配体时返回其所在文件夹，供工程图 DWG 与 BOM 校验统一落在装配体侧「钣金\工程图」；未绑定时返回 null。</summary>
+    private static string? GetDrawingDwgOutputRootDirectoryOverrideFromWorkContext()
+    {
+        string bound = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(bound))
+        {
+            return null;
+        }
+
+        string? dir = Path.GetDirectoryName(bound);
+        return string.IsNullOrEmpty(dir) ? null : dir;
+    }
+
+    /// <summary>母装配体所在目录：优先「会话内最近一次加载的装配体」（<see cref="MotherAssemblyContext"/>）；其次工作项目绑定；最后当前活动文档为已保存装配体。</summary>
+    private static string? TryGetMotherAssemblyFolderPath(ModelDoc2? activeDoc)
+    {
+        string? fromSession = MotherAssemblyContext.TryGetLastLoadedAssemblyDirectory();
+        if (!string.IsNullOrEmpty(fromSession) && Directory.Exists(fromSession))
+        {
+            return fromSession;
+        }
+
+        string bound = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? string.Empty;
+        if (!string.IsNullOrEmpty(bound)
+            && File.Exists(bound)
+            && bound.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+        {
+            string? d = Path.GetDirectoryName(bound);
+            return string.IsNullOrEmpty(d) ? null : d;
+        }
+
+        if (activeDoc != null && activeDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+        {
+            string p = activeDoc.GetPathName()?.Trim() ?? string.Empty;
+            if (!string.IsNullOrEmpty(p) && File.Exists(p))
+            {
+                string? d = Path.GetDirectoryName(p);
+                return string.IsNullOrEmpty(d) ? null : d;
+            }
+        }
+
+        return null;
+    }
+
     [SolidWorksAddinStudy.Command(1003, "工程图转DWG", "将当前工程图导出为 DWG（仅导出，不打开 CAD）", "drw2dwg", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
     private void Drw2Dwg()
     {
@@ -152,17 +196,18 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
         
-            string exportedDwgPath = drw2dwg.run(swModel, swApp);
+            string? dwgRootOverride = GetDrawingDwgOutputRootDirectoryOverrideFromWorkContext();
+            string exportedDwgPath = drw2dwg.run(swModel, swApp, dwgRootOverride);
             if (!string.IsNullOrEmpty(exportedDwgPath) && File.Exists(exportedDwgPath))
             {
                 Console.WriteLine($"已导出 DWG:\n{exportedDwgPath}");
-                UpdatePartDrawnStatusFromDrawing(swModel);
+                UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
             }
-            else if (drw2dwg.TryFindExistingDwgFile(swModel, out string existingDwgPath)
+            else if (drw2dwg.TryFindExistingDwgFile(swModel, out string existingDwgPath, dwgRootOverride)
                      && !string.IsNullOrEmpty(existingDwgPath)
                      && File.Exists(existingDwgPath))
             {
-                UpdatePartDrawnStatusFromDrawing(swModel);
+                UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
                 swApp.SendMsgToUser($"使用已有 DWG:\n{existingDwgPath}");
             }
             else
@@ -293,8 +338,8 @@ using SolidWorksAddinStudy.Services;
             }
            
             // opendwg 内会先 drw2dwg 再选择 CAD/CAXA 打开
-            opendwg.run(swModel, swApp);
-            UpdatePartDrawnStatusFromDrawing(swModel);
+            opendwg.run(swModel, swApp, GetDrawingDwgOutputRootDirectoryOverrideFromWorkContext());
+            UpdatePartDrawnStatusFromDrawing(swModel, GetDrawingDwgOutputRootDirectoryOverrideFromWorkContext());
         }
         catch (OperationCanceledException)
         {
@@ -920,6 +965,12 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
+            string? assemblyDirForDwg = Path.GetDirectoryName(swModel.GetPathName());
+            if (string.IsNullOrWhiteSpace(assemblyDirForDwg))
+            {
+                assemblyDirForDwg = null;
+            }
+
             int successCount = 0;
             int missingDrwCount = 0;
             int failedCount = 0;
@@ -968,8 +1019,9 @@ using SolidWorksAddinStudy.Services;
 
                 try
                 {
-                    drw2dwg.run(drwModel, swApp);
+                    drw2dwg.run(drwModel, swApp, assemblyDirForDwg);
                     successCount++;
+                    UpdatePartDrawnStatusFromDrawing(drwModel, assemblyDirForDwg);
                 }
                 catch (Exception ex)
                 {
@@ -1090,19 +1142,21 @@ using SolidWorksAddinStudy.Services;
                 try
                 {
                     Console.WriteLine($"正在导出DWG...");
-                    string exportedDwgPath = drw2dwg.run(swModel, swApp);
+                    string? dwgRootOverride = GetDrawingDwgOutputRootDirectoryOverrideFromWorkContext();
+                    string exportedDwgPath = drw2dwg.run(swModel, swApp, dwgRootOverride);
                     if (!string.IsNullOrEmpty(exportedDwgPath) && File.Exists(exportedDwgPath))
                     {
                         filePath = exportedDwgPath;
                         Console.WriteLine($"导出DWG成功: {filePath}");
-                        UpdatePartDrawnStatusFromDrawing(swModel);
+                        UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
                     }
-                    else if (drw2dwg.TryFindExistingDwgFile(swModel, out string existingDwgPath)
+                    else if (drw2dwg.TryFindExistingDwgFile(swModel, out string existingDwgPath, dwgRootOverride)
                              && !string.IsNullOrEmpty(existingDwgPath)
                              && File.Exists(existingDwgPath))
                     {
                         filePath = existingDwgPath;
                         Console.WriteLine($"导出未生成文件，使用已有 DWG: {filePath}");
+                        UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
                     }
                     else
                     {
@@ -1831,6 +1885,40 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1038, "打开母装配体文件夹", "打开本会话内最近一次加载的装配体所在目录（DocumentLoadNotify2）；无记录时回退工作项目绑定或当前已保存装配体", "open_mother_assembly_folder", 0, ShowOutputWindow = false)]
+    private void OpenMotherAssemblyFolder()
+    {
+        try
+        {
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2? active = swApp.ActiveDoc as ModelDoc2;
+            string? folder = TryGetMotherAssemblyFolderPath(active);
+            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
+            {
+                swApp.SendMsgToUser(
+                    "无法定位母装配体文件夹：本会话尚未加载过已保存的装配体（.sldasm），且未绑定工作项目装配体、当前活动文档也不是已保存装配体。请先打开主装配体文件。");
+                return;
+            }
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = folder,
+                UseShellExecute = true
+            });
+            Debug.WriteLine($"已打开母装配体文件夹: {folder}");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"打开母装配体文件夹失败: {ex.Message}");
+            swApp?.SendMsgToUser($"打开文件夹失败: {ex.Message}");
+        }
+    }
+
     private static string MakeUniqueFilePathInDirectory(string directory, string fileName)
     {
         string destPath = Path.Combine(directory, fileName);
@@ -1891,7 +1979,8 @@ using SolidWorksAddinStudy.Services;
     /// <c>part_drawing_status_latest.json</c> 中标「已出图」，并让桥接 <c>partDrawingMarkDrawnHints</c> 与 TS 表格匹配。
     /// BOM「零件名称」常与引用零件文件名一致，与工程图文件名可能不同。
     /// </summary>
-    private void UpdatePartDrawnStatusFromDrawing(ModelDoc2 drawingModel)
+    /// <param name="dwgAssemblyOutputRootOverride">与本次 <c>drw2dwg.run</c> 使用的输出根一致时传入，用于 JSON 磁盘校验（批量转 DWG 传当前装配体目录）。</param>
+    private void UpdatePartDrawnStatusFromDrawing(ModelDoc2 drawingModel, string? dwgAssemblyOutputRootOverride = null)
     {
         try
         {
@@ -1922,7 +2011,7 @@ using SolidWorksAddinStudy.Services;
             List<string> hintList = hints.ToList();
             if (drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refDoc))
             {
-                PartDrawingStatusPublisher.ApplyDrawnFromReferencedModelDisk(refDoc, hintList);
+                PartDrawingStatusPublisher.ApplyDrawnFromReferencedModelDisk(refDoc, hintList, dwgAssemblyOutputRootOverride);
             }
 
             PartDrawingStatusPublisher.EnqueueDwgExportPartNameHints(hintList);

@@ -62,10 +62,19 @@ namespace tools
                   
                 drawingDoc.GenerateViewPaletteViews(fullpath);
 
-               var view1 = drawingDoc.CreateDrawViewFromModelView3(fullpath, "*上视", 0.08, 0.10, 0);
-                if (view1 == null) Console.WriteLine("view=null");
-                    if (view1==null) view1 = drawingDoc.CreateDrawViewFromModelView3(fullpath, "*Top", 0.13, 0.22, 0);
-                
+                var view1 = New_drw.CreateLargestAreaModelView(swModel, drawingDoc, fullpath, 0.08, 0.10);
+                if (view1 == null)
+                {
+                    Console.WriteLine("自动选主视图失败，回退到 *上视/*Top");
+                    view1 = drawingDoc.CreateDrawViewFromModelView3(fullpath, "*上视", 0.08, 0.10, 0);
+                    if (view1 == null) view1 = drawingDoc.CreateDrawViewFromModelView3(fullpath, "*Top", 0.08, 0.10, 0);
+                }
+                if (view1 == null)
+                {
+                    Console.WriteLine("主视图创建失败，终止当前工程图流程");
+                    return;
+                }
+
                 // 创建展开视图（零件和装配体都使用相同方式）
                 var view2 = drawingDoc.CreateUnfoldedViewAt3(0.20, 0.10, 0, false);
                 swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);

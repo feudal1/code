@@ -9,7 +9,8 @@ namespace tools
 {
     public class drw2dwg
     {
-        static public string run(ModelDoc2 swModel, SldWorks swApp)
+        /// <param name="dwgOutputRootModelDirectoryOverride">非空时 DWG 写到该目录下的「钣金\工程图」等（与主装配体 .sldasm 同文件夹）；空则按工程图 .slddrw 所在目录解析。</param>
+        static public string run(ModelDoc2 swModel, SldWorks swApp, string? dwgOutputRootModelDirectoryOverride = null)
         {
             if (swApp == null)
             {
@@ -85,7 +86,7 @@ namespace tools
             swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfOutputNoScale, 1); 
             
             Debug.WriteLine($"{partDoc.GetPathName()}, ref type:{partDoc.GetType()}");
-            string dwgFileName = DwgOutputPaths.GetDrawingDwgFilePath(fullpath, partDoc);
+            string dwgFileName = DwgOutputPaths.GetDrawingDwgFilePath(fullpath, partDoc, dwgOutputRootModelDirectoryOverride);
             string? outputfile = Path.GetDirectoryName(dwgFileName);
             if (!string.IsNullOrEmpty(outputfile) && !Directory.Exists(outputfile))
             {
@@ -148,7 +149,7 @@ namespace tools
         }
 
         /// <summary>按当前规则及旧版「工程图\板厚」目录查找已存在的 DWG（不导出）。</summary>
-        public static bool TryFindExistingDwgFile(ModelDoc2 swModel, out string dwgPath)
+        public static bool TryFindExistingDwgFile(ModelDoc2 swModel, out string dwgPath, string? dwgOutputRootModelDirectoryOverride = null)
         {
             dwgPath = string.Empty;
             string fullpath = swModel.GetPathName();
@@ -178,7 +179,7 @@ namespace tools
                 return false;
             }
 
-            return DwgOutputPaths.TryResolveExistingDrawingDwgPath(fullpath, refDoc, out dwgPath);
+            return DwgOutputPaths.TryResolveExistingDrawingDwgPath(fullpath, refDoc, out dwgPath, dwgOutputRootModelDirectoryOverride);
         }
 
         /// <summary>

@@ -91,11 +91,23 @@ namespace tools
                     }
 
                     string resolvedPath = ResolvePartPath(bomPart.PartPath);
-                    if (!partsToProcess.ContainsKey(resolvedPath))
+                    if (string.IsNullOrEmpty(resolvedPath))
                     {
-                        partsToProcess[resolvedPath] = partName;
-                        Debug.WriteLine($"[BOM缓存] 找到零件: {partName}, 路径: {resolvedPath}");
+                        continue;
                     }
+
+                    if (partsToProcess.TryGetValue(resolvedPath, out string? alreadyQueuedName))
+                    {
+                        if (!string.Equals(alreadyQueuedName, partName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Console.WriteLine($"提示：同一零件文件将只导出一次 STEP，已排队「{alreadyQueuedName}」，跳过同名重复项「{partName}」（路径：{resolvedPath}）");
+                        }
+
+                        continue;
+                    }
+
+                    partsToProcess[resolvedPath] = partName;
+                    Debug.WriteLine($"[BOM缓存] 找到零件: {partName}, 路径: {resolvedPath}");
                 }
                 
                 Console.WriteLine($"筛选后共需处理 {partsToProcess.Count} 个零件");

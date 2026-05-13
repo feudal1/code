@@ -319,7 +319,7 @@ public static class fix_bends_kcheck
                         continue;
                     }
 
-                    if (TryUpdateSheetMetalDefault(swModel, f, th, out double dedMm, out double tabThMm))
+                    if (TryUpdateSheetMetalDefault(swModel, f, th, out double dedMm, out double tabThMm, null, null))
                     {
                         stats.SheetMetalFeaturesUpdated++;
                         Console.WriteLine(
@@ -589,12 +589,15 @@ public static class fix_bends_kcheck
         return null;
     }
 
+    /// <param name="angleDegFor17">非 null 时与 <paramref name="bendRadiusMmFor17"/> 一并用于「板厚非表列则扣除×1.7」；初始扫钣金默认传 null。</param>
     private static bool TryUpdateSheetMetalDefault(
         ModelDoc2 swModel,
         Feature smFeat,
         double thicknessMm,
         out double deductionMmLogged,
-        out double tableThicknessMmLogged)
+        out double tableThicknessMmLogged,
+        double? angleDegFor17 = null,
+        double? bendRadiusMmFor17 = null)
     {
         deductionMmLogged = 0;
         tableThicknessMmLogged = 0;
@@ -606,6 +609,17 @@ public static class fix_bends_kcheck
                 Console.WriteLine(
                     $"fix_bends_kcheck: 无法按板厚设置默认折弯扣除（缺少 type4_deduction_table.json 或表为空），跳过钣金特征 ({smFeat.Name})");
                 return false;
+            }
+
+            if (angleDegFor17 != null && bendRadiusMmFor17 != null)
+            {
+                deductionMm = Type4BendTable.DeductionMmAfterOffTable17xRule(
+                    thicknessMm,
+                    angleDegFor17.Value,
+                    bendRadiusMmFor17.Value,
+                    BendRadiusLimitMm,
+                    Angle90TolDeg,
+                    deductionMm);
             }
 
             deductionMmLogged = deductionMm;
@@ -689,23 +703,30 @@ public static class fix_bends_kcheck
 
         if (cbaType == 4)
         {
-            return TryUpdateSheetMetalDefault(swModel, smFeat, thicknessMm, out _, out _);
+            return TryUpdateSheetMetalDefault(swModel, smFeat, thicknessMm, out _, out _, angleDeg, bendRadiusMm);
         }
 
         if (cbaType == 3)
         {
             if (!Type4BendTable.TryGetNearest(thicknessMm, out _, out double deduction))
             {
-                return TryUpdateSheetMetalDefault(swModel, smFeat, thicknessMm, out _, out _);
+                return TryUpdateSheetMetalDefault(swModel, smFeat, thicknessMm, out _, out _, angleDeg, bendRadiusMm);
             }
 
+            deduction = Type4BendTable.DeductionMmAfterOffTable17xRule(
+                thicknessMm,
+                angleDeg,
+                bendRadiusMm,
+                BendRadiusLimitMm,
+                Angle90TolDeg,
+                deduction);
             double expectAllowMm = 2.0 * thicknessMm - deduction + 2.0 * bendRadiusMm;
             if (Math.Abs(allowFactorMm - expectAllowMm) > tableTolMm)
             {
                 return TryUpdateSheetMetalType3Allowance(swModel, smFeat, thicknessMm, bendRadiusMm, deduction);
             }
 
-            return TryUpdateSheetMetalDefault(swModel, smFeat, thicknessMm, out _, out _);
+            return TryUpdateSheetMetalDefault(swModel, smFeat, thicknessMm, out _, out _, angleDeg, bendRadiusMm);
         }
 
         if (bendRadiusMm < BendRadiusLimitMm && cbaType == 2 && Math.Abs(cbaKFactor - 0.35) > 0.05)
@@ -713,7 +734,7 @@ public static class fix_bends_kcheck
             return TryUpdateSheetMetalType2K(swModel, smFeat, 0.35);
         }
 
-        return TryUpdateSheetMetalDefault(swModel, smFeat, thicknessMm, out _, out _);
+        return TryUpdateSheetMetalDefault(swModel, smFeat, thicknessMm, out _, out _, angleDeg, bendRadiusMm);
     }
 
     private static bool TryUpdateSheetMetalType2K(ModelDoc2 swModel, Feature smFeat, double kFactor)
@@ -846,7 +867,7 @@ public static class fix_bends_kcheck
         }
         else
         {
-            ApplyKcheckForCustom90(cba, thicknessMm, bendRadiusMm);
+            ApplyKcheckForCustom90(cba, thicknessMm, bendRadiusMm, angleDeg);
         }
     }
 
@@ -1048,7 +1069,7 @@ public static class fix_bends_kcheck
     }
 
     /// <summary>约 90° 且已自定义：按原 Type 与板厚套用 kcheck。</summary>
-    private static void ApplyKcheckForCustom90(CustomBendAllowance cba, double thicknessMm, double bendRadiusMm)
+    private static void ApplyKcheckForCustom90(CustomBendAllowance cba, double thicknessMm, double bendRadiusMm, double angleDeg)
     {
         if (bendRadiusMm >= BendRadiusLimitMm)
         {
@@ -1061,6 +1082,13 @@ public static class fix_bends_kcheck
         {
             if (Type4BendTable.TryGetNearest(thicknessMm, out _, out double deductionMm))
             {
+                deductionMm = Type4BendTable.DeductionMmAfterOffTable17xRule(
+                    thicknessMm,
+                    angleDeg,
+                    bendRadiusMm,
+                    BendRadiusLimitMm,
+                    Angle90TolDeg,
+                    deductionMm);
                 cba.Type = 4;
                 cba.BendDeduction = deductionMm / 1000.0;
             }
@@ -1072,6 +1100,13 @@ public static class fix_bends_kcheck
         {
             if (Type4BendTable.TryGetNearest(thicknessMm, out _, out double deductionMm))
             {
+                deductionMm = Type4BendTable.DeductionMmAfterOffTable17xRule(
+                    thicknessMm,
+                    angleDeg,
+                    bendRadiusMm,
+                    BendRadiusLimitMm,
+                    Angle90TolDeg,
+                    deductionMm);
                 cba.Type = 3;
                 double tM = thicknessMm / 1000.0;
                 double rM = bendRadiusMm / 1000.0;

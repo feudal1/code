@@ -110,7 +110,8 @@ namespace SolidWorksAddinStudy
             mainSynchronizationContext = SynchronizationContext.Current;
             addinCookieID = Cookie;
             swApp.SetAddinCallbackInfo(0, this, addinCookieID);
-            
+            swApp.DocumentLoadNotify2 += OnDocumentLoadNotify2;
+
             Debug.WriteLine("插件已加载...");
             
             // 初始化全局 SolidWorks 上下文
@@ -135,7 +136,15 @@ namespace SolidWorksAddinStudy
             StartCommandBridgeServer();
             PluginRuntimeLog.EnsureConsoleMirroring();
 
+            MotherAssemblyContext.SeedFromActiveDocument(swApp);
+
             return true;
+        }
+
+        private int OnDocumentLoadNotify2(string docTitle, string docPath)
+        {
+            MotherAssemblyContext.RecordFromDocumentLoadNotify(swApp, docTitle, docPath);
+            return 0;
         }
 /// <summary>
         /// 获取程序集构建时间
@@ -230,6 +239,18 @@ namespace SolidWorksAddinStudy
         public bool DisconnectFromSW()
         {
             Debug.WriteLine("插件已卸载");
+            if (swApp != null)
+            {
+                try
+                {
+                    swApp.DocumentLoadNotify2 -= OnDocumentLoadNotify2;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"DisconnectFromSW 取消 DocumentLoadNotify2: {ex.Message}");
+                }
+            }
+
             StopCommandBridgeServer();
 
             // 清理任务窗格

@@ -84,9 +84,14 @@ namespace tools
         }
 
         /// <summary>与 drw2dwg 一致：工程图转 DWG 时的输出目录（钣金零件不再使用「工程图\板厚」子目录）。</summary>
-        public static string ResolveDrawingDwgOutputDirectory(string drawingFileDirectory, ModelDoc2 referencedDocument)
+        /// <param name="drawingFileDirectory">工程图 .slddrw 所在目录（用于默认输出根）。</param>
+        /// <param name="outputRootModelDirectoryOverride">非空时用该目录参与 <see cref="ResolveOutputRoot"/>（例如主装配体 .sldasm 所在文件夹），使 DWG 落在装配体侧「钣金\工程图」而非零件旁。</param>
+        public static string ResolveDrawingDwgOutputDirectory(string drawingFileDirectory, ModelDoc2 referencedDocument, string? outputRootModelDirectoryOverride = null)
         {
-            string outputRoot = ResolveOutputRoot(drawingFileDirectory);
+            string rootModelDir = !string.IsNullOrWhiteSpace(outputRootModelDirectoryOverride)
+                ? outputRootModelDirectoryOverride.Trim()
+                : drawingFileDirectory;
+            string outputRoot = ResolveOutputRoot(rootModelDir);
             var pathSettings = Get();
             if (referencedDocument.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
             {
@@ -103,7 +108,7 @@ namespace tools
         }
 
         /// <summary>当前规则下工程图 DWG 的完整路径（不含兼容旧目录）。</summary>
-        public static string GetDrawingDwgFilePath(string drawingFullPath, ModelDoc2 referencedDocument)
+        public static string GetDrawingDwgFilePath(string drawingFullPath, ModelDoc2 referencedDocument, string? outputRootModelDirectoryOverride = null)
         {
             string? dir = Path.GetDirectoryName(drawingFullPath);
             if (string.IsNullOrEmpty(dir))
@@ -111,18 +116,28 @@ namespace tools
                 return string.Empty;
             }
 
-            string folder = ResolveDrawingDwgOutputDirectory(dir, referencedDocument);
+            string folder = ResolveDrawingDwgOutputDirectory(dir, referencedDocument, outputRootModelDirectoryOverride);
             string baseName = Path.GetFileNameWithoutExtension(drawingFullPath);
             return Path.Combine(folder, baseName + ".dwg");
         }
 
         /// <summary>查找已存在的工程图 DWG：先试当前规则路径，再兼容旧版「工程图\板厚或 sus 前缀\」。</summary>
-        public static bool TryResolveExistingDrawingDwgPath(string drawingFullPath, ModelDoc2 referencedDocument, out string dwgPath)
+        public static bool TryResolveExistingDrawingDwgPath(string drawingFullPath, ModelDoc2 referencedDocument, out string dwgPath, string? outputRootModelDirectoryOverride = null)
         {
-            dwgPath = GetDrawingDwgFilePath(drawingFullPath, referencedDocument);
+            dwgPath = GetDrawingDwgFilePath(drawingFullPath, referencedDocument, outputRootModelDirectoryOverride);
             if (!string.IsNullOrEmpty(dwgPath) && File.Exists(dwgPath))
             {
                 return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(outputRootModelDirectoryOverride))
+            {
+                string alt = GetDrawingDwgFilePath(drawingFullPath, referencedDocument, null);
+                if (!string.IsNullOrEmpty(alt) && File.Exists(alt))
+                {
+                    dwgPath = alt;
+                    return true;
+                }
             }
 
             string? dir = Path.GetDirectoryName(drawingFullPath);
@@ -174,7 +189,8 @@ namespace tools
         /// 与 <see cref="drw2dwg"/> 导出位置一致：模型同目录、同主文件名的 <c>.slddrw</c> 所对应的 DWG 是否已存在（含旧版「工程图\板厚」子目录）。
         /// BOM 表原先用装配体下单一「{文件夹}钣金」目录递归扫 DWG，与零件子目录下的实际输出路径不一致时会导致已有 DWG 仍显示未出图。
         /// </summary>
-        public static bool ExportedDrawingDwgExists(string modelFullPath, ModelDoc2 modelDoc)
+        /// <param name="dwgOutputRootModelDirectoryOverride">与导出一致时传入主装配体目录，否则仅匹配零件旁旧路径。</param>
+        public static bool ExportedDrawingDwgExists(string modelFullPath, ModelDoc2 modelDoc, string? dwgOutputRootModelDirectoryOverride = null)
         {
             if (string.IsNullOrWhiteSpace(modelFullPath) || modelDoc == null)
             {
@@ -194,7 +210,7 @@ namespace tools
                 return false;
             }
 
-            return TryResolveExistingDrawingDwgPath(primaryDrw, modelDoc, out string dwgPath)
+            return TryResolveExistingDrawingDwgPath(primaryDrw, modelDoc, out string dwgPath, dwgOutputRootModelDirectoryOverride)
                 && !string.IsNullOrEmpty(dwgPath)
                 && File.Exists(dwgPath);
         }

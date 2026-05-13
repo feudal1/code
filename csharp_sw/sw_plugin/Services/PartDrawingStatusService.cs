@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SolidWorksAddinStudy;
@@ -77,7 +78,13 @@ namespace SolidWorksAddinStudy.Services
 
                 // 刷新仅信任本次 BOM 采集 + 下方磁盘校验（工程图/STEP 等），不再合并项目库或旧的 assistant JSON，
                 // 避免删图后仍被历史「已出图」抬回。
-                PartDrawingStatusSanitizer.ClampDrawnWhenSiblingEngineeringDrawingMissing(partInfoList);
+                string? asmDirForDwg = Path.GetDirectoryName(assemblyPath);
+                if (string.IsNullOrWhiteSpace(asmDirForDwg))
+                {
+                    asmDirForDwg = null;
+                }
+
+                PartDrawingStatusSanitizer.ClampDrawnWhenSiblingEngineeringDrawingMissing(partInfoList, asmDirForDwg, swApp);
                 string workflowSummary = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
 
                 PartStatusProjectStore.SaveSnapshot(assemblyPath, partInfoList);

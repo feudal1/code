@@ -124,9 +124,17 @@ namespace SolidWorksAddinStudy
         [JsonProperty("activeDocumentFileName", NullValueHandling = NullValueHandling.Ignore)]
         public string? ActiveDocumentFileName { get; set; }
 
-        /// <summary>拓扑库用户标注「零件类别」的值（如 方管）；未标注或非该类别时省略。</summary>
+        /// <summary>与 BOM「类别」列一致：钣金件、钣金件展开错误、管件、组合件、其他（<c>query_current_part_category_type</c>）。</summary>
         [JsonProperty("partCategoryType", NullValueHandling = NullValueHandling.Ignore)]
         public string? PartCategoryType { get; set; }
+
+        /// <summary>拓扑库用户标注的「零件类别」（如方管）；无标注时省略。</summary>
+        [JsonProperty("topologyAnnotatedPartCategory", NullValueHandling = NullValueHandling.Ignore)]
+        public string? TopologyAnnotatedPartCategory { get; set; }
+
+        /// <summary>与 BOM「规格尺寸」列同源字符串（便于对照为何判为钣金/其他）。</summary>
+        [JsonProperty("bomPartDimensionDisplay", NullValueHandling = NullValueHandling.Ignore)]
+        public string? BomPartDimensionDisplay { get; set; }
 
         /// <summary>解析到的零件是否已在拓扑库中有记录。</summary>
         [JsonProperty("topologyPartRegistered", NullValueHandling = NullValueHandling.Ignore)]
@@ -518,13 +526,13 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
-        /// 查询当前解析到的零件在拓扑库中的「零件类别」（如方管）。活动文档为零件时直接用该零件；装配体中须在选中目标上的对象。
+        /// 查询当前解析到的零件在 BOM 逻辑下的「类别」（与 <c>asm2bom</c> 表列一致），并附带拓扑库用户「零件类别」标注（若有）。活动文档为零件时直接用该零件；装配体中须在选中目标上的对象。
         /// </summary>
         private BridgeResponse QueryCurrentPartCategoryTypeBridge()
         {
             try
             {
-                if (!TryResolveTopologyQueryTargetPart(out ModelDoc2 part, out string resolveErr))
+                if (!TryResolveTopologyQueryTargetPart(out ModelDoc2 part, out Component2? bomComponent, out string resolveErr))
                 {
                     return BridgeResponse.Fail(resolveErr);
                 }
@@ -532,15 +540,17 @@ namespace SolidWorksAddinStudy
                 string partPath = part.GetPathName();
                 string partTitle = part.GetTitle();
 
+                asm2bom.BomPartCategoryResolution bomCat = asm2bom.ComputeBomStylePartCategory(
+                    part,
+                    bomComponent,
+                    allowMaterialPropertyWrite: false,
+                    logPartName: string.IsNullOrWhiteSpace(partPath) ? null : Path.GetFileNameWithoutExtension(partPath));
+
                 TopologyLabeler.Initialize();
                 TopologyDatabase? db = TopologyLabeler.GetDatabase();
-                if (db == null)
-                {
-                    return BridgeResponse.Fail("拓扑数据库未初始化");
-                }
 
-                bool registered = db.TryGetPartIdByNameAndPath(partTitle, partPath) != null;
-                string? category = db.TryGetUserPartCategoryType(partTitle, partPath);
+                bool registered = db != null && db.TryGetPartIdByNameAndPath(partTitle, partPath) != null;
+                string? topologyUserCategory = db?.TryGetUserPartCategoryType(partTitle, partPath);
 
                 var resp = new BridgeResponse
                 {
@@ -549,10 +559,12 @@ namespace SolidWorksAddinStudy
                     TopologyPartRegistered = registered,
                     ResolvedPartPath = partPath,
                     ResolvedPartName = Path.GetFileNameWithoutExtension(partPath),
+                    PartCategoryType = string.IsNullOrEmpty(bomCat.Category) ? null : bomCat.Category,
+                    BomPartDimensionDisplay = string.IsNullOrEmpty(bomCat.DimensionDisplay) ? null : bomCat.DimensionDisplay,
                 };
-                if (!string.IsNullOrEmpty(category))
+                if (!string.IsNullOrEmpty(topologyUserCategory))
                 {
-                    resp.PartCategoryType = category;
+                    resp.TopologyAnnotatedPartCategory = topologyUserCategory;
                 }
 
                 // 与「标注为方管」一致：成功后关闭目标零件文档（已解析的完整路径），不关装配体。
@@ -564,7 +576,7 @@ namespace SolidWorksAddinStudy
                     }
                     catch (Exception closeEx)
                     {
-                        Debug.WriteLine($"查询拓扑类别后关闭零件文档失败：{closeEx.Message}");
+                        Debug.WriteLine($"查询零件类别后关闭零件文档失败：{closeEx.Message}");
                     }
                 }
 
