@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SolidWorksAddinStudy;
@@ -30,7 +31,11 @@ namespace SolidWorksAddinStudy.Services
         /// <summary>
         /// 须在 SolidWorks COM/插件主线程调用：从装配体 BOM 采集，经工程图/STEP 等磁盘校验与流程 XML 同步后，写项目快照与 assistant JSON（不合并历史缓存）。
         /// </summary>
-        public static PartDrawingRefreshOutcome RefreshFromAssemblyModel(SldWorks swApp, ModelDoc2 assemblyModel)
+        /// <param name="runKFactorBatchCheck">为 true 时经 asm2do 逐件执行 K 因子检查并写入 <see cref="PartStatusInfo.CheckError"/>（与 asm2check 一致）；「刷新模型」应传 false。</param>
+        public static PartDrawingRefreshOutcome RefreshFromAssemblyModel(
+            SldWorks swApp,
+            ModelDoc2 assemblyModel,
+            bool runKFactorBatchCheck = false)
         {
             var outcome = new PartDrawingRefreshOutcome();
             if (swApp == null)
@@ -84,7 +89,22 @@ namespace SolidWorksAddinStudy.Services
                     asmDirForDwg = null;
                 }
 
+                PartDrawingExpandStatus.ApplyFromFlattenDwgDisk(partInfoList, asmDirForDwg, assemblyModel);
+
                 PartDrawingStatusSanitizer.ClampDrawnWhenSiblingEngineeringDrawingMissing(partInfoList, asmDirForDwg, swApp);
+
+                if (runKFactorBatchCheck)
+                {
+                    try
+                    {
+                        ApplyKCheckErrorsFromAsm2Do(swApp, assemblyModel, partInfoList);
+                    }
+                    catch (Exception kEx)
+                    {
+                        Debug.WriteLine($"PartDrawingStatusService: K 因子批量检查未完全执行: {kEx.Message}");
+                    }
+                }
+
                 string workflowSummary = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
 
                 PartStatusProjectStore.SaveSnapshot(assemblyPath, partInfoList);
@@ -101,6 +121,101 @@ namespace SolidWorksAddinStudy.Services
                 Debug.WriteLine($"PartDrawingStatusService.RefreshFromAssemblyModel: {ex}");
                 outcome.ErrorMessage = $"采集或合并失败: {ex.Message}";
                 return outcome;
+            }
+        }
+
+        /// <summary>
+        /// 与菜单「装配体批量检查展开」(asm2check) 同源：经 asm2do 打开 BOM 中各零件并执行 checkk_factor.RunWithStats，
+        /// 将 K 因子错误摘要写入 PartStatusInfo.CheckError（按零件路径匹配多行 BOM）。
+        /// </summary>
+        private static void ApplyKCheckErrorsFromAsm2Do(SldWorks swApp, ModelDoc2 assemblyModel, List<PartStatusInfo> partInfoList)
+        {
+            if (swApp == null || assemblyModel == null || partInfoList == null || partInfoList.Count == 0)
+            {
+                return;
+            }
+
+            foreach (PartStatusInfo p in partInfoList)
+            {
+                if (p != null)
+                {
+                    p.CheckError = string.Empty;
+                }
+            }
+
+            string[]? processed = asm2do.run(
+                swApp,
+                assemblyModel,
+                (partDoc, app) =>
+                {
+                    CommandCancelManager.ThrowIfCancellationRequested();
+                    if (partDoc == null || app == null)
+                    {
+                        return 0;
+                    }
+
+                    var sink = new List<string>();
+                    checkk_factor.CheckResult checkResult = checkk_factor.RunWithStats(app, partDoc, sink);
+                    string openedPath = partDoc.GetPathName()?.Trim() ?? string.Empty;
+                    string keyOpened = NormalizePartPathKey(openedPath);
+
+                    if (checkResult.ErrorCount <= 0 || string.IsNullOrEmpty(keyOpened))
+                    {
+                        return 0;
+                    }
+
+                    string errorText;
+                    if (sink.Count > 0)
+                    {
+                        const int maxLines = 4;
+                        errorText = string.Join("；", sink.Take(maxLines));
+                        if (sink.Count > maxLines)
+                        {
+                            errorText += $"（共{sink.Count}条）";
+                        }
+                    }
+                    else
+                    {
+                        errorText = $"K因子检查共{checkResult.ErrorCount}处错误";
+                    }
+
+                    foreach (PartStatusInfo row in partInfoList)
+                    {
+                        if (row == null || string.IsNullOrWhiteSpace(row.PartPath))
+                        {
+                            continue;
+                        }
+
+                        if (string.Equals(NormalizePartPathKey(row.PartPath), keyOpened, StringComparison.OrdinalIgnoreCase))
+                        {
+                            row.CheckError = errorText;
+                        }
+                    }
+
+                    return 0;
+                },
+                null);
+
+            if (processed == null)
+            {
+                Debug.WriteLine("PartDrawingStatusService.ApplyKCheckErrorsFromAsm2Do: asm2do 返回 null，跳过写入检查错误");
+            }
+        }
+
+        private static string NormalizePartPathKey(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                return Path.GetFullPath(path.Trim());
+            }
+            catch
+            {
+                return path.Trim();
             }
         }
 

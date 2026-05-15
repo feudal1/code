@@ -61,63 +61,89 @@ namespace tools
                 {
                     if (swFeature.GetTypeName2() == "FlatPattern")
                     {
-                         string dwgFileName = Path.Combine(outputfile, swFeature.Name + ".dwg");
+                        string dwgFileName = Path.Combine(outputfile, swFeature.Name + ".dwg");
                         var swFlatPatt = (FlatPatternFeatureData)swFeature.GetDefinition();
-                         swFeature .SetSuppression((int)swFeatureSuppressionAction_e.swUnSuppressFeature);
-                         
-                        
-                         
-                         var fixface = (    Face2)swFlatPatt.FixedFace2;
-                        var fixface_area=Math.Round( fixface.GetArea()*1000000,2);
-                        
-                        var subfeat = (Feature)swFeature.GetFirstSubFeature();
-                        bool hasbend=false;
-                        while (subfeat != null)
+                        bool flatUnsuppressed = false;
+                        try
                         {
+                            swFeature.SetSuppression((int)swFeatureSuppressionAction_e.swUnSuppressFeature);
+                            flatUnsuppressed = true;
 
-                            Console.WriteLine(subfeat.GetTypeName());
-                            if (subfeat.GetTypeName() == "UiBend")
+                            var fixface = (Face2)swFlatPatt.FixedFace2;
+                            var fixface_area = Math.Round(fixface.GetArea() * 1000000, 2);
+
+                            var subfeat = (Feature)swFeature.GetFirstSubFeature();
+                            bool hasbend = false;
+                            while (subfeat != null)
                             {
-                                hasbend=true;
+                                Console.WriteLine(subfeat.GetTypeName());
+                                if (subfeat.GetTypeName() == "UiBend")
+                                {
+                                    hasbend = true;
+                                }
 
-                            }
-                            subfeat = (Feature)subfeat.GetNextSubFeature();
-                        }
-                        Face2 bigger_face = fixface;
-                        if (!hasbend) {
-                        
-                            var edgeobjs = (object[])fixface.GetEdges();
-                            foreach (var edgeobj in edgeobjs)
-                            {
-                                var edge = (Edge)edgeobj;
-                                var twoface=(object[])edge.GetTwoAdjacentFaces();
-                                var other_face=((Face2)twoface[0]).IsSame(fixface) ? (Face2)twoface[1] : (Face2)twoface[0];
-                                var other_face_area=Math.Round( other_face.GetArea()*1000000,2);
-                                bigger_face=other_face_area > fixface_area ? other_face : fixface;
-                                
-
-
-
+                                subfeat = (Feature)subfeat.GetNextSubFeature();
                             }
 
+                            Face2 bigger_face = fixface;
+                            if (!hasbend)
+                            {
+                                var edgeobjs = (object[])fixface.GetEdges();
+                                foreach (var edgeobj in edgeobjs)
+                                {
+                                    var edge = (Edge)edgeobj;
+                                    var twoface = (object[])edge.GetTwoAdjacentFaces();
+                                    var other_face = ((Face2)twoface[0]).IsSame(fixface) ? (Face2)twoface[1] : (Face2)twoface[0];
+                                    var other_face_area = Math.Round(other_face.GetArea() * 1000000, 2);
+                                    bigger_face = other_face_area > fixface_area ? other_face : fixface;
+                                }
+                            }
+
+                            var bigger_face_ent = (Entity)bigger_face;
+                            var select_result = bigger_face_ent.Select4(true, null);
+                            if (select_result)
+                            {
+                                Console.WriteLine($"选择面成功");
+                            }
+
+                            bool success = swPart.ExportToDWG(
+                                dwgFileName,
+                                fullPath,
+                                (int)swExportToDWG_e.swExportToDWG_ExportSelectedFacesOrLoops,
+                                true,
+                                dataAlignment,
+                                false,
+                                false,
+                                options,
+                                null);
+                            if (success)
+                            {
+                                total_success = true;
+                                Console.WriteLine($"导出成功{dwgFileName}");
+                            }
                         }
-                   
-                          
-                        var bigger_face_ent = (Entity)bigger_face;
-                      
-                        var select_result=bigger_face_ent.Select4(true, null);
+                        finally
+                        {
+                            if (flatUnsuppressed)
+                            {
+                                try
+                                {
+                                    swFeature.SetSuppression((int)swFeatureSuppressionAction_e.swSuppressFeature);
+                                }
+                                catch (Exception exSup)
+                                {
+                                    Console.WriteLine($"exportdwg2: 导出后折叠 FlatPattern 失败: {exSup.Message}");
+                                }
 
-                        if (select_result)
-                        {Console.WriteLine($"选择面成功");
+                                try
+                                {
+                                    swModel.ClearSelection2(true);
+                                }
+                                catch
+                                {
+                                }
+                            }
                         }
-
-                        var success=swPart.ExportToDWG(dwgFileName, fullPath, (int)swExportToDWG_e.swExportToDWG_ExportSelectedFacesOrLoops, true, dataAlignment, false, false, options, null);
-swFeature .SetSuppression((int)swFeatureSuppressionAction_e.swSuppressFeature);
-                        if (success) { total_success = true; Console.WriteLine($"导出成功{dwgFileName}");}
-
-                        
-                  
-               
                     }
                           swFeature = (Feature)swFeature.GetNextFeature();
                 }

@@ -34,9 +34,8 @@ namespace SolidWorksAddinStudy
         private static System.Threading.SynchronizationContext? mainSynchronizationContext;
         private static EscCancelMessageFilter? escCancelMessageFilter;
         
-        /// <summary>隐藏宿主窗体：承载原任务窗格控件，不在 SolidWorks 中显示任务窗格；由 TS 等通过本机 HTTP 命令桥调用。</summary>
+        /// <summary>隐藏宿主窗体：承载机型方程式等 WinForms 控件（界面在 Electron）；由本机 HTTP 命令桥调用。</summary>
         private static Form? pluginControlHostForm;
-        private static PartStatusControl? partStatusTaskPaneControl;
         private static EquationModelTaskPaneControl? equationModelTaskPaneControl;
 
         /// <summary>最近一次「导出选中子装配体为 SLDPRT」成功后的文件完整路径。</summary>
@@ -110,7 +109,6 @@ namespace SolidWorksAddinStudy
             mainSynchronizationContext = SynchronizationContext.Current;
             addinCookieID = Cookie;
             swApp.SetAddinCallbackInfo(0, this, addinCookieID);
-            swApp.DocumentLoadNotify2 += OnDocumentLoadNotify2;
 
             Debug.WriteLine("插件已加载...");
             
@@ -124,8 +122,7 @@ namespace SolidWorksAddinStudy
             // 不在 SW 内注册工具栏/命令标签/右键菜单；命令由 TS/Electron 经本机 HTTP 桥调用。
             ShowWelcomeImage();
             
-            // 初始化任务窗格
-            InitializeTaskPane();
+            InitializePluginControlHost();
 
             if (escCancelMessageFilter == null)
             {
@@ -136,15 +133,9 @@ namespace SolidWorksAddinStudy
             StartCommandBridgeServer();
             PluginRuntimeLog.EnsureConsoleMirroring();
 
-            MotherAssemblyContext.SeedFromActiveDocument(swApp);
+            asm2bom.MotherAssemblyFromBomRunHook = MotherAssemblyContext.SetFromAsm2BomRun;
 
             return true;
-        }
-
-        private int OnDocumentLoadNotify2(string docTitle, string docPath)
-        {
-            MotherAssemblyContext.RecordFromDocumentLoadNotify(swApp, docTitle, docPath);
-            return 0;
         }
 /// <summary>
         /// 获取程序集构建时间
@@ -239,22 +230,11 @@ namespace SolidWorksAddinStudy
         public bool DisconnectFromSW()
         {
             Debug.WriteLine("插件已卸载");
-            if (swApp != null)
-            {
-                try
-                {
-                    swApp.DocumentLoadNotify2 -= OnDocumentLoadNotify2;
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"DisconnectFromSW 取消 DocumentLoadNotify2: {ex.Message}");
-                }
-            }
+            asm2bom.MotherAssemblyFromBomRunHook = null;
 
             StopCommandBridgeServer();
 
-            // 清理任务窗格
-            CleanupTaskPane();
+            CleanupPluginControlHost();
             if (escCancelMessageFilter != null)
             {
                 Application.RemoveMessageFilter(escCancelMessageFilter);
@@ -357,15 +337,15 @@ namespace SolidWorksAddinStudy
         #endregion SolidWorks Registration
 
         /// <summary>
-        /// 初始化远程 UI 宿主：创建原任务窗格控件但不挂到 SolidWorks 任务窗格（界面在 TS / Electron 侧）。
+        /// 初始化隐藏宿主：创建命令桥所需的 WinForms 控件（不挂 SolidWorks 任务窗格）。
         /// </summary>
-        private void InitializeTaskPane()
+        private void InitializePluginControlHost()
         {
             try
             {
                 if (swApp == null) return;
 
-                CleanupTaskPane();
+                CleanupPluginControlHost();
 
                 MachineProjectContext.LoadFromDisk();
                 WorkProjectContext.LoadFromDisk();
@@ -381,43 +361,27 @@ namespace SolidWorksAddinStudy
                     Enabled = false,
                 };
 
-                var stack = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
-                partStatusTaskPaneControl = new PartStatusControl(swApp)
-                {
-                    Dock = DockStyle.Top,
-                    Height = 420,
-                };
                 equationModelTaskPaneControl = new EquationModelTaskPaneControl
                 {
-                    Dock = DockStyle.Top,
-                    Height = 420,
+                    Dock = DockStyle.Fill,
                 };
-                stack.Controls.Add(equationModelTaskPaneControl);
-                stack.Controls.Add(partStatusTaskPaneControl);
-                pluginControlHostForm.Controls.Add(stack);
+                pluginControlHostForm.Controls.Add(equationModelTaskPaneControl);
 
                 pluginControlHostForm.CreateControl();
-                partStatusTaskPaneControl.CreateControl();
                 equationModelTaskPaneControl.CreateControl();
 
-                Debug.WriteLine("远程 UI 宿主已创建（无 SW 任务窗格，供命名管道调用）");
+                Debug.WriteLine("插件控件宿主已创建（供 HTTP 命令桥调用）");
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"初始化远程 UI 宿主失败: {ex.Message}");
+                Debug.WriteLine($"初始化插件控件宿主失败: {ex.Message}");
             }
         }
 
-        private void CleanupTaskPane()
+        private void CleanupPluginControlHost()
         {
             try
             {
-                if (partStatusTaskPaneControl != null)
-                {
-                    partStatusTaskPaneControl.Dispose();
-                    partStatusTaskPaneControl = null;
-                }
-
                 if (equationModelTaskPaneControl != null)
                 {
                     equationModelTaskPaneControl.Dispose();
@@ -432,22 +396,8 @@ namespace SolidWorksAddinStudy
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"清理远程 UI 宿主失败: {ex.Message}");
+                Debug.WriteLine($"清理插件控件宿主失败: {ex.Message}");
             }
-        }
-        
-        /// <summary>
-        /// 零件状态控件（无 SW 任务窗格时仍可用于远程逻辑）。
-        /// </summary>
-        public static PartStatusControl? GetTaskPaneControl()
-        {
-            return partStatusTaskPaneControl;
-        }
-
-        /// <summary>任务窗格已迁移至 TS；不再提供 SW 侧聚焦。</summary>
-        public static bool FocusPartStatusTaskPane()
-        {
-            return false;
         }
 
         public static EquationModelTaskPaneControl? GetEquationModelTaskPaneControl()

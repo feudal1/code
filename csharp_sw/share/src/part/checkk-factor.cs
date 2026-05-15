@@ -1,4 +1,5 @@
 namespace tools;
+using System.Collections.Generic;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using System.Diagnostics;
@@ -34,8 +35,9 @@ public class checkk_factor
 
 
     /// <param name="quiet">为 true 时不向控制台输出（供 fix_bends_kcheck 等静默判断）。</param>
+    /// <param name="kCheckErrorSink">非空时追加本条折弯的 K 检查错误说明（与输出窗口文案一致）。</param>
     public static bool Process_CustomBendAllowance(string modelname, CustomBendAllowance swCustBend, double BendRadius,
-        string FeatureName, double thickness, double angle, bool quiet = false)
+        string FeatureName, double thickness, double angle, bool quiet = false, List<string>? kCheckErrorSink = null)
     {
         void KcLog(string line)
         {
@@ -45,15 +47,21 @@ public class checkk_factor
             }
         }
 
+        void Err(string line)
+        {
+            KcLog(line);
+            kCheckErrorSink?.Add(line);
+        }
+
         if (swCustBend == null)
         {
-            KcLog($"k 因子错误，{modelname}+{FeatureName}，CustomBendAllowance 为空（API 未返回折弯系数）。");
+            Err($"k 因子错误，{modelname}+{FeatureName}，CustomBendAllowance 为空（API 未返回折弯系数）。");
             return true;
         }
 
         var debuct_factor = Math.Round(swCustBend.BendDeduction * 1000.0 , 2);
         var allow_factor = Math.Round( swCustBend.BendAllowance * 1000.0 , 2);
-        double bendradius_limit = 6;
+        double bendradius_limit = Type4BendTable.KcheckBendRadiusLimitMm;
 
         // 检查大半径折弯的 K 因子设置 (R>=2mm 时必须使用 Type=2 且 KFactor=0.5)
         if (BendRadius >= bendradius_limit)
@@ -64,7 +72,7 @@ public class checkk_factor
             if (isTypeInvalid || isKFactorInvalid)
             {
                 string reason = isTypeInvalid ? "未使用 K 因子类型" : "K 因子不等于 0.5";
-                KcLog($"k 因子错误，{modelname}+{FeatureName},原因:{reason},当前值：Type={swCustBend.Type}, K 因子={swCustBend.KFactor}");
+                Err($"k 因子错误，{modelname}+{FeatureName},原因:{reason},当前值：Type={swCustBend.Type}, K 因子={swCustBend.KFactor}");
                 return true;
             }
 
@@ -74,41 +82,38 @@ public class checkk_factor
             return false;
         }
 
-        else if (Math.Abs(angle - 90) > 0.5 && Math.Abs(swCustBend.KFactor - 0.35) > 0.05)
+        else if (Math.Abs(angle - 90) > Type4BendTable.KcheckAngle90TolDeg && Math.Abs(swCustBend.KFactor - 0.35) > 0.05)
         {
-            KcLog($"非 90 度折弯，k 因子错误，{modelname}+{FeatureName},触发条件：角度≠90°且 K 因子≠0.35,当前值：角度={angle}°, K 因子={swCustBend.KFactor}");
+            Err($"非 90 度折弯，k 因子错误，{modelname}+{FeatureName},触发条件：角度≠90°且 K 因子≠0.35,当前值：角度={angle}°, K 因子={swCustBend.KFactor}");
             return true;
         }
 
         else if (swCustBend.Type == 4)
         {
             // Type=4：仅按表校验“折弯扣除”(BendDeduction)，未命中板厚时取最近板厚。
-            // 板厚未落在表列上时：约 90° 且 R<6 对扣除按 1.7 倍（非 90°、大半径等不走此倍率）。
+            // 板厚未落在表列上时：约 90° 且 R<6 对扣除用「板厚×1.7」mm（非 90°、大半径等仍用最近表列扣除）。
             const double tableTolMm = 0.2;
-            if (!Type4BendTable.TryGetNearest(thickness, out var tableThickness, out var deduction))
+            if (!Type4BendTable.TryGetKcheckExpectedBendDeductionMm(
+                    thickness,
+                    angle,
+                    BendRadius,
+                    out var tableThickness,
+                    out var expectDeduction,
+                    out var scaleOffTable17))
             {
-                KcLog(
+                Err(
                     $"k 因子错误，{modelname}+{FeatureName}，Type=4 但无法加载扣除表 (请部署 type4_deduction_table.json 与 share.dll 同目录)。");
                 return true;
             }
 
-            double expectDeduction = Type4BendTable.DeductionMmAfterOffTable17xRule(
-                thickness,
-                angle,
-                BendRadius,
-                bendradius_limit,
-                0.5,
-                deduction);
-            bool scaleOffTable17 = Math.Abs(expectDeduction - deduction) > 1e-6;
-
             if (Math.Abs(debuct_factor - expectDeduction) > tableTolMm)
             {
-                KcLog(
-                    $"k 因子错误，{modelname}+{FeatureName}，Type=4 折弯扣除与表不一致：最近表列板厚 {tableThickness:F2}mm 对应扣除≈{expectDeduction:F2}mm{(scaleOffTable17 ? "（板厚非表列×1.7）" : "")}，当前 {debuct_factor:F2}mm");
+                Err(
+                    $"k 因子错误，{modelname}+{FeatureName}，Type=4 折弯扣除与表不一致：最近表列板厚 {tableThickness:F2}mm 对应扣除≈{expectDeduction:F2}mm{(scaleOffTable17 ? "（板厚非表列：板厚×1.7）" : "")}，当前 {debuct_factor:F2}mm");
                 return true;
             }
 
-            Debug.Print("      扣除(表)     = " + deduction);
+            Debug.Print("      扣除(期望)   = " + expectDeduction);
             KcLog($"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
@@ -118,38 +123,35 @@ public class checkk_factor
         {
             // Type=3：补偿(mm)=2*板厚-表中扣除+2*半径，扣除按最近板厚取值。
             const double tableTolMm = 0.2;
-            if (!Type4BendTable.TryGetNearest(thickness, out var tableThickness, out var deduction))
+            if (!Type4BendTable.TryGetKcheckExpectedBendDeductionMm(
+                    thickness,
+                    angle,
+                    BendRadius,
+                    out var tableThickness,
+                    out var deductionUse,
+                    out var scaleOffTable17))
             {
-                KcLog(
+                Err(
                     $"k 因子错误，{modelname}+{FeatureName}，Type=3 但无法加载扣除表 (请部署 type4_deduction_table.json 与 share.dll 同目录)。");
                 return true;
             }
 
-            double deductionUse = Type4BendTable.DeductionMmAfterOffTable17xRule(
-                thickness,
-                angle,
-                BendRadius,
-                bendradius_limit,
-                0.5,
-                deduction);
-            bool scaleOffTable17 = Math.Abs(deductionUse - deduction) > 1e-6;
-
             double expectAllow = 2.0 * thickness - deductionUse + 2.0 * BendRadius;
             if (Math.Abs(allow_factor - expectAllow) > tableTolMm)
             {
-                KcLog(
-                    $"k 因子错误，{modelname}+{FeatureName}，Type=3 补偿与公式不一致：最近表列板厚 {tableThickness:F2}mm，补偿≈2×{thickness:F2}-{deductionUse:F2}+2×{BendRadius:F2}={expectAllow:F2}mm{(scaleOffTable17 ? "（板厚非表列扣除×1.7）" : "")}，当前 {allow_factor:F2}mm");
+                Err(
+                    $"k 因子错误，{modelname}+{FeatureName}，Type=3 补偿与公式不一致：最近表列板厚 {tableThickness:F2}mm，补偿≈2×{thickness:F2}-{deductionUse:F2}+2×{BendRadius:F2}={expectAllow:F2}mm{(scaleOffTable17 ? "（板厚非表列：扣除=板厚×1.7）" : "")}，当前 {allow_factor:F2}mm");
                 return true;
             }
 
-            Debug.Print("      扣除(表)     = " + deduction);
+            Debug.Print("      扣除(期望)   = " + deductionUse);
             Debug.Print("      补偿(公式)  = " + expectAllow);
             KcLog($"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
         else if (BendRadius < bendradius_limit && swCustBend.Type == 2 && Math.Abs(swCustBend.KFactor - 0.35) > 0.05)
         {
-            KcLog($"k 因子错误，{modelname}+{FeatureName},触发条件：R<{BendRadius}mm 且 Type=2 且 K 因子超出范围 [0.3-0.4],当前值：{swCustBend.KFactor}");
+            Err($"k 因子错误，{modelname}+{FeatureName},触发条件：R<{BendRadius}mm 且 Type=2 且 K 因子超出范围 [0.3-0.4],当前值：{swCustBend.KFactor}");
             return true;
         }
 
@@ -184,7 +186,7 @@ public class checkk_factor
         Line("      angle = " + angle + "°");
     }
   
-    public static bool Process_OneBend(SldWorks swApp, ModelDoc2 swModel, Feature swFeat,double  thickness)
+    public static bool Process_OneBend(SldWorks swApp, ModelDoc2 swModel, Feature swFeat, double thickness, List<string>? kCheckErrorSink = null)
     {
         Debug.Print("    +" + swFeat.Name + " [" + swFeat.GetTypeName() + "]");
 
@@ -202,13 +204,21 @@ public class checkk_factor
             PrintBendDebug(swCustBend, thickness, swOneBend.BendRadius * 1000.0, angle);
         }
 
-        bool hasError = Process_CustomBendAllowance(swModel.GetTitle(), swCustBend, swOneBend.BendRadius * 1000.0, swFeat.Name, thickness, angle);
+        bool hasError = Process_CustomBendAllowance(
+            swModel.GetTitle(),
+            swCustBend,
+            swOneBend.BendRadius * 1000.0,
+            swFeat.Name,
+            thickness,
+            angle,
+            quiet: false,
+            kCheckErrorSink);
         return hasError;
 
     }
 
 
-    static public CheckResult RunWithStats(SldWorks swApp, ModelDoc2 swModel)
+    static public CheckResult RunWithStats(SldWorks swApp, ModelDoc2 swModel, List<string>? errorMessageSink = null)
     {
         CheckResult result = new CheckResult();
 
@@ -298,7 +308,7 @@ public class checkk_factor
                     bendCount++;
                     try
                     {
-                        bool hasError = Process_OneBend(swApp, swModel, swSubFeat, thickness);
+                        bool hasError = Process_OneBend(swApp, swModel, swSubFeat, thickness, errorMessageSink);
                         if (hasError)
                         {
                             errorCount++;
@@ -307,7 +317,9 @@ public class checkk_factor
                     catch (Exception ex)
                     {
                         errorCount++;
-                        Console.WriteLine($"检查折弯特征 '{swSubFeat.Name}' 时出错: {ex.Message}");
+                        string exLine = $"检查折弯特征 '{swSubFeat.Name}' 时出错: {ex.Message}";
+                        Console.WriteLine(exLine);
+                        errorMessageSink?.Add(exLine);
                     }
                     
                     swSubFeat = (Feature)swSubFeat.GetNextSubFeature();
@@ -345,6 +357,44 @@ internal static class Type4BendTable
 {
     /// <summary>与表列板厚视为一致的最大偏差 (mm)。</summary>
     public const double ThicknessOnTableTolMm = 0.05;
+
+    /// <summary>与 <see cref="checkk_factor.Process_CustomBendAllowance"/> 中大半径分支阈值一致 (mm)。</summary>
+    public const double KcheckBendRadiusLimitMm = 6.0;
+
+    /// <summary>与 kcheck 中「约 90°」容差一致 (deg)。</summary>
+    public const double KcheckAngle90TolDeg = 0.5;
+
+    /// <summary>
+    /// 先按零件板厚取最近表列；板厚非表列且约 90°、R&lt;6 时扣除用「零件板厚×1.7」mm，否则用表列扣除 (mm)。
+    /// </summary>
+    public static bool TryGetKcheckExpectedBendDeductionMm(
+        double partThicknessMm,
+        double angleDeg,
+        double bendRadiusMm,
+        out double nearestTableThicknessMm,
+        out double expectedDeductionMm,
+        out bool scaledOffTable17x)
+    {
+        nearestTableThicknessMm = 0;
+        expectedDeductionMm = 0;
+        scaledOffTable17x = false;
+        if (!TryGetNearest(partThicknessMm, out nearestTableThicknessMm, out double baseDeductionMm))
+        {
+            return false;
+        }
+
+        expectedDeductionMm = DeductionMmAfterOffTable17xRule(
+            partThicknessMm,
+            angleDeg,
+            bendRadiusMm,
+            KcheckBendRadiusLimitMm,
+            KcheckAngle90TolDeg,
+            baseDeductionMm);
+        scaledOffTable17x = !IsThicknessOnTable(partThicknessMm)
+            && bendRadiusMm < KcheckBendRadiusLimitMm
+            && Math.Abs(angleDeg - 90.0) <= KcheckAngle90TolDeg;
+        return true;
+    }
 
     private static readonly object LoadLock = new();
     private static List<(double Thickness, double Deduction)>? _rows;
@@ -394,7 +444,7 @@ internal static class Type4BendTable
     }
 
     /// <summary>
-    /// 板厚未落在表列、且为约 90° 小半径折弯时，对「最近邻」扣除乘 1.7；大半径或非 90° 返回原值。
+    /// 板厚未落在表列、且为约 90° 小半径折弯时，扣除取「板厚×1.7」mm；大半径或非 90° 或板厚在表上则返回最近邻表列扣除。
     /// </summary>
     public static double DeductionMmAfterOffTable17xRule(
         double thicknessMm,
@@ -410,7 +460,7 @@ internal static class Type4BendTable
             return deductionMmFromNearestRow;
         }
 
-        return deductionMmFromNearestRow * 1.7;
+        return thicknessMm * 1.7;
     }
 
     private static bool EnsureLoaded()

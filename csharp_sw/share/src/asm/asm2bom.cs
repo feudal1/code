@@ -51,6 +51,9 @@ namespace tools
 
     public class asm2bom
     {
+        /// <summary>插件可赋值：每次 <see cref="run"/> 在已保存装配体上开始时调用，用于将当前装配体记为「母装配体」（如绑定到 <c>MotherAssemblyContext.SetFromAsm2BomRun</c>）。</summary>
+        public static Action<ModelDoc2>? MotherAssemblyFromBomRunHook { get; set; }
+
         /// <summary>与 BOM 表「规格尺寸」「类别」列写入逻辑同源（钣金件 / 钣金件展开错误 / 管件 / 组合件 / 其他）；若零件上存在「文档类别」等自定义属性则<strong>优先</strong>采用，与几何推断不一致时以文档为准。</summary>
         public readonly struct BomPartCategoryResolution
         {
@@ -97,6 +100,9 @@ namespace tools
             }
 
             string partLogName = string.IsNullOrWhiteSpace(logPartName) ? (partDoc.GetTitle() ?? "") : logPartName;
+
+            // GetPartBox / 切割清单 / 拓扑体均随「当前激活配置」变化；装配体 BOM 行必须对齐该实例的引用配置，否则会读到其它配置的尺寸（方管常见为截面错成 60x75.6 等）。
+            TryActivateReferencedConfigurationForBomPart(partDoc, targetComponent);
 
             PartDoc part = (PartDoc)partDoc;
             Feature swFeature = (Feature)part.FirstFeature();
@@ -374,6 +380,32 @@ namespace tools
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// 在按装配体实例计算 BOM 规格前，将零件文档激活到该组件的引用配置（与缩略图导出等处一致）。
+        /// </summary>
+        private static void TryActivateReferencedConfigurationForBomPart(ModelDoc2 partDoc, Component2? targetComponent)
+        {
+            if (partDoc == null || targetComponent == null)
+            {
+                return;
+            }
+
+            string cfg = targetComponent.ReferencedConfiguration?.Trim() ?? "";
+            if (string.IsNullOrEmpty(cfg))
+            {
+                return;
+            }
+
+            try
+            {
+                partDoc.ShowConfiguration2(cfg);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"BOM 规格: ShowConfiguration2 失败 part={partDoc.GetTitle()}, cfg={cfg}: {ex.Message}");
+            }
         }
 
         /// <summary>钣金/方管专项 BOM 需打开零件；轻化时 <c>GetModelDoc2</c> 常为 null。还原失败时忽略，由后续「非零件行」逻辑删行。</summary>
@@ -897,7 +929,7 @@ namespace tools
         /// <param name="pardoc">导出类型：钣金件/管件/装配体/零件</param>
         /// <param name="exportExcel">是否导出并打开Excel（默认true）</param>
         /// <param name="embedThumbnailsInExcel">
-        /// 为 <c>true</c> 时 Excel 首列「缩略图」仅嵌入装配体目录下「(缩略图)」中<strong>已存在</strong>的 PNG；无对应文件则该格留空（不随 BOM 导出生成 PNG，请用 <see cref="TryExportBomThumbnailsFromCachedBom"/> 单独生成）。
+        /// 为 <c>true</c> 时在写出 Excel 前会先按当前 BOM 清单向装配体目录「(缩略图)」<strong>补充缺失</strong>的 PNG（与 <see cref="TryExportBomThumbnailsFromCachedBom"/> 行为一致：已有文件跳过），再嵌入首列「缩略图」；仍无法生成的行对应格留空。
         /// 为 <c>false</c> 时不插图，仅导出表格。
         /// </param>
         static public async Task<int> run(
@@ -932,6 +964,16 @@ namespace tools
                     Console.WriteLine("错误：文档尚未保存，请先保存文件。");
                     return -1;
                 }
+
+                try
+                {
+                    MotherAssemblyFromBomRunHook?.Invoke(swModel);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"asm2bom.run MotherAssemblyFromBomRunHook: {ex.Message}");
+                }
+
                 string assemblyDirectory = Path.GetDirectoryName(fullPath) ?? string.Empty;
 
                 string exportType = string.IsNullOrWhiteSpace(pardoc) ? "零件" : pardoc.Trim();
@@ -1397,7 +1439,7 @@ namespace tools
                 string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
                 string excelFileName = asmBase + ".xlsx";
                 if (filterPart) excelFileName = asmBase + "_part.xlsx";
-                if (filterSheetMetal) excelFileName = asmBase + "_钣金.xlsx";
+                if (filterSheetMetal) excelFileName = asmBase + "_工程图.xlsx";
                 if (filterTube) excelFileName = asmBase + "_方管.xlsx";
                 if (isAssemblyMode) excelFileName = asmBase + "_asm.xlsx";
 
@@ -1409,16 +1451,22 @@ namespace tools
                 }
                 string excelpath = Path.Combine(bomExcelDir, excelFileName);
 
-                // 只在需要导出 Excel 时保存：从 TableAnnotation 读单元格用 EPPlus 写 xlsx，不调用 BomTableAnnotation.SaveAsExcel。
-                // 缩略图 PNG 不在此流程生成；若 embedThumbnailsInExcel 为 true，仅当「(缩略图)」目录下已有匹配文件时才插图，否则留空。
+                // 只在需要导出 Excel 时保存：从 TableAnnotation 读单元格用 NPOI 写 xlsx，不调用 BomTableAnnotation.SaveAsExcel。
+                // embedThumbnailsInExcel 为 true 时：写出前先 ExportBomModelThumbnails 补充「(缩略图)」缺失 PNG（与单独命令 1036 同源），再嵌入首列。
                 if (exportExcel)
                 {
                     string thumbDirUnderAsm = Path.Combine(assemblyDirectory, BomThumbnailSubfolderName);
+                    if (!taskPaneCollectionMode && embedThumbnailsInExcel)
+                    {
+                        Console.WriteLine("=== BOM：写出 Excel 前补充缺失缩略图（「(缩略图)」目录，已有 PNG 跳过）===");
+                        ExportBomModelThumbnails(swApp, fullPath, bomPartsForExport.Values, skipExistingThumbnailFiles: true);
+                    }
+
                     string? thumbDirForExcel = taskPaneCollectionMode
                         ? null
                         : (embedThumbnailsInExcel ? thumbDirUnderAsm : null);
                     Console.WriteLine(embedThumbnailsInExcel
-                        ? "=== BOM：开始写入 Excel（缩略图列仅嵌入已有 PNG，缺失则留空）==="
+                        ? "=== BOM：开始写入 Excel（首列缩略图：嵌入「(缩略图)」下匹配 PNG；生成失败则该格留空）==="
                         : "=== BOM：开始写入 Excel（不含缩略图插图，仅表格）===");
                     if (!TryWriteBomExcelFromSolidWorksTable(swTableAnnotation, bomCols, currentRowCount, excelpath, thumbDirForExcel, bomPartsForExport.Values, out string? writeErr))
                     {
@@ -1573,7 +1621,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 按 <see cref="GetLastBomParts"/> 缓存向装配体目录「(缩略图)」导出 PNG（与 BOM 导出 Excel 解耦）。
+        /// 按 <see cref="GetLastBomParts"/> 缓存向装配体目录「(缩略图)」导出 PNG。与 <see cref="run"/> 在写 Excel 前补充缺失缩略图的逻辑同源；本命令用于仅补图、不整表重导 Excel。
         /// </summary>
         /// <param name="overwriteExisting">为 <c>false</c> 时已存在的同名 PNG 跳过；为 <c>true</c> 时全部重新导出。</param>
         /// <returns>是否已开始导出（装配体、缓存、清单有效）。</returns>

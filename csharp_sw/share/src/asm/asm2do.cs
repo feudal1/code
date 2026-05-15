@@ -19,7 +19,12 @@ namespace tools
 
         public delegate int SolidWorksAction( ModelDoc2 swModel,SldWorks swApp=null);
 
-        static public string[]? run(SldWorks swApp, ModelDoc2 swModel, SolidWorksAction action, string[] filterKeywords = null)
+        static public string[]? run(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            SolidWorksAction action,
+            string[] filterKeywords = null,
+            bool sheetMetalPartsOnly = false)
         {
             try
             {
@@ -120,7 +125,11 @@ namespace tools
                 
                 int processedCount = 0;
                 int totalCount = partsToProcess.Count;
-                
+
+                bool prevCommandInProgress = swApp.CommandInProgress;
+                swApp.CommandInProgress = true;
+                try
+                {
                 // 处理每个零件
                 foreach (var kvp in partsToProcess)
                 {
@@ -145,9 +154,35 @@ namespace tools
                     if (partDoc != null)
                     {
                         partDoc.Visible = true;
-                        
+
+                        if (sheetMetalPartsOnly)
+                        {
+                            string category = asm2bom.ComputeBomStylePartCategory(partDoc, null, false, partName).Category;
+                            if (!IsSheetMetalExpandCategory(category))
+                            {
+                                Console.WriteLine($"[{processedCount}/{totalCount}] 跳过非钣金件: {partName}");
+                                swApp.CloseDoc(partPath);
+                                continue;
+                            }
+                        }
+
                         // 执行操作
                         int exportedCount = action.Invoke(partDoc, swApp);
+
+                        if (exportedCount > 0)
+                        {
+                            Console.WriteLine(
+                                $"[{processedCount}/{totalCount}] {partName}: 已导出 {exportedCount} 个展开 DWG");
+                            foreach (string savedPath in exportdwg2_body.LastExportedPaths)
+                            {
+                                Console.WriteLine($"  保存位置: {savedPath}");
+                            }
+                        }
+                        else if (sheetMetalPartsOnly)
+                        {
+                            Console.WriteLine(
+                                $"[{processedCount}/{totalCount}] {partName}: 未导出展开 DWG（请查看上方 exportdwg2_body 日志）");
+                        }
                         
                         // 记录统计信息
                         if (!docnameCount.ContainsKey(partPath))
@@ -186,6 +221,11 @@ namespace tools
 
                 List<string> resultList = new List<string>(docnameCount.Keys);
                 return resultList.ToArray();
+                }
+                finally
+                {
+                    swApp.CommandInProgress = prevCommandInProgress;
+                }
 
             }
             catch (Exception ex)
@@ -195,6 +235,12 @@ namespace tools
             }
 
             return null;
+        }
+
+        private static bool IsSheetMetalExpandCategory(string category)
+        {
+            return string.Equals(category, "钣金件", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(category, "钣金件展开错误", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>

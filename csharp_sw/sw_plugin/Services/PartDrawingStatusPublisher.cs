@@ -109,9 +109,11 @@ namespace SolidWorksAddinStudy.Services
                                 row.PartName ?? string.Empty,
                                 row.PartType ?? string.Empty,
                                 row.Dimension ?? string.Empty,
-                                row.IsDrawn ?? "未出图",
+                                EffectiveEngineeringDrawing(row),
                                 row.Quantity ?? string.Empty,
-                                string.Empty));
+                                string.Empty,
+                                EffectiveExpanded(row),
+                                row.CheckError ?? string.Empty));
                     }
 
                     return true;
@@ -145,8 +147,11 @@ namespace SolidWorksAddinStudy.Services
                             PartName = p.PartName ?? "",
                             PartType = p.PartType ?? "",
                             Dimension = p.Dimension ?? "",
-                            IsDrawn = p.IsDrawn ?? "未出图",
-                            Quantity = p.Quantity ?? ""
+                            EngineeringDrawing = p.IsDrawn ?? "未出图",
+                            Expanded = p.Expanded ?? "未展开",
+                            IsDrawnLegacy = null,
+                            Quantity = p.Quantity ?? "",
+                            CheckError = p.CheckError ?? ""
                         }).ToList()
                 };
 
@@ -268,12 +273,13 @@ namespace SolidWorksAddinStudy.Services
                             continue;
                         }
 
-                        if (IsDrawnYes(p.IsDrawn))
+                        if (IsDrawnYes(EffectiveEngineeringDrawing(p)))
                         {
                             continue;
                         }
 
-                        p.IsDrawn = "已出图";
+                        p.EngineeringDrawing = "已出图";
+                        p.IsDrawnLegacy = null;
                         changed = true;
                     }
 
@@ -356,9 +362,10 @@ namespace SolidWorksAddinStudy.Services
                             continue;
                         }
 
-                        if (!IsDrawnYes(p.IsDrawn))
+                        if (!IsDrawnYes(EffectiveEngineeringDrawing(p)))
                         {
-                            p.IsDrawn = "已出图";
+                            p.EngineeringDrawing = "已出图";
+                            p.IsDrawnLegacy = null;
                             changed = true;
                         }
                     }
@@ -425,7 +432,7 @@ namespace SolidWorksAddinStudy.Services
 
                     foreach (PartDrawingStatusPartDto row in dto.Parts)
                     {
-                        if (!IsDrawnYes(row?.IsDrawn))
+                        if (!IsDrawnYes(EffectiveEngineeringDrawing(row)))
                         {
                             continue;
                         }
@@ -482,6 +489,44 @@ namespace SolidWorksAddinStudy.Services
             }
         }
 
+        private static string EffectiveEngineeringDrawing(PartDrawingStatusPartDto? row)
+        {
+            if (row == null)
+            {
+                return "未出图";
+            }
+
+            string e = (row.EngineeringDrawing ?? string.Empty).Trim();
+            if (e.Length > 0)
+            {
+                return e;
+            }
+
+            string leg = (row.IsDrawnLegacy ?? string.Empty).Trim();
+            return leg.Length > 0 ? leg : "未出图";
+        }
+
+        private static string EffectiveExpanded(PartDrawingStatusPartDto? row)
+        {
+            if (row == null)
+            {
+                return "未展开";
+            }
+
+            string x = (row.Expanded ?? string.Empty).Trim();
+            return x.Length > 0 ? x : "未展开";
+        }
+
+        private static string NormalizePartNameLoose(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return string.Empty;
+            }
+
+            return name.Replace(" ", string.Empty).Replace("-", string.Empty).Replace("_", string.Empty);
+        }
+
         private static bool IsDrawnYes(string? isDrawn)
         {
             return string.Equals((isDrawn ?? string.Empty).Trim(), "已出图", StringComparison.Ordinal);
@@ -504,16 +549,6 @@ namespace SolidWorksAddinStudy.Services
 
             string nl = NormalizePartNameLoose(partNameTrimmed);
             return nl.Length > 0 && loose.Contains(nl);
-        }
-
-        private static string NormalizePartNameLoose(string name)
-        {
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                return string.Empty;
-            }
-
-            return name.Replace(" ", string.Empty).Replace("-", string.Empty).Replace("_", string.Empty);
         }
 
         private sealed class PartDrawingStatusFileDto
@@ -539,11 +574,21 @@ namespace SolidWorksAddinStudy.Services
             [JsonProperty("dimension")]
             public string Dimension { get; set; } = "";
 
-            [JsonProperty("isDrawn")]
-            public string IsDrawn { get; set; } = "";
+            [JsonProperty("engineeringDrawing")]
+            public string EngineeringDrawing { get; set; } = "";
+
+            [JsonProperty("expanded")]
+            public string Expanded { get; set; } = "";
+
+            [JsonProperty("isDrawn", NullValueHandling = NullValueHandling.Ignore)]
+            public string? IsDrawnLegacy { get; set; }
 
             [JsonProperty("quantity")]
             public string Quantity { get; set; } = "";
+
+            /// <summary>K 因子展开检查错误摘要（与零件出图状态「错误」列同源）。</summary>
+            [JsonProperty("checkError")]
+            public string CheckError { get; set; } = "";
         }
     }
 }
