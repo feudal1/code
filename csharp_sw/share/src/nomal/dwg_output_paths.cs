@@ -57,6 +57,41 @@ namespace tools
             return Path.Combine(modelDirectory, rootName);
         }
 
+        /// <summary>
+        /// 按实体导出展开 DWG 时使用的「钣金根」目录名：若输出根目录的最后一级文件夹名与 <paramref name="rootFolderName"/> 呈「{名}钣金」重复
+        /// （例如 …\动力800x500x750\动力800x500x750钣金），则改为仅用 <see cref="DwgOutputPathSettings.FallbackRootName"/>（一般为「钣金」），避免多一层冗余。
+        /// </summary>
+        public static string GetEffectiveFlattenDwgRootFolderName(string? outputBaseDirectory, string rootFolderName)
+        {
+            var settings = Get();
+            string fallback = string.IsNullOrWhiteSpace(settings.FallbackRootName) ? "钣金" : settings.FallbackRootName.Trim();
+
+            if (string.IsNullOrWhiteSpace(rootFolderName))
+            {
+                return fallback;
+            }
+
+            string trimmedRoot = rootFolderName.Trim();
+            if (string.IsNullOrWhiteSpace(outputBaseDirectory))
+            {
+                return trimmedRoot;
+            }
+
+            string baseTrim = outputBaseDirectory.Trim().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string leaf = Path.GetFileName(baseTrim);
+            if (string.IsNullOrEmpty(leaf))
+            {
+                return trimmedRoot;
+            }
+
+            if (trimmedRoot.Equals(leaf + "钣金", StringComparison.OrdinalIgnoreCase))
+            {
+                return fallback;
+            }
+
+            return trimmedRoot;
+        }
+
         public static string BuildMaterialThicknessFolderName(ModelDoc2 modelDoc, string thickness)
         {
             var settings = Get();

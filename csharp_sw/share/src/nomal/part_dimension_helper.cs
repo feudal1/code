@@ -10,7 +10,81 @@ namespace tools
     public class PartDimensionHelper
     {
         /// <summary>
-        /// 获取零件的边界框尺寸（长、宽、高）
+        /// 对所有实体 <see cref="Body2.GetBodyBox"/> 做轴对齐并集（与零件坐标系对齐），不含草图/参考几何等。
+        /// 与 <see cref="PartDoc.GetPartBox"/> 不同：后者会把非实体范围算进包围盒，方管等件易出现截面尺寸偏大。
+        /// </summary>
+        private static bool TryGetSolidBodiesUnionBoxUserUnits(PartDoc partDoc, out double xmin, out double ymin, out double zmin, out double xmax, out double ymax, out double zmax)
+        {
+            xmin = ymin = zmin = 0;
+            xmax = ymax = zmax = 0;
+            if (partDoc == null)
+            {
+                return false;
+            }
+
+            object raw = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, false);
+            if (raw is not object[] arr || arr.Length == 0)
+            {
+                return false;
+            }
+
+            double bxmin = double.PositiveInfinity;
+            double bymin = double.PositiveInfinity;
+            double bzmin = double.PositiveInfinity;
+            double bxmax = double.NegativeInfinity;
+            double bymax = double.NegativeInfinity;
+            double bzmax = double.NegativeInfinity;
+            bool any = false;
+
+            foreach (object o in arr)
+            {
+                if (o is not Body2 body)
+                {
+                    continue;
+                }
+
+                object bbObj;
+                try
+                {
+                    bbObj = body.GetBodyBox();
+                }
+                catch
+                {
+                    continue;
+                }
+
+                double[] bb = bbObj as double[];
+                if (bb == null || bb.Length < 6)
+                {
+                    continue;
+                }
+
+                bxmin = Math.Min(bxmin, bb[0]);
+                bymin = Math.Min(bymin, bb[1]);
+                bzmin = Math.Min(bzmin, bb[2]);
+                bxmax = Math.Max(bxmax, bb[3]);
+                bymax = Math.Max(bymax, bb[4]);
+                bzmax = Math.Max(bzmax, bb[5]);
+                any = true;
+            }
+
+            if (!any)
+            {
+                return false;
+            }
+
+            xmin = bxmin;
+            ymin = bymin;
+            zmin = bzmin;
+            xmax = bxmax;
+            ymax = bymax;
+            zmax = bzmax;
+            return true;
+        }
+
+        /// <summary>
+        /// 获取零件的边界框尺寸（长、宽、高），单位毫米。
+        /// 优先用<strong>实体并集</strong>（与 BOM 方管规格一致）；无实体时回退 <see cref="PartDoc.GetPartBox"/>。
         /// </summary>
         /// <param name="partDoc">零件文档对象</param>
         /// <returns>包含长、宽、高的元组 (length, width, height)，单位为毫米</returns>
@@ -24,29 +98,32 @@ namespace tools
                     return (0, 0, 0);
                 }
 
-                // 使用 GetPartBox 方法获取边界框
-                // 参数 true 表示返回用户单位（通常是米），false 表示系统单位
-                object boxObj = partDoc.GetPartBox(true);
-                
-                if (boxObj == null)
+                double[] boxArray;
+                if (TryGetSolidBodiesUnionBoxUserUnits(partDoc, out double uxmin, out double uymin, out double uzmin, out double uxmax, out double uymax, out double uzmax))
                 {
-                    Console.WriteLine("警告：无法获取零件边界框");
-                    return (0, 0, 0);
+                    boxArray = new[] { uxmin, uymin, uzmin, uxmax, uymax, uzmax };
+                }
+                else
+                {
+                    object boxObj = partDoc.GetPartBox(true);
+                    if (boxObj == null)
+                    {
+                        Console.WriteLine("警告：无法获取零件边界框");
+                        return (0, 0, 0);
+                    }
+
+                    boxArray = (double[])boxObj;
+                    if (boxArray == null || boxArray.Length < 6)
+                    {
+                        Console.WriteLine("警告：边界框数据格式不正确");
+                        return (0, 0, 0);
+                    }
                 }
 
-                double[] boxArray = (double[])boxObj;
-                
-                if (boxArray == null || boxArray.Length < 6)
-                {
-                    Console.WriteLine("警告：边界框数据格式不正确");
-                    return (0, 0, 0);
-                }
-
-                // boxArray 包含 [Xmin, Ymin, Zmin, Xmax, Ymax, Zmax]
-                // 计算长宽高（单位已经是用户单位，通常是米，需要转换为毫米）
-                double length = Math.Abs(boxArray[3] - boxArray[0]) * 1000.0; // X方向
-                double width = Math.Abs(boxArray[4] - boxArray[1]) * 1000.0;  // Y方向
-                double height = Math.Abs(boxArray[5] - boxArray[2]) * 1000.0; // Z方向
+                // [Xmin, Ymin, Zmin, Xmax, Ymax, Zmax]，用户单位多为米 → mm
+                double length = Math.Abs(boxArray[3] - boxArray[0]) * 1000.0;
+                double width = Math.Abs(boxArray[4] - boxArray[1]) * 1000.0;
+                double height = Math.Abs(boxArray[5] - boxArray[2]) * 1000.0;
 
                 return (Math.Round(length, 2), Math.Round(width, 2), Math.Round(height, 2));
             }

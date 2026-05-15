@@ -67,6 +67,12 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("arguments", NullValueHandling = NullValueHandling.Ignore)]
         public JObject? Arguments { get; set; }
+
+        /// <summary>
+        /// 为 true 时 <c>exportdwg</c> / <c>drw2dwg</c> / <c>asm2export</c> / <c>asm_all_drw2dwg</c> 等将 DWG 落在母装配体侧（零件出图状态页批量操作）。
+        /// </summary>
+        [JsonProperty("useMotherAssemblyDwgOutput")]
+        public bool UseMotherAssemblyDwgOutput { get; set; }
     }
 
     internal sealed class BridgeResponse
@@ -212,11 +218,17 @@ namespace SolidWorksAddinStudy
         [JsonProperty("dimension")]
         public string Dimension { get; set; } = "";
 
-        [JsonProperty("isDrawn")]
-        public string IsDrawn { get; set; } = "";
+        [JsonProperty("engineeringDrawing")]
+        public string EngineeringDrawing { get; set; } = "";
+
+        [JsonProperty("expanded")]
+        public string Expanded { get; set; } = "";
 
         [JsonProperty("quantity")]
         public string Quantity { get; set; } = "";
+
+        [JsonProperty("checkError", NullValueHandling = NullValueHandling.Ignore)]
+        public string CheckError { get; set; } = "";
     }
 
     /// <summary>与 MCP tools/list 类似的元数据（供 TS / AI 发现能力）。</summary>
@@ -311,8 +323,10 @@ namespace SolidWorksAddinStudy
                     PartName = p.PartName ?? "",
                     PartType = p.PartType ?? "",
                     Dimension = p.Dimension ?? "",
-                    IsDrawn = p.IsDrawn ?? "",
-                    Quantity = p.Quantity ?? ""
+                    EngineeringDrawing = p.IsDrawn ?? "",
+                    Expanded = p.Expanded ?? "",
+                    Quantity = p.Quantity ?? "",
+                    CheckError = p.CheckError ?? ""
                 })
                 .ToList();
 
@@ -389,25 +403,12 @@ namespace SolidWorksAddinStudy
                     PartName = p.PartName ?? "",
                     PartType = p.PartType ?? "",
                     Dimension = p.Dimension ?? "",
-                    IsDrawn = p.IsDrawn ?? "",
-                    Quantity = p.Quantity ?? ""
+                    EngineeringDrawing = p.IsDrawn ?? "",
+                    Expanded = p.Expanded ?? "",
+                    Quantity = p.Quantity ?? "",
+                    CheckError = p.CheckError ?? ""
                 })
                 .ToList();
-
-            mainContext.Post(
-                _ =>
-                {
-                    try
-                    {
-                        PartStatusControl? c = GetTaskPaneControl();
-                        c?.ApplyExternalRefresh(outcome.AssemblyPath, outcome.Parts, persistToDisk: false);
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"ApplyExternalRefresh: {ex.Message}");
-                    }
-                },
-                null);
 
             string msg = $"已刷新 {bridgeRows.Count} 条零件出图状态";
             if (!string.IsNullOrEmpty(outcome.WorkflowSummary))
@@ -613,6 +614,35 @@ namespace SolidWorksAddinStudy
             return commandId == 1003 || commandId == 1006 || commandId == 1019;
         }
 
+        private bool ExecuteCommandWithOptionalMotherAssemblyOutput(BridgeRequest request, string commandName)
+        {
+            if (request.UseMotherAssemblyDwgOutput)
+            {
+                using (PartDrawingExportOutputScope.Enter())
+                {
+                    return ExecuteCommandByName(commandName);
+                }
+            }
+
+            return ExecuteCommandByName(commandName);
+        }
+
+        private bool TryExecuteCommandByIdWithOptionalMotherAssemblyOutput(
+            BridgeRequest request,
+            int commandId,
+            out string errorMessage)
+        {
+            if (request.UseMotherAssemblyDwgOutput)
+            {
+                using (PartDrawingExportOutputScope.Enter())
+                {
+                    return TryExecuteCommandById(commandId, out errorMessage);
+                }
+            }
+
+            return TryExecuteCommandById(commandId, out errorMessage);
+        }
+
         private BridgeResponse HandleBridgeRequestCore(BridgeRequest request)
         {
             if (request == null || string.IsNullOrWhiteSpace(request.Action))
@@ -651,7 +681,7 @@ namespace SolidWorksAddinStudy
                         PartDrawingStatusPublisher.ConsumePendingDwgExportPartNameHints();
                     }
 
-                    bool ok = ExecuteCommandByName(cmdLine);
+                    bool ok = ExecuteCommandWithOptionalMotherAssemblyOutput(request, cmdLine);
                     if (!ok)
                     {
                         return BridgeResponse.Fail($"未找到命令: {request.CommandName}");
@@ -868,7 +898,7 @@ namespace SolidWorksAddinStudy
                 PartDrawingStatusPublisher.ConsumePendingDwgExportPartNameHints();
             }
 
-            bool commandOk = ExecuteCommandByName(actionName);
+            bool commandOk = ExecuteCommandWithOptionalMotherAssemblyOutput(request, actionName);
             if (commandOk)
             {
                 BridgeResponse okResp = BridgeResponse.Ok($"已执行命令: {actionName}");
@@ -1295,7 +1325,7 @@ namespace SolidWorksAddinStudy
                     PartDrawingStatusPublisher.ConsumePendingDwgExportPartNameHints();
                 }
 
-                if (!TryExecuteCommandById(cmdId, out string err))
+                if (!TryExecuteCommandByIdWithOptionalMotherAssemblyOutput(request, cmdId, out string err))
                 {
                     return BridgeResponse.Fail(err);
                 }
@@ -1434,7 +1464,7 @@ namespace SolidWorksAddinStudy
                     return WithSwChatToolLog(name, QueryCurrentPartCategoryTypeBridge());
             }
 
-            if (ExecuteCommandByName(name))
+            if (ExecuteCommandWithOptionalMotherAssemblyOutput(request, name))
             {
                 return BridgeResponse.Ok($"已执行命令: {name}");
             }
