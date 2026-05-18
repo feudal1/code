@@ -8,6 +8,8 @@ using System.Xml.Linq;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection;
+using System.Windows.Forms;
 
 namespace tools
 {
@@ -24,7 +26,8 @@ namespace tools
             ModelDoc2 swModel,
             SolidWorksAction action,
             string[] filterKeywords = null,
-            bool sheetMetalPartsOnly = false)
+            bool sheetMetalPartsOnly = false,
+            bool discardPartFileChangesOnClose = false)
         {
             try
             {
@@ -59,7 +62,43 @@ namespace tools
                 }
 
                 List<BomPartExportInfo> bomParts = asm2bom.GetLastBomParts();
+                if (sheetMetalPartsOnly
+                    && bomParts.Count > 0
+                    && bomParts.TrueForAll(p => p == null || string.IsNullOrWhiteSpace(p.Category)))
+                {
+                    Console.WriteLine("BOM 缓存缺少「类别」，正在重新 asm2bom 以支持非钣金跳过…");
+                    int bomRefresh = asm2bom.run(swApp, swModel, "零件", false).GetAwaiter().GetResult();
+                    if (bomRefresh == 0)
+                    {
+                        bomParts = asm2bom.GetLastBomParts();
+                    }
+                }
+
                 Console.WriteLine($"BOM缓存共 {bomParts.Count} 个零件");
+
+                var pathToBomCategory = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (BomPartExportInfo bomPart in bomParts)
+                {
+                    if (bomPart == null || string.IsNullOrWhiteSpace(bomPart.PartPath))
+                    {
+                        continue;
+                    }
+
+                    string catPath = ResolvePartPath(bomPart.PartPath);
+                    if (string.IsNullOrEmpty(catPath))
+                    {
+                        continue;
+                    }
+
+                    string cat = bomPart.Category?.Trim() ?? string.Empty;
+                    if (!string.IsNullOrEmpty(cat))
+                    {
+                        pathToBomCategory[catPath] = cat;
+                    }
+                }
+
+                int skippedFromBomCategory = 0;
+                string? assemblyTitleForClose = swModel.GetTitle();
 
                 // 存储需要处理的零件信息：零件路径 -> 零件名称
                 Dictionary<string, string> partsToProcess = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -101,6 +140,19 @@ namespace tools
                         continue;
                     }
 
+                    if (sheetMetalPartsOnly
+                        && pathToBomCategory.TryGetValue(resolvedPath, out string bomCachedCategory)
+                        && !asm2bom.IsSheetMetalExpandCategory(bomCachedCategory))
+                    {
+                        skippedFromBomCategory++;
+                        PerfTimingLog.WriteRow(
+                            "part_skip_bom_cache",
+                            partName,
+                            totalMs: 0,
+                            note: $"BOM缓存跳过 category={bomCachedCategory}");
+                        continue;
+                    }
+
                     if (partsToProcess.TryGetValue(resolvedPath, out string? alreadyQueuedName))
                     {
                         if (!string.Equals(alreadyQueuedName, partName, StringComparison.OrdinalIgnoreCase))
@@ -115,6 +167,11 @@ namespace tools
                     Debug.WriteLine($"[BOM缓存] 找到零件: {partName}, 路径: {resolvedPath}");
                 }
                 
+                if (skippedFromBomCategory > 0)
+                {
+                    Console.WriteLine($"BOM 类别缓存已跳过 {skippedFromBomCategory} 个非钣金件（未 OpenDoc）");
+                }
+
                 Console.WriteLine($"筛选后共需处理 {partsToProcess.Count} 个零件");
                 
                 if (partsToProcess.Count == 0)
@@ -125,9 +182,29 @@ namespace tools
                 
                 int processedCount = 0;
                 int totalCount = partsToProcess.Count;
+                int bomQueueTotal = totalCount + skippedFromBomCategory;
+                var batchSw = Stopwatch.StartNew();
+                long totalOpenMs = 0;
+                long totalCategoryMs = 0;
+                long totalActionMs = 0;
+                long totalCloseMs = 0;
+                long totalReloadMs = 0;
+                long totalActivateMs = 0;
+                long totalCloseDocMs = 0;
+                int sheetMetalProcessed = 0;
+                int skippedNonSheetMetal = skippedFromBomCategory;
+                bool useFastDiscardClose = discardPartFileChangesOnClose;
+                var pendingCloses = new List<PendingPartClose>();
 
                 bool prevCommandInProgress = swApp.CommandInProgress;
                 swApp.CommandInProgress = true;
+                bool prevUserControl = swApp.UserControl;
+                if (useFastDiscardClose)
+                {
+                    swApp.UserControl = false;
+                    Console.WriteLine("快速关闭：每件导出后先 Reload 再 CloseDoc（免逐件激活装配体，避免脏文档慢关）。");
+                }
+
                 try
                 {
                 // 处理每个零件
@@ -138,10 +215,12 @@ namespace tools
                     
                     processedCount++;
                     Console.WriteLine($"[{processedCount}/{totalCount}] 正在处理: {partName}");
+                    var partSw = Stopwatch.StartNew();
                     
                     // 打开零件文档
                     int openErrors = 0;
                     int openWarnings = 0;
+                    var openSw = Stopwatch.StartNew();
                     ModelDoc2 partDoc = (ModelDoc2)swApp.OpenDoc6(
                         partPath, 
                         (int)swDocumentTypes_e.swDocPART, 
@@ -150,24 +229,69 @@ namespace tools
                         ref openErrors, 
                         ref openWarnings
                     );
+                    openSw.Stop();
+                    totalOpenMs += openSw.ElapsedMilliseconds;
                     
                     if (partDoc != null)
                     {
-                        partDoc.Visible = true;
-
-                        if (sheetMetalPartsOnly)
+                        // ExportToDWG 需要文档可见；仅在 FastClosePartDocument 关闭前再隐藏。
+                        try
                         {
+                            partDoc.Visible = true;
+                        }
+                        catch
+                        {
+                            // 忽略
+                        }
+
+                        if (sheetMetalPartsOnly
+                            && (!pathToBomCategory.TryGetValue(partPath, out string cachedCat)
+                                || string.IsNullOrEmpty(cachedCat)))
+                        {
+                            var catSw = Stopwatch.StartNew();
                             string category = asm2bom.ComputeBomStylePartCategory(partDoc, null, false, partName).Category;
-                            if (!IsSheetMetalExpandCategory(category))
+                            catSw.Stop();
+                            totalCategoryMs += catSw.ElapsedMilliseconds;
+                            if (!asm2bom.IsSheetMetalExpandCategory(category))
                             {
-                                Console.WriteLine($"[{processedCount}/{totalCount}] 跳过非钣金件: {partName}");
-                                swApp.CloseDoc(partPath);
+                                skippedNonSheetMetal++;
+                                Console.WriteLine(
+                                    $"[{processedCount}/{totalCount}] 跳过非钣金件: {partName}（无 BOM 类别缓存，现场分类 {category}）");
+                                PartCloseTiming skipCloseTiming = ClosePartAfterProcessing(
+                                    swApp,
+                                    partDoc,
+                                    partPath,
+                                    assemblyTitleForClose,
+                                    discardPartFileChangesOnClose);
+                                AccumulateCloseTiming(
+                                    skipCloseTiming,
+                                    ref totalCloseMs,
+                                    ref totalReloadMs,
+                                    ref totalActivateMs,
+                                    ref totalCloseDocMs);
+                                string skipCloseNote = FormatCloseNote(skipCloseTiming, category);
+                                PerfTimingLog.WriteRow(
+                                    "part_skip",
+                                    partName,
+                                    openMs: openSw.ElapsedMilliseconds,
+                                    categoryMs: catSw.ElapsedMilliseconds,
+                                    closeMs: skipCloseTiming.TotalMs,
+                                    reloadMs: skipCloseTiming.ReloadMs,
+                                    activateMs: skipCloseTiming.ActivateMs,
+                                    closeDocMs: skipCloseTiming.CloseDocMs,
+                                    totalMs: partSw.ElapsedMilliseconds,
+                                    note: skipCloseNote);
+
                                 continue;
                             }
                         }
 
+                        sheetMetalProcessed++;
                         // 执行操作
+                        var actionSw = Stopwatch.StartNew();
                         int exportedCount = action.Invoke(partDoc, swApp);
+                        actionSw.Stop();
+                        totalActionMs += actionSw.ElapsedMilliseconds;
 
                         if (exportedCount > 0)
                         {
@@ -197,9 +321,31 @@ namespace tools
                         }
                         dwgExportCount[partPath] = exportedCount;
                         
-                        // 关闭文档
-                        swApp.CloseDoc(partPath);
-                        
+                        PartCloseTiming closeTiming = ClosePartAfterProcessing(
+                            swApp,
+                            partDoc,
+                            partPath,
+                            assemblyTitleForClose,
+                            discardPartFileChangesOnClose);
+                        AccumulateCloseTiming(
+                            closeTiming,
+                            ref totalCloseMs,
+                            ref totalReloadMs,
+                            ref totalActivateMs,
+                            ref totalCloseDocMs);
+
+                        PerfTimingLog.WriteRow(
+                            "part",
+                            partName,
+                            openMs: openSw.ElapsedMilliseconds,
+                            actionMs: actionSw.ElapsedMilliseconds,
+                            closeMs: closeTiming.TotalMs,
+                            reloadMs: closeTiming.ReloadMs,
+                            activateMs: closeTiming.ActivateMs,
+                            closeDocMs: closeTiming.CloseDocMs,
+                            totalMs: partSw.ElapsedMilliseconds,
+                            exported: exportedCount,
+                            note: FormatCloseNote(closeTiming, $"[{processedCount}/{totalCount}]"));
                         Console.WriteLine($"进度: {processedCount}/{totalCount} ({(processedCount * 100.0 / totalCount):F1}%)");
                     }
                     else
@@ -207,6 +353,38 @@ namespace tools
                         Console.WriteLine($"警告：无法打开零件 {partName}，路径: {partPath}，errors={openErrors}, warnings={openWarnings}");
                     }
                 }
+
+                if (pendingCloses.Count > 0)
+                {
+                    FlushPendingPartCloses(
+                        swApp,
+                        pendingCloses,
+                        assemblyTitleForClose,
+                        discardPartFileChangesOnClose,
+                        ref totalCloseMs,
+                        ref totalReloadMs,
+                        ref totalActivateMs,
+                        ref totalCloseDocMs);
+                }
+
+                batchSw.Stop();
+                string summaryNote = useFastDiscardClose
+                    ? $"打开队列={totalCount} close=immediate_fast"
+                    : $"打开队列={totalCount}";
+                PerfTimingLog.WriteRow(
+                    "asm2do_summary",
+                    totalMs: batchSw.ElapsedMilliseconds,
+                    openMs: totalOpenMs,
+                    categoryMs: totalCategoryMs,
+                    actionMs: totalActionMs,
+                    closeMs: totalCloseMs,
+                    reloadMs: totalReloadMs,
+                    activateMs: totalActivateMs,
+                    closeDocMs: totalCloseDocMs,
+                    queueCount: bomQueueTotal,
+                    sheetMetalCount: sheetMetalProcessed,
+                    skippedCount: skippedNonSheetMetal,
+                    note: summaryNote);
 
                 Console.WriteLine("\n========== 零件统计信息 ==========");
                 foreach (var kvp in docnameCount.OrderBy(x => x.Key))
@@ -224,6 +402,32 @@ namespace tools
                 }
                 finally
                 {
+                    if (pendingCloses.Count > 0)
+                    {
+                        try
+                        {
+                            Console.WriteLine($"批量关闭（finally）：剩余 {pendingCloses.Count} 个零件文档…");
+                            FlushPendingPartCloses(
+                                swApp,
+                                pendingCloses,
+                                assemblyTitleForClose,
+                                discardPartFileChangesOnClose,
+                                ref totalCloseMs,
+                                ref totalReloadMs,
+                                ref totalActivateMs,
+                                ref totalCloseDocMs);
+                        }
+                        catch (Exception flushEx)
+                        {
+                            Debug.WriteLine($"FlushPendingPartCloses (finally): {flushEx.Message}");
+                        }
+                    }
+
+                    if (useFastDiscardClose)
+                    {
+                        swApp.UserControl = prevUserControl;
+                    }
+
                     swApp.CommandInProgress = prevCommandInProgress;
                 }
 
@@ -237,10 +441,541 @@ namespace tools
             return null;
         }
 
-        private static bool IsSheetMetalExpandCategory(string category)
+        private struct PartCloseTiming
         {
-            return string.Equals(category, "钣金件", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(category, "钣金件展开错误", StringComparison.OrdinalIgnoreCase);
+            public long ReloadMs;
+            public long ActivateMs;
+            public long CloseDocMs;
+            public bool UsedReload;
+            public long TotalMs => ReloadMs + ActivateMs + CloseDocMs;
+        }
+
+        private sealed class PendingPartClose
+        {
+            public PendingPartClose(ModelDoc2 doc, string path, string partName)
+            {
+                Doc = doc;
+                Path = path;
+                PartName = partName;
+            }
+
+            public ModelDoc2 Doc { get; }
+            public string Path { get; }
+            public string PartName { get; }
+        }
+
+        private static void AccumulateCloseTiming(
+            PartCloseTiming timing,
+            ref long totalCloseMs,
+            ref long totalReloadMs,
+            ref long totalActivateMs,
+            ref long totalCloseDocMs)
+        {
+            totalCloseMs += timing.TotalMs;
+            totalReloadMs += timing.ReloadMs;
+            totalActivateMs += timing.ActivateMs;
+            totalCloseDocMs += timing.CloseDocMs;
+        }
+
+        private static string FormatCloseNote(PartCloseTiming timing, string suffix)
+        {
+            string mode = timing.UsedReload ? "reload_then_close" : "direct_close";
+            return string.IsNullOrEmpty(suffix) ? mode : $"{suffix} {mode}";
+        }
+
+        /// <summary>
+        /// 单件处理结束后的关闭：批量展开先短 Reload 再 CloseDoc（脏文档直接关会 ~5s）；其它命令保持原逻辑。
+        /// </summary>
+        private static PartCloseTiming ClosePartAfterProcessing(
+            SldWorks swApp,
+            ModelDoc2 partDoc,
+            string partPath,
+            string? assemblyTitle,
+            bool discardPartFileChangesOnClose)
+        {
+            if (discardPartFileChangesOnClose)
+            {
+                return FastClosePartDocument(
+                    swApp,
+                    partDoc,
+                    partPath,
+                    assemblyTitle,
+                    discardPartFileChangesOnClose: true,
+                    activateAssemblyBeforeClose: false,
+                    tryCloseWithoutReloadFirst: false);
+            }
+
+            return FastClosePartDocument(
+                swApp,
+                partDoc,
+                partPath,
+                assemblyTitle,
+                discardPartFileChangesOnClose: false,
+                activateAssemblyBeforeClose: true,
+                tryCloseWithoutReloadFirst: false);
+        }
+
+        private static void HidePartDocument(ModelDoc2 partDoc)
+        {
+            try
+            {
+                partDoc.Visible = false;
+            }
+            catch
+            {
+                // 忽略
+            }
+        }
+
+        /// <summary>
+        /// 循环结束后批量关闭：装配体只激活一次；每件先 Reload 再 CloseDoc。
+        /// </summary>
+        private static void FlushPendingPartCloses(
+            SldWorks swApp,
+            List<PendingPartClose> pending,
+            string? assemblyTitle,
+            bool discardPartFileChangesOnClose,
+            ref long totalCloseMs,
+            ref long totalReloadMs,
+            ref long totalActivateMs,
+            ref long totalCloseDocMs)
+        {
+            if (swApp == null || pending == null || pending.Count == 0)
+            {
+                return;
+            }
+
+            int count = pending.Count;
+            var batchCloseSw = Stopwatch.StartNew();
+            bool prevUserControl = swApp.UserControl;
+            swApp.UserControl = false;
+            long batchActivateMs = 0;
+            long batchReloadMs = 0;
+            long batchCloseDocMs = 0;
+            int directCloseCount = 0;
+            int reloadFallbackCount = 0;
+
+            try
+            {
+                batchActivateMs = ActivateAssemblyDocument(swApp, assemblyTitle);
+                PumpStaMessagesIfHosted();
+
+                foreach (PendingPartClose item in pending)
+                {
+                    PartCloseTiming timing = FastClosePartDocument(
+                        swApp,
+                        item.Doc,
+                        item.Path,
+                        assemblyTitle,
+                        discardPartFileChangesOnClose,
+                        activateAssemblyBeforeClose: false,
+                        tryCloseWithoutReloadFirst: false);
+                    AccumulateCloseTiming(
+                        timing,
+                        ref totalCloseMs,
+                        ref totalReloadMs,
+                        ref totalActivateMs,
+                        ref totalCloseDocMs);
+                    batchReloadMs += timing.ReloadMs;
+                    batchCloseDocMs += timing.CloseDocMs;
+
+                    if (timing.UsedReload)
+                    {
+                        reloadFallbackCount++;
+                    }
+                    else
+                    {
+                        directCloseCount++;
+                    }
+
+                    string closeNote = timing.UsedReload ? "reload_then_close" : "direct_close";
+                    PerfTimingLog.WriteRow(
+                        "part_close",
+                        item.PartName,
+                        closeMs: timing.TotalMs,
+                        reloadMs: timing.ReloadMs,
+                        activateMs: timing.ActivateMs,
+                        closeDocMs: timing.CloseDocMs,
+                        note: closeNote);
+                }
+            }
+            finally
+            {
+                swApp.UserControl = prevUserControl;
+                pending.Clear();
+            }
+
+            batchCloseSw.Stop();
+            Console.WriteLine(
+                $"批量关闭完成：{count} 个零件，direct={directCloseCount} reload_fallback={reloadFallbackCount}，耗时 {batchCloseSw.ElapsedMilliseconds}ms");
+            PerfTimingLog.WriteRow(
+                "batch_close",
+                closeMs: batchCloseSw.ElapsedMilliseconds,
+                activateMs: batchActivateMs,
+                reloadMs: batchReloadMs,
+                closeDocMs: batchCloseDocMs,
+                note: $"count={count} direct={directCloseCount} reload_then_close={reloadFallbackCount}");
+        }
+
+        /// <summary>
+        /// 批量循环内关闭零件：隐藏窗口、可选切回装配体后 CloseDoc。
+        /// <paramref name="tryCloseWithoutReloadFirst"/> 为 true 时先 ClearSaveFlag + CloseDoc（脏钣金件常 ~5s），失败再 Reload；批量展开应传 false，始终先 Reload。
+        /// </summary>
+        private static PartCloseTiming FastClosePartDocument(
+            SldWorks swApp,
+            ModelDoc2 partDoc,
+            string partPath,
+            string? assemblyTitle,
+            bool discardPartFileChangesOnClose,
+            bool activateAssemblyBeforeClose = true,
+            bool tryCloseWithoutReloadFirst = false)
+        {
+            var timing = new PartCloseTiming();
+            if (swApp == null || partDoc == null)
+            {
+                return timing;
+            }
+
+            HidePartDocument(partDoc);
+
+            string closeKey = ResolveCloseDocumentKey(partDoc, partPath);
+            bool skipReloadThisPass = discardPartFileChangesOnClose && tryCloseWithoutReloadFirst;
+
+            if (discardPartFileChangesOnClose && !skipReloadThisPass)
+            {
+                timing.ReloadMs = TryDiscardPartChangesFromDisk(partDoc, partPath);
+                timing.UsedReload = true;
+            }
+            else if (skipReloadThisPass)
+            {
+                TryClearSaveFlag(partDoc);
+                timing.ActivateMs += ActivateDocument(swApp, closeKey);
+            }
+
+            if (activateAssemblyBeforeClose)
+            {
+                timing.ActivateMs = ActivateAssemblyDocument(swApp, assemblyTitle);
+            }
+
+            PumpStaMessagesIfHosted();
+
+            timing.CloseDocMs += InvokeCloseDocument(swApp, closeKey, partPath);
+            PumpStaMessagesIfHosted();
+
+            if (skipReloadThisPass && IsDocumentStillOpen(swApp, partDoc, closeKey, partPath))
+            {
+                timing.ReloadMs += TryDiscardPartChangesFromDisk(partDoc, partPath);
+                timing.UsedReload = true;
+                PumpStaMessagesIfHosted();
+                timing.CloseDocMs += InvokeCloseDocument(swApp, closeKey, partPath);
+            }
+
+            return timing;
+        }
+
+        private static long ActivateAssemblyDocument(SldWorks swApp, string? assemblyTitle) =>
+            ActivateDocument(swApp, assemblyTitle);
+
+        private static long ActivateDocument(SldWorks swApp, string? documentTitle)
+        {
+            if (swApp == null || string.IsNullOrWhiteSpace(documentTitle))
+            {
+                return 0;
+            }
+
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                int actErr = 0;
+                swApp.ActivateDoc3(
+                    documentTitle.Trim(),
+                    false,
+                    (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                    ref actErr);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ActivateDocument({documentTitle}): {ex.Message}");
+            }
+
+            sw.Stop();
+            return sw.ElapsedMilliseconds;
+        }
+
+        private static string ResolveCloseDocumentKey(ModelDoc2 partDoc, string partPath)
+        {
+            string closeKey = partDoc.GetTitle()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(closeKey))
+            {
+                closeKey = partPath?.Trim() ?? string.Empty;
+            }
+
+            return closeKey;
+        }
+
+        private static long InvokeCloseDocument(SldWorks swApp, string closeKey, string partPath)
+        {
+            var sw = Stopwatch.StartNew();
+            if (swApp == null || string.IsNullOrEmpty(closeKey))
+            {
+                sw.Stop();
+                return sw.ElapsedMilliseconds;
+            }
+
+            try
+            {
+                swApp.CloseDoc(closeKey);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"InvokeCloseDocument CloseDoc({closeKey}): {ex.Message}");
+                if (!string.IsNullOrEmpty(partPath)
+                    && !string.Equals(closeKey, partPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        swApp.CloseDoc(partPath);
+                    }
+                    catch
+                    {
+                        // 忽略
+                    }
+                }
+            }
+
+            sw.Stop();
+            return sw.ElapsedMilliseconds;
+        }
+
+        private static bool IsDocumentStillOpen(
+            SldWorks swApp,
+            ModelDoc2 partDoc,
+            string closeKey,
+            string partPath)
+        {
+            if (swApp == null || partDoc == null)
+            {
+                return false;
+            }
+
+            if (IsSameOpenDocument(TryGetOpenDocument(swApp, closeKey), partDoc))
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrEmpty(partPath)
+                && !string.Equals(closeKey, partPath, StringComparison.OrdinalIgnoreCase)
+                && IsSameOpenDocument(TryGetOpenDocument(swApp, partPath), partDoc))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsSameOpenDocument(ModelDoc2? candidate, ModelDoc2 partDoc)
+        {
+            if (candidate == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                return ReferenceEquals(candidate, partDoc);
+            }
+            catch
+            {
+                string a = candidate.GetTitle()?.Trim() ?? string.Empty;
+                string b = partDoc.GetTitle()?.Trim() ?? string.Empty;
+                return !string.IsNullOrEmpty(a)
+                    && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        private static ModelDoc2? TryGetOpenDocument(SldWorks swApp, string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return null;
+            }
+
+            try
+            {
+                return swApp.GetOpenDocumentByName(name.Trim()) as ModelDoc2;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Interop 版本差异：尝试清除“已修改”标记，便于 CommandInProgress 下直接 CloseDoc。</summary>
+        private static void TryClearSaveFlag(ModelDoc2 partDoc)
+        {
+            if (partDoc == null)
+            {
+                return;
+            }
+
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.InvokeMethod;
+            try
+            {
+                MethodInfo? setSaveFlag = ((object)partDoc).GetType().GetMethod(
+                    "SetSaveFlag",
+                    flags,
+                    null,
+                    new[] { typeof(bool) },
+                    null);
+                setSaveFlag?.Invoke(partDoc, new object[] { false });
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryClearSaveFlag: {ex.Message}");
+            }
+        }
+
+        /// <summary>关闭前从磁盘重载，丢弃展开/折弯修正等未保存修改，使 CloseDoc 无需写盘。</summary>
+        private static long TryDiscardPartChangesFromDisk(ModelDoc2 partDoc, string partPath)
+        {
+            var sw = Stopwatch.StartNew();
+            string path = partPath?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                path = partDoc.GetPathName()?.Trim() ?? string.Empty;
+            }
+
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                sw.Stop();
+                return sw.ElapsedMilliseconds;
+            }
+
+            string cfg = string.Empty;
+            try
+            {
+                ConfigurationManager? cm = partDoc.ConfigurationManager;
+                Configuration? active = cm?.ActiveConfiguration;
+                cfg = active?.Name ?? string.Empty;
+            }
+            catch
+            {
+                // 忽略
+            }
+
+            if (TryInvokeReloadOrReplace(partDoc, path, cfg))
+            {
+                sw.Stop();
+                return sw.ElapsedMilliseconds;
+            }
+
+            try
+            {
+                object? ext = partDoc.Extension;
+                if (ext != null && TryInvokeReloadOrReplace(ext, path, cfg))
+                {
+                    sw.Stop();
+                    return sw.ElapsedMilliseconds;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryDiscardPartChangesFromDisk Extension: {ex.Message}");
+            }
+
+            Debug.WriteLine($"TryDiscardPartChangesFromDisk: 未找到可用的 ReloadOrReplace ({path})");
+            sw.Stop();
+            return sw.ElapsedMilliseconds;
+        }
+
+        /// <summary>Interop 版本差异大，按参数个数尝试 ReloadOrReplace。</summary>
+        private static bool TryInvokeReloadOrReplace(object target, string path, string configurationName)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.InvokeMethod;
+            foreach (MethodInfo method in target.GetType().GetMethods(flags))
+            {
+                if (!string.Equals(method.Name, "ReloadOrReplace", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                ParameterInfo[] ps = method.GetParameters();
+                object?[]? args = BuildReloadOrReplaceArguments(ps, path, configurationName);
+                if (args == null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    object? result = method.Invoke(target, args);
+                    if (result is bool ok && !ok)
+                    {
+                        Debug.WriteLine("TryInvokeReloadOrReplace: ReloadOrReplace 返回 false");
+                    }
+
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"TryInvokeReloadOrReplace({ps.Length} args): {ex.InnerException?.Message ?? ex.Message}");
+                }
+            }
+
+            return false;
+        }
+
+        private static object?[]? BuildReloadOrReplaceArguments(
+            ParameterInfo[] parameters,
+            string path,
+            string configurationName)
+        {
+            if (parameters.Length == 0)
+            {
+                return Array.Empty<object?>();
+            }
+
+            if (parameters.Length == 1)
+            {
+                return new object?[] { path };
+            }
+
+            if (parameters.Length == 2)
+            {
+                return new object?[] { path, configurationName };
+            }
+
+            if (parameters.Length == 3)
+            {
+                return new object?[] { path, configurationName, true };
+            }
+
+            if (parameters.Length == 4)
+            {
+                return new object?[] { path, configurationName, true, 0 };
+            }
+
+            if (parameters.Length == 5)
+            {
+                return new object?[] { path, configurationName, true, 0, false };
+            }
+
+            return null;
+        }
+
+        private static void PumpStaMessagesIfHosted()
+        {
+            try
+            {
+                if (Application.MessageLoop)
+                {
+                    Application.DoEvents();
+                }
+            }
+            catch
+            {
+                // 忽略
+            }
         }
 
         /// <summary>

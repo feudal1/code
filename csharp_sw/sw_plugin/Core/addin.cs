@@ -133,8 +133,6 @@ namespace SolidWorksAddinStudy
             StartCommandBridgeServer();
             PluginRuntimeLog.EnsureConsoleMirroring();
 
-            asm2bom.MotherAssemblyFromBomRunHook = MotherAssemblyContext.SetFromAsm2BomRun;
-
             return true;
         }
 /// <summary>
@@ -230,7 +228,6 @@ namespace SolidWorksAddinStudy
         public bool DisconnectFromSW()
         {
             Debug.WriteLine("插件已卸载");
-            asm2bom.MotherAssemblyFromBomRunHook = null;
 
             StopCommandBridgeServer();
 
