@@ -35,6 +35,8 @@ namespace tools
         public string PartPath { get; set; } = string.Empty;
         /// <summary>装配体中引用该零件的配置名，供 <see cref="ISldWorks.GetPreviewBitmapFile"/> 取正确预览。</summary>
         public string ReferencedConfiguration { get; set; } = string.Empty;
+        /// <summary>与 BOM「类别」列一致（钣金件 / 钣金件展开错误 / 管件 / 组合件 / 其他），供 asm2do 批量导出时跳过非钣金打开。</summary>
+        public string Category { get; set; } = string.Empty;
     }
 
     /// <summary>任务窗格零件列表行（与装配体 BOM 导出逻辑同源，但不经过 asm2bom 的缓存与任务窗格回调）。</summary>
@@ -51,9 +53,6 @@ namespace tools
 
     public class asm2bom
     {
-        /// <summary>插件可赋值：每次 <see cref="run"/> 在已保存装配体上开始时调用，用于将当前装配体记为「母装配体」（如绑定到 <c>MotherAssemblyContext.SetFromAsm2BomRun</c>）。</summary>
-        public static Action<ModelDoc2>? MotherAssemblyFromBomRunHook { get; set; }
-
         /// <summary>与 BOM 表「规格尺寸」「类别」列写入逻辑同源（钣金件 / 钣金件展开错误 / 管件 / 组合件 / 其他）；若零件上存在「文档类别」等自定义属性则<strong>优先</strong>采用，与几何推断不一致时以文档为准。</summary>
         public readonly struct BomPartCategoryResolution
         {
@@ -381,6 +380,11 @@ namespace tools
 
             return false;
         }
+
+        /// <summary>与 <see cref="asm2do"/> 批量展开导出筛选一致。</summary>
+        public static bool IsSheetMetalExpandCategory(string? category) =>
+            string.Equals(category, "钣金件", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(category, "钣金件展开错误", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// 在按装配体实例计算 BOM 规格前，将零件文档激活到该组件的引用配置（与缩略图导出等处一致）。
@@ -965,15 +969,6 @@ namespace tools
                     return -1;
                 }
 
-                try
-                {
-                    MotherAssemblyFromBomRunHook?.Invoke(swModel);
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"asm2bom.run MotherAssemblyFromBomRunHook: {ex.Message}");
-                }
-
                 string assemblyDirectory = Path.GetDirectoryName(fullPath) ?? string.Empty;
 
                 string exportType = string.IsNullOrWhiteSpace(pardoc) ? "零件" : pardoc.Trim();
@@ -1333,7 +1328,8 @@ namespace tools
                                         {
                                             PartName = partname,
                                             PartPath = partPath,
-                                            ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? ""
+                                            ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? "",
+                                            Category = categoryStr
                                         };
                                     }
 
@@ -1392,7 +1388,8 @@ namespace tools
                                         {
                                             PartName = partname,
                                             PartPath = subAsmPath,
-                                            ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? ""
+                                            ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? "",
+                                            Category = "组合件"
                                         };
                                     }
                                 }

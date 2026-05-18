@@ -1,8 +1,8 @@
-
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
-
-using System.Diagnostics;
 namespace tools
 {
     public class open_select_dwg
@@ -34,12 +34,31 @@ namespace tools
             {
                 var pathSettings = DwgOutputPaths.Get();
                 SheetMetalFeatureData swSheetMetalData = (SheetMetalFeatureData)swFeature.GetDefinition();
-                var thickness =  Math.Round(swSheetMetalData.Thickness*1000,2).ToString();
+                double thicknessMm = Math.Round(swSheetMetalData.Thickness * 1000.0, 2, MidpointRounding.AwayFromZero);
+                string thicknessKey = thicknessMm.ToString("F2", CultureInfo.InvariantCulture);
+                string materialThickness = DwgOutputPaths.BuildMaterialThicknessFolderName(swModel, thicknessKey);
+                string gaugeFolder = DwgOutputPaths.GetSheetMetalGaugeCategoryFolder(thicknessMm);
                 string outputRoot = DwgOutputPaths.ResolveOutputRoot(directory);
-                outputfile = Path.Combine(outputRoot, pathSettings.SheetMetalFolder, thickness);
-                if (!Directory.Exists(outputfile))
+                string outputfileNew = Path.Combine(outputRoot, pathSettings.SheetMetalFolder, gaugeFolder, materialThickness);
+                string outputfileLegacy = Path.Combine(outputRoot, pathSettings.SheetMetalFolder, materialThickness);
+                string dwgBaseName = partname + "_" + body.Name + ".dwg";
+                string candNew = Path.Combine(outputfileNew, dwgBaseName);
+                string candLegacy = Path.Combine(outputfileLegacy, dwgBaseName);
+                if (File.Exists(candNew))
                 {
-                    Directory.CreateDirectory(outputfile);
+                    outputfile = outputfileNew;
+                }
+                else if (File.Exists(candLegacy))
+                {
+                    outputfile = outputfileLegacy;
+                }
+                else
+                {
+                    outputfile = outputfileNew;
+                    if (!Directory.Exists(outputfile))
+                    {
+                        Directory.CreateDirectory(outputfile);
+                    }
                 }
             }
  

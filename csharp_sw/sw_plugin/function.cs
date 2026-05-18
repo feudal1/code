@@ -64,24 +64,12 @@ using SolidWorksAddinStudy.Services;
 
             if (useMotherOutput)
             {
-                // 零件出图状态页批量：落在母装配体侧（会话 asm2bom → 工作项目 → 出图快照）。
+                // 零件出图状态页批量：落在当前执行命令的已保存装配体目录。
                 sharedOutputBase = TryGetMotherAssemblyFolderPath(swModel);
-                if (string.IsNullOrEmpty(sharedOutputBase)
-                    && PartDrawingStatusPublisher.TryReadLatestParts(out string latestAsmPath, out _, out _)
-                    && !string.IsNullOrWhiteSpace(latestAsmPath))
-                {
-                    sharedOutputBase = Path.GetDirectoryName(latestAsmPath.Trim());
-                }
-
-                if (string.IsNullOrEmpty(sharedOutputBase))
-                {
-                    sharedOutputBase = Path.GetDirectoryName(assemblyPath);
-                }
-
                 if (string.IsNullOrEmpty(sharedOutputBase))
                 {
                     swApp.SendMsgToUser(
-                        "无法定位母装配体目录（请先在目标装配体上执行「刷新模型」或绑定工作项目）。终止批量导出展开。");
+                        "无法定位母装配体目录：请在已保存的装配体上执行批量导出展开。终止批量导出展开。");
                     return;
                 }
 
@@ -90,27 +78,51 @@ using SolidWorksAddinStudy.Services;
                 sharedOutputRootName = string.IsNullOrWhiteSpace(folderName) ? "钣金" : $"{folderName}钣金";
             }
 
+            string assemblyPathForLog = assemblyPath;
+            PerfTimingLog.BeginSession("asm2export", assemblyPathForLog);
+            var asmExportSw = Stopwatch.StartNew();
             asm2do.run(
                 swApp,
                 swModel,
                 (model, app) =>
                 {
                     CommandCancelManager.ThrowIfCancellationRequested();
+                    string partTitle = model.GetTitle() ?? Path.GetFileNameWithoutExtension(model.GetPathName() ?? "");
+                    var kSw = Stopwatch.StartNew();
                     checkk_factor.run(app, model);
-                    fix_bends_kcheck.Run(app, model);
+                    kSw.Stop();
+                    // 批量一键导出仅写 DWG，不在此改折弯/写回零件，避免关文档时 Save+Close 各约 5～10s。
+                    long fixMs = 0;
+                    var dwgSw = Stopwatch.StartNew();
+                    int exported;
                     if (useMotherOutput)
                     {
-                        return exportdwg2_body.run(model, sharedOutputRootName, sharedOutputBase);
+                        exported = exportdwg2_body.run(model, sharedOutputRootName, sharedOutputBase);
+                    }
+                    else
+                    {
+                        string partPath = model.GetPathName()?.Trim() ?? string.Empty;
+                        string partDir = Path.GetDirectoryName(partPath) ?? string.Empty;
+                        string partFolder = Path.GetFileName(
+                            partDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                        string partRootName = string.IsNullOrWhiteSpace(partFolder) ? "钣金" : $"{partFolder}钣金";
+                        exported = exportdwg2_body.run(model, partRootName, null);
                     }
 
-                    string partPath = model.GetPathName()?.Trim() ?? string.Empty;
-                    string partDir = Path.GetDirectoryName(partPath) ?? string.Empty;
-                    string partFolder = Path.GetFileName(
-                        partDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                    string partRootName = string.IsNullOrWhiteSpace(partFolder) ? "钣金" : $"{partFolder}钣金";
-                    return exportdwg2_body.run(model, partRootName, null);
+                    dwgSw.Stop();
+                    PerfTimingLog.WriteRow(
+                        "asm2export_callback",
+                        partTitle,
+                        kcheckMs: kSw.ElapsedMilliseconds,
+                        fixBendsMs: fixMs,
+                        exportMs: dwgSw.ElapsedMilliseconds,
+                        exported: exported);
+                    return exported;
                 },
-                sheetMetalPartsOnly: true);
+                sheetMetalPartsOnly: true,
+                discardPartFileChangesOnClose: true);
+            asmExportSw.Stop();
+            PerfTimingLog.EndSession("asm2export", asmExportSw.ElapsedMilliseconds);
         }
         catch (OperationCanceledException)
         {
@@ -173,8 +185,8 @@ using SolidWorksAddinStudy.Services;
             {
                 swApp.SendMsgToUser(
                     exportedCount > 0
-                        ? $"未检测到母装配体（请先在目标装配体上执行 BOM 导出或绑定工作项目）。本次已导出 {exportedCount} 个展开 DWG 到当前零件文件所在目录下的「{outputRootName}\\…」路径。"
-                        : "未检测到母装配体。展开 DWG 的输出根为当前零件所在目录，但本次未成功导出任何实体（请查看输出窗口或确认钣金展开）。");
+                        ? $"未绑定母装配体（请在零件出图状态页对已保存装配体执行批量导出）。本次已导出 {exportedCount} 个展开 DWG 到当前零件文件所在目录下的「{outputRootName}\\…」路径。"
+                        : "未绑定母装配体。展开 DWG 的输出根为当前零件所在目录，但本次未成功导出任何实体（请查看输出窗口或确认钣金展开）。");
             }
 
 
@@ -229,7 +241,7 @@ using SolidWorksAddinStudy.Services;
         return null;
     }
 
-    /// <summary>母装配体所在目录：优先「最近一次 <c>asm2bom.run</c> 所针对的已保存装配体」（<see cref="MotherAssemblyContext"/>）；其次工作项目绑定；最后当前活动文档为已保存装配体。</summary>
+    /// <summary>母装配体所在目录：零件出图状态作用域内绑定的装配体 → 工作项目绑定 → <paramref name="activeDoc"/> 为已保存装配体。</summary>
     private static string? TryGetMotherAssemblyFolderPath(ModelDoc2? activeDoc)
     {
         var candidates = new List<string>();
@@ -287,7 +299,7 @@ using SolidWorksAddinStudy.Services;
                 if (PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot && noMotherAssembly)
                 {
                     swApp.SendMsgToUser(
-                        "未检测到母装配体（请先在目标装配体上执行 BOM 导出或绑定工作项目）。DWG 已导出到引用模型所在目录下的「钣金」相关子目录中。\n"
+                        "未绑定母装配体（请在零件出图状态页对已保存装配体执行导出）。DWG 已导出到引用模型所在目录下的「钣金」相关子目录中。\n"
                         + exportedDwgPath);
                 }
             }
@@ -299,7 +311,7 @@ using SolidWorksAddinStudy.Services;
                 if (PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot && noMotherAssembly)
                 {
                     swApp.SendMsgToUser(
-                        "未检测到母装配体。已使用引用模型所在目录下的已有 DWG。\n"
+                        "未绑定母装配体。已使用引用模型所在目录下的已有 DWG。\n"
                         + existingDwgPath);
                 }
                 else
@@ -1116,65 +1128,42 @@ using SolidWorksAddinStudy.Services;
        
     }
 
-
-    [SolidWorksAddinStudy.Command(1019, "工程图转DWG（全部DRW）", "按零件同名SLDDRW直接打开并批量转DWG（不再打开零件）", "asm_all_drw2dwg", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
-    private void AsmAllDrw2Dwg()
+    /// <summary>
+    /// 与 <see cref="AsmAllDrw2Dwg"/> 同源：按 BOM 零件路径打开同名 SLDDRW 并 <c>drw2dwg.run</c>；是否在母装配体侧落盘由是否处于 <see cref="PartDrawingExportOutputScope"/> 决定。
+    /// </summary>
+    private void RunAssemblyBomAllDrwToDwgCore(ModelDoc2 swModel)
     {
+        if (swApp == null)
+        {
+            return;
+        }
+
+        if (!asm2bom.HasBomPartListForAssembly(swModel))
+        {
+            int bomResult = asm2bom.run(swApp, swModel, "零件", false).GetAwaiter().GetResult();
+            if (bomResult != 0)
+            {
+                swApp.SendMsgToUser("无法生成当前装配体的零件 BOM 缓存，终止批量转 DWG");
+                return;
+            }
+        }
+
+        List<BomPartExportInfo> bomParts = asm2bom.GetLastBomParts();
+        if (bomParts == null || bomParts.Count == 0)
+        {
+            swApp.SendMsgToUser("BOM缓存为空，未找到可处理零件");
+            return;
+        }
+
+        int successCount = 0;
+        int missingDrwCount = 0;
+        int failedCount = 0;
+        HashSet<string> processedDrwPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        bool prevCommandInProgress = swApp.CommandInProgress;
+        swApp.CommandInProgress = true;
         try
         {
-            StartCancelableCommand();
-            if (swApp == null)
-            {
-                Debug.WriteLine("SolidWorks 未初始化");
-                return;
-            }
-
-            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
-            if (swModel == null)
-            {
-                Debug.WriteLine("没有打开的文档");
-                swApp.SendMsgToUser("请先打开一个装配体文档");
-                return;
-            }
-
-            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-            {
-                swApp.SendMsgToUser("当前文档不是装配体");
-                return;
-            }
-
-            if (string.IsNullOrWhiteSpace(swModel.GetPathName()))
-            {
-                swApp.SendMsgToUser("当前装配体尚未保存，请先保存装配体");
-                return;
-            }
-
-            if (!asm2bom.HasBomPartListForAssembly(swModel))
-            {
-                int bomResult = asm2bom.run(swApp, swModel, "零件", false).GetAwaiter().GetResult();
-                if (bomResult != 0)
-                {
-                    swApp.SendMsgToUser("无法生成当前装配体的零件 BOM 缓存，终止批量转 DWG");
-                    return;
-                }
-            }
-
-            List<BomPartExportInfo> bomParts = asm2bom.GetLastBomParts();
-            if (bomParts == null || bomParts.Count == 0)
-            {
-                swApp.SendMsgToUser("BOM缓存为空，未找到可处理零件");
-                return;
-            }
-
-            int successCount = 0;
-            int missingDrwCount = 0;
-            int failedCount = 0;
-            HashSet<string> processedDrwPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            bool prevCommandInProgress = swApp.CommandInProgress;
-            swApp.CommandInProgress = true;
-            try
-            {
             foreach (var bomPart in bomParts)
             {
                 CommandCancelManager.ThrowIfCancellationRequested();
@@ -1234,31 +1223,66 @@ using SolidWorksAddinStudy.Services;
                     swApp.CloseDoc(drwModel.GetTitle());
                 }
             }
-            }
-            finally
-            {
-                swApp.CommandInProgress = prevCommandInProgress;
-            }
+        }
+        finally
+        {
+            swApp.CommandInProgress = prevCommandInProgress;
+        }
 
-            string resultMessage = $"批量完成：成功 {successCount}，缺少工程图 {missingDrwCount}，失败 {failedCount}";
-            swApp.SendMsgToUser(resultMessage);
-            Debug.WriteLine(resultMessage);
+        string resultMessage = $"批量完成：成功 {successCount}，缺少工程图 {missingDrwCount}，失败 {failedCount}";
+        swApp.SendMsgToUser(resultMessage);
+        Debug.WriteLine(resultMessage);
 
-            if (successCount > 0)
+        if (successCount > 0)
+        {
+            try
             {
-                try
+                PartDrawingRefreshOutcome refreshed = PartDrawingStatusService.RefreshFromAssemblyModel(swApp, swModel);
+                if (refreshed.Ok)
                 {
-                    PartDrawingRefreshOutcome refreshed = PartDrawingStatusService.RefreshFromAssemblyModel(swApp, swModel);
-                    if (refreshed.Ok)
-                    {
-                        Debug.WriteLine($"批量转 DWG 后已刷新零件出图状态（{refreshed.Parts?.Count ?? 0} 行）");
-                    }
-                }
-                catch (Exception rex)
-                {
-                    Debug.WriteLine($"批量转 DWG 后刷新出图状态失败: {rex.Message}");
+                    Debug.WriteLine($"批量转 DWG 后已刷新零件出图状态（{refreshed.Parts?.Count ?? 0} 行）");
                 }
             }
+            catch (Exception rex)
+            {
+                Debug.WriteLine($"批量转 DWG 后刷新出图状态失败: {rex.Message}");
+            }
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1019, "工程图转DWG（全部DRW）", "按零件同名SLDDRW直接打开并批量转DWG（不再打开零件）", "asm_all_drw2dwg", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void AsmAllDrw2Dwg()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体");
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(swModel.GetPathName()))
+            {
+                swApp.SendMsgToUser("当前装配体尚未保存，请先保存装配体");
+                return;
+            }
+
+            RunAssemblyBomAllDrwToDwgCore(swModel);
         }
         catch (OperationCanceledException)
         {
@@ -1268,6 +1292,58 @@ using SolidWorksAddinStudy.Services;
         {
             Debug.WriteLine($"装配体批量 DRW 转 DWG 失败：{ex.Message}");
             swApp?.SendMsgToUser($"装配体批量 DRW 转 DWG 失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 零件出图状态流程：与 <see cref="AsmAllDrw2Dwg"/> 相同批量逻辑，且固定将 DWG 归集到母装配体侧（与 Electron「一键导出全部工程图」一致）。
+    /// </summary>
+    [SolidWorksAddinStudy.Command(1043, "一键导出全部工程图（出图状态）", "按 BOM 批量打开同名 SLDDRW 转 DWG，输出落在母装配体侧钣金目录（与零件出图状态页一致）", "part_drawing_bulk_drw2dwg", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void PartDrawingBulkDrw2Dwg()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体");
+                return;
+            }
+
+            string assemblyPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(assemblyPath))
+            {
+                swApp.SendMsgToUser("当前装配体尚未保存，请先保存装配体");
+                return;
+            }
+
+            using (PartDrawingExportOutputScope.Enter(assemblyPath))
+            {
+                RunAssemblyBomAllDrwToDwgCore(swModel);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"零件出图状态批量转 DWG 失败：{ex.Message}");
+            swApp?.SendMsgToUser($"零件出图状态批量转 DWG 失败：{ex.Message}");
         }
     }
 
@@ -1878,6 +1954,170 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1042, "BOM子装配体导出为SLDPRT", "与「导出BOM（装配体）」同源刷新清单（不写 Excel），将 BOM 中全部子装配体另存为零件到母装配体目录下「模型」文件夹", "export_bom_subassemblies_sldprt", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private async void ExportBomSubAssembliesToSldprtInModelsFolder()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("请先打开并激活一个已保存的装配体文档。");
+                return;
+            }
+
+            string motherAsmPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(motherAsmPath) || !File.Exists(motherAsmPath))
+            {
+                swApp.SendMsgToUser("当前装配体尚未保存或磁盘上找不到文件，请先保存后再执行本命令。");
+                return;
+            }
+
+            CommandCancelManager.ThrowIfCancellationRequested();
+
+            int bomRc = await asm2bom.run(
+                swApp,
+                swModel,
+                "装配体",
+                exportExcel: false,
+                taskPaneCollectionMode: false,
+                writePartCustomPropertiesInTaskPaneMode: false,
+                embedThumbnailsInExcel: false);
+            if (bomRc != 0)
+            {
+                swApp.SendMsgToUser("刷新装配体 BOM 清单失败（与「导出BOM（装配体）」同源），请查看输出窗口或先保存装配体重试。");
+                return;
+            }
+
+            List<BomPartExportInfo> bomRows = asm2bom.GetLastBomParts();
+            if (bomRows == null || bomRows.Count == 0)
+            {
+                swApp.SendMsgToUser("BOM 中未找到子装配体项（清单为空）。");
+                return;
+            }
+
+            string? motherDir = Path.GetDirectoryName(motherAsmPath);
+            if (string.IsNullOrEmpty(motherDir))
+            {
+                swApp.SendMsgToUser("无法解析母装配体所在目录。");
+                return;
+            }
+
+            string outDir = Path.Combine(motherDir, "模型");
+            Directory.CreateDirectory(outDir);
+
+            var pathToComp = BuildSubassemblyPathToComponentMap((AssemblyDoc)swModel);
+            var distinctAsmPaths = new List<string>();
+            var seenPath = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (BomPartExportInfo row in bomRows)
+            {
+                string p = row.PartPath?.Trim() ?? string.Empty;
+                if (!p.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) || !File.Exists(p))
+                {
+                    continue;
+                }
+
+                if (string.Equals(p, motherAsmPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (seenPath.Add(p))
+                {
+                    distinctAsmPaths.Add(p);
+                }
+            }
+
+            if (distinctAsmPaths.Count == 0)
+            {
+                swApp.SendMsgToUser("BOM 清单中无已保存路径的子装配体文件（已排除顶层装配体自身）。");
+                return;
+            }
+
+            string motherTitle = swModel.GetTitle();
+            int ok = 0;
+            int fail = 0;
+            foreach (string subAsmPath in distinctAsmPaths)
+            {
+                CommandCancelManager.ThrowIfCancellationRequested();
+
+                string baseName = Path.GetFileNameWithoutExtension(subAsmPath);
+                if (string.IsNullOrWhiteSpace(baseName))
+                {
+                    Debug.WriteLine($"[BOM→SLDPRT] 跳过无效文件名: {subAsmPath}");
+                    fail++;
+                    continue;
+                }
+
+                string safeBase = SanitizeFileNameForDisk(baseName);
+                string targetPath = Path.Combine(outDir, safeBase + ".sldprt");
+
+                ModelDoc2? asmDoc = TryGetAssemblyModelDocForBomSldprtExport(swApp, pathToComp, subAsmPath);
+                if (asmDoc == null)
+                {
+                    Debug.WriteLine($"[BOM→SLDPRT] 无法打开子装配体: {subAsmPath}");
+                    fail++;
+                    continue;
+                }
+
+                int activateErrors = 0;
+                swApp.ActivateDoc3(
+                    asmDoc.GetTitle(),
+                    true,
+                    (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                    ref activateErrors);
+
+                asmDoc.ClearSelection2(true);
+                int saveErrors = 0;
+                int saveWarnings = 0;
+                bool saveOk = asmDoc.Extension.SaveAs(
+                    targetPath,
+                    (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                    (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                    null,
+                    ref saveErrors,
+                    ref saveWarnings);
+                bool exists = File.Exists(targetPath);
+                long size = exists ? new FileInfo(targetPath).Length : 0;
+                if (!saveOk || saveErrors != 0 || !exists || size <= 0)
+                {
+                    Debug.WriteLine($"[BOM→SLDPRT] 失败 {subAsmPath} → {targetPath} saveOk={saveOk} err={saveErrors} warn={saveWarnings}");
+                    fail++;
+                    continue;
+                }
+
+                Debug.WriteLine($"[BOM→SLDPRT] 已导出 {targetPath}");
+                ok++;
+            }
+
+            int reActErr = 0;
+            swApp.ActivateDoc3(
+                motherTitle,
+                true,
+                (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                ref reActErr);
+
+            swApp.SendMsgToUser(
+                $"BOM 子装配体导出完成。\n输出目录：{outDir}\n成功 {ok} 个，失败 {fail} 个（详见调试输出）。");
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"BOM 子装配体导出为 SLDPRT 失败：{ex.Message}");
+            swApp?.SendMsgToUser($"BOM 子装配体导出为 SLDPRT 失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1027, "上次导出机型SLDPRT→剪贴板", "将最近一次「导出选中子装配体为SLDPRT」生成的文件复制到剪贴板（可在资源管理器中粘贴）", "copy_last_exported_subasm_sldprt", 0, ShowOutputWindow = true)]
     private void CopyLastExportedSubAsmSldprt()
     {
@@ -2147,7 +2387,7 @@ using SolidWorksAddinStudy.Services;
             if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
             {
                 swApp.SendMsgToUser(
-                    "无法定位母装配体文件夹：本会话尚未对任一已保存装配体执行过 asm2bom，且未绑定工作项目装配体、当前活动文档也不是已保存装配体。请先在目标装配体上执行 BOM 导出或绑定工作项目。");
+                    "无法定位母装配体文件夹：请打开已保存的装配体，或在零件出图状态页执行相关命令后再试。");
                 return;
             }
 
@@ -2387,6 +2627,85 @@ using SolidWorksAddinStudy.Services;
     {
         CommandCancelManager.Reset();
         CommandCancelManager.ThrowIfCancellationRequested();
+    }
+
+    /// <summary>子装配体磁盘路径 → 组件（用于优先 <see cref="Component2.GetModelDoc2"/>，避免重复静默打开）。</summary>
+    private static Dictionary<string, Component2> BuildSubassemblyPathToComponentMap(AssemblyDoc asmDoc)
+    {
+        var map = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
+        object[]? comps = asmDoc.GetComponents(false) as object[];
+        if (comps == null)
+        {
+            return map;
+        }
+
+        foreach (object obj in comps)
+        {
+            if (obj is not Component2 comp)
+            {
+                continue;
+            }
+
+            string p = comp.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(p) || !p.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!map.ContainsKey(p))
+            {
+                map[p] = comp;
+            }
+        }
+
+        return map;
+    }
+
+    private static ModelDoc2? TryGetAssemblyModelDocForBomSldprtExport(
+        SldWorks app,
+        Dictionary<string, Component2> pathToComp,
+        string subAsmFullPath)
+    {
+        if (pathToComp.TryGetValue(subAsmFullPath, out Component2? comp))
+        {
+            ModelDoc2? fromComp = comp.GetModelDoc2() as ModelDoc2;
+            if (fromComp != null)
+            {
+                return fromComp;
+            }
+        }
+
+        if (!File.Exists(subAsmFullPath))
+        {
+            return null;
+        }
+
+        int errors = 0;
+        int warnings = 0;
+        return app.OpenDoc6(
+                subAsmFullPath,
+                (int)swDocumentTypes_e.swDocASSEMBLY,
+                (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                "",
+                ref errors,
+                ref warnings)
+            as ModelDoc2;
+    }
+
+    private static string SanitizeFileNameForDisk(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return string.Empty;
+        }
+
+        string result = name.Trim();
+        foreach (char c in Path.GetInvalidFileNameChars())
+        {
+            result = result.Replace(c, '_');
+        }
+
+        return result;
     }
 
 
