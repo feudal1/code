@@ -18,6 +18,8 @@ namespace tools
     /// 在零件实体上找与草图所在面平行、且与草图面垂直距离最小（大于容差）的平面作为终止面；顶边为单段闭合轮廓以便拉伸（非薄壁）。
     /// 草图坐标与 ModelToSketchTransform 一致时为米；<see cref="SketchManager.CreateLine"/> 前将端点换为毫米量化（见 <see cref="SketchCreateLineMmDecimalPlaces"/>），
     /// 闭合轮廓采用链式端点且末段回到首点坐标，避免首尾缝隙。
+    /// 矩形底边约束到对应最短模型边（共线 + 端点落在边上 + 相对边端点距离 + 底边长度 10mm + 首条竖边垂直），
+    /// 方管伸长/改尺寸后草图与凸台随边移动，避免「白拉伸」。
     /// </summary>
     public static class face_shortest_edges_rectangles
     {
@@ -75,6 +77,39 @@ namespace tools
                 {
                     Debug.WriteLine($"{LogPrefix} PopSketchInferOff id={SketchInferOffToggleIds[i]}: {ex.Message}");
                 }
+            }
+        }
+
+        /// <summary>关闭「输入尺寸值」弹窗，批量 AddDimension2 后改 SystemValue 无需每次手动确认（与 benddim 一致）。</summary>
+        static void PushInputDimValOff(ISldWorks swApp, out bool prev, out bool applied)
+        {
+            prev = false;
+            applied = false;
+            if (swApp == null)
+                return;
+            try
+            {
+                prev = swApp.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate);
+                swApp.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate, false);
+                applied = true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} PushInputDimValOff: {ex.Message}");
+            }
+        }
+
+        static void PopInputDimValOff(ISldWorks swApp, bool prev, bool applied)
+        {
+            if (!applied || swApp == null)
+                return;
+            try
+            {
+                swApp.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate, prev);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} PopInputDimValOff: {ex.Message}");
             }
         }
         const double SegmentLengthMm = 10.0;
@@ -382,10 +417,10 @@ namespace tools
             string modeUpper = "";
             string modeLower = "";
             bool drewUpper = TryDrawHalfSketch(
-                swApp, partModel, targetFace, segA0, segA1, segB0, segB1,
+                swApp, partModel, targetFace, edgeA, edgeB, segA0, segA1, segB0, segB1,
                 upperHalf: true, out modeUpper);
             bool drewLower = TryDrawHalfSketch(
-                swApp, partModel, targetFace, segA0, segA1, segB0, segB1,
+                swApp, partModel, targetFace, edgeA, edgeB, segA0, segA1, segB0, segB1,
                 upperHalf: false, out modeLower);
 
             if (drewUpper || drewLower)
@@ -486,6 +521,8 @@ namespace tools
             ISldWorks swApp,
             ModelDoc2 swModel,
             Face2 sketchHostFace,
+            Edge edgeA,
+            Edge edgeB,
             double[] segA0,
             double[] segA1,
             double[] segB0,
@@ -586,11 +623,21 @@ namespace tools
             double[] q2 = upperHalf ? u2 : l2;
             double[] q3 = upperHalf ? u3 : l3;
 
+            Edge anchorEdge = upperHalf
+                ? (aIsHigher ? edgeA : edgeB)
+                : (aIsHigher ? edgeB : edgeA);
+            double[] anchorModelSeg0 = upperHalf
+                ? (aIsHigher ? segA0 : segB0)
+                : (aIsHigher ? segB0 : segA0);
+
             bool ok = false;
             string skFeatName = "";
             try
             {
-                if (TryDrawSingleSketchGeometry(swApp, doc, r0, r1, q0, q1, q2, q3, drawRefSegment: false, out string mode))
+                if (TryDrawSingleSketchGeometry(
+                        swApp, doc, sketchHostFace, r0, r1, q0, q1, q2, q3,
+                        anchorEdge, anchorModelSeg0,
+                        drawRefSegment: false, out string mode))
                 {
                     modeUsed = mode;
                     ok = true;
@@ -935,17 +982,672 @@ namespace tools
                 return false;
             if (ComObjectIdentityEquals(a, b))
                 return true;
+            return TrySketchAddConstraint(swModel, "sgCOINCIDENT", a, b);
+        }
+
+        /// <summary>COM 对象未必实现 <see cref="Entity"/>，用反射调用 Select4（与宏里直接选 SKETCHSEGMENT 等价）。</summary>
+        static bool TryComSelect4(object? comObj, bool append)
+        {
+            if (comObj == null)
+                return false;
+            try
+            {
+                if (comObj is Entity ent)
+                    return ent.Select4(append, null);
+            }
+            catch { /* fall through */ }
+
+            try
+            {
+                object? result = comObj.GetType().InvokeMember(
+                    "Select4",
+                    BindingFlags.InvokeMethod | BindingFlags.Public | BindingFlags.Instance,
+                    null,
+                    comObj,
+                    new object[] { append, null });
+                return result is bool b && b;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} TryComSelect4: {ex.Message}");
+                return false;
+            }
+        }
+
+        static string? TryGetComString(object comObj, string memberName)
+        {
+            try
+            {
+                if (memberName == "GetName")
+                {
+                    object? v = comObj.GetType().InvokeMember(
+                        "GetName",
+                        BindingFlags.InvokeMethod | BindingFlags.Public | BindingFlags.Instance,
+                        null,
+                        comObj,
+                        Array.Empty<object>());
+                    return v as string;
+                }
+
+                object? p = comObj.GetType().InvokeMember(
+                    memberName,
+                    BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance,
+                    null,
+                    comObj,
+                    null);
+                return p as string;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static bool TrySelectSketchSegment(ModelDoc2 swModel, SketchSegment seg, bool append)
+        {
+            if (TryComSelect4(seg, append))
+                return true;
+
+            string? name = TryGetComString(seg, "GetName");
+            if (string.IsNullOrEmpty(name))
+                return false;
+
+            double x = 0, y = 0, z = 0;
+            SketchPoint? sp = GetSegmentStartPoint(seg);
+            if (sp != null)
+            {
+                x = sp.X;
+                y = sp.Y;
+                z = sp.Z;
+            }
+
+            try
+            {
+                return swModel.Extension.SelectByID2(name, "SKETCHSEGMENT", x, y, z, append, 0, null, 0);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} TrySelectSketchSegment SelectByID2: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>草图编辑中选模型边：与宏一致，草图线 SelectByID2 + 边 SelectByRay。</summary>
+        static bool TrySelectModelEdgeByRay(
+            ModelDoc2 swModel,
+            Edge edge,
+            Face2? hostFace,
+            bool append)
+        {
+            if (!TryGetEdgeVerticesModel(edge, out double[]? v0, out double[]? v1) ||
+                v0 == null || v1 == null)
+                return false;
+
+            double[] mid = Mid3(v0, v1);
+            double[] axis = Normalize3(Sub3(v1, v0));
+            double[] ray = { 1, 0, 0 };
+            if (hostFace != null && TryGetPlanarUnitNormal(hostFace, out double[] n) && n.Length >= 3)
+                ray = n;
+            else if (Math.Abs(axis[0]) < 0.9)
+                ray = Normalize3(Cross3(axis, new double[] { 1, 0, 0 }));
+            else
+                ray = Normalize3(Cross3(axis, new double[] { 0, 1, 0 }));
+
+            const double eps = 2e-4;
+            double ox = mid[0] + ray[0] * eps;
+            double oy = mid[1] + ray[1] * eps;
+            double oz = mid[2] + ray[2] * eps;
+            try
+            {
+                return swModel.Extension.SelectByRay(
+                    ox, oy, oz, -ray[0], -ray[1], -ray[2], 0.0001, 1, append, 0, 0);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} TrySelectModelEdgeByRay: {ex.Message}");
+                return false;
+            }
+        }
+
+        static double[] Cross3(double[] a, double[] b) =>
+            new[]
+            {
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            };
+
+        static bool TrySketchAddConstraint(ModelDoc2 swModel, string constraintId, params object?[] items)
+        {
+            if (items == null || items.Length == 0)
+                return false;
             try
             {
                 swModel.ClearSelection2(true);
-                ((Entity)a).Select4(false, null);
-                ((Entity)b).Select4(true, null);
-                swModel.SketchAddConstraints("sgCOINCIDENT");
+                for (int i = 0; i < items.Length; i++)
+                {
+                    if (items[i] == null)
+                        return false;
+                    bool append = i > 0;
+                    bool picked = items[i] switch
+                    {
+                        SketchSegment seg => TrySelectSketchSegment(swModel, seg, append),
+                        Edge edge => TrySelectModelEdgeByRay(swModel, edge, null, append),
+                        _ => TryComSelect4(items[i], append),
+                    };
+                    if (!picked)
+                        return false;
+                }
+
+                swModel.SketchAddConstraints(constraintId);
                 return true;
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"{LogPrefix} TrySketchCoincident: {ex.Message}");
+                Debug.WriteLine($"{LogPrefix} TrySketchAddConstraint {constraintId}: {ex.Message}");
+                return false;
+            }
+        }
+
+        static bool TrySketchColinearSegmentToEdge(
+            ModelDoc2 swModel,
+            Face2? hostFace,
+            SketchSegment sketchSeg,
+            Edge modelEdge)
+        {
+            try
+            {
+                swModel.ClearSelection2(true);
+                if (!TrySelectSketchSegment(swModel, sketchSeg, false))
+                    return false;
+                if (!TrySelectModelEdgeByRay(swModel, modelEdge, hostFace, append: true))
+                    return false;
+                swModel.SketchAddConstraints("sgCOLINEAR");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} TrySketchColinearSegmentToEdge: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 将矩形底边钉在对应最短模型边上，并标 10×3 mm，使方管改长后槽位随边移动、凸台仍有效。
+        /// </summary>
+        static void TrySketchConstrainRectToHostEdge(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            Face2? sketchHostFace,
+            Edge anchorEdge,
+            double[] anchorSeg0Model,
+            IReadOnlyList<(SketchSegment? seg, SketchPoint? s, SketchPoint? e)> contourChain,
+            SketchSegment? bottomSeg,
+            SketchPoint? ptC0,
+            SketchPoint? ptC1,
+            SketchSegment? firstVerticalSeg)
+        {
+            if (anchorEdge == null || bottomSeg == null || ptC0 == null || ptC1 == null)
+                return;
+
+            int contourSegmentCount = contourChain.Count;
+            int topIdx = GetRectTopSegmentIndex(contourSegmentCount);
+            SketchSegment? topSeg =
+                topIdx >= 0 && topIdx < contourChain.Count ? contourChain[topIdx].seg : null;
+
+            PushInputDimValOff(swApp, out bool prevInputDim, out bool inputDimOff);
+            bool prevAutoSolve = false;
+            bool gotAutoSolve = false;
+            try
+            {
+                prevAutoSolve = swModel.SketchManager.AutoSolve;
+                gotAutoSolve = true;
+                swModel.SketchManager.AutoSolve = true;
+            }
+            catch { /* ignore */ }
+
+            int ok = 0;
+            int tried = 0;
+
+            tried++;
+            if (TrySketchColinearSegmentToEdge(swModel, sketchHostFace, bottomSeg, anchorEdge))
+                ok++;
+
+            tried++;
+            if (TrySketchOnEdge(swModel, sketchHostFace, ptC0, anchorEdge))
+                ok++;
+            else
+            {
+                tried++;
+                if (TrySketchOnEdge(swModel, sketchHostFace, ptC0, anchorEdge, usePierce: true))
+                    ok++;
+            }
+
+            tried++;
+            if (TrySketchOnEdge(swModel, sketchHostFace, ptC1, anchorEdge))
+                ok++;
+            else
+            {
+                tried++;
+                if (TrySketchOnEdge(swModel, sketchHostFace, ptC1, anchorEdge, usePierce: true))
+                    ok++;
+            }
+
+            if (firstVerticalSeg != null)
+            {
+                tried++;
+                if (TrySketchAddConstraint(swModel, "sgPERPENDICULAR", bottomSeg, firstVerticalSeg))
+                    ok++;
+            }
+
+            if (TryGetEdgeVerticesModel(anchorEdge, out double[]? ev0, out double[]? ev1) &&
+                ev0 != null && ev1 != null &&
+                anchorSeg0Model != null && anchorSeg0Model.Length >= 3)
+            {
+                Vertex? vStart = PickEdgeVertexCloserToModelPoint(anchorEdge, ev0, ev1, anchorSeg0Model);
+                if (vStart != null)
+                {
+                    var edgeStartVtx = anchorEdge.GetStartVertex() as Vertex;
+                    bool fromStart = ComObjectIdentityEquals(vStart, edgeStartVtx);
+                    double distFromStartM = DistAlongEdgeFromVertexM(
+                        fromStart ? ev0 : ev1,
+                        fromStart ? ev1 : ev0,
+                        anchorSeg0Model);
+                    tried++;
+                    if (TrySketchSetDistanceBetweenPointAndVertex(swModel, ptC0, vStart, distFromStartM))
+                        ok++;
+                }
+            }
+
+            tried++;
+            if (TrySketchSetSegmentLength(swModel, bottomSeg, SegmentLengthMm / 1000.0))
+                ok++;
+
+            if (topSeg != null)
+            {
+                tried++;
+                if (TrySketchAddConstraint(swModel, "sgPARALLEL", bottomSeg, topSeg))
+                    ok++;
+
+                tried++;
+                if (TrySketchSetDistanceBetweenTwoSegments(
+                        swModel, bottomSeg, topSeg, RectLengthMm / 1000.0))
+                    ok++;
+            }
+            else
+            {
+                Log($"矩形尺寸：无顶边线段（轮廓 {contourSegmentCount} 段），跳过底—顶 3mm 线间距");
+            }
+
+            int okContour = TrySketchConstrainFullContour(swModel, contourChain);
+            ok += okContour;
+
+            Log(
+                $"矩形钉边约束：成功 {ok}/{tried}+轮廓{okContour} " +
+                $"（共线+边上点+竖直+距端点+底边10mm+底顶3mm+其余线段尺寸/相等）");
+
+            if (gotAutoSolve)
+            {
+                try
+                {
+                    swModel.SketchManager.AutoSolve = prevAutoSolve;
+                }
+                catch { /* ignore */ }
+            }
+
+            PopInputDimValOff(swApp, prevInputDim, inputDimOff);
+        }
+
+        /// <summary>倒角/直角轮廓其余线段用相等+垂直+长度尺寸一次标全，避免欠约束蓝线。</summary>
+        static int TrySketchConstrainFullContour(
+            ModelDoc2 swModel,
+            IReadOnlyList<(SketchSegment? seg, SketchPoint? s, SketchPoint? e)> chain)
+        {
+            if (chain.Count == 6)
+                return TrySketchConstrainChamferContourSix(swModel, chain);
+            if (chain.Count == 4)
+                return TrySketchConstrainRectContourFour(swModel, chain);
+            return 0;
+        }
+
+        static int TrySketchConstrainChamferContourSix(
+            ModelDoc2 swModel,
+            IReadOnlyList<(SketchSegment? seg, SketchPoint? s, SketchPoint? e)> chain)
+        {
+            SketchSegment? bottom = chain[0].seg;
+            SketchSegment? rightVert = chain[1].seg;
+            SketchSegment? chamferA = chain[2].seg;
+            SketchSegment? top = chain[3].seg;
+            SketchSegment? chamferB = chain[4].seg;
+            SketchSegment? leftVert = chain[5].seg;
+            if (bottom == null || rightVert == null || chamferA == null || top == null ||
+                chamferB == null || leftVert == null)
+                return 0;
+
+            int ok = 0;
+            if (TrySketchAddConstraint(swModel, "sgPERPENDICULAR", bottom, rightVert))
+                ok++;
+            if (TrySketchAddConstraint(swModel, "sgPERPENDICULAR", bottom, leftVert))
+                ok++;
+            if (TrySketchAddConstraint(swModel, "sgPARALLEL", rightVert, leftVert))
+                ok++;
+            if (TrySketchAddConstraint(swModel, "sgPARALLEL", top, bottom))
+                ok++;
+            // 两外侧倒角斜边为镜面对称（走向相反），不可 sgPARALLEL，否则会扭坏轮廓
+
+            double vertLegM = (RectLengthMm - ChamferAlongEdgeMm) / 1000.0;
+            double chamferLenM = Math.Sqrt(2.0) * ChamferAlongEdgeMm / 1000.0;
+            double topLenM = (SegmentLengthMm - 2.0 * ChamferAlongEdgeMm) / 1000.0;
+            double bottomLenM = SegmentLengthMm / 1000.0;
+
+            // 六条线段全部标长度（底边若已标过会多一次，SolidWorks 通常可共存或忽略）
+            if (TrySketchSetSegmentLength(swModel, bottom, bottomLenM))
+                ok++;
+            if (TrySketchSetSegmentLength(swModel, rightVert, vertLegM))
+                ok++;
+            if (TrySketchSetSegmentLength(swModel, chamferA, chamferLenM))
+                ok++;
+            if (TrySketchSetSegmentLength(swModel, top, topLenM))
+                ok++;
+            if (TrySketchSetSegmentLength(swModel, chamferB, chamferLenM))
+                ok++;
+            if (TrySketchSetSegmentLength(swModel, leftVert, vertLegM))
+                ok++;
+
+            // 45° 倒角：四角夹角（先试 135° 外角，失败再试 45°）
+            if (TrySketchSetChamferCornerAngle(swModel, rightVert, chamferA))
+                ok++;
+            if (TrySketchSetChamferCornerAngle(swModel, chamferA, top))
+                ok++;
+            if (TrySketchSetChamferCornerAngle(swModel, top, chamferB))
+                ok++;
+            if (TrySketchSetChamferCornerAngle(swModel, chamferB, leftVert))
+                ok++;
+
+            return ok;
+        }
+
+        static bool TrySketchSetChamferCornerAngle(
+            ModelDoc2 swModel,
+            SketchSegment segA,
+            SketchSegment segB)
+        {
+            const double rad135 = 135.0 * Math.PI / 180.0;
+            const double rad45 = 45.0 * Math.PI / 180.0;
+            if (TrySketchSetAngleBetweenSegments(swModel, segA, segB, rad135))
+                return true;
+            return TrySketchSetAngleBetweenSegments(swModel, segA, segB, rad45);
+        }
+
+        static int TrySketchConstrainRectContourFour(
+            ModelDoc2 swModel,
+            IReadOnlyList<(SketchSegment? seg, SketchPoint? s, SketchPoint? e)> chain)
+        {
+            SketchSegment? bottom = chain[0].seg;
+            SketchSegment? right = chain[1].seg;
+            SketchSegment? top = chain[2].seg;
+            SketchSegment? left = chain[3].seg;
+            if (bottom == null || right == null || top == null || left == null)
+                return 0;
+
+            int ok = 0;
+            if (TrySketchAddConstraint(swModel, "sgPERPENDICULAR", bottom, right))
+                ok++;
+            if (TrySketchAddConstraint(swModel, "sgPERPENDICULAR", bottom, left))
+                ok++;
+            if (TrySketchAddConstraint(swModel, "sgPARALLEL", top, bottom))
+                ok++;
+            if (TrySketchAddConstraint(swModel, "sgPARALLEL", right, left))
+                ok++;
+
+            double heightM = RectLengthMm / 1000.0;
+            double widthM = SegmentLengthMm / 1000.0;
+
+            if (TrySketchSetSegmentLength(swModel, bottom, widthM))
+                ok++;
+            if (TrySketchSetSegmentLength(swModel, right, heightM))
+                ok++;
+            if (TrySketchSetSegmentLength(swModel, top, widthM))
+                ok++;
+            if (TrySketchSetSegmentLength(swModel, left, heightM))
+                ok++;
+
+            if (TrySketchSetDistanceBetweenTwoSegments(swModel, bottom, top, heightM))
+                ok++;
+
+            return ok;
+        }
+
+        static bool TrySketchOnEdge(
+            ModelDoc2 swModel,
+            Face2? hostFace,
+            SketchPoint pt,
+            Edge edge,
+            bool usePierce = false)
+        {
+            string id = usePierce ? "sgPIERCE" : "sgONEDGE";
+            try
+            {
+                swModel.ClearSelection2(true);
+                if (!TryComSelect4(pt, false))
+                    return false;
+                if (!TrySelectModelEdgeByRay(swModel, edge, hostFace, append: true))
+                    return false;
+                swModel.SketchAddConstraints(id);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} TrySketchOnEdge {id}: {ex.Message}");
+                return false;
+            }
+        }
+
+        static Vertex? PickEdgeVertexCloserToModelPoint(Edge edge, double[] v0, double[] v1, double[] modelPt)
+        {
+            try
+            {
+                var vs = edge.GetStartVertex() as Vertex;
+                var ve = edge.GetEndVertex() as Vertex;
+                if (vs == null || ve == null)
+                    return null;
+                double d0 = Len3(Sub3(modelPt, v0));
+                double d1 = Len3(Sub3(modelPt, v1));
+                return d0 <= d1 ? vs : ve;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static double DistAlongEdgeFromVertexM(double[] edgeStart, double[] edgeEnd, double[] pt)
+        {
+            double[] axis = Normalize3(Sub3(edgeEnd, edgeStart));
+            return Math.Max(0, Dot3(Sub3(pt, edgeStart), axis));
+        }
+
+        static bool TrySketchSetDistanceBetweenPointAndVertex(
+            ModelDoc2 swModel,
+            SketchPoint pt,
+            Vertex vertex,
+            double distM)
+        {
+            try
+            {
+                swModel.ClearSelection2(true);
+                if (!TryComSelect4(pt, false))
+                    return false;
+                if (!TryComSelect4(vertex, true))
+                    return false;
+                return TryApplyNewDimensionValue(swModel, distM);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} TrySketchSetDistancePointVertex: {ex.Message}");
+                return false;
+            }
+        }
+
+        static bool TrySketchSetDistanceBetweenPoints(ModelDoc2 swModel, SketchPoint a, SketchPoint b, double distM)
+        {
+            try
+            {
+                swModel.ClearSelection2(true);
+                if (!TryComSelect4(a, false))
+                    return false;
+                if (!TryComSelect4(b, true))
+                    return false;
+                TryGetSketchPointsPlacement(a, b, out double px, out double py, out double pz);
+                return TryApplyNewDimensionValue(swModel, distM, px, py, pz);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} TrySketchSetDistancePoints: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>与宏一致：先选两条 SKETCHSEGMENT，再 AddDimension2 得线间距（如底边—顶边 3mm）。</summary>
+        static bool TrySketchSetDistanceBetweenTwoSegments(
+            ModelDoc2 swModel,
+            SketchSegment segA,
+            SketchSegment segB,
+            double distM)
+        {
+            try
+            {
+                swModel.ClearSelection2(true);
+                if (!TrySelectSketchSegment(swModel, segA, false))
+                    return false;
+                if (!TrySelectSketchSegment(swModel, segB, true))
+                    return false;
+                TryGetSketchSegmentsPlacement(segA, segB, out double px, out double py, out double pz);
+                return TryApplyNewDimensionValue(swModel, distM, px, py, pz);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} TrySketchSetDistanceBetweenTwoSegments: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>两草图线夹角（弧度），用于 45° 倒角处 135° 外角。</summary>
+        static bool TrySketchSetAngleBetweenSegments(
+            ModelDoc2 swModel,
+            SketchSegment segA,
+            SketchSegment segB,
+            double angleRad)
+        {
+            try
+            {
+                swModel.ClearSelection2(true);
+                if (!TrySelectSketchSegment(swModel, segA, false))
+                    return false;
+                if (!TrySelectSketchSegment(swModel, segB, true))
+                    return false;
+                TryGetSketchSegmentsPlacement(segA, segB, out double px, out double py, out double pz);
+                return TryApplyNewDimensionValue(swModel, angleRad, px, py, pz);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} TrySketchSetAngleBetweenSegments: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>单条草图线长度尺寸（底边 10mm）。</summary>
+        static bool TrySketchSetSegmentLength(ModelDoc2 swModel, SketchSegment seg, double lengthM)
+        {
+            try
+            {
+                swModel.ClearSelection2(true);
+                if (!TrySelectSketchSegment(swModel, seg, false))
+                    return false;
+                TryGetSketchSegmentMidpoint(seg, out double px, out double py, out double pz);
+                return TryApplyNewDimensionValue(swModel, lengthM, px, py, pz);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} TrySketchSetSegmentLength: {ex.Message}");
+                return false;
+            }
+        }
+
+        static void TryGetSketchSegmentMidpoint(SketchSegment seg, out double x, out double y, out double z)
+        {
+            x = y = z = 0;
+            SketchPoint? s = GetSegmentStartPoint(seg);
+            SketchPoint? e = GetSegmentEndPoint(seg);
+            if (s == null || e == null)
+                return;
+            x = (s.X + e.X) * 0.5;
+            y = (s.Y + e.Y) * 0.5;
+            z = (s.Z + e.Z) * 0.5;
+        }
+
+        static void TryGetSketchPointsPlacement(SketchPoint a, SketchPoint b, out double x, out double y, out double z)
+        {
+            x = (a.X + b.X) * 0.5;
+            y = (a.Y + b.Y) * 0.5;
+            z = (a.Z + b.Z) * 0.5;
+        }
+
+        static void TryGetSketchSegmentsPlacement(
+            SketchSegment segA,
+            SketchSegment segB,
+            out double x,
+            out double y,
+            out double z)
+        {
+            TryGetSketchSegmentMidpoint(segA, out double ax, out double ay, out double az);
+            TryGetSketchSegmentMidpoint(segB, out double bx, out double by, out double bz);
+            x = (ax + bx) * 0.5;
+            y = (ay + by) * 0.5;
+            z = (az + bz) * 0.5;
+        }
+
+        /// <summary>倒角轮廓 6 段时顶边为 #3，直角矩形 4 段时顶边为 #2。</summary>
+        static int GetRectTopSegmentIndex(int segmentCount) =>
+            segmentCount switch
+            {
+                6 => 3,
+                4 => 2,
+                _ => -1,
+            };
+
+        static bool TryApplyNewDimensionValue(
+            ModelDoc2 swModel,
+            double valueM,
+            double? placeX = null,
+            double? placeY = null,
+            double? placeZ = null)
+        {
+            try
+            {
+                double px = placeX ?? 0, py = placeY ?? 0, pz = placeZ ?? 0;
+                if (!placeX.HasValue)
+                {
+                    var sp = (SketchPoint?)((SelectionMgr)swModel.SelectionManager).GetSelectedObject6(1, -1);
+                    if (sp != null)
+                    {
+                        px = sp.X;
+                        py = sp.Y;
+                        pz = sp.Z;
+                    }
+                }
+
+                object? dimOb = swModel.AddDimension2(px, py, pz);
+                if (dimOb is not DisplayDimension disp)
+                    return false;
+
+                var dim = (Dimension)disp.GetDimension();
+                dim.SystemValue = valueM;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{LogPrefix} TryApplyNewDimensionValue: {ex.Message}");
                 return false;
             }
         }
@@ -1308,12 +2010,15 @@ namespace tools
         static bool TryDrawSingleSketchGeometry(
             ISldWorks swApp,
             ModelDoc2 swModel,
+            Face2? sketchHostFace,
             double[] ref0,
             double[] ref1,
             double[] c0,
             double[] c1,
             double[] c2,
             double[] c3,
+            Edge? anchorEdge,
+            double[] anchorModelSeg0,
             bool drawRefSegment,
             out string modeUsed)
         {
@@ -1327,7 +2032,10 @@ namespace tools
             };
             foreach (var a in attempts)
             {
-                if (TryDrawRectOnce(swApp, swModel, ref0, ref1, c0, c1, c2, c3, drawRefSegment, a.meters, a.addDb))
+                if (TryDrawRectOnce(
+                        swApp, swModel, sketchHostFace, ref0, ref1, c0, c1, c2, c3,
+                        anchorEdge, anchorModelSeg0,
+                        drawRefSegment, a.meters, a.addDb))
                 {
                     modeUsed =
                         $"CreateLine {(a.meters ? "米" : "×1000mm")} AddToDB={a.addDb}" +
@@ -1371,9 +2079,11 @@ namespace tools
             ModelDoc2 swModel,
             double[] ra,
             double[] rb,
+            out SketchSegment? segment,
             out SketchPoint? startPt,
             out SketchPoint? endPt)
         {
+            segment = null;
             startPt = endPt = null;
             try
             {
@@ -1389,6 +2099,7 @@ namespace tools
                 return false;
             if (o is SketchSegment seg)
             {
+                segment = seg;
                 startPt = GetSegmentStartPoint(seg);
                 endPt = GetSegmentEndPoint(seg);
             }
@@ -1439,12 +2150,15 @@ namespace tools
         static bool TryDrawRectOnce(
             ISldWorks swApp,
             ModelDoc2 swModel,
+            Face2? sketchHostFace,
             double[] ra0,
             double[] ra1,
             double[] c0,
             double[] c1,
             double[] c2,
             double[] c3,
+            Edge? anchorEdge,
+            double[] anchorModelSeg0,
             bool drawRefSegment,
             bool sketchMeters,
             bool addToDb)
@@ -1509,7 +2223,7 @@ namespace tools
                 // 最后一个点的终点强制等于第一个点的起点,确保闭合
                 quantizedPoints[segs.Count] = quantizedPoints[0];
 
-                var contourChain = new List<(SketchPoint? s, SketchPoint? e)>();
+                var contourChain = new List<(SketchSegment? seg, SketchPoint? s, SketchPoint? e)>();
 
                 // 关键:使用原始量化点,不依赖前一段的返回值,避免SolidWorks内部微调导致的间隙
                 for (int i = 0; i < segs.Count; i++)
@@ -1526,9 +2240,9 @@ namespace tools
                     double[] ra = quantizedPoints[i];
                     double[] rb = (i == segs.Count - 1) ? quantizedPoints[0] : quantizedPoints[i + 1];
 
-                    if (!SketchCreateLineEndpoints(swModel, ra, rb, out SketchPoint? sp, out SketchPoint? ep))
+                    if (!SketchCreateLineEndpoints(swModel, ra, rb, out SketchSegment? lineSeg, out SketchPoint? sp, out SketchPoint? ep))
                         return false;
-                    contourChain.Add((sp, ep));
+                    contourChain.Add((lineSeg, sp, ep));
                 }
 
                 // 相邻线段端点逐对添加「重合」约束（树上可见）；sgMERGEPOINTS 多为合并实体，不一定显示为约束
@@ -1545,6 +2259,32 @@ namespace tools
                     }
 
                     Log($"闭合轮廓重合(Coincident)：{okCoin}/{nChain} 处成功（首尾闭合处含于最后一项）");
+                }
+
+                if (anchorEdge != null && contourChain.Count > 0)
+                {
+                    SketchSegment? bottomSeg = contourChain[0].seg;
+                    SketchPoint? ptC0 = contourChain[0].s;
+                    SketchPoint? ptC1 = contourChain[0].e;
+                    SketchSegment? vertSeg = contourChain.Count > 1 ? contourChain[1].seg : null;
+                    try
+                    {
+                        TrySketchConstrainRectToHostEdge(
+                            swApp,
+                            swModel,
+                            sketchHostFace,
+                            anchorEdge,
+                            anchorModelSeg0 ?? Array.Empty<double>(),
+                            contourChain,
+                            bottomSeg,
+                            ptC0,
+                            ptC1,
+                            vertSeg);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"矩形钉边约束异常（草图线段已生成）: {ex.Message}");
+                    }
                 }
 
                 SketchPoint? snapHook =
