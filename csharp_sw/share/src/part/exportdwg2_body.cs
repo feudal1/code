@@ -152,11 +152,14 @@ namespace tools
 
                     var pathSettings = DwgOutputPaths.Get();
                     string materialThickness = DwgOutputPaths.BuildMaterialThicknessFolderName(swModel, thickness);
+                    double thicknessMmForGauge = ResolveThicknessMmNumeric(swModel, thickness);
+                    string gaugeFolder = DwgOutputPaths.GetSheetMetalGaugeCategoryFolder(thicknessMmForGauge);
                     string rootSeg = DwgOutputPaths.GetEffectiveFlattenDwgRootFolderName(directory, outputRootFolderName);
                     string outputfile = Path.Combine(
                         directory ?? string.Empty,
                         rootSeg,
                         pathSettings.SheetMetalFolder,
+                        gaugeFolder,
                         materialThickness);
                     if (!Directory.Exists(outputfile))
                     {
@@ -327,13 +330,27 @@ namespace tools
                     return "无";
                 }
 
+                private static double ResolveThicknessMmNumeric(ModelDoc2 swModel, string thicknessMmString)
+                {
+                    if (double.TryParse(thicknessMmString, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+                    {
+                        return v;
+                    }
+
+                    if (double.TryParse(thicknessMmString, NumberStyles.Float, CultureInfo.CurrentCulture, out v))
+                    {
+                        return v;
+                    }
+
+                    return get_thickness.run(swModel);
+                }
+
         /// <param name="outputBaseDirectoryOverride">
         /// 非空时作为「{rootFolderName}\{下料}\…」前的根目录（例如主装配体 .sldasm 所在文件夹），与装配体批量导出 STEP 传入装配体目录一致；
         /// 为空时仍用零件文件所在目录（单零件独立工作目录时兼容旧版）。
         /// </param>
         static public int run(ModelDoc2 swModel, string? rootFolderName = null, string? outputBaseDirectoryOverride = null)
         {
-           
             try
             {
                 successcount = 0;
@@ -410,6 +427,8 @@ namespace tools
                     return 0;
                 }
 
+                clear_thread_hole_near_countersink.Run(swModel, partname, "exportdwg2_body");
+
                 // 每导出一个实体后模型会重建；勿复用首次 GetBodies2 的 Body2 引用，否则易出现 RPC_E_DISCONNECTED。
                 int bodyCount = bodysInitial.Length;
                 for (int bi = 0; bi < bodyCount; bi++)
@@ -449,7 +468,7 @@ namespace tools
                 Console.WriteLine($"发生错误: {ex.Message}");
                 Console.WriteLine("提示：请确保 SolidWorks 正在运行。");
             }
-        
+
             return successcount;
         }
 

@@ -104,7 +104,11 @@ public class one2step
         if (!Directory.Exists(outputDirectory))
         {
             Directory.CreateDirectory(outputDirectory);
-        }       
+        }
+
+        string partname = Path.GetFileNameWithoutExtension(fullPath);
+        clear_thread_hole_near_countersink.Run(swModel, partname, "one2step");
+
         var result=swModel.SaveAs3(outputPath, 0, 2);
                 
         Console.WriteLine($"{result}，已导出 STEP 文件到：{outputPath}");
