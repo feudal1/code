@@ -69,7 +69,7 @@ namespace SolidWorksAddinStudy
         public JObject? Arguments { get; set; }
 
         /// <summary>
-        /// 为 true 时 <c>exportdwg</c> / <c>drw2dwg</c> / <c>asm2export</c> / <c>asm_all_drw2dwg</c> 等将 DWG 落在母装配体侧（零件出图状态页批量操作）。
+        /// 为 true 时 <c>exportdwg</c> / <c>drw2dwg</c> / <c>asm2export</c> / <c>asm_all_drw2dwg</c> / <c>part_drawing_bulk_drw2dwg</c> 等将 DWG 落在母装配体侧（零件出图状态页批量操作；<c>part_drawing_bulk_drw2dwg</c> 命令本身已内置母装配体侧输出）。
         /// </summary>
         [JsonProperty("useMotherAssemblyDwgOutput")]
         public bool UseMotherAssemblyDwgOutput { get; set; }
@@ -606,19 +606,32 @@ namespace SolidWorksAddinStudy
         private static bool IsDwgExportStatusBridgeCommandName(string commandName)
         {
             string n = (commandName ?? string.Empty).Trim().ToLowerInvariant();
-            return n == "drw2dwg" || n == "opendwg" || n == "asm_all_drw2dwg";
+            return n == "drw2dwg" || n == "opendwg" || n == "asm_all_drw2dwg" || n == "part_drawing_bulk_drw2dwg";
         }
 
         private static bool IsDwgExportStatusBridgeCommandId(int commandId)
         {
-            return commandId == 1003 || commandId == 1006 || commandId == 1019;
+            return commandId == 1003 || commandId == 1006 || commandId == 1019 || commandId == 1043;
+        }
+
+        private static string? TryGetActiveSavedAssemblyFullPath()
+        {
+            SldWorks? app = GetSwApp();
+            if (app?.ActiveDoc is not ModelDoc2 doc
+                || doc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return null;
+            }
+
+            string path = doc.GetPathName()?.Trim() ?? string.Empty;
+            return string.IsNullOrEmpty(path) || !File.Exists(path) ? null : path;
         }
 
         private bool ExecuteCommandWithOptionalMotherAssemblyOutput(BridgeRequest request, string commandName)
         {
             if (request.UseMotherAssemblyDwgOutput)
             {
-                using (PartDrawingExportOutputScope.Enter())
+                using (PartDrawingExportOutputScope.Enter(TryGetActiveSavedAssemblyFullPath()))
                 {
                     return ExecuteCommandByName(commandName);
                 }
@@ -634,7 +647,7 @@ namespace SolidWorksAddinStudy
         {
             if (request.UseMotherAssemblyDwgOutput)
             {
-                using (PartDrawingExportOutputScope.Enter())
+                using (PartDrawingExportOutputScope.Enter(TryGetActiveSavedAssemblyFullPath()))
                 {
                     return TryExecuteCommandById(commandId, out errorMessage);
                 }

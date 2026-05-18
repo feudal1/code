@@ -8,56 +8,60 @@ using SolidWorks.Interop.swconst;
 namespace SolidWorksAddinStudy.Services
 {
     /// <summary>
-    /// 由 <see cref="tools.asm2bom.run"/> 在每次 BOM 导出开始时写入「母装配体」完整路径，供「打开母装配体文件夹」等使用。
+    /// 零件出图状态流程下的一次性「母装配体」：由 <see cref="PartDrawingExportOutputScope"/> 进入时绑定，
+    /// 离开作用域即清除；不再经 <c>asm2bom.run</c> 写入会话缓存。
     /// </summary>
     public static class MotherAssemblyContext
     {
         private static readonly object Sync = new object();
-        private static string _lastLoadedAssemblyFullPath = string.Empty;
 
-        /// <summary>最近一次经 <c>asm2bom.run</c> 记录的、已保存到磁盘的装配体 .sldasm 完整路径；可能为空。</summary>
-        public static string LastLoadedAssemblyFullPath
+        [ThreadStatic]
+        private static int _scopeNestDepth;
+
+        [ThreadStatic]
+        private static string? _scopedMotherAssemblyFullPath;
+
+        /// <summary>当前作用域内绑定的已保存装配体完整路径；无作用域时为空。</summary>
+        public static string ScopedMotherAssemblyFullPath
         {
-            get
-            {
-                lock (Sync)
-                {
-                    return _lastLoadedAssemblyFullPath ?? string.Empty;
-                }
-            }
+            get => _scopedMotherAssemblyFullPath?.Trim() ?? string.Empty;
         }
 
-        /// <summary>在 <c>asm2bom.run</c> 已确认当前文档为已保存装配体后调用。</summary>
-        public static void SetFromAsm2BomRun(ModelDoc2? assemblyModel)
+        /// <summary>进入母装配体作用域；<paramref name="assemblyFullPath"/> 为已保存 .sldasm 时写入，嵌套调用仅在尚未绑定时写入。</summary>
+        public static IDisposable EnterScope(string? assemblyFullPath)
         {
-            if (assemblyModel == null || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-            {
-                return;
-            }
-
-            TryStoreAssemblyPath(assemblyModel.GetPathName());
+            _scopeNestDepth++;
+            TryBindScopedAssemblyPath(assemblyFullPath);
+            return new ScopeDisposable();
         }
 
-        /// <summary>若存在有效记录则返回其所在目录，否则返回 null。</summary>
-        public static string? TryGetLastLoadedAssemblyDirectory()
+        /// <summary>从已保存装配体模型绑定母装配体路径。</summary>
+        public static IDisposable EnterScope(ModelDoc2? assemblyModel)
         {
-            lock (Sync)
+            if (assemblyModel != null && assemblyModel.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
             {
-                string p = _lastLoadedAssemblyFullPath?.Trim() ?? string.Empty;
-                if (string.IsNullOrEmpty(p) || !File.Exists(p))
-                {
-                    return null;
-                }
-
-                string? dir = Path.GetDirectoryName(p);
-                return string.IsNullOrEmpty(dir) ? null : dir;
+                return EnterScope(assemblyModel.GetPathName());
             }
+
+            return EnterScope((string?)null);
+        }
+
+        /// <summary>若存在有效的作用域记录则返回其所在目录，否则返回 null。</summary>
+        public static string? TryGetScopedMotherAssemblyDirectory()
+        {
+            string p = ScopedMotherAssemblyFullPath;
+            if (string.IsNullOrEmpty(p) || !File.Exists(p))
+            {
+                return null;
+            }
+
+            string? dir = Path.GetDirectoryName(p);
+            return string.IsNullOrEmpty(dir) ? null : dir;
         }
 
         /// <summary>
-        /// 按与 <c>exportdwg</c> / 打开母装配体文件夹相同的优先级，追加可能存放「母装配体侧」产出（如展开 DWG）的基目录：
-        /// 会话 BOM 母装配体 → 工作项目绑定装配体 → <paramref name="hintAssembly"/> 为已保存装配体则取其目录。
-        /// 已存在（忽略大小写）的项不会重复追加。
+        /// 追加可能存放「母装配体侧」产出（如展开 DWG）的基目录：
+        /// 作用域内母装配体 → 工作项目绑定装配体 → <paramref name="hintAssembly"/> 为已保存装配体则取其目录。
         /// </summary>
         public static void CollectMotherSideCandidateBaseDirectories(ModelDoc2? hintAssembly, IList<string> destination)
         {
@@ -85,7 +89,7 @@ namespace SolidWorksAddinStudy.Services
                 destination.Add(t);
             }
 
-            tryAdd(TryGetLastLoadedAssemblyDirectory());
+            tryAdd(TryGetScopedMotherAssemblyDirectory());
 
             string bound = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? string.Empty;
             if (!string.IsNullOrEmpty(bound)
@@ -105,23 +109,45 @@ namespace SolidWorksAddinStudy.Services
             }
         }
 
-        private static bool TryStoreAssemblyPath(string? path)
+        private static void TryBindScopedAssemblyPath(string? path)
         {
+            if (!string.IsNullOrEmpty(_scopedMotherAssemblyFullPath))
+            {
+                return;
+            }
+
             string p = path?.Trim() ?? string.Empty;
             if (string.IsNullOrEmpty(p)
                 || !p.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)
                 || !File.Exists(p))
             {
-                return false;
+                return;
             }
 
             lock (Sync)
             {
-                _lastLoadedAssemblyFullPath = p;
+                if (string.IsNullOrEmpty(_scopedMotherAssemblyFullPath))
+                {
+                    _scopedMotherAssemblyFullPath = p;
+                    Debug.WriteLine($"[MotherAssembly] 作用域已绑定: {p}");
+                }
             }
+        }
 
-            Debug.WriteLine($"[MotherAssembly] 已记录装配体: {p}");
-            return true;
+        private sealed class ScopeDisposable : IDisposable
+        {
+            public void Dispose()
+            {
+                if (_scopeNestDepth > 0)
+                {
+                    _scopeNestDepth--;
+                }
+
+                if (_scopeNestDepth == 0)
+                {
+                    _scopedMotherAssemblyFullPath = null;
+                }
+            }
         }
     }
 }

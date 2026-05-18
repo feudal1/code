@@ -57,13 +57,23 @@ namespace SolidWorksAddinStudy.Services
                 return outcome;
             }
 
+            var refreshSessionSw = Stopwatch.StartNew();
             try
             {
+                PerfTimingLog.BeginSession("refresh_part_drawing_status", assemblyPath);
+                var refreshSw = Stopwatch.StartNew();
                 List<TaskPaneBomPartRow>? rows =
                     asm2bom.CollectPartRowsForTaskPaneAsync(swApp, assemblyModel).GetAwaiter().GetResult();
+                refreshSw.Stop();
+                PerfTimingLog.WriteRow(
+                    "refresh_bom_collect",
+                    totalMs: refreshSw.ElapsedMilliseconds,
+                    note: "CollectPartRowsForTaskPaneAsync");
                 if (rows == null)
                 {
                     outcome.ErrorMessage = "采集 BOM 失败（返回为空）";
+                    refreshSessionSw.Stop();
+                    PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: "BOM null");
                     return outcome;
                 }
 
@@ -89,7 +99,13 @@ namespace SolidWorksAddinStudy.Services
                     asmDirForDwg = null;
                 }
 
+                var expandDiskSw = Stopwatch.StartNew();
                 PartDrawingExpandStatus.ApplyFromFlattenDwgDisk(partInfoList, asmDirForDwg, assemblyModel);
+                expandDiskSw.Stop();
+                PerfTimingLog.WriteRow(
+                    "refresh_expand_disk_scan",
+                    totalMs: expandDiskSw.ElapsedMilliseconds,
+                    queueCount: partInfoList.Count);
 
                 PartDrawingStatusSanitizer.ClampDrawnWhenSiblingEngineeringDrawingMissing(partInfoList, asmDirForDwg, swApp);
 
@@ -114,12 +130,16 @@ namespace SolidWorksAddinStudy.Services
                 outcome.AssemblyPath = assemblyPath;
                 outcome.Parts = partInfoList;
                 outcome.WorkflowSummary = workflowSummary ?? string.Empty;
+                refreshSessionSw.Stop();
+                PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds);
                 return outcome;
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"PartDrawingStatusService.RefreshFromAssemblyModel: {ex}");
                 outcome.ErrorMessage = $"采集或合并失败: {ex.Message}";
+                refreshSessionSw.Stop();
+                PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: ex.Message);
                 return outcome;
             }
         }

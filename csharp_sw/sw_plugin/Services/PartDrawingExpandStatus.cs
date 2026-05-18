@@ -9,7 +9,7 @@ namespace SolidWorksAddinStudy.Services
 {
     /// <summary>
     /// 零件「展开」列：按与 <c>exportdwg</c> 相同的「钣金\{下料}」子目录检测是否已有展开 DWG（兼容旧「展开\{下料}」），
-    /// 并额外扫描 <see cref="MotherAssemblyContext.CollectMotherSideCandidateBaseDirectories"/> 所给出的母装配体侧目录。
+    /// 并额外扫描 <see cref="MotherAssemblyContext.CollectMotherSideCandidateBaseDirectories"/> 所给出的母装配体侧目录（作用域绑定 / 工作项目 / 当前装配体提示）。
     /// </summary>
     public static class PartDrawingExpandStatus
     {
@@ -17,7 +17,7 @@ namespace SolidWorksAddinStudy.Services
         /// 根据零件路径扫描磁盘，将 <see cref="PartStatusInfo.Expanded"/> 设为「已展开」或「未展开」。
         /// </summary>
         /// <param name="assemblyParentDirectory">当前 BOM 所属装配体所在目录；与导出落在母装配体侧时一致，用于检测「{文件夹}钣金\下料」。</param>
-        /// <param name="assemblyHintForMotherCandidates">用于解析会话母装配体 / 工作项目绑定等候选根目录；可与当前 BOM 装配体相同或为其上级项目中的装配体。</param>
+        /// <param name="assemblyHintForMotherCandidates">用于解析作用域母装配体 / 工作项目绑定等候选根目录；通常与当前 BOM 装配体相同。</param>
         public static void ApplyFromFlattenDwgDisk(
             IReadOnlyList<PartStatusInfo> parts,
             string? assemblyParentDirectory = null,

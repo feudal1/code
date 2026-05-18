@@ -16,6 +16,12 @@ namespace tools
         public string CncFolder { get; set; } = "CNC";
         public string EngineeringFolder { get; set; } = "工程图";
         public string SheetMetalFolder { get; set; } = "下料";
+        /// <summary>展开下料子目录：板厚（mm）≥ <see cref="SheetMetalThickMinMm"/> 时使用。</summary>
+        public string SheetMetalThickFolder { get; set; } = "厚下料";
+        /// <summary>展开下料子目录：板厚（mm）&lt; <see cref="SheetMetalThickMinMm"/> 时使用。</summary>
+        public string SheetMetalThinFolder { get; set; } = "薄下料";
+        /// <summary>厚/薄分界（mm，含本值及以上为厚下料）。默认 2.5。</summary>
+        public double SheetMetalThickMinMm { get; set; } = 2.5;
         public string SusThicknessPrefix { get; set; } = "sus";
     }
 
@@ -116,6 +122,21 @@ namespace tools
             }
 
             return thickness;
+        }
+
+        /// <summary>按板厚（mm）返回展开下料「厚/薄」子文件夹名，与 <c>exportdwg2_body</c> 输出路径一致。</summary>
+        public static string GetSheetMetalGaugeCategoryFolder(double thicknessMm)
+        {
+            var s = Get();
+            double minMm = s.SheetMetalThickMinMm;
+            if (double.IsNaN(minMm) || minMm < 0)
+            {
+                minMm = 2.5;
+            }
+
+            string thick = string.IsNullOrWhiteSpace(s.SheetMetalThickFolder) ? "厚下料" : s.SheetMetalThickFolder.Trim();
+            string thin = string.IsNullOrWhiteSpace(s.SheetMetalThinFolder) ? "薄下料" : s.SheetMetalThinFolder.Trim();
+            return thicknessMm + 1e-9 >= minMm ? thick : thin;
         }
 
         /// <summary>与 drw2dwg 一致：工程图转 DWG 时的输出目录（钣金零件不再使用「工程图\板厚」子目录）。</summary>
@@ -292,6 +313,13 @@ namespace tools
             loaded.CncFolder = NormalizeOrDefault(loaded.CncFolder, defaults.CncFolder);
             loaded.EngineeringFolder = NormalizeOrDefault(loaded.EngineeringFolder, defaults.EngineeringFolder);
             loaded.SheetMetalFolder = NormalizeOrDefault(loaded.SheetMetalFolder, defaults.SheetMetalFolder);
+            loaded.SheetMetalThickFolder = NormalizeOrDefault(loaded.SheetMetalThickFolder, defaults.SheetMetalThickFolder);
+            loaded.SheetMetalThinFolder = NormalizeOrDefault(loaded.SheetMetalThinFolder, defaults.SheetMetalThinFolder);
+            if (double.IsNaN(loaded.SheetMetalThickMinMm) || loaded.SheetMetalThickMinMm <= 0)
+            {
+                loaded.SheetMetalThickMinMm = defaults.SheetMetalThickMinMm;
+            }
+
             loaded.SusThicknessPrefix = NormalizeOrDefault(loaded.SusThicknessPrefix, defaults.SusThicknessPrefix);
             return loaded;
         }
