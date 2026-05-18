@@ -10,7 +10,7 @@ from ptools import register_command
 def blender_start_cmd():
     """启动 Blender 程序"""
     try:
-        from tools.blender_skill.blender_start import start_blender
+        from ptools.blender_skill.blender_start import start_blender
         result = start_blender()
         print(result)
     except Exception as e:
@@ -21,8 +21,9 @@ def blender_start_cmd():
 def blender_delete_all_cmd():
     """删除 Blender 场景中的所有对象"""
     try:
-        from tools.blender_skill.delete_all_objects import main
-        main()
+        from ptools.blender_skill.delete_all_objects import delete_all_objects
+        result = delete_all_objects()
+        print(result)
     except Exception as e:
         print(f"删除对象时出错：{e}")
 
@@ -31,8 +32,9 @@ def blender_delete_all_cmd():
 def blender_import_pmx_cmd():
     """导入 PMX 模型到 Blender"""
     try:
-        from tools.blender_skill.import_pmx import main
-        main()
+        from ptools.blender_skill.import_pmx import import_pmx
+        result = import_pmx()
+        print(result)
     except Exception as e:
         print(f"导入 PMX 时出错：{e}")
 
@@ -41,7 +43,8 @@ def blender_import_pmx_cmd():
 def blender_import_psk_cmd():
     """导入 PSK 模型到 Blender"""
     try:
-        from tools.blender_skill.import_psk import main
-        main()
+        from ptools.blender_skill.import_psk import import_psk
+        result = import_psk()
+        print(result)
     except Exception as e:
         print(f"导入 PSK 时出错：{e}")
