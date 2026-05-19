@@ -13,6 +13,7 @@ namespace tools
             "板厚",
             "厚度",
             "Thickness",
+            "Sheet Metal Thickness",
             "材料厚度",
             "Material Thickness",
         };

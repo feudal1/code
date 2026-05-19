@@ -37,6 +37,8 @@ namespace tools
         public string ReferencedConfiguration { get; set; } = string.Empty;
         /// <summary>与 BOM「类别」列一致（钣金件 / 钣金件展开错误 / 管件 / 组合件 / 其他），供 asm2do 批量导出时跳过非钣金打开。</summary>
         public string Category { get; set; } = string.Empty;
+        /// <summary>多实体钣金件时的实体名（Body.Name）；缩略图导出前会孤立该实体再 SaveBMP。</summary>
+        public string EntityName { get; set; } = string.Empty;
     }
 
     /// <summary>任务窗格零件列表行（与装配体 BOM 导出逻辑同源，但不经过 asm2bom 的缓存与任务窗格回调）。</summary>
@@ -79,6 +81,438 @@ namespace tools
                 MaterialCustomPropertyWrites = materialCustomPropertyWrites;
                 NonSheetMetalSortedMinDimensionMm = nonSheetMetalSortedMinDimensionMm;
             }
+        }
+
+        /// <summary>单个钣金切割清单/实体，供钣金 BOM 按实体拆行。</summary>
+        private readonly struct SheetMetalBomEntityRow
+        {
+            public string EntityName { get; }
+            public string DimensionDisplay { get; }
+            public double CutListBlankArea { get; }
+            public bool HasCutListBlankArea { get; }
+
+            public SheetMetalBomEntityRow(
+                string entityName,
+                string dimensionDisplay,
+                double cutListBlankArea,
+                bool hasCutListBlankArea)
+            {
+                EntityName = entityName ?? "";
+                DimensionDisplay = dimensionDisplay ?? "";
+                CutListBlankArea = cutListBlankArea;
+                HasCutListBlankArea = hasCutListBlankArea;
+            }
+        }
+
+        /// <summary>钣金 BOM 行名：零件名 + 实体名（与 checkk-factor / exportdwg2_body 命名习惯一致）。</summary>
+        private static string MakeSheetMetalBomDisplayName(string partName, string entityName)
+        {
+            string p = partName?.Trim() ?? "";
+            string e = entityName?.Trim() ?? "";
+            if (string.IsNullOrEmpty(e))
+            {
+                return p;
+            }
+
+            if (string.IsNullOrEmpty(p))
+            {
+                return e;
+            }
+
+            return p + " " + e;
+        }
+
+        /// <summary>实体名与切割清单项名匹配：全等、后缀、或「零件名 实体名」中空格后的实体段。</summary>
+        private static bool BodyNameMatchesCutListKey(string bodyName, string cutListKey)
+        {
+            string b = bodyName?.Trim() ?? "";
+            string k = cutListKey?.Trim() ?? "";
+            if (string.IsNullOrEmpty(b) || string.IsNullOrEmpty(k))
+            {
+                return false;
+            }
+
+            if (string.Equals(b, k, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (b.EndsWith(k, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            int lastSpace = b.LastIndexOf(' ');
+            if (lastSpace >= 0)
+            {
+                string tail = b.Substring(lastSpace + 1).Trim();
+                if (string.Equals(tail, k, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>从切割清单子特征名去掉「切割清单-」等前缀，回退为特征名。</summary>
+        private static string NormalizeCutListFeatureName(string? featureName)
+        {
+            string n = featureName?.Trim() ?? "";
+            if (n.StartsWith("切割清单-", StringComparison.Ordinal))
+            {
+                return n.Substring("切割清单-".Length).Trim();
+            }
+
+            if (n.StartsWith("Cut-List-", StringComparison.OrdinalIgnoreCase))
+            {
+                return n.Length > 9 ? n.Substring(9).Trim() : n;
+            }
+
+            return n;
+        }
+
+        private static bool BodyHasSheetMetalFeature(Body2 body)
+        {
+            object[]? features = body.GetFeatures() as object[];
+            if (features == null || features.Length == 0)
+            {
+                return false;
+            }
+
+            foreach (object featureObject in features)
+            {
+                if (featureObject is Feature feature
+                    && string.Equals(feature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private readonly struct SheetMetalCutListProps
+        {
+            public string DimensionDisplay { get; }
+            public double BlankArea { get; }
+            public bool HasBlankArea { get; }
+
+            public SheetMetalCutListProps(string dimensionDisplay, double blankArea, bool hasBlankArea)
+            {
+                DimensionDisplay = dimensionDisplay ?? "";
+                BlankArea = blankArea;
+                HasBlankArea = hasBlankArea;
+            }
+        }
+
+        /// <summary>从切割清单子项读取规格/面积，按实体名（Body.Name）建索引，不采用切割清单特征名作为 BOM 实体名。</summary>
+        private static Dictionary<string, SheetMetalCutListProps> BuildSheetMetalCutListPropsByBodyName(PartDoc part)
+        {
+            var map = new Dictionary<string, SheetMetalCutListProps>(StringComparer.OrdinalIgnoreCase);
+            Feature? cutListFolder = null;
+            Feature swFeature = (Feature)part.FirstFeature();
+            while (swFeature != null)
+            {
+                if (swFeature.GetTypeName2() == "SolidBodyFolder")
+                {
+                    cutListFolder = swFeature;
+                    break;
+                }
+
+                swFeature = (Feature)swFeature.GetNextFeature();
+            }
+
+            if (cutListFolder == null)
+            {
+                return map;
+            }
+
+            BodyFolder swBodyFolder = (BodyFolder)cutListFolder.GetSpecificFeature2();
+            try
+            {
+                swBodyFolder.SetAutomaticCutList(true);
+                swBodyFolder.SetAutomaticUpdate(true);
+            }
+            catch
+            {
+                // 忽略
+            }
+
+            Body2[]? allBodies = null;
+            try
+            {
+                object[]? partBodies = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                if (partBodies != null && partBodies.Length > 0)
+                {
+                    allBodies = new Body2[partBodies.Length];
+                    for (int i = 0; i < partBodies.Length; i++)
+                    {
+                        allBodies[i] = (Body2)partBodies[i];
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"BuildSheetMetalCutListPropsByBodyName GetBodies2: {ex.Message}");
+            }
+
+            Body2[]? folderBodies = null;
+            try
+            {
+                object[]? bodyObjs = swBodyFolder.GetBodies() as object[];
+                if (bodyObjs != null && bodyObjs.Length > 0)
+                {
+                    folderBodies = new Body2[bodyObjs.Length];
+                    for (int bi = 0; bi < bodyObjs.Length; bi++)
+                    {
+                        folderBodies[bi] = (Body2)bodyObjs[bi];
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"BuildSheetMetalCutListPropsByBodyName BodyFolder.GetBodies: {ex.Message}");
+            }
+
+            var pending = new List<(Body2? linkedBody, string dimensionStr, double blankAreaMm2, bool hasBlankArea)>();
+            int subfeatIndex = 0;
+            Feature subfeat = (Feature)cutListFolder.GetFirstSubFeature();
+            while (subfeat != null)
+            {
+                Body2? linkedBody = folderBodies != null && subfeatIndex < folderBodies.Length
+                    ? folderBodies[subfeatIndex]
+                    : null;
+                if (linkedBody == null && allBodies != null)
+                {
+                    string cutListKey = NormalizeCutListFeatureName(subfeat.Name);
+                    foreach (Body2 candidate in allBodies)
+                    {
+                        string bn = candidate.Name?.Trim() ?? "";
+                        if (string.IsNullOrEmpty(bn))
+                        {
+                            continue;
+                        }
+
+                        if (BodyNameMatchesCutListKey(bn, cutListKey)
+                            || BodyNameMatchesCutListKey(bn, subfeat.Name?.Trim() ?? ""))
+                        {
+                            linkedBody = candidate;
+                            break;
+                        }
+                    }
+                }
+
+                if (!CutListProperties.TryReadItemMeasurements(subfeat.CustomPropertyManager, out CutListItemMeasurements meas)
+                    || !meas.IsSheetMetal)
+                {
+                    subfeatIndex++;
+                    subfeat = (Feature)subfeat.GetNextSubFeature();
+                    continue;
+                }
+
+                if (linkedBody == null && allBodies != null)
+                {
+                    int smBodyIndex = 0;
+                    foreach (Body2 candidate in allBodies)
+                    {
+                        if (!BodyHasSheetMetalFeature(candidate))
+                        {
+                            continue;
+                        }
+
+                        if (smBodyIndex == subfeatIndex)
+                        {
+                            linkedBody = candidate;
+                            break;
+                        }
+
+                        smBodyIndex++;
+                    }
+                }
+
+                string dimensionStr = CutListProperties.FormatSheetMetalDimensionDisplay(meas, FormatDimension);
+                pending.Add((linkedBody, dimensionStr, meas.BlankBoundingBoxArea, meas.HasBlankBoundingBoxArea));
+
+                subfeatIndex++;
+                subfeat = (Feature)subfeat.GetNextSubFeature();
+            }
+
+            var sheetMetalBodies = new List<Body2>();
+            if (allBodies != null)
+            {
+                foreach (Body2 b in allBodies)
+                {
+                    if (BodyHasSheetMetalFeature(b))
+                    {
+                        sheetMetalBodies.Add(b);
+                    }
+                }
+            }
+
+            for (int pi = 0; pi < pending.Count; pi++)
+            {
+                (Body2? linkedBody, string dimensionStr, double blankAreaMm2, bool hasBlankArea) item = pending[pi];
+                Body2? body = item.linkedBody;
+                if (body == null && pi < sheetMetalBodies.Count)
+                {
+                    body = sheetMetalBodies[pi];
+                }
+
+                if (body == null || string.IsNullOrWhiteSpace(body.Name))
+                {
+                    continue;
+                }
+
+                map[body.Name.Trim()] = new SheetMetalCutListProps(item.dimensionStr, item.blankAreaMm2, item.hasBlankArea);
+            }
+
+            return map;
+        }
+
+        private static bool TryGetSheetMetalCutListPropsForBody(
+            string bodyName,
+            Dictionary<string, SheetMetalCutListProps> cutListByBodyName,
+            out SheetMetalCutListProps props)
+        {
+            props = default;
+            if (string.IsNullOrWhiteSpace(bodyName) || cutListByBodyName.Count == 0)
+            {
+                return false;
+            }
+
+            if (cutListByBodyName.TryGetValue(bodyName.Trim(), out props))
+            {
+                return true;
+            }
+
+            foreach (KeyValuePair<string, SheetMetalCutListProps> kvp in cutListByBodyName)
+            {
+                if (BodyNameMatchesCutListKey(bodyName, kvp.Key))
+                {
+                    props = kvp.Value;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>按实体 body 遍历（实体名 = <see cref="Body2.Name"/>），切割清单仅提供规格/面积。</summary>
+        private static List<SheetMetalBomEntityRow> EnumerateSheetMetalBomEntities(ModelDoc2 partDoc, Component2? targetComponent)
+        {
+            var rows = new List<SheetMetalBomEntityRow>();
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return rows;
+            }
+
+            TryActivateReferencedConfigurationForBomPart(partDoc, targetComponent);
+            PartDoc part = (PartDoc)partDoc;
+            Dictionary<string, SheetMetalCutListProps> cutListByBodyName = BuildSheetMetalCutListPropsByBodyName(part);
+
+            object[]? bodiesObj = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+            if (bodiesObj == null || bodiesObj.Length == 0)
+            {
+                return rows;
+            }
+
+            foreach (object bodyObj in bodiesObj)
+            {
+                if (bodyObj is not Body2 body || !BodyHasSheetMetalFeature(body))
+                {
+                    continue;
+                }
+
+                string entityName = body.Name?.Trim() ?? "";
+                if (string.IsNullOrEmpty(entityName))
+                {
+                    continue;
+                }
+
+                string dimensionStr = "";
+                double blankAreaMm2 = 0;
+                bool hasBlankArea = false;
+                if (TryGetSheetMetalCutListPropsForBody(entityName, cutListByBodyName, out SheetMetalCutListProps cutProps))
+                {
+                    dimensionStr = cutProps.DimensionDisplay;
+                    blankAreaMm2 = cutProps.BlankArea;
+                    hasBlankArea = cutProps.HasBlankArea;
+                }
+
+                rows.Add(new SheetMetalBomEntityRow(entityName, dimensionStr, blankAreaMm2, hasBlankArea));
+            }
+
+            return rows;
+        }
+
+        private static bool DwgCacheContainsSheetMetalEntity(
+            string partName,
+            string entityName,
+            Dictionary<string, bool> dwgFileCache)
+        {
+            if (dwgFileCache == null || dwgFileCache.Count == 0)
+            {
+                return false;
+            }
+
+            string[] candidates =
+            {
+                MakeSheetMetalBomDisplayName(partName, entityName),
+                $"{partName}_{entityName}",
+                $"{partName}-{entityName}",
+                partName + entityName,
+            };
+
+            foreach (string candidate in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(candidate))
+                {
+                    continue;
+                }
+
+                if (dwgFileCache.ContainsKey(candidate))
+                {
+                    return true;
+                }
+
+                string clean = candidate.Replace(" ", "").Replace("-", "").Replace("_", "");
+                if (dwgFileCache.ContainsKey(clean))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>写 Excel 时按实体覆盖单元格：零件名、规格尺寸、表面积。</summary>
+        private static string GetBomCellTextForExcelExport(
+            TableAnnotation table,
+            int bomRow,
+            int col,
+            BomColumnIndices bomCols,
+            string basePartName,
+            SheetMetalBomEntityRow entity)
+        {
+            if (col == bomCols.PartName)
+            {
+                return MakeSheetMetalBomDisplayName(basePartName, entity.EntityName);
+            }
+
+            if (bomCols.HasDimensionColumn && col == bomCols.Dimension)
+            {
+                return entity.DimensionDisplay;
+            }
+
+            if (bomCols.HasSurfaceAreaColumn && bomCols.SurfaceArea >= 0 && col == bomCols.SurfaceArea)
+            {
+                return entity.HasCutListBlankArea
+                    ? ((int)Math.Round(entity.CutListBlankArea)).ToString()
+                    : "";
+            }
+
+            return SafeGetBomCellText(table, bomRow, col);
         }
 
         /// <summary>
@@ -134,74 +568,57 @@ namespace tools
 
                 while (subfeat != null)
                 {
-                    var manger = subfeat.CustomPropertyManager;
-                    object vPropNames = null;
-                    object vPropTypes = null;
-                    object vPropValues = null;
-                    object resolved = null;
-                    object linkProp = null;
-
-                    manger.GetAll3(ref vPropNames, ref vPropTypes, ref vPropValues, ref resolved, ref linkProp);
-
-                    if (vPropValues != null && vPropNames != null)
+                    if (CutListProperties.TryReadItemMeasurements(subfeat.CustomPropertyManager, out CutListItemMeasurements meas)
+                        && meas.IsSheetMetal)
                     {
-                        string[] propValues = (string[])vPropValues;
-                        string[] propNames = (string[])vPropNames;
-
-                        for (int j = 0; j < propNames.Length; j++)
+                        if (meas.BoundingBoxLength > 0)
                         {
-                            if ((propNames[j] == "边界框长度" || propNames[j] == "Bounding Box Length") &&
-                                double.TryParse(propValues[j], out double length))
-                            {
-                                boundingBoxLength = length;
-                            }
-                            if ((propNames[j] == "边界框宽度" || propNames[j] == "Bounding Box Width") &&
-                                double.TryParse(propValues[j], out double width))
-                            {
-                                boundingBoxWidth = width;
-                            }
-                            if (IsBlankBoundingBoxAreaCutListProperty(propNames[j])
-                                && TryParseCutListNumeric(propValues[j], out double blankAreaMm2))
-                            {
-                                cutListBlankAreaSum += blankAreaMm2;
-                                hasCutListBlankAreaProp = true;
-                            }
-                            if ((propNames[j] == "钣金厚度" || propNames[j] == "Thickness") &&
-                                double.TryParse(propValues[j], out double thicknessValue))
-                            {
-                                thickness = thicknessValue;
-                                if (thicknessValue > 0.1)
-                                {
-                                    isSheetMetal = true;
+                            boundingBoxLength = meas.BoundingBoxLength;
+                        }
 
-                                    string material = "SPPC " + thickness.ToString("F2");
-                                    string materialdataname = "";
-                                    string materialConfig = targetComponent?.ReferencedConfiguration ?? "";
-                                    if (string.IsNullOrWhiteSpace(materialConfig))
-                                    {
-                                        materialConfig = "Default";
-                                    }
-                                    string materialname = part.GetMaterialPropertyName2(materialConfig, out materialdataname) ?? string.Empty;
-                                    if (string.IsNullOrWhiteSpace(materialname) && !string.Equals(materialConfig, "Default", StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        materialname = part.GetMaterialPropertyName2("Default", out materialdataname) ?? string.Empty;
-                                    }
-                                    if (IsStainlessMaterial(materialname) || IsStainlessMaterial(materialdataname))
-                                    {
-                                        material = "SUS " + thickness.ToString("F2");
-                                    }
-                                    if (allowMaterialPropertyWrite)
-                                    {
-                                        partDoc.DeleteCustomInfo2("", "材料");
-                                        bool materialResult = partDoc.AddCustomInfo2("材料", (int)swCustomInfoType_e.swCustomInfoText, material);
-                                        if (materialResult)
-                                        {
-                                            materialWrites++;
-                                        }
-                                        Console.WriteLine($"添加材料自定义信息结果: {materialResult},partname:{partLogName},material:{material}");
-                                    }
-                                }
+                        if (meas.BoundingBoxWidth > 0)
+                        {
+                            boundingBoxWidth = meas.BoundingBoxWidth;
+                        }
+
+                        if (meas.HasBlankBoundingBoxArea)
+                        {
+                            cutListBlankAreaSum += meas.BlankBoundingBoxArea;
+                            hasCutListBlankAreaProp = true;
+                        }
+
+                        thickness = meas.SheetMetalThickness;
+                        isSheetMetal = true;
+
+                        if (meas.SheetMetalThickness > 0.1 && allowMaterialPropertyWrite)
+                        {
+                            string material = "SPPC " + thickness.ToString("F2");
+                            string materialdataname = "";
+                            string materialConfig = targetComponent?.ReferencedConfiguration ?? "";
+                            if (string.IsNullOrWhiteSpace(materialConfig))
+                            {
+                                materialConfig = "Default";
                             }
+
+                            string materialname = part.GetMaterialPropertyName2(materialConfig, out materialdataname) ?? string.Empty;
+                            if (string.IsNullOrWhiteSpace(materialname) && !string.Equals(materialConfig, "Default", StringComparison.OrdinalIgnoreCase))
+                            {
+                                materialname = part.GetMaterialPropertyName2("Default", out materialdataname) ?? string.Empty;
+                            }
+
+                            if (IsStainlessMaterial(materialname) || IsStainlessMaterial(materialdataname))
+                            {
+                                material = "SUS " + thickness.ToString("F2");
+                            }
+
+                            partDoc.DeleteCustomInfo2("", "材料");
+                            bool materialResult = partDoc.AddCustomInfo2("材料", (int)swCustomInfoType_e.swCustomInfoText, material);
+                            if (materialResult)
+                            {
+                                materialWrites++;
+                            }
+
+                            Console.WriteLine($"添加材料自定义信息结果: {materialResult},partname:{partLogName},material:{material}");
                         }
                     }
 
@@ -930,7 +1347,7 @@ namespace tools
         /// </summary>
         /// <param name="swApp">SolidWorks应用</param>
         /// <param name="swModel">模型文档</param>
-        /// <param name="pardoc">导出类型：钣金件/管件/装配体/零件</param>
+        /// <param name="pardoc">导出类型：钣金件下料/钣金件工程图/钣金件(同下料)/管件/装配体/零件</param>
         /// <param name="exportExcel">是否导出并打开Excel（默认true）</param>
         /// <param name="embedThumbnailsInExcel">
         /// 为 <c>true</c> 时在写出 Excel 前会先按当前 BOM 清单向装配体目录「(缩略图)」<strong>补充缺失</strong>的 PNG（与 <see cref="TryExportBomThumbnailsFromCachedBom"/> 行为一致：已有文件跳过），再嵌入首列「缩略图」；仍无法生成的行对应格留空。
@@ -954,6 +1371,8 @@ namespace tools
                     ResetPartListCache();
                 }
                 var bomPartsForExport = new Dictionary<string, BomPartExportInfo>(StringComparer.OrdinalIgnoreCase);
+                /// <summary>钣金 BOM：SW 表仍一行/零件，写 Excel 时按实体拆多行（键为 SW BOM 行号，1 起始）。</summary>
+                var sheetMetalExcelRowExpansions = new Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>();
                 Console.WriteLine("=== 开始BOM导出 ===");
                 // 确保是装配体
                 if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
@@ -973,13 +1392,18 @@ namespace tools
 
                 string exportType = string.IsNullOrWhiteSpace(pardoc) ? "零件" : pardoc.Trim();
                 bool isAssemblyMode = string.Equals(exportType, "装配体", StringComparison.OrdinalIgnoreCase);
-                bool filterSheetMetal = string.Equals(exportType, "钣金件", StringComparison.OrdinalIgnoreCase);
+                bool filterSheetMetalBlanking = string.Equals(exportType, "钣金件下料", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(exportType, "钣金件", StringComparison.OrdinalIgnoreCase);
+                bool filterSheetMetalDrawing = string.Equals(exportType, "钣金件工程图", StringComparison.OrdinalIgnoreCase);
+                bool filterSheetMetal = filterSheetMetalBlanking || filterSheetMetalDrawing;
+                /// <summary>下料 BOM 按实体拆行；工程图 BOM 一行/零件。</summary>
+                bool sheetMetalSplitByEntity = filterSheetMetalBlanking;
                 bool filterTube = string.Equals(exportType, "管件", StringComparison.OrdinalIgnoreCase);
                 bool filterPart = string.Equals(exportType, "零件", StringComparison.OrdinalIgnoreCase);
                 bool isValidType = isAssemblyMode || filterSheetMetal || filterTube || filterPart;
                 if (!isValidType)
                 {
-                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件/管件/装配体/零件");
+                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件下料/钣金件工程图/钣金件/管件/装配体/零件");
                     return -1;
                 }
 
@@ -1207,6 +1631,7 @@ namespace tools
     
      
                     
+                            List<string> quantityAccumulationKeys = new List<string> { partname };
                             try
                             {
                                 // 优化：直接从字典中查找组件，而不是遍历所有组件
@@ -1278,10 +1703,20 @@ namespace tools
                                     }
 
                                     bool allowMaterialWrite = !taskPaneCollectionMode || writePartCustomPropertiesInTaskPaneMode;
+                                    List<SheetMetalBomEntityRow>? sheetMetalEntities = null;
+                                    if (filterSheetMetal)
+                                    {
+                                        sheetMetalEntities = EnumerateSheetMetalBomEntities(partDoc, targetComponent);
+                                    }
+
+                                    bool willSplitSheetMetalBodies = sheetMetalSplitByEntity
+                                        && sheetMetalEntities != null
+                                        && sheetMetalEntities.Count > 1;
+
                                     BomPartCategoryResolution catRes = ComputeBomStylePartCategory(
                                         partDoc,
                                         targetComponent,
-                                        allowMaterialWrite,
+                                        allowMaterialWrite && !willSplitSheetMetalBodies,
                                         partname);
                                     materialPropWriteCount += catRes.MaterialCustomPropertyWrites;
                                     string dimensionStr = catRes.DimensionDisplay;
@@ -1321,21 +1756,62 @@ namespace tools
                                         continue;
                                     }
 
-                                    string rowKey = MakeBomPartExportRowKey(partPath, partname);
-                                    if (!string.IsNullOrEmpty(rowKey) && !bomPartsForExport.ContainsKey(rowKey))
+                                    itemcount = itemcount * asmfactor;
+
+                                    if (sheetMetalSplitByEntity
+                                        && categoryStr == "钣金件"
+                                        && sheetMetalEntities != null
+                                        && sheetMetalEntities.Count > 0)
                                     {
-                                        bomPartsForExport[rowKey] = new BomPartExportInfo
+                                        sheetMetalExcelRowExpansions[i] = sheetMetalEntities;
+                                        quantityAccumulationKeys = new List<string>(sheetMetalEntities.Count);
+                                        foreach (SheetMetalBomEntityRow entityRow in sheetMetalEntities)
                                         {
-                                            PartName = partname,
-                                            PartPath = partPath,
-                                            ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? "",
-                                            Category = categoryStr
-                                        };
+                                            string displayName = MakeSheetMetalBomDisplayName(partname, entityRow.EntityName);
+                                            quantityAccumulationKeys.Add(displayName);
+
+                                            string entityRowKey = MakeBomPartExportRowKey(partPath, displayName);
+                                            if (!string.IsNullOrEmpty(entityRowKey) && !bomPartsForExport.ContainsKey(entityRowKey))
+                                            {
+                                                bomPartsForExport[entityRowKey] = new BomPartExportInfo
+                                                {
+                                                    PartName = displayName,
+                                                    PartPath = partPath,
+                                                    ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? "",
+                                                    Category = categoryStr,
+                                                    EntityName = entityRow.EntityName
+                                                };
+                                            }
+
+                                            if (!dwgExists
+                                                && DwgCacheContainsSheetMetalEntity(partname, entityRow.EntityName, dwgFileCache))
+                                            {
+                                                dwgExists = true;
+                                                swTableAnnotation.set_Text(i, bomCols.Drawn, "已出图");
+                                            }
+                                        }
                                     }
 
-                                    // 优化4: 批量设置表格文本，减少COM调用
+                                    bool hasSheetMetalEntityRows = sheetMetalSplitByEntity
+                                        && sheetMetalEntities != null
+                                        && sheetMetalEntities.Count > 0;
+                                    if (!hasSheetMetalEntityRows)
+                                    {
+                                        string rowKey = MakeBomPartExportRowKey(partPath, partname);
+                                        if (!string.IsNullOrEmpty(rowKey) && !bomPartsForExport.ContainsKey(rowKey))
+                                        {
+                                            bomPartsForExport[rowKey] = new BomPartExportInfo
+                                            {
+                                                PartName = partname,
+                                                PartPath = partPath,
+                                                ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? "",
+                                                Category = categoryStr
+                                            };
+                                        }
+                                    }
+
                                     List<(int row, int col, string text)> pendingUpdates = new List<(int, int, string)>();
-                                    
+
                                     if (bomCols.HasDimensionColumn)
                                     {
                                         pendingUpdates.Add((i, bomCols.Dimension, dimensionStr));
@@ -1350,24 +1826,21 @@ namespace tools
                                     }
 
                                     pendingUpdates.Add((i, bomCols.Category, categoryStr));
-                                
-                                    itemcount = itemcount*asmfactor;
                                     pendingUpdates.Add((i, bomCols.Qty, itemcount.ToString()));
-                                    
+
                                     if (!taskPaneCollectionMode || writePartCustomPropertiesInTaskPaneMode)
                                     {
                                         partDoc.DeleteCustomInfo2("", "数量");
-                                        // 使用字典中累加后的数量值
                                         int accumulatedCount = partCountDict.ContainsKey(partname) ? partCountDict[partname] : itemcount;
                                         bool result = partDoc.AddCustomInfo2("数量", (int)swCustomInfoType_e.swCustomInfoText, accumulatedCount.ToString());
                                         if (result)
                                         {
                                             quantityPropWriteCount++;
                                         }
+
                                         Console.WriteLine($"添加数量自定义信息结果: {result},partcount:{accumulatedCount},partname:{partname}");
                                     }
-                                    
-                                    // 批量应用表格更新
+
                                     foreach (var update in pendingUpdates)
                                     {
                                         swTableAnnotation.set_Text(update.row, update.col, update.text);
@@ -1420,12 +1893,16 @@ namespace tools
                     
                        
                     
-                            // 累加零件数量到字典
-                            if (!partCountDict.ContainsKey(partname))
+                            // 累加零件数量到字典（多钣金实体拆行时按「零件名+实体名」分别累加）
+                            foreach (string qtyKey in quantityAccumulationKeys)
                             {
-                                partCountDict[partname] = 0;
+                                if (!partCountDict.ContainsKey(qtyKey))
+                                {
+                                    partCountDict[qtyKey] = 0;
+                                }
+
+                                partCountDict[qtyKey] += itemcount;
                             }
-                            partCountDict[partname] += itemcount;
                     }
                   
             
@@ -1436,7 +1913,8 @@ namespace tools
                 string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
                 string excelFileName = asmBase + ".xlsx";
                 if (filterPart) excelFileName = asmBase + "_part.xlsx";
-                if (filterSheetMetal) excelFileName = asmBase + "_工程图.xlsx";
+                if (filterSheetMetalDrawing) excelFileName = asmBase + "_工程图.xlsx";
+                else if (filterSheetMetalBlanking) excelFileName = asmBase + "_下料.xlsx";
                 if (filterTube) excelFileName = asmBase + "_方管.xlsx";
                 if (isAssemblyMode) excelFileName = asmBase + "_asm.xlsx";
 
@@ -1465,7 +1943,18 @@ namespace tools
                     Console.WriteLine(embedThumbnailsInExcel
                         ? "=== BOM：开始写入 Excel（首列缩略图：嵌入「(缩略图)」下匹配 PNG；生成失败则该格留空）==="
                         : "=== BOM：开始写入 Excel（不含缩略图插图，仅表格）===");
-                    if (!TryWriteBomExcelFromSolidWorksTable(swTableAnnotation, bomCols, currentRowCount, excelpath, thumbDirForExcel, bomPartsForExport.Values, out string? writeErr))
+                    Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? expansionsForExcel = sheetMetalSplitByEntity && sheetMetalExcelRowExpansions.Count > 0
+                        ? sheetMetalExcelRowExpansions
+                        : null;
+                    if (!TryWriteBomExcelFromSolidWorksTable(
+                        swTableAnnotation,
+                        bomCols,
+                        currentRowCount,
+                        excelpath,
+                        thumbDirForExcel,
+                        bomPartsForExport.Values,
+                        expansionsForExcel,
+                        out string? writeErr))
                     {
                         swApp.SendMsgToUser2(
                             $"BOM 导出 Excel 失败：{writeErr ?? "未知原因"}",
@@ -1675,6 +2164,7 @@ namespace tools
             string excelPath,
             string? thumbnailDirectory,
             IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? sheetMetalRowExpansions,
             out string? failureReason)
         {
             failureReason = null;
@@ -1727,61 +2217,81 @@ namespace tools
 
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
 
+                int excelRow0 = 0;
                 for (int bomRow = 1; bomRow <= bomDataRowCount; bomRow++)
                 {
-                    int excelRow0 = bomRow;
-                    string partNameForThumb = SafeGetBomCellText(table, bomRow, bomCols.PartName).Trim().Replace("=", "");
-
-                    IRow dataRow = sheet.CreateRow(excelRow0);
-                    for (int c = 0; c < colCount; c++)
+                    string basePartName = SafeGetBomCellText(table, bomRow, bomCols.PartName).Trim().Replace("=", "");
+                    IReadOnlyList<SheetMetalBomEntityRow>? entityRows = null;
+                    if (sheetMetalRowExpansions != null)
                     {
-                        ICell dc = dataRow.CreateCell(c + 1);
-                        dc.SetCellValue(SafeGetBomCellText(table, bomRow, c));
-                        dc.CellStyle = centered;
+                        sheetMetalRowExpansions.TryGetValue(bomRow, out entityRows);
                     }
 
-                    if (string.IsNullOrWhiteSpace(thumbnailDirectory) || !Directory.Exists(thumbnailDirectory))
+                    bool expandEntities = entityRows != null && entityRows.Count > 0;
+                    int writeCount = expandEntities ? entityRows!.Count : 1;
+                    for (int entityIndex = 0; entityIndex < writeCount; entityIndex++)
                     {
-                        continue;
-                    }
+                        excelRow0++;
+                        SheetMetalBomEntityRow entityItem = expandEntities ? entityRows![entityIndex] : default;
 
-                    string? imgPath = TryPickThumbnailPathForBomRow(
-                        thumbnailDirectory,
-                        table,
-                        bomRow,
-                        bomCols,
-                        colCount,
-                        partNameForThumb,
-                        thumbNormKeyToPath,
-                        thumbnailExportFallback);
-                    if (string.IsNullOrEmpty(imgPath))
-                    {
-                        continue;
-                    }
+                        string partNameForThumb = expandEntities
+                            ? MakeSheetMetalBomDisplayName(basePartName, entityItem.EntityName)
+                            : basePartName;
 
-                    try
-                    {
-                        GetScaledThumbnailPixelSize(imgPath!, maxThumbW, maxThumbH, out int pw, out int ph);
-                        byte[] picBytes = File.ReadAllBytes(imgPath!);
-                        PictureType pt = PictureType.PNG;
-                        string ext = Path.GetExtension(imgPath!).ToLowerInvariant();
-                        if (ext == ".jpg" || ext == ".jpeg")
+                        IRow dataRow = sheet.CreateRow(excelRow0);
+                        for (int c = 0; c < colCount; c++)
                         {
-                            pt = PictureType.JPEG;
-                        }
-                        else if (ext == ".bmp")
-                        {
-                            pt = PictureType.BMP;
+                            ICell dc = dataRow.CreateCell(c + 1);
+                            string cellText = expandEntities
+                                ? GetBomCellTextForExcelExport(table, bomRow, c, bomCols, basePartName, entityItem)
+                                : SafeGetBomCellText(table, bomRow, c);
+                            dc.SetCellValue(cellText);
+                            dc.CellStyle = centered;
                         }
 
-                        int picIdx = wb.AddPicture(picBytes, pt);
-                        var anchor = new XSSFClientAnchor(0, 0, 0, 0, 0, excelRow0, 1, excelRow0 + 1);
-                        drawingPatriarch.CreatePicture(anchor, picIdx);
-                        dataRow.HeightInPoints = (float)Math.Min(96, Math.Max(54, ph * 72.0 / 96.0));
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"嵌入 BOM 行{bomRow} 缩略图失败：{ex.Message}");
+                        if (string.IsNullOrWhiteSpace(thumbnailDirectory) || !Directory.Exists(thumbnailDirectory))
+                        {
+                            continue;
+                        }
+
+                        string? imgPath = TryPickThumbnailPathForBomRow(
+                            thumbnailDirectory,
+                            table,
+                            bomRow,
+                            bomCols,
+                            colCount,
+                            partNameForThumb,
+                            thumbNormKeyToPath,
+                            thumbnailExportFallback);
+                        if (string.IsNullOrEmpty(imgPath))
+                        {
+                            continue;
+                        }
+
+                        try
+                        {
+                            GetScaledThumbnailPixelSize(imgPath!, maxThumbW, maxThumbH, out int pw, out int ph);
+                            byte[] picBytes = File.ReadAllBytes(imgPath!);
+                            PictureType pt = PictureType.PNG;
+                            string ext = Path.GetExtension(imgPath!).ToLowerInvariant();
+                            if (ext == ".jpg" || ext == ".jpeg")
+                            {
+                                pt = PictureType.JPEG;
+                            }
+                            else if (ext == ".bmp")
+                            {
+                                pt = PictureType.BMP;
+                            }
+
+                            int picIdx = wb.AddPicture(picBytes, pt);
+                            var anchor = new XSSFClientAnchor(0, 0, 0, 0, 0, excelRow0, 1, excelRow0 + 1);
+                            drawingPatriarch.CreatePicture(anchor, picIdx);
+                            dataRow.HeightInPoints = (float)Math.Min(96, Math.Max(54, ph * 72.0 / 96.0));
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"嵌入 BOM 行{bomRow} 缩略图失败：{ex.Message}");
+                        }
                     }
                 }
 
@@ -2718,6 +3228,131 @@ namespace tools
             return dr * dr + dg * dg + db * db;
         }
 
+        private sealed class BomBodyVisibilityState
+        {
+            public Body2 Body { get; set; } = null!;
+            public bool WasVisible { get; set; }
+        }
+
+        /// <summary>多实体零件：隐藏其它实体、显示目标实体，便于 SaveBMP 得到单实体缩略图。</summary>
+        private static bool TryPrepareSheetMetalEntityThumbnailView(
+            ModelDoc2 partDoc,
+            string entityName,
+            out List<BomBodyVisibilityState>? visibilityRestore)
+        {
+            visibilityRestore = null;
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return false;
+            }
+
+            string targetName = entityName.Trim();
+            if (string.IsNullOrEmpty(targetName))
+            {
+                return false;
+            }
+
+            PartDoc part = (PartDoc)partDoc;
+            object[]? bodiesObj = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+            if (bodiesObj == null || bodiesObj.Length <= 1)
+            {
+                return false;
+            }
+
+            Body2? targetBody = null;
+            var states = new List<BomBodyVisibilityState>();
+            foreach (object bodyObj in bodiesObj)
+            {
+                if (bodyObj is not Body2 body)
+                {
+                    continue;
+                }
+
+                bool wasVisible = body.Visible;
+                states.Add(new BomBodyVisibilityState { Body = body, WasVisible = wasVisible });
+                string bodyName = body.Name?.Trim() ?? "";
+                if (targetBody == null && string.Equals(bodyName, targetName, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetBody = body;
+                }
+            }
+
+            if (targetBody == null)
+            {
+                return false;
+            }
+
+            visibilityRestore = states;
+            foreach (BomBodyVisibilityState st in states)
+            {
+                if (ReferenceEquals(st.Body, targetBody) || !st.WasVisible)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    st.Body.HideBody(true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"HideBody({st.Body.Name}): {ex.Message}");
+                }
+            }
+
+            try
+            {
+                targetBody.HideBody(false);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Show target body '{targetName}': {ex.Message}");
+                return false;
+            }
+
+            try
+            {
+                partDoc.GraphicsRedraw2();
+            }
+            catch
+            {
+                // 忽略
+            }
+
+            return true;
+        }
+
+        private static void RestoreSheetMetalEntityThumbnailView(
+            ModelDoc2? partDoc,
+            List<BomBodyVisibilityState>? visibilityRestore)
+        {
+            if (partDoc == null || visibilityRestore == null || visibilityRestore.Count == 0)
+            {
+                return;
+            }
+
+            foreach (BomBodyVisibilityState st in visibilityRestore)
+            {
+                try
+                {
+                    st.Body.HideBody(!st.WasVisible);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"RestoreBodyVisibility({st.Body.Name}): {ex.Message}");
+                }
+            }
+
+            try
+            {
+                partDoc.GraphicsRedraw2();
+            }
+            catch
+            {
+                // 忽略
+            }
+        }
+
         /// <summary>已在 SW 中打开的文档（按完整路径匹配）。</summary>
         private static ModelDoc2? TryGetAlreadyOpenModelByPath(SldWorks swApp, string fullPath)
         {
@@ -2882,24 +3517,38 @@ namespace tools
                     PumpStaMessagesIfHosted();
                 }
 
+                List<BomBodyVisibilityState>? bodyVisRestore = null;
+                if (docTypeSw == (int)swDocumentTypes_e.swDocPART
+                    && !string.IsNullOrWhiteSpace(info.EntityName))
+                {
+                    TryPrepareSheetMetalEntityThumbnailView(workDoc, info.EntityName, out bodyVisRestore);
+                }
+
                 try
                 {
-                    workDoc.ViewZoomtofit2();
+                    try
+                    {
+                        workDoc.ViewZoomtofit2();
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"BOM 缩略图 ViewZoomtofit2: {ex.Message}");
+                    }
+
+                    PumpStaMessagesIfHosted();
+
+                    bool saveBmpOk = workDoc.SaveBMP(tempBmp, 0, 0);
+                    if (!saveBmpOk || !File.Exists(tempBmp))
+                    {
+                        return false;
+                    }
+
+                    return TrySaveBmpToPngArgb(tempBmp, pngOutPath);
                 }
-                catch (Exception ex)
+                finally
                 {
-                    Debug.WriteLine($"BOM 缩略图 ViewZoomtofit2: {ex.Message}");
+                    RestoreSheetMetalEntityThumbnailView(workDoc, bodyVisRestore);
                 }
-
-                PumpStaMessagesIfHosted();
-
-                bool saveBmpOk = workDoc.SaveBMP(tempBmp, 0, 0);
-                if (!saveBmpOk || !File.Exists(tempBmp))
-                {
-                    return false;
-                }
-
-                return TrySaveBmpToPngArgb(tempBmp, pngOutPath);
             }
             catch (Exception ex)
             {
@@ -3051,62 +3700,6 @@ namespace tools
             {
                 return value.ToString("F1");
             }
-        }
-
-        /// <summary>切割清单中与「边界框空白区域」面积对应的自定义属性名（中英文及括号半角变体）。</summary>
-        static private bool IsBlankBoundingBoxAreaCutListProperty(string? propName)
-        {
-            if (string.IsNullOrWhiteSpace(propName))
-            {
-                return false;
-            }
-
-            string n = propName.Trim();
-            return string.Equals(n, "(边界框区域-空白)", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(n, "（边界框区域-空白）", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(n, "边界框区域-空白", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(n, "Bounding Box Area - Blank", StringComparison.OrdinalIgnoreCase);
-        }
-
-        /// <summary>解析切割清单属性值中的数值（可能带单位或空格）。</summary>
-        static private bool TryParseCutListNumeric(string? raw, out double value)
-        {
-            value = 0;
-            if (string.IsNullOrWhiteSpace(raw))
-            {
-                return false;
-            }
-
-            string s = raw.Trim().Replace(',', '.');
-            if (double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value))
-            {
-                return true;
-            }
-
-            var token = new System.Text.StringBuilder();
-            for (int i = 0; i < s.Length; i++)
-            {
-                char c = s[i];
-                if (token.Length == 0 && (c == '-' || c == '+'))
-                {
-                    token.Append(c);
-                    continue;
-                }
-
-                if (char.IsDigit(c) || c == '.' || c == 'e' || c == 'E')
-                {
-                    token.Append(c);
-                    continue;
-                }
-
-                if (token.Length > 0)
-                {
-                    break;
-                }
-            }
-
-            string t = token.ToString();
-            return t.Length > 0 && double.TryParse(t, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
         }
 
         static private bool IsStainlessMaterial(string materialText)
