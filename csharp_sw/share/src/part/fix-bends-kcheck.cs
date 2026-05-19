@@ -38,8 +38,10 @@ public static class fix_bends_kcheck
     {
         /// <summary>勿存 <see cref="CustomBendAllowance"/> COM 引用：队列中其它任务 ModifyDefinition 后 RCW 可能失效导致 NRE。</summary>
         public SmDefaultInsteadJob(
+            string sheetMetalFeatureName,
             string topFeatureName,
             string bendNameLog,
+            double thicknessMm,
             double angleDeg,
             double bendRadiusMm,
             int cbaType,
@@ -47,8 +49,10 @@ public static class fix_bends_kcheck
             double cbaBendDeduction,
             double cbaBendAllowance)
         {
+            SheetMetalFeatureName = sheetMetalFeatureName;
             TopFeatureName = topFeatureName;
             BendNameLog = bendNameLog;
+            ThicknessMm = thicknessMm;
             AngleDeg = angleDeg;
             BendRadiusMm = bendRadiusMm;
             CbaType = cbaType;
@@ -57,8 +61,10 @@ public static class fix_bends_kcheck
             CbaBendAllowance = cbaBendAllowance;
         }
 
+        public string SheetMetalFeatureName { get; }
         public string TopFeatureName { get; }
         public string BendNameLog { get; }
+        public double ThicknessMm { get; }
         public double AngleDeg { get; }
         public double BendRadiusMm { get; }
         public int CbaType { get; }
@@ -69,28 +75,19 @@ public static class fix_bends_kcheck
 
     private sealed class OneBendJob : KcheckFixJob
     {
-        public OneBendJob(string topFeatureName, string bendNameLog)
+        public OneBendJob(string topFeatureName, string bendNameLog, double thicknessMm)
         {
             TopFeatureName = topFeatureName;
             BendNameLog = bendNameLog;
+            ThicknessMm = thicknessMm;
         }
 
         public string TopFeatureName { get; }
         public string BendNameLog { get; }
+        public double ThicknessMm { get; }
     }
 
-    /// <summary>一层子链上的折弯：类型名为 OneBend，或定义为 <see cref="OneBendFeatureData"/>（基体/斜接子链上 API 名常为 SketchBend）。</summary>
-    private static bool IsWorkshopLinearBendSub(Feature sub) =>
-        string.Equals(sub.GetTypeName(), "OneBend", StringComparison.Ordinal)
-        || string.Equals(sub.GetTypeName2(), "OneBend", StringComparison.Ordinal)
-        || FeatureDefinesOneBendData(sub);
-
-    /// <summary>顶层特征 TypeName2：在此类特征的一层 GetFirstSubFeature 链上枚举 OneBend（含绘制的折弯 SM3dBend、转换实体的 SolidToSheetMetal）。</summary>
-    private static bool IsWorkshopLinearBendParentType(string? parentTypeName2) =>
-        parentTypeName2 is "SMBaseFlange" or "SMMiteredFlange" or "SolidToSheetMetal" or "LPattern" or "EdgeFlange"
-        or "SM3dBend";
-
-    /// <summary>仅一层 GetFirstSubFeature 链（与车间特征读取相同），不递归子特征的子特征。</summary>
+    /// <summary>仅一层 GetFirstSubFeature 链（与 <see cref="checkk_factor.RunWithStats"/> 相同），不递归子特征的子特征。</summary>
     private static void ForEachLinearSubFeature(Feature top, Action<Feature> onSub)
     {
         int steps = 0;
@@ -103,10 +100,48 @@ public static class fix_bends_kcheck
         }
     }
 
+    private static string MakeBendCollectKey(string bodyName, Feature topOwner, Feature bendFeat) =>
+        $"{bodyName}\0{topOwner.Name ?? ""}\0{bendFeat.Name ?? ""}";
+
+    private static bool TryGetBodySheetMetalInfo(Body2 body, out double thicknessMm, out string sheetMetalFeatureName)
+    {
+        thicknessMm = 0;
+        sheetMetalFeatureName = string.Empty;
+        object[]? features = (object[]?)body.GetFeatures();
+        if (features == null)
+        {
+            return false;
+        }
+
+        foreach (object featureObject in features)
+        {
+            if (featureObject is not Feature feature)
+            {
+                continue;
+            }
+
+            if (!string.Equals(feature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!TryGetSheetMetalThicknessMm(feature, out thicknessMm))
+            {
+                return false;
+            }
+
+            sheetMetalFeatureName = feature.Name ?? feature.GetTypeName2() ?? "SheetMetal";
+            return true;
+        }
+
+        return false;
+    }
+
     /// <summary>单元素数组，供 lambda 内累加探测次数（不能用 ref 参数）。</summary>
     private static void TryEnqueueKcheckJobFromSubBend(
         string modelName,
         double thicknessMm,
+        string sheetMetalFeatureName,
         FixStats stats,
         List<KcheckFixJob> jobs,
         int[] bendsProbedBox,
@@ -152,8 +187,10 @@ public static class fix_bends_kcheck
                 && !PreferPerBendKcheckOverSheetMetalDefault(useDefaultProbe, angleDegProbe, bendRadiusMmProbe))
             {
                 jobs.Add(new SmDefaultInsteadJob(
+                    sheetMetalFeatureName,
                     topOwner.Name ?? string.Empty,
                     bendFeat.Name ?? string.Empty,
+                    thicknessMm,
                     angleDegProbe,
                     bendRadiusMmProbe,
                     cbaProbe.Type,
@@ -163,7 +200,10 @@ public static class fix_bends_kcheck
             }
             else
             {
-                jobs.Add(new OneBendJob(topOwner.Name ?? string.Empty, bendFeat.Name ?? string.Empty));
+                jobs.Add(new OneBendJob(
+                    topOwner.Name ?? string.Empty,
+                    bendFeat.Name ?? string.Empty,
+                    thicknessMm));
             }
         }
         catch (Exception ex)
@@ -173,71 +213,100 @@ public static class fix_bends_kcheck
         }
     }
 
-    /// <summary>与车间 <c>特征读取()</c> 相同：顶层 FirstFeature→GetNextFeature；折弯只在若干钣金父特征的一层子链上枚举。</summary>
-    private static void CollectKcheckJobsWorkshopStyleWalk(
+    /// <summary>与 <see cref="checkk_factor.RunWithStats"/> 相同：按 Body 取特征及其 SheetMetal 板厚，在其一层子链上用 <see cref="OneBendFeatureData"/> 识别折弯。</summary>
+    private static void CollectKcheckJobsLikeCheck(
         ModelDoc2 swModel,
         string modelName,
-        double thicknessMm,
         FixStats stats,
         List<KcheckFixJob> jobs,
         int[] bendsProbedBox)
     {
-        Feature? f = (Feature?)swModel.FirstFeature();
-        int topSteps = 0;
-        while (f != null && topSteps < MaxSubFeatureWalkSteps)
+        var partdoc = (PartDoc)swModel;
+        object[]? bodyObjects = (object[]?)partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false);
+        if (bodyObjects == null || bodyObjects.Length == 0)
         {
-            topSteps++;
-            string t2 = f.GetTypeName2() ?? string.Empty;
-            if (IsWorkshopLinearBendParentType(t2))
+            return;
+        }
+
+        var seenBendKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (object bodyObject in bodyObjects)
+        {
+            if (bodyObject is not Body2 body)
             {
-                ForEachLinearSubFeature(f, sub =>
-                {
-                    if (IsWorkshopLinearBendSub(sub))
-                    {
-                        TryEnqueueKcheckJobFromSubBend(modelName, thicknessMm, stats, jobs, bendsProbedBox, f, sub);
-                    }
-                });
+                continue;
             }
 
-            f = (Feature?)f.GetNextFeature();
+            if (!TryGetBodySheetMetalInfo(body, out double thicknessMm, out string sheetMetalFeatureName))
+            {
+                continue;
+            }
+
+            object[]? features = (object[]?)body.GetFeatures();
+            if (features == null || features.Length == 0)
+            {
+                continue;
+            }
+
+            string bodyName = body.Name ?? string.Empty;
+            foreach (object featureObject in features)
+            {
+                if (featureObject is not Feature swFeature)
+                {
+                    continue;
+                }
+
+                ForEachLinearSubFeature(swFeature, sub =>
+                {
+                    string key = MakeBendCollectKey(bodyName, swFeature, sub);
+                    if (!seenBendKeys.Add(key))
+                    {
+                        return;
+                    }
+
+                    TryEnqueueKcheckJobFromSubBend(
+                        modelName,
+                        thicknessMm,
+                        sheetMetalFeatureName,
+                        stats,
+                        jobs,
+                        bendsProbedBox,
+                        swFeature,
+                        sub);
+                });
+            }
         }
     }
 
-    /// <summary>执行阶段：与收集阶段相同，先在车间所列父类型的一层子链上按名称找子折弯，否则再递归子树。</summary>
+    /// <summary>执行阶段：先在父特征一层子链按名称找折弯，否则在父特征子树中递归查找。</summary>
     private static Feature? FindBendSubForOneBendJob(ModelDoc2 swModel, string topFeatureName, string bendNameLog)
     {
-        Feature? top = FindTopFeatureInPartByName(swModel, topFeatureName);
+        Feature? top = FindFeatureInPartTreeByName(swModel, topFeatureName);
         if (top == null)
         {
             return null;
         }
 
-        string t2 = top.GetTypeName2() ?? string.Empty;
-        if (IsWorkshopLinearBendParentType(t2))
+        Feature? found = null;
+        ForEachLinearSubFeature(top, sub =>
         {
-            Feature? found = null;
-            ForEachLinearSubFeature(top, sub =>
+            if (found != null)
             {
-                if (found != null)
-                {
-                    return;
-                }
+                return;
+            }
 
-                if (!string.Equals(sub.Name, bendNameLog, StringComparison.Ordinal))
-                {
-                    return;
-                }
+            if (!string.Equals(sub.Name, bendNameLog, StringComparison.Ordinal))
+            {
+                return;
+            }
 
-                if (IsWorkshopLinearBendSub(sub))
-                {
-                    found = sub;
-                }
-            });
+            if (FeatureDefinesOneBendData(sub))
+            {
+                found = sub;
+            }
+        });
 
-            return found;
-        }
-
-        return FindOneBendInTopSubtree(top, bendNameLog);
+        return found ?? FindOneBendInTopSubtree(top, bendNameLog);
     }
 
     public sealed class FixStats
@@ -248,7 +317,7 @@ public static class fix_bends_kcheck
         public int Errors { get; set; }
     }
 
-    /// <summary>修正当前零件：钣金默认仍扫顶层 SheetMetal；折弯 K 检查与车间 <c>特征读取()</c> 一致——顶层 <see cref="ModelDoc2.FirstFeature"/>/<see cref="Feature.GetNextFeature"/>，在 SMBaseFlange/SMMiteredFlange/EdgeFlange/SolidToSheetMetal/LPattern/SM3dBend（绘制的折弯/转换实体）的一层 <see cref="Feature.GetFirstSubFeature"/> 链上枚举 OneBend。</summary>
+    /// <summary>修正当前零件：钣金默认仍扫顶层 SheetMetal；折弯 K 检查与 <see cref="checkk_factor.RunWithStats"/> 一致——按 Body 特征在其一层子链上用 <see cref="OneBendFeatureData"/> 识别折弯，不限制父特征类型名。</summary>
     public static FixStats Run(SldWorks? swApp, ModelDoc2? swModel)
     {
         var stats = new FixStats();
@@ -317,45 +386,37 @@ public static class fix_bends_kcheck
             f = (Feature?)f.GetNextFeature();
         }
 
-        Feature? smAfterDefault = FindSheetMetalInPart(swModel, smKey);
-        if (smAfterDefault != null && TryGetSheetMetalThicknessMm(smAfterDefault, out double thAfterSm))
-        {
-            thicknessMm = thAfterSm;
-        }
-
-        // 先只读收集任务再逐项修改：与车间特征读取() 相同——顶层 GetNextFeature + 基体/斜接/边线/转换实体等的一层子链；不扫平板型式。
+        // 先只读收集任务再逐项修改：与 checkk_factor 相同——按 Body 板厚 + 一层子链上的 OneBendFeatureData。
         var jobs = new List<KcheckFixJob>();
         int[] bendsProbedBox = new int[1];
-        CollectKcheckJobsWorkshopStyleWalk(swModel, modelName, thicknessMm, stats, jobs, bendsProbedBox);
+        CollectKcheckJobsLikeCheck(swModel, modelName, stats, jobs, bendsProbedBox);
         int bendsProbed = bendsProbedBox[0];
 
         Console.WriteLine(
-            $"fix_bends_kcheck: 按车间特征读取路径共探测 {bendsProbed} 处折弯（一层子链：基体/边线/转换实体/SM3dBend 等上的 OneBend / OneBendFeatureData），静默 K 通过跳过 {stats.BendsSkipped}，入队待写回 {jobs.Count}。");
+            $"fix_bends_kcheck: 按 K 检查路径共探测 {bendsProbed} 处折弯（Body 特征一层子链上的 OneBendFeatureData），静默 K 通过跳过 {stats.BendsSkipped}，入队待写回 {jobs.Count}。");
 
         foreach (KcheckFixJob job in jobs)
         {
             try
             {
-                Feature? smLive = FindSheetMetalInPart(swModel, smKey);
-                if (smLive == null)
-                {
-                    stats.Errors++;
-                    Console.WriteLine($"fix_bends_kcheck: 执行阶段找不到钣金特征 ({smKey})，跳过一条任务。");
-                    continue;
-                }
-
-                if (!TryGetSheetMetalThicknessMm(smLive, out double thicknessLiveMm))
-                {
-                    stats.Errors++;
-                    Console.WriteLine(
-                        $"fix_bends_kcheck: 错误 执行阶段无法读钣金厚度，跳过任务 ({smLive.Name ?? smKey})。");
-                    continue;
-                }
-
                 if (job is SmDefaultInsteadJob smj)
                 {
+                    Feature? smLive = FindSheetMetalInPart(swModel, smj.SheetMetalFeatureName);
+                    if (smLive == null)
+                    {
+                        stats.Errors++;
+                        Console.WriteLine(
+                            $"fix_bends_kcheck: 执行阶段找不到钣金特征 ({smj.SheetMetalFeatureName})，跳过 {smj.BendNameLog}。");
+                        continue;
+                    }
+
+                    if (!TryGetSheetMetalThicknessMm(smLive, out double thicknessLiveMm))
+                    {
+                        thicknessLiveMm = smj.ThicknessMm;
+                    }
+
                     Console.WriteLine(
-                        $"fix_bends_kcheck: {smj.BendNameLog} 使用钣金默认且 K 检查不通过 → 仅按 kcheck 修正钣金「{smLive.Name}」（不改子折弯）");
+                        $"fix_bends_kcheck: {smj.BendNameLog} 使用钣金默认且 K 检查不通过 → 仅按 kcheck 修正钣金「{smLive.Name}」（板厚≈{Math.Round(thicknessLiveMm, 2)}mm，不改子折弯）");
                     if (TryFixSheetMetalInsteadOfOneBend(
                             swModel,
                             smLive,
@@ -381,7 +442,7 @@ public static class fix_bends_kcheck
                 else if (job is OneBendJob ob)
                 {
                     Feature? bendLive = FindBendSubForOneBendJob(swModel, ob.TopFeatureName, ob.BendNameLog);
-                    Feature? topLive = FindTopFeatureInPartByName(swModel, ob.TopFeatureName);
+                    Feature? topLive = FindFeatureInPartTreeByName(swModel, ob.TopFeatureName);
                     if (bendLive == null || topLive == null)
                     {
                         stats.Errors++;
@@ -392,7 +453,7 @@ public static class fix_bends_kcheck
                                  swModel,
                                  bendLive,
                                  topLive,
-                                 thicknessLiveMm,
+                                 ob.ThicknessMm,
                                  out bool changedBend))
                     {
                         if (changedBend)
@@ -520,20 +581,44 @@ public static class fix_bends_kcheck
         }
     }
 
-    /// <summary>在零件顶层链（FirstFeature / GetNextFeature）中按名称查找特征（与原先 body 顶层列表一致）。</summary>
-    private static Feature? FindTopFeatureInPartByName(ModelDoc2 swModel, string topFeatureName)
+    /// <summary>在零件特征树（FirstFeature / GetNextFeature 及子特征）中按名称查找特征。</summary>
+    private static Feature? FindFeatureInPartTreeByName(ModelDoc2 swModel, string featureName)
     {
         Feature? feat = (Feature?)swModel.FirstFeature();
         int steps = 0;
         while (feat != null && steps < MaxSubFeatureWalkSteps)
         {
             steps++;
-            if (string.Equals(feat.Name, topFeatureName, StringComparison.Ordinal))
+            Feature? found = FindFeatureInSubtreeByName(feat, featureName, ref steps);
+            if (found != null)
             {
-                return feat;
+                return found;
             }
 
             feat = (Feature?)feat.GetNextFeature();
+        }
+
+        return null;
+    }
+
+    private static Feature? FindFeatureInSubtreeByName(Feature root, string featureName, ref int steps)
+    {
+        if (string.Equals(root.Name, featureName, StringComparison.Ordinal))
+        {
+            return root;
+        }
+
+        Feature? ch = (Feature?)root.GetFirstSubFeature();
+        while (ch != null && steps < MaxSubFeatureWalkSteps)
+        {
+            steps++;
+            Feature? found = FindFeatureInSubtreeByName(ch, featureName, ref steps);
+            if (found != null)
+            {
+                return found;
+            }
+
+            ch = (Feature?)ch.GetNextSubFeature();
         }
 
         return null;

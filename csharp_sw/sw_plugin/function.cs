@@ -927,8 +927,8 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1022, "导出BOM（钣金）", "仅导出装配体中的钣金件BOM到Excel，文件名为「装配体名_工程图.xlsx」；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_sheet", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
-    private async void SheetMetal2bom()
+    [SolidWorksAddinStudy.Command(1022, "导出BOM（钣金工程图）", "仅导出装配体中的钣金件BOM到Excel（一行/零件），文件名为「装配体名_工程图.xlsx」；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_sheet_drawing", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private async void SheetMetalDrawing2bom()
     {
         try
         {
@@ -948,7 +948,7 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            await asm2bom.run(swApp, swModel, "钣金件");
+            await asm2bom.run(swApp, swModel, "钣金件工程图");
         }
         catch (OperationCanceledException)
         {
@@ -956,8 +956,42 @@ using SolidWorksAddinStudy.Services;
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"钣金 BOM 导出失败：{ex.Message}");
-            swApp?.SendMsgToUser($"钣金 BOM 导出失败：{ex.Message}");
+            Debug.WriteLine($"钣金工程图 BOM 导出失败：{ex.Message}");
+            swApp?.SendMsgToUser($"钣金工程图 BOM 导出失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1044, "导出BOM（钣金下料）", "仅导出装配体中的钣金件BOM到Excel（一行/实体，多实体零件拆行），文件名为「装配体名_下料.xlsx」；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_sheet_blanking", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private async void SheetMetalBlanking2bom()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            await asm2bom.run(swApp, swModel, "钣金件下料");
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"钣金下料 BOM 导出失败：{ex.Message}");
+            swApp?.SendMsgToUser($"钣金下料 BOM 导出失败：{ex.Message}");
         }
     }
 
