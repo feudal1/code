@@ -1,0 +1,144 @@
+"""
+游戏陪玩助手：通义 VLM 全屏看图 + DeepSeek 文本记忆/对话 + edge-tts 语音。
+
+环境变量：
+  DASHSCOPE_API_KEY  — 通义看图
+  DEEPSEEK_API_KEY   — 文本推理
+  DEEPSEEK_BASE_URL  — 可选，默认 https://api.deepseek.com
+
+在 my_python 目录下运行（或先 pip install -e my_python）：
+  python -m game_buddy loop
+  python -m game_buddy chat "现在该往哪走"
+  python -m game_buddy once
+
+在仓库根目录 E:\\code 下也可：
+  python game_buddy.py loop
+"""
+from __future__ import annotations
+
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+# 保证可 import ptools
+_MY_PYTHON = Path(__file__).resolve().parents[1]
+if str(_MY_PYTHON) not in sys.path:
+    sys.path.insert(0, str(_MY_PYTHON))
+
+import typer
+
+from game_buddy.agent import GameBuddy
+from game_buddy.env_load import load_env
+
+load_env()
+
+# Windows：UTF-8 输出 + 行缓冲，避免中文/特殊字符乱码
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
+app = typer.Typer(help="游戏陪玩助手（通义看图 + DeepSeek 文本）")
+
+
+@app.command()
+def once():
+    """截屏 → 观察 → DeepSeek 决定是否说话（单次 tick）"""
+    buddy = GameBuddy()
+    reply = buddy.tick(verbose=True)
+    if reply:
+        typer.echo(f"助手: {reply}")
+    else:
+        typer.echo("(沉默)")
+
+
+@app.command()
+def loop(
+    interval: float = typer.Option(
+        0,
+        "--interval",
+        "-i",
+        help="采样间隔秒，0 表示用 config.yaml 的 sample_interval_sec",
+    ),
+):
+    """按间隔自动 tick"""
+    buddy = GameBuddy()
+    sec = interval or float(buddy.cfg.get("sample_interval_sec", 25))
+    typer.echo(f"开始循环，间隔 {sec}s，Ctrl+C 退出")
+    typer.echo("每轮：截图 → 通义 → DeepSeek（约 10~30 秒），请稍候…")
+    n = 0
+    try:
+        while True:
+            n += 1
+            print(f"\n=== 第 {n} 轮 {datetime.now():%H:%M:%S} ===", flush=True)
+            try:
+                reply = buddy.tick(verbose=True)
+            except Exception as e:
+                print(f"[本轮失败] {e}", flush=True)
+                print("10 秒后继续下一轮…", flush=True)
+                time.sleep(10)
+                continue
+            if reply:
+                typer.echo(f"助手: {reply}")
+            print(f"等待 {sec}s…", flush=True)
+            time.sleep(sec)
+    except KeyboardInterrupt:
+        typer.echo(f"\n已停止，共完成 {n} 轮。")
+        if n == 0:
+            typer.echo("（首轮 API 约需 10~30 秒，下次请等出现「第 1 轮」日志后再 Ctrl+C）")
+        else:
+            summary = buddy.end_session()
+            typer.echo(f"局末摘要:\n{summary}")
+
+
+@app.command()
+def chat(
+    text: str = typer.Argument(..., help="你对助手说的话"),
+    no_screen: bool = typer.Option(
+        False, "--no-screen", help="不重新截屏，用上次的观察"
+    ),
+    search: bool = typer.Option(
+        False, "--search", "-s", help="强制联网搜索后再回答"
+    ),
+):
+    """玩家主动提问"""
+    buddy = GameBuddy()
+    reply = buddy.chat(
+        text,
+        refresh_screen=not no_screen,
+        verbose=True,
+        force_search=search,
+    )
+    typer.echo(reply or "(无回复)")
+
+
+@app.command("search")
+def search_cmd(
+    query: str = typer.Argument(..., help="搜索关键词"),
+):
+    """单独测试联网搜索"""
+    from game_buddy.web_search import format_results_for_llm, resolve_provider, search_web
+
+    buddy = GameBuddy()
+    cfg_prov = str(buddy.cfg.get("web_search_provider", "auto"))
+    prov = resolve_provider(cfg_prov)
+    typer.echo(f"搜索: {query} (config={cfg_prov}, 实际={prov})")
+    results = search_web(query, provider=cfg_prov)
+    typer.echo(format_results_for_llm(results))
+
+
+@app.command()
+def observe():
+    """仅通义看图，打印 JSON"""
+    buddy = GameBuddy()
+    import json
+
+    obs = buddy.observe()
+    typer.echo(json.dumps(obs, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    app()
