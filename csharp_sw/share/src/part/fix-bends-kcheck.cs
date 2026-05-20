@@ -137,6 +137,36 @@ public static class fix_bends_kcheck
         return false;
     }
 
+    private static Feature? FindSheetMetalOnBody(Body2 body, string sheetMetalFeatureName)
+    {
+        object[]? features = (object[]?)body.GetFeatures();
+        if (features == null)
+        {
+            return null;
+        }
+
+        foreach (object featureObject in features)
+        {
+            if (featureObject is not Feature feature)
+            {
+                continue;
+            }
+
+            if (!string.Equals(feature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (string.IsNullOrEmpty(sheetMetalFeatureName)
+                || string.Equals(feature.Name, sheetMetalFeatureName, StringComparison.Ordinal))
+            {
+                return feature;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>单元素数组，供 lambda 内累加探测次数（不能用 ref 参数）。</summary>
     private static void TryEnqueueKcheckJobFromSubBend(
         string modelName,
@@ -384,6 +414,43 @@ public static class fix_bends_kcheck
             }
 
             f = (Feature?)f.GetNextFeature();
+        }
+
+        // 多实体零件：body 特征树上的 SheetMetal 默认也需按各自板厚更新（零件级循环可能未覆盖）。
+        object[]? bodyObjectsForSm = (object[]?)((PartDoc)swModel).GetBodies2((int)swBodyType_e.swSolidBody, false);
+        if (bodyObjectsForSm != null)
+        {
+            foreach (object bodyObject in bodyObjectsForSm)
+            {
+                if (bodyObject is not Body2 bodyForSm)
+                {
+                    continue;
+                }
+
+                if (!TryGetBodySheetMetalInfo(bodyForSm, out double bodyThMm, out string bodySmName))
+                {
+                    continue;
+                }
+
+                Feature? smOnBody = FindSheetMetalOnBody(bodyForSm, bodySmName);
+                if (smOnBody == null)
+                {
+                    continue;
+                }
+
+                string bodySmKey = $"{bodyForSm.Name ?? ""}|{smOnBody.Name ?? bodySmName}";
+                if (!sheetMetalSeen.Add(bodySmKey))
+                {
+                    continue;
+                }
+
+                if (TryUpdateSheetMetalDefault(swModel, smOnBody, bodyThMm, out double dedBodyMm, out double tabBodyMm, null, null))
+                {
+                    stats.SheetMetalFeaturesUpdated++;
+                    Console.WriteLine(
+                        $"fix_bends_kcheck: 已更新 body 钣金默认 Type4 折弯扣除≈{dedBodyMm:F2}mm（表列板厚≈{tabBodyMm:F2}mm，body≈{Math.Round(bodyThMm, 2)}mm） ({modelName}+{bodyForSm.Name}+{smOnBody.Name})");
+                }
+            }
         }
 
         // 先只读收集任务再逐项修改：与 checkk_factor 相同——按 Body 板厚 + 一层子链上的 OneBendFeatureData。

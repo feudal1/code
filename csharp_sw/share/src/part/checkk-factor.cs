@@ -186,35 +186,114 @@ public class checkk_factor
         Line("      angle = " + angle + "°");
     }
   
-    public static bool Process_OneBend(SldWorks swApp, ModelDoc2 swModel, Feature swFeat, double thickness, List<string>? kCheckErrorSink = null)
+    private const double BendRadiusLimitMm = 6.0;
+    private const double Angle90TolDeg = 0.5;
+
+    private static bool PreferPerBendKcheckOverSheetMetalDefault(
+        bool useDefaultBendAllowance,
+        double angleDeg,
+        double bendRadiusMm) =>
+        useDefaultBendAllowance
+        && (bendRadiusMm >= BendRadiusLimitMm || Math.Abs(angleDeg - 90.0) > Angle90TolDeg);
+
+    private static bool TryGetBodySheetMetalInfo(
+        Body2 body,
+        out double thicknessMm,
+        out Feature? sheetMetalFeature)
     {
-        Debug.Print("    +" + swFeat.Name + " [" + swFeat.GetTypeName() + "]");
-
-        OneBendFeatureData swOneBend = default(OneBendFeatureData);
-        CustomBendAllowance swCustBend = default(CustomBendAllowance);
-
-        swOneBend = (OneBendFeatureData)swFeat.GetDefinition();
-        swCustBend = swOneBend.GetCustomBendAllowance(); 
-        var angle=Math.Round(swOneBend.BendAngle* 180.0 / Math.PI,2);
-
-        Console.WriteLine("    +" + swFeat.Name + " [" + swFeat.GetTypeName() + "]");
-        Debug.Print("    +" + swFeat.Name + " [" + swFeat.GetTypeName() + "]");
-        if (swCustBend != null)
+        thicknessMm = 0;
+        sheetMetalFeature = null;
+        object[]? features = (object[]?)body.GetFeatures();
+        if (features == null)
         {
-            PrintBendDebug(swCustBend, thickness, swOneBend.BendRadius * 1000.0, angle);
+            return false;
         }
 
-        bool hasError = Process_CustomBendAllowance(
+        foreach (object featureObject in features)
+        {
+            if (featureObject is not Feature feature)
+            {
+                continue;
+            }
+
+            if (!string.Equals(feature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (feature.GetDefinition() is not SheetMetalFeatureData smData || smData.Thickness <= 1e-12)
+            {
+                return false;
+            }
+
+            thicknessMm = smData.Thickness * 1000.0;
+            sheetMetalFeature = feature;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void ForEachLinearSubFeature(Feature top, Action<Feature> onSub)
+    {
+        const int maxSteps = 100_000;
+        int steps = 0;
+        Feature? sub = (Feature?)top.GetFirstSubFeature();
+        while (sub != null && steps < maxSteps)
+        {
+            steps++;
+            onSub(sub);
+            sub = (Feature?)sub.GetNextSubFeature();
+        }
+    }
+
+    /// <summary>
+    /// 检查单处折弯；使用钣金默认且约 90°、R&lt;6 时按该 body 的 SheetMetal 默认系数与 body 板厚校验（与 fix_bends_kcheck 一致）。
+    /// </summary>
+    public static bool Process_OneBend(
+        ModelDoc2 swModel,
+        Feature swFeat,
+        double thicknessMm,
+        Feature? bodySheetMetalFeature,
+        string featureNameLog,
+        List<string>? kCheckErrorSink = null)
+    {
+        Debug.Print("    +" + featureNameLog);
+
+        OneBendFeatureData swOneBend = (OneBendFeatureData)swFeat.GetDefinition();
+        double angle = Math.Round(swOneBend.BendAngle * 180.0 / Math.PI, 2);
+        double bendRadiusMm = swOneBend.BendRadius * 1000.0;
+        bool useDefault = swOneBend.UseDefaultBendAllowance;
+
+        CustomBendAllowance? swCustBend;
+        if (useDefault
+            && bodySheetMetalFeature != null
+            && !PreferPerBendKcheckOverSheetMetalDefault(useDefault, angle, bendRadiusMm)
+            && bodySheetMetalFeature.GetDefinition() is SheetMetalFeatureData smData)
+        {
+            swCustBend = smData.GetCustomBendAllowance();
+        }
+        else
+        {
+            swCustBend = swOneBend.GetCustomBendAllowance();
+        }
+
+        Console.WriteLine("    +" + featureNameLog);
+        Debug.Print("    +" + featureNameLog);
+        if (swCustBend != null)
+        {
+            PrintBendDebug(swCustBend, thicknessMm, bendRadiusMm, angle);
+        }
+
+        return Process_CustomBendAllowance(
             swModel.GetTitle(),
             swCustBend,
-            swOneBend.BendRadius * 1000.0,
-            swFeat.Name,
-            thickness,
+            bendRadiusMm,
+            featureNameLog,
+            thicknessMm,
             angle,
             quiet: false,
             kCheckErrorSink);
-        return hasError;
-
     }
 
 
@@ -243,72 +322,80 @@ public class checkk_factor
         bool hasSheetMetalBody = false;
         int bendCount = 0;
         int errorCount = 0;
+        var seenBendKeys = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (object bodyObject in bodyObjects)
         {
-            Body2 body = (Body2)bodyObject;
-            object[] features = (object[])body.GetFeatures();
+            if (bodyObject is not Body2 body)
+            {
+                continue;
+            }
+
+            if (!TryGetBodySheetMetalInfo(body, out double thicknessMm, out Feature? bodySheetMetalFeature))
+            {
+                continue;
+            }
+
+            hasSheetMetalBody = true;
+            result.IsSheetMetal = true;
+
+            if (TryGetPoint75ThicknessSuggestion(thicknessMm, out double suggestedThickness))
+            {
+                string reminder =
+                    $"板厚提醒：{modelName}+{body.Name} 当前板厚 {Math.Round(thicknessMm, 2)}mm 为整数，建议改为对应 .75 板厚（建议 {suggestedThickness:F2}mm）。";
+                Console.WriteLine(reminder);
+                result.WarningCount++;
+            }
+
+            Debug.WriteLine($"开始检查钣金 body: {modelName}+{body.Name}, 厚度: {thicknessMm}mm");
+
+            object[]? features = (object[]?)body.GetFeatures();
             if (features == null || features.Length == 0)
             {
                 continue;
             }
 
-            double thickness = 0;
-            bool isSheetMetalBody = false;
+            string bodyName = body.Name ?? string.Empty;
             foreach (object featureObject in features)
             {
-                Feature feature = (Feature)featureObject;
-                if (feature.GetTypeName2() == "SheetMetal")
+                if (featureObject is not Feature swFeature)
                 {
-                    SheetMetalFeatureData swSheetMetalData = (SheetMetalFeatureData)feature.GetDefinition();
-                    thickness = swSheetMetalData.Thickness * 1000;
-                    isSheetMetalBody = true;
-                    hasSheetMetalBody = true;
-                    result.IsSheetMetal = true;
-                    break;
+                    continue;
                 }
-            }
 
-            if (!isSheetMetalBody)
-            {
-                continue;
-            }
-
-            if (TryGetPoint75ThicknessSuggestion(thickness, out double suggestedThickness))
-            {
-                string reminder = $"板厚提醒：{modelName}+{body.Name} 当前板厚 {Math.Round(thickness, 2)}mm 为整数，建议改为对应 .75 板厚（建议 {suggestedThickness:F2}mm）。";
-                Console.WriteLine(reminder);
-                result.WarningCount++;
-           
-            }
-
-            Debug.WriteLine($"开始检查钣金 body: {modelName}+{body.Name}, 厚度: {thickness}mm");
-
-            foreach (object featureObject in features)
-            {
-                Feature swFeature = (Feature)featureObject;
-                Feature swSubFeat = (Feature)swFeature.GetFirstSubFeature();
-                while (swSubFeat != null)
+                ForEachLinearSubFeature(swFeature, swSubFeat =>
                 {
-                    // 与 fix_bends_kcheck 一致：用 GetDefinition 是否为 OneBendFeatureData 识别折弯，不依赖类型名。
                     try
                     {
                         if (swSubFeat.GetDefinition() is not OneBendFeatureData)
                         {
-                            swSubFeat = (Feature)swSubFeat.GetNextSubFeature();
-                            continue;
+                            return;
                         }
                     }
                     catch
                     {
-                        swSubFeat = (Feature)swSubFeat.GetNextSubFeature();
-                        continue;
+                        return;
+                    }
+
+                    string bendKey = $"{bodyName}\0{swFeature.Name ?? ""}\0{swSubFeat.Name ?? ""}";
+                    if (!seenBendKeys.Add(bendKey))
+                    {
+                        return;
                     }
 
                     bendCount++;
+                    string featureNameLog = string.IsNullOrEmpty(bodyName)
+                        ? $"{swFeature.Name}+{swSubFeat.Name}"
+                        : $"{bodyName}+{swFeature.Name}+{swSubFeat.Name}";
                     try
                     {
-                        bool hasError = Process_OneBend(swApp, swModel, swSubFeat, thickness, errorMessageSink);
+                        bool hasError = Process_OneBend(
+                            swModel,
+                            swSubFeat,
+                            thicknessMm,
+                            bodySheetMetalFeature,
+                            featureNameLog,
+                            errorMessageSink);
                         if (hasError)
                         {
                             errorCount++;
@@ -317,14 +404,11 @@ public class checkk_factor
                     catch (Exception ex)
                     {
                         errorCount++;
-                        string exLine = $"检查折弯特征 '{swSubFeat.Name}' 时出错: {ex.Message}";
+                        string exLine = $"检查折弯特征 '{featureNameLog}' 时出错: {ex.Message}";
                         Console.WriteLine(exLine);
                         errorMessageSink?.Add(exLine);
                     }
-                    
-                    swSubFeat = (Feature)swSubFeat.GetNextSubFeature();
-               
-                }
+                });
             }
         }
 
