@@ -145,7 +145,8 @@ namespace SolidWorksAddinStudy.Services
         }
 
         /// <summary>
-        /// 与菜单「装配体批量检查展开」(asm2check) 同源：经 asm2do 打开 BOM 中各零件并执行 checkk_factor.RunWithStats，
+        /// 与菜单「装配体批量检查展开」(asm2check) 同源：经 asm2do 打开 BOM 中各零件并执行
+        /// <see cref="checkk_factor.RunWithStats"/>（按 body 板厚；使用钣金默认时校验该 body 的 SheetMetal 默认系数），
         /// 将 K 因子错误摘要写入 PartStatusInfo.CheckError（按零件路径匹配多行 BOM）。
         /// </summary>
         private static void ApplyKCheckErrorsFromAsm2Do(SldWorks swApp, ModelDoc2 assemblyModel, List<PartStatusInfo> partInfoList)

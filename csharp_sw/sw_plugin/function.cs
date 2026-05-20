@@ -134,6 +134,132 @@ using SolidWorksAddinStudy.Services;
             swApp?.SendMsgToUser($"装配体批量导出展开失败：{ex.Message}");
         }
     }
+
+    [SolidWorksAddinStudy.Command(1045, "选中零件导出展开→剪贴板", "装配体中选中零件：导出展开 DWG 并复制到剪贴板（可在资源管理器中粘贴）", "asm_export_selected_expand_clipboard", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void AsmExportSelectedExpandToClipboard()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 asmModel = (ModelDoc2)swApp.ActiveDoc;
+            if (asmModel == null)
+            {
+                swApp.SendMsgToUser("请先打开装配体文档");
+                return;
+            }
+
+            if (asmModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体");
+                return;
+            }
+
+            string asmPath = asmModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(asmPath) || !File.Exists(asmPath))
+            {
+                swApp.SendMsgToUser("当前装配体尚未保存或磁盘上找不到文件，请先保存装配体。");
+                return;
+            }
+
+            if (!TryResolveTopologyQueryTargetPart(out ModelDoc2 targetPart, out _, out string? resolveError))
+            {
+                swApp.SendMsgToUser(resolveError ?? "请在装配体中选中目标零件（面/实体/组件）。");
+                return;
+            }
+
+            string partPath = NormalizePartPath(targetPart.GetPathName());
+            if (string.IsNullOrWhiteSpace(partPath) || !File.Exists(partPath))
+            {
+                swApp.SendMsgToUser("选中的零件尚未保存到磁盘，请先保存零件。");
+                return;
+            }
+
+            string partBaseName = Path.GetFileNameWithoutExtension(partPath);
+            string? outputBaseOverride = Path.GetDirectoryName(asmPath);
+            string baseDirForNaming = outputBaseOverride ?? string.Empty;
+            if (PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot)
+            {
+                string? motherAsmDir = TryGetMotherAssemblyFolderPath(asmModel);
+                if (!string.IsNullOrEmpty(motherAsmDir))
+                {
+                    baseDirForNaming = motherAsmDir;
+                    outputBaseOverride = motherAsmDir;
+                }
+            }
+
+            string folderName = Path.GetFileName(
+                baseDirForNaming.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            string outputRootName = string.IsNullOrWhiteSpace(folderName) ? "钣金" : $"{folderName}钣金";
+
+            int totalExported = 0;
+            string? clipboardError = null;
+            asm2do.run(
+                swApp,
+                asmModel,
+                (model, app) =>
+                {
+                    CommandCancelManager.ThrowIfCancellationRequested();
+                    string openedPath = NormalizePartPath(model.GetPathName());
+                    if (!string.Equals(openedPath, partPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return 0;
+                    }
+
+                    checkk_factor.run(app, model);
+                    fix_bends_kcheck.Run(app, model);
+                    int exported = exportdwg2_body.run(model, outputRootName, outputBaseOverride);
+                    if (exported > 0)
+                    {
+                        totalExported += exported;
+                        if (!TryCopyFilePathsToClipboard(exportdwg2_body.LastExportedPaths, out clipboardError))
+                        {
+                            Debug.WriteLine($"复制展开 DWG 到剪贴板失败: {clipboardError}");
+                        }
+                    }
+
+                    return exported;
+                },
+                new[] { partBaseName },
+                sheetMetalPartsOnly: false,
+                discardPartFileChangesOnClose: true);
+
+            if (totalExported <= 0)
+            {
+                swApp.SendMsgToUser(
+                    $"未导出展开 DWG（零件：{partBaseName}）。请确认已选中钣金件并查看输出窗口。");
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(clipboardError))
+            {
+                swApp.SendMsgToUser(
+                    $"已导出 {totalExported} 个展开 DWG，但复制到剪贴板失败：{clipboardError}");
+                return;
+            }
+
+            var names = exportdwg2_body.LastExportedPaths
+                .Select(Path.GetFileName)
+                .Where(n => !string.IsNullOrEmpty(n));
+            swApp.SendMsgToUser(
+                $"已导出 {totalExported} 个展开 DWG 并复制到剪贴板:\n{string.Join("\n", names)}");
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"选中零件导出展开到剪贴板失败：{ex.Message}");
+            swApp?.SendMsgToUser($"选中零件导出展开到剪贴板失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1002, "导出展开", "导出展开", "exportdwg", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
     private void exportdwg()
     {
@@ -495,7 +621,7 @@ using SolidWorksAddinStudy.Services;
             swApp?.SendMsgToUser($"装配体工程图创建失败：{ex.Message}");
         }
     }
-    [SolidWorksAddinStudy.Command(1009, "装配体批量检查展开", "与零件出图状态同源：刷新 BOM 并写入 K 因子检查错误列", "asm2check", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1009, "装配体批量检查展开", "与零件出图状态同源：刷新 BOM 并按 body 板厚做 K 因子检查，错误写入「错误」列", "asm2check", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void Asm2check()
     {
         try
@@ -557,6 +683,92 @@ using SolidWorksAddinStudy.Services;
         {
             Debug.WriteLine($"装配体检查展开失败：{ex.Message}");
             swApp?.SendMsgToUser($"装配体检查展开失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1046, "装配体批量修正折弯K", "与零件「修正折弯K」同源：按 body 板厚修正钣金默认与各折弯，写回各零件", "asm2fix_bends", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void Asm2FixBends()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体");
+                return;
+            }
+
+            string assemblyPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
+            {
+                swApp.SendMsgToUser("请先保存装配体后再批量修正折弯。");
+                return;
+            }
+
+            int partsTouched = 0;
+            int sheetMetalUpdated = 0;
+            int bendsUpdated = 0;
+            int errorParts = 0;
+
+            swApp.CommandInProgress = true;
+            try
+            {
+                Console.WriteLine("\n=== 装配体批量修正折弯K（按 body 板厚，写回各零件）===");
+                asm2do.run(
+                    swApp,
+                    swModel,
+                    (model, app) =>
+                    {
+                        CommandCancelManager.ThrowIfCancellationRequested();
+                        fix_bends_kcheck.FixStats stats = fix_bends_kcheck.Run(app, model);
+                        if (stats.SheetMetalFeaturesUpdated > 0 || stats.BendsUpdated > 0)
+                        {
+                            partsTouched++;
+                        }
+
+                        if (stats.Errors > 0)
+                        {
+                            errorParts++;
+                        }
+
+                        sheetMetalUpdated += stats.SheetMetalFeaturesUpdated;
+                        bendsUpdated += stats.BendsUpdated;
+                        return stats.SheetMetalFeaturesUpdated + stats.BendsUpdated;
+                    },
+                    sheetMetalPartsOnly: true,
+                    discardPartFileChangesOnClose: false);
+
+                swApp.SendMsgToUser(
+                    errorParts > 0
+                        ? $"批量修正完成：处理 {partsTouched} 个零件，钣金默认 {sheetMetalUpdated}、折弯 {bendsUpdated}；{errorParts} 个零件存在失败项（见输出窗口）。"
+                        : $"批量修正完成：处理 {partsTouched} 个零件，钣金默认 {sheetMetalUpdated}、折弯 {bendsUpdated}。");
+            }
+            finally
+            {
+                swApp.CommandInProgress = false;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"装配体批量修正折弯K失败：{ex.Message}");
+            swApp?.SendMsgToUser($"装配体批量修正折弯K失败：{ex.Message}");
         }
     }
 
@@ -1465,6 +1677,49 @@ using SolidWorksAddinStudy.Services;
         }
 
         return originalPath;
+    }
+
+    private static bool TryCopyFilePathsToClipboard(IReadOnlyList<string> paths, out string? errorMessage)
+    {
+        errorMessage = null;
+        var existing = new List<string>();
+        foreach (string path in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                continue;
+            }
+
+            string p = path.Trim();
+            if (File.Exists(p))
+            {
+                existing.Add(p);
+            }
+        }
+
+        if (existing.Count == 0)
+        {
+            errorMessage = "未找到已导出的 DWG 文件";
+            return false;
+        }
+
+        try
+        {
+            Clipboard.Clear();
+            var fileList = new System.Collections.Specialized.StringCollection();
+            foreach (string p in existing)
+            {
+                fileList.Add(p);
+            }
+
+            Clipboard.SetFileDropList(fileList);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+            return false;
+        }
     }
 
 
