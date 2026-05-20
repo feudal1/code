@@ -1,14 +1,11 @@
-"""从仓库根目录 E:\\code 启动：python game_buddy.py loop"""
+"""兼容入口：python game_buddy.py 会转发到 run_game_buddy.py（避免与本文件名冲突的包导入）。"""
 from __future__ import annotations
 
-import sys
+import runpy
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parent / "my_python"
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
-
-from game_buddy.main import app
-
 if __name__ == "__main__":
-    app()
+    runpy.run_path(
+        str(Path(__file__).resolve().with_name("run_game_buddy.py")),
+        run_name="__main__",
+    )

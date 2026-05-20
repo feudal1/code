@@ -12,7 +12,8 @@
   python -m game_buddy once
 
 在仓库根目录 E:\\code 下也可：
-  python game_buddy.py loop
+  python run_game_buddy.py loop
+  python game_buddy.py loop   # 兼容，转发到 run_game_buddy.py
 """
 from __future__ import annotations
 
