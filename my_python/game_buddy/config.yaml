@@ -1,0 +1,32 @@
+# 游戏陪玩助手
+# 环境变量：DASHSCOPE_API_KEY（通义看图）、DEEPSEEK_API_KEY（文本推理）
+
+# 改成真实游戏名，联网搜索才好用（例：重返未来1999）
+game_name: "当前游戏"
+sample_interval_sec: 25
+
+# 通义 DashScope 视觉模型
+vlm_model: "qwen-vl-plus"
+
+# DeepSeek 文本模型（OpenAI 兼容）
+llm_model: "deepseek-chat"
+# llm_base_url 也可用环境变量 DEEPSEEK_BASE_URL 覆盖
+
+screenshot_max_width: 1280
+screenshot_jpeg_quality: 85
+
+voice_enabled: true
+voice: "zh-CN-XiaoxiaoNeural"
+
+spoiler_policy: "avoid"
+proactivity: "medium"
+
+# 联网搜索
+web_search_enabled: true
+web_search_max_results: 5
+web_search_provider: auto   # auto | bocha | serper | tavily | searx | duckduckgo
+# loop 时自动联网：off=仅模型决定 | smart=每N轮游戏画面搜一次 | aggressive=每轮游戏画面都搜
+web_search_tick: smart
+web_search_interval_ticks: 4
+
+data_dir: "data"
