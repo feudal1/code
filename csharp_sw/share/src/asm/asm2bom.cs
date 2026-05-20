@@ -1,5 +1,6 @@
 //https://help.solidworks.com/2023/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ITableAnnotation_members.html
 using NPOI.SS.UserModel;
+using NPOI.SS.Util;
 using NPOI.XSSF.UserModel;
 using SolidWorks.Interop.sldworks;
 using INpoiSheet = NPOI.SS.UserModel.ISheet;
@@ -1347,7 +1348,7 @@ namespace tools
         /// </summary>
         /// <param name="swApp">SolidWorks应用</param>
         /// <param name="swModel">模型文档</param>
-        /// <param name="pardoc">导出类型：钣金件下料/钣金件工程图/钣金件(同下料)/管件/装配体/零件</param>
+        /// <param name="pardoc">导出类型：钣金件下料/钣金件工程图/钣金件(同下料)/管件/装配体/装配体层级表/零件</param>
         /// <param name="exportExcel">是否导出并打开Excel（默认true）</param>
         /// <param name="embedThumbnailsInExcel">
         /// 为 <c>true</c> 时在写出 Excel 前会先按当前 BOM 清单向装配体目录「(缩略图)」<strong>补充缺失</strong>的 PNG（与 <see cref="TryExportBomThumbnailsFromCachedBom"/> 行为一致：已有文件跳过），再嵌入首列「缩略图」；仍无法生成的行对应格留空。
@@ -1373,25 +1374,39 @@ namespace tools
                 var bomPartsForExport = new Dictionary<string, BomPartExportInfo>(StringComparer.OrdinalIgnoreCase);
                 /// <summary>钣金 BOM：SW 表仍一行/零件，写 Excel 时按实体拆多行（键为 SW BOM 行号，1 起始）。</summary>
                 var sheetMetalExcelRowExpansions = new Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>();
-                Console.WriteLine("=== 开始BOM导出 ===");
+                string exportType = string.IsNullOrWhiteSpace(pardoc) ? "零件" : pardoc.Trim();
+                bool isAssemblyMode = string.Equals(exportType, "装配体", StringComparison.OrdinalIgnoreCase);
+                bool isHierarchicalAssemblyBom = string.Equals(exportType, "装配体层级表", StringComparison.OrdinalIgnoreCase);
+
+                Console.WriteLine($"=== 开始BOM导出（{exportType}）===");
                 // 确保是装配体
                 if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
                 {
-                    Console.WriteLine("错误：当前文档不是装配体。");
+                    string msg = "错误：当前文档不是装配体。";
+                    Console.WriteLine(msg);
+                    if (isHierarchicalAssemblyBom)
+                    {
+                        swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                    }
+
                     return -1;
                 }
                 string fullPath = swModel.GetPathName();
 
                 if (string.IsNullOrEmpty(fullPath))
                 {
-                    Console.WriteLine("错误：文档尚未保存，请先保存文件。");
+                    string msg = "错误：文档尚未保存，请先保存文件。";
+                    Console.WriteLine(msg);
+                    if (isHierarchicalAssemblyBom)
+                    {
+                        swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                    }
+
                     return -1;
                 }
 
                 string assemblyDirectory = Path.GetDirectoryName(fullPath) ?? string.Empty;
 
-                string exportType = string.IsNullOrWhiteSpace(pardoc) ? "零件" : pardoc.Trim();
-                bool isAssemblyMode = string.Equals(exportType, "装配体", StringComparison.OrdinalIgnoreCase);
                 bool filterSheetMetalBlanking = string.Equals(exportType, "钣金件下料", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(exportType, "钣金件", StringComparison.OrdinalIgnoreCase);
                 bool filterSheetMetalDrawing = string.Equals(exportType, "钣金件工程图", StringComparison.OrdinalIgnoreCase);
@@ -1400,11 +1415,25 @@ namespace tools
                 bool sheetMetalSplitByEntity = filterSheetMetalBlanking;
                 bool filterTube = string.Equals(exportType, "管件", StringComparison.OrdinalIgnoreCase);
                 bool filterPart = string.Equals(exportType, "零件", StringComparison.OrdinalIgnoreCase);
-                bool isValidType = isAssemblyMode || filterSheetMetal || filterTube || filterPart;
+                bool isValidType = isAssemblyMode || isHierarchicalAssemblyBom || filterSheetMetal || filterTube || filterPart;
                 if (!isValidType)
                 {
-                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件下料/钣金件工程图/钣金件/管件/装配体/零件");
+                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件下料/钣金件工程图/钣金件/管件/装配体/装配体层级表/零件");
                     return -1;
+                }
+
+                // 装配体层级表：GetComponents(true) 仅第一级；缩略图 SaveBMP 保存 PNG。
+                if (isHierarchicalAssemblyBom)
+                {
+                    return RunHierarchicalAssemblyBomDirectExcel(
+                        swApp,
+                        swModel,
+                        fullPath,
+                        assemblyDirectory,
+                        exportExcel,
+                        embedThumbnailsInExcel,
+                        taskPaneCollectionMode,
+                        stopwatch);
                 }
 
                 // 钣金/方管 BOM 产出目录分别为模型目录下「钣金」「方管」；装配体/零件 BOM 的 DWG 预扫根与 drw2dwg 一致用「钣金」（不再拼接装配文件夹名前缀）
@@ -1432,9 +1461,14 @@ namespace tools
                 string tableTemplate;
                 int bomType;
 
-                // 使用默认的 BOM 模板路径
-                tableTemplate = "C:\\Program Files\\SOLIDWORKS Corp\\SOLIDWORKS\\lang\\chinese-simplified\\bom-standard.sldbomtbt";
-                
+                string? resolvedTemplate = ResolveBomTableTemplatePath();
+                if (string.IsNullOrEmpty(resolvedTemplate))
+                {
+                    Console.WriteLine("错误：未找到 bom-standard.sldbomtbt 模板文件。");
+                    return -1;
+                }
+
+                tableTemplate = resolvedTemplate;
                 string Configuration = swApp.GetActiveConfigurationName(swModel.GetPathName());
                 List<string> suspectedUnconvertedSheetMetalParts = new List<string>();
                 int materialPropWriteCount = 0;
@@ -1474,8 +1508,9 @@ namespace tools
                 swTableAnnotation = (TableAnnotation)swBOMAnnotation;
                 var swBOMAnnotation2 = swBOMAnnotation;
                 TryDeleteBomDescriptionColumn(swTableAnnotation, swModel);
-                // 标准模板每次插入都会带「项目号」；仅删「说明」不会去掉该项，故紧跟删除项目号列。
+
                 TryDeleteBomItemNumberColumn(swTableAnnotation, swModel);
+
                 // 在零件号列后依次插入自定义列；不再插入「单套数量」，数量直接使用 SolidWorks 模板自带的「数量」列（位于最右侧）。
                 const int afterPart = 1;
                 swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart, "规格尺寸", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
@@ -1492,6 +1527,7 @@ namespace tools
                     swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 2, "是否出图", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                     swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 3, "总数", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                 }
+
                 PumpStaMessagesIfHosted();
 
                 BomColumnIndices bomCols = ResolveBomColumnIndicesFromTitles(swTableAnnotation);
@@ -1561,8 +1597,8 @@ namespace tools
                 }
                 Console.WriteLine($"预扫描结束，DWG索引共 {dwgFileCache.Count} 条，耗时: {stopwatch.ElapsedMilliseconds}ms");
                 
-                // 正向遍历BOM表行
                 int currentRowCount = count;
+                // 正向遍历BOM表行
                 int asmfactor = 1;
                 PumpStaMessagesIfHosted();
                 for (int i = 1; i <= currentRowCount; i++)
@@ -1904,12 +1940,7 @@ namespace tools
                                 partCountDict[qtyKey] += itemcount;
                             }
                     }
-                  
-            
-                
 
-               
-                
                 string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
                 string excelFileName = asmBase + ".xlsx";
                 if (filterPart) excelFileName = asmBase + "_part.xlsx";
@@ -1925,6 +1956,7 @@ namespace tools
                     Directory.CreateDirectory(bomExcelDir);
                 }
                 string excelpath = Path.Combine(bomExcelDir, excelFileName);
+                bool bomExcelWriteOk = true;
 
                 // 只在需要导出 Excel 时保存：从 TableAnnotation 读单元格用 NPOI 写 xlsx，不调用 BomTableAnnotation.SaveAsExcel。
                 // embedThumbnailsInExcel 为 true 时：写出前先 ExportBomModelThumbnails 补充「(缩略图)」缺失 PNG（与单独命令 1036 同源），再嵌入首列。
@@ -1946,7 +1978,7 @@ namespace tools
                     Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? expansionsForExcel = sheetMetalSplitByEntity && sheetMetalExcelRowExpansions.Count > 0
                         ? sheetMetalExcelRowExpansions
                         : null;
-                    if (!TryWriteBomExcelFromSolidWorksTable(
+                    bomExcelWriteOk = TryWriteBomExcelFromSolidWorksTable(
                         swTableAnnotation,
                         bomCols,
                         currentRowCount,
@@ -1954,7 +1986,8 @@ namespace tools
                         thumbDirForExcel,
                         bomPartsForExport.Values,
                         expansionsForExcel,
-                        out string? writeErr))
+                        out string? writeErr);
+                    if (!bomExcelWriteOk)
                     {
                         swApp.SendMsgToUser2(
                             $"BOM 导出 Excel 失败：{writeErr ?? "未知原因"}",
@@ -1982,13 +2015,18 @@ namespace tools
                 }
                 
                 // 只在需要时启动 Excel 文件
-                if (exportExcel)
+                if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
                 {
                     ProcessStartInfo startInfo = new ProcessStartInfo(excelpath)
                     {
                         UseShellExecute = true
                     };
                     Process.Start(startInfo);
+                }
+
+                if (exportExcel && !bomExcelWriteOk)
+                {
+                    return -1;
                 }
 
                 if (filterSheetMetal && suspectedUnconvertedSheetMetalParts.Count > 0)
@@ -2007,6 +2045,18 @@ namespace tools
             {
                 Console.WriteLine($"发生错误：{ex.Message}");
                 Console.WriteLine(ex.StackTrace);
+                try
+                {
+                    swApp?.SendMsgToUser2(
+                        $"BOM 导出异常：{ex.Message}",
+                        (int)swMessageBoxIcon_e.swMbWarning,
+                        (int)swMessageBoxBtn_e.swMbOk);
+                }
+                catch
+                {
+                    // 忽略二次 COM 异常
+                }
+
                 return -1;
             }
             finally
@@ -2015,12 +2065,90 @@ namespace tools
             }
         }
 
+        /// <summary>字典按键名排序（忽略大小写），不用 LINQ OrderBy，避免 SW 宿主 System.MemoryExtensions 异常。</summary>
+        private static List<KeyValuePair<string, TValue>> SortDictionaryKeysIgnoreCase<TValue>(Dictionary<string, TValue> dict)
+        {
+            var list = new List<KeyValuePair<string, TValue>>(dict);
+            list.Sort((a, b) => string.Compare(a.Key, b.Key, StringComparison.OrdinalIgnoreCase));
+            return list;
+        }
+
+        /// <summary>层级 BOM 缩略图：一级 .sldasm + 二级 .sldprt，按路径去重。</summary>
+        private static List<BomPartExportInfo> CollectDistinctHierarchicalThumbnailExports(
+            IEnumerable<BomPartExportInfo> bomParts,
+            string? excludeMainAssemblyPath)
+        {
+            var result = new List<BomPartExportInfo>();
+            var seenPaths = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            string? mainAsmFull = null;
+            if (!string.IsNullOrWhiteSpace(excludeMainAssemblyPath) && File.Exists(excludeMainAssemblyPath))
+            {
+                try
+                {
+                    mainAsmFull = Path.GetFullPath(excludeMainAssemblyPath);
+                }
+                catch
+                {
+                    mainAsmFull = excludeMainAssemblyPath;
+                }
+            }
+
+            foreach (BomPartExportInfo p in bomParts)
+            {
+                string path = p.PartPath?.Trim() ?? "";
+                if (path.Length == 0)
+                {
+                    continue;
+                }
+
+                string ext = Path.GetExtension(path);
+                if (!string.Equals(ext, ".sldprt", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(ext, ".sldasm", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(mainAsmFull))
+                {
+                    try
+                    {
+                        if (string.Equals(Path.GetFullPath(path), mainAsmFull, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                    }
+                    catch
+                    {
+                        // 忽略
+                    }
+                }
+
+                if (seenPaths.ContainsKey(path))
+                {
+                    continue;
+                }
+
+                seenPaths[path] = true;
+                result.Add(p);
+            }
+
+            return result;
+        }
+
         /// <summary>
         /// 将 BOM 每一行导出为一张 PNG：文件名采用 BOM 零件名（镜像等与同名零件区分）。
         /// 优先 <see cref="TryExportBomThumbnailViaSaveBmp"/>（<c>ModelDoc2.SaveBMP(path,0,0)</c> 抓当前视区），失败再用 <see cref="ISldWorks.GetPreviewBitmapFile"/>（不打开零件）。
         /// </summary>
         /// <param name="skipExistingThumbnailFiles">为 <c>true</c> 时若目标 PNG 已存在则不再导出（缩短 BOM 导出耗时）。</param>
-        private static void ExportBomModelThumbnails(SldWorks swApp, string assemblyFullPath, IEnumerable<BomPartExportInfo> bomParts, bool skipExistingThumbnailFiles = true)
+        /// <param name="hierarchicalAssemblyMode">
+        /// 装配体层级表：仅第一级组件，用 <see cref="ModelDoc2.SaveBMP"/> 保存 PNG（不用 GetPreviewBitmapFile）。
+        /// </param>
+        private static void ExportBomModelThumbnails(
+            SldWorks swApp,
+            string assemblyFullPath,
+            IEnumerable<BomPartExportInfo> bomParts,
+            bool skipExistingThumbnailFiles = true,
+            bool hierarchicalAssemblyMode = false)
         {
             if (swApp == null || string.IsNullOrWhiteSpace(assemblyFullPath))
             {
@@ -2047,26 +2175,74 @@ namespace tools
             int ok = 0;
             int reusedExisting = 0;
             int fail = 0;
+            int index = 0;
 
-            foreach (BomPartExportInfo info in bomParts)
+            string? mainAsmPathFull = null;
+            if (hierarchicalAssemblyMode && File.Exists(assemblyFullPath))
             {
+                try
+                {
+                    mainAsmPathFull = Path.GetFullPath(assemblyFullPath);
+                }
+                catch
+                {
+                    mainAsmPathFull = assemblyFullPath;
+                }
+            }
+
+            List<BomPartExportInfo> items;
+            if (hierarchicalAssemblyMode)
+            {
+                items = CollectDistinctHierarchicalThumbnailExports(bomParts, assemblyFullPath);
+            }
+            else
+            {
+                items = bomParts is List<BomPartExportInfo> list
+                    ? list
+                    : new List<BomPartExportInfo>(bomParts);
+            }
+
+            foreach (BomPartExportInfo info in items)
+            {
+                index++;
                 string modelPath = info.PartPath?.Trim() ?? "";
-                if (!string.IsNullOrWhiteSpace(modelPath) && !File.Exists(modelPath))
+                if (string.IsNullOrWhiteSpace(modelPath) || !File.Exists(modelPath))
                 {
                     fail++;
                     PumpStaMessagesIfHosted();
                     continue;
                 }
 
-                if (!string.IsNullOrWhiteSpace(modelPath))
+                string ext = Path.GetExtension(modelPath);
+                if (hierarchicalAssemblyMode)
                 {
-                    string ext = Path.GetExtension(modelPath);
                     if (!string.Equals(ext, ".sldprt", StringComparison.OrdinalIgnoreCase)
                         && !string.Equals(ext, ".sldasm", StringComparison.OrdinalIgnoreCase))
                     {
                         PumpStaMessagesIfHosted();
                         continue;
                     }
+
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(mainAsmPathFull)
+                            && string.Equals(Path.GetFullPath(modelPath), mainAsmPathFull, StringComparison.OrdinalIgnoreCase))
+                        {
+                            fail++;
+                            PumpStaMessagesIfHosted();
+                            continue;
+                        }
+                    }
+                    catch
+                    {
+                        // 忽略路径规范化失败
+                    }
+                }
+                else if (!string.Equals(ext, ".sldprt", StringComparison.OrdinalIgnoreCase)
+                         && !string.Equals(ext, ".sldasm", StringComparison.OrdinalIgnoreCase))
+                {
+                    PumpStaMessagesIfHosted();
+                    continue;
                 }
 
                 string pngBase = SanitizeThumbnailBaseFileName(info.PartName, modelPath);
@@ -2078,10 +2254,18 @@ namespace tools
                     continue;
                 }
 
-                bool got = TryExportBomThumbnailViaSaveBmp(swApp, info, modelPath, pngPath);
-                if (!got)
+                bool got;
+                if (hierarchicalAssemblyMode)
                 {
-                    got = TryExportBomThumbnailViaPreviewBitmapFile(swApp, info, modelPath, pngPath);
+                    got = TryExportBomThumbnailViaSaveBmp(swApp, info, modelPath, pngPath);
+                }
+                else
+                {
+                    got = TryExportBomThumbnailViaSaveBmp(swApp, info, modelPath, pngPath);
+                    if (!got)
+                    {
+                        got = TryExportBomThumbnailViaPreviewBitmapFile(swApp, info, modelPath, pngPath);
+                    }
                 }
 
                 if (got)
@@ -2093,10 +2277,20 @@ namespace tools
                     fail++;
                 }
 
+                if (hierarchicalAssemblyMode && (index & 15) == 0)
+                {
+                    Console.WriteLine($"层级 BOM 缩略图进度：{index} 项（成功 {ok}，跳过/失败 {fail}）…");
+                }
+
                 PumpStaMessagesIfHosted();
             }
 
-            if (skipExistingThumbnailFiles && reusedExisting > 0)
+            if (hierarchicalAssemblyMode)
+            {
+                Console.WriteLine(
+                    $"层级 BOM 缩略图（SaveBMP；已有 PNG 跳过）：新导出 {ok}，沿用已有 {reusedExisting}，失败/跳过 {fail}，目录：{thumbDir}");
+            }
+            else if (skipExistingThumbnailFiles && reusedExisting > 0)
             {
                 Console.WriteLine($"BOM 缩略图：新导出 {ok} 个，沿用已有 {reusedExisting} 个，失败/跳过 {fail} 个，目录：{thumbDir}");
             }
@@ -2152,6 +2346,1584 @@ namespace tools
             ExportBomModelThumbnails(swApp, fullPath, parts, skipExistingThumbnailFiles: !overwriteExisting);
             Console.WriteLine("=== BOM 缩略图：导出结束 ===");
             return true;
+        }
+
+        /// <summary>与 csproj 复制到输出目录的文件名一致（<c>bom-standard.sldbomtbt</c>）。</summary>
+        public const string BomTableTemplateFileName = "bom-standard.sldbomtbt";
+
+        /// <summary>
+        /// 解析 BOM 表模板路径：优先插件/share 程序集所在输出目录（与 <c>my_a4.DRWDOT</c> 等同源，不用 SW 安装路径硬编码）。
+        /// </summary>
+        public static string? ResolveBomTableTemplatePath()
+        {
+            string? dllDir = Path.GetDirectoryName(typeof(asm2bom).Assembly.Location);
+            if (string.IsNullOrWhiteSpace(dllDir))
+            {
+                dllDir = AppContext.BaseDirectory;
+            }
+
+            string path = Path.Combine(dllDir, BomTableTemplateFileName);
+            if (File.Exists(path))
+            {
+                Console.WriteLine($"BOM 模板（插件输出目录）: {path}");
+                return path;
+            }
+
+            Console.WriteLine($"BOM 模板未找到: {path}");
+            return null;
+        }
+
+        private static Dictionary<string, Component2> BuildComponentMapForBomMatch(AssemblyDoc swAssembly)
+        {
+            var componentMap = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
+            object[]? allComponents = swAssembly.GetComponents(false) as object[];
+            if (allComponents == null)
+            {
+                return componentMap;
+            }
+
+            foreach (object compObj in allComponents)
+            {
+                if (compObj is not Component2 component)
+                {
+                    continue;
+                }
+
+                string componentName = NormalizeComponentLeafNameForBomMatch(component.Name2);
+                if (!string.IsNullOrEmpty(componentName) && !componentMap.ContainsKey(componentName))
+                {
+                    componentMap[componentName] = component;
+                }
+            }
+
+            return componentMap;
+        }
+
+        /// <summary>
+        /// 轻量读取 SW 缩进 BOM（仅项目号/零件号/数量，不做类别/规格/DWG 等重逻辑），用于层级表分组。
+        /// </summary>
+        private static bool TryBuildHierarchicalGroupsFromBomTable(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            out List<HierarchicalAssemblyBomGroup> groups,
+            out string? failureReason)
+        {
+            groups = new List<HierarchicalAssemblyBomGroup>();
+            failureReason = null;
+
+            string? template = ResolveBomTableTemplatePath();
+            if (string.IsNullOrEmpty(template))
+            {
+                failureReason = "未找到 bom-standard.sldbomtbt 模板文件。";
+                return false;
+            }
+
+            string configuration = swApp.GetActiveConfigurationName(swModel.GetPathName());
+            ModelDocExtension ext = swModel.Extension;
+            BomTableAnnotation? bomAnnotation = null;
+
+            int[][] insertCoords = { new[] { 0, 0 }, new[] { 1260, 556 } };
+            foreach (int[] xy in insertCoords)
+            {
+                try
+                {
+                    bomAnnotation = (BomTableAnnotation)ext.InsertBomTable3(
+                        template,
+                        xy[0],
+                        xy[1],
+                        (int)swBomType_e.swBomType_Indented,
+                        configuration,
+                        true,
+                        (int)swNumberingType_e.swNumberingType_Detailed,
+                        false);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"InsertBomTable3({xy[0]},{xy[1]}): {ex.Message}");
+                }
+
+                if (bomAnnotation != null)
+                {
+                    break;
+                }
+            }
+
+            if (bomAnnotation == null)
+            {
+                failureReason = $"无法插入 BOM 表（模板：{template}）。";
+                return false;
+            }
+
+            PumpStaMessagesIfHosted();
+            TableAnnotation table = (TableAnnotation)bomAnnotation;
+            int rowCount = table.RowCount;
+
+            var itemNumbersByRow = new Dictionary<int, string>();
+            CaptureBomItemNumbersByRow(table, rowCount, itemNumbersByRow);
+            TryDeleteBomDescriptionColumn(table, swModel);
+            TryDeleteBomItemNumberColumn(table, swModel);
+
+            BomColumnIndices bomCols = ResolveBomColumnIndicesFromTitles(table);
+            Dictionary<string, Component2> componentMap = BuildComponentMapForBomMatch((AssemblyDoc)swModel);
+
+            List<HierarchicalBomTableRow> tableRows = CollectHierarchicalBomTableRows(
+                table,
+                bomCols,
+                rowCount,
+                itemNumbersByRow,
+                componentMap);
+
+            groups = BuildHierarchicalAssemblyGroups(tableRows);
+            RegisterHierarchicalGroupPartsForExport(groups, componentMap, bomPartsForExport);
+            if (groups.Count == 0)
+            {
+                failureReason = "BOM 表已生成，但未解析到一级子装配体分组。";
+                return false;
+            }
+
+            Console.WriteLine($"层级 BOM：已从 SW BOM 读取 {tableRows.Count} 行 → {groups.Count} 组（模板 {template}）");
+            return true;
+        }
+
+        /// <summary>顶层 BOM 行（当前装配体第一级：零件 + 子装配体实例）。</summary>
+        private readonly struct TopLevelBomExportRow
+        {
+            public string DisplayName { get; }
+            public int Quantity { get; }
+
+            public TopLevelBomExportRow(string displayName, int quantity)
+            {
+                DisplayName = displayName ?? "";
+                Quantity = quantity;
+            }
+        }
+
+        /// <summary>当前装配体显示名（文件名无扩展名，否则用标题）。</summary>
+        private static string GetAssemblyDisplayName(ModelDoc2 swModel, string fullPath)
+        {
+            string? fromPath = string.IsNullOrWhiteSpace(fullPath)
+                ? null
+                : Path.GetFileNameWithoutExtension(fullPath);
+            if (!string.IsNullOrWhiteSpace(fromPath))
+            {
+                return fromPath.Trim();
+            }
+
+            string? title = swModel.GetTitle()?.Trim();
+            return string.IsNullOrWhiteSpace(title) ? "装配体" : title;
+        }
+
+        /// <summary>读取当前装配体第一级（<see cref="AssemblyDoc.GetComponents"/> 参数 true = 仅顶层，false 会递归全部零件）。</summary>
+        private static List<TopLevelBomExportRow> BuildTopLevelBomRowsFromTree(
+            AssemblyDoc swAssembly,
+            string mainAssemblyFullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport)
+        {
+            var result = new List<TopLevelBomExportRow>();
+            object[]? topComponents = swAssembly.GetComponents(true) as object[];
+            if (topComponents == null || topComponents.Length == 0)
+            {
+                return result;
+            }
+
+            var comps = new List<Component2>();
+            foreach (object compObj in topComponents)
+            {
+                if (compObj is Component2 comp)
+                {
+                    comps.Add(comp);
+                }
+            }
+
+            if (comps.Count > 1)
+            {
+                comps.Reverse();
+            }
+
+            var nameOrder = new List<string>();
+            var qtyByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (Component2 comp in comps)
+            {
+                string name = NormalizeComponentLeafNameForBomMatch(comp.Name2);
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                string path = comp.GetPathName()?.Trim() ?? "";
+                if (string.IsNullOrEmpty(path))
+                {
+                    continue;
+                }
+
+                string ext = Path.GetExtension(path);
+                if (!string.Equals(ext, ".sldprt", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(ext, ".sldasm", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                TryRegisterHierarchicalComponentForThumbnail(
+                    comp,
+                    name,
+                    bomPartsForExport,
+                    mainAssemblyFullPath);
+
+                if (!qtyByName.ContainsKey(name))
+                {
+                    nameOrder.Add(name);
+                }
+
+                qtyByName.TryGetValue(name, out int existingQty);
+                qtyByName[name] = existingQty + 1;
+            }
+
+            foreach (string name in nameOrder)
+            {
+                qtyByName.TryGetValue(name, out int qty);
+                result.Add(new TopLevelBomExportRow(name, qty));
+            }
+
+            Console.WriteLine($"层级 BOM：装配树顶层 {result.Count} 项（零件+子装配体）。");
+            return result;
+        }
+
+        /// <summary>插入 TopLevel BOM 表读取第一级行（失败返回 false）。</summary>
+        private static bool TryBuildTopLevelBomRowsFromBomTable(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            string assemblyDisplayName,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            out List<TopLevelBomExportRow> rows,
+            out string? failureReason)
+        {
+            rows = new List<TopLevelBomExportRow>();
+            failureReason = null;
+
+            string? template = ResolveBomTableTemplatePath();
+            if (string.IsNullOrEmpty(template))
+            {
+                failureReason = "未找到 bom-standard.sldbomtbt 模板文件。";
+                return false;
+            }
+
+            string configuration = swApp.GetActiveConfigurationName(swModel.GetPathName());
+            ModelDocExtension ext = swModel.Extension;
+            BomTableAnnotation? bomAnnotation = null;
+            int topLevelBomType = 3;
+
+            int[][] insertCoords = { new[] { 0, 0 }, new[] { 1260, 556 } };
+            foreach (int[] xy in insertCoords)
+            {
+                try
+                {
+                    bomAnnotation = (BomTableAnnotation)ext.InsertBomTable3(
+                        template,
+                        xy[0],
+                        xy[1],
+                        topLevelBomType,
+                        configuration,
+                        true,
+                        (int)swNumberingType_e.swNumberingType_Detailed,
+                        false);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"InsertBomTable3 TopLevel({xy[0]},{xy[1]}): {ex.Message}");
+                }
+
+                if (bomAnnotation != null)
+                {
+                    break;
+                }
+            }
+
+            if (bomAnnotation == null)
+            {
+                failureReason = $"无法插入 TopLevel BOM 表（模板：{template}）。";
+                return false;
+            }
+
+            PumpStaMessagesIfHosted();
+            TableAnnotation table = (TableAnnotation)bomAnnotation;
+            int rowCount = table.RowCount;
+            TryDeleteBomDescriptionColumn(table, swModel);
+            TryDeleteBomItemNumberColumn(table, swModel);
+            BomColumnIndices bomCols = ResolveBomColumnIndicesFromTitles(table);
+            Dictionary<string, Component2> componentMap = BuildComponentMapForBomMatch((AssemblyDoc)swModel);
+
+            for (int bomRow = 1; bomRow <= rowCount; bomRow++)
+            {
+                string rawPartName = SafeGetBomCellText(table, bomRow, bomCols.PartName);
+                string partName = rawPartName.Trim().Replace("=", "");
+                if (string.IsNullOrEmpty(partName) || IsLikelyBomHeaderTitleCell(partName))
+                {
+                    continue;
+                }
+
+                if (string.Equals(partName, assemblyDisplayName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                int qty = 0;
+                TryReadBomRowQuantity(table, bomCols, bomRow, out qty);
+                if (qty <= 0)
+                {
+                    qty = 1;
+                }
+
+                if (componentMap.TryGetValue(partName, out Component2? comp))
+                {
+                    TryRegisterHierarchicalComponentForThumbnail(
+                        comp,
+                        partName,
+                        bomPartsForExport,
+                        swModel.GetPathName());
+                }
+
+                rows.Add(new TopLevelBomExportRow(partName, qty));
+            }
+
+            if (rows.Count == 0)
+            {
+                failureReason = "TopLevel BOM 表无有效数据行。";
+                return false;
+            }
+
+            Console.WriteLine($"层级 BOM：已从 TopLevel BOM 读取 {rows.Count} 行。");
+            return true;
+        }
+
+        /// <summary>
+        /// 装配体层级 BOM：仅导出当前装配体第一级；合并标题行为当前装配体名称；缩略图为文档保存预览 PNG。
+        /// </summary>
+        private static int RunHierarchicalAssemblyBomDirectExcel(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            string fullPath,
+            string assemblyDirectory,
+            bool exportExcel,
+            bool embedThumbnailsInExcel,
+            bool taskPaneCollectionMode,
+            System.Diagnostics.Stopwatch stopwatch)
+        {
+            var bomPartsForExport = new Dictionary<string, BomPartExportInfo>(StringComparer.OrdinalIgnoreCase);
+            if (!taskPaneCollectionMode)
+            {
+                ResetPartListCache();
+            }
+
+            string assemblyDisplayName = GetAssemblyDisplayName(swModel, fullPath);
+
+            string outputRootName = "钣金";
+            var drawingSearchRoots = new List<string>
+            {
+                Path.Combine(assemblyDirectory, outputRootName)
+            };
+
+            Dictionary<string, bool> dwgFileCache = ScanDwgFilesForBomExport(drawingSearchRoots);
+            Console.WriteLine($"层级 BOM：DWG 预扫描「{outputRootName}」共 {dwgFileCache.Count} 条索引。");
+
+            List<TopLevelBomExportRow> topRows = BuildTopLevelBomRowsFromTree(
+                (AssemblyDoc)swModel,
+                fullPath,
+                bomPartsForExport);
+            if (topRows.Count > 0)
+            {
+                Console.WriteLine("=== 层级 BOM：数据源 = GetComponents(true) 仅第一级 ===");
+            }
+            else
+            {
+                Console.WriteLine("=== 层级 BOM：未读到第一级组件（请确认总装顶层有零件或子装配体）===");
+            }
+
+            if (topRows.Count == 0)
+            {
+                string msg = "未找到当前装配体第一级组件（请确认顶层有零件或子装配体）。";
+                Console.WriteLine(msg);
+                swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                return -1;
+            }
+
+            string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
+            string excelpath = Path.Combine(assemblyDirectory, asmBase + "_层级.xlsx");
+            bool bomExcelWriteOk = true;
+
+            if (exportExcel)
+            {
+                string thumbDirUnderAsm = Path.Combine(assemblyDirectory, BomThumbnailSubfolderName);
+                if (!taskPaneCollectionMode && embedThumbnailsInExcel)
+                {
+                    Console.WriteLine("=== 层级 BOM：缺失缩略图才 SaveBMP（「(缩略图)」已有 PNG 跳过）===");
+                    ExportBomModelThumbnails(
+                        swApp,
+                        fullPath,
+                        bomPartsForExport.Values,
+                        skipExistingThumbnailFiles: true,
+                        hierarchicalAssemblyMode: true);
+                }
+
+                string? thumbDirForExcel = taskPaneCollectionMode
+                    ? null
+                    : (embedThumbnailsInExcel ? thumbDirUnderAsm : null);
+
+                bomExcelWriteOk = TryWriteTopLevelAssemblyBomExcel(
+                    swApp,
+                    assemblyDisplayName,
+                    topRows,
+                    excelpath,
+                    thumbDirForExcel,
+                    bomPartsForExport.Values,
+                    dwgFileCache,
+                    out string? writeErr);
+
+                if (!bomExcelWriteOk)
+                {
+                    swApp.SendMsgToUser2(
+                        $"装配体层级 BOM 导出失败：{writeErr ?? "未知原因"}",
+                        (int)swMessageBoxIcon_e.swMbWarning,
+                        (int)swMessageBoxBtn_e.swMbOk);
+                }
+                else
+                {
+                    swApp.SendMsgToUser2(
+                        $"装配体层级 BOM 已导出：{excelpath}",
+                        (int)swMessageBoxIcon_e.swMbInformation,
+                        (int)swMessageBoxBtn_e.swMbOk);
+                }
+            }
+
+            if (!taskPaneCollectionMode)
+            {
+                SetLastBomParts(new List<BomPartExportInfo>(bomPartsForExport.Values), fullPath);
+                _lastTaskPaneCollection = null;
+            }
+
+            if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
+            {
+                Process.Start(new ProcessStartInfo(excelpath) { UseShellExecute = true });
+            }
+
+            Console.WriteLine($"=== 层级 BOM 导出完成，总装「{assemblyDisplayName}」顶层 {topRows.Count} 项，耗时 {stopwatch.ElapsedMilliseconds}ms ===");
+            return bomExcelWriteOk ? 0 : -1;
+        }
+
+        /// <summary>
+        /// 顶层 BOM Excel：第 1 行总装名称（合并无图）；第 2 行列名；以下 = 第一级组件 + SaveBMP PNG。
+        /// </summary>
+        private static bool TryWriteTopLevelAssemblyBomExcel(
+            SldWorks? swApp,
+            string assemblyDisplayName,
+            IReadOnlyList<TopLevelBomExportRow> topRows,
+            string excelPath,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            Dictionary<string, bool> dwgFileCache,
+            out string? failureReason)
+        {
+            failureReason = null;
+            if (topRows == null || topRows.Count == 0 || string.IsNullOrWhiteSpace(excelPath))
+            {
+                failureReason = topRows == null || topRows.Count == 0
+                    ? "无顶层 BOM 数据。"
+                    : "Excel 路径无效。";
+                return false;
+            }
+
+            try
+            {
+                string? dir = Path.GetDirectoryName(excelPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                var wb = new XSSFWorkbook();
+                INpoiSheet sheet = wb.CreateSheet("BOM");
+                sheet.SetColumnWidth(0, 16 * 256);
+                sheet.SetColumnWidth(1, 42 * 256);
+                sheet.SetColumnWidth(2, 10 * 256);
+
+                ICellStyle centered = wb.CreateCellStyle();
+                centered.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
+                centered.VerticalAlignment = NPOI.SS.UserModel.VerticalAlignment.Center;
+
+                ICellStyle titleMerged = wb.CreateCellStyle();
+                titleMerged.CloneStyleFrom(centered);
+                IFont titleFont = wb.CreateFont();
+                titleFont.IsBold = true;
+                titleMerged.SetFont(titleFont);
+
+                IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
+                const int maxThumbW = 120;
+                const int maxThumbH = 90;
+                int excelRow0 = 0;
+
+                IRow rootTitleRow = sheet.CreateRow(excelRow0);
+                ICell asmTitleCell = rootTitleRow.CreateCell(0);
+                asmTitleCell.SetCellValue(assemblyDisplayName);
+                asmTitleCell.CellStyle = titleMerged;
+                rootTitleRow.CreateCell(1).CellStyle = titleMerged;
+                rootTitleRow.CreateCell(2).CellStyle = titleMerged;
+                sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 0, 2));
+
+                excelRow0++;
+                IRow columnHeaderRow = sheet.CreateRow(excelRow0);
+                string[] headers = { "缩略图", "零件号", "数量" };
+                for (int c = 0; c < headers.Length; c++)
+                {
+                    ICell hc = columnHeaderRow.CreateCell(c);
+                    hc.SetCellValue(headers[c]);
+                    hc.CellStyle = titleMerged;
+                }
+
+                foreach (TopLevelBomExportRow row in topRows)
+                {
+                    excelRow0++;
+                    IRow dataRow = sheet.CreateRow(excelRow0);
+
+                    ICell nameCell = dataRow.CreateCell(1);
+                    nameCell.SetCellValue(row.DisplayName);
+                    nameCell.CellStyle = centered;
+
+                    string qtyText = row.Quantity > 0 ? row.Quantity.ToString() : "";
+                    bool dwgOk = dwgFileCache.ContainsKey(row.DisplayName);
+                    if (!dwgOk && !string.IsNullOrEmpty(row.DisplayName))
+                    {
+                        string cleanPartName = row.DisplayName.Replace(" ", "").Replace("-", "").Replace("_", "");
+                        dwgOk = dwgFileCache.ContainsKey(cleanPartName);
+                    }
+
+                    if (!string.IsNullOrEmpty(qtyText) && dwgOk)
+                    {
+                        qtyText += " √";
+                    }
+
+                    ICell qtyCell = dataRow.CreateCell(2);
+                    qtyCell.SetCellValue(qtyText);
+                    qtyCell.CellStyle = centered;
+
+                    TryEmbedTopLevelRowThumbnailFromSavedPng(
+                        wb,
+                        drawingPatriarch,
+                        dataRow,
+                        excelRow0,
+                        row.DisplayName,
+                        thumbnailDirectory,
+                        thumbnailExportFallback,
+                        maxThumbW,
+                        maxThumbH);
+                }
+
+                using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
+                {
+                    wb.Write(fsOut);
+                }
+
+                wb.Close();
+                Console.WriteLine($"已写入顶层 BOM Excel：{excelPath}（总装「{assemblyDisplayName}」+ {topRows.Count} 项）");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Exception root = ex;
+                while (root.InnerException != null)
+                {
+                    root = root.InnerException;
+                }
+
+                failureReason = root.Message;
+                Console.WriteLine($"写入顶层 BOM Excel 失败：{ex.Message}");
+                return false;
+            }
+        }
+
+        private static Dictionary<string, bool> ScanDwgFilesForBomExport(IEnumerable<string> drawingSearchRoots)
+        {
+            var dwgFileCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            foreach (string searchRoot in drawingSearchRoots)
+            {
+                if (!Directory.Exists(searchRoot))
+                {
+                    continue;
+                }
+
+                foreach (string dwgFile in Directory.EnumerateFiles(searchRoot, "*.dwg", SearchOption.AllDirectories))
+                {
+                    string fileNameWithoutExt = Path.GetFileNameWithoutExtension(dwgFile);
+                    dwgFileCache[fileNameWithoutExt] = true;
+                    string cleanName = fileNameWithoutExt.Replace(" ", "").Replace("-", "").Replace("_", "");
+                    dwgFileCache[cleanName] = true;
+                }
+            }
+
+            return dwgFileCache;
+        }
+
+        private static bool IsComponentSubAssembly(Component2 component, bool resolveLightweight = true)
+        {
+            string path = component.GetPathName()?.Trim() ?? "";
+            if (path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (!resolveLightweight)
+            {
+                return false;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+            return doc?.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY;
+        }
+
+        private static bool IsComponentPart(Component2 component, bool resolveLightweight = true)
+        {
+            string path = component.GetPathName()?.Trim() ?? "";
+            if (path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (!resolveLightweight)
+            {
+                return false;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+            return doc?.GetType() == (int)swDocumentTypes_e.swDocPART;
+        }
+
+        private static void TryRegisterBomPartExportFromComponent(
+            Component2 component,
+            string displayName,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport)
+        {
+            if (component == null || string.IsNullOrWhiteSpace(displayName))
+            {
+                return;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+            string partPath = doc?.GetPathName() ?? component.GetPathName() ?? "";
+            if (string.IsNullOrEmpty(partPath))
+            {
+                return;
+            }
+
+            string rowKey = MakeBomPartExportRowKey(partPath, displayName);
+            if (string.IsNullOrEmpty(rowKey) || bomPartsForExport.ContainsKey(rowKey))
+            {
+                return;
+            }
+
+            bomPartsForExport[rowKey] = new BomPartExportInfo
+            {
+                PartName = displayName,
+                PartPath = partPath,
+                ReferencedConfiguration = component.ReferencedConfiguration ?? "",
+                Category = IsComponentSubAssembly(component) ? "组合件" : "其他"
+            };
+        }
+
+        private sealed class HierarchicalGroupAccumulator
+        {
+            public int HeaderInstanceCount;
+            public readonly Dictionary<string, int> PartQtyByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            /// <summary>子零件在子装配体 <see cref="Component2.GetChildren"/> 中的出现顺序（自上而下）。</summary>
+            public readonly List<string> PartNamesInTreeOrder = new List<string>();
+        }
+
+        /// <summary>根装配体下仅顶层子装配体（<see cref="AssemblyDoc.GetComponents"/> 参数 false = 不递归进子装配体）。</summary>
+        private static List<Component2> GetTopLevelSubAssemblies(AssemblyDoc swAssembly)
+        {
+            var result = new List<Component2>();
+            object[]? topComponents = swAssembly.GetComponents(true) as object[];
+            if (topComponents == null)
+            {
+                return result;
+            }
+
+            foreach (object compObj in topComponents)
+            {
+                if (compObj is Component2 comp && IsComponentSubAssembly(comp, resolveLightweight: false))
+                {
+                    result.Add(comp);
+                }
+            }
+
+            // SW API 返回顺序常与特征树显示相反：反转后为总装配体自上而下（树顶 → Excel 靠前行）。
+            if (result.Count > 1)
+            {
+                result.Reverse();
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// 对单个子装配体实例按需读取「该级 TopLevel」：仅 <see cref="Component2.GetChildren"/> 直接子零件，不递归更深子装配体/零件树。
+        /// </summary>
+        private static void AccumulateDirectChildPartsFromSubAssembly(
+            Component2 subAsmComp,
+            HierarchicalGroupAccumulator acc,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            string? excludeMainAssemblyPath)
+        {
+            object[]? children = subAsmComp.GetChildren() as object[];
+            if (children == null)
+            {
+                return;
+            }
+
+            foreach (object childObj in children)
+            {
+                if (childObj is not Component2 childComp || !IsComponentPart(childComp, resolveLightweight: false))
+                {
+                    continue;
+                }
+
+                string partName = NormalizeComponentLeafNameForBomMatch(childComp.Name2);
+                if (string.IsNullOrWhiteSpace(partName))
+                {
+                    continue;
+                }
+
+                if (!acc.PartQtyByName.ContainsKey(partName))
+                {
+                    acc.PartNamesInTreeOrder.Add(partName);
+                }
+
+                if (!acc.PartQtyByName.TryGetValue(partName, out int existingQty))
+                {
+                    existingQty = 0;
+                }
+
+                acc.PartQtyByName[partName] = existingQty + 1;
+                TryRegisterHierarchicalComponentForThumbnail(
+                    childComp,
+                    partName,
+                    bomPartsForExport,
+                    excludeMainAssemblyPath);
+            }
+        }
+
+        /// <summary>层级表：登记一级子装配体(.sldasm)与二级零件(.sldprt)，不解析轻化。</summary>
+        private static void TryRegisterHierarchicalComponentForThumbnail(
+            Component2 component,
+            string displayName,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            string? excludeMainAssemblyPath)
+        {
+            if (component == null || string.IsNullOrWhiteSpace(displayName))
+            {
+                return;
+            }
+
+            string partPath = component.GetPathName()?.Trim() ?? "";
+            if (string.IsNullOrEmpty(partPath))
+            {
+                return;
+            }
+
+            string ext = Path.GetExtension(partPath);
+            bool isPart = string.Equals(ext, ".sldprt", StringComparison.OrdinalIgnoreCase);
+            bool isAsm = string.Equals(ext, ".sldasm", StringComparison.OrdinalIgnoreCase);
+            if (!isPart && !isAsm)
+            {
+                return;
+            }
+
+            if (isAsm && !string.IsNullOrWhiteSpace(excludeMainAssemblyPath))
+            {
+                try
+                {
+                    if (string.Equals(
+                            Path.GetFullPath(partPath),
+                            Path.GetFullPath(excludeMainAssemblyPath),
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+                }
+                catch
+                {
+                    // 忽略
+                }
+            }
+
+            string rowKey = MakeBomPartExportRowKey(partPath, displayName);
+            if (string.IsNullOrEmpty(rowKey) || bomPartsForExport.ContainsKey(rowKey))
+            {
+                return;
+            }
+
+            bomPartsForExport[rowKey] = new BomPartExportInfo
+            {
+                PartName = displayName,
+                PartPath = partPath,
+                ReferencedConfiguration = component.ReferencedConfiguration ?? "",
+                Category = isAsm ? "组合件" : "其他"
+            };
+        }
+
+        /// <summary>按顶层子装配体分组：标题为子装配体实例名+套数（同名实例累加），子行为其直接子零件（每个 Component2 实例计 1）。</summary>
+        private static List<HierarchicalAssemblyBomGroup> BuildHierarchicalAssemblyGroupsFromTree(
+            AssemblyDoc swAssembly,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            string mainAssemblyFullPath)
+        {
+            var groups = new List<HierarchicalAssemblyBomGroup>();
+            List<Component2> topSubAssemblies = GetTopLevelSubAssemblies(swAssembly);
+            if (topSubAssemblies.Count == 0)
+            {
+                Console.WriteLine("层级 BOM：顶层无子装配体（GetComponents(false)）。");
+                return groups;
+            }
+
+            Console.WriteLine($"层级 BOM：按需扫描 {topSubAssemblies.Count} 个顶层子装配体（不遍历整棵深层树）。");
+
+            var accByHeader = new Dictionary<string, HierarchicalGroupAccumulator>(StringComparer.OrdinalIgnoreCase);
+            var groupOrder = new List<string>();
+            foreach (Component2 subAsmComp in topSubAssemblies)
+            {
+                PumpStaMessagesIfHosted();
+                string headerName = NormalizeComponentLeafNameForBomMatch(subAsmComp.Name2);
+                if (string.IsNullOrWhiteSpace(headerName))
+                {
+                    continue;
+                }
+
+                if (!accByHeader.TryGetValue(headerName, out HierarchicalGroupAccumulator? acc))
+                {
+                    acc = new HierarchicalGroupAccumulator();
+                    accByHeader[headerName] = acc;
+                    groupOrder.Add(headerName);
+                    TryRegisterHierarchicalComponentForThumbnail(
+                        subAsmComp,
+                        headerName,
+                        bomPartsForExport,
+                        mainAssemblyFullPath);
+                }
+
+                acc.HeaderInstanceCount++;
+                AccumulateDirectChildPartsFromSubAssembly(
+                    subAsmComp,
+                    acc,
+                    bomPartsForExport,
+                    mainAssemblyFullPath);
+            }
+
+            int rowIndex = 0;
+            foreach (string headerName in groupOrder)
+            {
+                if (!accByHeader.TryGetValue(headerName, out HierarchicalGroupAccumulator? acc))
+                {
+                    continue;
+                }
+
+                int headerQty = acc.HeaderInstanceCount;
+                rowIndex++;
+                var headerRow = new HierarchicalBomTableRow(
+                    rowIndex,
+                    0,
+                    headerName,
+                    headerQty,
+                    (int)swDocumentTypes_e.swDocASSEMBLY);
+
+                var childRows = new List<HierarchicalBomTableRow>();
+                foreach (string partName in acc.PartNamesInTreeOrder)
+                {
+                    if (!acc.PartQtyByName.TryGetValue(partName, out int qty))
+                    {
+                        continue;
+                    }
+
+                    rowIndex++;
+                    childRows.Add(new HierarchicalBomTableRow(
+                        rowIndex,
+                        1,
+                        partName,
+                        qty,
+                        (int)swDocumentTypes_e.swDocPART));
+                }
+
+                groups.Add(new HierarchicalAssemblyBomGroup(headerRow, childRows));
+                Console.WriteLine($"层级 BOM 组：{headerName} ×{headerQty}套，零件 {childRows.Count} 行");
+            }
+
+            return groups;
+        }
+
+        private static void CaptureBomItemNumbersByRow(
+            TableAnnotation table,
+            int bomDataRowCount,
+            Dictionary<int, string> itemNumbersByRow)
+        {
+            itemNumbersByRow.Clear();
+            int itemCol = FindItemNumberColumnIndex0Based(table);
+            if (itemCol < 0)
+            {
+                Console.WriteLine("提示：层级 BOM 未找到「项目号」列，将按零件名列前导空格推断缩进。");
+                return;
+            }
+
+            for (int bomRow = 1; bomRow <= bomDataRowCount; bomRow++)
+            {
+                itemNumbersByRow[bomRow] = SafeGetBomCellText(table, bomRow, itemCol).Trim();
+            }
+        }
+
+        /// <summary>由项目号「1 / 1.1 / 1.1.2」得到缩进层级（点数）。</summary>
+        private static int GetBomItemIndentLevel(string? itemNumber, string? partNameFallback)
+        {
+            if (!string.IsNullOrWhiteSpace(itemNumber))
+            {
+                string s = itemNumber.Trim();
+                int dots = 0;
+                foreach (char c in s)
+                {
+                    if (c == '.')
+                    {
+                        dots++;
+                    }
+                }
+
+                return dots;
+            }
+
+            if (string.IsNullOrEmpty(partNameFallback))
+            {
+                return -1;
+            }
+
+            int leadingSpaces = 0;
+            foreach (char c in partNameFallback)
+            {
+                if (c == ' ')
+                {
+                    leadingSpaces++;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            return leadingSpaces > 0 ? Math.Max(0, leadingSpaces / 2) : 0;
+        }
+
+        private static bool TryReadBomRowQuantity(TableAnnotation table, BomColumnIndices bomCols, int bomRow, out int quantity)
+        {
+            quantity = 0;
+            string itemCountText = SafeGetBomCellText(table, bomRow, bomCols.Qty).Trim();
+            if (string.IsNullOrEmpty(itemCountText) && bomCols.QtyFallbackRead >= 0)
+            {
+                itemCountText = SafeGetBomCellText(table, bomRow, bomCols.QtyFallbackRead).Trim();
+            }
+
+            if (string.IsNullOrEmpty(itemCountText))
+            {
+                return false;
+            }
+
+            return int.TryParse(itemCountText, out quantity);
+        }
+
+        private static int ResolveBomRowDocType(string partName, Dictionary<string, Component2> componentMap)
+        {
+            if (!componentMap.TryGetValue(partName, out Component2? comp) || comp == null)
+            {
+                return -1;
+            }
+
+            TryResolveLightweightComponentForBomFilter(comp);
+
+            string compPath = comp.GetPathName()?.Trim() ?? "";
+            if (compPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return (int)swDocumentTypes_e.swDocASSEMBLY;
+            }
+
+            if (compPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+            {
+                return (int)swDocumentTypes_e.swDocPART;
+            }
+
+            ModelDoc2? doc = comp.GetModelDoc2() as ModelDoc2;
+            return doc?.GetType() ?? -1;
+        }
+
+        private static List<HierarchicalBomTableRow> CollectHierarchicalBomTableRows(
+            TableAnnotation table,
+            BomColumnIndices bomCols,
+            int bomDataRowCount,
+            Dictionary<int, string> itemNumbersByRow,
+            Dictionary<string, Component2> componentMap)
+        {
+            var rows = new List<HierarchicalBomTableRow>();
+            for (int bomRow = 1; bomRow <= bomDataRowCount; bomRow++)
+            {
+                string rawPartName = SafeGetBomCellText(table, bomRow, bomCols.PartName);
+                string partName = rawPartName.Trim().Replace("=", "");
+                if (string.IsNullOrEmpty(partName) || IsLikelyBomHeaderTitleCell(partName))
+                {
+                    continue;
+                }
+
+                itemNumbersByRow.TryGetValue(bomRow, out string? itemNo);
+                int indent = GetBomItemIndentLevel(itemNo, rawPartName);
+                if (indent < 0)
+                {
+                    continue;
+                }
+
+                int qty = 0;
+                TryReadBomRowQuantity(table, bomCols, bomRow, out qty);
+                int docType = ResolveBomRowDocType(partName, componentMap);
+
+                rows.Add(new HierarchicalBomTableRow(bomRow, indent, partName, qty, docType));
+            }
+
+            return rows;
+        }
+
+        /// <summary>仅为最终 Excel 分组行登记缩略图路径（按需，不扫描整张 BOM 表所有行）。</summary>
+        private static void RegisterHierarchicalGroupPartsForExport(
+            IReadOnlyList<HierarchicalAssemblyBomGroup> groups,
+            Dictionary<string, Component2> componentMap,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport)
+        {
+            if (groups == null || groups.Count == 0)
+            {
+                return;
+            }
+
+            int partRows = 0;
+            foreach (HierarchicalAssemblyBomGroup group in groups)
+            {
+                if (componentMap.TryGetValue(group.Header.PartName, out Component2? headerComp))
+                {
+                    TryRegisterHierarchicalComponentForThumbnail(
+                        headerComp,
+                        group.Header.PartName,
+                        bomPartsForExport,
+                        null);
+                }
+
+                foreach (HierarchicalBomTableRow child in group.ChildParts)
+                {
+                    partRows++;
+                    if (componentMap.TryGetValue(child.PartName, out Component2? partComp))
+                    {
+                        TryRegisterHierarchicalComponentForThumbnail(partComp, child.PartName, bomPartsForExport, null);
+                    }
+                }
+            }
+
+            Console.WriteLine($"层级 BOM：登记缩略图 {bomPartsForExport.Count} 项（{groups.Count} 个一级子装配体 + {partRows} 个二级零件）。");
+        }
+
+        /// <summary>装配体层级 BOM 导出行（缩进 BOM + 项目号层级）。</summary>
+        private readonly struct HierarchicalBomTableRow
+        {
+            public int BomRowIndex { get; }
+            public int IndentLevel { get; }
+            public string PartName { get; }
+            public int Quantity { get; }
+            public int DocType { get; }
+
+            public HierarchicalBomTableRow(int bomRowIndex, int indentLevel, string partName, int quantity, int docType)
+            {
+                BomRowIndex = bomRowIndex;
+                IndentLevel = indentLevel;
+                PartName = partName ?? "";
+                Quantity = quantity;
+                DocType = docType;
+            }
+
+            public bool IsAssembly => DocType == (int)swDocumentTypes_e.swDocASSEMBLY;
+            public bool IsPart => DocType == (int)swDocumentTypes_e.swDocPART;
+        }
+
+        private readonly struct HierarchicalAssemblyBomGroup
+        {
+            public HierarchicalBomTableRow Header { get; }
+            public IReadOnlyList<HierarchicalBomTableRow> ChildParts { get; }
+
+            public HierarchicalAssemblyBomGroup(
+                HierarchicalBomTableRow header,
+                IReadOnlyList<HierarchicalBomTableRow> childParts)
+            {
+                Header = header;
+                ChildParts = childParts;
+            }
+        }
+
+        private static List<HierarchicalAssemblyBomGroup> BuildHierarchicalAssemblyGroups(
+            IReadOnlyList<HierarchicalBomTableRow> tableRows)
+        {
+            var groups = new List<HierarchicalAssemblyBomGroup>();
+            if (tableRows == null || tableRows.Count == 0)
+            {
+                return groups;
+            }
+
+            var assemblyRows = new List<HierarchicalBomTableRow>();
+            foreach (HierarchicalBomTableRow r in tableRows)
+            {
+                if (r.IsAssembly)
+                {
+                    assemblyRows.Add(r);
+                }
+            }
+
+            if (assemblyRows.Count == 0)
+            {
+                Console.WriteLine("层级 BOM：BOM 表中未识别到装配体行（请确认子装配体已解析/非轻化）。");
+                return groups;
+            }
+
+            int rootIndent = assemblyRows[0].IndentLevel;
+            for (int i = 1; i < assemblyRows.Count; i++)
+            {
+                if (assemblyRows[i].IndentLevel < rootIndent)
+                {
+                    rootIndent = assemblyRows[i].IndentLevel;
+                }
+            }
+
+            var subAsmHeaders = new List<HierarchicalBomTableRow>();
+            foreach (HierarchicalBomTableRow r in assemblyRows)
+            {
+                if (r.IndentLevel > rootIndent)
+                {
+                    subAsmHeaders.Add(r);
+                }
+            }
+
+            if (subAsmHeaders.Count == 0 && assemblyRows.Count > 1)
+            {
+                for (int i = 1; i < assemblyRows.Count; i++)
+                {
+                    subAsmHeaders.Add(assemblyRows[i]);
+                }
+            }
+
+            int headerIndent = -1;
+            if (subAsmHeaders.Count > 0)
+            {
+                headerIndent = subAsmHeaders[0].IndentLevel;
+                for (int i = 1; i < subAsmHeaders.Count; i++)
+                {
+                    if (subAsmHeaders[i].IndentLevel < headerIndent)
+                    {
+                        headerIndent = subAsmHeaders[i].IndentLevel;
+                    }
+                }
+            }
+
+            if (headerIndent < 0)
+            {
+                Console.WriteLine("层级 BOM：仅有顶层装配体，未找到一级子装配体标题行。");
+                return groups;
+            }
+
+            var headerCandidates = new List<HierarchicalBomTableRow>();
+            foreach (HierarchicalBomTableRow r in subAsmHeaders)
+            {
+                if (r.IndentLevel == headerIndent)
+                {
+                    headerCandidates.Add(r);
+                }
+            }
+
+            headerCandidates.Sort((a, b) => a.BomRowIndex.CompareTo(b.BomRowIndex));
+            // SW 缩进 BOM 表行号自上而下递增；保持与装配体特征树一致，不再按名称排序。
+            foreach (HierarchicalBomTableRow row in headerCandidates)
+            {
+                groups.Add(new HierarchicalAssemblyBomGroup(row, Array.Empty<HierarchicalBomTableRow>()));
+            }
+
+            if (groups.Count == 0)
+            {
+                return groups;
+            }
+
+            for (int g = 0; g < groups.Count; g++)
+            {
+                int headerRowIndex = groups[g].Header.BomRowIndex;
+                int headerIndentLevel = groups[g].Header.IndentLevel;
+                int nextHeaderRowIndex = g + 1 < groups.Count
+                    ? groups[g + 1].Header.BomRowIndex
+                    : int.MaxValue;
+
+                var childParts = new List<HierarchicalBomTableRow>();
+                foreach (HierarchicalBomTableRow row in tableRows)
+                {
+                    if (!row.IsPart)
+                    {
+                        continue;
+                    }
+
+                    if (row.BomRowIndex <= headerRowIndex || row.BomRowIndex >= nextHeaderRowIndex)
+                    {
+                        continue;
+                    }
+
+                    if (row.IndentLevel > headerIndentLevel)
+                    {
+                        childParts.Add(row);
+                    }
+                }
+
+                groups[g] = new HierarchicalAssemblyBomGroup(groups[g].Header, childParts);
+            }
+
+            return groups;
+        }
+
+        /// <summary>从「(缩略图)」目录嵌入 SaveBMP 已保存的 PNG（不用 GetPreviewBitmapFile）。</summary>
+        private static bool TryEmbedTopLevelRowThumbnailFromSavedPng(
+            XSSFWorkbook wb,
+            IDrawing drawingPatriarch,
+            IRow row,
+            int excelRow0,
+            string displayName,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            int maxThumbW,
+            int maxThumbH)
+        {
+            if (string.IsNullOrWhiteSpace(thumbnailDirectory) || !Directory.Exists(thumbnailDirectory))
+            {
+                return false;
+            }
+
+            string? imgPath = TryResolveThumbnailImageFile(
+                thumbnailDirectory,
+                displayName,
+                thumbnailExportFallback);
+            if (string.IsNullOrEmpty(imgPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                GetScaledThumbnailPixelSize(imgPath, maxThumbW, maxThumbH, out int pw, out int ph);
+                byte[] picBytes = File.ReadAllBytes(imgPath);
+                PictureType pt = PictureType.PNG;
+                string ext = Path.GetExtension(imgPath) ?? "";
+                if (string.Equals(ext, ".jpg", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(ext, ".jpeg", StringComparison.OrdinalIgnoreCase))
+                {
+                    pt = PictureType.JPEG;
+                }
+                else if (string.Equals(ext, ".bmp", StringComparison.OrdinalIgnoreCase))
+                {
+                    pt = PictureType.BMP;
+                }
+
+                int picIdx = wb.AddPicture(picBytes, pt);
+                var anchor = new XSSFClientAnchor(0, 0, 0, 0, 0, excelRow0, 1, excelRow0 + 1);
+                drawingPatriarch.CreatePicture(anchor, picIdx);
+                row.HeightInPoints = (float)Math.Min(96, Math.Max(54, ph * 72.0 / 96.0));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"层级 BOM 嵌入缩略图失败（{displayName}）：{ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>按零件号从清单查找路径/配置，用 <see cref="ISldWorks.GetPreviewBitmapFile"/> 取文档内保存的预览图（非 SaveBMP）。</summary>
+        private static string? TryResolveHierarchicalDocumentPreviewImage(
+            SldWorks? swApp,
+            string partName,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            string? thumbnailDirectory)
+        {
+            if (swApp == null || string.IsNullOrWhiteSpace(partName) || string.IsNullOrWhiteSpace(thumbnailDirectory))
+            {
+                return null;
+            }
+
+            BomPartExportInfo? info = FindBomPartExportInfoByDisplayName(partName, thumbnailExportFallback);
+            string modelPath = info?.PartPath?.Trim() ?? "";
+            if (string.IsNullOrEmpty(modelPath) || !File.Exists(modelPath))
+            {
+                return null;
+            }
+
+            string pngBase = SanitizeThumbnailBaseFileName(partName, modelPath);
+            string pngPath = Path.Combine(thumbnailDirectory, pngBase + ".png");
+            if (TryExportBomThumbnailViaDocumentPreviewOnly(swApp, info, modelPath, pngPath))
+            {
+                return pngPath;
+            }
+
+            return null;
+        }
+
+        /// <summary>层级 BOM 专用：仅 <see cref="ISldWorks.GetPreviewBitmapFile"/>，绝不调用 SaveBMP。</summary>
+        private static bool TryExportBomThumbnailViaDocumentPreviewOnly(
+            SldWorks swApp,
+            BomPartExportInfo? info,
+            string documentPath,
+            string pngOutPath)
+        {
+            if (info == null)
+            {
+                return false;
+            }
+
+            return TryExportBomThumbnailViaPreviewBitmapFile(swApp, info, documentPath, pngOutPath);
+        }
+
+        private static bool TryEmbedHierarchicalRowThumbnail(
+            SldWorks? swApp,
+            XSSFWorkbook wb,
+            IDrawing drawingPatriarch,
+            IRow row,
+            int excelRow0,
+            string displayName,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            int maxThumbW,
+            int maxThumbH)
+        {
+            if (swApp == null || string.IsNullOrWhiteSpace(thumbnailDirectory) || !Directory.Exists(thumbnailDirectory))
+            {
+                return false;
+            }
+
+            string? imgPath = TryResolveHierarchicalDocumentPreviewImage(
+                swApp,
+                displayName,
+                thumbnailExportFallback,
+                thumbnailDirectory);
+            if (string.IsNullOrEmpty(imgPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                GetScaledThumbnailPixelSize(imgPath, maxThumbW, maxThumbH, out int pw, out int ph);
+                byte[] picBytes = File.ReadAllBytes(imgPath);
+                PictureType pt = PictureType.PNG;
+                string ext = Path.GetExtension(imgPath) ?? "";
+                if (string.Equals(ext, ".jpg", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(ext, ".jpeg", StringComparison.OrdinalIgnoreCase))
+                {
+                    pt = PictureType.JPEG;
+                }
+                else if (string.Equals(ext, ".bmp", StringComparison.OrdinalIgnoreCase))
+                {
+                    pt = PictureType.BMP;
+                }
+
+                int picIdx = wb.AddPicture(picBytes, pt);
+                var anchor = new XSSFClientAnchor(0, 0, 0, 0, 0, excelRow0, 1, excelRow0 + 1);
+                drawingPatriarch.CreatePicture(anchor, picIdx);
+                row.HeightInPoints = (float)Math.Min(96, Math.Max(54, ph * 72.0 / 96.0));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"层级 BOM 嵌入缩略图失败（{displayName}）：{ex.Message}");
+                return false;
+            }
+        }
+
+        private static BomPartExportInfo? FindBomPartExportInfoByDisplayName(
+            string partName,
+            IEnumerable<BomPartExportInfo>? candidates)
+        {
+            if (string.IsNullOrWhiteSpace(partName) || candidates == null)
+            {
+                return null;
+            }
+
+            BomPartExportInfo? exact = null;
+            BomPartExportInfo? norm = null;
+            string key = NormalizeThumbnailLookupKey(partName);
+            foreach (BomPartExportInfo info in candidates)
+            {
+                if (string.Equals(info.PartName, partName, StringComparison.OrdinalIgnoreCase))
+                {
+                    exact = info;
+                    break;
+                }
+
+                if (norm == null
+                    && string.Equals(NormalizeThumbnailLookupKey(info.PartName), key, StringComparison.OrdinalIgnoreCase))
+                {
+                    norm = info;
+                }
+            }
+
+            return exact ?? norm;
+        }
+
+        /// <summary>
+        /// 装配体层级 BOM：一级子装配体合并整行显示名称与套数；二级零件行保留缩略图、零件号、数量三列（NPOI 直接写表）。
+        /// </summary>
+        private static bool TryWriteBomHierarchicalAssemblyExcel(
+            SldWorks? swApp,
+            IReadOnlyList<HierarchicalAssemblyBomGroup> groups,
+            string excelPath,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            Dictionary<string, bool> dwgFileCache,
+            out string? failureReason)
+        {
+            failureReason = null;
+            if (groups == null || groups.Count == 0 || string.IsNullOrWhiteSpace(excelPath))
+            {
+                failureReason = groups == null || groups.Count == 0
+                    ? "无层级 BOM 分组数据。"
+                    : "Excel 路径无效。";
+                return false;
+            }
+
+            try
+            {
+                string? dir = Path.GetDirectoryName(excelPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                var wb = new XSSFWorkbook();
+                INpoiSheet sheet = wb.CreateSheet("BOM");
+                sheet.SetColumnWidth(0, 16 * 256);
+                sheet.SetColumnWidth(1, 42 * 256);
+                sheet.SetColumnWidth(2, 10 * 256);
+
+                ICellStyle centered = wb.CreateCellStyle();
+                centered.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
+                centered.VerticalAlignment = NPOI.SS.UserModel.VerticalAlignment.Center;
+
+                ICellStyle headerMerged = wb.CreateCellStyle();
+                headerMerged.CloneStyleFrom(centered);
+                IFont headerFont = wb.CreateFont();
+                headerFont.IsBold = true;
+                headerMerged.SetFont(headerFont);
+
+                IRow titleRow = sheet.CreateRow(0);
+                string[] headers = { "缩略图", "零件号", "数量" };
+                for (int c = 0; c < headers.Length; c++)
+                {
+                    ICell hc = titleRow.CreateCell(c);
+                    hc.SetCellValue(headers[c]);
+                    hc.CellStyle = centered;
+                }
+
+                IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
+                const int maxThumbW = 120;
+                const int maxThumbH = 90;
+                int excelRow0 = 0;
+
+                foreach (HierarchicalAssemblyBomGroup group in groups)
+                {
+                    excelRow0++;
+                    IRow asmHeaderRow = sheet.CreateRow(excelRow0);
+                    string headerText = group.Header.Quantity > 0
+                        ? $"{group.Header.PartName}  {group.Header.Quantity}套"
+                        : group.Header.PartName;
+
+                    TryEmbedHierarchicalRowThumbnail(
+                        swApp,
+                        wb,
+                        drawingPatriarch,
+                        asmHeaderRow,
+                        excelRow0,
+                        group.Header.PartName,
+                        thumbnailDirectory,
+                        thumbnailExportFallback,
+                        maxThumbW,
+                        maxThumbH);
+
+                    ICell titleCell = asmHeaderRow.CreateCell(1);
+                    titleCell.SetCellValue(headerText);
+                    titleCell.CellStyle = headerMerged;
+                    asmHeaderRow.CreateCell(2).CellStyle = headerMerged;
+                    sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 1, 2));
+
+                    foreach (HierarchicalBomTableRow child in group.ChildParts)
+                    {
+                        excelRow0++;
+                        IRow dataRow = sheet.CreateRow(excelRow0);
+
+                        ICell nameCell = dataRow.CreateCell(1);
+                        nameCell.SetCellValue(child.PartName);
+                        nameCell.CellStyle = centered;
+
+                        string qtyText = child.Quantity > 0 ? child.Quantity.ToString() : "";
+                        bool dwgOk = dwgFileCache.ContainsKey(child.PartName);
+                        if (!dwgOk && !string.IsNullOrEmpty(child.PartName))
+                        {
+                            string cleanPartName = child.PartName.Replace(" ", "").Replace("-", "").Replace("_", "");
+                            dwgOk = dwgFileCache.ContainsKey(cleanPartName);
+                        }
+
+                        if (!string.IsNullOrEmpty(qtyText) && dwgOk)
+                        {
+                            qtyText += " √";
+                        }
+
+                        ICell qtyCell = dataRow.CreateCell(2);
+                        qtyCell.SetCellValue(qtyText);
+                        qtyCell.CellStyle = centered;
+
+                        TryEmbedHierarchicalRowThumbnail(
+                            swApp,
+                            wb,
+                            drawingPatriarch,
+                            dataRow,
+                            excelRow0,
+                            child.PartName,
+                            thumbnailDirectory,
+                            thumbnailExportFallback,
+                            maxThumbW,
+                            maxThumbH);
+                    }
+                }
+
+                using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
+                {
+                    wb.Write(fsOut);
+                }
+
+                wb.Close();
+                Console.WriteLine($"已写入装配体层级 BOM Excel：{excelPath}（{groups.Count} 个子装配体组）");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Exception root = ex;
+                while (root.InnerException != null)
+                {
+                    root = root.InnerException;
+                }
+
+                failureReason = root.Message;
+                Console.WriteLine($"写入装配体层级 BOM Excel 失败：{ex.Message}");
+                if (!ReferenceEquals(root, ex))
+                {
+                    Console.WriteLine($"  根因：{root.GetType().Name}: {root.Message}");
+                }
+
+                return false;
+            }
         }
 
         /// <summary>
