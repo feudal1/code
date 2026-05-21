@@ -135,7 +135,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1045, "选中零件导出展开→剪贴板", "装配体中选中零件：导出展开 DWG 并复制到剪贴板（可在资源管理器中粘贴）", "asm_export_selected_expand_clipboard", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1047, "选中零件导出展开→剪贴板", "装配体中选中零件：导出展开 DWG 并复制到剪贴板（可在资源管理器中粘贴）", "asm_export_selected_expand_clipboard", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmExportSelectedExpandToClipboard()
     {
         try
