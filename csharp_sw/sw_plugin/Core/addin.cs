@@ -33,7 +33,53 @@ namespace SolidWorksAddinStudy
         private static ConsoleOutputForm? consoleForm;
         private static System.Threading.SynchronizationContext? mainSynchronizationContext;
         private static EscCancelMessageFilter? escCancelMessageFilter;
-        
+        private static bool pluginAssemblyResolveRegistered;
+
+        /// <summary>NPOI 等依赖须从插件目录加载；SW 宿主常忽略 dll.config，导致找不到 Unsafe 4.0.4.1。</summary>
+        private static void EnsurePluginAssemblyResolve()
+        {
+            if (pluginAssemblyResolveRegistered)
+            {
+                return;
+            }
+
+            pluginAssemblyResolveRegistered = true;
+            AppDomain.CurrentDomain.AssemblyResolve += OnPluginAssemblyResolve;
+        }
+
+        private static Assembly? OnPluginAssemblyResolve(object? sender, ResolveEventArgs args)
+        {
+            try
+            {
+                var requested = new AssemblyName(args.Name);
+                string? simpleName = requested.Name;
+                if (string.IsNullOrEmpty(simpleName))
+                {
+                    return null;
+                }
+
+                string? pluginDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+                if (string.IsNullOrEmpty(pluginDir))
+                {
+                    return null;
+                }
+
+                string dllPath = Path.Combine(pluginDir, simpleName + ".dll");
+                if (!File.Exists(dllPath))
+                {
+                    return null;
+                }
+
+                Debug.WriteLine($"AssemblyResolve: {simpleName} <- {dllPath}");
+                return Assembly.LoadFrom(dllPath);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"AssemblyResolve 失败 ({args.Name}): {ex.Message}");
+                return null;
+            }
+        }
+
         /// <summary>隐藏宿主窗体：承载机型方程式等 WinForms 控件（界面在 Electron）；由本机 HTTP 命令桥调用。</summary>
         private static Form? pluginControlHostForm;
         private static EquationModelTaskPaneControl? equationModelTaskPaneControl;
@@ -98,6 +144,7 @@ namespace SolidWorksAddinStudy
 
         public bool ConnectToSW(object ThisSW, int Cookie)
         {
+            EnsurePluginAssemblyResolve();
             swApp = (SldWorks)ThisSW;
             // SW 在非 WinForms Application.Run 宿主下加载插件时 Current 常为 null，
             // 导致命令桥 BOM 刷新等无法 marshal 回 STA 线程；显式安装 UI 上下文。
