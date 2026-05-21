@@ -1328,7 +1328,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "仅导出装配体中名称包含“方管”的零件为STEP", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "仅导出装配体 BOM 类别为「管件」的零件为 STEP（与管件 BOM 一致）", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmSquareTubeStep()
     {
        
@@ -1351,14 +1351,12 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
            
-            // 使用过滤器只处理包含"方管"的零件
-            string[] filterKeywords = new string[] { "方管" };
             string? asmParentDir = Path.GetDirectoryName(swModel.GetPathName());
             asm2do.run(swApp, swModel, (model, app) =>
             {
                 CommandCancelManager.ThrowIfCancellationRequested();
                 return one2step.run(model, null, asmParentDir);
-            }, filterKeywords);
+            }, pipePartsOnly: true);
             
             Debug.WriteLine("方管件 STEP 导出完成");
         }
@@ -1674,7 +1672,7 @@ using SolidWorksAddinStudy.Services;
 
 
   
-    [SolidWorksAddinStudy.Command(1015, "复制DWG文件到剪贴板", "将当前文档对应的DWG文件路径复制到剪贴板", "copyfile", 0, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1015, "复制DWG文件到剪贴板", "将当前文档对应的DWG文件路径复制到剪贴板", "copyfile", 0, ShowOutputWindow = false)]
     private void CopyFileToClipboard()
     {
         try
@@ -1693,7 +1691,6 @@ using SolidWorksAddinStudy.Services;
             {
                 Console.WriteLine("没有打开的文档");
                 Debug.WriteLine("没有打开的文档");
-                swApp.SendMsgToUser("请先打开一个文档");
                 return;
             }
 
@@ -1702,7 +1699,7 @@ using SolidWorksAddinStudy.Services;
             if (string.IsNullOrEmpty(filePath))
             {
                 Console.WriteLine("当前文档尚未保存，请先保存文档");
-                swApp.SendMsgToUser("当前文档尚未保存，请先保存文档");
+                Debug.WriteLine("当前文档尚未保存，请先保存文档");
                 return;
             }
 
@@ -1732,14 +1729,14 @@ using SolidWorksAddinStudy.Services;
                     else
                     {
                         Console.WriteLine($"导出DWG失败");
-                        swApp.SendMsgToUser("导出DWG文件失败");
+                        Debug.WriteLine("导出DWG文件失败");
                         return;
                     }
                 }
                 catch (Exception ex)
                 {
                     Console.WriteLine($"导出DWG异常: {ex.Message}");
-                    swApp.SendMsgToUser($"导出DWG文件失败: {ex.Message}");
+                    Debug.WriteLine($"导出DWG文件失败: {ex.Message}");
                     return;
                 }
             }
@@ -1754,7 +1751,7 @@ using SolidWorksAddinStudy.Services;
             if (!File.Exists(filePath))
             {
                 Console.WriteLine($"DWG文件不存在: {filePath}");
-                swApp.SendMsgToUser($"DWG文件不存在: {filePath}");
+                Debug.WriteLine($"DWG文件不存在: {filePath}");
                 return;
             }
 
@@ -1772,17 +1769,15 @@ using SolidWorksAddinStudy.Services;
                 $"已将文件复制到剪贴板: {Path.GetFileName(filePath)}\n完整路径: {filePath}";
             Console.WriteLine(okMsg);
             Debug.WriteLine($"DWG文件已复制到剪贴板: {filePath}");
-            swApp.SendMsgToUser($"已将DWG文件复制到剪贴板:\n{Path.GetFileName(filePath)}");
         }
         catch (OperationCanceledException)
         {
-            swApp?.SendMsgToUser("命令已中止");
+            Debug.WriteLine("copyfile 命令已中止");
         }
         catch (Exception ex)
         {
             Console.WriteLine($"复制文件到剪贴板失败: {ex.Message}");
             Debug.WriteLine($"复制文件到剪贴板失败: {ex.Message}");
-            swApp?.SendMsgToUser($"复制文件到剪贴板失败: {ex.Message}");
         }
     }
 

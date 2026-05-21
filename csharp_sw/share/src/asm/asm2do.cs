@@ -27,7 +27,8 @@ namespace tools
             SolidWorksAction action,
             string[] filterKeywords = null,
             bool sheetMetalPartsOnly = false,
-            bool discardPartFileChangesOnClose = false)
+            bool discardPartFileChangesOnClose = false,
+            bool pipePartsOnly = false)
         {
             try
             {
@@ -62,11 +63,11 @@ namespace tools
                 }
 
                 List<BomPartExportInfo> bomParts = asm2bom.GetLastBomParts();
-                if (sheetMetalPartsOnly
+                if ((sheetMetalPartsOnly || pipePartsOnly)
                     && bomParts.Count > 0
                     && bomParts.TrueForAll(p => p == null || string.IsNullOrWhiteSpace(p.Category)))
                 {
-                    Console.WriteLine("BOM 缓存缺少「类别」，正在重新 asm2bom 以支持非钣金跳过…");
+                    Console.WriteLine("BOM 缓存缺少「类别」，正在重新 asm2bom 以支持按类别筛选…");
                     int bomRefresh = asm2bom.run(swApp, swModel, "零件", false).GetAwaiter().GetResult();
                     if (bomRefresh == 0)
                     {
@@ -150,6 +151,19 @@ namespace tools
                             partName,
                             totalMs: 0,
                             note: $"BOM缓存跳过 category={bomCachedCategory}");
+                        continue;
+                    }
+
+                    if (pipePartsOnly
+                        && pathToBomCategory.TryGetValue(resolvedPath, out string bomCachedPipeCategory)
+                        && !asm2bom.IsPipePartCategory(bomCachedPipeCategory))
+                    {
+                        skippedFromBomCategory++;
+                        PerfTimingLog.WriteRow(
+                            "part_skip_bom_cache",
+                            partName,
+                            totalMs: 0,
+                            note: $"BOM缓存跳过 category={bomCachedPipeCategory}");
                         continue;
                     }
 
@@ -257,6 +271,48 @@ namespace tools
                                 skippedNonSheetMetal++;
                                 Console.WriteLine(
                                     $"[{processedCount}/{totalCount}] 跳过非钣金件: {partName}（无 BOM 类别缓存，现场分类 {category}）");
+                                PartCloseTiming skipCloseTiming = ClosePartAfterProcessing(
+                                    swApp,
+                                    partDoc,
+                                    partPath,
+                                    assemblyTitleForClose,
+                                    discardPartFileChangesOnClose);
+                                AccumulateCloseTiming(
+                                    skipCloseTiming,
+                                    ref totalCloseMs,
+                                    ref totalReloadMs,
+                                    ref totalActivateMs,
+                                    ref totalCloseDocMs);
+                                string skipCloseNote = FormatCloseNote(skipCloseTiming, category);
+                                PerfTimingLog.WriteRow(
+                                    "part_skip",
+                                    partName,
+                                    openMs: openSw.ElapsedMilliseconds,
+                                    categoryMs: catSw.ElapsedMilliseconds,
+                                    closeMs: skipCloseTiming.TotalMs,
+                                    reloadMs: skipCloseTiming.ReloadMs,
+                                    activateMs: skipCloseTiming.ActivateMs,
+                                    closeDocMs: skipCloseTiming.CloseDocMs,
+                                    totalMs: partSw.ElapsedMilliseconds,
+                                    note: skipCloseNote);
+
+                                continue;
+                            }
+                        }
+
+                        if (pipePartsOnly
+                            && (!pathToBomCategory.TryGetValue(partPath, out string cachedPipeCat)
+                                || string.IsNullOrEmpty(cachedPipeCat)))
+                        {
+                            var catSw = Stopwatch.StartNew();
+                            string category = asm2bom.ComputeBomStylePartCategory(partDoc, null, false, partName).Category;
+                            catSw.Stop();
+                            totalCategoryMs += catSw.ElapsedMilliseconds;
+                            if (!asm2bom.IsPipePartCategory(category))
+                            {
+                                skippedNonSheetMetal++;
+                                Console.WriteLine(
+                                    $"[{processedCount}/{totalCount}] 跳过非管件: {partName}（无 BOM 类别缓存，现场分类 {category}）");
                                 PartCloseTiming skipCloseTiming = ClosePartAfterProcessing(
                                     swApp,
                                     partDoc,
