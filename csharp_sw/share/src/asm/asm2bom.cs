@@ -803,6 +803,61 @@ namespace tools
             string.Equals(category, "钣金件", StringComparison.OrdinalIgnoreCase)
             || string.Equals(category, "钣金件展开错误", StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>与 BOM「类别」列、管件专项导出及 STEP 出图判定一致。</summary>
+        public static bool IsPipePartCategory(string? category) =>
+            string.Equals((category ?? string.Empty).Trim(), "管件", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>从 <see cref="GetLastBomParts"/> 按零件完整路径查「类别」；路径按 <see cref="Path.GetFullPath"/> 规范化后匹配。</summary>
+        public static bool TryGetCachedBomCategoryForPartPath(string? partFullPath, out string category)
+        {
+            category = string.Empty;
+            if (string.IsNullOrWhiteSpace(partFullPath))
+            {
+                return false;
+            }
+
+            string key = NormalizePartPathKey(partFullPath);
+            if (string.IsNullOrEmpty(key))
+            {
+                return false;
+            }
+
+            foreach (BomPartExportInfo p in GetLastBomParts())
+            {
+                if (p == null || string.IsNullOrWhiteSpace(p.PartPath))
+                {
+                    continue;
+                }
+
+                if (!string.Equals(NormalizePartPathKey(p.PartPath), key, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                category = p.Category?.Trim() ?? string.Empty;
+                return !string.IsNullOrEmpty(category);
+            }
+
+            return false;
+        }
+
+        private static string NormalizePartPathKey(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                return Path.GetFullPath(path.Trim());
+            }
+            catch
+            {
+                return path.Trim();
+            }
+        }
+
         /// <summary>
         /// 在按装配体实例计算 BOM 规格前，将零件文档激活到该组件的引用配置（与缩略图导出等处一致）。
         /// </summary>
@@ -2245,7 +2300,7 @@ namespace tools
                             string cellText = expandEntities
                                 ? GetBomCellTextForExcelExport(table, bomRow, c, bomCols, basePartName, entityItem)
                                 : SafeGetBomCellText(table, bomRow, c);
-                            dc.SetCellValue(cellText);
+                            SetBomExcelCellValue(dc, cellText);
                             dc.CellStyle = centered;
                         }
 
@@ -2393,6 +2448,60 @@ namespace tools
             {
                 return "";
             }
+        }
+
+        /// <summary>整格为纯数字（可含千分位逗号、小数点）时解析为 Excel 数值；含 ×、字母等单位/尺寸符号则失败。</summary>
+        private static bool TryParseBomExcelNumeric(string? text, out double value)
+        {
+            value = 0;
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return false;
+            }
+
+            string s = text.Trim();
+            if (s.Length == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (char.IsDigit(ch) || ch == '.' || ch == '-' || ch == '+' || ch == ',')
+                {
+                    continue;
+                }
+
+                return false;
+            }
+
+            string normalized = s.Replace(",", ".");
+            if (double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+            {
+                return true;
+            }
+
+            return double.TryParse(s, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture, out value);
+        }
+
+        /// <summary>向 NPOI 单元格写入 BOM 值：整格可解析为纯数字时使用 <see cref="ICell.SetCellValue(double)"/>，否则为文本。</summary>
+        private static void SetBomExcelCellValue(ICell cell, string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                cell.SetBlank();
+                return;
+            }
+
+            string trimmed = text.Trim();
+            if (TryParseBomExcelNumeric(trimmed, out double num))
+            {
+                cell.SetCellValue(num);
+                return;
+            }
+
+            cell.SetCellValue(trimmed);
         }
 
         /// <summary>
@@ -3734,7 +3843,7 @@ namespace tools
                 return true;
             }
 
-            // 3) 与导出 STEP/流程方管判定一致：名称含「方管」
+            // 3) 名称含「方管」（与 STEP 路径、出图判定中的文件名回退一致）
             string title = partDoc.GetTitle() ?? string.Empty;
             if (title.Length > 0 && title.Contains("方管"))
             {

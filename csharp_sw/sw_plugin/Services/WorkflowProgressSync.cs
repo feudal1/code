@@ -9,12 +9,12 @@ using tools;
 namespace SolidWorksAddinStudy.Services
 {
     /// <summary>
-    /// BOM 刷新后：根据钣金出图与方管 STEP 文件，同步装配体「日志」目录下 work_projects.xml 中的流程字段。
+    /// BOM 刷新后：根据钣金出图与管件 STEP 文件，同步装配体「日志」目录下 work_projects.xml 中的流程字段。
     /// </summary>
     public static class WorkflowProgressSync
     {
         /// <summary>
-        /// 在 BOM 采集与工程图存在性校验之后调用：按 STEP 覆盖名称含「方管」的管件出图状态，并更新流程 XML。
+        /// 在 BOM 采集与工程图存在性校验之后调用：按 STEP 覆盖 BOM「管件」行的出图状态，并更新流程 XML。
         /// </summary>
         public static string RunAfterBomMerge(string assemblyFullPath, List<PartStatusInfo> parts)
         {
@@ -43,7 +43,7 @@ namespace SolidWorksAddinStudy.Services
                     continue;
                 }
 
-                if (!IsPipePartType(p.PartType) || !IsSquareTubePartName(p.PartName))
+                if (!IsPipePartType(p.PartType))
                 {
                     continue;
                 }
@@ -109,18 +109,13 @@ namespace SolidWorksAddinStudy.Services
                 {
                     bool allDone = pipeRows.TrueForAll(p =>
                     {
-                        if (IsSquareTubePartName(p.PartName))
+                        string path = (p.PartPath ?? string.Empty).Trim();
+                        if (string.IsNullOrEmpty(path))
                         {
-                            string path = (p.PartPath ?? string.Empty).Trim();
-                            if (string.IsNullOrEmpty(path))
-                            {
-                                return false;
-                            }
-
-                            return one2step.TryGetExistingSquareTubeStepPath(path, asmParentForXml, out _);
+                            return false;
                         }
 
-                        return string.Equals((p.IsDrawn ?? "").Trim(), "已出图", StringComparison.Ordinal);
+                        return one2step.TryGetExistingSquareTubeStepPath(path, asmParentForXml, out _);
                     });
 
                     item.PipeDrawing = allDone ? "已出图" : "未齐";
@@ -193,9 +188,5 @@ namespace SolidWorksAddinStudy.Services
             return string.Equals((partType ?? string.Empty).Trim(), "管件", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static bool IsSquareTubePartName(string? partName)
-        {
-            return !string.IsNullOrEmpty(partName) && partName.Contains("方管");
-        }
     }
 }

@@ -4,7 +4,27 @@ using SolidWorks.Interop.swconst;
 public class one2step
 {
     /// <summary>
-    /// 与 <see cref="run"/> 中 SaveAs 目标一致：名称含「方管」的零件为「方管」子文件夹内 .STEP（见 <paramref name="squareTubeAssemblyParentDirectory"/>）；否则为「{文件夹名}钣金」内（相对零件所在目录）。
+    /// BOM「类别」为管件，或文件名含「方管」时，STEP 落在主装配体目录下「方管」子文件夹（见 <paramref name="squareTubeAssemblyParentDirectory"/>）；否则为零件目录下「{文件夹名}钣金」。
+    /// </summary>
+    public static bool ShouldUsePipeStepOutputFolder(string? partFullPath)
+    {
+        if (string.IsNullOrWhiteSpace(partFullPath))
+        {
+            return false;
+        }
+
+        string partname = Path.GetFileNameWithoutExtension(partFullPath.Trim());
+        if (!string.IsNullOrEmpty(partname) && partname.Contains("方管"))
+        {
+            return true;
+        }
+
+        return asm2bom.TryGetCachedBomCategoryForPartPath(partFullPath, out string cat)
+               && asm2bom.IsPipePartCategory(cat);
+    }
+
+    /// <summary>
+    /// 与 <see cref="run"/> 中 SaveAs 目标一致：管件（见 <see cref="ShouldUsePipeStepOutputFolder"/>）为「方管」子文件夹内 .STEP；否则为「{文件夹名}钣金」内（相对零件所在目录）。
     /// </summary>
     /// <param name="squareTubeAssemblyParentDirectory">主装配体 .sldasm 所在目录（不要含「方管」）。从装配体批量导出时传入，则方管 STEP 落在该目录下「方管」；为空则方管 STEP 仍在零件文件所在目录下「方管」（兼容旧版）。</param>
     public static string? GetExpectedStepOutputPath(string? partFullPath, string? rootFolderName = null, string? squareTubeAssemblyParentDirectory = null)
@@ -22,7 +42,7 @@ public class one2step
             return null;
         }
 
-        bool isSquareTube = partname.Contains("方管");
+        bool isSquareTube = ShouldUsePipeStepOutputFolder(fullPath);
         string effectiveRootName = rootFolderName;
         if (string.IsNullOrWhiteSpace(effectiveRootName))
         {
@@ -43,7 +63,7 @@ public class one2step
     }
 
     /// <summary>
-    /// 名称含「方管」时：优先主装配体目录下「方管」内 .STEP，其次零件目录下「方管」（旧路径）。用于出图判定。</summary>
+    /// BOM 管件或名称含「方管」：优先主装配体目录下「方管」内 .STEP，其次零件目录下「方管」（旧路径）。用于出图判定。</summary>
     public static bool TryGetExistingSquareTubeStepPath(string? partFullPath, string? squareTubeAssemblyParentDirectory, out string? existingPath)
     {
         existingPath = null;
@@ -52,11 +72,12 @@ public class one2step
             return false;
         }
 
-        string partname = Path.GetFileNameWithoutExtension(partFullPath.Trim());
-        if (!partname.Contains("方管"))
+        if (!ShouldUsePipeStepOutputFolder(partFullPath))
         {
             return false;
         }
+
+        string partname = Path.GetFileNameWithoutExtension(partFullPath.Trim());
 
         string fileName = $"{partname}.STEP";
         if (!string.IsNullOrWhiteSpace(squareTubeAssemblyParentDirectory))
