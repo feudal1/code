@@ -1173,7 +1173,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1045, "导出BOM（装配体层级表）", "一级子装配体合并整行显示名称与套数，二级零件行显示缩略图、零件号、数量；写表前自动在「(缩略图)」补充缺失PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1045, "导出BOM（装配体层级表）", "首行当前装配体名称；其下仅一级子装配体（缩略图、名称、数量），不展开二级零件；写表前自动在「(缩略图)」补充缺失PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmHierarchicalBom()
     {
         try
@@ -1223,7 +1223,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1048, "导出BOM（多装配体层级合并）", "在装配体特征树中选中多个子装配体：逐个执行层级 BOM（同1045），合并输出「母装配体名_层级合并.xlsx」", "export_bom_assembly_hierarchical_merged", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1048, "导出BOM（多装配体层级合并）", "选中多个装配体：每段首行为该装配体名称，其下仅一级子装配体（同1045，无二级零件），合并为「母装配体名_层级合并.xlsx」", "export_bom_assembly_hierarchical_merged", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmHierarchicalBomMerged()
     {
         try
