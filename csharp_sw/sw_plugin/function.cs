@@ -1223,6 +1223,65 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1048, "导出BOM（多装配体层级合并）", "在装配体特征树中选中多个子装配体：逐个执行层级 BOM（同1045），合并输出「母装配体名_层级合并.xlsx」", "export_bom_assembly_hierarchical_merged", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void AsmHierarchicalBomMerged()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体，无法合并导出层级 BOM");
+                return;
+            }
+
+            if (string.IsNullOrEmpty(swModel.GetPathName()))
+            {
+                swApp.SendMsgToUser("母装配体尚未保存，请先保存后再导出");
+                return;
+            }
+
+            if (!TryCollectSelectedAssemblyModelsForHierarchicalBom(
+                    swApp,
+                    swModel,
+                    out List<ModelDoc2> targets,
+                    out string? collectError))
+            {
+                swApp.SendMsgToUser(collectError ?? "未能解析选中的装配体");
+                return;
+            }
+
+            Console.WriteLine($"=== 开始合并导出装配体层级 BOM（1048），共 {targets.Count} 个装配体 ===");
+            int rc = asm2bom.runHierarchicalMerged(swApp, swModel, targets).GetAwaiter().GetResult();
+            if (rc != 0)
+            {
+                swApp.SendMsgToUser("多装配体层级 BOM 合并导出未完成，请查看插件输出窗口中的错误信息");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"多装配体层级 BOM 合并导出失败：{ex.Message}");
+            swApp?.SendMsgToUser($"多装配体层级 BOM 合并导出失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1044, "导出BOM（钣金下料）", "仅导出装配体中的钣金件BOM到Excel（一行/实体，多实体零件拆行），文件名为「装配体名_下料.xlsx」；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_sheet_blanking", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void SheetMetalBlanking2bom()
     {
@@ -3040,6 +3099,111 @@ using SolidWorksAddinStudy.Services;
         }
 
         return result;
+    }
+
+    /// <summary>从装配体当前多选收集不重复的子装配体文档（按选择顺序，路径去重）。</summary>
+    private static bool TryCollectSelectedAssemblyModelsForHierarchicalBom(
+        SldWorks app,
+        ModelDoc2 parentAssembly,
+        out List<ModelDoc2> assemblyModels,
+        out string? errorMessage)
+    {
+        assemblyModels = new List<ModelDoc2>();
+        errorMessage = null;
+
+        var selMgr = parentAssembly.SelectionManager as SelectionMgr;
+        if (selMgr == null)
+        {
+            errorMessage = "无法读取当前选择。";
+            return false;
+        }
+
+        int count = selMgr.GetSelectedObjectCount2(-1);
+        if (count <= 0)
+        {
+            errorMessage = "请在装配体特征树中选中一个或多个子装配体后再执行。";
+            return false;
+        }
+
+        var pathToComp = BuildSubassemblyPathToComponentMap((AssemblyDoc)parentAssembly);
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var orderedPaths = new List<string>();
+
+        for (int i = 1; i <= count; i++)
+        {
+            var comp = selMgr.GetSelectedObjectsComponent3(i, -1) as Component2;
+            if (comp == null)
+            {
+                object? selectedObj = selMgr.GetSelectedObject6(i, -1);
+                comp = selectedObj as Component2;
+            }
+
+            if (comp == null)
+            {
+                continue;
+            }
+
+            string path = comp.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(path))
+            {
+                ModelDoc2? compModel = comp.GetModelDoc2() as ModelDoc2;
+                if (compModel != null && compModel.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    path = compModel.GetPathName()?.Trim() ?? string.Empty;
+                }
+            }
+
+            if (string.IsNullOrEmpty(path)
+                || !path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (seenPaths.Add(path))
+            {
+                orderedPaths.Add(path);
+            }
+        }
+
+        if (orderedPaths.Count == 0)
+        {
+            errorMessage = "选中项中未找到已保存的子装配体（.sldasm），请选中子装配体组件。";
+            return false;
+        }
+
+        var openFailures = new List<string>();
+        foreach (string path in orderedPaths)
+        {
+            if (!File.Exists(path))
+            {
+                openFailures.Add($"{Path.GetFileName(path)}（文件不存在）");
+                continue;
+            }
+
+            ModelDoc2? doc = TryGetAssemblyModelDocForBomSldprtExport(app, pathToComp, path);
+            if (doc == null)
+            {
+                openFailures.Add(Path.GetFileName(path));
+                continue;
+            }
+
+            assemblyModels.Add(doc);
+        }
+
+        if (assemblyModels.Count == 0)
+        {
+            errorMessage = openFailures.Count > 0
+                ? $"无法打开选中的装配体：{string.Join("、", openFailures)}"
+                : "无法打开选中的装配体文档。";
+            return false;
+        }
+
+        if (openFailures.Count > 0)
+        {
+            Console.WriteLine($"层级 BOM 合并：已跳过 {openFailures.Count} 个无法打开的装配体：{string.Join("、", openFailures)}");
+        }
+
+        return true;
     }
 
 

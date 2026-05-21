@@ -145,6 +145,7 @@ namespace SolidWorksAddinStudy
         public bool ConnectToSW(object ThisSW, int Cookie)
         {
             EnsurePluginAssemblyResolve();
+            tools.asm2bom.EnsureNpoiRuntimeDependenciesForSolidWorksHost();
             swApp = (SldWorks)ThisSW;
             // SW 在非 WinForms Application.Run 宿主下加载插件时 Current 常为 null，
             // 导致命令桥 BOM 刷新等无法 marshal 回 STA 线程；显式安装 UI 上下文。
