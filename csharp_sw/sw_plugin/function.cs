@@ -1173,7 +1173,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1045, "导出BOM（装配体层级表）", "首行当前装配体名称；其下仅一级子装配体（缩略图、名称、数量），不展开二级零件；写表前自动在「(缩略图)」补充缺失PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1045, "导出BOM（装配体层级表）", "首行当前装配体名称；其下递归列出喷漆件向量库中的子零件/子装配体（子装配体未标注则继续向下找）；写表前自动在「(缩略图)」补充缺失PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmHierarchicalBom()
     {
         try
@@ -1223,7 +1223,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1048, "导出BOM（多装配体层级合并）", "选中多个装配体：每段首行为该装配体名称，其下仅一级子装配体（同1045，无二级零件），合并为「母装配体名_层级合并.xlsx」", "export_bom_assembly_hierarchical_merged", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1048, "导出BOM（多装配体层级合并）", "选中多个装配体：每段首行为该装配体名称，其下递归列出喷漆件（同1045：子装配体未标注则向下找），合并为「母装配体名_层级合并.xlsx」", "export_bom_assembly_hierarchical_merged", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmHierarchicalBomMerged()
     {
         try
@@ -2718,6 +2718,153 @@ using SolidWorksAddinStudy.Services;
         {
             Debug.WriteLine($"保存并关闭文档失败: {ex.Message}");
             swApp?.SendMsgToUser($"保存并关闭文档失败: {ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1049, "标注为喷漆件", "将当前已保存的零件或装配体文档名写入喷漆件向量库（Ollama 嵌入）", "mark_painted_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void MarkPaintedPart()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开一个零件或装配体文档");
+                return;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            if (!PaintedPartVectorStore.TryMarkDocumentAsPaintedPart(swModel, out string msg))
+            {
+                swApp.SendMsgToUser(msg);
+                return;
+            }
+
+            Debug.WriteLine(msg);
+            swApp.SendMsgToUser(msg);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"标注喷漆件失败：{ex.Message}");
+            swApp?.SendMsgToUser($"标注喷漆件失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1050, "查询喷漆件标注", "按文档名在喷漆件向量库中检索（语义相似或名称匹配）", "query_painted_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void QueryPaintedPart()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开一个零件或装配体文档");
+                return;
+            }
+
+            string filePath = swModel.GetPathName()?.Trim() ?? string.Empty;
+            string queryName = string.IsNullOrEmpty(filePath)
+                ? swModel.GetTitle()
+                : Path.GetFileNameWithoutExtension(filePath);
+
+            PaintedPartVectorStore.Initialize();
+
+            if (!string.IsNullOrEmpty(filePath)
+                && PaintedPartVectorStore.TryIsPaintedPart(filePath, out bool isPainted)
+                && isPainted)
+            {
+                string exactMsg = $"当前文档已在喷漆件库中：{queryName}";
+                Debug.WriteLine(exactMsg);
+                swApp.SendMsgToUser(exactMsg);
+                return;
+            }
+
+            var hits = PaintedPartVectorStore.SearchSimilar(queryName, topK: 8);
+            if (hits.Count == 0)
+            {
+                swApp.SendMsgToUser($"喷漆件库中未找到与「{queryName}」相近的记录");
+                return;
+            }
+
+            var lines = new List<string> { $"查询「{queryName}」相似喷漆件（共 {hits.Count} 条）：" };
+            int i = 0;
+            foreach (var (docName, path, docType, score) in hits)
+            {
+                i++;
+                lines.Add($"{i}. {docName} [{docType}] 相似度={score.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)}");
+                lines.Add($"   {path}");
+            }
+
+            string msg = string.Join(System.Environment.NewLine, lines);
+            Debug.WriteLine(msg);
+            swApp.SendMsgToUser(msg);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"查询喷漆件失败：{ex.Message}");
+            swApp?.SendMsgToUser($"查询喷漆件失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1051, "删除喷漆件标注", "从喷漆件向量库删除当前已保存零件/装配体的记录", "delete_painted_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void DeletePaintedPart()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开一个零件或装配体文档");
+                return;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            if (!PaintedPartVectorStore.TryDeleteDocumentPaintedPart(swModel, out string msg))
+            {
+                swApp.SendMsgToUser(msg);
+                return;
+            }
+
+            Debug.WriteLine(msg);
+            swApp.SendMsgToUser(msg);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"删除喷漆件标注失败：{ex.Message}");
+            swApp?.SendMsgToUser($"删除喷漆件标注失败：{ex.Message}");
         }
     }
 
