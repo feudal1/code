@@ -616,6 +616,192 @@ namespace SolidWorksAddinStudy
           return true;
       }
 
+      /// <summary>
+      /// 右键菜单：从选中组件读取磁盘路径与文档名，不打开目标 sldprt/sldasm。
+      /// </summary>
+      private bool TryResolvePaintTargetPathFromContextSelection(out string filePath, out string errorMessage)
+      {
+          filePath = string.Empty;
+          errorMessage = null;
+
+          if (swApp == null)
+          {
+              errorMessage = "SolidWorks 未初始化";
+              return false;
+          }
+
+          var activeModel = (ModelDoc2)swApp.ActiveDoc;
+          if (activeModel == null)
+          {
+              swApp.SendMsgToUser("请先打开一个文档");
+              errorMessage = "没有打开的文档";
+              return false;
+          }
+
+          if (activeModel.GetType() == (int)swDocumentTypes_e.swDocPART)
+          {
+              filePath = activeModel.GetPathName()?.Trim() ?? string.Empty;
+              if (string.IsNullOrEmpty(filePath))
+              {
+                  swApp.SendMsgToUser("当前零件尚未保存，请先保存");
+                  errorMessage = "零件未保存";
+                  return false;
+              }
+
+              return true;
+          }
+
+          if (activeModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+          {
+              swApp.SendMsgToUser("请在零件或装配体中选中目标组件（面/实体/组件）");
+              errorMessage = "文档类型不支持";
+              return false;
+          }
+
+          var swSelMgr = (SelectionMgr)activeModel.SelectionManager;
+          int n = swSelMgr.GetSelectedObjectCount2(-1);
+          if (n <= 0)
+          {
+              swApp.SendMsgToUser("请先在装配体中选中目标零件或子装配体（面/实体/组件）");
+              errorMessage = "未选中有效对象";
+              return false;
+          }
+
+          for (int i = 1; i <= n; i++)
+          {
+              object selObj = swSelMgr.GetSelectedObject6(i, -1);
+              var comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
+              if (comp == null && selObj is Component2 directComp)
+              {
+                  comp = directComp;
+              }
+
+              if (comp == null)
+              {
+                  IBody2 body = null;
+                  if (selObj is Face2 face)
+                  {
+                      body = (IBody2)face.GetBody();
+                  }
+                  else if (selObj is IBody2 b)
+                  {
+                      body = b;
+                  }
+
+                  if (body != null)
+                  {
+                      comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
+                  }
+              }
+
+              if (comp != null && TryResolvePaintTargetPathFromComponent(comp, out filePath))
+              {
+                  return true;
+              }
+          }
+
+          swApp.SendMsgToUser("请选中已保存的零件或子装配体组件");
+          errorMessage = "未能从选中项解析到 .sldprt / .sldasm 路径";
+          return false;
+      }
+
+      /// <summary>仅从组件引用读取路径（Component2.GetPathName），不 OpenDoc。</summary>
+      private static bool TryResolvePaintTargetPathFromComponent(Component2 comp, out string filePath)
+      {
+          filePath = string.Empty;
+          if (comp == null)
+          {
+              return false;
+          }
+
+          filePath = comp.GetPathName()?.Trim() ?? string.Empty;
+          if (string.IsNullOrEmpty(filePath))
+          {
+              var loaded = comp.GetModelDoc2() as ModelDoc2;
+              filePath = loaded?.GetPathName()?.Trim() ?? string.Empty;
+          }
+
+          if (string.IsNullOrEmpty(filePath))
+          {
+              return false;
+          }
+
+          return filePath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+              || filePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+      }
+
+      private bool TryMarkPaintedPartForContextSelection(out string message)
+      {
+          message = string.Empty;
+          if (!TryResolvePaintTargetPathFromContextSelection(out string filePath, out string err))
+          {
+              message = err ?? "标注失败";
+              return false;
+          }
+
+          PaintedPartVectorStore.Initialize();
+          return PaintedPartVectorStore.TryMarkByFilePath(filePath, out message);
+      }
+
+      private bool TryDeletePaintedPartForContextSelection(out string message)
+      {
+          message = string.Empty;
+          if (!TryResolvePaintTargetPathFromContextSelection(out string filePath, out string err))
+          {
+              message = err ?? "删除失败";
+              return false;
+          }
+
+          PaintedPartVectorStore.Initialize();
+          return PaintedPartVectorStore.TryDeleteByFilePath(filePath, out message);
+      }
+
+      [SolidWorksAddinStudy.Command(2010, "标注为喷漆件", "按选中组件路径与文档名写入喷漆件向量库（不打开目标文档）", "mark_painted_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string MarkPaintedPartMenuCore()
+      {
+          try
+          {
+              if (!TryMarkPaintedPartForContextSelection(out string msg))
+              {
+                  swApp?.SendMsgToUser(msg);
+                  return msg;
+              }
+
+              Debug.WriteLine(msg);
+              swApp?.SendMsgToUser(msg);
+              return msg;
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"右键标注喷漆件失败：{ex.Message}");
+              swApp?.SendMsgToUser($"右键标注喷漆件失败：{ex.Message}");
+              return ex.Message;
+          }
+      }
+
+      [SolidWorksAddinStudy.Command(2011, "删除喷漆件标注", "按选中组件路径从喷漆件向量库删除记录（不打开目标文档）", "delete_painted_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string DeletePaintedPartMenuCore()
+      {
+          try
+          {
+              if (!TryDeletePaintedPartForContextSelection(out string msg))
+              {
+                  swApp?.SendMsgToUser(msg);
+                  return msg;
+              }
+
+              Debug.WriteLine(msg);
+              swApp?.SendMsgToUser(msg);
+              return msg;
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"右键删除喷漆件标注失败：{ex.Message}");
+              swApp?.SendMsgToUser($"右键删除喷漆件标注失败：{ex.Message}");
+              return ex.Message;
+          }
+      }
+
       [SolidWorksAddinStudy.Command(2006, "标注为方管", "将当前选中对象对应零件标注为方管（用于拓扑识别）", "mark_square_tube", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string MarkSquareTubeCore()
       {
