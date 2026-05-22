@@ -2180,6 +2180,46 @@ namespace tools
             }
         }
 
+        /// <summary>统计层级 BOM 段内子装配体组数，不用 LINQ Sum，避免 SW 宿主 System.MemoryExtensions 异常。</summary>
+        private static int CountHierarchicalBomGroups(IReadOnlyList<HierarchicalBomExcelSection> sections)
+        {
+            if (sections == null)
+            {
+                return 0;
+            }
+
+            int total = 0;
+            foreach (HierarchicalBomExcelSection section in sections)
+            {
+                if (section.Groups != null)
+                {
+                    total += section.Groups.Count;
+                }
+            }
+
+            return total;
+        }
+
+        /// <summary>统计合并层级 BOM 各段喷漆件行数，不用 LINQ Sum。</summary>
+        private static int CountHierarchicalBomTopRows(IReadOnlyList<TopLevelAssemblyBomSection> sections)
+        {
+            if (sections == null)
+            {
+                return 0;
+            }
+
+            int total = 0;
+            foreach (TopLevelAssemblyBomSection section in sections)
+            {
+                if (section?.TopRows != null)
+                {
+                    total += section.TopRows.Count;
+                }
+            }
+
+            return total;
+        }
+
         /// <summary>字典按键名排序（忽略大小写），不用 LINQ OrderBy，避免 SW 宿主 System.MemoryExtensions 异常。</summary>
         private static List<KeyValuePair<string, TValue>> SortDictionaryKeysIgnoreCase<TValue>(Dictionary<string, TValue> dict)
         {
@@ -3447,7 +3487,7 @@ namespace tools
                 }
                 else
                 {
-                    int rowCount = topLevelSections.Sum(s => s.TopRows.Count);
+                    int rowCount = CountHierarchicalBomTopRows(topLevelSections);
                     swApp.SendMsgToUser2(
                         $"已合并导出 {topLevelSections.Count} 个装配体段、{rowCount} 个喷漆件子项：{excelPath}",
                         (int)swMessageBoxIcon_e.swMbInformation,
@@ -4804,7 +4844,7 @@ namespace tools
                 return false;
             }
 
-            int totalGroups = sections.Sum(s => s.Groups.Count);
+            int totalGroups = CountHierarchicalBomGroups(sections);
             if (totalGroups == 0)
             {
                 failureReason = "无层级 BOM 分组数据。";
