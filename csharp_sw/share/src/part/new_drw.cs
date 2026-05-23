@@ -18,6 +18,10 @@ namespace tools
         {
             try
             {
+                // 出图前始终执行 K 检查并修正折弯 K（与 exportdwg 一致；无论工程图是否已存在）
+                checkk_factor.run(swApp, swModel);
+                fix_bends_kcheck.Run(swApp, swModel);
+
                 var partdoc = swModel;
                 string fullpath= swModel .GetPathName();
                 string drwpath = Path.ChangeExtension(fullpath, ".slddrw");

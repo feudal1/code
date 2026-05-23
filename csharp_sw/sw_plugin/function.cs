@@ -484,18 +484,7 @@ using SolidWorksAddinStudy.Services;
             // 添加名称到自定义信息
             add_name2info.run(swModel);
 
-            // 新建工程图前先执行 K 因子检查
-            var checkResult = checkk_factor.RunWithStats(swApp, swModel);
-            if (checkResult.ErrorCount > 0)
-            {
-                swApp.SendMsgToUser2(
-                    $"K因子检查发现 {checkResult.ErrorCount} 个错误，请先处理后再出图。",
-                    (int)swMessageBoxIcon_e.swMbWarning,
-                    (int)swMessageBoxBtn_e.swMbOk);
-                return;
-            }
-
-            // 创建新工程图
+            // 创建新工程图（K 检查与修正折弯 K 在 New_drw.run 内，无论工程图是否已存在均会执行）
             New_drw.run(swApp, swModel);
             
             Debug.WriteLine("工程图已创建");

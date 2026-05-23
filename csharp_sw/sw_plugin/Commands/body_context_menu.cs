@@ -17,14 +17,26 @@ namespace SolidWorksAddinStudy
 
               
       
+      public string new_drw_menu()
+      {
+          return ExecuteContextMenuCommand("new_drw_menu");
+      }
+
+      /// <summary>旧键名兼容，同 <see cref="new_drw_menu"/>。</summary>
       public string new_drawing_from_part()
       {
-          return ExecuteContextMenuCommand("new_drawing_from_part");
+          return ExecuteContextMenuCommand("new_drw_menu");
       }
 
       public string new_drw_cnc_menu()
       {
           return ExecuteContextMenuCommand("new_drw_cnc_menu");
+      }
+
+      [SolidWorksAddinStudy.Command(2001, "实体新建工程图", "从装配体选中组件打开零件并创建工程图（钣金流程；右键与工具栏 newdrw 区分键名）", "new_drw_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private void NewDrwFromContextMenu()
+      {
+          CreateDrawingFromSelectedPartWithLegacyFlow();
       }
 
       [SolidWorksAddinStudy.Command(2005, "新建工程图(新流程)", "为当前零件/装配体创建工程图并添加视图", "new_drw_cnc_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, Source = CommandSource.ContextMenu)]
@@ -241,15 +253,6 @@ namespace SolidWorksAddinStudy
                   return;
 
               add_name2info.run(targetPart);
-              var checkResult = checkk_factor.RunWithStats(swApp, targetPart);
-              if (checkResult.ErrorCount > 0)
-              {
-                  swApp.SendMsgToUser2(
-                      $"K因子检查发现 {checkResult.ErrorCount} 个错误，请先处理后再出图。",
-                      (int)swMessageBoxIcon_e.swMbWarning,
-                      (int)swMessageBoxBtn_e.swMbOk);
-                  return;
-              }
               New_drw.run(swApp, targetPart);
           }
           catch (Exception ex)
@@ -272,23 +275,6 @@ namespace SolidWorksAddinStudy
           {
               Debug.WriteLine($"右键新建工程图(new_drw_cnc)失败：{ex.Message}");
               swApp?.SendMsgToUser($"右键新建工程图失败：{ex.Message}");
-          }
-      }
-
-      [SolidWorksAddinStudy.Command(2001, "实体新建工程图", "从当前选中实体创建工程图", "new_drawing_from_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
-      private string NewDrawingFromPartCore()
-      {
-          try
-          {
-              Debug.WriteLine("开始创建工程图（New_drw）");
-              CreateDrawingFromSelectedPartWithLegacyFlow();
-              return "工程图已创建";
-          }
-          catch (Exception ex)
-          {
-              Debug.WriteLine($"创建工程图失败：{ex.Message}");
-              swApp?.SendMsgToUser($"创建工程图失败：{ex.Message}");
-              return $"创建工程图失败：{ex.Message}";
           }
       }
 

@@ -72,7 +72,7 @@ namespace tools
             return true;
         }
 
-        /// <summary>从喷漆件向量库按路径删除记录（无需打开文档）。</summary>
+        /// <summary>从喷漆件向量库按文档名删除记录（无需打开文档）。</summary>
         public static bool TryDeleteByFilePath(string filePath, out string message)
         {
             message = string.Empty;
@@ -88,7 +88,7 @@ namespace tools
                 return false;
             }
 
-            if (!db.DeleteByFilePath(normalizedPath))
+            if (!db.DeleteByDocumentName(documentName))
             {
                 message = $"喷漆件库中无此记录：{documentName}（{docTypeKey}）";
                 return false;
@@ -193,12 +193,12 @@ namespace tools
                 return false;
             }
 
-            isPainted = db.ExistsByFilePath(filePath.Trim());
+            isPainted = db.ExistsByDocumentName(ExtractDocumentNameFromPath(filePath));
             return true;
         }
 
-        /// <summary>加载向量库中全部已标注文件的规范化路径，供 BOM 层级遍历匹配。</summary>
-        public static HashSet<string> LoadPaintedPathSet()
+        /// <summary>加载向量库中全部已标注文档名（不含扩展名），供 BOM 层级遍历匹配。</summary>
+        public static HashSet<string> LoadPaintedDocumentNameSet()
         {
             PaintedPartVectorDatabase? db = GetDatabase();
             if (db == null)
@@ -206,32 +206,31 @@ namespace tools
                 return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             }
 
-            return db.LoadAllFilePathsNormalized();
+            return db.LoadAllDocumentNames();
         }
 
-        public static bool IsPathMarkedAsPainted(string? filePath, HashSet<string> paintedPathSet)
+        /// <summary>按文件路径判断是否为喷漆件（仅比较文件名，不含扩展名）。</summary>
+        public static bool IsFileMarkedAsPainted(string? filePath, HashSet<string> paintedNameSet)
         {
-            if (string.IsNullOrWhiteSpace(filePath) || paintedPathSet.Count == 0)
+            if (string.IsNullOrWhiteSpace(filePath) || paintedNameSet.Count == 0)
             {
                 return false;
             }
 
-            return paintedPathSet.Contains(NormalizePathForLookup(filePath));
+            string? name = ExtractDocumentNameFromPath(filePath);
+            return !string.IsNullOrEmpty(name) && paintedNameSet.Contains(name);
         }
 
-        public static string NormalizePathForLookup(string filePath)
+        public static string? ExtractDocumentNameFromPath(string? filePath)
         {
-            string trimmed = filePath.Trim();
-            try
+            if (string.IsNullOrWhiteSpace(filePath))
             {
-                return Path.GetFullPath(trimmed);
+                return null;
             }
-            catch
-            {
-                return trimmed;
-            }
-        }
 
+            string? name = Path.GetFileNameWithoutExtension(filePath.Trim());
+            return string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+        }
         public static List<(string DocumentName, string FilePath, string DocType, double Score)> SearchSimilar(
             string queryText,
             int topK = 5)
@@ -278,13 +277,49 @@ namespace tools
                     embedding_json TEXT,
                     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
                     updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-                    UNIQUE(file_path)
+                    UNIQUE(document_name)
                 );
                 CREATE INDEX IF NOT EXISTS idx_painted_document_name ON painted_parts(document_name);
                 CREATE INDEX IF NOT EXISTS idx_painted_doc_type ON painted_parts(doc_type);
             ";
             using var cmd = new SQLiteCommand(sql, connection);
             cmd.ExecuteNonQuery();
+            TryMigrateToDocumentNameUniqueKey(connection);
+        }
+
+        /// <summary>旧库按 file_path 唯一；迁移为按 document_name 唯一（BOM 匹配仅看文件名）。</summary>
+        private void TryMigrateToDocumentNameUniqueKey(SQLiteConnection connection)
+        {
+            try
+            {
+                using var check = new SQLiteCommand(
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_painted_document_name_uq' LIMIT 1",
+                    connection);
+                if (check.ExecuteScalar() != null)
+                {
+                    return;
+                }
+
+                using (var dedupe = new SQLiteCommand(@"
+                    DELETE FROM painted_parts
+                    WHERE id NOT IN (
+                        SELECT MAX(id) FROM painted_parts GROUP BY document_name COLLATE NOCASE
+                    );", connection))
+                {
+                    dedupe.ExecuteNonQuery();
+                }
+
+                using (var idx = new SQLiteCommand(
+                    "CREATE UNIQUE INDEX idx_painted_document_name_uq ON painted_parts(document_name COLLATE NOCASE);",
+                    connection))
+                {
+                    idx.ExecuteNonQuery();
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"PaintedPartVectorDatabase migration: {ex.Message}");
+            }
         }
 
         public void UpsertPaintedPart(
@@ -301,51 +336,77 @@ namespace tools
 
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
-            string sql = @"
-                INSERT INTO painted_parts (document_name, file_path, doc_type, label, embed_text, embedding_json, created_at, updated_at)
-                VALUES (@document_name, @file_path, @doc_type, @label, @embed_text, @embedding_json, datetime('now','localtime'), datetime('now','localtime'))
-                ON CONFLICT(file_path) DO UPDATE SET
-                    document_name = excluded.document_name,
-                    doc_type = excluded.doc_type,
-                    label = excluded.label,
-                    embed_text = excluded.embed_text,
-                    embedding_json = excluded.embedding_json,
-                    updated_at = datetime('now','localtime');";
-            using var cmd = new SQLiteCommand(sql, connection);
-            cmd.Parameters.AddWithValue("@document_name", documentName);
-            cmd.Parameters.AddWithValue("@file_path", filePath);
-            cmd.Parameters.AddWithValue("@doc_type", docType);
-            cmd.Parameters.AddWithValue("@label", label);
-            cmd.Parameters.AddWithValue("@embed_text", embedText);
-            cmd.Parameters.AddWithValue("@embedding_json", (object?)embeddingJson ?? DBNull.Value);
-            cmd.ExecuteNonQuery();
+            using var tx = connection.BeginTransaction();
+            try
+            {
+                using (var del = new SQLiteCommand(
+                    "DELETE FROM painted_parts WHERE document_name = @document_name COLLATE NOCASE",
+                    connection,
+                    tx))
+                {
+                    del.Parameters.AddWithValue("@document_name", documentName);
+                    del.ExecuteNonQuery();
+                }
+
+                string sql = @"
+                    INSERT INTO painted_parts (document_name, file_path, doc_type, label, embed_text, embedding_json, created_at, updated_at)
+                    VALUES (@document_name, @file_path, @doc_type, @label, @embed_text, @embedding_json, datetime('now','localtime'), datetime('now','localtime'));";
+                using var cmd = new SQLiteCommand(sql, connection, tx);
+                cmd.Parameters.AddWithValue("@document_name", documentName);
+                cmd.Parameters.AddWithValue("@file_path", filePath);
+                cmd.Parameters.AddWithValue("@doc_type", docType);
+                cmd.Parameters.AddWithValue("@label", label);
+                cmd.Parameters.AddWithValue("@embed_text", embedText);
+                cmd.Parameters.AddWithValue("@embedding_json", (object?)embeddingJson ?? DBNull.Value);
+                cmd.ExecuteNonQuery();
+                tx.Commit();
+            }
+            catch
+            {
+                tx.Rollback();
+                throw;
+            }
         }
 
-        public bool ExistsByFilePath(string filePath)
+        public bool ExistsByDocumentName(string documentName)
         {
+            if (string.IsNullOrWhiteSpace(documentName))
+            {
+                return false;
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
-            using var cmd = new SQLiteCommand("SELECT 1 FROM painted_parts WHERE file_path = @p LIMIT 1", connection);
-            cmd.Parameters.AddWithValue("@p", filePath);
+            using var cmd = new SQLiteCommand(
+                "SELECT 1 FROM painted_parts WHERE document_name = @n COLLATE NOCASE LIMIT 1",
+                connection);
+            cmd.Parameters.AddWithValue("@n", documentName.Trim());
             return cmd.ExecuteScalar() != null;
         }
 
-        /// <summary>按完整路径删除喷漆件记录；存在并已删除返回 true。</summary>
-        public bool DeleteByFilePath(string filePath)
+        /// <summary>按文档名删除喷漆件记录；存在并已删除返回 true。</summary>
+        public bool DeleteByDocumentName(string documentName)
         {
+            if (string.IsNullOrWhiteSpace(documentName))
+            {
+                return false;
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
-            using var cmd = new SQLiteCommand("DELETE FROM painted_parts WHERE file_path = @p", connection);
-            cmd.Parameters.AddWithValue("@p", filePath);
+            using var cmd = new SQLiteCommand(
+                "DELETE FROM painted_parts WHERE document_name = @n COLLATE NOCASE",
+                connection);
+            cmd.Parameters.AddWithValue("@n", documentName.Trim());
             return cmd.ExecuteNonQuery() > 0;
         }
 
-        public HashSet<string> LoadAllFilePathsNormalized()
+        public HashSet<string> LoadAllDocumentNames()
         {
             var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
-            using var cmd = new SQLiteCommand("SELECT file_path FROM painted_parts", connection);
+            using var cmd = new SQLiteCommand("SELECT document_name FROM painted_parts", connection);
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
@@ -354,10 +415,10 @@ namespace tools
                     continue;
                 }
 
-                string path = reader.GetString(0);
-                if (!string.IsNullOrWhiteSpace(path))
+                string name = reader.GetString(0);
+                if (!string.IsNullOrWhiteSpace(name))
                 {
-                    set.Add(PaintedPartVectorStore.NormalizePathForLookup(path));
+                    set.Add(name.Trim());
                 }
             }
 
