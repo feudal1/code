@@ -1480,7 +1480,7 @@ namespace tools
                     return -1;
                 }
 
-                // 装配体层级表：GetComponents(true) 仅第一级；缩略图 SaveBMP 保存 PNG。
+                // 装配体层级表：装配树递归喷漆件（同 1048）；缩略图 SaveBMP → PNG。
                 if (isHierarchicalAssemblyBom)
                 {
                     return RunHierarchicalAssemblyBomDirectExcel(
@@ -2867,7 +2867,7 @@ namespace tools
             AssemblyDoc swAssembly,
             string mainAssemblyFullPath,
             Dictionary<string, BomPartExportInfo> bomPartsForExport,
-            HashSet<string> paintedPathSet)
+            HashSet<string> paintedNameSet)
         {
             var nameOrder = new List<string>();
             var qtyByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -2883,7 +2883,7 @@ namespace tools
                             topComp,
                             mainAssemblyFullPath,
                             bomPartsForExport,
-                            paintedPathSet,
+                            paintedNameSet,
                             nameOrder,
                             qtyByName);
                     }
@@ -2897,7 +2897,7 @@ namespace tools
                 result.Add(new TopLevelBomExportRow(name, qty));
             }
 
-            Console.WriteLine($"层级 BOM：递归喷漆件 {result.Count} 项（向量库 {paintedPathSet.Count} 条路径）。");
+            Console.WriteLine($"层级 BOM：递归喷漆件 {result.Count} 项（向量库 {paintedNameSet.Count} 个文档名）。");
             return result;
         }
 
@@ -2905,7 +2905,7 @@ namespace tools
             Component2 component,
             string mainAssemblyFullPath,
             Dictionary<string, BomPartExportInfo> bomPartsForExport,
-            HashSet<string> paintedPathSet,
+            HashSet<string> paintedNameSet,
             List<string> nameOrder,
             Dictionary<string, int> qtyByName)
         {
@@ -2951,7 +2951,7 @@ namespace tools
                 return;
             }
 
-            bool isPainted = PaintedPartVectorStore.IsPathMarkedAsPainted(partPath, paintedPathSet);
+            bool isPainted = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet);
             if (isPainted)
             {
                 string name = NormalizeComponentLeafNameForBomMatch(component.Name2);
@@ -2981,6 +2981,7 @@ namespace tools
                 return;
             }
 
+            TryResolveLightweightComponentForBomFilter(component);
             object[]? children = component.GetChildren() as object[];
             if (children == null)
             {
@@ -2995,35 +2996,39 @@ namespace tools
                         childComp,
                         mainAssemblyFullPath,
                         bomPartsForExport,
-                        paintedPathSet,
+                        paintedNameSet,
                         nameOrder,
                         qtyByName);
                 }
             }
         }
 
-        /// <summary>装配树递归收集喷漆件标注的子项（非仅一级子装配体）。</summary>
-        private static bool TryCollectTopLevelSubAssemblyBomRows(
-            SldWorks swApp,
-            ModelDoc2 swModel,
+        /// <summary>1045 / 1048 共用：装配树递归收集喷漆件标注的子项（子装配体未标注则继续向下找）。</summary>
+        private static bool TryCollectPaintedDescendantBomRows(
+            ModelDoc2 asmModel,
             string fullPath,
             Dictionary<string, BomPartExportInfo> bomPartsForExport,
             out List<TopLevelBomExportRow> rows)
         {
+            rows = new List<TopLevelBomExportRow>();
+            if (asmModel == null || asmModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return false;
+            }
+
             PaintedPartVectorStore.Initialize();
-            HashSet<string> paintedPathSet = PaintedPartVectorStore.LoadPaintedPathSet();
-            if (paintedPathSet.Count == 0)
+            HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
+            if (paintedNameSet.Count == 0)
             {
                 Console.WriteLine("层级 BOM：喷漆件向量库为空，请先标注喷漆件。");
-                rows = new List<TopLevelBomExportRow>();
                 return false;
             }
 
             rows = BuildPaintedDescendantBomRowsFromTree(
-                (AssemblyDoc)swModel,
+                (AssemblyDoc)asmModel,
                 fullPath,
                 bomPartsForExport,
-                paintedPathSet);
+                paintedNameSet);
             if (rows.Count > 0)
             {
                 Console.WriteLine("=== 层级 BOM：数据源 = 装配树（递归喷漆件）===");
@@ -3169,8 +3174,7 @@ namespace tools
             Dictionary<string, bool> dwgFileCache = ScanDwgFilesForBomExport(drawingSearchRoots);
             Console.WriteLine($"层级 BOM：DWG 预扫描「{outputRootName}」共 {dwgFileCache.Count} 条索引（不逐件解析板厚）。");
 
-            if (!TryCollectTopLevelSubAssemblyBomRows(
-                    swApp,
+            if (!TryCollectPaintedDescendantBomRows(
                     swModel,
                     fullPath,
                     bomPartsForExport,
@@ -3393,8 +3397,7 @@ namespace tools
 
                     string assemblyDisplayName = GetAssemblyDisplayName(asmModel, fullPath);
                     int bomPartsCountBefore = bomPartsForExport.Count;
-                    if (!TryCollectTopLevelSubAssemblyBomRows(
-                            swApp,
+                    if (!TryCollectPaintedDescendantBomRows(
                             asmModel,
                             fullPath,
                             bomPartsForExport,
@@ -4550,33 +4553,16 @@ namespace tools
                 return false;
             }
 
-            try
-            {
-                GetScaledThumbnailPixelSize(imgPath, maxThumbW, maxThumbH, out int pw, out int ph);
-                byte[] picBytes = File.ReadAllBytes(imgPath);
-                PictureType pt = PictureType.PNG;
-                string ext = Path.GetExtension(imgPath) ?? "";
-                if (string.Equals(ext, ".jpg", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(ext, ".jpeg", StringComparison.OrdinalIgnoreCase))
-                {
-                    pt = PictureType.JPEG;
-                }
-                else if (string.Equals(ext, ".bmp", StringComparison.OrdinalIgnoreCase))
-                {
-                    pt = PictureType.BMP;
-                }
-
-                int picIdx = wb.AddPicture(picBytes, pt);
-                var anchor = new XSSFClientAnchor(0, 0, 0, 0, 0, excelRow0, 1, excelRow0 + 1);
-                drawingPatriarch.CreatePicture(anchor, picIdx);
-                row.HeightInPoints = (float)Math.Min(96, Math.Max(54, ph * 72.0 / 96.0));
-                return true;
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"层级 BOM 嵌入缩略图失败（{displayName}）：{ex.Message}");
-                return false;
-            }
+            return TryEmbedBomThumbnailInExcelCell(
+                wb,
+                drawingPatriarch,
+                row,
+                thumbCol0: 0,
+                excelRow0,
+                imgPath,
+                maxThumbW,
+                maxThumbH,
+                $"层级 BOM 嵌入缩略图失败（{displayName}）");
         }
 
         /// <summary>按零件号查找模型路径，按需导出 PNG（SaveBMP 优先）到「(缩略图)」目录。</summary>
@@ -4761,33 +4747,16 @@ namespace tools
                 return false;
             }
 
-            try
-            {
-                GetScaledThumbnailPixelSize(imgPath, maxThumbW, maxThumbH, out int pw, out int ph);
-                byte[] picBytes = File.ReadAllBytes(imgPath);
-                PictureType pt = PictureType.PNG;
-                string ext = Path.GetExtension(imgPath) ?? "";
-                if (string.Equals(ext, ".jpg", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(ext, ".jpeg", StringComparison.OrdinalIgnoreCase))
-                {
-                    pt = PictureType.JPEG;
-                }
-                else if (string.Equals(ext, ".bmp", StringComparison.OrdinalIgnoreCase))
-                {
-                    pt = PictureType.BMP;
-                }
-
-                int picIdx = wb.AddPicture(picBytes, pt);
-                var anchor = new XSSFClientAnchor(0, 0, 0, 0, 0, excelRow0, 1, excelRow0 + 1);
-                drawingPatriarch.CreatePicture(anchor, picIdx);
-                row.HeightInPoints = (float)Math.Min(96, Math.Max(54, ph * 72.0 / 96.0));
-                return true;
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"层级 BOM 嵌入缩略图失败（{displayName}）：{ex.Message}");
-                return false;
-            }
+            return TryEmbedBomThumbnailInExcelCell(
+                wb,
+                drawingPatriarch,
+                row,
+                thumbCol0: 0,
+                excelRow0,
+                imgPath,
+                maxThumbW,
+                maxThumbH,
+                $"层级 BOM 嵌入缩略图失败（{displayName}）");
         }
 
         private static BomPartExportInfo? FindBomPartExportInfoByDisplayName(
@@ -5129,30 +5098,16 @@ namespace tools
                             continue;
                         }
 
-                        try
-                        {
-                            GetScaledThumbnailPixelSize(imgPath!, maxThumbW, maxThumbH, out int pw, out int ph);
-                            byte[] picBytes = File.ReadAllBytes(imgPath!);
-                            PictureType pt = PictureType.PNG;
-                            string ext = Path.GetExtension(imgPath!).ToLowerInvariant();
-                            if (ext == ".jpg" || ext == ".jpeg")
-                            {
-                                pt = PictureType.JPEG;
-                            }
-                            else if (ext == ".bmp")
-                            {
-                                pt = PictureType.BMP;
-                            }
-
-                            int picIdx = wb.AddPicture(picBytes, pt);
-                            var anchor = new XSSFClientAnchor(0, 0, 0, 0, 0, excelRow0, 1, excelRow0 + 1);
-                            drawingPatriarch.CreatePicture(anchor, picIdx);
-                            dataRow.HeightInPoints = (float)Math.Min(96, Math.Max(54, ph * 72.0 / 96.0));
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.WriteLine($"嵌入 BOM 行{bomRow} 缩略图失败：{ex.Message}");
-                        }
+                        TryEmbedBomThumbnailInExcelCell(
+                            wb,
+                            drawingPatriarch,
+                            dataRow,
+                            thumbCol0: 0,
+                            excelRow0,
+                            imgPath!,
+                            maxThumbW,
+                            maxThumbH,
+                            $"嵌入 BOM 行{bomRow} 缩略图失败");
                     }
                 }
 
@@ -5426,31 +5381,17 @@ namespace tools
                         continue;
                     }
 
-                    try
-                    {
-                        GetScaledThumbnailPixelSize(imgPath, maxThumbW, maxThumbH, out int pw, out int ph);
-                        byte[] picBytes = File.ReadAllBytes(imgPath);
-                        PictureType pt = PictureType.PNG;
-                        string ext = Path.GetExtension(imgPath).ToLowerInvariant();
-                        if (ext == ".jpg" || ext == ".jpeg")
-                        {
-                            pt = PictureType.JPEG;
-                        }
-                        else if (ext == ".bmp")
-                        {
-                            pt = PictureType.BMP;
-                        }
-
-                        int picIdx = wb.AddPicture(picBytes, pt);
-                        var anchor = new XSSFClientAnchor(0, 0, 0, 0, thumbCol0, excelRow0, thumbCol0 + 1, excelRow0 + 1);
-                        drawing.CreatePicture(anchor, picIdx);
-                        IRow rowForHeight = sheet.GetRow(excelRow0) ?? sheet.CreateRow(excelRow0);
-                        rowForHeight.HeightInPoints = (float)Math.Min(96, Math.Max(54, ph * 72.0 / 96.0));
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"嵌入图片失败 行{excelRow0}「{partName}」: {ex.Message}");
-                    }
+                    IRow rowForHeight = sheet.GetRow(excelRow0) ?? sheet.CreateRow(excelRow0);
+                    TryEmbedBomThumbnailInExcelCell(
+                        wb,
+                        drawing,
+                        rowForHeight,
+                        thumbCol0,
+                        excelRow0,
+                        imgPath,
+                        maxThumbW,
+                        maxThumbH,
+                        $"嵌入图片失败 行{excelRow0}「{partName}」");
                 }
 
                 using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
@@ -5889,6 +5830,61 @@ namespace tools
             }
 
             return null;
+        }
+
+        private static PictureType ResolveBomThumbnailPictureType(string imagePath)
+        {
+            string ext = Path.GetExtension(imagePath) ?? "";
+            if (string.Equals(ext, ".jpg", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".jpeg", StringComparison.OrdinalIgnoreCase))
+            {
+                return PictureType.JPEG;
+            }
+
+            if (string.Equals(ext, ".bmp", StringComparison.OrdinalIgnoreCase))
+            {
+                return PictureType.BMP;
+            }
+
+            return PictureType.PNG;
+        }
+
+        /// <summary>
+        /// 将缩略图嵌入 Excel 单元格：锚定到 <paramref name="thumbCol0"/> 列当前行，<see cref="AnchorType.MoveAndResize"/> 并缩放至单元格内。
+        /// </summary>
+        private static bool TryEmbedBomThumbnailInExcelCell(
+            XSSFWorkbook wb,
+            IDrawing drawing,
+            IRow row,
+            int thumbCol0,
+            int excelRow0,
+            string imgPath,
+            int maxThumbW,
+            int maxThumbH,
+            string failureLogPrefix)
+        {
+            try
+            {
+                GetScaledThumbnailPixelSize(imgPath, maxThumbW, maxThumbH, out _, out int ph);
+                byte[] picBytes = File.ReadAllBytes(imgPath);
+                int picIdx = wb.AddPicture(picBytes, ResolveBomThumbnailPictureType(imgPath));
+
+                var anchor = new XSSFClientAnchor(0, 0, 0, 0, thumbCol0, excelRow0, thumbCol0 + 1, excelRow0 + 1);
+                anchor.AnchorType = AnchorType.MoveAndResize;
+
+                if (drawing.CreatePicture(anchor, picIdx) is XSSFPicture picture)
+                {
+                    picture.Resize(1.0);
+                }
+
+                row.HeightInPoints = (float)Math.Min(96, Math.Max(54, ph * 72.0 / 96.0));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{failureLogPrefix}：{ex.Message}");
+                return false;
+            }
         }
 
         private static void GetScaledThumbnailPixelSize(string imagePath, int maxW, int maxH, out int w, out int h)

@@ -41,11 +41,14 @@ namespace tools
         const double VisibleEdgeColinearSubsetOverlapFloorM = 0.002;
         const double VisibleEdgeColinearSubsetOverlapFracLen = 0.004;
 
+        /// <summary>为 true 时输出候选边清单、面距分解、可见边整表等调试日志；默认仅保留配对成败摘要与原因统计。</summary>
+        const bool BendDimVerboseLog = false;
+
         /// <summary>为 true 时：FindVisibleEdge 严格匹配与共线子段均失败则打印当前视图可见边清单（便于对照模型边）。</summary>
-        const bool BendDimLogVisibleEdgesOnFindVisibleEdgeFail = true;
+        const bool BendDimLogVisibleEdgesOnFindVisibleEdgeFail = BendDimVerboseLog;
 
         /// <summary>单次失败时最多列出多少条可见边（按长度降序）；超出部分只报总数。</summary>
-        const int BendDimLogVisibleEdgesMaxLines = 150;
+        const int BendDimLogVisibleEdgesMaxLines = BendDimVerboseLog ? 150 : 20;
 
         /// <summary>一次标注流程内最多打印几份完整「可见边清单」（同一视图内容相同，默认只打 1 份）。</summary>
         const int BendDimLogVisibleEdgesMaxDumpsPerRun = 1;
@@ -53,11 +56,17 @@ namespace tools
         static int _bendDimVisibleEdgeFailDumpCount;
         static int _bendDimVisibleEdgeBriefFailCount;
 
+        static void BendDimLogVerbose(string message)
+        {
+            if (BendDimVerboseLog)
+                Console.WriteLine(message);
+        }
+
         /// <summary>为 true 时：记录每次 SelectByRay 尝试的图纸/模型坐标，命令结束在视图草图上建点。</summary>
         public const bool BendDimDebugDrawSelectByRayPoints = false;
 
-        /// <summary>为 true 时：各折弯节点「一级—二级」及节点间配对面上的非公共棱中点投影到视图草图（推荐调试）。</summary>
-        public const bool BendDimDebugDrawFaceEdgeMidpoints = true;
+        /// <summary>为 true 时：各折弯节点「一级—二级」及节点间配对面上的非公共棱中点投影到视图草图（仅调试；会进入视图草图建点）。</summary>
+        public const bool BendDimDebugDrawFaceEdgeMidpoints = false;
 
         const double BendDimDebugRayPointFailSketchOffsetM = 0.002;
 
@@ -186,6 +195,9 @@ namespace tools
         /// <summary>参考距 &gt;200 mm 时绝对容差下限（米），避免 0.1 mm 误删平行边尺寸。</summary>
         const double BendDimMeasureMaxDeviationLargeFloorM = 0.004;
 
+        /// <summary>参考距 &lt;50 mm 时绝对容差下限（米）；SW 显示值常比 BREP 面距/顶点距少 0.2～0.3 mm（如 23.35→23.1）。</summary>
+        const double BendDimMeasureMaxDeviationSmallFloorM = 0.0005;
+
         /// <summary>期望距离超过本值（米）时启用「短边/长边」过滤。</summary>
         const double BendDimVisibleEdgeFilterExpectedThresholdM = 0.025;
 
@@ -207,11 +219,20 @@ namespace tools
         const double BendDimDuplicateMeasureBucketM = 0.0005;
 
         /// <summary>
-        /// 跨折弯一级—二级：台阶面距合理区间（米），排除共面/贴靠(≈0)与远距误配对(如 178mm)。
+        /// 跨折弯一级—二级：台阶面距下限默认值（米）；实际运行时用板厚推导（1.8mm 板不能被 2mm 下限挡掉）。
         /// </summary>
-        const double CrossBendStepMinDistM = 0.002;
+        const double CrossBendStepMinDistMDefault = 0.001;
 
-        const double CrossBendStepMaxDistM = 0.12;
+        /// <summary>跨圆弧典型台阶二级面面积（mm²），如 ~330 / ~323。</summary>
+        const double CrossArcTypicalStepSecondaryAreaLoMm2 = 200;
+
+        const double CrossArcTypicalStepSecondaryAreaHiMm2 = 500;
+
+        /// <summary>本命令跨折弯台阶面距下限（米），由 <see cref="ResolveCrossBendStepMinDistM"/> 按板厚设置。</summary>
+        static double _crossBendStepMinDistM = CrossBendStepMinDistMDefault;
+
+        /// <summary>本命令板厚（米），用于跨圆弧一级—二级按板厚选台阶面距。</summary>
+        static double _crossBendTargetThicknessM = 0.0018;
 
         /// <summary>
         /// 节点内一级—二级：同一外一级面下，仅保留与该一级面平行且面距落在「最近台阶层」的二级面（容差带，非按边长截断）。
@@ -260,6 +281,25 @@ namespace tools
             public Face? ConnectedFirstFaceB;
         }
 
+        /// <summary>非约 90° 折弯内圆弧轮廓中点在视图草图中的记录（建点后用于 Select4 选点标注）。</summary>
+        sealed class BendDimInnerArcSketchPointEntry
+        {
+            public double[] ModelM = Array.Empty<double>();
+            public double[] SketchLocalM = Array.Empty<double>();
+            public string Fingerprint = "";
+        }
+
+        /// <summary>节点间外一级—外一级成功后，记录「哪个折弯节点」占用了哪张外一级面（仅本节点内跨折弯一级—二级时检查）。</summary>
+        sealed class BendDimInterNodeFaceReservation
+        {
+            public int NodeIndex;
+            public Face Face = null!;
+            public int PartnerNodeIndex;
+            public string EdgeCtx = "";
+            public double DistM;
+            public double AreaMm2;
+        }
+
         class BendGraphDump
         {
             public DateTime CreatedAt;
@@ -303,6 +343,7 @@ namespace tools
                 _placedMeasureValueBuckets = new HashSet<int>();
                 PrepareViewPolylineCacheForBendDim(debugView);
                 ApplyGlobalAnnotationTextHeight(partModel);
+                ResolveCrossBendStepMinDistM(partModel);
 
                 prevInputDimValOnCreate = swApp.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate);
                 swApp.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate, false);
@@ -321,9 +362,9 @@ namespace tools
                 
                 // 全局已标注面组合集合，用于跨折弯去重
                 var dimensionedPairs = new HashSet<string>();
-                // 已参与节点间（外圆柱一级面—一级面）标注的一级面；节点内一级—二级不再使用这些面
-                var firstLevelFacesUsedInInterNode =
-                    new HashSet<Face>(new ReferenceEqualityComparer<Face>());
+                // 节点间成功标注：按折弯节点记录本节点被占用的外一级面（不阻塞其它折弯上的同名面积面）
+                var interNodeUsedOuterFirstByNode = new Dictionary<int, HashSet<Face>>();
+                var interNodeFaceReservations = new List<BendDimInterNodeFaceReservation>();
                 var bendNodes = new List<BendNode>();
 
                 using (ActivateViewReferencedPartConfiguration(partModel, debugView, viewScopeComponent))
@@ -373,10 +414,15 @@ namespace tools
                 if (BendDimDebugDrawFaceEdgeMidpoints)
                     BendDimCollectFaceEdgeMidpointsDebug(swApp, debugView, xformData, bendNodes, graphEdges);
 
-                // 优先节点间（约 90° 外圆柱一级面—一级面），占用的一级面不再做节点内一级—二级
+                // 优先节点间（约 90° 外圆柱一级面—一级面）；占用按折弯节点记账，仅阻塞本节点内跨折弯一级—二级
                 totalDimensions += ProcessGraphEdges(
                     swApp, swModel, debugView, xformData, bendNodes, graphEdges, ref textStaggerM,
-                    dimensionedPairs, firstLevelFacesUsedInInterNode, reasonStats);
+                    dimensionedPairs, interNodeUsedOuterFirstByNode, interNodeFaceReservations, reasonStats);
+                PrintInterNodeOuterFirstReservationsSummary(interNodeFaceReservations, bendNodes);
+
+                var innerArcSketchPoints = new Dictionary<int, BendDimInnerArcSketchPointEntry>();
+                EnsureNon90InnerArcMidpointSketchPoints(
+                    swApp, swModel, debugView, xformData, bendNodes, innerArcSketchPoints, reasonStats);
 
                 for (int nodeIndex = 0; nodeIndex < bendNodes.Count; nodeIndex++)
                 {
@@ -385,7 +431,8 @@ namespace tools
                     {
                         int dimCount = ProcessBendNode(
                             swApp, swModel, debugView, xformData, bendNodes, graphEdges, node, nodeIndex,
-                            ref textStaggerM, dimensionedPairs, firstLevelFacesUsedInInterNode, reasonStats);
+                            ref textStaggerM, dimensionedPairs, interNodeUsedOuterFirstByNode,
+                            interNodeFaceReservations, innerArcSketchPoints, reasonStats);
                         totalDimensions += dimCount;
                         if (dimCount > 0)
                             count++;
@@ -400,7 +447,8 @@ namespace tools
 
                 var graphArcMidKeys = new HashSet<string>();
                 totalDimensions += ProcessGraphEdgesInnerArcMidpointDimensions(
-                    swApp, swModel, debugView, xformData, bendNodes, graphEdges, ref textStaggerM, graphArcMidKeys, reasonStats);
+                    swApp, swModel, debugView, xformData, bendNodes, graphEdges, innerArcSketchPoints,
+                    ref textStaggerM, graphArcMidKeys, reasonStats);
 
                 Console.WriteLine($"标注完成，共 {totalDimensions} 个尺寸，涉及 {count}/{bendNodes.Count} 个折弯节点");
                 PrintReasonStats(reasonStats);
@@ -418,6 +466,9 @@ namespace tools
 
                 if (BendDimDebugDrawSelectByRayPoints && swModel != null && debugView != null)
                     BendDimFlushSelectByRayDebugMarkers(swApp, swModel, debugView);
+
+                if (swModel != null)
+                    ExitDrawingSketchIfActive(swModel);
 
                 RestoreViewPolylineDisplayModeIfNeeded();
                 ClearViewPolylineCache();
@@ -574,7 +625,7 @@ namespace tools
             if (Math.Abs(angDeg - 90.0) <= BendAngleNear90DegTolDeg)
             {
                 Console.WriteLine(
-                    $"折弯「{bendFeat.Name}」角度≈90°（{angDeg:F1}°，容差±{BendAngleNear90DegTolDeg:F0}°）：本折弯二级面不标；外圆柱一级面—邻接折弯平面二级面边—边；节点间优先平行外圆柱一级面边—边；不使用内弧中心标注");
+                    $"折弯「{bendFeat.Name}」角度≈90°（{angDeg:F1}°，容差±{BendAngleNear90DegTolDeg:F0}°）：本折弯二级面不标；外圆柱一级面—跨圆弧另一侧台阶二级面边—边（台阶面距约 5～100 mm）；节点间外圆柱非连接一级面边—边；不使用内弧中心标注");
                 return;
             }
 
@@ -660,7 +711,7 @@ namespace tools
             node.FirstLevelFaces = firstLevelFaces;
             node.OuterFirstLevelFaces = outerFirstLevelFaces;
 
-            // 4. 二级面：一级面上与折弯轴平行的直线棱 → 邻面（须为平面；与圆柱→一级面规则一致）
+            // 4. 二级面：仅外圆柱一级面上与折弯轴平行的直线棱 → 邻面（内圆弧一级不引二级；须平面）
             var secondLevelPairs = new List<(Face sourceFirstFace, Face secondFace)>();
             int secondLevelParallelEdgeCount = 0;
 
@@ -678,7 +729,7 @@ namespace tools
                     secondLevelPairs.Add((sourceFirstFace, secondFace));
             }
 
-            foreach (var face in firstLevelFaces)
+            foreach (var face in outerFirstLevelFaces)
             {
                 foreach (Edge e in (object[])face.GetEdges())
                 {
@@ -697,13 +748,13 @@ namespace tools
             }
 
             if (secondLevelParallelEdgeCount > 0)
-                Console.WriteLine("一级面上找到 " + secondLevelParallelEdgeCount + " 条与轴线平行的边（用于引出二级面）");
+                Console.WriteLine("外圆柱一级面上找到 " + secondLevelParallelEdgeCount + " 条与轴线平行的边（用于引出二级面）");
             if (secondLevelPairs.Count == 0)
             {
                 Console.WriteLine("未找到可用二级面：保留折弯节点，仅参与图结构/跨节点处理");
             }
             else
-                Console.WriteLine("找到 " + secondLevelPairs.Count + " 个二级面");
+                Console.WriteLine("找到 " + secondLevelPairs.Count + " 个二级面（仅外圆柱一级面引出）");
 
             // 5. 仅使用二级面，不再继续获取第三级面
             var secondaryFaces = new List<(Face face, string level, Face sourceFirstFace)>(); // 面及其级别+来源一级面
@@ -732,6 +783,91 @@ namespace tools
             string nameA = nodes[edge.NodeA].BendFeature?.Name ?? "?";
             string nameB = nodes[edge.NodeB].BendFeature?.Name ?? "?";
             return $"#{edge.NodeA}:{nameA} ↔ #{edge.NodeB}:{nameB}";
+        }
+
+        static string FormatOuterFirstFaceAreaMm2(Face face) =>
+            face == null ? "?" : $"{face.GetArea() * 1000000:F2}";
+
+        static HashSet<Face> GetOrCreateInterNodeUsedFacesForNode(
+            Dictionary<int, HashSet<Face>> byNode,
+            int nodeIndex)
+        {
+            if (!byNode.TryGetValue(nodeIndex, out var set))
+            {
+                set = new HashSet<Face>(new ReferenceEqualityComparer<Face>());
+                byNode[nodeIndex] = set;
+            }
+
+            return set;
+        }
+
+        static void RecordInterNodeOuterFirstFaceUsed(
+            Dictionary<int, HashSet<Face>> byNode,
+            List<BendDimInterNodeFaceReservation> reservations,
+            List<BendNode> nodes,
+            int nodeIndex,
+            Face face,
+            int partnerNodeIndex,
+            BendEdge edge,
+            double distM)
+        {
+            if (face == null) return;
+            GetOrCreateInterNodeUsedFacesForNode(byNode, nodeIndex).Add(face);
+            string edgeCtx = FormatGraphEdgeContext(nodes, edge);
+            double areaMm2 = face.GetArea() * 1000000;
+            reservations.Add(new BendDimInterNodeFaceReservation
+            {
+                NodeIndex = nodeIndex,
+                Face = face,
+                PartnerNodeIndex = partnerNodeIndex,
+                EdgeCtx = edgeCtx,
+                DistM = distM,
+                AreaMm2 = areaMm2
+            });
+            Console.WriteLine(
+                $"[benddim 节点间占用] {FormatBendNodeContext(nodes[nodeIndex], nodeIndex)} · 外一级面 {areaMm2:F2} mm² · 节点间 {edgeCtx} · 面距 {distM * 1000:F2} mm · 对面 {FormatBendNodeContext(nodes[partnerNodeIndex], partnerNodeIndex)}");
+        }
+
+        static bool IsOuterFirstFaceUsedInInterNodeOnBend(
+            Dictionary<int, HashSet<Face>> byNode,
+            int nodeIndex,
+            Face face) =>
+            byNode.TryGetValue(nodeIndex, out var set) && set.Contains(face);
+
+        static string? DescribeInterNodeReservationOnBend(
+            List<BendDimInterNodeFaceReservation> reservations,
+            int nodeIndex,
+            Face face)
+        {
+            foreach (var r in reservations)
+            {
+                if (r.NodeIndex != nodeIndex || !IsSameFace(r.Face, face))
+                    continue;
+                return $"节点间 {r.EdgeCtx}，面距 {r.DistM * 1000:F2} mm，占用面 {r.AreaMm2:F2} mm²，对面 #{r.PartnerNodeIndex}";
+            }
+
+            return null;
+        }
+
+        static void PrintInterNodeOuterFirstReservationsSummary(
+            List<BendDimInterNodeFaceReservation> reservations,
+            List<BendNode> nodes)
+        {
+            if (reservations.Count == 0)
+            {
+                Console.WriteLine("[benddim 节点间占用] 本命令无节点间外一级面占用记录");
+                return;
+            }
+
+            Console.WriteLine($"[benddim 节点间占用] 汇总（共 {reservations.Count} 条，按折弯节点分组；仅阻塞本节点内跨折弯一级—二级）：");
+            foreach (var g in reservations.GroupBy(r => r.NodeIndex).OrderBy(x => x.Key))
+            {
+                var node = nodes[g.Key];
+                Console.WriteLine($"  {FormatBendNodeContext(node, g.Key)}：");
+                foreach (var r in g)
+                    Console.WriteLine(
+                        $"    外一级 {r.AreaMm2:F2} mm² ← {r.EdgeCtx}，面距 {r.DistM * 1000:F2} mm，对面 #{r.PartnerNodeIndex} {nodes[r.PartnerNodeIndex].BendFeature?.Name ?? "?"}");
+            }
         }
 
         /// <summary>
@@ -772,6 +908,44 @@ namespace tools
             double root = p[3];
             point = new[] { p[0] * root / len2, p[1] * root / len2, p[2] * root / len2 };
             return true;
+        }
+
+        /// <summary>面上实际区域的内点（顶点重心）；避免平面方程根点落在原点附近、SelectByRay 拾不到钣金。</summary>
+        static bool TryGetFaceInteriorPoint(Face face, out double[]? point)
+        {
+            point = null;
+            if (face == null)
+                return false;
+
+            double sx = 0, sy = 0, sz = 0;
+            int n = 0;
+            var seen = new HashSet<string>();
+            foreach (Edge e in (object[])face.GetEdges())
+            {
+                foreach (var vObj in new object[] { e.GetStartVertex(), e.GetEndVertex() })
+                {
+                    if (vObj is not Vertex v)
+                        continue;
+                    var p = (double[])v.GetPoint();
+                    if (p == null || p.Length < 3)
+                        continue;
+                    string key = $"{p[0]:F6}|{p[1]:F6}|{p[2]:F6}";
+                    if (!seen.Add(key))
+                        continue;
+                    sx += p[0];
+                    sy += p[1];
+                    sz += p[2];
+                    n++;
+                }
+            }
+
+            if (n > 0)
+            {
+                point = new[] { sx / n, sy / n, sz / n };
+                return true;
+            }
+
+            return TryGetPointOnPlane(face, out point);
         }
 
         /// <summary>两平行面法向间距低于本值时，改用沿折弯测量方向的面内区间间隙（米）。</summary>
@@ -880,8 +1054,16 @@ namespace tools
         }
 
         /// <summary>两平面各自顶点之间的最小 3D 距离（共面但区域分离时 ≈ 536 mm）。</summary>
-        static double MinVertexSeparationBetweenFacesM(Face faceA, Face faceB)
+        static double MinVertexSeparationBetweenFacesM(Face faceA, Face faceB) =>
+            MinVertexSeparationBetweenFacesM(faceA, faceB, out _, out _);
+
+        static double MinVertexSeparationBetweenFacesM(
+            Face faceA,
+            Face faceB,
+            out double[]? bestOnA,
+            out double[]? bestOnB)
         {
+            bestOnA = bestOnB = null;
             double min = double.MaxValue;
             foreach (Edge ea in (object[])faceA.GetEdges())
             {
@@ -895,13 +1077,110 @@ namespace tools
                         foreach (var pb in new[] { pb0, pb1 })
                         {
                             double d = Distance3D(pa, pb);
-                            if (d < min) min = d;
+                            if (d < min)
+                            {
+                                min = d;
+                                bestOnA = pa;
+                                bestOnB = pb;
+                            }
                         }
                     }
                 }
             }
 
             return min >= double.MaxValue * 0.5 ? 0 : min;
+        }
+
+        /// <summary>两棱端点之间的最小 3D 距离（台阶面距常对应端点对，而非棱中点）。</summary>
+        static double MinVertexSeparationBetweenEdgesM(
+            Edge edgeA,
+            Edge edgeB,
+            out double[]? bestOnA,
+            out double[]? bestOnB)
+        {
+            bestOnA = bestOnB = null;
+            if (!TryGetEdgeLineEndpointsModel(edgeA, out var pa0, out var pa1, out _) ||
+                !TryGetEdgeLineEndpointsModel(edgeB, out var pb0, out var pb1, out _))
+                return 0;
+
+            double min = double.MaxValue;
+            foreach (var pa in new[] { pa0, pa1 })
+            {
+                foreach (var pb in new[] { pb0, pb1 })
+                {
+                    double d = Distance3D(pa, pb);
+                    if (d < min)
+                    {
+                        min = d;
+                        bestOnA = pa;
+                        bestOnB = pb;
+                    }
+                }
+            }
+
+            return min >= double.MaxValue * 0.5 ? 0 : min;
+        }
+
+        /// <summary>两棱中点 3D 距离（节点间/回退选边与校验均以此为准，避免拾取点 56mm 却量到 40mm 分量）。</summary>
+        static bool TryGetEdgeMidpointSeparationM(
+            Edge edgeA,
+            Edge edgeB,
+            ISldWorks? swApp,
+            View? view,
+            out double[]? midA,
+            out double[]? midB,
+            out double separationM)
+        {
+            midA = midB = null;
+            separationM = 0;
+            if (swApp != null && view != null &&
+                TryGetEdgeDrawingAnchorModel(swApp, view, edgeA, out midA) && midA != null &&
+                TryGetEdgeDrawingAnchorModel(swApp, view, edgeB, out midB) && midB != null)
+            {
+                separationM = Distance3D(midA, midB);
+                return separationM > 1e-9;
+            }
+
+            if (!TryGetEdgeMidpointModel(edgeA, out midA) || midA == null ||
+                !TryGetEdgeMidpointModel(edgeB, out midB) || midB == null)
+                return false;
+            separationM = Distance3D(midA, midB);
+            return separationM > 1e-9;
+        }
+
+        static double MinDistancePointToSegment(double[] p, double[] a, double[] b)
+        {
+            var ab = new[] { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+            double ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+            if (ab2 < 1e-18)
+                return Distance3D(p, a);
+            double t = ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1] + (p[2] - a[2]) * ab[2]) / ab2;
+            t = Math.Max(0, Math.Min(1, t));
+            var q = new[] { a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t };
+            return Distance3D(p, q);
+        }
+
+        /// <summary>将模型点正交投影到平面 Face 上（米）。</summary>
+        static bool TrySnapModelPointOntoFacePlane(Face face, double[] pointIn, out double[]? onPlane)
+        {
+            onPlane = null;
+            var s = (Surface)face.GetSurface();
+            if (!s.IsPlane() || pointIn == null || pointIn.Length < 3)
+                return false;
+            var pl = (double[])s.PlaneParams;
+            if (pl == null || pl.Length < 4)
+                return false;
+            double len = Math.Sqrt(pl[0] * pl[0] + pl[1] * pl[1] + pl[2] * pl[2]);
+            if (len < 1e-12)
+                return false;
+            double signedDist = (pl[0] * pointIn[0] + pl[1] * pointIn[1] + pl[2] * pointIn[2] - pl[3]) / len;
+            onPlane = new[]
+            {
+                pointIn[0] - pl[0] / len * signedDist,
+                pointIn[1] - pl[1] / len * signedDist,
+                pointIn[2] - pl[2] / len * signedDist
+            };
+            return true;
         }
 
         /// <summary>两平行面各自在面内两正交方向上的投影区间最大间隙（米）；不用世界 XYZ，避免错取板长 536。</summary>
@@ -1274,6 +1553,8 @@ namespace tools
                 Math.Abs(referenceM) * BendDimMeasureMaxDeviationRelative);
             if (referenceM > 0.2)
                 slack = Math.Max(slack, BendDimMeasureMaxDeviationLargeFloorM);
+            else if (referenceM < 0.05)
+                slack = Math.Max(slack, BendDimMeasureMaxDeviationSmallFloorM);
             return slack;
         }
 
@@ -1433,6 +1714,18 @@ namespace tools
                 bool okAnchor = anchorSeparationM <= 1e-5 ||
                                 IsDimensionValuePlausible(measuredM, anchorSeparationM, out _);
 
+                // 有明确期望面距时，必须匹配期望；勿因锚点距与测量同为板厚 1.8mm 而误保留
+                if (expectedDistM > 1e-5 && !okExpected)
+                {
+                    bool reverted = TryRevertErroneousDimension(drawingDoc, added);
+                    IsDimensionValuePlausible(measuredM, expectedDistM, out var why);
+                    failReason = $"测量{measuredM * 1000:F1}mm与两面距{expectedDistM * 1000:F1}mm不符({why})";
+                    Console.WriteLine(
+                        $"[benddim {logTag}] 已丢弃: {failReason}" +
+                        (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
+                    return false;
+                }
+
                 if (!okExpected && !okAnchor)
                 {
                     bool reverted = TryRevertErroneousDimension(drawingDoc, added);
@@ -1475,11 +1768,15 @@ namespace tools
             double expectedDistM,
             bool allowEdgeOnInView = false,
             bool isStepOrCrossBendPair = false,
-            bool preferSpanEdge = false)
+            bool preferSpanEdge = false,
+            double[]? bendAxis = null)
         {
             if (drawingEdge == null ||
                 !TryGetEdgeLineEndpointsModel(drawingEdge, out _, out _, out var len3) ||
                 !TryGetEdgeProjectionLengths(swApp, view, drawingEdge, out _, out var lenSheet2d))
+                return -1e9;
+
+            if (IsEdgeParallelToBendAxis(drawingEdge, bendAxis))
                 return -1e9;
 
             bool edgeOn = IsEdgeEdgeOnInDrawingView(swApp, view, drawingEdge);
@@ -1518,11 +1815,12 @@ namespace tools
             double expectedDistM,
             bool allowEdgeOnInView = false,
             bool isStepOrCrossBendPair = false,
-            bool preferSpanEdge = false)
+            bool preferSpanEdge = false,
+            double[]? bendAxis = null)
         {
             return visibleDrawingEdges
                 .Select(e => (e, score: ScoreVisibleEdgeForPairDimension(
-                    swApp, view, e, expectedDistM, allowEdgeOnInView, isStepOrCrossBendPair, preferSpanEdge)))
+                    swApp, view, e, expectedDistM, allowEdgeOnInView, isStepOrCrossBendPair, preferSpanEdge, bendAxis)))
                 .Where(x => x.score > -1e8)
                 .OrderByDescending(x => x.score)
                 .Select(x => x.e)
@@ -2003,7 +2301,7 @@ namespace tools
                     : "";
                 Console.WriteLine(
                     $"[benddim 棱中点调试] 已在视图「{view.Name}」草图创建 {created}/{_faceEdgeMidpointProbes.Count} 个点（{warnPart}）；" +
-                    "请退出草图编辑后查看。草图点含「外一级/二级·非公共·可见棱」；边线棱若与公共棱同投影则已跳过。");
+                    "草图点含「外一级/二级·非公共·可见棱」；边线棱若与公共棱同投影则已跳过。");
             }
             catch (Exception ex)
             {
@@ -2212,7 +2510,7 @@ namespace tools
                 Console.WriteLine(
                     $"[benddim Ray调试点] 已在视图「{view.Name}」草图创建 {created}/{_selectByRayProbes.Count} 个点；" +
                     "失败尝试相对成功点沿草图 X 方向依次错开 " +
-                    $"{BendDimDebugRayPointFailSketchOffsetM * 1000:F1} mm（请退出草图编辑后查看）");
+                    $"{BendDimDebugRayPointFailSketchOffsetM * 1000:F1} mm");
             }
             catch (Exception ex)
             {
@@ -2282,7 +2580,7 @@ namespace tools
             double[] model3,
             bool append,
             out string failDetail,
-            bool logFailures = true,
+            bool logFailures = BendDimVerboseLog,
             string debugContext = "")
         {
             failDetail = "";
@@ -2524,7 +2822,20 @@ namespace tools
             return added;
         }
 
-        /// <summary>节点间大跨度或共面台阶：从平行外一级面补扫长度≈期望面距的可见边（如 536mm 顶边，避免只剩 35mm 侧棱）。</summary>
+        /// <summary>候选棱中是否存在工程图可见直边（GetVisibleEntities / FindVisibleEdge）。</summary>
+        static bool AnyVisibleDrawingEdgesAmongCandidates(
+            ISldWorks swApp,
+            View view,
+            IEnumerable<Edge> candidates,
+            bool allowEdgeOnInView = false)
+        {
+            var tmp = new List<Edge>();
+            CollectVisibleDrawingEdgesFromCandidates(swApp, view, candidates, tmp, allowEdgeOnInView);
+            PruneEdgeOnEdgesFromList(swApp, view, tmp, allowEdgeOnInView);
+            return tmp.Count > 0;
+        }
+
+        /// <summary>节点间大跨度或共面台阶：从平行外一级面补扫长度≈期望面距的可见边（排除与折弯轴平行的棱）。</summary>
         static int AugmentVisibleEdgesForCoplanarSpanDimension(
             ISldWorks swApp,
             View view,
@@ -2532,7 +2843,8 @@ namespace tools
             Face planeB,
             IEnumerable<Face> facesToScan,
             double expectedDistM,
-            List<Edge> visibleOut)
+            List<Edge> visibleOut,
+            double[]? bendAxis = null)
         {
             if (expectedDistM < BendDimVisibleEdgeFilterExpectedThresholdM ||
                 !ArePlanesParallelWithinTolerance(planeA, planeB, ParallelPlaneToleranceDeg))
@@ -2559,6 +2871,7 @@ namespace tools
                     if (c == null || !c.IsLine()) continue;
                     if (!TryGetEdgeLineEndpointsModel(e, out _, out _, out var len)) continue;
                     if (Math.Abs(len - expectedDistM) > tol) continue;
+                    if (IsEdgeParallelToBendAxis(e, bendAxis)) continue;
                     added += CollectVisibleDrawingEdgesFromCandidates(
                         swApp, view, new[] { e }, visibleOut, allowEdgeOnInView: true);
                 }
@@ -2603,6 +2916,9 @@ namespace tools
             List<Edge> vis2List,
             int coplanarExtra)
         {
+            if (!BendDimVerboseLog)
+                return;
+
             Console.WriteLine(
                 $"  [边—边] 一级可见边 {vis1List.Count} 条 × 二级可见边 {vis2List.Count} 条 配对" +
                 (coplanarExtra > 0 ? $"（含同节点平行外一级面补扫 +{coplanarExtra}）" : ""));
@@ -2612,6 +2928,9 @@ namespace tools
 
         static void LogVisibleEdgeListBrief(ISldWorks swApp, View view, string tag, List<Edge> edges)
         {
+            if (!BendDimVerboseLog)
+                return;
+
             if (edges.Count == 0)
             {
                 Console.WriteLine($"    {tag}：无");
@@ -2650,7 +2969,8 @@ namespace tools
             double[]? bendAxisForFaceDist = null,
             bool innerFirstToSecondaryPair = false,
             IEnumerable<Face> coplanarSpanAugmentFaces = null,
-            bool skipGlobalMeasureDedup = false)
+            bool skipGlobalMeasureDedup = false,
+            bool interNodeOuterFirstPair = false)
         {
             failReason = "";
             usedHiddenEdgeSketchFallback = false;
@@ -2664,7 +2984,9 @@ namespace tools
             }
 
             var axisForDist = bendAxisForFaceDist ?? nodeForCoplanarLevel1?.Axis;
-            double expectedDistM = FaceToFaceDistance(planeA, planeB, axisForDist, innerFirstToSecondaryPair);
+            double expectedDistM = interNodeOuterFirstPair
+                ? FaceToFaceDistanceInterNode(planeA, planeB, axisForDist)
+                : FaceToFaceDistance(planeA, planeB, axisForDist, innerFirstToSecondaryPair);
 
             var vis1List = new List<Edge>();
             CollectVisibleDrawingEdgesFromCandidates(swApp, view, edgeCandidates1, vis1List, allowEdgeOnInView);
@@ -2684,17 +3006,17 @@ namespace tools
             if (coplanarSpanAugmentFaces != null)
             {
                 spanExtra1 = AugmentVisibleEdgesForCoplanarSpanDimension(
-                    swApp, view, planeA, planeB, coplanarSpanAugmentFaces, expectedDistM, vis1List);
+                    swApp, view, planeA, planeB, coplanarSpanAugmentFaces, expectedDistM, vis1List, bendAxisForFaceDist);
                 spanExtra2 = AugmentVisibleEdgesForCoplanarSpanDimension(
-                    swApp, view, planeB, planeA, coplanarSpanAugmentFaces, expectedDistM, vis2List);
+                    swApp, view, planeB, planeA, coplanarSpanAugmentFaces, expectedDistM, vis2List, bendAxisForFaceDist);
             }
 
             bool isStepOrCross = innerFirstToSecondaryPair;
             bool preferSpanEdge = expectedDistM >= InterNodeLargeSpanPreferDistM && !isStepOrCross;
             vis1List = FilterAndOrderVisibleEdgesForPairDimension(
-                swApp, view, vis1List, expectedDistM, allowEdgeOnInView, isStepOrCross, preferSpanEdge);
+                swApp, view, vis1List, expectedDistM, allowEdgeOnInView, isStepOrCross, preferSpanEdge, bendAxisForFaceDist);
             vis2List = FilterAndOrderVisibleEdgesForPairDimension(
-                swApp, view, vis2List, expectedDistM, allowEdgeOnInView, isStepOrCross, preferSpanEdge);
+                swApp, view, vis2List, expectedDistM, allowEdgeOnInView, isStepOrCross, preferSpanEdge, bendAxisForFaceDist);
 
             LogVisibleEdgePairingAttempt(swApp, view, vis1List, vis2List, coplanarExtra + spanExtra1 + spanExtra2);
 
@@ -2796,9 +3118,12 @@ namespace tools
                 if (pairAttempts > 0)
                 {
                     failReason = lastVisFail ?? "可见边组合均未通过校验";
-                    Console.WriteLine(
-                        $"  [边—边] 一级可见×二级可见共 {pairAttempts} 组，均未保留有效尺寸" +
-                        (lastVisFail != null ? $"（末次:{lastVisFail}）" : "（棱中点距与两面距偏差>0.1mm 或 SystemValue 不符）"));
+                    if (BendDimVerboseLog)
+                    {
+                        Console.WriteLine(
+                            $"  [边—边] 一级可见×二级可见共 {pairAttempts} 组，均未保留有效尺寸" +
+                            (lastVisFail != null ? $"（末次:{lastVisFail}）" : "（棱中点距与两面距偏差>0.1mm 或 SystemValue 不符）"));
+                    }
                 }
             }
 
@@ -2806,7 +3131,7 @@ namespace tools
             {
                 if (vis1List.Count == 0 && vis2List.Count > 0 &&
                     TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
-                        swApp, swModel, view, planeA, edgeCandidates1, planeB, vis2List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup))
+                        swApp, swModel, view, planeA, edgeCandidates1, planeB, vis2List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist))
                 {
                     usedHiddenEdgeSketchFallback = true;
                     failReason = "";
@@ -2816,7 +3141,7 @@ namespace tools
 
                 if (vis2List.Count == 0 && vis1List.Count > 0 &&
                     TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
-                        swApp, swModel, view, planeB, edgeCandidates2, planeA, vis1List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup))
+                        swApp, swModel, view, planeB, edgeCandidates2, planeA, vis1List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist))
                 {
                     usedHiddenEdgeSketchFallback = true;
                     failReason = "";
@@ -2824,35 +3149,25 @@ namespace tools
                     return true;
                 }
 
-                if (!innerFirstToSecondaryPair)
+                if (vis1List.Count == 0 && vis2List.Count == 0 &&
+                    TryAddHiddenEdgesMidpointsPointToPointDimension(
+                        swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM, ref textStaggerM, out failReason, skipGlobalMeasureDedup, bendAxisForFaceDist))
                 {
-                    if (vis1List.Count == 0 && vis2List.Count > 0 &&
-                        TryAddHiddenEdgesMidpointsPointToPointDimension(
-                            swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM, ref textStaggerM, out failReason, skipGlobalMeasureDedup))
-                    {
-                        usedHiddenEdgeSketchFallback = true;
-                        failReason = "";
-                        Console.WriteLine("  [边—边] 一级无可见边，已用两侧面约束棱拾取（含边线棱 SelectByRay）");
-                        return true;
-                    }
+                    usedHiddenEdgeSketchFallback = true;
+                    failReason = "";
+                    Console.WriteLine("  [边—边] 双侧无可见边，已用两侧面约束棱拾取标注");
+                    return true;
+                }
 
-                    if (vis2List.Count == 0 && vis1List.Count > 0 &&
-                        TryAddHiddenEdgesMidpointsPointToPointDimension(
-                            swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM, ref textStaggerM, out failReason, skipGlobalMeasureDedup))
+                // 一侧无可见边：隐藏侧 SelectByRay + 对侧可见边 Select4（40mm 等）
+                if (vis1List.Count == 0 || vis2List.Count == 0)
+                {
+                    if (TryAddHiddenEdgesMidpointsPointToPointDimension(
+                            swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM, ref textStaggerM, out failReason, skipGlobalMeasureDedup, bendAxisForFaceDist))
                     {
                         usedHiddenEdgeSketchFallback = true;
                         failReason = "";
-                        Console.WriteLine("  [边—边] 二级无可见边，已用两侧面约束棱拾取（含边线棱 SelectByRay，非 35mm 短可见边）");
-                        return true;
-                    }
-
-                    if (vis1List.Count == 0 && vis2List.Count == 0 &&
-                        TryAddHiddenEdgesMidpointsPointToPointDimension(
-                            swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM, ref textStaggerM, out failReason, skipGlobalMeasureDedup))
-                    {
-                        usedHiddenEdgeSketchFallback = true;
-                        failReason = "";
-                        Console.WriteLine("  [边—边] 双侧无可见边，已用两侧面约束棱拾取标注");
+                        Console.WriteLine("  [边—边] 单侧无可见边，已用对侧可见边 Select4 + 本侧棱 SelectByRay 标注");
                         return true;
                     }
                 }
@@ -2860,7 +3175,7 @@ namespace tools
                 if (vis1List.Count > 0 && vis2List.Count > 0)
                 {
                     if (TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
-                            swApp, swModel, view, planeA, edgeCandidates1, planeB, vis2List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup))
+                            swApp, swModel, view, planeA, edgeCandidates1, planeB, vis2List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist))
                     {
                         usedHiddenEdgeSketchFallback = true;
                         failReason = "";
@@ -2869,24 +3184,26 @@ namespace tools
                     }
 
                     if (TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
-                            swApp, swModel, view, planeB, edgeCandidates2, planeA, vis1List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup))
+                            swApp, swModel, view, planeB, edgeCandidates2, planeA, vis1List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist))
                     {
                         usedHiddenEdgeSketchFallback = true;
                         failReason = "";
                         Console.WriteLine("  [边—边] 可见边配对失败，已用二级面约束棱 + 一级可见边 Select4 标注");
                         return true;
                     }
-
-                    if (!innerFirstToSecondaryPair &&
-                        TryAddHiddenEdgesMidpointsPointToPointDimension(
-                            swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM, ref textStaggerM, out failReason, skipGlobalMeasureDedup))
-                    {
-                        usedHiddenEdgeSketchFallback = true;
-                        failReason = "";
-                        Console.WriteLine("  [边—边] 可见边配对失败，已用两侧面约束棱拾取标注");
-                        return true;
-                    }
                 }
+            }
+
+            if (allowHiddenPrimaryEdgeSketchFallback &&
+                ArePlanesParallelWithinTolerance(planeA, planeB, ParallelPlaneToleranceDeg) &&
+                TryAddParallelPlaneFacePointToPointDimension(
+                    swApp, swModel, view, planeA, planeB, expectedDistM, ref textStaggerM, out var planePtFail,
+                    skipGlobalMeasureDedup, "边—边回退·平行面点—点", bendAxisForFaceDist, tryEdgeMidpointsFirst: false))
+            {
+                usedHiddenEdgeSketchFallback = true;
+                failReason = "";
+                Console.WriteLine("  [边—边] 边—边未成功，已用平行面拾取点 SelectByRay 标注");
+                return true;
             }
 
             if (vis1List.Count == 0)
@@ -2956,28 +3273,45 @@ namespace tools
         static string EdgeOnOnlySketchAnchorFailReason =>
             "候选棱在视图中投影退化为点(边线)，不可用棱中点建草图锚点";
 
-        /// <summary>SelectByRay 锚点：含边线棱；大面距时优先视图中退化为点/边线的长棱（如 185mm 平行轴线棱）。</summary>
+        /// <summary>SelectByRay：排除与折弯轴平行的棱；优先可见、长度接近期望面距的棱。</summary>
         static List<Edge> OrderEdgeCandidatesForSelectByRayAnchor(
             ISldWorks swApp,
             View view,
             IEnumerable<Edge> candidates,
-            double expectedDistM = 0)
+            double expectedDistM = 0,
+            double[]? bendAxis = null)
         {
             return candidates
                 .Select(e =>
                 {
-                    if (e == null || !TryGetEdgeLineEndpointsModel(e, out _, out _, out var len3))
+                    if (e == null || IsEdgeParallelToBendAxis(e, bendAxis) ||
+                        !TryGetEdgeLineEndpointsModel(e, out _, out _, out var len3))
                         return (e: (Edge)null, score: -1.0);
-                    double score = len3;
-                    if (expectedDistM > BendDimVisibleEdgeFilterExpectedThresholdM &&
-                        IsEdgeEdgeOnInDrawingView(swApp, view, e))
-                        score += expectedDistM * 2.0;
+                    bool edgeOn = IsEdgeEdgeOnInDrawingView(swApp, view, e);
+                    double score = -Math.Abs(len3 - expectedDistM);
+                    if (!edgeOn)
+                        score += 0.05;
+                    else
+                        score -= 0.04;
+                    if (FindVisibleEdge(swApp, view, e) != null)
+                        score += 0.03;
                     return (e, score);
                 })
-                .Where(x => x.e != null && x.score > 1e-6)
+                .Where(x => x.e != null)
                 .OrderByDescending(x => x.score)
                 .Select(x => x.e)
                 .ToList();
+        }
+
+        /// <summary>跨圆弧台阶（~20 mm）：排除平行于折弯轴的棱；优先长度接近期望面距的可见棱。</summary>
+        static List<Edge> OrderEdgeCandidatesForCrossArcStepDimension(
+            ISldWorks swApp,
+            View view,
+            IEnumerable<Edge> candidates,
+            double expectedDistM,
+            double[]? bendAxis = null)
+        {
+            return OrderEdgeCandidatesForSelectByRayAnchor(swApp, view, candidates, expectedDistM, bendAxis);
         }
 
         static void BendDimDebugRecordEdgeAnchorCandidates(
@@ -2999,12 +3333,8 @@ namespace tools
                     continue;
                 string lenTag = $"{len * 1000:F1}mm";
                 string edgeOn = IsEdgeEdgeOnInDrawingView(swApp, view, e) ? "边线" : "棱";
-                if (p0 != null)
-                    BendDimRecordAnchorCandidateProbe(swApp, view, p0, $"{edgeOn}·端点0·L={lenTag}", context);
-                if (p1 != null)
-                    BendDimRecordAnchorCandidateProbe(swApp, view, p1, $"{edgeOn}·端点1·L={lenTag}", context);
-                if (TryGetEdgeDrawingAnchorModel(swApp, view, e, out var mid) && mid != null)
-                    BendDimRecordAnchorCandidateProbe(swApp, view, mid, $"{edgeOn}·锚点·L={lenTag}", context);
+                if (TryGetEdgeMidpointModel(e, out var mid) && mid != null)
+                    BendDimRecordAnchorCandidateProbe(swApp, view, mid, $"{edgeOn}·中点·L={lenTag}", context);
                 n++;
             }
         }
@@ -3023,11 +3353,15 @@ namespace tools
             double expectedDistM,
             ref double textStaggerM,
             out string failReason,
-            bool skipGlobalMeasureDedup = false)
+            bool skipGlobalMeasureDedup = false,
+            double[]? bendAxis = null,
+            bool allowParallelPlaneFallback = true)
         {
             failReason = "";
-            var orderedA = OrderEdgeCandidatesForSelectByRayAnchor(swApp, view, edgeCandidatesA, expectedDistM);
-            var orderedB = OrderEdgeCandidatesForSelectByRayAnchor(swApp, view, edgeCandidatesB, expectedDistM);
+            var orderedA = OrderEdgeCandidatesForSelectByRayAnchor(
+                swApp, view, edgeCandidatesA, expectedDistM, bendAxis);
+            var orderedB = OrderEdgeCandidatesForSelectByRayAnchor(
+                swApp, view, edgeCandidatesB, expectedDistM, bendAxis);
             BendDimDebugRecordEdgeAnchorCandidates(swApp, view, orderedA, "双侧棱·A", 3);
             BendDimDebugRecordEdgeAnchorCandidates(swApp, view, orderedB, "双侧棱·B", 3);
             if (orderedA.Count == 0 || orderedB.Count == 0)
@@ -3063,14 +3397,27 @@ namespace tools
             {
                 if (TryAddDimensionBetweenEdgesOnFaces(
                         swApp, swModel, view, faceA, ea, faceB, eb, expectedDistM, ref textStaggerM, out var oneFail,
-                        skipGlobalMeasureDedup: skipGlobalMeasureDedup))
+                        skipGlobalMeasureDedup: skipGlobalMeasureDedup, bendAxis: bendAxis))
                     return true;
                 lastFail = oneFail;
                 if (oneFail != null && oneFail.Contains("测量") && oneFail.Contains("不符"))
                     break;
             }
 
-            failReason = lastFail ?? "面约束棱—棱均未成功";
+            if (TryAddInterNodeDimensionViaRankedEdgeMidpoints(
+                    swApp, swModel, view, faceA, edgeCandidatesA, faceB, edgeCandidatesB, expectedDistM, bendAxis,
+                    ref textStaggerM, out var interNodeEdgeFail, skipGlobalMeasureDedup))
+                return true;
+
+            string? planePtFail = null;
+            if (allowParallelPlaneFallback &&
+                ArePlanesParallelWithinTolerance(faceA, faceB, ParallelPlaneToleranceDeg) &&
+                TryAddParallelPlaneFacePointToPointDimension(
+                    swApp, swModel, view, faceA, faceB, expectedDistM, ref textStaggerM, out planePtFail,
+                    skipGlobalMeasureDedup, "面约束平行面点—点", bendAxis, tryEdgeMidpointsFirst: false))
+                return true;
+
+            failReason = lastFail ?? planePtFail ?? "面约束棱—棱均未成功";
             return false;
         }
 
@@ -3090,7 +3437,8 @@ namespace tools
             out string failReason,
             bool allowEdgeOnInView = false,
             bool preferSpanEdge = false,
-            bool skipGlobalMeasureDedup = false)
+            bool skipGlobalMeasureDedup = false,
+            double[]? bendAxis = null)
         {
             failReason = "";
             if (hiddenFaceEdgeCandidates == null || hiddenFaceEdgeCandidates.Count == 0)
@@ -3106,7 +3454,7 @@ namespace tools
             }
 
             var ordered = OrderEdgeCandidatesForSelectByRayAnchor(
-                swApp, view, hiddenFaceEdgeCandidates, expectedDistM);
+                swApp, view, hiddenFaceEdgeCandidates, expectedDistM, bendAxis);
             BendDimDebugRecordEdgeAnchorCandidates(swApp, view, ordered, "隐藏侧棱", 3);
             if (ordered.Count == 0)
             {
@@ -3115,7 +3463,7 @@ namespace tools
             }
 
             var orderedVis = FilterAndOrderVisibleEdgesForPairDimension(
-                swApp, view, visibleDrawingEdges, expectedDistM, allowEdgeOnInView, false, preferSpanEdge);
+                swApp, view, visibleDrawingEdges, expectedDistM, allowEdgeOnInView, false, preferSpanEdge, bendAxis);
             if (orderedVis.Count == 0)
             {
                 failReason = "对侧可见边均不适合该面距配对";
@@ -3167,7 +3515,8 @@ namespace tools
             ref double textStaggerM,
             out string failReason,
             string logTag = "面约束棱—棱",
-            bool skipGlobalMeasureDedup = false)
+            bool skipGlobalMeasureDedup = false,
+            double[]? bendAxis = null)
         {
             failReason = "";
             if (!EdgeIsAdjacentToFace(edgeA, faceA))
@@ -3195,9 +3544,9 @@ namespace tools
             }
 
             if (!AreModelPointsPlausibleForHiddenFallback(
-                    midA, midB, expectedDistM, out var midSepM, swApp, view))
+                    midA, midB, expectedDistM, out var anchorSepM, swApp, view))
             {
-                failReason = $"锚点距{midSepM * 1000:F1}mm与期望{expectedDistM * 1000:F1}mm不符";
+                failReason = $"棱中点距{anchorSepM * 1000:F1}mm与期望{expectedDistM * 1000:F1}mm不符";
                 return false;
             }
 
@@ -3206,10 +3555,10 @@ namespace tools
 
             try
             {
-                if (!TrySelectEdgeOnFaceForDimension(swApp, swModel, view, faceA, edgeA, false, out failReason))
+                if (!TrySelectEdgeOnFaceForDimension(swApp, swModel, view, faceA, edgeA, false, out failReason, bendAxis))
                     return false;
 
-                if (!TrySelectEdgeOnFaceForDimension(swApp, swModel, view, faceB, edgeB, true, out failReason))
+                if (!TrySelectEdgeOnFaceForDimension(swApp, swModel, view, faceB, edgeB, true, out failReason, bendAxis))
                 {
                     swModel.ClearSelection2(true);
                     return false;
@@ -3226,7 +3575,7 @@ namespace tools
                 DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
                 bool ok = FinalizeCreatedDimension(
                     swModel, added, expectedDistM, logTag, x, y, out failReason,
-                    anchorSeparationM: midSepM,
+                    anchorSeparationM: anchorSepM,
                     registerUniqueMeasure: !skipGlobalMeasureDedup);
                 swModel.ClearSelection2(true);
                 return ok;
@@ -3252,6 +3601,8 @@ namespace tools
             View view,
             double[] xformData,
             BendNode node,
+            int nodeIndex,
+            Dictionary<int, BendDimInnerArcSketchPointEntry> innerArcSketchPoints,
             Face faceA,
             Face faceB,
             double[] axis,
@@ -3334,7 +3685,8 @@ namespace tools
                     anySecondaryVisible = true;
 
                     if (TryAddInnerArcCenterPointToSecondaryEdgeDimension(
-                            swApp, swModel, view, node, faceA, secFace, visEdge2, modelEdge2, xformData, ref textStaggerM,
+                            swApp, swModel, view, node, nodeIndex, innerArcSketchPoints,
+                            faceA, secFace, visEdge2, modelEdge2, xformData, ref textStaggerM,
                             out var ptFail))
                     {
                         if (node.InnerCylinderFace != null && secFace != null)
@@ -3460,7 +3812,7 @@ namespace tools
             return 0;
         }
 
-        const string CrossBendFirstSecondaryLevel = "跨折弯一级—二级";
+        const string CrossArcFirstSecondaryLevel = "跨圆弧一级—二级";
 
         /// <summary>折弯图中与 <paramref name="nodeIndex"/> 通过共享一级面相连的邻接节点。</summary>
         static IEnumerable<(int neighborIndex, BendEdge edge, BendNode neighbor)> EnumerateGraphNeighborBends(
@@ -3491,7 +3843,9 @@ namespace tools
             int nodeIndex,
             ref double textStaggerM,
             HashSet<string> dimensionedPairs,
-            HashSet<Face> firstLevelFacesUsedInInterNode,
+            Dictionary<int, HashSet<Face>> interNodeUsedOuterFirstByNode,
+            List<BendDimInterNodeFaceReservation> interNodeFaceReservations,
+            Dictionary<int, BendDimInnerArcSketchPointEntry> innerArcSketchPoints,
             Dictionary<string, int> reasonStats)
         {
             var axis = node.Axis;
@@ -3553,7 +3907,7 @@ namespace tools
                 }
             }
 
-            // 约 90°：本折弯外一级 × 邻接折弯二级（本折弯二级不标）；非约 90° 不在此做外一级—二级
+            // 约 90°：本折弯外圆柱一级 × 跨圆弧另一侧台阶二级（非图邻接节点）；非约 90° 不在此做外一级—二级
             if (!bend90Node)
                 return dimensionCount;
 
@@ -3568,72 +3922,65 @@ namespace tools
                 if (!IsOuterCylinderFirstLevelFace(node, firstFace))
                     continue;
 
-                if (firstLevelFacesUsedInInterNode != null && firstLevelFacesUsedInInterNode.Contains(firstFace))
+                if (IsOuterFirstFaceUsedInInterNodeOnBend(interNodeUsedOuterFirstByNode, nodeIndex, firstFace))
                 {
-                    AddReason(reasonStats, "节点内_跳过_一级面已用于节点间", nodeCtx);
+                    var occupyDetail = DescribeInterNodeReservationOnBend(
+                        interNodeFaceReservations, nodeIndex, firstFace);
+                    Console.WriteLine(
+                        $"[benddim 节点内跳过] {nodeCtx} · 外一级面 {FormatOuterFirstFaceAreaMm2(firstFace)} mm² 本折弯已在节点间占用"
+                        + (occupyDetail != null ? $"（{occupyDetail}）" : ""));
+                    AddReason(reasonStats, "节点内_跳过_本折弯外一级面已用于节点间", nodeCtx);
                     continue;
                 }
 
                 var s1 = (Surface)firstFace.GetSurface();
                 if (!s1.IsPlane()) continue;
 
-                // 候选仅来自图邻接折弯的二级面（本折弯 secondaryFaces 不参与）
+                // 跨圆弧：仅本折弯二级；须由圆弧另一侧一级面引出；面距按板厚选台阶（非图邻接折弯的二级）
                 var candidates = new List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>();
-                foreach (var (neighborIndex, ge, neighbor) in EnumerateGraphNeighborBends(nodeIndex, graphEdges, allBendNodes))
+                int diagScanned = 0;
+                int diagTooClose = 0;
+                int diagTooFar = 0;
+                int diagNotParallel = 0;
+                int diagSameSide = 0;
+                double? diagNearestParallelDistMm = null;
+
+                bool firstIsSharedOuter = IsSharedOuterFirstFaceOnAnyGraphEdge(
+                    nodeIndex, graphEdges, firstFace, out var sharedEdge);
+
+                if (firstIsSharedOuter && sharedEdge != null)
                 {
-                    if (neighbor?.Axis == null)
-                        continue;
-                    if (!BendNodeIsAbout90Degrees(neighbor))
-                        continue;
-                    if (!IsBendAxisNormalToDrawingViewPlane(neighbor.Axis, xformData))
-                        continue;
+                    int neighborIndex = sharedEdge.NodeA == nodeIndex ? sharedEdge.NodeB : sharedEdge.NodeA;
+                    var neighborForLog = allBendNodes[neighborIndex];
+                    Console.WriteLine(
+                        $"[benddim 跨圆弧一级—二级] {nodeCtx} · 外一级 {FormatOuterFirstFaceAreaMm2(firstFace)} mm² 为图邻接共享面（邻 {FormatBendNodeContext(neighborForLog, neighborIndex)}）；"
+                        + "仅配对本折弯跨圆弧另一侧台阶二级（台阶面距约 5～100 mm，常见 ~20 mm）");
+                }
 
-                    Face? connectedOnThis = ge.NodeA == nodeIndex ? ge.ConnectedFirstFaceA : ge.ConnectedFirstFaceB;
-                    Face? connectedOnNeighbor = ge.NodeA == nodeIndex ? ge.ConnectedFirstFaceB : ge.ConnectedFirstFaceA;
-                    if (connectedOnThis != null && IsSameFace(firstFace, connectedOnThis))
-                        continue;
+                CollectCrossArcSecondaryCandidatesOnNode(
+                    node, firstFace, axis, secondaryFaces, nodeCtx, dimensionedPairs, reasonStats,
+                    ref diagScanned, ref diagTooClose, ref diagTooFar, ref diagNotParallel, ref diagSameSide,
+                    ref diagNearestParallelDistMm, ref candidates, requireOppositeArcSource: true);
 
-                    string neighborCtx = FormatBendNodeContext(neighbor, neighborIndex);
-                    foreach (var item in neighbor.SecondaryFaces)
-                    {
-                        if (!IsOuterCylinderFirstLevelFace(neighbor, item.sourceFirstFace))
-                            continue;
-                        var secFace = item.face;
-                        if (secFace == firstFace)
-                            continue;
-                        if (connectedOnNeighbor != null && IsSameFace(secFace, connectedOnNeighbor))
-                            continue;
-                        if (FacesIntersect(firstFace, secFace))
-                            continue;
-                        if (!((Surface)secFace.GetSurface()).IsPlane())
-                            continue;
-
-                        var pairKey = GetFacePairKey(firstFace, secFace, CrossBendFirstSecondaryLevel);
-                        if (dimensionedPairs.Contains(pairKey))
-                        {
-                            Console.WriteLine(
-                                $"跳过已标注组合（跨折弯）：本节点一级 {firstFace.GetArea() * 1000000:F2} mm^2 ↔ {neighborCtx} 二级 {secFace.GetArea() * 1000000:F2} mm^2");
-                            AddReason(reasonStats, "跨折弯_跳过已标注组合", nodeCtx);
-                            continue;
-                        }
-
-                        double dist = FaceToFaceDistance(firstFace, secFace, axis, innerFirstToSecond: true);
-                        if (dist < CrossBendStepMinDistM || dist > CrossBendStepMaxDistM)
-                            continue;
-                        if (!ArePlanesParallelWithinTolerance(firstFace, secFace, ParallelPlaneToleranceDeg))
-                            continue;
-                        candidates.Add((secFace, CrossBendFirstSecondaryLevel, pairKey, dist, item.sourceFirstFace, neighborCtx));
-                    }
+                if (candidates.Count == 0)
+                {
+                    CollectCrossArcSecondaryCandidatesOnNode(
+                        node, firstFace, axis, secondaryFaces, nodeCtx, dimensionedPairs, reasonStats,
+                        ref diagScanned, ref diagTooClose, ref diagTooFar, ref diagNotParallel, ref diagSameSide,
+                        ref diagNearestParallelDistMm, ref candidates, requireOppositeArcSource: false);
                 }
 
                 if (candidates.Count == 0)
                 {
-                    AddReason(reasonStats, "跨折弯_无邻接二级面候选", nodeCtx);
+                    LogCrossArcNoCandidateDiagnostics(
+                        node, firstFace, axis, secondaryFaces, nodeCtx,
+                        diagScanned, diagTooClose, diagTooFar, diagNotParallel, diagSameSide, diagNearestParallelDistMm);
+                    AddReason(reasonStats, "跨圆弧_无另一侧二级面候选", nodeCtx);
                     continue;
                 }
 
-                candidates = FilterInnerSecondaryCandidatesToNearestParallelStep(firstFace, candidates);
-                candidates.Sort(CompareCrossBendDimensionCandidates);
+                candidates = FilterCrossArcSecondariesByStepBand(firstFace, candidates);
+                candidates.Sort(CompareCrossArcByStepDistance);
 
                 bool placed = false;
                 string? lastBlockReason = null;
@@ -3647,8 +3994,8 @@ namespace tools
                     }
 
                     ExitDrawingSketchIfActive(swModel);
-                    Console.WriteLine(
-                        $"跨折弯配对尝试：本节点一级面 {firstFace.GetArea() * 1000000:F2} mm^2 ↔ {cand.neighborCtx} 二级面 {cand.secFace.GetArea() * 1000000:F2} mm^2, 距离 = {cand.dist * 1000:F2} mm");
+                    BendDimLogVerbose(
+                        $"跨圆弧配对尝试：本节点外一级 {firstFace.GetArea() * 1000000:F2} mm^2 ↔ {cand.neighborCtx} 二级 {cand.secFace.GetArea() * 1000000:F2} mm^2, 面距 = {cand.dist * 1000:F2} mm（台阶带 {FaceDistStepPerpMinM * 1000:F0}～{FaceDistStepPerpMaxM * 1000:F0} mm，常见 ~20 mm）");
 
                     // 标注 - 一级面 + 匹配二级面；仅用各面上非公共棱（交界棱与面距无关，易误拾取）
                     // 约 90° 节点内一级—二级：须保留视图中边线化的短台阶棱（如 1.8mm），否则二级「可见：无」只能走易错的 SelectByRay。
@@ -3708,7 +4055,7 @@ namespace tools
                         }
 
                         if (TryNodeInnerFirstSecondaryInnerArcPointDimension(
-                                swApp, swModel, view, node, firstFace, cand,
+                                swApp, swModel, view, node, nodeIndex, innerArcSketchPoints, firstFace, cand,
                                 edgeCandidates2, xformData, ref textStaggerM, dimensionedPairs,
                                 firstLevelFaces, secondaryFaces, out var ptFailReason))
                         {
@@ -3749,6 +4096,20 @@ namespace tools
 
                         string? arcPtFail = null;
                         string? facePtFbFail = null;
+                        if (bend90 &&
+                            TryAddParallelPlaneFacePointToPointDimension(
+                                swApp, swModel, view, firstFace, cand.secFace, cand.dist, ref textStaggerM,
+                                out facePtFbFail, logTag: "跨圆弧·平行面点—点", bendAxis: node.Axis))
+                        {
+                            dimensionedPairs.Add(cand.pairKey);
+                            dimensionCount++;
+                            placed = true;
+                            Console.WriteLine(
+                                $"跨圆弧配对成功（{cand.neighborCtx}）：边—边失败后已用两面法向拾取点 SelectByRay（面距 {cand.dist * 1000:F2} mm）");
+                            AddReason(reasonStats, "跨圆弧_配对成功_平行面点", nodeCtx);
+                            break;
+                        }
+
                         if (BendNodeAllowsInnerArcCenterSketchDimensions(node) &&
                             TryFirstSecondaryFacePointDimensionWithAttemptDedupe(
                                 swApp, swModel, view, firstFace, cand.secFace, cand.pairKey, cand.dist,
@@ -3763,7 +4124,7 @@ namespace tools
 
                         if (BendNodeAllowsInnerArcCenterSketchDimensions(node) &&
                             TryNodeInnerFirstSecondaryInnerArcPointDimension(
-                                swApp, swModel, view, node, firstFace, cand,
+                                swApp, swModel, view, node, nodeIndex, innerArcSketchPoints, firstFace, cand,
                                 edgeCandidates2, xformData, ref textStaggerM, dimensionedPairs,
                                 firstLevelFaces, secondaryFaces, out arcPtFail))
                         {
@@ -3803,13 +4164,13 @@ namespace tools
                     placed = true;
                     if (usedSketchFallback)
                     {
-                        Console.WriteLine($"跨折弯配对成功（{cand.neighborCtx}）：已用棱中点 SelectByRay 创建尺寸");
-                        AddReason(reasonStats, "跨折弯_配对成功_SelectByRay", nodeCtx);
+                        Console.WriteLine($"跨圆弧配对成功（{cand.neighborCtx}）：已用棱中点 SelectByRay 创建尺寸");
+                        AddReason(reasonStats, "跨圆弧_配对成功_SelectByRay", nodeCtx);
                     }
                     else
                     {
-                        Console.WriteLine($"跨折弯配对成功（{cand.neighborCtx}）：已创建尺寸");
-                        AddReason(reasonStats, "跨折弯_配对成功", nodeCtx);
+                        Console.WriteLine($"跨圆弧配对成功（{cand.neighborCtx}）：已创建尺寸");
+                        AddReason(reasonStats, "跨圆弧_配对成功", nodeCtx);
                     }
 
                     nodeInner90DimensionPlaced = true;
@@ -3818,9 +4179,9 @@ namespace tools
 
                 if (!placed)
                 {
-                    Console.WriteLine($"跨折弯配对失败：本节点一级面 {firstFace.GetArea() * 1000000:F2} mm^2，邻接折弯二级面候选均不可标注");
+                    Console.WriteLine($"跨圆弧配对失败：本节点外一级 {firstFace.GetArea() * 1000000:F2} mm^2，跨圆弧另一侧二级候选均不可标注");
                     var tail = lastBlockReason ?? (candidates.Count == 0 ? "无候选" : "未知");
-                    AddReason(reasonStats, $"跨折弯_配对失败(全部候选未通过·末次:{tail})", nodeCtx);
+                    AddReason(reasonStats, $"跨圆弧_配对失败(全部候选未通过·末次:{tail})", nodeCtx);
                 }
             }
 
@@ -3836,7 +4197,8 @@ namespace tools
             List<BendEdge> edges,
             ref double textStaggerM,
             HashSet<string> dimensionedPairs,
-            HashSet<Face> firstLevelFacesUsedInInterNode,
+            Dictionary<int, HashSet<Face>> interNodeUsedOuterFirstByNode,
+            List<BendDimInterNodeFaceReservation> interNodeFaceReservations,
             Dictionary<string, int> reasonStats)
         {
             int dimensionCount = 0;
@@ -3890,7 +4252,13 @@ namespace tools
                         var pairKey = GetFacePairKey(faceA, faceB, "节点间外圆柱非连接一级面");
                         if (dimensionedPairs.Contains(pairKey)) continue;
 
-                        double dist = FaceToFaceDistance(faceA, faceB, axisA);
+                        if (!ArePlanesParallelWithinTolerance(faceA, faceB, ParallelPlaneToleranceDeg))
+                            continue;
+
+                        double dist = FaceToFaceDistanceInterNode(faceA, faceB, axisA);
+                        if (dist < 0.001)
+                            continue;
+
                         pairCandidates.Add((faceA, faceB, pairKey, dist));
                     }
                 }
@@ -3902,14 +4270,24 @@ namespace tools
                     continue;
                 }
 
-                pairCandidates.Sort((a, b) => b.dist.CompareTo(a.dist));
+                const double nominalStepM = 0.02;
+                pairCandidates.Sort((a, b) =>
+                {
+                    bool aBand = IsStepBandDistanceM(a.dist);
+                    bool bBand = IsStepBandDistanceM(b.dist);
+                    if (aBand != bBand)
+                        return bBand.CompareTo(aBand);
+                    if (aBand)
+                        return Math.Abs(a.dist - nominalStepM).CompareTo(Math.Abs(b.dist - nominalStepM));
+                    return b.dist.CompareTo(a.dist);
+                });
                 bool placed = false;
                 string? lastInterFail = null;
                 foreach (var candidate in pairCandidates)
                 {
                     var areaA = candidate.faceA.GetArea() * 1000000;
                     var areaB = candidate.faceB.GetArea() * 1000000;
-                    Console.WriteLine(
+                    BendDimLogVerbose(
                         $"节点间配对尝试：NodeA={edge.NodeA}, NodeB={edge.NodeB}, A面积={areaA:F2} mm^2, B面积={areaB:F2} mm^2, 距离={candidate.dist * 1000:F2} mm");
 
                     var spanAugment = new List<Face>();
@@ -3923,13 +4301,17 @@ namespace tools
                     }
 
                     dimensionedPairs.Add(candidate.pairKey);
-                    firstLevelFacesUsedInInterNode?.Add(candidate.faceA);
-                    firstLevelFacesUsedInInterNode?.Add(candidate.faceB);
+                    RecordInterNodeOuterFirstFaceUsed(
+                        interNodeUsedOuterFirstByNode, interNodeFaceReservations, nodes,
+                        edge.NodeA, candidate.faceA, edge.NodeB, edge, candidate.dist);
+                    RecordInterNodeOuterFirstFaceUsed(
+                        interNodeUsedOuterFirstByNode, interNodeFaceReservations, nodes,
+                        edge.NodeB, candidate.faceB, edge.NodeA, edge, candidate.dist);
                     dimensionCount++;
                     placed = true;
                     AddReason(reasonStats, "节点间_配对成功", edgeCtx);
                     Console.WriteLine(
-                        $"节点间配对成功：NodeA={edge.NodeA}, NodeB={edge.NodeB}, A面积={areaA:F2} mm^2, B面积={areaB:F2} mm^2（该两侧外一级面不再参与节点内一级—二级）");
+                        $"节点间配对成功：NodeA={edge.NodeA}, NodeB={edge.NodeB}, A面积={areaA:F2} mm^2, B面积={areaB:F2} mm^2（仅各自折弯上的该外一级面不再参与本节点内跨折弯一级—二级）");
                     break;
                 }
 
@@ -3944,6 +4326,197 @@ namespace tools
         }
 
         /// <summary>
+        /// 为所有非约 90° 折弯在视图草图建内圆弧轮廓中点（正式标注前执行，供后续 Select4 选点）。
+        /// </summary>
+        static void EnsureNon90InnerArcMidpointSketchPoints(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            View view,
+            double[] xformData,
+            List<BendNode> nodes,
+            Dictionary<int, BendDimInnerArcSketchPointEntry> cache,
+            Dictionary<string, int> reasonStats)
+        {
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING || view == null || nodes == null)
+                return;
+
+            var drawingDoc = (DrawingDoc)swModel;
+            ExitDrawingSketchIfActive(swModel);
+            swModel.ClearSelection2(true);
+
+            Sketch? viewSketch = null;
+            HashSet<string>? fingerprintsBefore = null;
+            bool sketchEntered = false;
+            int created = 0;
+            int skipped = 0;
+
+            try
+            {
+                for (int nodeIndex = 0; nodeIndex < nodes.Count; nodeIndex++)
+                {
+                    var node = nodes[nodeIndex];
+                    if (BendNodeIsAbout90Degrees(node))
+                        continue;
+                    if (cache.ContainsKey(nodeIndex))
+                        continue;
+
+                    var axis = node.Axis;
+                    if (axis == null || !IsBendAxisNormalToDrawingViewPlane(axis, xformData))
+                    {
+                        skipped++;
+                        AddReason(reasonStats, "内弧草图点_跳过_圆柱轴未垂直于视图平面",
+                            FormatBendNodeContext(node, nodeIndex));
+                        continue;
+                    }
+
+                    if (!TryGetInnerBendArcMidpointModel(node.InnerCylinderFace, out var arcMid) || arcMid == null)
+                    {
+                        skipped++;
+                        AddReason(reasonStats, "内弧草图点_无弧中点", FormatBendNodeContext(node, nodeIndex));
+                        continue;
+                    }
+
+                    if (!sketchEntered)
+                    {
+                        if (!BendDimTryEnterViewSketchForDrawingDebug(
+                                drawingDoc, swModel, view, out viewSketch, out var enterFail))
+                        {
+                            Console.WriteLine($"[benddim 内弧草图点] 无法进入视图草图: {enterFail ?? "?"}");
+                            AddReason(reasonStats, "内弧草图点_无法进入视图草图", enterFail ?? "?");
+                            return;
+                        }
+
+                        sketchEntered = true;
+                        fingerprintsBefore = GetSketchPointFingerprints(viewSketch);
+                    }
+
+                    if (!TryModelPointToDrawingViewSketchLocal(
+                            swApp, view, swModel, arcMid, out var skLocal, out var tfFail))
+                    {
+                        skipped++;
+                        Console.WriteLine(
+                            $"[benddim 内弧草图点] {FormatBendNodeContext(node, nodeIndex)} · 草图变换失败: {tfFail ?? "?"}");
+                        AddReason(reasonStats, "内弧草图点_变换失败", FormatBendNodeContext(node, nodeIndex));
+                        continue;
+                    }
+
+                    try
+                    {
+                        var createReturn = swModel.SketchManager.CreatePoint(skLocal[0], skLocal[1], skLocal[2]);
+                        var sp = ResolveCreatedSketchPointWhileSketchActive(
+                            viewSketch, fingerprintsBefore!, skLocal, createReturn, null, SketchPointPickSketchSpaceTolM);
+                        string fp = sp != null ? SketchPointFingerprint(sp) : "";
+                        cache[nodeIndex] = new BendDimInnerArcSketchPointEntry
+                        {
+                            ModelM = (double[])arcMid.Clone(),
+                            SketchLocalM = skLocal,
+                            Fingerprint = fp
+                        };
+                        if (sp != null && !string.IsNullOrEmpty(fp))
+                            fingerprintsBefore!.Add(fp);
+                        created++;
+                        Console.WriteLine(
+                            $"[benddim 内弧草图点] {FormatBendNodeContext(node, nodeIndex)} · 已建点 · 草图({skLocal[0]:G6},{skLocal[1]:G6},{skLocal[2]:G6})");
+                    }
+                    catch (Exception ex)
+                    {
+                        skipped++;
+                        Console.WriteLine(
+                            $"[benddim 内弧草图点] {FormatBendNodeContext(node, nodeIndex)} · CreatePoint: {ex.Message}");
+                        AddReason(reasonStats, "内弧草图点_CreatePoint异常", FormatBendNodeContext(node, nodeIndex));
+                    }
+                }
+
+                if (sketchEntered)
+                {
+                    try
+                    {
+                        if (swModel.SketchManager.ActiveSketch != null)
+                            swModel.SketchManager.InsertSketch(false);
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
+                }
+
+                Console.WriteLine(
+                    $"[benddim 内弧草图点] 非约90°折弯：新建 {created} 个内弧中点，跳过 {skipped} 个（视图「{view.Name}」）");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[benddim 内弧草图点] 建点异常: {ex.Message}");
+            }
+            finally
+            {
+                ExitDrawingSketchIfActive(swModel);
+            }
+        }
+
+        static bool TryResolveInnerArcSketchPointInView(
+            ISldWorks swApp,
+            View view,
+            BendDimInnerArcSketchPointEntry entry,
+            out SketchPoint? sketchPoint,
+            out string failDetail)
+        {
+            sketchPoint = null;
+            failDetail = "";
+            Sketch? sketch = null;
+            try
+            {
+                sketch = (Sketch)view.GetSketch();
+            }
+            catch
+            {
+                sketch = null;
+            }
+
+            if (sketch == null)
+            {
+                failDetail = "view.GetSketch()为空";
+                return false;
+            }
+
+            var fps = GetSketchPointFingerprints(sketch);
+            sketchPoint = PickSketchPointNearestCreatedLocal(
+                sketch, fps, entry.SketchLocalM, null, SketchPointPickSketchSpaceTolM, newPointsOnly: false);
+            if (sketchPoint != null)
+                return true;
+
+            sketchPoint = PickSketchPointForModelTargetWithFallback(
+                swApp, view, sketch, fps, entry.ModelM, null, SketchPointPickSketchSpaceTolM);
+            if (sketchPoint != null)
+                return true;
+
+            failDetail = "草图中未找到内弧中点";
+            return false;
+        }
+
+        static bool TrySelectSketchPointInView(
+            ModelDoc2 swModel,
+            View view,
+            SketchPoint sp,
+            bool append,
+            out string failDetail)
+        {
+            failDetail = "";
+            try
+            {
+                var selMgr = (SelectionMgr)swModel.SelectionManager;
+                var selData = selMgr.CreateSelectData();
+                selData.View = view;
+                SelectSketchPointInView(sp, append, selData);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failDetail = "Select4草图点异常: " + ex.Message;
+                return false;
+            }
+        }
+
+        /// <summary>
         /// 非约 90° 节点间：图边相连的两折弯，在同一视图草图建两侧内圆弧中点并标两点距离（退出草图后按坐标重找 SketchPoint 再选）。
         /// </summary>
         static int ProcessGraphEdgesInnerArcMidpointDimensions(
@@ -3953,6 +4526,7 @@ namespace tools
             double[] xformData,
             List<BendNode> nodes,
             List<BendEdge> edges,
+            Dictionary<int, BendDimInnerArcSketchPointEntry> innerArcSketchPoints,
             ref double textStaggerM,
             HashSet<string> doneKeys,
             Dictionary<string, int> reasonStats)
@@ -3986,20 +4560,20 @@ namespace tools
                     continue;
                 }
 
-                if (!TryGetInnerBendArcMidpointModel(na.InnerCylinderFace, out var ma) || ma == null)
+                if (!innerArcSketchPoints.TryGetValue(edge.NodeA, out var entryA))
                 {
-                    AddReason(reasonStats, "节点间内弧中点_A无弧中点", edgeCtx);
+                    AddReason(reasonStats, "节点间内弧中点_A无草图点", edgeCtx);
                     continue;
                 }
 
-                if (!TryGetInnerBendArcMidpointModel(nb.InnerCylinderFace, out var mb) || mb == null)
+                if (!innerArcSketchPoints.TryGetValue(edge.NodeB, out var entryB))
                 {
-                    AddReason(reasonStats, "节点间内弧中点_B无弧中点", edgeCtx);
+                    AddReason(reasonStats, "节点间内弧中点_B无草图点", edgeCtx);
                     continue;
                 }
 
-                if (!TryCreateTwoSketchPointsThenPointToPointDimension(
-                        swApp, swModel, view, ma, mb, ref textStaggerM, out var fail))
+                if (!TryDimensionBetweenInnerArcSketchPoints(
+                        swApp, swModel, view, entryA, entryB, ref textStaggerM, out var fail))
                 {
                     AddReason(reasonStats, $"节点间内弧中点标注失败({fail})", edgeCtx);
                     continue;
@@ -4726,13 +5300,13 @@ namespace tools
             sp.Select4(append, selData);
         }
 
-        /// <summary>模型空间两点 SelectByRay 拾取后 AddDimension2（不建草图点）。</summary>
-        static bool TryCreateTwoSketchPointsThenPointToPointDimension(
+        /// <summary>两内弧中点草图点 Select4 后 AddDimension2（点须已由 <see cref="EnsureNon90InnerArcMidpointSketchPoints"/> 建好）。</summary>
+        static bool TryDimensionBetweenInnerArcSketchPoints(
             ISldWorks swApp,
             ModelDoc2 swModel,
             View view,
-            double[] modelA,
-            double[] modelB,
+            BendDimInnerArcSketchPointEntry entryA,
+            BendDimInnerArcSketchPointEntry entryB,
             ref double textStaggerM,
             out string failReason)
         {
@@ -4740,21 +5314,33 @@ namespace tools
             ExitDrawingSketchIfActive(swModel);
             swModel.ClearSelection2(true);
 
+            double expectedDistM = Distance3D(entryA.ModelM, entryB.ModelM);
+
             try
             {
-                if (!TrySelectModelPointByRayInDrawing(
-                        swModel, swApp, view, modelA, false, out failReason, debugContext: "双点·A"))
+                if (!TryResolveInnerArcSketchPointInView(swApp, view, entryA, out var spA, out failReason))
                     return false;
 
-                if (!TrySelectModelPointByRayInDrawing(
-                        swModel, swApp, view, modelB, true, out failReason, debugContext: "双点·B"))
+                if (!TryResolveInnerArcSketchPointInView(swApp, view, entryB, out var spB, out failReason))
+                    return false;
+
+                if (spA == null || spB == null)
+                {
+                    failReason = "草图点解析为空";
+                    return false;
+                }
+
+                if (!TrySelectSketchPointInView(swModel, view, spA, false, out failReason))
+                    return false;
+
+                if (!TrySelectSketchPointInView(swModel, view, spB, true, out failReason))
                 {
                     swModel.ClearSelection2(true);
                     return false;
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, modelA, modelB, ref textStaggerM, out var x, out var y))
+                        swApp, view, entryA.ModelM, entryB.ModelM, ref textStaggerM, out var x, out var y))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -4762,14 +5348,17 @@ namespace tools
                 }
 
                 DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
-                swModel.ClearSelection2(true);
-                if (added == null)
+                if (!FinalizeCreatedDimension(
+                        swModel, added, expectedDistM, "内弧草图双点", x, y, out failReason,
+                        anchorSeparationM: expectedDistM))
                 {
-                    failReason = "AddDimension2返回空";
+                    swModel.ClearSelection2(true);
+                    if (string.IsNullOrEmpty(failReason))
+                        failReason = "AddDimension2返回空";
                     return false;
                 }
 
-                LogCreatedDisplayDimension(added, "SelectByRay 双点", x, y);
+                swModel.ClearSelection2(true);
                 return true;
             }
             catch (Exception ex)
@@ -4791,6 +5380,405 @@ namespace tools
         static string GetFirstSecondaryFacePointAttemptKey(Face firstFace, Face secFace) =>
             GetFacePairKey(firstFace, secFace, FirstSecondaryFacePointDedupeLevel) + BendDimAttemptedPairSuffix;
 
+        /// <summary>在面上找距模型点最近的直棱（点到棱段距离；节点间可含平行于折弯轴的棱）。</summary>
+        static bool TryFindEdgeOnFaceNearModelPoint(
+            Face face,
+            double[] target,
+            double[]? bendAxis,
+            out Edge? edge,
+            bool includeParallelToBendAxis = false,
+            double maxDistM = 0.003)
+        {
+            edge = null;
+            if (face == null || target == null || target.Length < 3)
+                return false;
+
+            double best = double.MaxValue;
+            foreach (Edge e in (object[])face.GetEdges())
+            {
+                if (e == null)
+                    continue;
+                if (!includeParallelToBendAxis && bendAxis != null && IsEdgeParallelToBendAxis(e, bendAxis))
+                    continue;
+                if (!EdgeIsAdjacentToFace(e, face))
+                    continue;
+                if (!TryGetEdgeLineEndpointsModel(e, out var p0, out var p1, out _))
+                    continue;
+                double d = MinDistancePointToSegment(target, p0, p1);
+                if (d < best)
+                {
+                    best = d;
+                    edge = e;
+                }
+            }
+
+            return edge != null && best <= maxDistM;
+        }
+
+        static bool TryFindEdgeOnFaceNearestToModelPoint(
+            Face face,
+            double[] target,
+            double[]? bendAxis,
+            out Edge? edge,
+            out double[]? edgeMid)
+        {
+            edgeMid = null;
+            if (TryFindEdgeOnFaceNearModelPoint(face, target, bendAxis, out edge, false, 0.05))
+            {
+                if (edge != null && TryGetEdgeMidpointModel(edge, out edgeMid))
+                    return true;
+            }
+
+            edge = null;
+            return false;
+        }
+
+        /// <summary>两面候选棱按棱中点 3D 距与期望面距偏差排序，逐一边—边（不再用「距拾取点最近棱」，避免 56.6mm 面距误选 40mm 分量棱）。</summary>
+        static bool TryAddDimensionViaRankedMidpointEdgePairs(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            View view,
+            Face faceA,
+            List<Edge> edgeCandidatesA,
+            Face faceB,
+            List<Edge> edgeCandidatesB,
+            double expectedDistM,
+            ref double textStaggerM,
+            out string failReason,
+            string logTag = "棱中点—棱",
+            bool skipGlobalMeasureDedup = false,
+            double[]? bendAxis = null)
+        {
+            failReason = "";
+            var rankedPairs = new List<(Edge ea, Edge eb, double midSep, double sepErr)>();
+            double slack = expectedDistM > 1e-6 ? GetDimensionMatchSlackM(expectedDistM) : BendDimMeasureMaxDeviationM;
+
+            foreach (var ea in edgeCandidatesA)
+            {
+                if (ea == null || !EdgeIsAdjacentToFace(ea, faceA))
+                    continue;
+                foreach (var eb in edgeCandidatesB)
+                {
+                    if (eb == null || !EdgeIsAdjacentToFace(eb, faceB))
+                        continue;
+                    if (!TryGetEdgeMidpointSeparationM(ea, eb, swApp, view, out _, out _, out var midSep))
+                        continue;
+                    rankedPairs.Add((ea, eb, midSep, Math.Abs(midSep - expectedDistM)));
+                }
+            }
+
+            if (rankedPairs.Count == 0)
+            {
+                failReason = "无棱中点配对";
+                return false;
+            }
+
+            rankedPairs.Sort((a, b) => a.sepErr.CompareTo(b.sepErr));
+            string? lastFail = null;
+            int attempts = 0;
+            foreach (var (ea, eb, midSep, sepErr) in rankedPairs)
+            {
+                if (expectedDistM > 1e-6 && sepErr > slack * 4 && attempts > 12)
+                    break;
+                attempts++;
+                if (TryAddDimensionBetweenEdgesOnFaces(
+                        swApp, swModel, view, faceA, ea, faceB, eb, expectedDistM, ref textStaggerM, out var oneFail,
+                        logTag, skipGlobalMeasureDedup, bendAxis))
+                {
+                    Console.WriteLine(
+                        $"  [{logTag}] 配对成功（{rankedPairs.Count} 组候选，棱中点距≈{midSep * 1000:F1}mm，面距≈{expectedDistM * 1000:F1}mm）");
+                    failReason = "";
+                    return true;
+                }
+
+                lastFail = oneFail;
+                if (oneFail != null && oneFail.Contains("测量") && oneFail.Contains("不符"))
+                    break;
+            }
+
+            failReason = lastFail ?? "棱中点—棱均未成功";
+            return false;
+        }
+
+        /// <summary>平行面回退：在两面候选棱中按棱中点 3D 距选边—边（不再按距拾取点最近单棱）。</summary>
+        static bool TryAddDimensionViaNearestEdgesToAnchorPoints(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            View view,
+            Face faceA,
+            Face faceB,
+            double[] anchorA,
+            double[] anchorB,
+            double expectedDistM,
+            ref double textStaggerM,
+            out string failReason,
+            bool skipGlobalMeasureDedup = false,
+            string logTag = "拾取点邻棱—棱",
+            double[]? bendAxis = null)
+        {
+            failReason = "";
+            var candA = GetEdgesForDimension(faceA, bendAxis, "", false, swApp, view);
+            var candB = GetEdgesForDimension(faceB, bendAxis, "", false, swApp, view);
+            PruneEdgesSharedWithOtherFace(candA, faceB);
+            PruneEdgesSharedWithOtherFace(candB, faceA);
+            if (candA.Count == 0 || candB.Count == 0)
+            {
+                failReason = "拾取点邻棱未找到";
+                return false;
+            }
+
+            return TryAddDimensionViaRankedMidpointEdgePairs(
+                swApp, swModel, view, faceA, candA, faceB, candB, expectedDistM, ref textStaggerM, out failReason,
+                logTag, skipGlobalMeasureDedup, bendAxis);
+        }
+
+        /// <summary>节点间：校验顶点拾取点与面距一致后，走棱中点 3D 距排序边—边（不再按距顶点最近单棱）。</summary>
+        static bool TryAddInterNodeDimensionViaVertexAnchors(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            View view,
+            Face faceA,
+            Face faceB,
+            List<Edge> edgeCandidatesA,
+            List<Edge> edgeCandidatesB,
+            double expectedDistM,
+            double[]? bendAxis,
+            ref double textStaggerM,
+            out string failReason,
+            bool skipGlobalMeasureDedup = false)
+        {
+            failReason = "";
+            if (!TryGetParallelPlaneDimensionAnchorPoints(
+                    faceA, faceB, expectedDistM, bendAxis, out var va, out var vb) ||
+                va == null || vb == null)
+            {
+                failReason = "顶点拾取点无效";
+                return false;
+            }
+
+            if (!AreModelPointsPlausibleForHiddenFallback(va, vb, expectedDistM, out _, swApp, view))
+            {
+                failReason = $"顶点距{Distance3D(va, vb) * 1000:F1}mm与期望{expectedDistM * 1000:F1}mm不符";
+                return false;
+            }
+
+            return TryAddDimensionViaRankedMidpointEdgePairs(
+                swApp, swModel, view, faceA, edgeCandidatesA, faceB, edgeCandidatesB, expectedDistM,
+                ref textStaggerM, out failReason, "节点间·顶点邻棱", skipGlobalMeasureDedup, bendAxis);
+        }
+
+        /// <summary>节点间：两面候选棱按棱中点 3D 距与期望面距偏差排序，逐一尝试边—边。</summary>
+        static bool TryAddInterNodeDimensionViaRankedEdgeMidpoints(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            View view,
+            Face faceA,
+            List<Edge> edgeCandidatesA,
+            Face faceB,
+            List<Edge> edgeCandidatesB,
+            double expectedDistM,
+            double[]? bendAxis,
+            ref double textStaggerM,
+            out string failReason,
+            bool skipGlobalMeasureDedup = false)
+        {
+            return TryAddDimensionViaRankedMidpointEdgePairs(
+                swApp, swModel, view, faceA, edgeCandidatesA, faceB, edgeCandidatesB, expectedDistM,
+                ref textStaggerM, out failReason, "节点间·棱中点—棱", skipGlobalMeasureDedup, bendAxis);
+        }
+
+        /// <summary>
+        /// 两平行面拾取点对：优先与 <paramref name="expectedDistM"/> 一致的顶点对/法向距/沿折弯测量方向偏移（避免板厚 1.8mm 误当 40mm）。
+        /// </summary>
+        static bool TryGetParallelPlaneDimensionAnchorPoints(
+            Face faceA,
+            Face faceB,
+            double expectedDistM,
+            double[]? bendAxis,
+            out double[]? pointOnA,
+            out double[]? pointOnB)
+        {
+            pointOnA = pointOnB = null;
+            if (!ArePlanesParallelWithinTolerance(faceA, faceB, ParallelPlaneToleranceDeg))
+                return false;
+            if (!TryGetFaceInteriorPoint(faceA, out pointOnA) || pointOnA == null)
+                return false;
+            if (!TryGetPlaneUnitNormal(faceA, out var nx, out var ny, out var nz))
+                return false;
+
+            if (TryGetFaceInteriorPoint(faceB, out var probeB) && probeB != null)
+            {
+                double dot = (probeB[0] - pointOnA[0]) * nx + (probeB[1] - pointOnA[1]) * ny +
+                             (probeB[2] - pointOnA[2]) * nz;
+                if (dot < 0)
+                {
+                    nx = -nx;
+                    ny = -ny;
+                    nz = -nz;
+                }
+            }
+
+            double slack = expectedDistM > 1e-6 ? GetDimensionMatchSlackM(expectedDistM) : BendDimMeasureMaxDeviationM;
+
+            double dVtx = MinVertexSeparationBetweenFacesM(faceA, faceB, out var vtxA, out var vtxB);
+            if (expectedDistM > 1e-6 && vtxA != null && vtxB != null && dVtx > 1e-9 &&
+                Math.Abs(dVtx - expectedDistM) <= slack)
+            {
+                pointOnA = vtxA;
+                pointOnB = vtxB;
+                return true;
+            }
+
+            if (TryPointToPlaneDistanceM(faceB, pointOnA, out var dPerp) && dPerp > 1e-9 &&
+                (expectedDistM <= 1e-6 || Math.Abs(dPerp - expectedDistM) <= slack))
+            {
+                pointOnB = new[]
+                {
+                    pointOnA[0] + nx * dPerp,
+                    pointOnA[1] + ny * dPerp,
+                    pointOnA[2] + nz * dPerp
+                };
+                return true;
+            }
+
+            if (expectedDistM > 1e-6 && bendAxis != null &&
+                TryGetBendMeasureDirectionInPlane(faceA, bendAxis, out var dimDir) && dimDir != null)
+            {
+                if (probeB != null)
+                {
+                    double along = (probeB[0] - pointOnA[0]) * dimDir[0] +
+                                   (probeB[1] - pointOnA[1]) * dimDir[1] +
+                                   (probeB[2] - pointOnA[2]) * dimDir[2];
+                    if (along < 0)
+                        dimDir = new[] { -dimDir[0], -dimDir[1], -dimDir[2] };
+                }
+
+                var pbGuess = new[]
+                {
+                    pointOnA[0] + dimDir[0] * expectedDistM,
+                    pointOnA[1] + dimDir[1] * expectedDistM,
+                    pointOnA[2] + dimDir[2] * expectedDistM
+                };
+                if (TrySnapModelPointOntoFacePlane(faceB, pbGuess, out var snapped) && snapped != null)
+                    pointOnB = snapped;
+                else
+                    pointOnB = pbGuess;
+                return true;
+            }
+
+            if (TryPointToPlaneDistanceM(faceB, pointOnA, out dPerp) && dPerp > 1e-9)
+            {
+                pointOnB = new[]
+                {
+                    pointOnA[0] + nx * dPerp,
+                    pointOnA[1] + ny * dPerp,
+                    pointOnA[2] + nz * dPerp
+                };
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>平行面：有可见边则边—边 Select4；双侧均不可见时再面点 SelectByRay。</summary>
+        static bool TryAddParallelPlaneFacePointToPointDimension(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            View view,
+            Face faceA,
+            Face faceB,
+            double expectedDistM,
+            ref double textStaggerM,
+            out string failReason,
+            bool skipGlobalMeasureDedup = false,
+            string logTag = "平行面约束点—点",
+            double[]? bendAxis = null,
+            bool tryEdgeMidpointsFirst = true)
+        {
+            failReason = "";
+            // tryEdgeMidpointsFirst：由边—边主路径调用；节点间/回退路径应传 false，直接面点 SelectByRay
+
+            if (!TryGetParallelPlaneDimensionAnchorPoints(
+                    faceA, faceB, expectedDistM, bendAxis, out var pa, out var pb) ||
+                pa == null || pb == null)
+            {
+                failReason = "平行面拾取点无效";
+                return false;
+            }
+
+            double anchorSep = Distance3D(pa, pb);
+            BendDimLogVerbose(
+                $"  [平行面拾取点] A({pa[0] * 1000:F1},{pa[1] * 1000:F1},{pa[2] * 1000:F1}) → B({pb[0] * 1000:F1},{pb[1] * 1000:F1},{pb[2] * 1000:F1}) · 3D距{anchorSep * 1000:F2}mm · 期望{expectedDistM * 1000:F2}mm");
+
+            if (expectedDistM > 1e-6 &&
+                !AreModelPointsPlausibleForHiddenFallback(pa, pb, expectedDistM, out _, swApp, view))
+            {
+                failReason = $"拾取点距{anchorSep * 1000:F1}mm与期望面距{expectedDistM * 1000:F1}mm不符";
+                return false;
+            }
+
+            if (TryAddDimensionViaNearestEdgesToAnchorPoints(
+                    swApp, swModel, view, faceA, faceB, pa, pb, expectedDistM, ref textStaggerM, out failReason,
+                    skipGlobalMeasureDedup, logTag + "·邻棱", bendAxis))
+            {
+                Console.WriteLine($"  [{logTag}] 已用拾取点邻棱中点边—边（面距≈{expectedDistM * 1000:F1}mm）");
+                return true;
+            }
+
+            ExitDrawingSketchIfActive(swModel);
+            swModel.ClearSelection2(true);
+
+            try
+            {
+                if (!TrySelectModelPointOnFaceByRay(swModel, swApp, view, pa, faceA, false, out failReason))
+                    return false;
+
+                if (!TrySelectModelPointOnFaceByRay(swModel, swApp, view, pb, faceB, true, out failReason))
+                {
+                    swModel.ClearSelection2(true);
+                    return false;
+                }
+
+                if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
+                        swApp, view, pa, pb, ref textStaggerM, out var x, out var y))
+                {
+                    swModel.ClearSelection2(true);
+                    failReason = "尺寸放置点(图纸坐标)计算失败";
+                    return false;
+                }
+
+                DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
+                if (!FinalizeCreatedDimension(
+                        swModel, added, expectedDistM, logTag, x, y, out failReason,
+                        anchorSeparationM: anchorSep,
+                        registerUniqueMeasure: !skipGlobalMeasureDedup))
+                {
+                    swModel.ClearSelection2(true);
+                    if (TryAddDimensionViaNearestEdgesToAnchorPoints(
+                            swApp, swModel, view, faceA, faceB, pa, pb, expectedDistM, ref textStaggerM,
+                            out failReason, skipGlobalMeasureDedup, logTag + "·面点失败回退邻棱", bendAxis))
+                    {
+                        Console.WriteLine($"  [{logTag}] 面点测量异常，已回退拾取点邻棱边—边");
+                        return true;
+                    }
+
+                    return false;
+                }
+
+                swModel.ClearSelection2(true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failReason = ex.Message;
+                return false;
+            }
+            finally
+            {
+                ExitDrawingSketchIfActive(swModel);
+            }
+        }
+
         /// <summary>
         /// 非 90°、两面不平行：在两面代表点（视图中退化为点/边线时）SelectByRay 拾取后标面距，不绑内弧中点与短边。
         /// </summary>
@@ -4805,8 +5793,20 @@ namespace tools
             out string failReason)
         {
             failReason = "";
-            var pa = GetFaceRepresentativePoint(firstFace);
-            var pb = GetFaceRepresentativePoint(secFace);
+            double[]? pa;
+            double[]? pb;
+            if (ArePlanesParallelWithinTolerance(firstFace, secFace, ParallelPlaneToleranceDeg) &&
+                TryGetParallelPlaneDimensionAnchorPoints(firstFace, secFace, expectedDistM, null, out pa, out pb) &&
+                pa != null && pb != null)
+            {
+                // 平行面：用法向拾取点对
+            }
+            else
+            {
+                pa = GetFaceRepresentativePoint(firstFace);
+                pb = GetFaceRepresentativePoint(secFace);
+            }
+
             if (pa == null || pb == null)
             {
                 failReason = "面代表点无效";
@@ -4901,6 +5901,8 @@ namespace tools
             ModelDoc2 swModel,
             View view,
             BendNode node,
+            int nodeIndex,
+            Dictionary<int, BendDimInnerArcSketchPointEntry> innerArcSketchPoints,
             Face firstFace,
             (Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx) cand,
             List<Edge> edgeCandidates2,
@@ -4977,7 +5979,8 @@ namespace tools
             }
 
             bool ok = TryAddInnerArcCenterPointToSecondaryEdgeDimension(
-                swApp, swModel, view, node, firstFace, cand.secFace, visEdge2, modelEdge2Fallback, xformData, ref textStaggerM, out failDetail);
+                swApp, swModel, view, node, nodeIndex, innerArcSketchPoints,
+                firstFace, cand.secFace, visEdge2, modelEdge2Fallback, xformData, ref textStaggerM, out failDetail);
 
             if (node.InnerCylinderFace != null)
             {
@@ -5013,7 +6016,8 @@ namespace tools
             double expectedDistM,
             ref double textStaggerM,
             out string failReason,
-            string logTag = "面约束点—边")
+            string logTag = "面约束点—边",
+            SketchPoint? anchorSketchPoint = null)
         {
             failReason = "";
             if (hiddenFace == null || visibleFace == null ||
@@ -5076,6 +6080,8 @@ namespace tools
                 if (hiddenModelEdge != null)
                     okHidden = TrySelectEdgeOnFaceForDimension(
                         swApp, swModel, view, hiddenFace, hiddenModelEdge, false, out failReason);
+                else if (anchorSketchPoint != null)
+                    okHidden = TrySelectSketchPointInView(swModel, view, anchorSketchPoint, false, out failReason);
                 else
                     okHidden = TrySelectModelPointOnFaceByRay(
                         swModel, swApp, view, modelAnchor, hiddenFace, false, out failReason);
@@ -5135,6 +6141,8 @@ namespace tools
             ModelDoc2 swModel,
             View view,
             BendNode node,
+            int nodeIndex,
+            Dictionary<int, BendDimInnerArcSketchPointEntry> innerArcSketchPoints,
             Face placementFirstFace,
             Face secondaryFace,
             Edge? visEdge2,
@@ -5162,6 +6170,21 @@ namespace tools
                 return false;
             }
 
+            SketchPoint? arcSketchPoint = null;
+            if (innerArcSketchPoints != null &&
+                innerArcSketchPoints.TryGetValue(nodeIndex, out var arcEntry) &&
+                !TryResolveInnerArcSketchPointInView(swApp, view, arcEntry, out arcSketchPoint, out var resolveFail))
+            {
+                failReason = $"内弧草图点未找到({resolveFail})";
+                return false;
+            }
+
+            if (arcSketchPoint == null)
+            {
+                failReason = "内弧草图点未建";
+                return false;
+            }
+
             double expectedDistM = FaceToFaceDistance(node.InnerCylinderFace, secondaryFace, node.Axis);
             return TryAddSketchPointToVisibleEdgeDimension(
                 swApp, swModel, view,
@@ -5169,7 +6192,8 @@ namespace tools
                 secondaryFace, visEdge2, modelEdge2OnSecondary,
                 expectedDistM,
                 ref textStaggerM, out failReason,
-                logTag: "内弧中点—二级边");
+                logTag: "内弧草图点—二级边",
+                anchorSketchPoint: arcSketchPoint);
         }
 
         static bool TryAddDimension(ISldWorks swApp, ModelDoc2 swModel, View view, double[] xformData, Face face1, Face face2, double[] axis, string level, ref double textStaggerM, out string failReason, bool allowEdgeOnInView = false, IEnumerable<Face> coplanarSpanAugmentFaces = null, bool skipGlobalMeasureDedup = false)
@@ -5190,6 +6214,14 @@ namespace tools
                 return false;
             }
 
+            if (IsAbout90DegreesBetweenPlanes(face1, face2, RightAngleSkipToleranceDeg))
+            {
+                failReason = "两面夹角约90°不标注";
+                return false;
+            }
+
+            double faceDistM = FaceToFaceDistanceInterNode(face1, face2, axis);
+
             var edgeCandidates1 = GetEdgesForDimension(face1, axis, "一级面", false, swApp, view, allowEdgeOnInView);
             var edgeCandidates2 = GetEdgesForDimension(face2, axis, level, false, swApp, view, allowEdgeOnInView);
             PruneEdgesSharedWithOtherFace(edgeCandidates1, face2);
@@ -5200,19 +6232,29 @@ namespace tools
                 return false;
             }
 
-            if (IsAbout90DegreesBetweenPlanes(face1, face2, RightAngleSkipToleranceDeg))
-            {
-                failReason = "两面夹角约90°不标注";
-                return false;
-            }
-
             if (TryAddEdgeEdgeDrawingDimensionBetweenFaces(
                     swApp, swModel, view, face1, face2,
                     edgeCandidates1, edgeCandidates2, ref textStaggerM, out failReason, out _,
                     allowEdgeOnInView: allowEdgeOnInView,
                     bendAxisForFaceDist: axis,
                     coplanarSpanAugmentFaces: coplanarSpanAugmentFaces,
-                    skipGlobalMeasureDedup: skipGlobalMeasureDedup))
+                    skipGlobalMeasureDedup: skipGlobalMeasureDedup,
+                    interNodeOuterFirstPair: true))
+                return true;
+
+            if (TryAddInterNodeDimensionViaVertexAnchors(
+                    swApp, swModel, view, face1, face2, edgeCandidates1, edgeCandidates2, faceDistM, axis,
+                    ref textStaggerM, out failReason, skipGlobalMeasureDedup))
+                return true;
+
+            if (TryAddInterNodeDimensionViaRankedEdgeMidpoints(
+                    swApp, swModel, view, face1, edgeCandidates1, face2, edgeCandidates2, faceDistM, axis,
+                    ref textStaggerM, out failReason, skipGlobalMeasureDedup))
+                return true;
+
+            if (TryAddParallelPlaneFacePointToPointDimension(
+                    swApp, swModel, view, face1, face2, faceDistM, ref textStaggerM, out failReason,
+                    skipGlobalMeasureDedup, "节点间·平行面点—点", axis, tryEdgeMidpointsFirst: false))
                 return true;
 
             return false;
@@ -5370,7 +6412,7 @@ namespace tools
             }
         }
 
-        /// <summary>棱属于 hostFace 时优先 Select4 其可见边；否则在 hostFace 法向偏移后用 SelectByRay。</summary>
+        /// <summary>棱属于 hostFace 时优先 Select4 其可见边；否则用棱 3D 中点 SelectByRay（不用端点、不用平行于折弯轴的棱）。</summary>
         static bool TrySelectEdgeOnFaceForDimension(
             ISldWorks swApp,
             ModelDoc2 swModel,
@@ -5378,7 +6420,8 @@ namespace tools
             Face hostFace,
             Edge modelEdge,
             bool append,
-            out string failDetail)
+            out string failDetail,
+            double[]? bendAxis = null)
         {
             failDetail = "";
             if (modelEdge == null || hostFace == null)
@@ -5393,6 +6436,10 @@ namespace tools
                 return false;
             }
 
+            if (bendAxis != null && IsEdgeParallelToBendAxis(modelEdge, bendAxis))
+                return TrySelectNonParallelEdgeOnFaceForDimension(
+                    swApp, swModel, view, hostFace, bendAxis, append, out failDetail);
+
             var vis = FindVisibleEdge(swApp, view, modelEdge);
             if (vis != null)
                 return TrySelectDrawingEdgeInView(swModel, view, vis, append, out failDetail);
@@ -5401,16 +6448,66 @@ namespace tools
                 TrySelectEdgeOnAnchorByRay(swModel, swApp, view, modelEdge, hostFace, append, out failDetail))
                 return true;
 
-            if (!TryGetEdgeDrawingAnchorModel(swApp, view, modelEdge, out var mid) || mid == null)
+            if (!TryGetEdgeMidpointModel(modelEdge, out var mid) || mid == null)
             {
-                failDetail = "棱锚点无效";
+                failDetail = "棱中点无效";
                 return false;
             }
 
             return TrySelectModelPointOnFaceByRay(swModel, swApp, view, mid, hostFace, append, out failDetail);
         }
 
-        /// <summary>视图中为边线/点的棱：用端点与中点依次 SelectByRay（轮廓角点比中点更易拾取）。</summary>
+        /// <summary>面上选一条与折弯轴不平行的棱拾取（可见边 Select4，否则棱中点 SelectByRay）。</summary>
+        static bool TrySelectNonParallelEdgeOnFaceForDimension(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            View view,
+            Face hostFace,
+            double[] bendAxis,
+            bool append,
+            out string failDetail)
+        {
+            failDetail = "";
+            var alts = new List<(Edge e, bool vis, bool edgeOn, double len)>();
+            foreach (Edge e2 in (object[])hostFace.GetEdges())
+            {
+                if (e2 == null || IsEdgeParallelToBendAxis(e2, bendAxis))
+                    continue;
+                if (!EdgeIsAdjacentToFace(e2, hostFace))
+                    continue;
+                if (!TryGetEdgeLineEndpointsModel(e2, out _, out _, out var len2))
+                    continue;
+                bool vis = FindVisibleEdge(swApp, view, e2) != null;
+                bool edgeOn = IsEdgeEdgeOnInDrawingView(swApp, view, e2);
+                alts.Add((e2, vis, edgeOn, len2));
+            }
+
+            alts.Sort((a, b) =>
+            {
+                if (a.vis != b.vis) return b.vis.CompareTo(a.vis);
+                if (a.edgeOn != b.edgeOn) return a.edgeOn.CompareTo(b.edgeOn);
+                return b.len.CompareTo(a.len);
+            });
+
+            foreach (var (e2, vis, _, _) in alts)
+            {
+                if (vis)
+                {
+                    var drawingEdge = FindVisibleEdge(swApp, view, e2);
+                    if (drawingEdge != null &&
+                        TrySelectDrawingEdgeInView(swModel, view, drawingEdge, append, out failDetail))
+                        return true;
+                }
+
+                if (TrySelectEdgeOnAnchorByRay(swModel, swApp, view, e2, hostFace, append, out failDetail))
+                    return true;
+            }
+
+            failDetail = "面上无与折弯轴不平行的可用棱";
+            return false;
+        }
+
+        /// <summary>视图中为边线/点的棱：仅用棱 3D 中点 SelectByRay（不用端点）。</summary>
         static bool TrySelectEdgeOnAnchorByRay(
             ModelDoc2 drawingDoc,
             ISldWorks swApp,
@@ -5421,47 +6518,16 @@ namespace tools
             out string failDetail)
         {
             failDetail = "";
-            if (!TryGetEdgeLineEndpointsModel(modelEdge, out var p0, out var p1, out _))
+            if (!TryGetEdgeMidpointModel(modelEdge, out var mid) || mid == null)
             {
-                failDetail = "棱端点无效";
+                failDetail = "棱中点无效";
                 return false;
             }
 
-            var candidates = new List<double[]>();
-            if (p0 != null) candidates.Add(p0);
-            if (p1 != null) candidates.Add(p1);
-            if (TryGetEdgeDrawingAnchorModel(swApp, view, modelEdge, out var mid) && mid != null)
-                candidates.Add(mid);
-            var fp = GetFaceRepresentativePoint(hostFace);
-            if (fp != null)
-                candidates.Add(fp);
+            if (TrySelectModelPointOnFaceByRay(drawingDoc, swApp, view, mid, hostFace, append, out failDetail))
+                return true;
 
-            string? lastFail = null;
-            bool first = true;
-            int candIdx = 0;
-            foreach (var pt in candidates)
-            {
-                string candTag = candIdx switch
-                {
-                    0 => "端点0",
-                    1 => "端点1",
-                    2 => "中点",
-                    _ => "面代表点"
-                };
-                if (TrySelectModelPointByRayInDrawing(
-                        drawingDoc, swApp, view, pt, append && !first, out var oneFail,
-                        logFailures: false, debugContext: $"边线棱·{candTag}"))
-                {
-                    failDetail = "";
-                    return true;
-                }
-
-                lastFail = oneFail;
-                first = false;
-                candIdx++;
-            }
-
-            failDetail = lastFail ?? "边线棱端点SelectByRay均未成功";
+            failDetail = failDetail.Length > 0 ? failDetail : "棱中点SelectByRay失败";
             return false;
         }
 
@@ -5510,6 +6576,476 @@ namespace tools
             return false;
         }
 
+        static void ResolveCrossBendStepMinDistM(ModelDoc2 partModel)
+        {
+            double thickMm = get_thickness.run(partModel);
+            if (thickMm > 0.5)
+            {
+                _crossBendTargetThicknessM = thickMm / 1000.0;
+                _crossBendStepMinDistM = Math.Max(0.0008, _crossBendTargetThicknessM * 0.75);
+            }
+            else
+            {
+                _crossBendTargetThicknessM = 0.0018;
+                _crossBendStepMinDistM = CrossBendStepMinDistMDefault;
+            }
+
+            Console.WriteLine(
+                $"[benddim] 跨圆弧一级—二级台阶面距下限 {_crossBendStepMinDistM * 1000:F2} mm（无上限；面距优先 {FaceDistStepPerpMinM * 1000:F0}～{FaceDistStepPerpMaxM * 1000:F0} mm 台阶带，常见 ~20 mm）"
+                + (thickMm > 0.5 ? $" · 板厚 {thickMm:F2} mm" : "（未读到板厚，用默认下限）"));
+        }
+
+        /// <summary>同一折弯上对称/共享一级面：引用相同或面积一致。</summary>
+        static bool IsSameFirstLevelFace(Face a, Face b)
+        {
+            if (a == null || b == null)
+                return false;
+            if (IsSameFace(a, b))
+                return true;
+
+            double aa = a.GetArea();
+            double bb = b.GetArea();
+            double tol = Math.Max(aa, bb) * 1e-5;
+            return Math.Abs(aa - bb) <= tol;
+        }
+
+        /// <summary>二级是否由当前外一级「同侧」引出（跨圆弧须为另一侧一级面）。</summary>
+        static bool IsCrossArcOppositeSecondarySource(Face outerFirst, Face sourceFirst) =>
+            sourceFirst != null && !IsSameFirstLevelFace(outerFirst, sourceFirst);
+
+        static bool IsTypicalCrossArcStepSecondaryArea(Face secFace)
+        {
+            if (secFace == null) return false;
+            double a = secFace.GetArea() * 1000000;
+            return a >= CrossArcTypicalStepSecondaryAreaLoMm2 && a <= CrossArcTypicalStepSecondaryAreaHiMm2;
+        }
+
+        /// <summary>
+        /// 分解两平面间距（米），便于核对日志中的 244.9 mm 等指标。
+        /// ① dPerp：B 上一点到 A 平面的垂直距离（<see cref="FaceToFaceDistance"/> innerFirstToSecond=true，即旧日志「面距」）。
+        /// ② dAlongBend：沿折弯轴/测量方向的面内区间间隙。
+        /// ③ dInPlane：两面在面内两正交方向的投影区间最大间隙。
+        /// ④ dMinVtx：两面顶点间最小 3D 距离。
+        /// ⑤ dPicked：<see cref="PickParallelPlaneFaceDistanceM"/> 合并结果（非 inner 路径）。
+        /// </summary>
+        static void GetParallelPlaneDistanceBreakdownM(
+            Face faceA,
+            Face faceB,
+            double[]? axis,
+            out double dPerp,
+            out double dAlongBend,
+            out double dInPlane,
+            out double dMinVtx,
+            out double dPicked,
+            out bool parallel,
+            out double planeAcuteDeg)
+        {
+            dPerp = double.NaN;
+            dAlongBend = 0;
+            dInPlane = 0;
+            dMinVtx = 0;
+            dPicked = 0;
+            parallel = false;
+            planeAcuteDeg = double.NaN;
+
+            if (faceA == null || faceB == null)
+                return;
+
+            if (!TryGetPlaneUnitNormal(faceA, out var nAx, out var nAy, out var nAz) ||
+                !TryGetPlaneUnitNormal(faceB, out var nBx, out var nBy, out var nBz))
+                return;
+
+            planeAcuteDeg = AcuteAngleBetweenPlanesDegrees(new[] { nAx, nAy, nAz }, new[] { nBx, nBy, nBz });
+            parallel = planeAcuteDeg <= ParallelPlaneToleranceDeg;
+
+            if (TryGetFaceInteriorPoint(faceB, out var pb) && pb != null &&
+                TryPointToPlaneDistanceM(faceA, pb, out var dBtoA))
+                dPerp = dBtoA;
+            if (TryGetFaceInteriorPoint(faceA, out var pa) && pa != null &&
+                TryPointToPlaneDistanceM(faceB, pa, out var dAtoB))
+                dPerp = double.IsNaN(dPerp) ? dAtoB : Math.Min(dPerp, dAtoB);
+
+            if (parallel)
+            {
+                dAlongBend = TryParallelPlaneInPlaneSeparationM(faceA, faceB, axis);
+                dInPlane = MaxInPlaneProjectionGapBetweenFacesM(faceA, faceB);
+                dMinVtx = MinVertexSeparationBetweenFacesM(faceA, faceB);
+            }
+
+            dPicked = PickParallelPlaneFaceDistanceM(dPerp, dAlongBend, dInPlane, dMinVtx, parallel);
+        }
+
+        /// <summary>跨圆弧外一级—二级：优先台阶带 5～100 mm；法向距 &gt;100 mm 时改用法向/面内/沿折弯分解值（避免 244.9 mm 误当标注面距）。</summary>
+        static double ComputeCrossArcOuterToSecondaryDistanceM(
+            Face outerFirst,
+            Face secFace,
+            Face? sourceFirst,
+            double[] axis)
+        {
+            GetParallelPlaneDistanceBreakdownM(
+                outerFirst, secFace, axis,
+                out var dPerp, out var dAlongBend, out var dInPlane, out var dMinVtx, out var dPicked, out _, out _);
+
+            double chosen = SelectCrossArcStepDistanceM(
+                dPerp, dPicked, dAlongBend, dInPlane, dMinVtx);
+
+            if (sourceFirst != null)
+            {
+                GetParallelPlaneDistanceBreakdownM(
+                    sourceFirst, secFace, axis,
+                    out var dSrcPerp, out var dSrcBend, out var dSrcIn, out var dSrcVtx, out var dSrcPick, out _, out _);
+                double fromSrc = SelectCrossArcStepDistanceM(
+                    dSrcPerp, dSrcPick, dSrcBend, dSrcIn, dSrcVtx);
+                if (IsStepBandDistanceM(fromSrc) &&
+                    (!IsStepBandDistanceM(chosen) || Math.Abs(fromSrc - 0.02) < Math.Abs(chosen - 0.02)))
+                    chosen = fromSrc;
+            }
+
+            return chosen;
+        }
+
+        static bool IsStepBandDistanceM(double dM) =>
+            dM >= FaceDistStepPerpMinM && dM <= FaceDistStepPerpMaxM;
+
+        /// <summary>在分解面距中优先 5～100 mm 台阶带；法向距过大时不用 244.9 这类展开法向距。</summary>
+        static double SelectCrossArcStepDistanceM(
+            double dPerpStrict,
+            double dPicked,
+            double dAlongBend,
+            double dInPlane,
+            double dMinVtx)
+        {
+            const double nominalStepM = 0.02;
+            var vals = new List<double> { dPerpStrict, dPicked, dAlongBend, dInPlane, dMinVtx };
+            vals = vals.Where(v => !double.IsNaN(v) && v > 1e-9).ToList();
+            if (vals.Count == 0)
+                return 0;
+
+            var inStepBand = vals.Where(IsStepBandDistanceM).ToList();
+            if (inStepBand.Count > 0)
+                return inStepBand.OrderBy(v => Math.Abs(v - nominalStepM)).First();
+
+            // 法向距 &gt;100mm 但沿折弯/面内有台阶间隙（折弯17：dPerp≈245，实际台阶≈20）
+            if (dPerpStrict > FaceDistStepPerpMaxM)
+            {
+                double span = Math.Max(dAlongBend, Math.Max(dInPlane, dMinVtx));
+                if (IsStepBandDistanceM(span))
+                    return span;
+            }
+
+            var moderate = vals.Where(v => v < 0.15).ToList();
+            if (moderate.Count > 0)
+                return moderate.OrderBy(v => Math.Abs(v - nominalStepM)).First();
+
+            return vals.OrderBy(v => Math.Abs(v - nominalStepM)).First();
+        }
+
+        static void LogCrossArcDistanceBreakdown(
+            string tag,
+            Face outerFirst,
+            Face secFace,
+            Face? sourceFirst,
+            double[] axis,
+            double chosenDistM)
+        {
+            if (!BendDimVerboseLog)
+                return;
+
+            GetParallelPlaneDistanceBreakdownM(
+                outerFirst, secFace, axis,
+                out var dPerp, out var dBend, out var dInPl, out var dVtx, out var dPick, out var parallel, out var angDeg);
+
+            Console.WriteLine(
+                $"[benddim 跨圆弧面距分解·{tag}] 外一级 {FormatOuterFirstFaceAreaMm2(outerFirst)} mm² ↔ 二级 {FormatOuterFirstFaceAreaMm2(secFace)} mm²"
+                + $" · 两面锐角 {angDeg:F2}° · 平行:{parallel}");
+            Console.WriteLine(
+                $"  ①法向距 dPerp = {dPerp * 1000:F2} mm（FaceToFace innerFirstToSecond=true；旧日志「面距 244.9」即此项）");
+            Console.WriteLine(
+                $"  ②沿折弯/测量方向间隙 dAlongBend = {dBend * 1000:F2} mm（TryParallelPlaneInPlaneSeparationM）");
+            Console.WriteLine(
+                $"  ③面内投影最大间隙 dInPlane = {dInPl * 1000:F2} mm（MaxInPlaneProjectionGapBetweenFacesM）");
+            Console.WriteLine(
+                $"  ④顶点最小 3D 距 dMinVtx = {dVtx * 1000:F2} mm（MinVertexSeparationBetweenFacesM）");
+            Console.WriteLine(
+                $"  ⑤Pick 合并 dPicked = {dPick * 1000:F2} mm（PickParallelPlaneFaceDistanceM，非 inner 法向）");
+            Console.WriteLine(
+                $"  → 本次标注采用面距 = {chosenDistM * 1000:F2} mm（优先 5～100 mm 台阶带，常见 ~20 mm）");
+
+            if (sourceFirst != null)
+            {
+                GetParallelPlaneDistanceBreakdownM(
+                    sourceFirst, secFace, axis,
+                    out var sp, out var sb, out var si, out var sv, out var sk, out _, out _);
+                Console.WriteLine(
+                    $"  来源一级 {FormatOuterFirstFaceAreaMm2(sourceFirst)} mm²—二级：法向 {sp * 1000:F2} mm，沿折弯 {sb * 1000:F2} mm，面内 {si * 1000:F2} mm，顶点 {sv * 1000:F2} mm，Pick {sk * 1000:F2} mm");
+            }
+        }
+
+        static bool TryResolveCrossArcStepDistance(
+            Face outerFirst,
+            Face secFace,
+            Face? sourceFirst,
+            double[] axis,
+            out double distM,
+            out bool parallelOk,
+            out bool usedSourceStepDist)
+        {
+            usedSourceStepDist = false;
+            double dPerpOnly = FaceToFaceDistance(outerFirst, secFace, axis, innerFirstToSecond: true);
+            distM = ComputeCrossArcOuterToSecondaryDistanceM(outerFirst, secFace, sourceFirst, axis);
+            parallelOk = ArePlanesParallelWithinTolerance(outerFirst, secFace, ParallelPlaneToleranceDeg);
+
+            if (Math.Abs(distM - dPerpOnly) > 0.0005)
+                usedSourceStepDist = true;
+
+            return true;
+        }
+
+        static void CollectCrossArcSecondaryCandidatesOnNode(
+            BendNode node,
+            Face firstFace,
+            double[] axis,
+            List<(Face face, string level, Face sourceFirstFace)> secondaryFaces,
+            string nodeCtx,
+            HashSet<string> dimensionedPairs,
+            Dictionary<string, int> reasonStats,
+            ref int diagScanned,
+            ref int diagTooClose,
+            ref int diagTooFar,
+            ref int diagNotParallel,
+            ref int diagSameSide,
+            ref double? diagNearestParallelDistMm,
+            ref List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)> candidates,
+            bool requireOppositeArcSource)
+        {
+            foreach (var item in secondaryFaces)
+            {
+                string srcTag = IsOuterCylinderFirstLevelFace(node, item.sourceFirstFace)
+                    ? $"外一级{FormatOuterFirstFaceAreaMm2(item.sourceFirstFace)}"
+                    : $"一级{FormatOuterFirstFaceAreaMm2(item.sourceFirstFace)}";
+                TryCollectCrossBendSecondaryCandidate(
+                    firstFace, item.face, null, axis,
+                    $"{nodeCtx}·二级{FormatOuterFirstFaceAreaMm2(item.face)}·来源{srcTag}",
+                    nodeCtx, dimensionedPairs, reasonStats,
+                    ref diagScanned, ref diagTooClose, ref diagTooFar, ref diagNotParallel,
+                    ref diagNearestParallelDistMm, ref candidates,
+                    item.sourceFirstFace, nodeCtx + "·跨圆弧台阶二级",
+                    requireOppositeArcSource, ref diagSameSide);
+            }
+        }
+
+        static void LogCrossArcNoCandidateDiagnostics(
+            BendNode node,
+            Face firstFace,
+            double[] axis,
+            List<(Face face, string level, Face sourceFirstFace)> secondaryFaces,
+            string nodeCtx,
+            int diagScanned,
+            int diagTooClose,
+            int diagTooFar,
+            int diagNotParallel,
+            int diagSameSide,
+            double? diagNearestParallelDistMm)
+        {
+            string nearPart = diagNearestParallelDistMm.HasValue
+                ? $"，平行面距最近≈{diagNearestParallelDistMm.Value:F2} mm（相对板厚 {_crossBendTargetThicknessM * 1000:F2} mm）"
+                : "";
+            Console.WriteLine(
+                $"[benddim 跨圆弧无候选] {nodeCtx} · 外一级 {FormatOuterFirstFaceAreaMm2(firstFace)} mm² · 本折弯二级扫描 {diagScanned} 个"
+                + $" · 同侧来源:{diagSameSide} · 面距<{_crossBendStepMinDistM * 1000:F2}mm:{diagTooClose}"
+                + $" · 不平行:{diagNotParallel}{nearPart}");
+            int n = 0;
+            foreach (var item in secondaryFaces)
+            {
+                if (n >= 12)
+                    break;
+                if (item.face == null || !((Surface)item.face.GetSurface()).IsPlane())
+                    continue;
+                bool par = ArePlanesParallelWithinTolerance(firstFace, item.face, ParallelPlaneToleranceDeg);
+                bool opp = IsCrossArcOppositeSecondarySource(firstFace, item.sourceFirstFace);
+                string src = IsOuterCylinderFirstLevelFace(node, item.sourceFirstFace) ? "外" : "内";
+                GetParallelPlaneDistanceBreakdownM(
+                    firstFace, item.face, axis,
+                    out var dp, out var db, out var di, out var dv, out var dk, out _, out var ang);
+                double dStepMm = ComputeCrossArcOuterToSecondaryDistanceM(firstFace, item.face, item.sourceFirstFace, axis) * 1000;
+                Console.WriteLine(
+                    $"  [跨圆弧诊断] 二级 {FormatOuterFirstFaceAreaMm2(item.face)} mm² · 来源{src}一级 {FormatOuterFirstFaceAreaMm2(item.sourceFirstFace)} mm²"
+                    + $" · 锐角{ang:F1}° · ①法向{dp * 1000:F2} ②沿折弯{db * 1000:F2} ③面内{di * 1000:F2} ④顶点{dv * 1000:F2} ⑤Pick{dk * 1000:F2} →采用{dStepMm:F2}mm · 平行:{par} · 另一侧:{opp}");
+                n++;
+            }
+        }
+
+        /// <summary>图边共享外一级：引用相同或面积一致（钣金对称面可能不是同一 Face 对象）。</summary>
+        static bool IsGraphConnectedOuterFirstFaceOnEdge(int nodeIndex, BendEdge ge, Face firstFace)
+        {
+            Face? connectedOnThis = ge.NodeA == nodeIndex ? ge.ConnectedFirstFaceA : ge.ConnectedFirstFaceB;
+            if (connectedOnThis == null || firstFace == null)
+                return false;
+            if (IsSameFace(firstFace, connectedOnThis))
+                return true;
+
+            double a = firstFace.GetArea();
+            double b = connectedOnThis.GetArea();
+            double tol = Math.Max(a, b) * 1e-5;
+            return Math.Abs(a - b) <= tol;
+        }
+
+        static bool IsSharedOuterFirstFaceOnAnyGraphEdge(
+            int nodeIndex,
+            List<BendEdge> graphEdges,
+            Face firstFace,
+            out BendEdge? matchedEdge)
+        {
+            matchedEdge = null;
+            foreach (var ge in graphEdges)
+            {
+                if (ge.NodeA != nodeIndex && ge.NodeB != nodeIndex)
+                    continue;
+                if (!IsGraphConnectedOuterFirstFaceOnEdge(nodeIndex, ge, firstFace))
+                    continue;
+                matchedEdge = ge;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>尝试将一级—二级候选加入列表；返回 true 表示已加入。</summary>
+        static bool TryCollectCrossBendSecondaryCandidate(
+            Face firstFace,
+            Face secFace,
+            Face? connectedOnNeighbor,
+            double[] axis,
+            string candTag,
+            string nodeCtx,
+            HashSet<string> dimensionedPairs,
+            Dictionary<string, int> reasonStats,
+            ref int diagScanned,
+            ref int diagTooClose,
+            ref int diagTooFar,
+            ref int diagNotParallel,
+            ref double? diagNearestParallelDistMm,
+            ref List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)> candidates,
+            Face sourceFirstFace,
+            string neighborCtx,
+            bool requireOppositeArcSource,
+            ref int diagSameSide)
+        {
+            if (secFace == null || firstFace == null)
+                return false;
+            if (IsSameFace(secFace, firstFace))
+                return false;
+            if (connectedOnNeighbor != null && IsSameFace(secFace, connectedOnNeighbor))
+                return false;
+            if (FacesIntersect(firstFace, secFace))
+                return false;
+            if (!((Surface)secFace.GetSurface()).IsPlane())
+                return false;
+
+            diagScanned++;
+            if (requireOppositeArcSource && !IsCrossArcOppositeSecondarySource(firstFace, sourceFirstFace))
+            {
+                diagSameSide++;
+                return false;
+            }
+
+            var pairKey = GetFacePairKey(firstFace, secFace, CrossArcFirstSecondaryLevel);
+            if (dimensionedPairs.Contains(pairKey))
+            {
+                Console.WriteLine(
+                    $"跳过已标注组合（跨折弯）：本节点一级 {firstFace.GetArea() * 1000000:F2} mm^2 ↔ {candTag} 二级 {secFace.GetArea() * 1000000:F2} mm^2");
+                AddReason(reasonStats, "跨折弯_跳过已标注组合", nodeCtx);
+                return false;
+            }
+
+            TryResolveCrossArcStepDistance(
+                firstFace, secFace, sourceFirstFace, axis, out var dist, out var parallel, out var usedSourceStepDist);
+            if (parallel)
+            {
+                double dMm = dist * 1000;
+                if (diagNearestParallelDistMm == null || Math.Abs(dMm - 20) < Math.Abs(diagNearestParallelDistMm.Value - 20))
+                    diagNearestParallelDistMm = dMm;
+            }
+
+            if (dist < _crossBendStepMinDistM)
+            {
+                diagTooClose++;
+                return false;
+            }
+
+            if (!parallel)
+            {
+                diagNotParallel++;
+                return false;
+            }
+
+            foreach (var existing in candidates)
+            {
+                if (IsSameFace(existing.secFace, secFace))
+                    return false;
+            }
+
+            LogCrossArcDistanceBreakdown(
+                $"{nodeCtx}·二级{FormatOuterFirstFaceAreaMm2(secFace)}", firstFace, secFace, sourceFirstFace, axis, dist);
+
+            candidates.Add((secFace, CrossArcFirstSecondaryLevel, pairKey, dist, sourceFirstFace, neighborCtx));
+            return true;
+        }
+
+        /// <summary>约 90° 跨圆弧：优先 5～100 mm 台阶面距（常见 ~20 mm），剔除仅因法向展开距过大而误入的候选。</summary>
+        static List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>
+            FilterCrossArcSecondariesByStepBand(
+                Face outerFirstFace,
+                List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)> candidates)
+        {
+            if (candidates.Count <= 1)
+                return candidates;
+
+            const double nominalStepM = 0.02;
+            var parallel = new List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>();
+            foreach (var c in candidates)
+            {
+                if (!ArePlanesParallelWithinTolerance(outerFirstFace, c.secFace, ParallelPlaneToleranceDeg))
+                    continue;
+                if (c.dist < _crossBendStepMinDistM)
+                    continue;
+                parallel.Add(c);
+            }
+
+            if (parallel.Count == 0)
+                return candidates.OrderBy(c => Math.Abs(c.dist - nominalStepM)).ToList();
+
+            var inStepBand = parallel
+                .Where(c => c.dist >= FaceDistStepPerpMinM && c.dist <= FaceDistStepPerpMaxM)
+                .ToList();
+            var pool = inStepBand.Count > 0 ? inStepBand : parallel.Where(c => c.dist < 0.15).ToList();
+            if (pool.Count == 0)
+                pool = parallel;
+
+            var kept = pool.OrderBy(c => Math.Abs(c.dist - nominalStepM)).ToList();
+            int dropped = candidates.Count - kept.Count;
+            if (dropped > 0 || inStepBand.Count > 0)
+            {
+                var best = kept[0];
+                Console.WriteLine(
+                    $"  [跨圆弧一级—二级] 外一级面保留台阶带候选 {kept.Count} 组（{FaceDistStepPerpMinM * 1000:F0}～{FaceDistStepPerpMaxM * 1000:F0} mm，首选 {best.dist * 1000:F2} mm，剔除 {dropped} 组）");
+            }
+
+            return kept;
+        }
+
+        static int CompareCrossArcByStepDistance(
+            (Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx) a,
+            (Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx) b)
+        {
+            const double nominalStepM = 0.02;
+            bool aIn = a.dist >= FaceDistStepPerpMinM && a.dist <= FaceDistStepPerpMaxM;
+            bool bIn = b.dist >= FaceDistStepPerpMinM && b.dist <= FaceDistStepPerpMaxM;
+            if (aIn != bIn)
+                return bIn.CompareTo(aIn);
+            return Math.Abs(a.dist - nominalStepM).CompareTo(Math.Abs(b.dist - nominalStepM));
+        }
+
         /// <summary>
         /// 两面间距（米）：平行面台阶用法向距；共面平行用法向面内区间与顶点最小距（536/350）。
         /// </summary>
@@ -5521,10 +7057,10 @@ namespace tools
             if (aPlane && bPlane)
             {
                 double dPerp = double.NaN;
-                if (TryGetPointOnPlane(faceB, out var pb) && pb != null &&
+                if (TryGetFaceInteriorPoint(faceB, out var pb) && pb != null &&
                     TryPointToPlaneDistanceM(faceA, pb, out var dBtoA))
                     dPerp = dBtoA;
-                if (TryGetPointOnPlane(faceA, out var pa) && pa != null &&
+                if (TryGetFaceInteriorPoint(faceA, out var pa) && pa != null &&
                     TryPointToPlaneDistanceM(faceB, pa, out var dAtoB))
                     dPerp = double.IsNaN(dPerp) ? dAtoB : Math.Min(dPerp, dAtoB);
 
@@ -5552,6 +7088,28 @@ namespace tools
         }
 
         /// <summary>
+        /// 节点间平行外一级面：法向距 &gt;100 mm 时优先台阶带 5～100 mm（如 ~23 mm）；共面大跨距仍用 Pick 合并（536）。
+        /// </summary>
+        static double FaceToFaceDistanceInterNode(Face faceA, Face faceB, double[]? bendAxis)
+        {
+            GetParallelPlaneDistanceBreakdownM(
+                faceA, faceB, bendAxis,
+                out var dPerp, out var dAlong, out var dInPlane, out var dMinVtx, out var dPicked, out var parallel, out _);
+
+            if (!parallel)
+                return FaceToFaceDistance(faceA, faceB, bendAxis);
+
+            if (!double.IsNaN(dPerp) && dPerp > FaceDistStepPerpMaxM)
+            {
+                double step = SelectCrossArcStepDistanceM(dPerp, dPicked, dAlong, dInPlane, dMinVtx);
+                if (IsStepBandDistanceM(step))
+                    return step;
+            }
+
+            return dPicked > 1e-9 ? dPicked : FaceToFaceDistance(faceA, faceB, bendAxis);
+        }
+
+        /// <summary>
         /// 约 90° 节点内：对每个外圆柱一级面，只保留与其平行且面距落在「最近台阶」容差内的二级面，避免 178/277mm 远距误配对。
         /// </summary>
         static List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>
@@ -5567,7 +7125,7 @@ namespace tools
             {
                 if (!ArePlanesParallelWithinTolerance(outerFirstFace, c.secFace, ParallelPlaneToleranceDeg))
                     continue;
-                if (c.dist < CrossBendStepMinDistM || c.dist > CrossBendStepMaxDistM)
+                if (c.dist < _crossBendStepMinDistM)
                     continue;
                 parallel.Add(c);
             }
@@ -5658,8 +7216,8 @@ namespace tools
 
         static double[]? GetFaceRepresentativePoint(Face face)
         {
-            if (TryGetPointOnPlane(face, out var onPlane) && onPlane != null)
-                return onPlane;
+            if (TryGetFaceInteriorPoint(face, out var interior) && interior != null)
+                return interior;
 
             foreach (Edge e in (object[])face.GetEdges())
             {
@@ -5712,6 +7270,26 @@ namespace tools
             double ma = Math.Sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
             double mb = Math.Sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
             return Math.Abs(dot - ma * mb) < 0.001;
+        }
+
+        /// <summary>直线棱方向是否与折弯圆柱轴线平行（此类棱不用于边—边/SelectByRay 标注）。</summary>
+        static bool IsEdgeParallelToBendAxis(Edge? edge, double[]? axis)
+        {
+            if (edge == null || axis == null)
+                return false;
+            var c = (Curve)edge.GetCurve();
+            if (c == null || !c.IsLine())
+                return false;
+            var lineParams = (double[])c.LineParams;
+            var edgeDir = new[] { lineParams[3], lineParams[4], lineParams[5] };
+            return IsParallel(edgeDir, axis);
+        }
+
+        static List<Edge> FilterEdgesNotParallelToBendAxis(IEnumerable<Edge> edges, double[]? axis)
+        {
+            if (axis == null)
+                return edges.Where(e => e != null).ToList();
+            return edges.Where(e => e != null && !IsEdgeParallelToBendAxis(e, axis)).ToList();
         }
 
         /// <summary>
@@ -5790,7 +7368,7 @@ namespace tools
                 if (edgeU == null) continue;
 
                 double absCos = Math.Abs(edgeU[0] * axisU[0] + edgeU[1] * axisU[1] + edgeU[2] * axisU[2]);
-                if (!rankByVisibility && absCos > InnerInnerEdgeMaxAbsCosAxis)
+                if (absCos > InnerInnerEdgeMaxAbsCosAxis)
                     continue;
 
                 c.GetEndParams(out var t0, out var t1, out _, out _);
@@ -6048,11 +7626,10 @@ namespace tools
             ISldWorks swApp = null,
             View view = null,
             bool allowEdgeOnInView = false,
-            bool logCandidates = true)
+            bool logCandidates = BendDimVerboseLog)
         {
             var candidates = new List<(Edge edge, double len, bool visible)>();
             bool rankByVisibility = swApp != null && view != null;
-            bool includeParallelToAxis = allowParallelEdges || rankByVisibility;
 
             foreach (Edge e in (object[])face.GetEdges())
             {
@@ -6062,7 +7639,7 @@ namespace tools
                 var lineParams = (double[])c.LineParams;
                 var edgeDir = new[] { lineParams[3], lineParams[4], lineParams[5] };
 
-                if (!includeParallelToAxis && IsParallel(edgeDir, axis))
+                if (axis != null && IsParallel(edgeDir, axis))
                     continue;
 
                 c.GetEndParams(out var startParam, out var endParam, out _, out _);
@@ -6114,8 +7691,8 @@ namespace tools
                 if (drawable == 0)
                 {
                     Console.WriteLine(allowEdgeOnInView
-                        ? $"  {label}无 Select4 可见边，保留 {result.Count} 条直线棱供面约束 SelectByRay（含视图中为边线/点）"
-                        : $"  {label}无图纸可见直线棱，保留 {result.Count} 条供隐藏回退在所属面上 SelectByRay（含平行轴线/边线棱）");
+                        ? $"  {label}无 Select4 可见边，保留 {result.Count} 条与折弯轴不平行的直线棱供面约束 SelectByRay（含视图中为边线/点）"
+                        : $"  {label}无图纸可见直线棱，保留 {result.Count} 条与折弯轴不平行的棱供隐藏回退 SelectByRay");
                 }
             }
 
