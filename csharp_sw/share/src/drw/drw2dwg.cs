@@ -92,15 +92,54 @@ namespace tools
             {
                 Directory.CreateDirectory(outputfile);
             }
-            int errors=0, warnings=0;
-            var result = swModel.SaveAs4(
-                dwgFileName, 
-                (int)swSaveAsVersion_e.swSaveAsCurrentVersion, 
-                (int)swSaveAsOptions_e.swSaveAsOptions_Silent, 
-               ref errors, 
+            DateTime? previousWriteUtc = null;
+            if (File.Exists(dwgFileName))
+            {
+                try
+                {
+                    previousWriteUtc = File.GetLastWriteTimeUtc(dwgFileName);
+                    File.Delete(dwgFileName);
+                }
+                catch (IOException ex)
+                {
+                    Debug.WriteLine(
+                        $"drw2dwg: 无法删除已有 DWG（可能被 CAD 占用），将尝试覆盖: {dwgFileName} — {ex.Message}");
+                }
+            }
+
+            int errors = 0, warnings = 0;
+            bool result = swModel.SaveAs4(
+                dwgFileName,
+                (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                ref errors,
                 ref warnings);
-                
-            Console.WriteLine($"{result}，已创建工程图{dwgFileName}");
+
+            if (!result)
+            {
+                Console.WriteLine(
+                    $"错误：工程图导出 DWG 失败（SaveAs4=false，errors={errors}，warnings={warnings}）: {dwgFileName}");
+                return string.Empty;
+            }
+
+            if (!File.Exists(dwgFileName))
+            {
+                Console.WriteLine($"错误：导出后未找到 DWG 文件: {dwgFileName}");
+                return string.Empty;
+            }
+
+            if (previousWriteUtc.HasValue)
+            {
+                DateTime afterWriteUtc = File.GetLastWriteTimeUtc(dwgFileName);
+                if (afterWriteUtc <= previousWriteUtc.Value.AddSeconds(1))
+                {
+                    Console.WriteLine(
+                        $"错误：DWG 未更新（文件可能被占用）。请关闭已打开该 DWG 的程序后重试: {dwgFileName}");
+                    return string.Empty;
+                }
+            }
+
+            Console.WriteLine($"已导出工程图 DWG: {dwgFileName}");
             return dwgFileName;
         }
 

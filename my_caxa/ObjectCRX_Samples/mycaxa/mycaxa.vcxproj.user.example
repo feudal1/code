@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 一般不必使用本文件；优先在 my_caxa\configs\*.props 中设置 CAXA_HOST -->
+<Project ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <LocalDebuggerCommand>D:\你的路径\CAXA\Bin\CxDraft.exe</LocalDebuggerCommand>
+    <LocalDebuggerWorkingDirectory>D:\你的路径\CAXA\Bin</LocalDebuggerWorkingDirectory>
+  </PropertyGroup>
+</Project>
