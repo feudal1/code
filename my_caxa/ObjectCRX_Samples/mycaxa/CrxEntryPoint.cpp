@@ -4,6 +4,7 @@
 #include "resource.h"
 #include "crxutcds.h"
 #include "crxedcds.h"
+#include "crxcmd.h"
 #include "cdscodes.h"
 #include "crxdb.h"
 #include "dbapserv.h"
@@ -19,6 +20,14 @@ static const TCHAR* kCenterLayerNames[] = {
 	_T("Center"),
 	nullptr
 };
+
+static int PromptUserSelection(const TCHAR* prompt, crx_name ss)
+{
+	int rt = crxedSSGet(_T("_I"), NULL, NULL, NULL, ss);
+	if (rt != RTNORM)
+		rt = crxedSSGet(prompt, NULL, NULL, NULL, ss);
+	return rt;
+}
 
 static const TCHAR* kCenterLinetypeNames[] = {
 	_T("CENTER"),
@@ -162,24 +171,25 @@ static bool DrawCenterLineOnCircleEntity(const crx_name ent, const CRxDbObjectId
 
 void CmdCrossCenter()
 {
+	MyCaxaMarkCommandEntered();
+	MyCaxaBridgeTrace(_T("CmdCrossCenter 已进入 thread=%u"), GetCurrentThreadId());
+
 	CRxDbObjectId layerId;
 	const TCHAR* layerName = nullptr;
 	if (!ResolveCenterLayerId(layerId, layerName))
 	{
-		crxutPrintf(_T("\n无法获取或创建中心线图层。"));
+		MyCaxaCmdMsg(_T("\n无法获取或创建中心线图层。"));
 		return;
 	}
 
 	// 不用 DXF0 过滤：CAXA 2015 实体类型名与 AutoCAD 不一致，会导致选不到任何对象。
 	// 选线后在代码里只对圆（CRxDbCircle）画中心线，直线等自动跳过。
 	crx_name ss;
-	int rt = crxedSSGet(_T("_I"), NULL, NULL, NULL, ss);
-	if (rt != RTNORM)
-		rt = crxedSSGet(NULL, NULL, NULL, NULL, ss);
+	const int rt = PromptUserSelection(_T("\n选择要画中心线的圆: "), ss);
 
 	if (rt != RTNORM)
 	{
-		crxutPrintf(_T("\n未选择对象。"));
+		MyCaxaCmdMsg(_T("\n未选择对象。"));
 		return;
 	}
 
@@ -197,7 +207,7 @@ void CmdCrossCenter()
 	}
 
 	crxedSSFree(ss);
-	crxutPrintf(
+	MyCaxaCmdMsg(
 		_T("\n已在图层 [%s] 为 %d 个圆绘制中心线（共选 %ld 个对象，非圆已跳过）。"),
 		layerName,
 		count,
@@ -219,14 +229,14 @@ public:
 			_T("MyCaxaApp"),
 			_T("GCrossCenter"),
 			_T("CrossCenter"),
-			ACRX_CMD_MODAL,
+			ACRX_CMD_MODAL | CRX_CMD_USEPICKSET,
 			&CmdCrossCenter);
 
 		crxedRegCmds->addCommand(
 			_T("MyCaxaApp"),
 			_T("GClusterObb"),
 			_T("ClusterObb"),
-			ACRX_CMD_MODAL,
+			ACRX_CMD_MODAL | CRX_CMD_USEPICKSET,
 			&CmdClusterObb);
 
 		crxedRegCmds->addCommand(
@@ -236,6 +246,8 @@ public:
 			ACRX_CMD_MODAL,
 			&CmdBridgeStatus);
 
+		crxutPrintf(
+			_T("\n[MyCaxa] 插件已加载。可用命令: CrossCenter, ClusterObb, BridgeStatus"));
 		ScheduleCaxaCommandBridgeStart();
 
 		return retCode;

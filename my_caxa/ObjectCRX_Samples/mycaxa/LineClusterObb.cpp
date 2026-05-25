@@ -26,6 +26,14 @@ static const int kClusterColors[] = {
 };
 static const int kClusterColorCount = (int)(sizeof(kClusterColors) / sizeof(kClusterColors[0]));
 
+static int PromptUserSelection(const TCHAR* prompt, crx_name ss)
+{
+	int rt = crxedSSGet(_T("_I"), NULL, NULL, NULL, ss);
+	if (rt != RTNORM)
+		rt = crxedSSGet(prompt, NULL, NULL, NULL, ss);
+	return rt;
+}
+
 struct LineSeg2d
 {
 	double x0, y0, x1, y1;
@@ -663,21 +671,22 @@ static int ProcessClustersAndDraw(
 
 void CmdClusterObb()
 {
+	MyCaxaMarkCommandEntered();
+	MyCaxaBridgeTrace(_T("CmdClusterObb 已进入 thread=%u"), GetCurrentThreadId());
+
 	CRxDbObjectId layerId;
 	if (!ResolveObbClusterLayerId(layerId))
 	{
-		crxutPrintf(_T("\n无法获取或创建图层 [%s]。"), kObbClusterLayerName);
+		MyCaxaCmdMsg(_T("\n无法获取或创建图层 [%s]。"), kObbClusterLayerName);
 		return;
 	}
 
 	crx_name ss;
-	int rt = crxedSSGet(_T("_I"), NULL, NULL, NULL, ss);
-	if (rt != RTNORM)
-		rt = crxedSSGet(NULL, NULL, NULL, NULL, ss);
+	const int rt = PromptUserSelection(_T("\n选择直线/圆/圆弧: "), ss);
 
 	if (rt != RTNORM)
 	{
-		crxutPrintf(_T("\n未选择对象。"));
+		MyCaxaCmdMsg(_T("\n未选择对象。"));
 		return;
 	}
 
@@ -709,7 +718,7 @@ void CmdClusterObb()
 
 	if (allLines.empty())
 	{
-		crxutPrintf(_T("\n未从选中对象提取到线段（支持直线、圆、圆弧）。"));
+		MyCaxaCmdMsg(_T("\n未从选中对象提取到线段（支持直线、圆、圆弧）。"));
 		return;
 	}
 
@@ -718,13 +727,13 @@ void CmdClusterObb()
 
 	if (clusters.empty())
 	{
-		crxutPrintf(_T("\n聚类结果为空。"));
+		MyCaxaCmdMsg(_T("\n聚类结果为空。"));
 		return;
 	}
 
 	const int drawn = ProcessClustersAndDraw(clusters, layerId, kDefaultClusterDistance);
 
-	crxutPrintf(
+	MyCaxaCmdMsg(
 		_T("\n聚类完成：共 %d 个簇，已在图层 [%s] 绘制 %d 个 OBB 框（距离阈值 %.1f）。"),
 		(int)clusters.size(),
 		kObbClusterLayerName,
