@@ -1410,7 +1410,7 @@ using SolidWorksAddinStudy.Services;
             asm2do.run(swApp, swModel, (model, app) =>
             {
                 CommandCancelManager.ThrowIfCancellationRequested();
-                return one2step.run(model, null, asmParentDir);
+                return one2step.run(model, null, asmParentDir, app);
             });
             
             Debug.WriteLine("装配体零件 STEP 导出完成");
@@ -1453,7 +1453,7 @@ using SolidWorksAddinStudy.Services;
             asm2do.run(swApp, swModel, (model, app) =>
             {
                 CommandCancelManager.ThrowIfCancellationRequested();
-                return one2step.run(model, null, asmParentDir);
+                return one2step.run(model, null, asmParentDir, app);
             }, pipePartsOnly: true);
             
             Debug.WriteLine("方管件 STEP 导出完成");
@@ -1468,6 +1468,197 @@ using SolidWorksAddinStudy.Services;
             swApp?.SendMsgToUser($"方管 STEP 导出失败：{ex.Message}");
         }
        
+    }
+
+    [SolidWorksAddinStudy.Command(1052, "导出STEP（所选SLDPRT）", "选择多个 .sldprt 批量导出 STEP，输出到各零件所在目录下「{文件夹名}step」子文件夹", "export_step_selected_sldprt", 0, ShowOutputWindow = true)]
+    private void ExportSelectedSldprtBatchStep()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            string[] selectedPaths;
+            using (var dlg = new OpenFileDialog())
+            {
+                dlg.Title = "选择要导出 STEP 的零件（.sldprt）";
+                dlg.Filter = "SolidWorks 零件 (*.sldprt)|*.sldprt|所有文件 (*.*)|*.*";
+                dlg.Multiselect = true;
+                dlg.CheckFileExists = true;
+                if (dlg.ShowDialog() != DialogResult.OK)
+                {
+                    return;
+                }
+
+                selectedPaths = dlg.FileNames;
+            }
+
+            string[] partPaths = selectedPaths
+                .Where(p => !string.IsNullOrWhiteSpace(p)
+                            && p.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                            && File.Exists(p))
+                .Select(Path.GetFullPath)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            if (partPaths.Length == 0)
+            {
+                swApp.SendMsgToUser("未选择有效的 .sldprt 文件。");
+                return;
+            }
+
+            int exported = 0;
+            int failed = 0;
+            bool prevCommandInProgress = swApp.CommandInProgress;
+            swApp.CommandInProgress = true;
+            try
+            {
+                foreach (string partPath in partPaths)
+                {
+                    CommandCancelManager.ThrowIfCancellationRequested();
+
+                    ModelDoc2? partDoc = swApp.GetOpenDocumentByName(partPath) as ModelDoc2;
+                    bool openedHere = false;
+                    if (partDoc == null)
+                    {
+                        int openErrors = 0;
+                        int openWarnings = 0;
+                        partDoc = swApp.OpenDoc6(
+                            partPath,
+                            (int)swDocumentTypes_e.swDocPART,
+                            (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                            "",
+                            ref openErrors,
+                            ref openWarnings) as ModelDoc2;
+                        openedHere = partDoc != null;
+                        if (partDoc == null)
+                        {
+                            failed++;
+                            Debug.WriteLine($"打开零件失败: {partPath}, errors={openErrors}, warnings={openWarnings}");
+                            continue;
+                        }
+                    }
+
+                    int rc = one2step.RunToFolderNameStepSubfolder(partDoc, swApp);
+                    if (rc > 0)
+                    {
+                        exported++;
+                    }
+                    else
+                    {
+                        failed++;
+                    }
+
+                    if (openedHere)
+                    {
+                        fast_document_close.CloseWithoutSave(swApp, partDoc, partPath);
+                    }
+                }
+            }
+            finally
+            {
+                swApp.CommandInProgress = prevCommandInProgress;
+            }
+
+            string msg = $"STEP 导出完成：成功 {exported} 个，失败 {failed} 个。";
+            swApp.SendMsgToUser(msg);
+            Debug.WriteLine(msg);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"所选 SLDPRT 批量导出 STEP 失败：{ex.Message}");
+            swApp?.SendMsgToUser($"所选 SLDPRT 批量导出 STEP 失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1053, "导出SLDPRT（所选STEP）", "选择多个 STEP 文件批量导入并另存为 SLDPRT，输出到各 STEP 所在目录下「sldprt」子文件夹", "export_sldprt_selected_step", 0, ShowOutputWindow = true)]
+    private void ImportSelectedStepBatchSldprt()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            string[] selectedPaths;
+            using (var dlg = new OpenFileDialog())
+            {
+                dlg.Title = "选择要导入为 SLDPRT 的 STEP 文件";
+                dlg.Filter = "STEP 文件 (*.step;*.stp)|*.step;*.stp|所有文件 (*.*)|*.*";
+                dlg.Multiselect = true;
+                dlg.CheckFileExists = true;
+                if (dlg.ShowDialog() != DialogResult.OK)
+                {
+                    return;
+                }
+
+                selectedPaths = dlg.FileNames;
+            }
+
+            string[] stepPaths = selectedPaths
+                .Where(p => !string.IsNullOrWhiteSpace(p)
+                            && step2one.IsStepFilePath(p)
+                            && File.Exists(p))
+                .Select(Path.GetFullPath)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            if (stepPaths.Length == 0)
+            {
+                swApp.SendMsgToUser("未选择有效的 STEP 文件（.step / .stp）。");
+                return;
+            }
+
+            int exported = 0;
+            int failed = 0;
+            bool prevCommandInProgress = swApp.CommandInProgress;
+            swApp.CommandInProgress = true;
+            try
+            {
+                foreach (string stepPath in stepPaths)
+                {
+                    CommandCancelManager.ThrowIfCancellationRequested();
+
+                    int rc = step2one.RunFromStepPath(swApp, stepPath);
+                    if (rc > 0)
+                    {
+                        exported++;
+                    }
+                    else
+                    {
+                        failed++;
+                    }
+                }
+            }
+            finally
+            {
+                swApp.CommandInProgress = prevCommandInProgress;
+            }
+
+            string msg = $"SLDPRT 导入完成：成功 {exported} 个，失败 {failed} 个。";
+            swApp.SendMsgToUser(msg);
+            Debug.WriteLine(msg);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"所选 STEP 批量导入 SLDPRT 失败：{ex.Message}");
+            swApp?.SendMsgToUser($"所选 STEP 批量导入 SLDPRT 失败：{ex.Message}");
+        }
     }
 
     /// <summary>
