@@ -1,10 +1,10 @@
 """
-游戏陪玩助手：通义 VLM 全屏看图 + DeepSeek 文本记忆/对话 + edge-tts 语音。
+游戏陪玩助手：通义 VLM 全屏看图 + Uncensored Chat 文本记忆/对话 + TTS 语音。
 
 环境变量：
   DASHSCOPE_API_KEY  — 通义看图
-  DEEPSEEK_API_KEY   — 文本推理
-  DEEPSEEK_BASE_URL  — 可选，默认 https://api.deepseek.com
+  LLM_API_KEY        — 文本推理（Uncensored Chat）
+  LLM_BASE_URL       — 可选，默认 https://uncensored.chat/api/v1
 
 在 my_python 目录下运行（或先 pip install -e my_python）：
   python -m game_buddy loop
@@ -42,12 +42,12 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-app = typer.Typer(help="游戏陪玩助手（通义看图 + DeepSeek 文本）")
+app = typer.Typer(help="游戏陪玩助手（通义看图 + Uncensored Chat 文本）")
 
 
 @app.command()
 def once():
-    """截屏 → 观察 → DeepSeek 决定是否说话（单次 tick）"""
+    """截屏 → 观察 → LLM 决定是否说话（单次 tick）"""
     buddy = GameBuddy()
     reply = buddy.tick(verbose=True)
     if reply:
@@ -69,7 +69,7 @@ def loop(
     buddy = GameBuddy()
     sec = interval or float(buddy.cfg.get("sample_interval_sec", 25))
     typer.echo(f"开始循环，间隔 {sec}s，Ctrl+C 退出")
-    typer.echo("每轮：截图 → 通义 → DeepSeek（约 10~30 秒），请稍候…")
+    typer.echo("每轮：截图 → 通义 → LLM（约 10~30 秒），请稍候…")
     n = 0
     try:
         while True:

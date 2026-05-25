@@ -15,6 +15,26 @@ def load_env() -> None:
         import api_key  # type: ignore
 
         _set_if_empty("DASHSCOPE_API_KEY", getattr(api_key, "DASHSCOPE_API_KEY", None))
+        _set_if_empty("LLM_API_KEY", getattr(api_key, "LLM_API_KEY", None))
+        _set_if_empty(
+            "LLM_API_KEY",
+            getattr(api_key, "OPENROUTER_API_KEY", None),
+        )
+        _set_if_empty("LLM_BASE_URL", getattr(api_key, "LLM_BASE_URL", None))
+        _set_if_empty("LLM_MODEL", getattr(api_key, "LLM_MODEL", None))
+        _set_if_empty("LLM_PROVIDER", getattr(api_key, "LLM_PROVIDER", None))
+        for env_name in (
+            "SPICYCHAT_CHARACTER_ID",
+            "SPICYCHAT_USER_PERSONA_ID",
+            "SPICYCHAT_GUEST_USER_ID",
+            "SPICYCHAT_CONVERSATION_ID",
+            "SPICYCHAT_APP_ID",
+            "SPICYCHAT_LANGUAGE",
+            "SPICYCHAT_MAX_NEW_TOKENS",
+            "SPICYCHAT_TOP_P",
+            "SPICYCHAT_TOP_K",
+        ):
+            _set_if_empty(env_name, getattr(api_key, env_name, None))
         _set_if_empty("DEEPSEEK_API_KEY", getattr(api_key, "DEEPSEEK_API_KEY", None))
         _set_if_empty(
             "DEEPSEEK_API_KEY",
