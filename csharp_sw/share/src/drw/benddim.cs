@@ -1383,6 +1383,16 @@ namespace tools
             return true;
         }
 
+        /// <summary>模型点是否在目标平面 Face 上（法向距，米）。</summary>
+        static bool IsModelPointOnTargetPlane(Face face, double[] point, double maxDistM = 0.0002)
+        {
+            if (face == null || point == null || point.Length < 3)
+                return false;
+            if (!TryPointToPlaneDistanceM(face, point, out var d))
+                return false;
+            return d <= maxDistM;
+        }
+
         /// <summary>两平行面各自在面内两正交方向上的投影区间最大间隙（米）；不用世界 XYZ，避免错取板长 536。</summary>
         static double MaxInPlaneProjectionGapBetweenFacesM(Face faceA, Face faceB) =>
             MaxInPlaneProjectionGapBetweenFacesM(faceA, faceB, out _);
@@ -4641,6 +4651,8 @@ namespace tools
         }
 
         const string InterNodeInnerArcToNonSharedFaceDedupeLevel = "节点间内弧点非共边面";
+        const string InterNodeInnerArcToNonSharedFaceLogTag = "节点间内弧点—非共边面";
+        const string IntraNodeInnerArcToSecondaryLogTag = "节点内内弧点—二级面";
 
         /// <summary>
         /// 内弧草图点—面：Finalize 以 SW SystemValue 为准（拾取回退到棱/顶点时 BREP 锚点 3D 距或法向距均可与实测差 10+ mm，如 33.5 vs 44.9）。
@@ -4671,12 +4683,16 @@ namespace tools
                 return false;
             }
 
+            double expectedM = brepExpectedDistM > 1e-6 ? brepExpectedDistM : measuredM;
             return FinalizeCreatedDimension(
-                swModel, added, measuredM, logTag, leaderSheetX, leaderSheetY, out failReason,
+                swModel, added, expectedM, logTag, leaderSheetX, leaderSheetY, out failReason,
                 anchorSeparationM: measuredM);
         }
 
-        /// <summary>内弧草图点—面：第二选集（垂足 Ray 失败时试顶点、棱中点、可见边）。</summary>
+        /// <summary>
+        /// 内弧草图点—面：第二选集。优先与折弯轴不平行的外一级棱（避免拾到与圆柱相切的平行棱/圆弧）；
+        /// 再试垂足 Ray、面内点；平行于折弯轴的棱仅作最后手段。
+        /// </summary>
         static bool TrySelectInnerArcPointToPlaneTarget(
             ISldWorks swApp,
             ModelDoc2 swModel,
@@ -4690,6 +4706,11 @@ namespace tools
         {
             anchorModelUsed = pickPref;
             failDetail = "";
+
+            if (bendAxis != null &&
+                TrySelectNonParallelEdgeOnFaceForDimension(
+                    swApp, swModel, view, targetFace, bendAxis, append, out failDetail))
+                return true;
 
             if (TrySelectModelPointOnFaceByRay(swModel, swApp, view, pickPref, targetFace, append, out failDetail))
                 return true;
@@ -4725,13 +4746,46 @@ namespace tools
             }
 
             if (TryFindEdgeOnFaceNearModelPoint(
-                    targetFace, pickPref, bendAxis, out var nearEdge, includeParallelToBendAxis: true,
+                    targetFace, pickPref, bendAxis, out var nearEdge, includeParallelToBendAxis: false,
                     maxDistM: 0.05) &&
                 nearEdge != null &&
                 TrySelectEdgeOnFaceForDimension(
                     swApp, swModel, view, targetFace, nearEdge, append, out failDetail))
             {
                 if (TryGetEdgeDrawingAnchorModel(swApp, view, nearEdge, out var edgeMid) && edgeMid != null)
+                    anchorModelUsed = edgeMid;
+                else if (TryGetEdgeMidpointModel(nearEdge, out edgeMid) && edgeMid != null)
+                    anchorModelUsed = edgeMid;
+                return true;
+            }
+
+            foreach (Edge e in (object[])targetFace.GetEdges())
+            {
+                if (e == null || !EdgeIsAdjacentToFace(e, targetFace))
+                    continue;
+                if (bendAxis != null && IsEdgeParallelToBendAxis(e, bendAxis))
+                    continue;
+                if (!TrySelectEdgeOnFaceForDimension(
+                        swApp, swModel, view, targetFace, e, append, out failDetail))
+                    continue;
+
+                if (TryGetEdgeDrawingAnchorModel(swApp, view, e, out var mid) && mid != null)
+                    anchorModelUsed = mid;
+                else if (TryGetEdgeMidpointModel(e, out mid) && mid != null)
+                    anchorModelUsed = mid;
+                return true;
+            }
+
+            if (TryFindEdgeOnFaceNearModelPoint(
+                    targetFace, pickPref, bendAxis, out nearEdge, includeParallelToBendAxis: true,
+                    maxDistM: 0.05) &&
+                nearEdge != null &&
+                TrySelectEdgeOnFaceForDimension(
+                    swApp, swModel, view, targetFace, nearEdge, append, out failDetail))
+            {
+                if (TryGetEdgeDrawingAnchorModel(swApp, view, nearEdge, out var edgeMid) && edgeMid != null)
+                    anchorModelUsed = edgeMid;
+                else if (TryGetEdgeMidpointModel(nearEdge, out edgeMid) && edgeMid != null)
                     anchorModelUsed = edgeMid;
                 return true;
             }
@@ -4751,11 +4805,6 @@ namespace tools
                 return true;
             }
 
-            if (bendAxis != null &&
-                TrySelectNonParallelEdgeOnFaceForDimension(
-                    swApp, swModel, view, targetFace, bendAxis, append, out failDetail))
-                return true;
-
             if (string.IsNullOrEmpty(failDetail))
                 failDetail = "目标面垂足/顶点/棱均无法拾取";
             return false;
@@ -4773,7 +4822,8 @@ namespace tools
             double[]? bendAxis,
             ref double textStaggerM,
             out string failReason,
-            string logTag)
+            string logTag,
+            bool finalizeAgainstPlaneNormal = false)
         {
             failReason = "";
             if (arcModelM == null || arcModelM.Length < 3 || targetFace == null ||
@@ -4838,13 +4888,24 @@ namespace tools
                 if (pickAnchor != null)
                     onTarget = pickAnchor;
 
-                // 目标面 Ray 常回退到棱/顶点：SW 实测为草图点—实际拾取锚点距，勿仍用法向垂足距（如 33.5 vs 162.4）
-                double expectedForFinalizeM = Distance3D(arcModelM, onTarget);
-                if (expectedForFinalizeM < 0.001)
+                if (finalizeAgainstPlaneNormal && !IsModelPointOnTargetPlane(targetFace, onTarget))
                 {
                     swModel.ClearSelection2(true);
-                    failReason = "拾取锚点距过小";
+                    failReason = "拾取锚点不在目标外一级平面上(可能落到圆弧/圆柱)";
                     return false;
+                }
+
+                double finalizeExpectedM = 0;
+                if (finalizeAgainstPlaneNormal)
+                {
+                    if (!TryPointToPlaneDistanceM(targetFace, arcModelM, out var planeDistM) || planeDistM < 0.001)
+                    {
+                        swModel.ClearSelection2(true);
+                        failReason = "内弧点到目标面法向距无效";
+                        return false;
+                    }
+
+                    finalizeExpectedM = planeDistM;
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
@@ -4857,7 +4918,7 @@ namespace tools
 
                 DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
                 if (!TryFinalizeInnerArcPointToPlaneDimension(
-                        swModel, added, expectedForFinalizeM, logTag, x, y, out failReason))
+                        swModel, added, finalizeExpectedM, logTag, x, y, out failReason))
                 {
                     swModel.ClearSelection2(true);
                     return false;
@@ -4929,7 +4990,7 @@ namespace tools
 
                 if (TryAddInnerArcSketchPointToPlaneFacePoint(
                         swApp, swModel, view, arcModelM, innerFirst, secFace, dist, axis,
-                        ref textStaggerM, out var fail, "节点内内弧点—二级面"))
+                        ref textStaggerM, out var fail, IntraNodeInnerArcToSecondaryLogTag))
                 {
                     dimensionedPairs.Add(pairKey);
                     dimensionedPairs.Add(GetFacePairKey(innerFirst ?? node.InnerCylinderFace, secFace, "节点内一级—二级"));
@@ -5007,9 +5068,11 @@ namespace tools
                 }
 
                 var candidates = new List<(Face face, string pairKey, double dist)>();
-                foreach (var targetFace in ninetyNode.FirstLevelFaces)
+                foreach (var targetFace in ninetyNode.OuterFirstLevelFaces)
                 {
                     if (targetFace == null || !((Surface)targetFace.GetSurface()).IsPlane())
+                        continue;
+                    if (IsInnerArcFirstLevelFace(ninetyNode, targetFace, ninetyIdx, edges))
                         continue;
                     if (connectedOn90 != null && IsSameFace(targetFace, connectedOn90))
                         continue;
@@ -5045,12 +5108,14 @@ namespace tools
                 foreach (var cand in candidates)
                 {
                     double areaMm2 = cand.face.GetArea() * 1000000;
+                    string faceRole = IsOuterCylinderFirstLevelFace(ninetyNode, cand.face) ? "外一级" : "一级";
                     Console.WriteLine(
-                        $"[benddim 节点间内弧点—非共边面] {edgeCtx} · 一级 {areaMm2:F2} mm² · 面距≈{cand.dist * 1000:F2} mm");
+                        $"[benddim 节点间内弧点—非共边面] {edgeCtx} · {faceRole} {areaMm2:F2} mm² · 面距≈{cand.dist * 1000:F2} mm");
 
                     if (!TryAddInnerArcSketchPointToPlaneFacePoint(
                             swApp, swModel, view, arcModelM, innerPlane, cand.face, cand.dist, axisGb,
-                            ref textStaggerM, out lastFail, "节点间内弧点—非共边面"))
+                            ref textStaggerM, out lastFail, InterNodeInnerArcToNonSharedFaceLogTag,
+                            finalizeAgainstPlaneNormal: true))
                     {
                         AddReason(reasonStats, $"节点间内弧点非共边面_{lastFail}", edgeCtx);
                         continue;
