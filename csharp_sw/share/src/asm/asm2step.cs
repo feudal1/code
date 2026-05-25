@@ -3,6 +3,9 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 public class one2step
 {
+    /// <summary>STEP AP214（见 swUserPreferenceIntegerValue_e.swStepAP）。</summary>
+    private const int StepAp214 = 214;
+
     /// <summary>
     /// BOM「类别」为管件，或文件名含「方管」时，STEP 落在主装配体目录下「方管」子文件夹（见 <paramref name="squareTubeAssemblyParentDirectory"/>）；否则为零件目录下「{文件夹名}钣金」。
     /// </summary>
@@ -104,7 +107,71 @@ public class one2step
         return false;
     }
 
-    static public int run(ModelDoc2 swModel, string? rootFolderName = null, string? squareTubeAssemblyParentDirectory = null)
+    /// <summary>
+    /// 零件所在目录下「{文件夹名}step」子文件夹内的 STEP 路径（与所选 SLDPRT 批量导出命令一致）。
+    /// </summary>
+    public static string? GetStepOutputPathInFolderNameStepSubfolder(string? partFullPath)
+    {
+        if (string.IsNullOrWhiteSpace(partFullPath))
+        {
+            return null;
+        }
+
+        string fullPath = partFullPath.Trim();
+        string partname = Path.GetFileNameWithoutExtension(fullPath);
+        string? currentDirectory = Path.GetDirectoryName(fullPath);
+        if (string.IsNullOrWhiteSpace(currentDirectory))
+        {
+            return null;
+        }
+
+        string folderName = SanitizeFolderName(Path.GetFileName(currentDirectory));
+        string targetFolderName = $"{folderName}step";
+        return Path.Combine(currentDirectory, targetFolderName, $"{partname}.STEP");
+    }
+
+    /// <summary>
+    /// 导出 STEP 到零件目录下「{文件夹名}step」子文件夹（AP214）。
+    /// </summary>
+    public static int RunToFolderNameStepSubfolder(ModelDoc2 swModel, SldWorks? swApp = null)
+    {
+        string fullPath = swModel.GetPathName();
+
+        if (string.IsNullOrEmpty(fullPath))
+        {
+            Console.WriteLine("错误：文档尚未保存，请先保存文件。");
+            return 0;
+        }
+
+        string? outputPath = GetStepOutputPathInFolderNameStepSubfolder(fullPath);
+        if (string.IsNullOrWhiteSpace(outputPath))
+        {
+            Console.WriteLine("错误：无法获取文件所在目录。");
+            return 0;
+        }
+
+        string? outputDirectory = Path.GetDirectoryName(outputPath);
+        if (string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            Console.WriteLine("错误：无法解析 STEP 输出目录。");
+            return 0;
+        }
+
+        if (!Directory.Exists(outputDirectory))
+        {
+            Directory.CreateDirectory(outputDirectory);
+        }
+
+        string partname = Path.GetFileNameWithoutExtension(fullPath);
+        clear_thread_hole_near_countersink.Run(swModel, partname, "one2step");
+
+        int result = SaveStepFile(swModel, outputPath, swApp);
+
+        Console.WriteLine($"{result}，已导出 STEP AP214 文件到：{outputPath}");
+        return 1;
+    }
+
+    static public int run(ModelDoc2 swModel, string? rootFolderName = null, string? squareTubeAssemblyParentDirectory = null, SldWorks? swApp = null)
     {
         string fullPath = swModel.GetPathName();
         
@@ -130,10 +197,110 @@ public class one2step
         string partname = Path.GetFileNameWithoutExtension(fullPath);
         clear_thread_hole_near_countersink.Run(swModel, partname, "one2step");
 
-        var result=swModel.SaveAs3(outputPath, 0, 2);
-                
-        Console.WriteLine($"{result}，已导出 STEP 文件到：{outputPath}");
-        return 1 ;
+        int result = SaveStepFile(swModel, outputPath, swApp);
+
+        Console.WriteLine($"{result}，已导出 STEP AP214 文件到：{outputPath}");
+        return 1;
+    }
+
+    /// <summary>
+    /// 以 STEP AP214 另存（swStepAP=214），供插件内其它导出入口复用。
+    /// </summary>
+    public static int SaveStepAsAp214(ModelDoc2 swModel, string outputPath, SldWorks? swApp) =>
+        SaveStepFile(swModel, outputPath, swApp);
+
+    /// <summary>
+    /// 导出前将系统选项 STEP 版本设为 AP214（swStepAP）、启用导出外观（swStepExportAppearances），导出后恢复原值。
+    /// </summary>
+    private static int SaveStepFile(ModelDoc2 swModel, string outputPath, SldWorks? swApp)
+    {
+        bool stepApApplied = TryApplyStepAp214ExportPreference(swApp, out int previousStepAp);
+        bool appearancesApplied = TryApplyStepExportAppearancesPreference(swApp, out bool previousExportAppearances);
+        try
+        {
+            return swModel.SaveAs3(outputPath, 0, 2);
+        }
+        finally
+        {
+            TryRestoreStepApPreference(swApp, previousStepAp, stepApApplied);
+            TryRestoreStepExportAppearancesPreference(swApp, previousExportAppearances, appearancesApplied);
+        }
+    }
+
+    private static bool TryApplyStepAp214ExportPreference(SldWorks? swApp, out int previousStepAp)
+    {
+        previousStepAp = 0;
+        if (swApp == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            previousStepAp = swApp.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swStepAP);
+            swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swStepAP, StepAp214);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"设置 STEP AP214 导出选项失败：{ex.Message}");
+            return false;
+        }
+    }
+
+    private static void TryRestoreStepApPreference(SldWorks? swApp, int previousStepAp, bool wasApplied)
+    {
+        if (!wasApplied || swApp == null)
+        {
+            return;
+        }
+
+        try
+        {
+            swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swStepAP, previousStepAp);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"恢复 STEP 版本选项失败：{ex.Message}");
+        }
+    }
+
+    private static bool TryApplyStepExportAppearancesPreference(SldWorks? swApp, out bool previousExportAppearances)
+    {
+        previousExportAppearances = false;
+        if (swApp == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            previousExportAppearances = swApp.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swStepExportAppearances);
+            swApp.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swStepExportAppearances, true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"设置 STEP 导出外观选项失败：{ex.Message}");
+            return false;
+        }
+    }
+
+    private static void TryRestoreStepExportAppearancesPreference(SldWorks? swApp, bool previousExportAppearances, bool wasApplied)
+    {
+        if (!wasApplied || swApp == null)
+        {
+            return;
+        }
+
+        try
+        {
+            swApp.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swStepExportAppearances, previousExportAppearances);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"恢复 STEP 导出外观选项失败：{ex.Message}");
+        }
     }
 
     static private string SanitizeFolderName(string name)

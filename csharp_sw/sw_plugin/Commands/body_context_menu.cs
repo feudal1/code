@@ -332,7 +332,7 @@ namespace SolidWorksAddinStudy
               // 导出前清空选择集，避免零件文档中“按当前选中面”仅导出局部几何
               swModel.ClearSelection2(true);
               clear_thread_hole_near_countersink.Run(swModel, partname, "body_context_menu");
-              var result = swModel.SaveAs3(outputPath, 0, 2);
+              int result = one2step.SaveStepAsAp214(swModel, outputPath, swApp);
               
               Debug.WriteLine($"STEP导出结果: {result}, 路径: {outputPath}");
               swApp.SendMsgToUser($"STEP文件已导出到: {outputPath}");
