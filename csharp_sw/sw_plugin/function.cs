@@ -2007,18 +2007,13 @@ using SolidWorksAddinStudy.Services;
                         Console.WriteLine($"导出DWG成功: {filePath}");
                         UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
                     }
-                    else if (drw2dwg.TryFindExistingDwgFile(swModel, out string existingDwgPath, dwgRootOverride)
-                             && !string.IsNullOrEmpty(existingDwgPath)
-                             && File.Exists(existingDwgPath))
-                    {
-                        filePath = existingDwgPath;
-                        Console.WriteLine($"导出未生成文件，使用已有 DWG: {filePath}");
-                        UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
-                    }
                     else
                     {
-                        Console.WriteLine($"导出DWG失败");
-                        Debug.WriteLine("导出DWG文件失败");
+                        const string failHint =
+                            "导出 DWG 失败或未更新（常见原因：目标 DWG 已在 CAD 中打开被占用）。请关闭占用程序后重试 copyfile。";
+                        Console.WriteLine(failHint);
+                        Debug.WriteLine(failHint);
+                        swApp?.SendMsgToUser(failHint);
                         return;
                     }
                 }
