@@ -115,7 +115,13 @@ class GameMemory:
             ).fetchone()
         return row["summary"] if row else ""
 
-    def build_context_block(self) -> str:
+    def build_context_block(self, *, scope: str = "full") -> str:
+        """scope: full=长期事实+会话摘要+最近事件；recent=仅最近事件。"""
+        if scope == "recent":
+            events = self.recent_events()
+            if events:
+                return "【最近事件】\n" + "\n".join(events)
+            return ""
         parts: list[str] = []
         facts = self.all_facts()
         if facts:
