@@ -1,4 +1,5 @@
 *bin*
+configs/Local.props
 **/mycaxa/mycaxa.vcxproj.user
 **/x64/Debug/
 **/Win32/Debug/

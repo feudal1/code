@@ -130,7 +130,7 @@
       <PreprocessorDefinitions>WIN32;_WINDOWS;MYCAXA_MODULE;_AFXEXT;_CCRXAPP;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(CRX_SDK_ROOT)Inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <WarningLevel>Level3</WarningLevel>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /wd4828 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <LinkDLL>true</LinkDLL>
@@ -164,7 +164,7 @@
       <PreprocessorDefinitions>WIN32;_WINDOWS;MYCAXA_MODULE;NDEBUG;_AFXEXT;_CCRXAPP;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(CRX_SDK_ROOT)Inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <WarningLevel>Level3</WarningLevel>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /wd4828 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <LinkDLL>true</LinkDLL>
@@ -198,7 +198,7 @@
       <PreprocessorDefinitions>_WIN64;_WINDOWS;MYCAXA_MODULE;_AFXEXT;_CCRXAPP;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(CRX_SDK_ROOT)Inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <WarningLevel>Level3</WarningLevel>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /wd4828 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <LinkDLL>true</LinkDLL>
@@ -232,7 +232,7 @@
       <PreprocessorDefinitions>_WIN64;_WINDOWS;MYCAXA_MODULE;NDEBUG;_AFXEXT;_CCRXAPP;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(CRX_SDK_ROOT)Inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <WarningLevel>Level3</WarningLevel>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /wd4828 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <LinkDLL>true</LinkDLL>
