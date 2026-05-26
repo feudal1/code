@@ -30,8 +30,8 @@ struct BridgeApiDef
 };
 
 static const BridgeApiDef kApis[] = {
-	{ 1001, "cross_center", _T("圆心十字"), _T("为选中圆绘制中心线"), &CmdCrossCenter, true },
-	{ 1002, "cluster_obb", _T("线段聚类 OBB"), _T("线段聚类并绘制 OBB 包围框"), &CmdClusterObb, true },
+	{ 1001, "cross_center", _T("圆心十字"), _T("为选中圆绘制中心线（同命令 CrossCenter）"), &CmdCrossCenter, true },
+	{ 1002, "cluster_obb", _T("线段聚类 OBB"), _T("线段聚类 OBB（同命令 ClusterObb）"), &CmdClusterObb, true },
 	{ 1003, "bridge_status", _T("桥状态"), _T("检查 HTTP 命令桥是否在监听"), &CmdBridgeStatus, false },
 };
 
@@ -115,13 +115,10 @@ void MyCaxaCmdMsg(const TCHAR* fmt, ...)
 static void StartCaxaCommandBridge();
 static void PrintBridgeStatus(bool tryProbe);
 static void AppCtxEnsureBridgeAndStatus(void* pData);
-static bool SendBridgeCrxCommand(const BridgeApiDef* api);
 
 static const UINT WM_MYCAXA_BRIDGE_EXEC = WM_APP + 0x4D58;
-static const UINT WM_MYCAXA_BRIDGE_RUN_CMD = WM_APP + 0x4D59;
 static HWND g_mainHwnd = NULL;
 static WNDPROC g_prevMainWndProc = NULL;
-static volatile bool g_bridgeDeferredCrxCommand = false;
 
 static bool IsOnCaxaMainThread()
 {
@@ -153,13 +150,6 @@ static LRESULT CALLBACK BridgeMainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
 			ctx->fn();
 		if (ctx && ctx->done)
 			SetEvent(ctx->done);
-		return 0;
-	}
-	if (msg == WM_MYCAXA_BRIDGE_RUN_CMD)
-	{
-		const BridgeApiDef* api = (const BridgeApiDef*)wParam;
-		if (api)
-			SendBridgeCrxCommand(api);
 		return 0;
 	}
 	if (g_prevMainWndProc)
@@ -418,7 +408,7 @@ static const TCHAR* BridgeApiCrxCommandName(const BridgeApiDef* api)
 	return NULL;
 }
 
-/** 向 CAXA 投递 CRX 命令（依赖 CRX_CMD_USEPICKSET 读取当前预选）。不在主线程上阻塞等待。 */
+/** 与命令行输入 CrossCenter 相同：sendStringToExecute + CRX_CMD_USEPICKSET。 */
 static bool SendBridgeCrxCommand(const BridgeApiDef* api)
 {
 	const TCHAR* cmd = BridgeApiCrxCommandName(api);
@@ -451,6 +441,8 @@ static bool SendBridgeCrxCommand(const BridgeApiDef* api)
 	TCHAR line[64] = {};
 	_stprintf_s(line, _T("%s\n"), cmd);
 	MyCaxaClearCommandOutput();
+	MyCaxaSetBridgeHttpInvocation(false);
+	MyCaxaClearBridgeSelectionHandles();
 	MyCaxaBridgeTrace(_T("sendStringToExecute: %s"), line);
 
 	if (dm->sendStringToExecute(doc, line, true, false, false) != CDraft::eOk)
@@ -461,29 +453,24 @@ static bool SendBridgeCrxCommand(const BridgeApiDef* api)
 	return true;
 }
 
-static bool PostBridgeCrxCommand(const BridgeApiDef* api)
+/** 须在 CAXA 主线程调用：泵送消息直至 CRX 命令写入 g_commandOutput。 */
+static bool WaitForBridgeCommandOutputWithPump(DWORD timeoutMs)
 {
-	if (!EnsureMainWindowHook() || !g_mainHwnd)
-		return false;
-	if (!PostMessage(g_mainHwnd, WM_MYCAXA_BRIDGE_RUN_CMD, (WPARAM)api, 0))
-		return false;
-	g_bridgeDeferredCrxCommand = true;
-	MyCaxaBridgeTrace(
-		_T("BridgeExecute: 无预选，已 PostMessage 异步执行 %S（CRX_CMD_USEPICKSET）"),
-		api->action);
-	return true;
-}
-
-static bool WaitForBridgeCommandOutput(DWORD timeoutMs)
-{
-	const DWORD start = GetTickCount();
-	while (GetTickCount() - start < timeoutMs)
+	const DWORD deadline = GetTickCount() + timeoutMs;
+	while (GetTickCount() < deadline)
 	{
 		if (!g_commandOutput.empty())
 			return true;
-		Sleep(50);
+		MSG msg = {};
+		while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE))
+		{
+			TranslateMessage(&msg);
+			DispatchMessage(&msg);
+		}
+		Sleep(10);
 	}
-	MyCaxaCmdMsg(_T("\n命令执行超时。"));
+	MyCaxaBridgeTrace(_T("WaitForBridgeCommandOutput: 超时"));
+	MyCaxaCmdMsg(_T("\n命令执行超时。若已弹出选集提示，请在 CAXA 窗口中点选图元。"));
 	return false;
 }
 
@@ -492,44 +479,29 @@ static void BridgeExecuteOnMainThreadFn()
 	if (!g_executeCtx.api || !g_executeCtx.api->handler)
 		return;
 
-	MyCaxaSetBridgeHttpInvocation(true);
-	MyCaxaClearBridgeSelectionHandles();
-
-	bool deferCrxCommand = false;
-
 	if (!g_executeCtx.objectIds.empty())
 	{
+		MyCaxaSetBridgeHttpInvocation(true);
+		MyCaxaClearBridgeSelectionHandles();
 		MyCaxaSetBridgeSelectionHandles(g_executeCtx.objectIds);
 		g_executeCtx.api->handler();
-	}
-	else if (g_executeCtx.api->needsSelection)
-	{
-		std::vector<std::wstring> implied;
-		if (MyCaxaCollectImpliedSelectionHandles(implied))
-		{
-			MyCaxaSetBridgeSelectionHandles(implied);
-			g_executeCtx.api->handler();
-		}
-		else if (!PostBridgeCrxCommand(g_executeCtx.api))
-		{
-			MyCaxaCmdMsg(
-				_T("\n未选择对象。请先在 CAXA 中高亮预选图元，或在请求 JSON 中传入 objectIds。"));
-		}
-		else
-		{
-			deferCrxCommand = true;
-		}
-	}
-	else
-	{
-		g_executeCtx.api->handler();
-	}
-
-	if (!deferCrxCommand)
-	{
 		MyCaxaClearBridgeSelectionHandles();
 		MyCaxaSetBridgeHttpInvocation(false);
+		return;
 	}
+
+	if (g_executeCtx.api->needsSelection && BridgeApiCrxCommandName(g_executeCtx.api))
+	{
+		MyCaxaBridgeTrace(
+			_T("BridgeExecute: 无 objectIds，sendStringToExecute %S"),
+			g_executeCtx.api->action);
+		if (SendBridgeCrxCommand(g_executeCtx.api))
+			WaitForBridgeCommandOutputWithPump(120000);
+		return;
+	}
+
+	MyCaxaSetBridgeHttpInvocation(false);
+	g_executeCtx.api->handler();
 }
 
 static std::string BuildListCommandsJson()
@@ -607,19 +579,11 @@ static std::string ExecuteBridgeApi(const BridgeApiDef* api, const std::string& 
 		(unsigned)objectIds.size());
 
 	bool executed = false;
-	g_bridgeDeferredCrxCommand = false;
 	if (api->needsSelection)
 	{
 		g_executeCtx.api = api;
 		g_executeCtx.objectIds = objectIds;
 		executed = RunHandlerOnMainThread(BridgeExecuteOnMainThreadFn);
-		if (g_bridgeDeferredCrxCommand)
-		{
-			WaitForBridgeCommandOutput(120000);
-			g_bridgeDeferredCrxCommand = false;
-			MyCaxaClearBridgeSelectionHandles();
-			MyCaxaSetBridgeHttpInvocation(false);
-		}
 		g_executeCtx.api = NULL;
 		g_executeCtx.objectIds.clear();
 	}
@@ -654,6 +618,10 @@ static std::string ExecuteBridgeApi(const BridgeApiDef* api, const std::string& 
 		}
 		fail += "}";
 		return fail;
+	}
+	if (api->needsSelection && output.empty())
+	{
+		return "{\"success\":false,\"message\":\"命令未产生输出，可能未选择对象或选集无效。请在 CAXA 中预选图元、交互点选，或在 JSON 中传入 objectIds。\"}";
 	}
 
 	std::string msg = "{\"success\":true,\"message\":\"";

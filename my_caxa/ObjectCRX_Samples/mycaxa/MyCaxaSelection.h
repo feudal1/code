@@ -9,9 +9,13 @@ void MyCaxaSetBridgeSelectionHandles(const std::vector<std::wstring>& handles);
 void MyCaxaClearBridgeSelectionHandles();
 bool MyCaxaHasBridgeSelectionHandles();
 
-/** HTTP 桥调用期间为 true：不弹出交互选集，仅用句柄 / 当前预选。 */
+/** HTTP 桥调用期间为 true：默认不弹出交互选集，仅用句柄 / 当前预选。 */
 void MyCaxaSetBridgeHttpInvocation(bool active);
 bool MyCaxaIsBridgeHttpInvocation();
+
+/** sendStringToExecute 延迟 CRX 路径：允许弹出交互选集（无预选时）。 */
+void MyCaxaSetBridgeAllowInteractivePick(bool allow);
+bool MyCaxaIsBridgeAllowInteractivePick();
 
 /**
  * 获取用户选集：桥句柄 → 当前预选(NULL) → _I → P →（非 HTTP 时）交互提示。
