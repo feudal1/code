@@ -4,11 +4,16 @@
 #include "CaxaCommandBridge.h"
 #include "MyCaxaCommands.h"
 #include "crxutcds.h"
+#include "crxedcds.h"
+#include "crxdocman.h"
+#include "cdscodes.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <vector>
 #include <string>
 #include <cstdlib>
+#include <cstdarg>
+#include <cstdio>
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -19,12 +24,13 @@ struct BridgeCommandDef
 	const TCHAR* localizedName;
 	const TCHAR* tooltip;
 	void (*handler)();
+	bool interactive;
 };
 
 const BridgeCommandDef kCommands[] = {
-	{ 1001, _T("GCrossCenter"), _T("CrossCenter"), _T("为选中圆绘制中心线"), &CmdCrossCenter },
-	{ 1002, _T("GClusterObb"), _T("ClusterObb"), _T("线段聚类并绘制 OBB 包围框"), &CmdClusterObb },
-	{ 1003, _T("GBridgeStatus"), _T("BridgeStatus"), _T("检查 HTTP 命令桥是否在监听"), &CmdBridgeStatus },
+	{ 1001, _T("GCrossCenter"), _T("CrossCenter"), _T("为选中圆绘制中心线"), &CmdCrossCenter, true },
+	{ 1002, _T("GClusterObb"), _T("ClusterObb"), _T("线段聚类并绘制 OBB 包围框"), &CmdClusterObb, true },
+	{ 1003, _T("GBridgeStatus"), _T("BridgeStatus"), _T("检查 HTTP 命令桥是否在监听"), &CmdBridgeStatus, false },
 };
 
 static const int kDefaultPort = 8791;
@@ -35,9 +41,327 @@ static volatile int g_listenPort = 0;
 static HANDLE g_acceptThread = NULL;
 static HANDLE g_scheduleThread = NULL;
 static bool g_wsaStarted = false;
+static volatile bool g_servingHttpRequest = false;
+
+static std::wstring g_commandOutput;
+static volatile bool g_commandEntered = false;
+
+void MyCaxaClearCommandOutput()
+{
+	g_commandOutput.clear();
+	g_commandEntered = false;
+}
+
+void MyCaxaMarkCommandEntered()
+{
+	g_commandEntered = true;
+}
+
+void MyCaxaBridgeTrace(const TCHAR* fmt, ...)
+{
+	if (!fmt)
+		return;
+	TCHAR buf[2048];
+	va_list args;
+	va_start(args, fmt);
+	_vstprintf_s(buf, _countof(buf), fmt, args);
+	va_end(args);
+	OutputDebugString(_T("[MyCaxa] "));
+	OutputDebugString(buf);
+	OutputDebugString(_T("\n"));
+
+	TCHAR logPath[MAX_PATH] = {};
+	if (GetTempPath(MAX_PATH, logPath) == 0)
+		return;
+	_tcscat_s(logPath, _T("mycaxa-bridge.log"));
+	FILE* fp = NULL;
+	if (_tfopen_s(&fp, logPath, _T("a")) != 0 || !fp)
+		return;
+	SYSTEMTIME st = {};
+	GetLocalTime(&st);
+	_ftprintf(fp, _T("[%04u-%02u-%02u %02u:%02u:%02u] %s\n"),
+		st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, buf);
+	fclose(fp);
+}
+
+static void MyCaxaAppendCommandOutputLine(const std::wstring& line)
+{
+	if (line.empty())
+		return;
+	if (!g_commandOutput.empty())
+		g_commandOutput += L"\n";
+	g_commandOutput += line;
+}
+
+void MyCaxaCmdMsg(const TCHAR* fmt, ...)
+{
+	if (!fmt)
+		return;
+	TCHAR buf[4096];
+	va_list args;
+	va_start(args, fmt);
+	_vstprintf_s(buf, _countof(buf), fmt, args);
+	va_end(args);
+	crxutPrintf(_T("%s"), buf);
+	const TCHAR* p = buf;
+	while (*p == _T('\n') || *p == _T('\r'))
+		++p;
+	if (*p)
+		MyCaxaAppendCommandOutputLine(p);
+}
+
+static void StartCaxaCommandBridge();
+static void PrintBridgeStatus(bool tryProbe);
+static void AppCtxEnsureBridgeAndStatus(void* pData);
+
+static const UINT WM_MYCAXA_BRIDGE_EXEC = WM_APP + 0x4D58;
+static const UINT WM_MYCAXA_TYPE_CMD = WM_APP + 0x4D5A;
+static HWND g_mainHwnd = NULL;
+static WNDPROC g_prevMainWndProc = NULL;
+
+static bool IsOnCaxaMainThread()
+{
+	const DWORD mainId = crxMainThreadId();
+	return mainId != 0 && GetCurrentThreadId() == mainId;
+}
+
+struct AppContextProcCtx
+{
+	void (*fn)();
+	HANDLE done;
+};
+
+static void AppContextProcThunk(void* pData)
+{
+	AppContextProcCtx* ctx = (AppContextProcCtx*)pData;
+	if (ctx && ctx->fn)
+		ctx->fn();
+	if (ctx && ctx->done)
+		SetEvent(ctx->done);
+}
+
+static void TypeCommandViaKeyboardOnMainThread();
+
+static LRESULT CALLBACK BridgeMainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+	if (msg == WM_MYCAXA_BRIDGE_EXEC)
+	{
+		AppContextProcCtx* ctx = (AppContextProcCtx*)lParam;
+		if (ctx && ctx->fn)
+			ctx->fn();
+		if (ctx && ctx->done)
+			SetEvent(ctx->done);
+		return 0;
+	}
+	if (msg == WM_MYCAXA_TYPE_CMD)
+	{
+		TypeCommandViaKeyboardOnMainThread();
+		return 0;
+	}
+	if (g_prevMainWndProc)
+		return CallWindowProc(g_prevMainWndProc, hwnd, msg, wParam, lParam);
+	return DefWindowProc(hwnd, msg, wParam, lParam);
+}
+
+static bool EnsureMainWindowHook()
+{
+	if (g_prevMainWndProc)
+		return g_mainHwnd != NULL;
+	HWND hwnd = crxMainWnd();
+	if (!hwnd)
+		return false;
+	WNDPROC prev = (WNDPROC)SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)BridgeMainWndProc);
+	if (!prev)
+		return false;
+	g_mainHwnd = hwnd;
+	g_prevMainWndProc = prev;
+	return true;
+}
+
+static void UninstallMainWindowHook()
+{
+	if (g_mainHwnd && g_prevMainWndProc)
+	{
+		SetWindowLongPtr(g_mainHwnd, GWLP_WNDPROC, (LONG_PTR)g_prevMainWndProc);
+		g_prevMainWndProc = NULL;
+		g_mainHwnd = NULL;
+	}
+}
+
+static bool DispatchProcOnMainThread(void (*handler)(), DWORD waitMs)
+{
+	UNREFERENCED_PARAMETER(waitMs);
+	if (!handler)
+		return false;
+	if (IsOnCaxaMainThread())
+	{
+		handler();
+		return true;
+	}
+
+	if (EnsureMainWindowHook() && g_mainHwnd)
+	{
+		AppContextProcCtx ctx = {};
+		ctx.fn = handler;
+		ctx.done = NULL;
+		MyCaxaBridgeTrace(_T("DispatchProcOnMainThread: SendMessage hwnd=%p"), g_mainHwnd);
+		SendMessage(g_mainHwnd, WM_MYCAXA_BRIDGE_EXEC, 0, (LPARAM)&ctx);
+		return true;
+	}
+
+	CRxApDocManager* dm = crxDocManagerPtr();
+	if (!dm)
+	{
+		MyCaxaBridgeTrace(_T("DispatchProcOnMainThread: 无 DocManager 且无主窗口"));
+		return false;
+	}
+
+	AppContextProcCtx ctx = {};
+	ctx.fn = handler;
+	ctx.done = NULL;
+	dm->executeInApplicationContext(AppContextProcThunk, &ctx);
+	return true;
+}
+
+static bool RunHandlerOnMainThread(void (*handler)())
+{
+	return DispatchProcOnMainThread(handler, 0);
+}
+
+static const TCHAR* g_pendingNamedCmd = NULL;
+
+static void ActivateCaxaForInteractiveCommand()
+{
+	CRxApDocManager* dm = crxDocManagerPtr();
+	if (!dm)
+	{
+		MyCaxaBridgeTrace(_T("ActivateCaxa: 无 DocManager"));
+		MyCaxaAppendCommandOutputLine(L"无法访问 CAXA 文档管理器");
+		return;
+	}
+	CRxApDocument* doc = dm->mdiActiveDocument();
+	if (!doc)
+	{
+		MyCaxaBridgeTrace(_T("ActivateCaxa: 无活动文档"));
+		MyCaxaAppendCommandOutputLine(L"无活动文档，请先打开图纸");
+		return;
+	}
+	dm->activateDocument(doc, true);
+
+	AllowSetForegroundWindow(ASFW_ANY);
+	HWND hwnd = crxMainWnd();
+	if (hwnd)
+	{
+		ShowWindow(hwnd, SW_RESTORE);
+		SetForegroundWindow(hwnd);
+		BringWindowToTop(hwnd);
+		MyCaxaBridgeTrace(_T("ActivateCaxa: SetForegroundWindow hwnd=%p"), hwnd);
+	}
+}
+
+static void SendVirtualKey(WORD vk)
+{
+	INPUT down = {};
+	down.type = INPUT_KEYBOARD;
+	down.ki.wVk = vk;
+	INPUT up = down;
+	up.ki.dwFlags = KEYEVENTF_KEYUP;
+	INPUT both[2] = { down, up };
+	SendInput(2, both, sizeof(INPUT));
+}
+
+static void SendUnicodeChar(wchar_t ch)
+{
+	INPUT down = {};
+	down.type = INPUT_KEYBOARD;
+	down.ki.wScan = ch;
+	down.ki.dwFlags = KEYEVENTF_UNICODE;
+	INPUT up = down;
+	up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+	INPUT both[2] = { down, up };
+	SendInput(2, both, sizeof(INPUT));
+}
+
+static void TypeCommandViaKeyboardOnMainThread()
+{
+	if (!g_pendingNamedCmd || !*g_pendingNamedCmd)
+		return;
+
+	MyCaxaBridgeTrace(_T("TypeCommandViaKeyboard: %s"), g_pendingNamedCmd);
+	Sleep(200);
+	SendVirtualKey(VK_ESCAPE);
+	Sleep(80);
+
+	for (const TCHAR* p = g_pendingNamedCmd; *p; ++p)
+		SendUnicodeChar((wchar_t)*p);
+	SendVirtualKey(VK_RETURN);
+}
+
+static bool RunNamedCaxaCommandInteractive(const TCHAR* cmdName)
+{
+	if (!cmdName || !*cmdName)
+		return false;
+	if (!EnsureMainWindowHook() || !g_mainHwnd)
+		return false;
+
+	MyCaxaBridgeTrace(_T("RunNamedCaxaCommandInteractive: %s"), cmdName);
+	g_pendingNamedCmd = cmdName;
+
+	AppContextProcCtx prep = {};
+	prep.fn = ActivateCaxaForInteractiveCommand;
+	SendMessage(g_mainHwnd, WM_MYCAXA_BRIDGE_EXEC, 0, (LPARAM)&prep);
+	if (!g_commandOutput.empty())
+	{
+		g_pendingNamedCmd = NULL;
+		return false;
+	}
+
+	if (!PostMessage(g_mainHwnd, WM_MYCAXA_TYPE_CMD, 0, 0))
+	{
+		g_pendingNamedCmd = NULL;
+		MyCaxaAppendCommandOutputLine(L"无法向 CAXA 主窗口发送命令");
+		return false;
+	}
+
+	const DWORD start = GetTickCount();
+	while (GetTickCount() - start < 120000)
+	{
+		if (!g_commandOutput.empty())
+		{
+			g_pendingNamedCmd = NULL;
+			return true;
+		}
+		Sleep(50);
+	}
+
+	g_pendingNamedCmd = NULL;
+	MyCaxaAppendCommandOutputLine(
+		L"命令执行超时。请先在 CAXA 中选中对象，或切换到 CAXA 完成选集。");
+	return false;
+}
+
+static void AppCtxEnsureBridgeAndStatusFn()
+{
+	AppCtxEnsureBridgeAndStatus(NULL);
+}
+
+static void AppCtxEnsureBridgeAndStatus(void* pData)
+{
+	UNREFERENCED_PARAMETER(pData);
+	if (!g_running)
+		StartCaxaCommandBridge();
+	PrintBridgeStatus(true);
+}
+
+static void ScheduleBridgeStatusOnMainThread()
+{
+	DispatchProcOnMainThread(AppCtxEnsureBridgeAndStatusFn, 0);
+}
 
 static void LogBridgeError(const TCHAR* step, int wsaErr)
 {
+	if (!IsOnCaxaMainThread())
+		return;
 	crxutPrintf(_T("\n[MyCaxa] %s 失败 (WSAGetLastError=%d)。"), step, wsaErr);
 }
 
@@ -195,10 +519,39 @@ static std::string HandleBridgeJson(const std::string& json)
 		const BridgeCommandDef* def = FindCommand(Utf8ToWide(cmd));
 		if (!def || !def->handler)
 			return "{\"success\":false,\"message\":\"未找到命令\"}";
-		def->handler();
-		std::string msg = "{\"success\":true,\"message\":\"已执行命令: ";
-		JsonEscapeAppend(cmd, msg);
-		msg += "\"}";
+		MyCaxaClearCommandOutput();
+		MyCaxaBridgeTrace(_T("execute_command: %S interactive=%d"), cmd.c_str(), def->interactive ? 1 : 0);
+		bool executed = false;
+		if (def->interactive)
+			executed = RunNamedCaxaCommandInteractive(def->localizedName);
+		else
+		{
+			executed = RunHandlerOnMainThread(def->handler);
+		}
+		if (!executed)
+		{
+			std::string fail = "{\"success\":false,\"message\":\"无法执行命令（";
+			JsonEscapeAppend(cmd, fail);
+			fail += "）。请确认 CAXA 已打开图纸，并查看 TEMP 目录下 mycaxa-bridge.log\"}";
+			return fail;
+		}
+		const std::string output = WideToUtf8(g_commandOutput);
+		std::string msg = "{\"success\":true,\"message\":\"";
+		if (!output.empty())
+			JsonEscapeAppend(output, msg);
+		else
+		{
+			msg += "已执行命令: ";
+			JsonEscapeAppend(cmd, msg);
+		}
+		msg += "\"";
+		if (!output.empty())
+		{
+			msg += ",\"output\":\"";
+			JsonEscapeAppend(output, msg);
+			msg += "\"";
+		}
+		msg += "}";
 		return msg;
 	}
 	return "{\"success\":false,\"message\":\"未知 action\"}";
@@ -243,6 +596,40 @@ static void WriteCorsPreflight(SOCKET client)
 	SendAll(client, resp, (int)strlen(resp));
 }
 
+static size_t ParseContentLengthHeader(const std::string& headerBlock)
+{
+	size_t pos = 0;
+	while (pos < headerBlock.size())
+	{
+		const size_t lineEnd = headerBlock.find("\r\n", pos);
+		if (lineEnd == std::string::npos)
+			break;
+		const std::string line = headerBlock.substr(pos, lineEnd - pos);
+		pos = lineEnd + 2;
+		if (line.empty())
+			break;
+
+		const size_t colon = line.find(':');
+		if (colon == std::string::npos)
+			continue;
+
+		std::string name = line.substr(0, colon);
+		for (size_t i = 0; i < name.size(); ++i)
+		{
+			if (name[i] >= 'A' && name[i] <= 'Z')
+				name[i] = (char)(name[i] - 'A' + 'a');
+		}
+		if (name != "content-length")
+			continue;
+
+		size_t j = colon + 1;
+		while (j < line.size() && (line[j] == ' ' || line[j] == '\t'))
+			++j;
+		return (size_t)atoi(line.c_str() + j);
+	}
+	return 0;
+}
+
 static bool ReadHttpRequest(SOCKET client, std::string& method, std::string& path, std::string& body)
 {
 	std::vector<char> buf;
@@ -270,11 +657,24 @@ static bool ReadHttpRequest(SOCKET client, std::string& method, std::string& pat
 	}
 headers_done:;
 
-	const std::string headers(buf.begin(), buf.end());
-	const size_t lineEnd = headers.find("\r\n");
+	size_t hdrEndPos = 0;
+	for (size_t i = 3; i < buf.size(); ++i)
+	{
+		if (buf[i - 3] == '\r' && buf[i - 2] == '\n'
+			&& buf[i - 1] == '\r' && buf[i] == '\n')
+		{
+			hdrEndPos = i + 1;
+			break;
+		}
+	}
+	if (hdrEndPos < 4)
+		return false;
+
+	const std::string headerBlock(buf.begin(), buf.begin() + (ptrdiff_t)(hdrEndPos - 4));
+	const size_t lineEnd = headerBlock.find("\r\n");
 	if (lineEnd == std::string::npos)
 		return false;
-	const std::string requestLine = headers.substr(0, lineEnd);
+	const std::string requestLine = headerBlock.substr(0, lineEnd);
 	const size_t sp1 = requestLine.find(' ');
 	const size_t sp2 = requestLine.find(' ', sp1 + 1);
 	if (sp1 == std::string::npos || sp2 == std::string::npos)
@@ -282,24 +682,13 @@ headers_done:;
 	method = requestLine.substr(0, sp1);
 	path = requestLine.substr(sp1 + 1, sp2 - sp1 - 1);
 
-	size_t contentLength = 0;
-	{
-		const std::string clKey = "Content-Length:";
-		const size_t clPos = headers.find(clKey);
-		if (clPos != std::string::npos)
-		{
-			size_t j = clPos + clKey.size();
-			while (j < headers.size() && (headers[j] == ' ' || headers[j] == '\t'))
-				++j;
-			contentLength = (size_t)atoi(headers.c_str() + j);
-		}
-	}
+	const size_t contentLength = ParseContentLengthHeader(headerBlock);
+	const size_t bodyStart = hdrEndPos;
+	if (bodyStart <= buf.size())
+		body.assign(buf.begin() + (ptrdiff_t)bodyStart, buf.end());
+	else
+		body.clear();
 
-	const size_t hdrEnd = headers.find("\r\n\r\n");
-	if (hdrEnd == std::string::npos)
-		return false;
-	const size_t bodyStart = hdrEnd + 4;
-	body.assign(headers.begin() + (ptrdiff_t)bodyStart, headers.end());
 	while (body.size() < contentLength)
 	{
 		const int n = recv(client, chunk, sizeof(chunk), 0);
@@ -307,7 +696,7 @@ headers_done:;
 			break;
 		body.append(chunk, chunk + n);
 	}
-	if (body.size() > contentLength)
+	if (body.size() > contentLength && contentLength > 0)
 		body.resize(contentLength);
 	return true;
 }
@@ -358,7 +747,12 @@ static void HandleClient(SOCKET client)
 		return;
 	}
 
-	const std::string resp = HandleBridgeJson(body);
+	const std::string resp = [&]() {
+		g_servingHttpRequest = true;
+		const std::string r = HandleBridgeJson(body);
+		g_servingHttpRequest = false;
+		return r;
+	}();
 	WriteHttpJson(client, 200, resp);
 	closesocket(client);
 }
@@ -391,22 +785,55 @@ static int ResolveBridgeBasePort()
 	return p > 0 && p <= 65535 ? p : kDefaultPort;
 }
 
-static void StartCaxaCommandBridge();
+static void PrintBridgeStatus(bool tryProbe)
+{
+	if (!IsOnCaxaMainThread())
+		return;
+	if (g_running && g_listenPort > 0)
+	{
+		if (tryProbe)
+		{
+			const bool probe = TcpProbeLocalhost(g_listenPort);
+			crxutPrintf(
+				_T("\n[MyCaxa] 命令桥: 运行中, 端口 %d, 本机探测 %s, URL http://127.0.0.1:%d/"),
+				g_listenPort,
+				probe ? _T("成功") : _T("失败"),
+				g_listenPort);
+		}
+		else
+		{
+			crxutPrintf(
+				_T("\n[MyCaxa] 命令桥: 运行中, 端口 %d, URL http://127.0.0.1:%d/"),
+				g_listenPort,
+				g_listenPort);
+		}
+		return;
+	}
+	crxutPrintf(
+		_T("\n[MyCaxa] 命令桥: 未运行。请确认已 CRXLOAD 最新 mycaxa.crx；")
+		_T("端口 %d 是否被占用；可在 CAXA 命令行再执行 BridgeStatus。"),
+		ResolveBridgeBasePort());
+	StartCaxaCommandBridge();
+}
+
+void CmdBridgeStatus()
+{
+	PrintBridgeStatus(!g_servingHttpRequest);
+}
 
 static DWORD WINAPI DelayedBridgeStartThread(LPVOID)
 {
 	Sleep(800);
-	StartCaxaCommandBridge();
+	ScheduleBridgeStatusOnMainThread();
+	Sleep(2500);
 	if (!g_running)
-	{
-		Sleep(2000);
-		StartCaxaCommandBridge();
-	}
+		ScheduleBridgeStatusOnMainThread();
 	return 0;
 }
 
 void ScheduleCaxaCommandBridgeStart()
 {
+	EnsureMainWindowHook();
 	StartCaxaCommandBridge();
 	if (g_scheduleThread)
 		return;
@@ -421,25 +848,6 @@ bool IsCaxaCommandBridgeRunning()
 int GetCaxaCommandBridgePort()
 {
 	return g_listenPort;
-}
-
-void CmdBridgeStatus()
-{
-	if (g_running && g_listenPort > 0)
-	{
-		const bool probe = TcpProbeLocalhost(g_listenPort);
-		crxutPrintf(
-			_T("\n[MyCaxa] 命令桥: 运行中, 端口 %d, 本机探测 %s, URL http://127.0.0.1:%d/"),
-			g_listenPort,
-			probe ? _T("成功") : _T("失败"),
-			g_listenPort);
-		return;
-	}
-	crxutPrintf(
-		_T("\n[MyCaxa] 命令桥: 未运行。请确认已 CRXLOAD 最新 mycaxa.crx；")
-		_T("端口 %d 是否被占用；可在 CAXA 命令行再执行 BridgeStatus。"),
-		ResolveBridgeBasePort());
-	StartCaxaCommandBridge();
 }
 
 static void StartCaxaCommandBridge()
@@ -495,10 +903,13 @@ static void StartCaxaCommandBridge()
 
 	if (boundPort <= 0 || g_listenSocket == INVALID_SOCKET)
 	{
-		crxutPrintf(
-			_T("\n[MyCaxa] 命令桥启动失败：端口 %d-%d 均不可用。请关闭占用进程或设置 MY_CAXA_BRIDGE_HTTP_PORT。"),
-			basePort,
-			basePort + kMaxPortAttempts - 1);
+		if (IsOnCaxaMainThread())
+		{
+			crxutPrintf(
+				_T("\n[MyCaxa] 命令桥启动失败：端口 %d-%d 均不可用。请关闭占用进程或设置 MY_CAXA_BRIDGE_HTTP_PORT。"),
+				basePort,
+				basePort + kMaxPortAttempts - 1);
+		}
 		return;
 	}
 
@@ -515,14 +926,18 @@ static void StartCaxaCommandBridge()
 		return;
 	}
 
-	crxutPrintf(
-		_T("\n[MyCaxa] 命令桥 HTTP 已启动: http://127.0.0.1:%d/ （TS/Electron 请连此端口）"),
-		boundPort);
+	if (IsOnCaxaMainThread())
+	{
+		crxutPrintf(
+			_T("\n[MyCaxa] 命令桥 HTTP 已启动: http://127.0.0.1:%d/ （TS/Electron 请连此端口）"),
+			boundPort);
+	}
 }
 
 void StopCaxaCommandBridge()
 {
 	g_running = false;
+	UninstallMainWindowHook();
 	if (g_listenSocket != INVALID_SOCKET)
 	{
 		closesocket(g_listenSocket);
