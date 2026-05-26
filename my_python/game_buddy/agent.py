@@ -9,7 +9,7 @@ import yaml
 
 from .capture import capture_screen_jpeg_base64
 from .dashscope_vlm import observe_screen
-from .deepseek_llm import chat_json, chat_text
+from .deepseek_llm import chat_json, chat_text, validate_llm_config
 from .memory import GameMemory
 from .prompts import (
     brain_system_prompt,
@@ -29,6 +29,7 @@ class GameBuddy:
         root = Path(__file__).resolve().parent
         self.config_path = config_path or root / "config.yaml"
         self.cfg = _load_config(self.config_path)
+        validate_llm_config(self.cfg)
         data_dir = root / self.cfg.get("data_dir", "data")
         session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.memory = GameMemory(data_dir / "buddy.db", session_id)
@@ -38,6 +39,39 @@ class GameBuddy:
     def _log(self, msg: str, *, verbose: bool) -> None:
         if verbose:
             print(msg, flush=True)
+
+    def _use_brain_prompt(self) -> bool:
+        return bool(self.cfg.get("llm_brain_prompt", True))
+
+    def _use_json_output(self) -> bool:
+        if "llm_json_output" in self.cfg:
+            return bool(self.cfg.get("llm_json_output"))
+        return self._use_brain_prompt()
+
+    def _llm_kwargs(self) -> dict[str, Any]:
+        kw: dict[str, Any] = {
+            "model": self.cfg.get("llm_model", "uncensored-v2"),
+            "base_url": self.cfg.get("llm_base_url"),
+            "temperature": float(self.cfg.get("llm_temperature", 0.75)),
+            "json_output": self._use_json_output(),
+        }
+        if self.cfg.get("llm_api_key"):
+            kw["api_key"] = self.cfg.get("llm_api_key")
+        for key in (
+            "spicychat_character_id",
+            "spicychat_user_persona_id",
+            "spicychat_guest_user_id",
+            "spicychat_conversation_id",
+            "spicychat_app_id",
+            "spicychat_country",
+            "spicychat_language",
+            "spicychat_max_new_tokens",
+            "spicychat_top_p",
+            "spicychat_top_k",
+        ):
+            if self.cfg.get(key) is not None:
+                kw[key] = self.cfg.get(key)
+        return kw
 
     def observe(self, *, verbose: bool = False) -> dict[str, Any]:
         self._log("[截图] 全屏截取中…", verbose=verbose)
@@ -140,31 +174,33 @@ class GameBuddy:
     ) -> dict[str, Any]:
         game = self.cfg.get("game_name", "当前游戏")
         web_on = self._web_enabled()
-        system = brain_system_prompt(
-            game,
-            self.cfg.get("spoiler_policy", "avoid"),
-            self.cfg.get("proactivity", "medium"),
-            web_search_enabled=web_on,
-        )
         tick_mode = str(self.cfg.get("web_search_tick", "off")).lower()
-        ctx = self.memory.build_context_block()
-        messages = [
-            {"role": "system", "content": system},
-            {
-                "role": "user",
-                "content": build_brain_user_message(
-                    ctx,
-                    observation,
-                    user_text,
-                    tick,
-                    web_search_tick_mode=tick_mode if tick else "off",
-                ),
-            },
-        ]
-        draft = chat_json(
-            messages,
-            model=self.cfg.get("llm_model", "deepseek-chat"),
+        ctx_scope = str(self.cfg.get("llm_context", "recent")).lower()
+        minimal_ctx = ctx_scope == "recent"
+        ctx = self.memory.build_context_block(scope=ctx_scope)
+        user_content = build_brain_user_message(
+            ctx,
+            observation,
+            user_text,
+            tick,
+            web_search_tick_mode=tick_mode if tick else "off",
+            minimal=minimal_ctx,
         )
+        messages: list[dict[str, Any]] = []
+        if self._use_brain_prompt():
+            messages.append(
+                {
+                    "role": "system",
+                    "content": brain_system_prompt(
+                        game,
+                        self.cfg.get("spoiler_policy", "avoid"),
+                        self.cfg.get("proactivity", "medium"),
+                        web_search_enabled=web_on,
+                    ),
+                }
+            )
+        messages.append({"role": "user", "content": user_content})
+        draft = chat_json(messages, **self._llm_kwargs())
 
         query = self._resolve_search_query(
             draft, user_text=user_text, force=force_search
@@ -190,26 +226,30 @@ class GameBuddy:
             self._log(f"[搜索] 失败: {e}", verbose=verbose)
             block = f"（搜索失败: {e}）"
 
-        messages.append(
-            {"role": "assistant", "content": json.dumps(draft, ensure_ascii=False)}
-        )
+        asst = (draft.get("reply") or "").strip() if not self._use_json_output() else ""
         messages.append(
             {
-                "role": "user",
-                "content": build_brain_user_message(
-                    ctx,
-                    observation,
-                    user_text,
-                    tick,
-                    search_results=block,
-                )
-                + "\n\n请结合搜索结果更新 reply，并输出完整 JSON（web_search.needed 应为 false）。",
+                "role": "assistant",
+                "content": asst
+                if asst
+                else json.dumps(draft, ensure_ascii=False),
             }
         )
-        return chat_json(
-            messages,
-            model=self.cfg.get("llm_model", "deepseek-chat"),
+        follow = build_brain_user_message(
+            ctx,
+            observation,
+            user_text,
+            tick,
+            search_results=block,
+            minimal=minimal_ctx,
         )
+        if self._use_json_output():
+            follow += (
+                "\n\n请结合搜索结果更新 reply，"
+                "并输出完整 JSON（web_search.needed 应为 false）。"
+            )
+        messages.append({"role": "user", "content": follow})
+        return chat_json(messages, **self._llm_kwargs())
 
     def _apply_memory_update(self, result: dict[str, Any]) -> None:
         mu = result.get("memory_update") or {}
@@ -230,9 +270,9 @@ class GameBuddy:
         if not should or not self.cfg.get("voice_enabled", True):
             return reply
         try:
-            from ptools.tts.tts import speak_text
+            from .speech import speak
 
-            speak_text(reply, voice=self.cfg.get("voice", "zh-CN-XiaoxiaoNeural"))
+            speak(self.cfg, reply)
         except Exception as e:
             print(f"[语音] 播放失败: {e}")
         return reply
@@ -243,7 +283,7 @@ class GameBuddy:
         scene = obs.get("scene", "?")
         loc = obs.get("location_guess", "?")
         self._log(f"[观察] scene={scene} 地点={loc}", verbose=verbose)
-        self._log("[思考] DeepSeek 推理中…", verbose=verbose)
+        self._log("[思考] LLM 推理中…", verbose=verbose)
         result = self._think(
             obs, tick=True, tick_index=self._tick_count, verbose=verbose
         )
@@ -285,20 +325,32 @@ class GameBuddy:
 
     def end_session(self) -> str:
         obs = self.last_observation or {"note": "无最近观察"}
-        summary = chat_text(
-            [
+        obs_clean = {k: v for k, v in obs.items() if k != "_capture"}
+        ctx_scope = str(self.cfg.get("llm_context", "recent")).lower()
+        ctx = self.memory.build_context_block(scope=ctx_scope)
+        recap_user = (
+            (ctx + "\n\n" if ctx else "")
+            + "【最后观察】\n"
+            + json.dumps(obs_clean, ensure_ascii=False)
+        )
+        if self._use_brain_prompt():
+            recap_messages: list[dict[str, Any]] = [
                 {
                     "role": "system",
-                    "content": "你是游戏陪玩助手。根据记忆写本局复盘摘要（200字内），纯文本。",
+                    "content": (
+                        "你是15岁弱气女友小悠。根据记忆用第一人称写本局陪玩复盘"
+                        "（200字内），语气温柔天真，可偶尔含蓄双关，纯文本。"
+                    ),
                 },
+                {"role": "user", "content": recap_user},
+            ]
+        else:
+            recap_messages = [
                 {
                     "role": "user",
-                    "content": self.memory.build_context_block()
-                    + "\n\n【最后观察】\n"
-                    + json.dumps(obs, ensure_ascii=False),
-                },
-            ],
-            model=self.cfg.get("llm_model", "deepseek-chat"),
-        )
+                    "content": recap_user + "\n\n用第一人称写本局陪玩复盘（200字内），纯文本。",
+                }
+            ]
+        summary = chat_text(recap_messages, **self._llm_kwargs())
         self.memory.update_session_summary(f"\n[局末复盘]\n{summary}")
         return summary

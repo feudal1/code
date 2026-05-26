@@ -15,4 +15,6 @@
           Condition="Exists('$(MSBuildThisFileDirectory)BuildProfile.props')" />
   <Import Project="$(MSBuildThisFileDirectory)configs\$(BuildProfile).props"
           Condition="'$(BuildProfile)' != '' and Exists('$(MSBuildThisFileDirectory)configs\$(BuildProfile).props')" />
+  <Import Project="$(MSBuildThisFileDirectory)configs\Local.props"
+          Condition="Exists('$(MSBuildThisFileDirectory)configs\Local.props')" />
 </Project>

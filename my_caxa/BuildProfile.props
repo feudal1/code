@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 修改 BuildProfile 切换编译/调试配置（见 configs 目录下各 .props 文件名） -->
+<!-- 默认编译配置。Debug-VS2022 / Debug-VS2026 会由 Directory.Build.props 自动匹配 configs 目录。 -->
 <Project>
   <PropertyGroup>
-    <BuildProfile>VS2026-CAXA2015</BuildProfile>
+    <BuildProfile Condition="'$(BuildProfile)'==''">VS2022-CAXA2015</BuildProfile>
   </PropertyGroup>
 </Project>

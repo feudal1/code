@@ -29,6 +29,14 @@ static const int kClusterColors[] = {
 };
 static const int kClusterColorCount = (int)(sizeof(kClusterColors) / sizeof(kClusterColors[0]));
 
+static int PromptUserSelection(const TCHAR* prompt, crx_name ss)
+{
+	int rt = crxedSSGet(_T("_I"), NULL, NULL, NULL, ss);
+	if (rt != RTNORM)
+		rt = crxedSSGet(prompt, NULL, NULL, NULL, ss);
+	return rt;
+}
+
 struct LineSeg2d
 {
 	double x0, y0, x1, y1;

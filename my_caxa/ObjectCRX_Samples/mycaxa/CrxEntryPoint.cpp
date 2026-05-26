@@ -22,6 +22,14 @@ static const TCHAR* kCenterLayerNames[] = {
 	nullptr
 };
 
+static int PromptUserSelection(const TCHAR* prompt, crx_name ss)
+{
+	int rt = crxedSSGet(_T("_I"), NULL, NULL, NULL, ss);
+	if (rt != RTNORM)
+		rt = crxedSSGet(prompt, NULL, NULL, NULL, ss);
+	return rt;
+}
+
 static const TCHAR* kCenterLinetypeNames[] = {
 	_T("CENTER"),
 	_T("CENTER2"),

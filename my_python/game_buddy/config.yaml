@@ -1,5 +1,5 @@
 # 游戏陪玩助手
-# 环境变量：DASHSCOPE_API_KEY（通义看图）、DEEPSEEK_API_KEY（文本推理）
+# 环境变量：DASHSCOPE_API_KEY（通义看图）、LLM_API_KEY（文本推理）
 
 # 改成真实游戏名，联网搜索才好用（例：重返未来1999）
 game_name: "当前游戏"
@@ -8,15 +8,40 @@ sample_interval_sec: 25
 # 通义 DashScope 视觉模型
 vlm_model: "qwen-vl-plus"
 
-# DeepSeek 文本模型（OpenAI 兼容）
-llm_model: "deepseek-chat"
-# llm_base_url 也可用环境变量 DEEPSEEK_BASE_URL 覆盖
+# 文本 LLM — SpicyChat（prod.nd-api.com）
+llm_provider: spicychat
+llm_base_url: "https://prod.nd-api.com"
+llm_model: "default"
+llm_temperature: 0.7
+# LLM 上下文：recent=仅最近事件+画面；full=含长期事实与会话摘要
+llm_context: recent
+# SpicyChat 角色自带人设：不发小悠 system / 不要求 JSON
+llm_brain_prompt: false
+llm_json_output: false
+# 密钥：环境变量 LLM_API_KEY = 浏览器里 Authorization: Bearer 后面的 JWT
+spicychat_character_id: "1404187d-f1ad-47d8-a135-cf171cedc0da"
+spicychat_user_persona_id: "d19508c0-ded8-40c0-a6ba-6d7b33541e31"
+spicychat_guest_user_id: "f861d775-d01f-4a5c-a06d-9c956665a237"
+spicychat_conversation_id: "df1ad897-0c65-486a-b432-f876435bd3e8"
+spicychat_language: "zh"
+spicychat_max_new_tokens: 512
+spicychat_top_p: 0.7
+spicychat_top_k: 90
 
 screenshot_max_width: 1280
 screenshot_jpeg_quality: 85
 
 voice_enabled: true
-voice: "zh-CN-XiaoxiaoNeural"
+# TTS：dashscope=通义 CosyVoice（更幼）| edge=本地 edge-tts
+tts_provider: dashscope
+tts_model: cosyvoice-v3-flash
+voice: longxian_v3           # 龙仙，12岁少女，比黛玉幼一点
+tts_rate: 1.02
+tts_pitch: 1.06
+tts_instruction: ""         # 该音色不支持 instruct，留空
+# edge 备选：voice: zh-CN-shaanxi-XiaoniNeural
+# tts_edge_rate: "+10%"
+# tts_edge_pitch: "+40Hz"
 
 spoiler_policy: "avoid"
 proactivity: "medium"
