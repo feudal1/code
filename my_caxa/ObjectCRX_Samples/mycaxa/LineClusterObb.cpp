@@ -2,12 +2,14 @@
 
 #include "stdafx.h"
 #include "MyCaxaCommands.h"
+#include "MyCaxaSelection.h"
 #include "crxutcds.h"
 #include "crxedcds.h"
 #include "cdscodes.h"
 #include "crxdb.h"
 #include "dbapserv.h"
 #include "dbents.h"
+#include "dbpl.h"
 #include "dbsymtb.h"
 #include <algorithm>
 #include <cmath>
@@ -19,7 +21,8 @@
 #endif
 
 static const TCHAR* kObbClusterLayerName = _T("obb_clusters");
-static const double kDefaultClusterDistance = 200.0;
+static const double kClusterDistanceFraction = 0.05;
+static const double kMinClusterDistance = 1.0;
 
 static const int kClusterColors[] = {
 	1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
@@ -129,6 +132,99 @@ static void AppendArcSegments(
 	}
 }
 
+static void AppendCircArc2dSegments(
+	const CRxGeCircArc2d& arc,
+	int segments,
+	std::vector<LineSeg2d>& outLines)
+{
+	const CRxGePoint2d center = arc.center();
+	const double radius = arc.radius();
+	double sa = arc.startAng();
+	double ea = arc.endAng();
+	if (ea < sa)
+		ea += 2.0 * M_PI;
+
+	std::vector<Pt2d> pts;
+	pts.reserve((size_t)segments);
+	for (int k = 0; k < segments; ++k)
+	{
+		const double ang = sa + (ea - sa) * k / (segments - 1);
+		Pt2d p;
+		p.x = center.x + radius * cos(ang);
+		p.y = center.y + radius * sin(ang);
+		pts.push_back(p);
+	}
+
+	for (int k = 0; k < segments - 1; ++k)
+	{
+		LineSeg2d seg = {
+			pts[(size_t)k].x, pts[(size_t)k].y,
+			pts[(size_t)k + 1].x, pts[(size_t)k + 1].y
+		};
+		outLines.push_back(seg);
+	}
+}
+
+static void AppendPolylineSegments(
+	CRxDbPolyline* pPoly,
+	std::vector<LineSeg2d>& outLines)
+{
+	const unsigned int nVerts = pPoly->numVerts();
+	if (nVerts < 2)
+		return;
+
+	const unsigned int nSegs = pPoly->isClosed() ? nVerts : (nVerts - 1);
+	for (unsigned int i = 0; i < nSegs; ++i)
+	{
+		const unsigned int j = (i + 1) % nVerts;
+		double bulge = 0.0;
+		pPoly->getBulgeAt(i, bulge);
+
+		if (fabs(bulge) > 1e-9)
+		{
+			CRxGeCircArc2d arc;
+			if (pPoly->getArcSegAt(i, arc) == CDraft::eOk)
+				AppendCircArc2dSegments(arc, 24, outLines);
+			continue;
+		}
+
+		CRxGePoint2d pt0, pt1;
+		if (pPoly->getPointAt(i, pt0) != CDraft::eOk ||
+			pPoly->getPointAt(j, pt1) != CDraft::eOk)
+			continue;
+
+		outLines.push_back({ pt0.x, pt0.y, pt1.x, pt1.y });
+	}
+}
+
+static void ComputeLinesBounds(
+	const std::vector<LineSeg2d>& lines,
+	double& minX,
+	double& maxX,
+	double& minY,
+	double& maxY)
+{
+	minX = maxX = lines[0].x0;
+	minY = maxY = lines[0].y0;
+	for (size_t i = 0; i < lines.size(); ++i)
+		UpdateBoundsFromLine(lines[i], minX, maxX, minY, maxY);
+}
+
+static double ComputeClusterDistanceThreshold(const std::vector<LineSeg2d>& lines)
+{
+	if (lines.empty())
+		return kMinClusterDistance;
+
+	double minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0;
+	ComputeLinesBounds(lines, minX, maxX, minY, maxY);
+
+	const double spanX = maxX - minX;
+	const double spanY = maxY - minY;
+	const double fullLength = (std::max)(spanX, spanY);
+	const double threshold = fullLength * kClusterDistanceFraction;
+	return (threshold < kMinClusterDistance) ? kMinClusterDistance : threshold;
+}
+
 static std::vector<LineSeg2d> ExtractLinesFromEntity(CRxDbEntity* pEnt)
 {
 	std::vector<LineSeg2d> lines;
@@ -158,6 +254,12 @@ static std::vector<LineSeg2d> ExtractLinesFromEntity(CRxDbEntity* pEnt)
 			pArc->endAngle(),
 			40,
 			lines);
+		return lines;
+	}
+
+	if (CRxDbPolyline* pPoly = CRxDbPolyline::cast(pEnt))
+	{
+		AppendPolylineSegments(pPoly, lines);
 		return lines;
 	}
 
@@ -489,9 +591,17 @@ static bool GetOrientedBoundingBoxApprox(const std::vector<Pt2d>& points, Orient
 	return true;
 }
 
+static CRxDbDatabase* GetWorkingDatabaseSafe()
+{
+	CRxDbHostApplicationServices* host = crxdbHostApplicationServices();
+	if (!host)
+		return nullptr;
+	return host->workingDatabase();
+}
+
 static bool ResolveObbClusterLayerId(CRxDbObjectId& layerId)
 {
-	CRxDbDatabase* db = crxdbHostApplicationServices()->workingDatabase();
+	CRxDbDatabase* db = GetWorkingDatabaseSafe();
 	if (!db)
 		return false;
 
@@ -525,7 +635,13 @@ static bool ResolveObbClusterLayerId(CRxDbObjectId& layerId)
 
 static bool AppendEntityToModelSpace(CRxDbEntity* pEnt)
 {
-	CRxDbDatabase* db = crxdbHostApplicationServices()->workingDatabase();
+	CRxDbDatabase* db = GetWorkingDatabaseSafe();
+	if (!db)
+	{
+		delete pEnt;
+		return false;
+	}
+
 	CRxDbBlockTable* pBlockTable = nullptr;
 	if (db->getSymbolTable(pBlockTable, CRxDb::kForRead) != CDraft::eOk)
 	{
@@ -663,21 +779,29 @@ static int ProcessClustersAndDraw(
 
 void CmdClusterObb()
 {
+	MyCaxaMarkCommandEntered();
+	MyCaxaBridgeTrace(_T("CmdClusterObb 已进入 thread=%u"), GetCurrentThreadId());
+
+	if (!GetWorkingDatabaseSafe())
+	{
+		MyCaxaCmdMsg(_T("\n当前无可用图纸数据库，请先打开或激活一张图纸。"));
+		return;
+	}
+
 	CRxDbObjectId layerId;
 	if (!ResolveObbClusterLayerId(layerId))
 	{
-		crxutPrintf(_T("\n无法获取或创建图层 [%s]。"), kObbClusterLayerName);
+		MyCaxaCmdMsg(_T("\n无法获取或创建图层 [%s]。"), kObbClusterLayerName);
 		return;
 	}
 
 	crx_name ss;
-	int rt = crxedSSGet(_T("_I"), NULL, NULL, NULL, ss);
-	if (rt != RTNORM)
-		rt = crxedSSGet(NULL, NULL, NULL, NULL, ss);
+	const int rt = MyCaxaAcquireUserSelection(_T("\n选择直线/多段线/圆/圆弧: "), ss);
 
 	if (rt != RTNORM)
 	{
-		crxutPrintf(_T("\n未选择对象。"));
+		if (!MyCaxaIsBridgeHttpInvocation())
+			MyCaxaCmdMsg(_T("\n未选择对象。"));
 		return;
 	}
 
@@ -709,25 +833,26 @@ void CmdClusterObb()
 
 	if (allLines.empty())
 	{
-		crxutPrintf(_T("\n未从选中对象提取到线段（支持直线、圆、圆弧）。"));
+		MyCaxaCmdMsg(_T("\n未从选中对象提取到线段（支持直线、多段线、圆、圆弧）。"));
 		return;
 	}
 
+	const double clusterDistance = ComputeClusterDistanceThreshold(allLines);
 	const std::vector<LineClusterRec> clusters =
-		ClusterLines(allLines, kDefaultClusterDistance);
+		ClusterLines(allLines, clusterDistance);
 
 	if (clusters.empty())
 	{
-		crxutPrintf(_T("\n聚类结果为空。"));
+		MyCaxaCmdMsg(_T("\n聚类结果为空。"));
 		return;
 	}
 
-	const int drawn = ProcessClustersAndDraw(clusters, layerId, kDefaultClusterDistance);
+	const int drawn = ProcessClustersAndDraw(clusters, layerId, clusterDistance);
 
-	crxutPrintf(
-		_T("\n聚类完成：共 %d 个簇，已在图层 [%s] 绘制 %d 个 OBB 框（距离阈值 %.1f）。"),
+	MyCaxaCmdMsg(
+		_T("\n聚类完成：共 %d 个簇，已在图层 [%s] 绘制 %d 个 OBB 框（距离阈值 %.1f，选区全长 5%%）。"),
 		(int)clusters.size(),
 		kObbClusterLayerName,
 		drawn,
-		kDefaultClusterDistance);
+		clusterDistance);
 }

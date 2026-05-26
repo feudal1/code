@@ -3,6 +3,7 @@
 #include "stdafx.h"
 #include "CaxaCommandBridge.h"
 #include "MyCaxaCommands.h"
+#include "MyCaxaSelection.h"
 #include "crxutcds.h"
 #include "crxedcds.h"
 #include "crxdocman.h"
@@ -17,20 +18,21 @@
 
 #pragma comment(lib, "ws2_32.lib")
 
-struct BridgeCommandDef
+/** HTTP 桥 API 表：action 即请求 JSON 的 action，直接调 C++ 实现，不再映射 CRX 命令名。 */
+struct BridgeApiDef
 {
 	int id;
-	const TCHAR* globalName;
-	const TCHAR* localizedName;
+	const char* action;
+	const TCHAR* label;
 	const TCHAR* tooltip;
 	void (*handler)();
-	bool interactive;
+	bool needsSelection;
 };
 
-const BridgeCommandDef kCommands[] = {
-	{ 1001, _T("GCrossCenter"), _T("CrossCenter"), _T("为选中圆绘制中心线"), &CmdCrossCenter, true },
-	{ 1002, _T("GClusterObb"), _T("ClusterObb"), _T("线段聚类并绘制 OBB 包围框"), &CmdClusterObb, true },
-	{ 1003, _T("GBridgeStatus"), _T("BridgeStatus"), _T("检查 HTTP 命令桥是否在监听"), &CmdBridgeStatus, false },
+static const BridgeApiDef kApis[] = {
+	{ 1001, "cross_center", _T("圆心十字"), _T("为选中圆绘制中心线"), &CmdCrossCenter, true },
+	{ 1002, "cluster_obb", _T("线段聚类 OBB"), _T("线段聚类并绘制 OBB 包围框"), &CmdClusterObb, true },
+	{ 1003, "bridge_status", _T("桥状态"), _T("检查 HTTP 命令桥是否在监听"), &CmdBridgeStatus, false },
 };
 
 static const int kDefaultPort = 8791;
@@ -113,11 +115,13 @@ void MyCaxaCmdMsg(const TCHAR* fmt, ...)
 static void StartCaxaCommandBridge();
 static void PrintBridgeStatus(bool tryProbe);
 static void AppCtxEnsureBridgeAndStatus(void* pData);
+static bool SendBridgeCrxCommand(const BridgeApiDef* api);
 
 static const UINT WM_MYCAXA_BRIDGE_EXEC = WM_APP + 0x4D58;
-static const UINT WM_MYCAXA_TYPE_CMD = WM_APP + 0x4D5A;
+static const UINT WM_MYCAXA_BRIDGE_RUN_CMD = WM_APP + 0x4D59;
 static HWND g_mainHwnd = NULL;
 static WNDPROC g_prevMainWndProc = NULL;
+static volatile bool g_bridgeDeferredCrxCommand = false;
 
 static bool IsOnCaxaMainThread()
 {
@@ -140,8 +144,6 @@ static void AppContextProcThunk(void* pData)
 		SetEvent(ctx->done);
 }
 
-static void TypeCommandViaKeyboardOnMainThread();
-
 static LRESULT CALLBACK BridgeMainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
 	if (msg == WM_MYCAXA_BRIDGE_EXEC)
@@ -153,9 +155,11 @@ static LRESULT CALLBACK BridgeMainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
 			SetEvent(ctx->done);
 		return 0;
 	}
-	if (msg == WM_MYCAXA_TYPE_CMD)
+	if (msg == WM_MYCAXA_BRIDGE_RUN_CMD)
 	{
-		TypeCommandViaKeyboardOnMainThread();
+		const BridgeApiDef* api = (const BridgeApiDef*)wParam;
+		if (api)
+			SendBridgeCrxCommand(api);
 		return 0;
 	}
 	if (g_prevMainWndProc)
@@ -226,118 +230,6 @@ static bool DispatchProcOnMainThread(void (*handler)(), DWORD waitMs)
 static bool RunHandlerOnMainThread(void (*handler)())
 {
 	return DispatchProcOnMainThread(handler, 0);
-}
-
-static const TCHAR* g_pendingNamedCmd = NULL;
-
-static void ActivateCaxaForInteractiveCommand()
-{
-	CRxApDocManager* dm = crxDocManagerPtr();
-	if (!dm)
-	{
-		MyCaxaBridgeTrace(_T("ActivateCaxa: 无 DocManager"));
-		MyCaxaAppendCommandOutputLine(L"无法访问 CAXA 文档管理器");
-		return;
-	}
-	CRxApDocument* doc = dm->mdiActiveDocument();
-	if (!doc)
-	{
-		MyCaxaBridgeTrace(_T("ActivateCaxa: 无活动文档"));
-		MyCaxaAppendCommandOutputLine(L"无活动文档，请先打开图纸");
-		return;
-	}
-	dm->activateDocument(doc, true);
-
-	AllowSetForegroundWindow(ASFW_ANY);
-	HWND hwnd = crxMainWnd();
-	if (hwnd)
-	{
-		ShowWindow(hwnd, SW_RESTORE);
-		SetForegroundWindow(hwnd);
-		BringWindowToTop(hwnd);
-		MyCaxaBridgeTrace(_T("ActivateCaxa: SetForegroundWindow hwnd=%p"), hwnd);
-	}
-}
-
-static void SendVirtualKey(WORD vk)
-{
-	INPUT down = {};
-	down.type = INPUT_KEYBOARD;
-	down.ki.wVk = vk;
-	INPUT up = down;
-	up.ki.dwFlags = KEYEVENTF_KEYUP;
-	INPUT both[2] = { down, up };
-	SendInput(2, both, sizeof(INPUT));
-}
-
-static void SendUnicodeChar(wchar_t ch)
-{
-	INPUT down = {};
-	down.type = INPUT_KEYBOARD;
-	down.ki.wScan = ch;
-	down.ki.dwFlags = KEYEVENTF_UNICODE;
-	INPUT up = down;
-	up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-	INPUT both[2] = { down, up };
-	SendInput(2, both, sizeof(INPUT));
-}
-
-static void TypeCommandViaKeyboardOnMainThread()
-{
-	if (!g_pendingNamedCmd || !*g_pendingNamedCmd)
-		return;
-
-	MyCaxaBridgeTrace(_T("TypeCommandViaKeyboard: %s"), g_pendingNamedCmd);
-	Sleep(200);
-	SendVirtualKey(VK_ESCAPE);
-	Sleep(80);
-
-	for (const TCHAR* p = g_pendingNamedCmd; *p; ++p)
-		SendUnicodeChar((wchar_t)*p);
-	SendVirtualKey(VK_RETURN);
-}
-
-static bool RunNamedCaxaCommandInteractive(const TCHAR* cmdName)
-{
-	if (!cmdName || !*cmdName)
-		return false;
-	if (!EnsureMainWindowHook() || !g_mainHwnd)
-		return false;
-
-	MyCaxaBridgeTrace(_T("RunNamedCaxaCommandInteractive: %s"), cmdName);
-	g_pendingNamedCmd = cmdName;
-
-	AppContextProcCtx prep = {};
-	prep.fn = ActivateCaxaForInteractiveCommand;
-	SendMessage(g_mainHwnd, WM_MYCAXA_BRIDGE_EXEC, 0, (LPARAM)&prep);
-	if (!g_commandOutput.empty())
-	{
-		g_pendingNamedCmd = NULL;
-		return false;
-	}
-
-	if (!PostMessage(g_mainHwnd, WM_MYCAXA_TYPE_CMD, 0, 0))
-	{
-		g_pendingNamedCmd = NULL;
-		MyCaxaAppendCommandOutputLine(L"无法向 CAXA 主窗口发送命令");
-		return false;
-	}
-
-	const DWORD start = GetTickCount();
-	while (GetTickCount() - start < 120000)
-	{
-		if (!g_commandOutput.empty())
-		{
-			g_pendingNamedCmd = NULL;
-			return true;
-		}
-		Sleep(50);
-	}
-
-	g_pendingNamedCmd = NULL;
-	MyCaxaAppendCommandOutputLine(
-		L"命令执行超时。请先在 CAXA 中选中对象，或切换到 CAXA 完成选集。");
-	return false;
 }
 
 static void AppCtxEnsureBridgeAndStatusFn()
@@ -463,45 +355,324 @@ static std::string ExtractJsonAction(const std::string& json)
 	return a;
 }
 
+static bool ExtractJsonStringArray(const std::string& json, const char* key, std::vector<std::wstring>& out)
+{
+	out.clear();
+	const std::string pat = std::string("\"") + key + "\"";
+	const size_t pos = json.find(pat);
+	if (pos == std::string::npos)
+		return false;
+	size_t i = pos + pat.size();
+	while (i < json.size() && (json[i] == ' ' || json[i] == ':' || json[i] == '\t'))
+		++i;
+	if (i >= json.size() || json[i] != '[')
+		return false;
+	++i;
+	while (i < json.size())
+	{
+		while (i < json.size() && (json[i] == ' ' || json[i] == '\t' || json[i] == ','))
+			++i;
+		if (i >= json.size() || json[i] == ']')
+			break;
+		if (json[i] != '"')
+		{
+			++i;
+			continue;
+		}
+		++i;
+		std::string val;
+		while (i < json.size())
+		{
+			const char c = json[i++];
+			if (c == '\\' && i < json.size())
+			{
+				val += json[i++];
+				continue;
+			}
+			if (c == '"')
+				break;
+			val += c;
+		}
+		if (!val.empty())
+			out.push_back(Utf8ToWide(val));
+	}
+	return !out.empty();
+}
+
+struct BridgeExecuteCtx
+{
+	const BridgeApiDef* api;
+	std::vector<std::wstring> objectIds;
+};
+
+static BridgeExecuteCtx g_executeCtx = {};
+
+static const TCHAR* BridgeApiCrxCommandName(const BridgeApiDef* api)
+{
+	if (!api)
+		return NULL;
+	if (_stricmp(api->action, "cross_center") == 0)
+		return _T("CrossCenter");
+	if (_stricmp(api->action, "cluster_obb") == 0)
+		return _T("ClusterObb");
+	return NULL;
+}
+
+/** 向 CAXA 投递 CRX 命令（依赖 CRX_CMD_USEPICKSET 读取当前预选）。不在主线程上阻塞等待。 */
+static bool SendBridgeCrxCommand(const BridgeApiDef* api)
+{
+	const TCHAR* cmd = BridgeApiCrxCommandName(api);
+	if (!cmd)
+		return false;
+
+	CRxApDocManager* dm = crxDocManagerPtr();
+	if (!dm)
+	{
+		MyCaxaCmdMsg(_T("\n无法访问 CAXA 文档管理器。"));
+		return false;
+	}
+
+	CRxApDocument* doc = dm->mdiActiveDocument();
+	if (!doc)
+	{
+		MyCaxaCmdMsg(_T("\n无活动文档，请先打开图纸。"));
+		return false;
+	}
+
+	dm->activateDocument(doc, true);
+	AllowSetForegroundWindow(ASFW_ANY);
+	HWND hwnd = crxMainWnd();
+	if (hwnd)
+	{
+		ShowWindow(hwnd, SW_RESTORE);
+		SetForegroundWindow(hwnd);
+	}
+
+	TCHAR line[64] = {};
+	_stprintf_s(line, _T("%s\n"), cmd);
+	MyCaxaClearCommandOutput();
+	MyCaxaBridgeTrace(_T("sendStringToExecute: %s"), line);
+
+	if (dm->sendStringToExecute(doc, line, true, false, false) != CDraft::eOk)
+	{
+		MyCaxaCmdMsg(_T("\n无法向 CAXA 发送命令 %s。"), cmd);
+		return false;
+	}
+	return true;
+}
+
+static bool PostBridgeCrxCommand(const BridgeApiDef* api)
+{
+	if (!EnsureMainWindowHook() || !g_mainHwnd)
+		return false;
+	if (!PostMessage(g_mainHwnd, WM_MYCAXA_BRIDGE_RUN_CMD, (WPARAM)api, 0))
+		return false;
+	g_bridgeDeferredCrxCommand = true;
+	MyCaxaBridgeTrace(
+		_T("BridgeExecute: 无预选，已 PostMessage 异步执行 %S（CRX_CMD_USEPICKSET）"),
+		api->action);
+	return true;
+}
+
+static bool WaitForBridgeCommandOutput(DWORD timeoutMs)
+{
+	const DWORD start = GetTickCount();
+	while (GetTickCount() - start < timeoutMs)
+	{
+		if (!g_commandOutput.empty())
+			return true;
+		Sleep(50);
+	}
+	MyCaxaCmdMsg(_T("\n命令执行超时。"));
+	return false;
+}
+
+static void BridgeExecuteOnMainThreadFn()
+{
+	if (!g_executeCtx.api || !g_executeCtx.api->handler)
+		return;
+
+	MyCaxaSetBridgeHttpInvocation(true);
+	MyCaxaClearBridgeSelectionHandles();
+
+	bool deferCrxCommand = false;
+
+	if (!g_executeCtx.objectIds.empty())
+	{
+		MyCaxaSetBridgeSelectionHandles(g_executeCtx.objectIds);
+		g_executeCtx.api->handler();
+	}
+	else if (g_executeCtx.api->needsSelection)
+	{
+		std::vector<std::wstring> implied;
+		if (MyCaxaCollectImpliedSelectionHandles(implied))
+		{
+			MyCaxaSetBridgeSelectionHandles(implied);
+			g_executeCtx.api->handler();
+		}
+		else if (!PostBridgeCrxCommand(g_executeCtx.api))
+		{
+			MyCaxaCmdMsg(
+				_T("\n未选择对象。请先在 CAXA 中高亮预选图元，或在请求 JSON 中传入 objectIds。"));
+		}
+		else
+		{
+			deferCrxCommand = true;
+		}
+	}
+	else
+	{
+		g_executeCtx.api->handler();
+	}
+
+	if (!deferCrxCommand)
+	{
+		MyCaxaClearBridgeSelectionHandles();
+		MyCaxaSetBridgeHttpInvocation(false);
+	}
+}
+
 static std::string BuildListCommandsJson()
 {
 	std::string body = "{\"success\":true,\"message\":\"ok\",\"commands\":[";
-	for (size_t i = 0; i < sizeof(kCommands) / sizeof(kCommands[0]); ++i)
+	for (size_t i = 0; i < sizeof(kApis) / sizeof(kApis[0]); ++i)
 	{
 		if (i > 0)
 			body += ",";
-		const BridgeCommandDef& c = kCommands[i];
-		std::string g = WideToUtf8(std::wstring(c.globalName));
-		std::string l = WideToUtf8(std::wstring(c.localizedName));
-		std::string t = WideToUtf8(std::wstring(c.tooltip));
+		const BridgeApiDef& a = kApis[i];
+		std::string action = a.action;
+		std::string label = WideToUtf8(std::wstring(a.label));
+		std::string tip = WideToUtf8(std::wstring(a.tooltip));
 		body += "{\"id\":";
-		body += std::to_string(c.id);
+		body += std::to_string(a.id);
 		body += ",\"name\":\"";
-		JsonEscapeAppend(g, body);
+		JsonEscapeAppend(action, body);
 		body += "\",\"localizedName\":\"";
-		JsonEscapeAppend(l, body);
+		JsonEscapeAppend(label, body);
 		body += "\",\"tooltip\":\"";
-		JsonEscapeAppend(t, body);
+		JsonEscapeAppend(tip, body);
 		body += "\"}";
 	}
 	body += "]}";
 	return body;
 }
 
-static const BridgeCommandDef* FindCommand(const std::wstring& name)
+static const BridgeApiDef* FindApiByAction(const std::string& action)
+{
+	if (action.empty())
+		return NULL;
+	for (size_t i = 0; i < sizeof(kApis) / sizeof(kApis[0]); ++i)
+	{
+		if (_stricmp(action.c_str(), kApis[i].action) == 0)
+			return &kApis[i];
+	}
+	return NULL;
+}
+
+/** 兼容旧版 execute_command + CrossCenter / GCrossCenter 等 CRX 命令名。 */
+static const BridgeApiDef* FindApiByLegacyName(const std::wstring& name)
 {
 	if (name.empty())
 		return NULL;
-	for (size_t i = 0; i < sizeof(kCommands) / sizeof(kCommands[0]); ++i)
-	{
-		const BridgeCommandDef& c = kCommands[i];
-		if (_wcsicmp(name.c_str(), c.globalName) == 0
-			|| _wcsicmp(name.c_str(), c.localizedName) == 0)
-		{
-			return &c;
-		}
-	}
+	if (_wcsicmp(name.c_str(), _T("cross_center")) == 0
+		|| _wcsicmp(name.c_str(), _T("CrossCenter")) == 0
+		|| _wcsicmp(name.c_str(), _T("GCrossCenter")) == 0)
+		return &kApis[0];
+	if (_wcsicmp(name.c_str(), _T("cluster_obb")) == 0
+		|| _wcsicmp(name.c_str(), _T("ClusterObb")) == 0
+		|| _wcsicmp(name.c_str(), _T("GClusterObb")) == 0)
+		return &kApis[1];
+	if (_wcsicmp(name.c_str(), _T("bridge_status")) == 0
+		|| _wcsicmp(name.c_str(), _T("BridgeStatus")) == 0
+		|| _wcsicmp(name.c_str(), _T("GBridgeStatus")) == 0)
+		return &kApis[2];
 	return NULL;
+}
+
+static std::string ExecuteBridgeApi(const BridgeApiDef* api, const std::string& json, const char* logLabel)
+{
+	if (!api || !api->handler)
+		return "{\"success\":false,\"message\":\"未找到 API\"}";
+
+	std::vector<std::wstring> objectIds;
+	ExtractJsonStringArray(json, "objectIds", objectIds);
+
+	MyCaxaClearCommandOutput();
+	MyCaxaClearBridgeSelectionHandles();
+
+	MyCaxaBridgeTrace(
+		_T("bridge api %S: needsSelection=%d objectIds=%u"),
+		logLabel ? logLabel : api->action,
+		api->needsSelection ? 1 : 0,
+		(unsigned)objectIds.size());
+
+	bool executed = false;
+	g_bridgeDeferredCrxCommand = false;
+	if (api->needsSelection)
+	{
+		g_executeCtx.api = api;
+		g_executeCtx.objectIds = objectIds;
+		executed = RunHandlerOnMainThread(BridgeExecuteOnMainThreadFn);
+		if (g_bridgeDeferredCrxCommand)
+		{
+			WaitForBridgeCommandOutput(120000);
+			g_bridgeDeferredCrxCommand = false;
+			MyCaxaClearBridgeSelectionHandles();
+			MyCaxaSetBridgeHttpInvocation(false);
+		}
+		g_executeCtx.api = NULL;
+		g_executeCtx.objectIds.clear();
+	}
+	else
+	{
+		executed = RunHandlerOnMainThread(api->handler);
+	}
+
+	MyCaxaClearBridgeSelectionHandles();
+
+	if (!executed)
+	{
+		std::string fail = "{\"success\":false,\"message\":\"无法执行（";
+		JsonEscapeAppend(logLabel ? logLabel : api->action, fail);
+		fail += "）。请确认 CAXA 已打开图纸，并查看 TEMP 目录下 mycaxa-bridge.log\"}";
+		return fail;
+	}
+	const std::string output = WideToUtf8(g_commandOutput);
+	const bool selectionFailed =
+		output.find("未选择对象") != std::string::npos
+		|| output.find("无法根据 objectIds") != std::string::npos;
+	if (selectionFailed)
+	{
+		std::string fail = "{\"success\":false,\"message\":\"";
+		JsonEscapeAppend(output.empty() ? "未选择对象。" : output, fail);
+		fail += "\"";
+		if (!output.empty())
+		{
+			fail += ",\"output\":\"";
+			JsonEscapeAppend(output, fail);
+			fail += "\"";
+		}
+		fail += "}";
+		return fail;
+	}
+
+	std::string msg = "{\"success\":true,\"message\":\"";
+	if (!output.empty())
+		JsonEscapeAppend(output, msg);
+	else
+	{
+		msg += "已执行: ";
+		JsonEscapeAppend(api->action, msg);
+	}
+	msg += "\"";
+	if (!output.empty())
+	{
+		msg += ",\"output\":\"";
+		JsonEscapeAppend(output, msg);
+		msg += "\"";
+	}
+	msg += "}";
+	return msg;
 }
 
 static std::string HandleBridgeJson(const std::string& json)
@@ -511,48 +682,20 @@ static std::string HandleBridgeJson(const std::string& json)
 		return "{\"success\":true,\"message\":\"pong\"}";
 	if (action == "list_commands")
 		return BuildListCommandsJson();
+
+	const BridgeApiDef* api = FindApiByAction(action);
+	if (api)
+		return ExecuteBridgeApi(api, json, api->action);
+
 	if (action == "execute_command")
 	{
 		const std::string cmd = ExtractJsonString(json, "commandName");
 		if (cmd.empty())
 			return "{\"success\":false,\"message\":\"commandName 不能为空\"}";
-		const BridgeCommandDef* def = FindCommand(Utf8ToWide(cmd));
-		if (!def || !def->handler)
-			return "{\"success\":false,\"message\":\"未找到命令\"}";
-		MyCaxaClearCommandOutput();
-		MyCaxaBridgeTrace(_T("execute_command: %S interactive=%d"), cmd.c_str(), def->interactive ? 1 : 0);
-		bool executed = false;
-		if (def->interactive)
-			executed = RunNamedCaxaCommandInteractive(def->localizedName);
-		else
-		{
-			executed = RunHandlerOnMainThread(def->handler);
-		}
-		if (!executed)
-		{
-			std::string fail = "{\"success\":false,\"message\":\"无法执行命令（";
-			JsonEscapeAppend(cmd, fail);
-			fail += "）。请确认 CAXA 已打开图纸，并查看 TEMP 目录下 mycaxa-bridge.log\"}";
-			return fail;
-		}
-		const std::string output = WideToUtf8(g_commandOutput);
-		std::string msg = "{\"success\":true,\"message\":\"";
-		if (!output.empty())
-			JsonEscapeAppend(output, msg);
-		else
-		{
-			msg += "已执行命令: ";
-			JsonEscapeAppend(cmd, msg);
-		}
-		msg += "\"";
-		if (!output.empty())
-		{
-			msg += ",\"output\":\"";
-			JsonEscapeAppend(output, msg);
-			msg += "\"";
-		}
-		msg += "}";
-		return msg;
+		api = FindApiByLegacyName(Utf8ToWide(cmd));
+		if (!api)
+			return "{\"success\":false,\"message\":\"未找到命令或 API\"}";
+		return ExecuteBridgeApi(api, json, cmd.c_str());
 	}
 	return "{\"success\":false,\"message\":\"未知 action\"}";
 }

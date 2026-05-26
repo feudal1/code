@@ -24,6 +24,9 @@
     <ClCompile Include="LineClusterObb.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MyCaxaSelection.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="mycaxa.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
