@@ -24,8 +24,10 @@ static const TCHAR* kCenterLayerNames[] = {
 
 static int PromptUserSelection(const TCHAR* prompt, crx_name ss)
 {
-	int rt = crxedSSGet(_T("_I"), NULL, NULL, NULL, ss);
+	int rt = crxedSSGet(NULL, NULL, NULL, NULL, ss);
 	if (rt != RTNORM)
+		rt = crxedSSGet(_T("_I"), NULL, NULL, NULL, ss);
+	if (rt != RTNORM && prompt)
 		rt = crxedSSGet(prompt, NULL, NULL, NULL, ss);
 	return rt;
 }
@@ -184,12 +186,13 @@ void CmdCrossCenter()
 	}
 
 	crx_name ss;
-	const int rt = MyCaxaAcquireUserSelection(_T("\n选择要画中心线的圆: "), ss);
+	const int rt = MyCaxaHasBridgeSelectionHandles()
+		? MyCaxaAcquireUserSelection(_T("\n选择要画中心线的圆: "), ss)
+		: PromptUserSelection(_T("\n选择要画中心线的圆: "), ss);
 
 	if (rt != RTNORM)
 	{
-		if (!MyCaxaIsBridgeHttpInvocation())
-			MyCaxaCmdMsg(_T("\n未选择对象。"));
+		MyCaxaCmdMsg(_T("\n未选择对象。"));
 		return;
 	}
 
