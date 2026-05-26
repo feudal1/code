@@ -254,6 +254,7 @@
     <ClCompile Include="CaxaCommandBridge.cpp" />
     <ClCompile Include="CrxEntryPoint.cpp" />
     <ClCompile Include="LineClusterObb.cpp" />
+    <ClCompile Include="MyCaxaSelection.cpp" />
     <ClCompile Include="mycaxa.cpp" />
     <ClCompile Include="StdAfx.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>

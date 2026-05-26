@@ -938,6 +938,14 @@ namespace tools
         /// <summary>与 BOM 一同导出的模型截图子目录名（位于当前装配体文件所在文件夹下）。</summary>
         private const string BomThumbnailSubfolderName = "(缩略图)";
 
+        /// <summary>BOM 导出 Excel 缩略图嵌入最大像素宽/高（影响行高）。</summary>
+        private const int BomExcelThumbnailMaxWidthPx = 120;
+        private const int BomExcelThumbnailMaxHeightPx = 72;
+
+        /// <summary>BOM 导出 Excel 含缩略图数据行的行高上下限（磅）。</summary>
+        private const float BomExcelRowMinHeightPoints = 40f;
+        private const float BomExcelRowMaxHeightPoints = 72f;
+
         /// <summary>与装配体组件映射、缩略图查找共用：去掉实例前缀与末尾「-实例号」，与 BOM 零件名列对齐。</summary>
         private static string NormalizeComponentLeafNameForBomMatch(string? componentName2)
         {
@@ -3187,7 +3195,7 @@ namespace tools
             }
 
             string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
-            string excelpath = Path.Combine(assemblyDirectory, asmBase + "_层级.xlsx");
+            string excelpath = Path.Combine(assemblyDirectory, asmBase + "_喷漆.xlsx");
             bool bomExcelWriteOk = true;
             string containerName = GetAssemblyDisplayName(swModel, fullPath);
 
@@ -3599,8 +3607,6 @@ namespace tools
                 titleMerged.SetFont(titleFont);
 
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
-                const int maxThumbW = 120;
-                const int maxThumbH = 90;
                 int excelRow0 = -1;
                 string[] headers = { "缩略图", "零件号", "数量" };
 
@@ -3687,8 +3693,6 @@ namespace tools
                             row.DisplayName,
                             section.ThumbnailDirectory,
                             section.ThumbnailExportFallback,
-                            maxThumbW,
-                            maxThumbH,
                             otherThumbDirs);
                     }
                 }
@@ -3768,8 +3772,6 @@ namespace tools
                 titleMerged.SetFont(titleFont);
 
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
-                const int maxThumbW = 120;
-                const int maxThumbH = 90;
                 int excelRow0 = 0;
 
                 IRow rootTitleRow = sheet.CreateRow(excelRow0);
@@ -3812,9 +3814,7 @@ namespace tools
                         excelRow0,
                         row.DisplayName,
                         thumbnailDirectory,
-                        thumbnailExportFallback,
-                        maxThumbW,
-                        maxThumbH);
+                        thumbnailExportFallback);
                 }
 
                 using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
@@ -4530,8 +4530,6 @@ namespace tools
             string displayName,
             string? thumbnailDirectory,
             IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
-            int maxThumbW,
-            int maxThumbH,
             IReadOnlyList<string>? additionalThumbnailDirectories = null)
         {
             List<string> thumbSearchDirs = BuildHierarchicalThumbnailSearchDirectories(
@@ -4560,8 +4558,6 @@ namespace tools
                 thumbCol0: 0,
                 excelRow0,
                 imgPath,
-                maxThumbW,
-                maxThumbH,
                 $"层级 BOM 嵌入缩略图失败（{displayName}）");
         }
 
@@ -4696,8 +4692,6 @@ namespace tools
             string displayName,
             string? thumbnailDirectory,
             IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
-            int maxThumbW,
-            int maxThumbH,
             IReadOnlyList<string>? additionalThumbnailDirectories = null,
             bool regenerateThumbnailsOnEmbed = false)
         {
@@ -4754,8 +4748,6 @@ namespace tools
                 thumbCol0: 0,
                 excelRow0,
                 imgPath,
-                maxThumbW,
-                maxThumbH,
                 $"层级 BOM 嵌入缩略图失败（{displayName}）");
         }
 
@@ -4856,8 +4848,6 @@ namespace tools
 
                 string[] headers = { "缩略图", "零件号", "数量" };
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
-                const int maxThumbW = 120;
-                const int maxThumbH = 90;
                 int excelRow0 = -1;
 
                 foreach (HierarchicalBomExcelSection section in sections)
@@ -4902,8 +4892,6 @@ namespace tools
                         group.Header.PartName,
                         thumbnailDirectory,
                         thumbnailExportFallback,
-                        maxThumbW,
-                        maxThumbH,
                             additionalThumbnailDirectories,
                             regenerateThumbnailsOnEmbed);
 
@@ -4948,8 +4936,6 @@ namespace tools
                             child.PartName,
                             thumbnailDirectory,
                             thumbnailExportFallback,
-                            maxThumbW,
-                            maxThumbH,
                             additionalThumbnailDirectories,
                             regenerateThumbnailsOnEmbed);
                     }
@@ -5036,8 +5022,6 @@ namespace tools
                     hc.CellStyle = centered;
                 }
 
-                const int maxThumbW = 120;
-                const int maxThumbH = 90;
 
                 Dictionary<string, string>? thumbNormKeyToPath = null;
                 if (!string.IsNullOrWhiteSpace(thumbnailDirectory) && Directory.Exists(thumbnailDirectory))
@@ -5105,8 +5089,6 @@ namespace tools
                             thumbCol0: 0,
                             excelRow0,
                             imgPath!,
-                            maxThumbW,
-                            maxThumbH,
                             $"嵌入 BOM 行{bomRow} 缩略图失败");
                     }
                 }
@@ -5368,8 +5350,6 @@ namespace tools
                     drawing = sheet.CreateDrawingPatriarch();
                 }
 
-                const int maxThumbW = 120;
-                const int maxThumbH = 90;
 
                 foreach ((int excelRow0, string partName) in dataRows)
                 {
@@ -5389,8 +5369,6 @@ namespace tools
                         thumbCol0,
                         excelRow0,
                         imgPath,
-                        maxThumbW,
-                        maxThumbH,
                         $"嵌入图片失败 行{excelRow0}「{partName}」");
                 }
 
@@ -5859,13 +5837,16 @@ namespace tools
             int thumbCol0,
             int excelRow0,
             string imgPath,
-            int maxThumbW,
-            int maxThumbH,
             string failureLogPrefix)
         {
             try
             {
-                GetScaledThumbnailPixelSize(imgPath, maxThumbW, maxThumbH, out _, out int ph);
+                GetScaledThumbnailPixelSize(
+                    imgPath,
+                    BomExcelThumbnailMaxWidthPx,
+                    BomExcelThumbnailMaxHeightPx,
+                    out _,
+                    out int ph);
                 byte[] picBytes = File.ReadAllBytes(imgPath);
                 int picIdx = wb.AddPicture(picBytes, ResolveBomThumbnailPictureType(imgPath));
 
@@ -5877,7 +5858,9 @@ namespace tools
                     picture.Resize(1.0);
                 }
 
-                row.HeightInPoints = (float)Math.Min(96, Math.Max(54, ph * 72.0 / 96.0));
+                row.HeightInPoints = (float)Math.Min(
+                    BomExcelRowMaxHeightPoints,
+                    Math.Max(BomExcelRowMinHeightPoints, ph * 72.0 / 96.0));
                 return true;
             }
             catch (Exception ex)
