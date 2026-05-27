@@ -28,6 +28,11 @@ namespace SolidWorksAddinStudy
         public string IsDrawn { get; set; }
 
         /// <summary>
+        /// 与零件同目录的 <c>.slddrw</c> 是否存在（界面列「SLDDRW」；取值：有SLDDRW / 无SLDDRW）。
+        /// </summary>
+        public string HasSlddrw { get; set; }
+
+        /// <summary>
         /// 是否已导出展开 DWG（与 <c>exportdwg</c> 输出目录「钣金」或「{文件夹名}钣金」下「下料」一致；兼容旧版「展开」「{文件夹名}展开」）。
         /// </summary>
         public string Expanded { get; set; }
@@ -52,6 +57,7 @@ namespace SolidWorksAddinStudy
             PartType = string.Empty;
             Dimension = string.Empty;
             IsDrawn = "未出图"; // 默认值为未出图
+            HasSlddrw = "无SLDDRW";
             Expanded = "未展开";
             Quantity = string.Empty;
             PartPath = string.Empty;
@@ -61,7 +67,7 @@ namespace SolidWorksAddinStudy
         /// <summary>
         /// 带参数的构造函数
         /// </summary>
-        public PartStatusInfo(string partName, string partType, string dimension, string isDrawn, string quantity, string partPath = "", string expanded = "未展开", string checkError = "")
+        public PartStatusInfo(string partName, string partType, string dimension, string isDrawn, string quantity, string partPath = "", string expanded = "未展开", string checkError = "", string hasSlddrw = "无SLDDRW")
         {
             PartName = partName;
             PartType = partType;
@@ -69,6 +75,7 @@ namespace SolidWorksAddinStudy
             IsDrawn = isDrawn;
             Quantity = quantity;
             PartPath = partPath ?? string.Empty;
+            HasSlddrw = string.IsNullOrWhiteSpace(hasSlddrw) ? "无SLDDRW" : hasSlddrw;
             Expanded = string.IsNullOrWhiteSpace(expanded) ? "未展开" : expanded;
             CheckError = checkError ?? string.Empty;
         }

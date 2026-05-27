@@ -610,6 +610,39 @@ using SolidWorksAddinStudy.Services;
             swApp?.SendMsgToUser($"装配体工程图创建失败：{ex.Message}");
         }
     }
+
+    [SolidWorksAddinStudy.Command(1054, "生成焊接图", "新建焊接图：总装配体+顶层BOM，各一级子装配体+各自顶层BOM（不展开二级）", "asm_weld_drw", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void AsmWeldDrw()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            Asm_weld_drw.run(swApp, swModel);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"焊接图创建失败：{ex.Message}");
+            swApp?.SendMsgToUser($"焊接图创建失败：{ex.Message}");
+        }
+    }
     [SolidWorksAddinStudy.Command(1009, "装配体批量检查展开", "与零件出图状态同源：刷新 BOM 并按 body 板厚做 K 因子检查，错误写入「错误」列", "asm2check", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void Asm2check()
     {
@@ -2733,7 +2766,7 @@ using SolidWorksAddinStudy.Services;
     /// <summary>
     /// 装配体出图流程：与 HTTP 桥 <c>refresh_part_drawing_status</c> 同源（<see cref="PartDrawingStatusService"/>），不依赖任务窗格。
     /// </summary>
-    [SolidWorksAddinStudy.Command(1028, "刷新模型", "刷新 BOM 出图状态、方管 STEP 判定并同步装配体日志目录流程 XML", "refresh_model_and_workflow", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false)]
+    [SolidWorksAddinStudy.Command(1028, "刷新模型", "刷新 BOM 出图状态、方管 STEP 判定并同步 AppData 流程 XML", "refresh_model_and_workflow", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false)]
     private void ToolbarRefreshPartDrawingStatus()
     {
         try

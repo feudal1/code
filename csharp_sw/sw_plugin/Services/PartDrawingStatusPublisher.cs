@@ -113,7 +113,8 @@ namespace SolidWorksAddinStudy.Services
                                 row.Quantity ?? string.Empty,
                                 string.Empty,
                                 EffectiveExpanded(row),
-                                row.CheckError ?? string.Empty));
+                                row.CheckError ?? string.Empty,
+                                EffectiveHasSlddrw(row)));
                     }
 
                     return true;
@@ -148,6 +149,7 @@ namespace SolidWorksAddinStudy.Services
                             PartType = p.PartType ?? "",
                             Dimension = p.Dimension ?? "",
                             EngineeringDrawing = p.IsDrawn ?? "未出图",
+                            HasSlddrw = p.HasSlddrw ?? "无SLDDRW",
                             Expanded = p.Expanded ?? "未展开",
                             IsDrawnLegacy = null,
                             Quantity = p.Quantity ?? "",
@@ -517,6 +519,27 @@ namespace SolidWorksAddinStudy.Services
             return x.Length > 0 ? x : "未展开";
         }
 
+        private static string EffectiveHasSlddrw(PartDrawingStatusPartDto? row)
+        {
+            if (row == null)
+            {
+                return "无SLDDRW";
+            }
+
+            string x = (row.HasSlddrw ?? row.HasDrwLegacy ?? string.Empty).Trim();
+            if (x == "有DRW")
+            {
+                return "有SLDDRW";
+            }
+
+            if (x == "无DRW")
+            {
+                return "无SLDDRW";
+            }
+
+            return x.Length > 0 ? x : "无SLDDRW";
+        }
+
         private static string NormalizePartNameLoose(string name)
         {
             if (string.IsNullOrWhiteSpace(name))
@@ -576,6 +599,12 @@ namespace SolidWorksAddinStudy.Services
 
             [JsonProperty("engineeringDrawing")]
             public string EngineeringDrawing { get; set; } = "";
+
+            [JsonProperty("hasSlddrw")]
+            public string HasSlddrw { get; set; } = "";
+
+            [JsonProperty("hasDrw", NullValueHandling = NullValueHandling.Ignore)]
+            public string? HasDrwLegacy { get; set; }
 
             [JsonProperty("expanded")]
             public string Expanded { get; set; } = "";

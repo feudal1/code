@@ -9,7 +9,7 @@ using tools;
 namespace SolidWorksAddinStudy.Services
 {
     /// <summary>
-    /// BOM 刷新后：根据钣金出图与管件 STEP 文件，同步装配体「日志」目录下 work_projects.xml 中的流程字段。
+    /// BOM 刷新后：根据钣金出图与管件 STEP 文件，同步 AppData 中 work_projects.xml 的流程字段。
     /// </summary>
     public static class WorkflowProgressSync
     {
@@ -83,7 +83,17 @@ namespace SolidWorksAddinStudy.Services
                     Directory.CreateDirectory(logDir);
                 }
 
-                WorkProjectStore store = ReadOrCreateStore(xmlPath, assemblyPath);
+                string readPath = xmlPath;
+                if (!File.Exists(readPath)
+                    && WorkProjectStorePaths.TryResolveExistingWorkProjectsXmlPathForAssembly(
+                        assemblyPath,
+                        out string existing,
+                        out _))
+                {
+                    readPath = existing;
+                }
+
+                WorkProjectStore store = ReadOrCreateStore(readPath, assemblyPath);
                 if (store.Projects == null || store.Projects.Count == 0)
                 {
                     store.Projects = new List<WorkProjectItem>
