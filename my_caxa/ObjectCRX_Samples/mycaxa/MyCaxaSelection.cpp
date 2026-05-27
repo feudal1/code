@@ -22,6 +22,8 @@ static std::vector<std::wstring> g_bridgeSelectionHandles;
 
 static bool g_bridgeHttpInvoke = false;
 
+static bool g_bridgeAllowInteractivePick = false;
+
 
 
 void MyCaxaSetBridgeSelectionHandles(const std::vector<std::wstring>& handles)
@@ -69,6 +71,26 @@ bool MyCaxaIsBridgeHttpInvocation()
 {
 
 	return g_bridgeHttpInvoke;
+
+}
+
+
+
+void MyCaxaSetBridgeAllowInteractivePick(bool allow)
+
+{
+
+	g_bridgeAllowInteractivePick = allow;
+
+}
+
+
+
+bool MyCaxaIsBridgeAllowInteractivePick()
+
+{
+
+	return g_bridgeAllowInteractivePick;
 
 }
 
@@ -422,7 +444,7 @@ int MyCaxaAcquireUserSelection(const TCHAR* prompt, crx_name ss)
 
 
 
-	if (g_bridgeHttpInvoke)
+	if (g_bridgeHttpInvoke && !g_bridgeAllowInteractivePick)
 
 	{
 
@@ -441,6 +463,16 @@ int MyCaxaAcquireUserSelection(const TCHAR* prompt, crx_name ss)
 	if (prompt)
 
 		rt = crxedSSGet(prompt, NULL, NULL, NULL, ss);
+
+	MyCaxaBridgeTrace(
+
+		_T("MyCaxaAcquireUserSelection: rt=%d allowPick=%d bridge=%d"),
+
+		rt,
+
+		g_bridgeAllowInteractivePick ? 1 : 0,
+
+		g_bridgeHttpInvoke ? 1 : 0);
 
 	return rt;
 
