@@ -221,6 +221,9 @@ namespace SolidWorksAddinStudy
         [JsonProperty("engineeringDrawing")]
         public string EngineeringDrawing { get; set; } = "";
 
+        [JsonProperty("hasSlddrw")]
+        public string HasSlddrw { get; set; } = "";
+
         [JsonProperty("expanded")]
         public string Expanded { get; set; } = "";
 
@@ -324,6 +327,7 @@ namespace SolidWorksAddinStudy
                     PartType = p.PartType ?? "",
                     Dimension = p.Dimension ?? "",
                     EngineeringDrawing = p.IsDrawn ?? "",
+                    HasSlddrw = p.HasSlddrw ?? "无SLDDRW",
                     Expanded = p.Expanded ?? "",
                     Quantity = p.Quantity ?? "",
                     CheckError = p.CheckError ?? ""
@@ -404,6 +408,7 @@ namespace SolidWorksAddinStudy
                     PartType = p.PartType ?? "",
                     Dimension = p.Dimension ?? "",
                     EngineeringDrawing = p.IsDrawn ?? "",
+                    HasSlddrw = p.HasSlddrw ?? "无SLDDRW",
                     Expanded = p.Expanded ?? "",
                     Quantity = p.Quantity ?? "",
                     CheckError = p.CheckError ?? ""
@@ -1282,7 +1287,7 @@ namespace SolidWorksAddinStudy
                 new BridgeMcpToolInfo
                 {
                     Name = "refresh_model_and_workflow",
-                    Description = "与 refresh_part_drawing_status 相同：刷新出图并更新日志目录 work_projects.xml",
+                    Description = "与 refresh_part_drawing_status 相同：刷新出图并更新 AppData 中 work_projects.xml",
                     InputSchema = McpNoArgsSchema("")
                 });
             tools.Add(
@@ -1489,30 +1494,33 @@ namespace SolidWorksAddinStudy
         {
             try
             {
-                string primary = "";
-                if (WorkProjectStorePaths.TryGetBoundWorkProjectsXmlPath(out string boundXml))
+                string boundAsm = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? "";
+                if (!string.IsNullOrEmpty(boundAsm)
+                    && WorkProjectStorePaths.TryResolveExistingWorkProjectsXmlPathForAssembly(
+                        boundAsm,
+                        out string resolved,
+                        out bool fromLegacyAdjacent))
                 {
-                    primary = boundXml;
-                    if (File.Exists(primary))
-                    {
-                        string xml = File.ReadAllText(primary, Encoding.UTF8);
-                        return new BridgeResponse { Success = true, Message = "ok", WorkProjectsXml = xml };
-                    }
+                    string xml = File.ReadAllText(resolved, Encoding.UTF8);
+                    string msg = fromLegacyAdjacent
+                        ? "ok（旧版装配体旁「日志」，下次写入将迁移至 AppData）"
+                        : "ok";
+                    return new BridgeResponse { Success = true, Message = msg, WorkProjectsXml = xml };
                 }
 
                 string legacy = WorkProjectStorePaths.LegacyWorkProjectsXmlPath;
                 if (File.Exists(legacy))
                 {
                     string xml = File.ReadAllText(legacy, Encoding.UTF8);
-                    return new BridgeResponse { Success = true, Message = "ok（旧版 AppData，将迁移至装配体「日志」）", WorkProjectsXml = xml };
+                    return new BridgeResponse { Success = true, Message = "ok（旧版 AppData 根目录，将迁移至按装配体哈希存储）", WorkProjectsXml = xml };
                 }
 
                 return new BridgeResponse
                 {
                     Success = true,
-                    Message = string.IsNullOrEmpty(primary)
+                    Message = string.IsNullOrEmpty(boundAsm)
                         ? "本地尚无 work_projects.xml（请先绑定已保存的装配体）"
-                        : "装配体「日志」目录下尚无 work_projects.xml",
+                        : "AppData 下尚无该装配体的 work_projects.xml",
                     WorkProjectsXml = ""
                 };
             }
@@ -1555,12 +1563,12 @@ namespace SolidWorksAddinStudy
 
             if (string.IsNullOrEmpty(asmPath))
             {
-                return BridgeResponse.Fail("未指定装配体路径，无法写入装配体目录下的「日志」文件夹（请在流程中填写「项目装配体」路径）");
+                return BridgeResponse.Fail("未指定装配体路径，无法写入 AppData 流程缓存（请在流程中填写「项目装配体」路径）");
             }
 
             if (!WorkProjectStorePaths.TryGetWorkProjectsXmlPathForAssembly(asmPath, out string targetPath))
             {
-                return BridgeResponse.Fail("装配体路径无效，无法生成「日志」目录下的保存路径");
+                return BridgeResponse.Fail("装配体路径无效，无法生成 AppData 下的流程保存路径");
             }
 
             try

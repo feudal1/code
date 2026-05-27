@@ -185,7 +185,8 @@ namespace SolidWorksAddinStudy.Services
                     part.Quantity ?? string.Empty,
                     part.PartPath ?? string.Empty,
                     part.Expanded ?? "未展开",
-                    part.CheckError ?? string.Empty));
+                    part.CheckError ?? string.Empty,
+                    part.HasSlddrw ?? "无SLDDRW"));
 
                 disk.PartDrawnByName[part.PartName] = part.IsDrawn ?? "未出图";
             }
@@ -269,7 +270,8 @@ namespace SolidWorksAddinStudy.Services
                     p.Quantity ?? string.Empty,
                     p.PartPath ?? string.Empty,
                     p.Expanded ?? "未展开",
-                    p.CheckError ?? string.Empty));
+                    p.CheckError ?? string.Empty,
+                    p.HasSlddrw ?? "无SLDDRW"));
             }
 
             return cloned;

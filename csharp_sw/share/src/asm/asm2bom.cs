@@ -916,6 +916,8 @@ namespace tools
         private static readonly Dictionary<string, bool> _tubeTopologyMatchCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         /// <summary>任务窗格专用采集模式结束时，由 <see cref="CollectPartRowsForTaskPaneAsync"/> 读取。</summary>
         private static List<TaskPaneBomPartRow>? _lastTaskPaneCollection;
+        /// <summary>本次 BOM 遍历中检测到已有工程图 DWG 的零件名（不写 Excel 表「是否出图」列，仅供任务窗格/出图状态采集）。</summary>
+        private static Dictionary<string, string>? _bomPartDrawnDuringBuild;
 
         private static List<BomPartExportInfo> _lastBomParts = new List<BomPartExportInfo>();
         private static bool _hasGeneratedPartList = false;
@@ -923,14 +925,13 @@ namespace tools
         private static string? _lastBomAssemblyFullPath;
 
         /// <summary>
-        /// 删「说明」等列后，在零件号后依次插入列（钣金件导出时为「规格尺寸、表面积、类别、是否出图、总数」，否则为「规格尺寸、类别、是否出图、总数」）；标准模板「数量」列保留在表最右侧。列索引由 <see cref="ResolveBomColumnIndicesFromTitles"/> 按标题解析。
+        /// 删「说明」等列后，在零件号后依次插入列（钣金件导出时为「规格尺寸、表面积、类别、总数」，否则为「规格尺寸、类别、总数」）；标准模板「数量」列保留在表最右侧。列索引由 <see cref="ResolveBomColumnIndicesFromTitles"/> 按标题解析。
         /// </summary>
         private const int BomColPartName = 0;
-        /// <summary>无「单套数量」列时，数量读写在标准「数量」列，删说明/项目号并插入 4 列后典型为索引 5。</summary>
+        /// <summary>无「单套数量」列时，数量读写在标准「数量」列，删说明/项目号并插入自定义列后典型为索引 5。</summary>
         private const int BomColQty = 5;
         private const int BomColDimension = 1;
         private const int BomColCategory = 2;
-        private const int BomColDrawn = 3;
 
         /// <summary>横向扫描 BOM 表列标题时的上限（SolidWorks 返回无效列索引时会抛异常，用 continue 跳过而非 break）。</summary>
         private const int BomTableMaxColumnScan = 64;
@@ -1087,13 +1088,15 @@ namespace tools
             public readonly int Dimension;
             public readonly int Category;
             public readonly int Drawn;
+            /// <summary>表内存在「是否出图」/「工程图」列（旧表或手工模板）；新生成的 BOM 不再插入该列。</summary>
+            public readonly bool HasDrawnColumn;
             /// <summary>解析到「规格尺寸」列标题时为 true；未找到则不写入尺寸以免写到错误列。</summary>
             public readonly bool HasDimensionColumn;
             /// <summary>「表面积」列（仅钣金 BOM 插入）；未插入或未解析到标题时为 -1。</summary>
             public readonly int SurfaceArea;
             public readonly bool HasSurfaceAreaColumn;
 
-            public BomColumnIndices(int partName, int qty, int qtyFallbackRead, int dimension, int category, int drawn, bool hasDimensionColumn, int surfaceArea, bool hasSurfaceAreaColumn)
+            public BomColumnIndices(int partName, int qty, int qtyFallbackRead, int dimension, int category, int drawn, bool hasDrawnColumn, bool hasDimensionColumn, int surfaceArea, bool hasSurfaceAreaColumn)
             {
                 PartName = partName;
                 Qty = qty;
@@ -1101,10 +1104,32 @@ namespace tools
                 Dimension = dimension;
                 Category = category;
                 Drawn = drawn;
+                HasDrawnColumn = hasDrawnColumn;
                 HasDimensionColumn = hasDimensionColumn;
                 SurfaceArea = surfaceArea;
                 HasSurfaceAreaColumn = hasSurfaceAreaColumn;
             }
+        }
+
+        private static bool IsBomDrawnStatusColumnTitle(string n)
+        {
+            return string.Equals(n, "是否出图", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "工程图", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void MarkBomPartDrawnDuringBuild(string? partDisplayName)
+        {
+            if (string.IsNullOrWhiteSpace(partDisplayName))
+            {
+                return;
+            }
+
+            if (_bomPartDrawnDuringBuild == null)
+            {
+                _bomPartDrawnDuringBuild = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            _bomPartDrawnDuringBuild[partDisplayName.Trim()] = "已出图";
         }
 
         private static bool IsBomPartNameColumnTitle(string n)
@@ -1145,7 +1170,7 @@ namespace tools
                     if (string.Equals(n, "规格尺寸", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(n, "表面积", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(n, "类别", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(n, "是否出图", StringComparison.OrdinalIgnoreCase)
+                        || IsBomDrawnStatusColumnTitle(n)
                         || string.Equals(n, "总数", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
@@ -1199,14 +1224,14 @@ namespace tools
             return BomColQty;
         }
 
-        /// <summary>根据列标题解析零件名、数量、规格尺寸、类别、是否出图列索引；解析不到的项沿用删列后的默认索引。</summary>
+        /// <summary>根据列标题解析零件名、数量、规格尺寸、类别等列索引；解析不到的项沿用删列后的默认索引。</summary>
         private static BomColumnIndices ResolveBomColumnIndicesFromTitles(TableAnnotation table)
         {
             int part = BomColPartName;
             int qty = BomColQty;
             int dim = BomColDimension;
             int cat = BomColCategory;
-            int drawn = BomColDrawn;
+            int drawn = -1;
 
             int foundPart = -1;
             int foundQtyPerSet = -1;
@@ -1257,7 +1282,7 @@ namespace tools
                         foundCat = c;
                     }
 
-                    if (foundDrawn < 0 && string.Equals(n, "是否出图", StringComparison.OrdinalIgnoreCase))
+                    if (foundDrawn < 0 && IsBomDrawnStatusColumnTitle(n))
                     {
                         foundDrawn = c;
                     }
@@ -1314,7 +1339,8 @@ namespace tools
                 cat = foundCat;
             }
 
-            if (foundDrawn >= 0)
+            bool hasDrawnCol = foundDrawn >= 0;
+            if (hasDrawnCol)
             {
                 drawn = foundDrawn;
             }
@@ -1322,8 +1348,8 @@ namespace tools
             int surfaceAreaCol = foundSurfaceArea >= 0 ? foundSurfaceArea : -1;
             bool hasSurfaceAreaCol = foundSurfaceArea >= 0;
 
-            Console.WriteLine($"BOM 列索引（0 起始，按列标题解析）: 零件号={part}, 数量列={qty}{(qtyFallbackRead >= 0 ? $", 数量读数回退列={qtyFallbackRead}" : "")}, 规格尺寸={(hasDim ? dim.ToString() : "未找到")}, 表面积={(hasSurfaceAreaCol ? surfaceAreaCol.ToString() : "未找到")}, 类别={cat}, 是否出图={drawn}");
-            return new BomColumnIndices(part, qty, qtyFallbackRead, dim, cat, drawn, hasDim, surfaceAreaCol, hasSurfaceAreaCol);
+            Console.WriteLine($"BOM 列索引（0 起始，按列标题解析）: 零件号={part}, 数量列={qty}{(qtyFallbackRead >= 0 ? $", 数量读数回退列={qtyFallbackRead}" : "")}, 规格尺寸={(hasDim ? dim.ToString() : "未找到")}, 表面积={(hasSurfaceAreaCol ? surfaceAreaCol.ToString() : "未找到")}, 类别={cat}{(hasDrawnCol ? $", 出图状态列={drawn}" : "")}");
+            return new BomColumnIndices(part, qty, qtyFallbackRead, dim, cat, drawn, hasDrawnCol, hasDim, surfaceAreaCol, hasSurfaceAreaCol);
         }
 
         public static bool HasGeneratedPartList()
@@ -1584,18 +1610,17 @@ namespace tools
                 {
                     swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 1, "表面积", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                     swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 2, "类别", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
-                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 3, "是否出图", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
-                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 4, "总数", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 3, "总数", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                 }
                 else
                 {
                     swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 1, "类别", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
-                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 2, "是否出图", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
-                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 3, "总数", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 2, "总数", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                 }
 
                 PumpStaMessagesIfHosted();
 
+                _bomPartDrawnDuringBuild = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 BomColumnIndices bomCols = ResolveBomColumnIndicesFromTitles(swTableAnnotation);
                 var count = swTableAnnotation.RowCount;
    
@@ -1707,7 +1732,7 @@ namespace tools
          
                         if (dwgExists)
                         {
-                            swTableAnnotation.set_Text(i, bomCols.Drawn, "已出图");
+                            MarkBomPartDrawnDuringBuild(partname);
                         }
                         // 数量：写入标准「数量」列（解析得到的 qty）；若另有第二数量列则回退读数
                         string itemCountText = swTableAnnotation.get_Text(i, bomCols.Qty)?.Trim() ?? "";
@@ -1766,7 +1791,7 @@ namespace tools
                                             && DwgOutputPaths.ExportedDrawingDwgExists(modelPath, partDoc, assemblyDirectory))
                                         {
                                             dwgExists = true;
-                                            swTableAnnotation.set_Text(i, bomCols.Drawn, "已出图");
+                                            MarkBomPartDrawnDuringBuild(partname);
                                         }
                                     }
                                     catch (Exception dwgEx)
@@ -1889,7 +1914,7 @@ namespace tools
                                                 && DwgCacheContainsSheetMetalEntity(partname, entityRow.EntityName, dwgFileCache))
                                             {
                                                 dwgExists = true;
-                                                swTableAnnotation.set_Text(i, bomCols.Drawn, "已出图");
+                                                MarkBomPartDrawnDuringBuild(displayName);
                                             }
                                         }
                                     }
@@ -5143,7 +5168,11 @@ namespace tools
             considerCol(bomCols.QtyFallbackRead);
             considerCol(bomCols.Dimension);
             considerCol(bomCols.Category);
-            considerCol(bomCols.Drawn);
+            if (bomCols.HasDrawnColumn)
+            {
+                considerCol(bomCols.Drawn);
+            }
+
             considerCol(bomCols.SurfaceArea);
 
             int sampleMax = Math.Min(bomDataRowCount, 10);
@@ -7279,7 +7308,16 @@ namespace tools
                         ? (swTableAnnotation.get_Text(i, cols.Dimension)?.Trim() ?? "")
                         : string.Empty;
                     string partType = swTableAnnotation.get_Text(i, cols.Category)?.Trim() ?? "";
-                    string isDrawn = swTableAnnotation.get_Text(i, cols.Drawn)?.Trim() ?? "未出图";
+                    string isDrawn = "未出图";
+                    if (_bomPartDrawnDuringBuild != null
+                        && _bomPartDrawnDuringBuild.TryGetValue(partName, out string? drawnFromBuild))
+                    {
+                        isDrawn = drawnFromBuild;
+                    }
+                    else if (cols.HasDrawnColumn && cols.Drawn >= 0)
+                    {
+                        isDrawn = swTableAnnotation.get_Text(i, cols.Drawn)?.Trim() ?? "未出图";
+                    }
 
                     if (!string.IsNullOrEmpty(partName))
                     {

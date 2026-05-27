@@ -6,11 +6,13 @@ using System.Diagnostics;
 using SolidWorks.Interop.swconst;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Reflection;
 using tools;
 namespace SolidWorksAddinStudy
 {
     /// <summary>
-    /// 原右键菜单回调入口（<c>AddMenuPopupItem2</c> 已停用）；逻辑仍可由 TS 经 HTTP 桥按名称调用。
+    /// 实体右键菜单：图形区选中面/实体/组件时 <c>AddMenuPopupItem2</c> 回调；亦可由 TS 经 HTTP 桥按名称调用。
     /// </summary>
   public partial class AddinStudy 
 {
@@ -451,6 +453,21 @@ namespace SolidWorksAddinStudy
       public string mark_part_for_deletion()
       {
           return ExecuteContextMenuCommand("mark_part_for_deletion");
+      }
+
+      public string mark_painted_part_menu()
+      {
+          return ExecuteContextMenuCommand("mark_painted_part_menu");
+      }
+
+      public string delete_painted_part_menu()
+      {
+          return ExecuteContextMenuCommand("delete_painted_part_menu");
+      }
+
+      public string query_current_part_category_type()
+      {
+          return ExecuteContextMenuCommand("query_current_part_category_type");
       }
 
       /// <summary>
@@ -1120,6 +1137,70 @@ namespace SolidWorksAddinStudy
            }
        }
 
-       
+        /// <summary>
+        /// 注册所有 <see cref="CommandSource.ContextMenu"/> 命令到 SW 图形区右键菜单。
+        /// </summary>
+        public void PopupMenuInitialize()
+        {
+            try
+            {
+                if (swApp == null)
+                {
+                    Debug.WriteLine("SolidWorks 未初始化");
+                    return;
+                }
+
+                var type = GetType();
+                foreach (var method in _commandRegistry.Values)
+                {
+                    var attr = method.GetCustomAttribute<CommandAttribute>();
+                    if (attr == null || attr.Source != CommandSource.ContextMenu)
+                    {
+                        continue;
+                    }
+
+                    if (type.GetMethod(attr.LocalizedName, BindingFlags.Public | BindingFlags.Instance) == null)
+                    {
+                        Debug.WriteLine($"[实体右键菜单] 跳过 {attr.LocalizedName}：无 public 回调方法");
+                        continue;
+                    }
+
+                    RegisterContextMenuForCommonSelections(attr.Name, attr.LocalizedName, attr.DocumentTypes);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[实体右键菜单] 初始化失败：{ex.Message}");
+            }
+        }
+
+        private void RegisterContextMenuForCommonSelections(string menuText, string callbackName, int[] documentTypes)
+        {
+            int[] docTypes = documentTypes?.Where(t => t > 0).Distinct().ToArray() ?? Array.Empty<int>();
+            if (docTypes.Length == 0)
+            {
+                docTypes = new[]
+                {
+                    (int)swDocumentTypes_e.swDocPART,
+                    (int)swDocumentTypes_e.swDocASSEMBLY,
+                };
+            }
+
+            int[] selectTypes =
+            {
+                (int)swSelectType_e.swSelFACES,
+                (int)swSelectType_e.swSelSOLIDBODIES,
+                (int)swSelectType_e.swSelCOMPONENTS,
+            };
+
+            foreach (int docType in docTypes)
+            {
+                foreach (int selectType in selectTypes)
+                {
+                    swApp.AddMenuPopupItem2(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
+                }
+            }
+        }
+
     }
 }

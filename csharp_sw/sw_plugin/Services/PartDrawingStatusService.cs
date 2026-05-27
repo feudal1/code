@@ -107,6 +107,8 @@ namespace SolidWorksAddinStudy.Services
                     totalMs: expandDiskSw.ElapsedMilliseconds,
                     queueCount: partInfoList.Count);
 
+                PartDrawingDrwFileStatus.ApplyFromDisk(partInfoList);
+
                 PartDrawingStatusSanitizer.ClampDrawnWhenSiblingEngineeringDrawingMissing(partInfoList, asmDirForDwg, swApp);
 
                 if (runKFactorBatchCheck)
