@@ -23,7 +23,7 @@ namespace tools
                 fix_bends_kcheck.Run(swApp, swModel);
 
                 var partdoc = swModel;
-                string fullpath= swModel .GetPathName();
+                string fullpath = swModel.GetPathName();
                 string drwpath = Path.ChangeExtension(fullpath, ".slddrw");
                  
                  // 检查工程图文件是否已存在
@@ -31,7 +31,7 @@ namespace tools
                  {
                      Console.WriteLine($"工程图已存在，直接打开：{drwpath}");
                   swApp.OpenDoc(drwpath, (int)swDocumentTypes_e.swDocDRAWING);
-                    
+                  ReportPanelBendDimCheck(swApp, (ModelDoc2)swApp.ActiveDoc);
                   return;
                  }
                  
@@ -113,7 +113,7 @@ namespace tools
                swModel.EditRebuild3();
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");
- 
+              ReportPanelBendDimCheck(swApp, swModel);
 
                 }
             
@@ -123,6 +123,19 @@ namespace tools
             {
                 Console.WriteLine($"发生错误：{ex.Message}");
                 Console.WriteLine("提示：请确保 SolidWorks 正在运行。");
+            }
+        }
+
+        static void ReportPanelBendDimCheck(SldWorks swApp, ModelDoc2? drawingModel)
+        {
+            if (drawingModel == null)
+            {
+                return;
+            }
+
+            if (panel_bend_dim_check.TryGetPanelBendDimShangError(drawingModel, out string errorMessage))
+            {
+                panel_bend_dim_check.ReportError(swApp, errorMessage);
             }
         }
 

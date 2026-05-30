@@ -1265,8 +1265,9 @@ namespace tools
         }
 
         /// <summary>
-        /// 若组件名/文件名主体中含「本次修改前的方程数值」作为独立数字（如 500方管-1），则替换为新数值，
-        /// 并在<strong>已打开的装配体</strong>中通过 <see cref="ModelDocExtension.RenameDocument"/> 重命名（由 SW 维护引用，而非 SaveAs 另存）。
+        /// 改方程式后同步装配体组件名：优先用「修改前方程右侧值」匹配组件名中的独立数字并替换为新值；
+        /// 支持数值容差（597.5 与 597.50）；若组件名首位数字与 .sldprt 文件名首位数字一致，亦用新方程值替换（数对得上即改）。
+        /// 在<strong>已打开的装配体</strong>中通过 <see cref="ModelDocExtension.RenameDocument"/> 重命名。
         /// </summary>
         private static void TryRenamePartStemViaRenameDocument(
             SldWorks swApp,
@@ -1308,9 +1309,15 @@ namespace tools
                 }
 
                 string oldLeaf = ExtractLeafComponentNameFromComponentPath(comp.Name2 ?? "");
-                string newLeaf = ReplaceFirstStandaloneNumberOccurrence(oldLeaf, previousRhsNormalized, newRhsNormalized);
+                string newLeaf = TryBuildRenamedComponentLeaf(
+                    oldLeaf,
+                    partPath,
+                    previousRhsNormalized,
+                    newRhsNormalized);
                 if (string.Equals(newLeaf, oldLeaf, StringComparison.Ordinal))
                 {
+                    Debug.WriteLine(
+                        $"同步零件名跳过：组件名中未找到可替换数字（旧值={previousRhsNormalized}，新值={newRhsNormalized}，组件={oldLeaf}）");
                     return;
                 }
 
@@ -1529,8 +1536,163 @@ namespace tools
             return false;
         }
 
+        private static readonly Regex StandaloneNumberRegex = new Regex(
+            @"(?<!\d)(\d+(?:\.\d+)?)(?!\d)",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private static readonly Regex AxBxCSizeNameRegex = new Regex(
+            @"\d+(?:\.\d+)?\s*[xX×]\s*\d+",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
         /// <summary>
-        /// 将文本中第一次出现的「前后都不是数字」的 oldNum 替换为 newNum。
+        /// 按优先级尝试：精确字符串 → 数值匹配旧方程值 → 文件名与组件名首位数字一致时替换为首段数字。
+        /// </summary>
+        private static string TryBuildRenamedComponentLeaf(
+            string oldLeaf,
+            string partPath,
+            string previousRhsNormalized,
+            string newRhsNormalized)
+        {
+            if (string.IsNullOrEmpty(oldLeaf))
+            {
+                return oldLeaf;
+            }
+
+            string formattedNew = FormatValueForComponentName(newRhsNormalized);
+
+            string newLeaf = ReplaceFirstStandaloneNumberOccurrence(oldLeaf, previousRhsNormalized, formattedNew);
+            if (!string.Equals(newLeaf, oldLeaf, StringComparison.Ordinal))
+            {
+                Debug.WriteLine($"同步零件名：字符串匹配 {previousRhsNormalized} -> {formattedNew}");
+                return newLeaf;
+            }
+
+            newLeaf = ReplaceFirstStandaloneNumberOccurrenceNumeric(oldLeaf, previousRhsNormalized, formattedNew);
+            if (!string.Equals(newLeaf, oldLeaf, StringComparison.Ordinal))
+            {
+                Debug.WriteLine($"同步零件名：数值匹配旧方程值 {previousRhsNormalized} -> {formattedNew}");
+                return newLeaf;
+            }
+
+            newLeaf = TryReplaceLeadingNumberWhenFileStemAgrees(oldLeaf, partPath, formattedNew);
+            if (!string.Equals(newLeaf, oldLeaf, StringComparison.Ordinal))
+            {
+                Debug.WriteLine($"同步零件名：文件名与组件名首位数字一致 -> {formattedNew}");
+            }
+
+            return newLeaf;
+        }
+
+        private static bool ValuesMatchNumerically(string a, string b)
+        {
+            string na = NormalizeEquationValue(a);
+            string nb = NormalizeEquationValue(b);
+            if (string.Equals(na, nb, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return double.TryParse(na, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ad)
+                && double.TryParse(nb, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double bd)
+                && Math.Abs(ad - bd) < 1e-6;
+        }
+
+        private static bool LooksLikeAxBxCSizeName(string name)
+        {
+            return !string.IsNullOrEmpty(name) && AxBxCSizeNameRegex.IsMatch(name);
+        }
+
+        private static bool TryGetFirstStandaloneNumber(string text, out string numberToken, out int index)
+        {
+            numberToken = "";
+            index = -1;
+            if (string.IsNullOrEmpty(text))
+            {
+                return false;
+            }
+
+            Match m = StandaloneNumberRegex.Match(text);
+            if (!m.Success || m.Groups.Count < 2)
+            {
+                return false;
+            }
+
+            numberToken = m.Groups[1].Value;
+            index = m.Index;
+            return !string.IsNullOrEmpty(numberToken);
+        }
+
+        private static string FormatValueForComponentName(string value)
+        {
+            string v = NormalizeEquationValue(value);
+            if (double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d))
+            {
+                if (Math.Abs(d - Math.Round(d)) < 1e-9)
+                {
+                    return ((int)Math.Round(d)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+
+                return d.ToString("G", System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            return v;
+        }
+
+        /// <summary>
+        /// 组件名首位独立数字与磁盘 .sldprt 文件名（不含扩展名）首位数字一致时，用新方程值替换组件名中的该数字。
+        /// </summary>
+        private static string TryReplaceLeadingNumberWhenFileStemAgrees(
+            string oldLeaf,
+            string partPath,
+            string formattedNew)
+        {
+            if (string.IsNullOrEmpty(oldLeaf) || LooksLikeAxBxCSizeName(oldLeaf))
+            {
+                return oldLeaf;
+            }
+
+            string fileStem = Path.GetFileNameWithoutExtension(partPath ?? "");
+            if (string.IsNullOrEmpty(fileStem) || LooksLikeAxBxCSizeName(fileStem))
+            {
+                return oldLeaf;
+            }
+
+            if (!TryGetFirstStandaloneNumber(oldLeaf, out string leafNum, out int leafIndex)
+                || !TryGetFirstStandaloneNumber(fileStem, out string fileNum, out _)
+                || !ValuesMatchNumerically(leafNum, fileNum))
+            {
+                return oldLeaf;
+            }
+
+            return oldLeaf.Substring(0, leafIndex) + formattedNew + oldLeaf.Substring(leafIndex + leafNum.Length);
+        }
+
+        /// <summary>
+        /// 将文本中第一次出现的「前后都不是数字」且数值等于 oldNum 的独立数字替换为 newNum。
+        /// </summary>
+        private static string ReplaceFirstStandaloneNumberOccurrenceNumeric(string text, string oldNum, string newNum)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(oldNum))
+            {
+                return text;
+            }
+
+            Match m = StandaloneNumberRegex.Match(text);
+            while (m.Success)
+            {
+                if (m.Groups.Count >= 2 && ValuesMatchNumerically(m.Groups[1].Value, oldNum))
+                {
+                    return text.Substring(0, m.Index) + newNum + text.Substring(m.Index + m.Groups[1].Length);
+                }
+
+                m = m.NextMatch();
+            }
+
+            return text;
+        }
+
+        /// <summary>
+        /// 将文本中第一次出现的「前后都不是数字」的 oldNum 替换为 newNum（字面量匹配）。
         /// </summary>
         private static string ReplaceFirstStandaloneNumberOccurrence(string text, string oldNum, string newNum)
         {

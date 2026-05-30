@@ -82,6 +82,12 @@ namespace tools
                 Console.WriteLine("错误：当前工程图未找到引用模型。");
                 return string.Empty;
             }
+
+            if (panel_bend_dim_check.TryGetPanelBendDimShangError(swModel, out string panelBendDimError))
+            {
+                panel_bend_dim_check.ReportError(swApp, panelBendDimError);
+                return string.Empty;
+            }
             
             swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfOutputNoScale, 1); 
             
