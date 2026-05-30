@@ -260,7 +260,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1002, "导出展开", "导出展开", "exportdwg", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1002, "导出展开", "导出展开 DWG 并复制到剪贴板（可在资源管理器中粘贴）", "exportdwg", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
     private void exportdwg()
     {
         try
@@ -307,12 +307,48 @@ using SolidWorksAddinStudy.Services;
             checkk_factor.run(swApp, swModel);
             fix_bends_kcheck.Run(swApp, swModel);
             int exportedCount = exportdwg2_body.run(swModel, outputRootName, outputBaseOverride);
+
+            if (exportedCount <= 0)
+            {
+                if (PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot && outputBaseOverride == null)
+                {
+                    swApp.SendMsgToUser(
+                        "未绑定母装配体。展开 DWG 的输出根为当前零件所在目录，但本次未成功导出任何实体（请查看输出窗口或确认钣金展开）。");
+                }
+
+                return;
+            }
+
+            string? motherAsmNote = null;
             if (PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot && outputBaseOverride == null)
             {
-                swApp.SendMsgToUser(
-                    exportedCount > 0
-                        ? $"未绑定母装配体（请在零件出图状态页对已保存装配体执行批量导出）。本次已导出 {exportedCount} 个展开 DWG 到当前零件文件所在目录下的「{outputRootName}\\…」路径。"
-                        : "未绑定母装配体。展开 DWG 的输出根为当前零件所在目录，但本次未成功导出任何实体（请查看输出窗口或确认钣金展开）。");
+                motherAsmNote =
+                    $"未绑定母装配体（请在零件出图状态页对已保存装配体执行批量导出）。本次已导出到当前零件目录下的「{outputRootName}\\…」路径。";
+            }
+
+            if (!TryCopyFilePathsToClipboard(exportdwg2_body.LastExportedPaths, out string? clipboardError))
+            {
+                string msg = $"已导出 {exportedCount} 个展开 DWG，但复制到剪贴板失败：{clipboardError}";
+                if (!string.IsNullOrEmpty(motherAsmNote))
+                {
+                    msg += "\n\n" + motherAsmNote;
+                }
+
+                swApp.SendMsgToUser(msg);
+                return;
+            }
+
+            var names = exportdwg2_body.LastExportedPaths
+                .Select(Path.GetFileName)
+                .Where(n => !string.IsNullOrEmpty(n));
+            {
+                string msg = $"已导出 {exportedCount} 个展开 DWG 并复制到剪贴板:\n{string.Join("\n", names)}";
+                if (!string.IsNullOrEmpty(motherAsmNote))
+                {
+                    msg += "\n\n" + motherAsmNote;
+                }
+
+                swApp.SendMsgToUser(msg);
             }
 
 
@@ -643,6 +679,116 @@ using SolidWorksAddinStudy.Services;
             swApp?.SendMsgToUser($"焊接图创建失败：{ex.Message}");
         }
     }
+
+    [SolidWorksAddinStudy.Command(1056, "获取选中配合信息", "装配体中选中零件或子装配体：采集相关 Mate 配合（类型、距离/角度、对齐、实体、报错等）并输出 JSON", "get_selected_mate_info", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void GetSelectedAssemblyInfoCommand()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2? swModel = swApp.ActiveDoc as ModelDoc2;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开装配体文档");
+                return;
+            }
+
+            AssemblyMateRecord? record = GetSelectedAssemblyInfo.Collect(swModel, out string? errorMessage);
+            if (record == null)
+            {
+                swApp.SendMsgToUser(errorMessage ?? "获取配合信息失败");
+                return;
+            }
+
+            string json = GetSelectedAssemblyInfo.ToJson(record);
+            string summary = GetSelectedAssemblyInfo.FormatSummary(record);
+            Debug.WriteLine(summary);
+            Debug.WriteLine(json);
+            Console.WriteLine(summary);
+            Console.WriteLine(json);
+            swApp.SendMsgToUser(summary);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"获取选中配合信息失败：{ex.Message}");
+            swApp?.SendMsgToUser($"获取选中配合信息失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1055, "记录装配体拓扑", "采集装配体内零件名称与各零件 WL 拓扑面，写入拓扑库", "record_assembly_topology", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void RecordAssemblyTopology()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体");
+                return;
+            }
+
+            TopologyLabeler.Initialize();
+            AssemblyTopologyRecord? record = TopologyLabeler.RecordAssemblyTopology(
+                swApp,
+                swModel,
+                wlIterations: 1,
+                persistToDatabase: true);
+
+            if (record == null)
+            {
+                swApp.SendMsgToUser("装配体拓扑记录失败：请确认装配体已保存且含有已加载的零件");
+                return;
+            }
+
+            string partList = record.PartNames.Count > 0
+                ? string.Join("、", record.PartNames.Take(8))
+                : "（无）";
+            if (record.PartNames.Count > 8)
+            {
+                partList += $" 等共 {record.PartNames.Count} 个";
+            }
+
+            string msg =
+                $"已记录装配体「{record.AssemblyName}」：{record.PartNames.Count} 个零件，{record.TotalFaceCount} 个 WL 面。" +
+                System.Environment.NewLine +
+                $"零件：{partList}";
+            Debug.WriteLine(msg);
+            swApp.SendMsgToUser(msg);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"记录装配体拓扑失败：{ex.Message}");
+            swApp?.SendMsgToUser($"记录装配体拓扑失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1009, "装配体批量检查展开", "与零件出图状态同源：刷新 BOM 并按 body 板厚做 K 因子检查，错误写入「错误」列", "asm2check", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void Asm2check()
     {

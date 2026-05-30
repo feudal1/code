@@ -21,6 +21,9 @@ namespace tools
         private const double SubViewRowStepY = 0.055;
         private const double BomOffsetXScale = 0.0505;
         private const double BomOffsetYScale = 0.045;
+        // A4 横向 297×210 mm；TopRight 锚点时 X/Y 为表格右上角落点（图纸坐标，米）
+        private const double MainBomSheetAnchorX = 0.285;
+        private const double MainBomSheetAnchorY = 0.200;
 
         public static void run(SldWorks swApp, ModelDoc2 swModel)
         {
@@ -84,7 +87,14 @@ namespace tools
                 }
 
                 string mainConfig = swApp.GetActiveConfigurationName(asmPath);
-                InsertTopLevelBomForView(drwModel, drawingDoc, mainView, mainConfig);
+                InsertTopLevelBomForView(
+                    drwModel,
+                    drawingDoc,
+                    mainView,
+                    mainConfig,
+                    (int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_TopRight,
+                    MainBomSheetAnchorX,
+                    MainBomSheetAnchorY);
 
                 List<SubAssemblyViewTarget> subTargets = CollectUniqueTopLevelSubAssemblies((AssemblyDoc)swModel);
                 for (int i = 0; i < subTargets.Count; i++)
@@ -134,7 +144,7 @@ namespace tools
         {
             string? dir = Path.GetDirectoryName(assemblyPath);
             string baseName = Path.GetFileNameWithoutExtension(assemblyPath);
-            string fileName = baseName + "_焊接.slddrw";
+            string fileName = baseName + ".slddrw";
             return string.IsNullOrEmpty(dir) ? fileName : Path.Combine(dir, fileName);
         }
 
@@ -166,7 +176,10 @@ namespace tools
             ModelDoc2 drwModel,
             DrawingDoc drawingDoc,
             View view,
-            string configuration)
+            string configuration,
+            int bomAnchorType = (int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_BottomLeft,
+            double? bomAnchorX = null,
+            double? bomAnchorY = null)
         {
             string? bomTemplatePath = asm2bom.ResolveBomTableTemplatePath();
             if (string.IsNullOrEmpty(bomTemplatePath))
@@ -187,11 +200,13 @@ namespace tools
             }
 
             double scaleRatio = (double)activeView.ScaleDecimal;
+            double bomX = bomAnchorX ?? BomOffsetXScale * scaleRatio;
+            double bomY = bomAnchorY ?? BomOffsetYScale * scaleRatio;
             BomTableAnnotation? bomTable = activeView.InsertBomTable4(
                 false,
-                BomOffsetXScale * scaleRatio,
-                BomOffsetYScale * scaleRatio,
-                (int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_BottomLeft,
+                bomX,
+                bomY,
+                bomAnchorType,
                 TopLevelBomType,
                 configuration,
                 bomTemplatePath,
@@ -224,7 +239,7 @@ namespace tools
                 options.IgnoreMultiple = true;
                 options.InsertMagneticLine = true;
                 options.LeaderAttachmentToFaces = false;
-                options.Style = (int)swBalloonStyle_e.swBS_Circular;
+                options.Style = (int)swBalloonStyle_e.swBS_None;
                 options.Size = (int)swBalloonFit_e.swBF_Tightest;
                 options.UpperTextContent = (int)swBalloonTextContent_e.swBalloonTextFileName;
                 options.UpperText = string.Empty;

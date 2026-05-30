@@ -636,6 +636,63 @@ namespace tools
         }
 
         /// <summary>
+        /// 记录当前装配体：收集所含零件名称与各零件 WL 拓扑面，并写入拓扑库。
+        /// </summary>
+        /// <param name="swApp">SolidWorks 应用实例。</param>
+        /// <param name="assemblyModel">装配体文档；为 null 时使用活动文档。</param>
+        /// <param name="wlIterations">WL 迭代次数。</param>
+        /// <param name="persistToDatabase">为 true 时写入 assemblies / assembly_wl_faces 表。</param>
+        public static AssemblyTopologyRecord? RecordAssemblyTopology(
+            SldWorks swApp,
+            ModelDoc2? assemblyModel = null,
+            int wlIterations = 1,
+            bool persistToDatabase = true)
+        {
+            if (swApp == null)
+            {
+                Console.WriteLine("× 错误：SolidWorks 未初始化");
+                return null;
+            }
+
+            ModelDoc2? asm = assemblyModel ?? swApp.ActiveDoc as ModelDoc2;
+            if (asm == null)
+            {
+                Console.WriteLine("× 错误：没有打开的活动文档");
+                return null;
+            }
+
+            if (_database == null)
+            {
+                Initialize();
+            }
+
+            TopologyDatabase? db = persistToDatabase ? _database : null;
+            AssemblyTopologyRecord? record = AssemblyTopologyRecorder.CollectFromAssembly(
+                swApp,
+                asm,
+                wlIterations,
+                db);
+
+            if (record == null)
+            {
+                return null;
+            }
+
+            if (persistToDatabase && _database != null)
+            {
+                _database.UpsertAssemblyTopologyRecord(record);
+            }
+
+            Console.WriteLine("零件名称列表：");
+            foreach (string name in record.PartNames)
+            {
+                Console.WriteLine($"  - {name}");
+            }
+
+            return record;
+        }
+
+        /// <summary>
         /// 清空拓扑数据库
         /// </summary>
         public static void ClearDatabase(string mode = "all")
