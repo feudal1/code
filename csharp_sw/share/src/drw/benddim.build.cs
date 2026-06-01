@@ -196,14 +196,15 @@ namespace tools
             node.InnerFirstLevelFaces = innerArcFirstLevelFaces;
 
             // 4. 二级面：外圆柱一级面上与折弯轴平行的直线棱 → 邻面；遇圆柱/圆弧面则沿同向棱继续传递到下一平面（三级面当作二级面）
-            var secondLevelPairs = new List<(Face sourceFirstFace, Face secondFace)>();
+            var secondLevelPairs = new List<(Face sourceFirstFace, Face secondFace, Face? bridgeArcFace)>();
             int secondLevelParallelEdgeCount = 0;
             int secondLevelPropagatedThroughCylinder = 0;
 
             void TryAddSecondLevelPair(Face sourceFirstFace, Face adjacentFace)
             {
-                var resolved = ResolvePlaneSecondaryFaceThroughCylinder(sourceFirstFace, adjacentFace, axis);
-                if (resolved == null)
+                if (!TryResolvePlaneSecondaryFaceThroughCylinder(
+                        sourceFirstFace, adjacentFace, axis, out var resolved, out var bridgeArc) ||
+                    resolved == null)
                     return;
 
                 if (secondLevelPairs.Any(x =>
@@ -211,14 +212,14 @@ namespace tools
                         FacesAreGeometricallySamePlane(x.secondFace, resolved)))
                     return;
 
-                if (adjacentFace != resolved)
+                if (bridgeArc != null)
                     secondLevelPropagatedThroughCylinder++;
 
                 if (!secondLevelPairs.Any(x =>
                         x.sourceFirstFace == sourceFirstFace &&
                         (IsSameFace(x.secondFace, resolved) ||
                          FacesAreGeometricallySamePlane(x.secondFace, resolved))))
-                    secondLevelPairs.Add((sourceFirstFace, resolved));
+                    secondLevelPairs.Add((sourceFirstFace, resolved, bridgeArc));
             }
 
             foreach (var face in outerFirstLevelFaces)
@@ -251,7 +252,7 @@ namespace tools
                 Console.WriteLine("找到 " + secondLevelPairs.Count + " 个二级面（仅外圆柱一级面引出，面去重）");
 
             // 5. 二级面列表：同一平面只保留一条（面配对去重，不区分来源一级面重复）
-            var secondaryFaces = new List<(Face face, string level, Face sourceFirstFace)>();
+            var secondaryFaces = new List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>();
             foreach (var pair in secondLevelPairs)
             {
                 var sourceFirstFace = pair.sourceFirstFace;
@@ -259,7 +260,7 @@ namespace tools
                 if (secondaryFaces.Any(x =>
                         IsSameFace(x.face, face) || FacesAreGeometricallySamePlane(x.face, face)))
                     continue;
-                secondaryFaces.Add((face, "二级面", sourceFirstFace));
+                secondaryFaces.Add((face, "二级面", sourceFirstFace, pair.bridgeArcFace));
             }
             node.SecondaryFaces = secondaryFaces;
 
@@ -310,8 +311,8 @@ namespace tools
         }
 
         static int CompareSecondaryFaceForInnerArcPoint(
-            (Face face, string level, Face sourceFirstFace) a,
-            (Face face, string level, Face sourceFirstFace) b)
+            (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) a,
+            (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) b)
         {
             bool aPref = IsPreferredInnerArcToSecondaryArea(a.face);
             bool bPref = IsPreferredInnerArcToSecondaryArea(b.face);

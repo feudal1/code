@@ -97,11 +97,12 @@ namespace cad_tools
                 }
             }
 
-            double folderStartX = currentX;
+            double folderStartY = currentY;
+            double folderCurrentMaxX = currentX;
             double folderCurrentMaxY = currentY;
             
      
-            // 2. 递归处理所有子文件夹
+            // 2. 递归处理所有子文件夹（X 方向排列）
             var subDirectories = Directory.GetDirectories(folderPath);
             foreach (var subDir in subDirectories)
             {
@@ -109,69 +110,74 @@ namespace cad_tools
                 
                 var result = process_folder_recursive(
                     subDir,
-                    folderStartX,  // 每个子文件夹都从相同的 X 起始位置开始
-                    currentY,      // 从当前最大 Y 之后开始
+                    currentX,      // 从当前 X 位置开始
+                    folderStartY,  // 每个子文件夹都从相同的 Y 起始位置开始
                     partSpacing,
                     folderSpacing,
                     textHeight,
                     textOffsetY);
                 
-                // 更新全局最大 Y
+                if (result[0] > folderCurrentMaxX)
+                {
+                    folderCurrentMaxX = result[0];
+                }
                 if (result[1] > folderCurrentMaxY)
                 {
                     folderCurrentMaxY = result[1];
                 }
                 
-                // 下一个子文件夹需要从当前最大 Y + 间距开始
-                currentY = folderCurrentMaxY + folderSpacing;
+                // 下一个子文件夹从当前最大 X + 间距开始
+                currentX = folderCurrentMaxX + folderSpacing;
             }
             
-            // 1. 先处理当前文件夹中的 DWG 文件（如果有的话）
+            // 1. 先处理当前文件夹中的 DWG 文件（Y 方向排列）
             var dwgFiles = Directory.GetFiles(folderPath, "*.dwg");
             if (dwgFiles.Length > 0)
             {
                 Console.WriteLine($"\n处理文件夹：{Path.GetFileName(folderPath)} 中的 {dwgFiles.Length} 个 DWG 文件");
                 
-                double dwgCurrentX = currentX;
-                double dwgCurrentMaxY = currentY;
+                double dwgCurrentY = currentY;
+                double dwgCurrentMaxX = currentX;
                 
                 foreach (var dwgFile in dwgFiles)
                 {
-                    Console.WriteLine($"  插入文件：{Path.GetFileName(dwgFile)}, 位置=({dwgCurrentX:F2}, {currentY:F2})");
-                    var maxPoint = merge_dwg.run(dwgFile, dwgCurrentX, currentY, true);
+                    Console.WriteLine($"  插入文件：{Path.GetFileName(dwgFile)}, 位置=({currentX:F2}, {dwgCurrentY:F2})");
+                    var maxPoint = merge_dwg.run(dwgFile, currentX, dwgCurrentY, true);
                     
                     if (maxPoint != null)
                     {
                         double partMaxX = maxPoint[0];
                         double partMaxY = maxPoint[1];
                         
-                        if (partMaxY > dwgCurrentMaxY)
+                        if (partMaxX > dwgCurrentMaxX)
                         {
-                            dwgCurrentMaxY = partMaxY;
+                            dwgCurrentMaxX = partMaxX;
+                        }
+                        if (partMaxY > folderCurrentMaxY)
+                        {
+                            folderCurrentMaxY = partMaxY;
                         }
                         
-                        dwgCurrentX = partMaxX + partSpacing;
+                        dwgCurrentY = partMaxY + partSpacing;
                     }
                 }
                 
-                // 更新当前文件夹的最大 Y
-                if (dwgCurrentMaxY > folderCurrentMaxY)
+                if (dwgCurrentMaxX > folderCurrentMaxX)
                 {
-                    folderCurrentMaxY = dwgCurrentMaxY;
+                    folderCurrentMaxX = dwgCurrentMaxX;
                 }
                 
-                // 在 DWG 内容下方写入文件夹名称（仅当有 DWG 文件时）
-                double textX = currentX;
-                double textY = currentY + textOffsetY;
+                // 在 DWG 内容左侧写入文件夹名称（仅当有 DWG 文件时）
+                double textX = currentX + textOffsetY;
+                double textY = currentY;
                 add_text(Path.GetFileName(folderPath), new double[] { textX, textY, 0.0 }, textHeight);
                 
-                Console.WriteLine($"已绘制文件夹 {Path.GetFileName(folderPath)} 的 DWG 区域：X({currentX:F2} 到 {dwgCurrentX:F2}), Y({currentY:F2} 到 {dwgCurrentMaxY:F2})");
+                Console.WriteLine($"已绘制文件夹 {Path.GetFileName(folderPath)} 的 DWG 区域：X({currentX:F2} 到 {dwgCurrentMaxX:F2}), Y({currentY:F2} 到 {folderCurrentMaxY:F2})");
                 
-                // 如果有子文件夹，需要从新的 Y 位置开始
-                currentY = dwgCurrentMaxY + folderSpacing;
+                currentX = dwgCurrentMaxX + folderSpacing;
             }
 
-            return new double[] { folderStartX, folderCurrentMaxY };
+            return new double[] { folderCurrentMaxX, folderCurrentMaxY };
         }
 
         /// <summary>

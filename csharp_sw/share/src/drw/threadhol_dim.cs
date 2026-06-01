@@ -65,13 +65,39 @@ namespace tools
         public static void DimensionSelectedViewThreadHoles(ISldWorks swApp) => DimensionThreadHolesFromDrawingSelection(swApp);
 
         /// <summary>
+        /// 在指定工程图视图上标注螺纹/孔直径（无需预先选中视图）。零件图平板展开视图等自动化出图场景使用。
+        /// </summary>
+        public static void DimensionThreadHolesForDrawingView(ISldWorks swApp, View view, Component2? restrictComp = null)
+        {
+            if (view == null)
+            {
+                Console.WriteLine("[threadhol_dim] 视图为空");
+                return;
+            }
+
+            var swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                Console.WriteLine("[threadhol_dim] 没有活动文档");
+                return;
+            }
+
+            var refDoc = view.ReferencedDocument;
+            if (refDoc is not PartDoc partDoc)
+            {
+                Console.WriteLine("[threadhol_dim] 视图关联文档不是零件，无法标注螺纹孔。");
+                return;
+            }
+
+            DimensionThreadHolesCore(swApp, swModel, view, partDoc, restrictComp);
+        }
+
+        /// <summary>
         /// 在工程图中根据当前选择标注螺纹/孔直径：可选中「视图」或「零件/组件」（装配体图内点选零件）；亦支持通过面/边选择解析到零件实例。
         /// 螺纹特征由 <see cref="TargetFeatureTypeNames"/> / <see cref="MatchTypeNameContainsThread"/> 筛选；几何优先来自特征面（孔向导等），装饰螺纹则补充 <c>CosmeticThreadFeatureData.Edge</c>。
         /// </summary>
         public static void DimensionThreadHolesFromDrawingSelection(ISldWorks swApp)
         {
-            bool restoreInputDimValOnCreate = false;
-            bool prevInputDimValOnCreate = false;
             try
             {
                 var swModel = (ModelDoc2)swApp.ActiveDoc;
@@ -94,6 +120,25 @@ namespace tools
                     return;
                 }
 
+                DimensionThreadHolesCore(swApp, swModel, view, partDoc, restrictComp);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[threadhol_dim] 标注失败: {ex.Message}");
+            }
+        }
+
+        static void DimensionThreadHolesCore(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            View view,
+            PartDoc partDoc,
+            Component2? restrictComp)
+        {
+            bool restoreInputDimValOnCreate = false;
+            bool prevInputDimValOnCreate = false;
+            try
+            {
                 ApplyGlobalAnnotationTextHeight((ModelDoc2)partDoc);
 
                 prevInputDimValOnCreate = swApp.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate);
@@ -184,6 +229,10 @@ namespace tools
                 }
 
                 Console.WriteLine($"[threadhol_dim] 完成：成功 {ok}，失败 {fail}。");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[threadhol_dim] 标注失败: {ex.Message}");
             }
             finally
             {
