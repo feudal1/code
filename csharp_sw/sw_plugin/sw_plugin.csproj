@@ -59,6 +59,7 @@
     <Compile Include="..\share\src\nomal\**\*.cs" Link="share\src\nomal\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\share\src\asm\**\*.cs" Link="share\src\asm\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\share\src\drw\**\*.cs" Link="share\src\drw\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Remove="..\share\src\drw\benddim1.0\**\*.cs" />
     <Compile Include="..\share\src\modeldoc\**\*.cs" Link="share\src\modeldoc\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\share\src\part\**\*.cs" Link="share\src\part\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\share\src\train\**\*.cs" Link="share\src\train\%(RecursiveDir)%(Filename)%(Extension)" />
