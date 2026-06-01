@@ -73,6 +73,9 @@ namespace tools
         /// <summary>为 true 时：记录每次 SelectByRay 尝试的图纸/模型坐标，命令结束在视图草图上建点。</summary>
         public const bool BendDimDebugDrawSelectByRayPoints = false;
 
+        /// <summary>为 true 时：仅在视图草图标记与折弯轴不平行的棱中点（SelectByRay 锚点），不标顶点/平行棱/试射点。</summary>
+        public const bool BendDimDebugDrawNonParallelEdgeMidpoints = true;
+
         /// <summary>为 true 时：各折弯节点「一级—二级」及节点间配对面上的非公共棱中点投影到视图草图（仅调试；会进入视图草图建点）。</summary>
         public const bool BendDimDebugDrawFaceEdgeMidpoints = false;
 
@@ -87,6 +90,11 @@ namespace tools
 
         static readonly List<BendDimFaceEdgeMidpointProbe> _faceEdgeMidpointProbes =
             new List<BendDimFaceEdgeMidpointProbe>();
+
+        static readonly HashSet<Edge> _nonParallelEdgeMidpointAnchorEdges = new HashSet<Edge>(new ReferenceEqualityComparer<Edge>());
+
+        static readonly List<(double[] Model, string Label, string Context)> _nonParallelEdgeMidpointAnchors =
+            new List<(double[] Model, string Label, string Context)>();
 
         sealed class BendDimFaceEdgeMidpointProbe
         {
@@ -260,6 +268,9 @@ namespace tools
 
         static HashSet<int>? _placedMeasureValueBuckets;
 
+        /// <summary>本命令已尝试的节点间外一级—外一级面距（成功或失败），避免节点内三级面重复标同一跨距。</summary>
+        static List<(double distM, double areaAMm2, double areaBMm2)>? _interNodeAttemptedMeasures;
+
         /// <summary>内弧中点草图点 + 某二级面：与面无序对无关，同一节点上同一二级面只标一次，避免与一级—二级内弧路径重复。</summary>
         const string InnerArcPointSecondaryDedupeLevel = "内弧中点二级";
 
@@ -286,7 +297,9 @@ namespace tools
             public List<Face> OuterFirstLevelFaces = new List<Face>();
             /// <summary>内圆柱扫出且非外圆柱一级面（用于内弧一级面间标注）。</summary>
             public List<Face> InnerFirstLevelFaces = new List<Face>();
-            public List<(Face face, string level, Face sourceFirstFace)> SecondaryFaces = new List<(Face face, string level, Face sourceFirstFace)>();
+            /// <summary>三级作二级入库；<c>bridgeArcFace</c> 为路径上二级圆柱/圆弧面（判定三级台阶内外侧）。</summary>
+            public List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> SecondaryFaces =
+                new List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>();
             /// <summary>OneBend 折弯角（度），与 <see cref="OneBendFeatureData.BendAngle"/> 一致；未读到时为 NaN。</summary>
             public double BendAngleDeg = double.NaN;
         }
@@ -349,8 +362,10 @@ namespace tools
 
                 ResetBendDimVisibleEdgeDebugDumpCount();
                 ResetBendDimSelectByRayDebug();
+                ResetBendDimNonParallelEdgeMidpointDebug();
                 ResetBendDimFaceEdgeMidpointDebug();
                 _placedMeasureValueBuckets = new HashSet<int>();
+                _interNodeAttemptedMeasures = new List<(double distM, double areaAMm2, double areaBMm2)>();
                 PrepareViewPolylineCacheForBendDim(debugView);
                 ApplyGlobalAnnotationTextHeight(partModel);
                 ResolveCrossBendStepMinDistM(partModel);
@@ -477,6 +492,9 @@ namespace tools
 
                 if (BendDimDebugDrawSelectByRayPoints && swModel != null && debugView != null)
                     BendDimFlushSelectByRayDebugMarkers(swApp, swModel, debugView);
+
+                if (BendDimDebugDrawNonParallelEdgeMidpoints && swModel != null && debugView != null)
+                    BendDimFlushNonParallelEdgeMidpointMarkers(swApp, swModel, debugView);
 
                 if (swModel != null)
                     ExitDrawingSketchIfActive(swModel);

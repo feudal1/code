@@ -41,7 +41,7 @@ namespace SolidWorksAddinStudy
           CreateDrawingFromSelectedPartWithLegacyFlow();
       }
 
-      [SolidWorksAddinStudy.Command(2005, "新建工程图(新流程)", "为当前零件/装配体创建工程图并添加视图", "new_drw_cnc_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2006, "新建工程图(新流程)", "为当前零件/装配体创建工程图并添加视图", "new_drw_cnc_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, Source = CommandSource.ContextMenu)]
       private void NewDrwCncFromContextMenu()
       {
           CreateDrawingFromSelectedPartWithNewFlow();
@@ -285,7 +285,7 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("export_selected_to_step");
       }
 
-      [SolidWorksAddinStudy.Command(2002, "实体导出STEP", "导出当前选中实体为STEP", "export_selected_to_step", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2003, "实体导出STEP", "导出当前选中实体为STEP", "export_selected_to_step", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string ExportSelectedToStepCore()
       {
           try
@@ -358,7 +358,7 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("fix_bends_kcheck_menu");
       }
 
-      [SolidWorksAddinStudy.Command(2007, "实体修正折弯K", "默认可按板厚折弯扣除(Type4)，并按 K 检查规则修正折弯（按 body）", "fix_bends_kcheck_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2008, "实体修正折弯K", "默认可按板厚折弯扣除(Type4)，并按 K 检查规则修正折弯（按 body）", "fix_bends_kcheck_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string FixBendsKcheckFromContextMenu()
       {
           try
@@ -391,7 +391,7 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2003, "实体检查K因子", "检查当前选中实体的K因子", "check_k_factor", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2004, "实体检查K因子", "检查当前选中实体的K因子", "check_k_factor", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string CheckKFactorCore()
       {
           try
@@ -468,6 +468,11 @@ namespace SolidWorksAddinStudy
       public string query_current_part_category_type()
       {
           return ExecuteContextMenuCommand("query_current_part_category_type");
+      }
+
+      public string copy_current_sldprt_menu()
+      {
+          return ExecuteContextMenuCommand("copy_current_sldprt_menu");
       }
 
       /// <summary>
@@ -620,6 +625,147 @@ namespace SolidWorksAddinStudy
       }
 
       /// <summary>
+      /// 右键菜单：解析当前或选中组件对应的已保存 .sldprt 路径，不打开目标文档。
+      /// </summary>
+      private bool TryResolveSldprtPathFromContextSelection(out string filePath, out string errorMessage)
+      {
+          filePath = string.Empty;
+          errorMessage = null;
+
+          if (swApp == null)
+          {
+              errorMessage = "SolidWorks 未初始化";
+              return false;
+          }
+
+          var activeModel = (ModelDoc2)swApp.ActiveDoc;
+          if (activeModel == null)
+          {
+              swApp.SendMsgToUser("请先打开一个文档");
+              errorMessage = "没有打开的文档";
+              return false;
+          }
+
+          if (activeModel.GetType() == (int)swDocumentTypes_e.swDocPART)
+          {
+              filePath = activeModel.GetPathName()?.Trim() ?? string.Empty;
+              if (string.IsNullOrEmpty(filePath))
+              {
+                  swApp.SendMsgToUser("当前零件尚未保存，请先保存");
+                  errorMessage = "零件未保存";
+                  return false;
+              }
+
+              if (!filePath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+              {
+                  swApp.SendMsgToUser("当前文档不是 .sldprt 零件");
+                  errorMessage = "不是零件文件";
+                  return false;
+              }
+
+              return true;
+          }
+
+          if (activeModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+          {
+              swApp.SendMsgToUser("请在零件或装配体中选中目标零件（面/实体/组件）");
+              errorMessage = "文档类型不支持";
+              return false;
+          }
+
+          var swSelMgr = (SelectionMgr)activeModel.SelectionManager;
+          int n = swSelMgr.GetSelectedObjectCount2(-1);
+          if (n <= 0)
+          {
+              swApp.SendMsgToUser("请先在装配体中选中目标零件（面/实体/组件）");
+              errorMessage = "未选中有效对象";
+              return false;
+          }
+
+          for (int i = 1; i <= n; i++)
+          {
+              object selObj = swSelMgr.GetSelectedObject6(i, -1);
+              var comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
+              if (comp == null && selObj is Component2 directComp)
+              {
+                  comp = directComp;
+              }
+
+              if (comp != null && TryResolveSldprtPathFromComponent(comp, out filePath))
+              {
+                  return true;
+              }
+          }
+
+          swApp.SendMsgToUser("请选中已保存的零件(.sldprt)组件");
+          errorMessage = "未能从选中项解析到 .sldprt 路径";
+          return false;
+      }
+
+      private static bool TryResolveSldprtPathFromComponent(Component2 comp, out string filePath)
+      {
+          filePath = string.Empty;
+          if (comp == null)
+          {
+              return false;
+          }
+
+          filePath = comp.GetPathName()?.Trim() ?? string.Empty;
+          if (string.IsNullOrEmpty(filePath))
+          {
+              var loaded = comp.GetModelDoc2() as ModelDoc2;
+              filePath = loaded?.GetPathName()?.Trim() ?? string.Empty;
+          }
+
+          return !string.IsNullOrEmpty(filePath)
+              && filePath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+      }
+
+      [SolidWorksAddinStudy.Command(2012, "复制当前sldprt", "将当前或选中组件的零件复制为同目录 *_副本.sldprt 并放入剪贴板", "copy_current_sldprt_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string CopyCurrentSldprtFromContextMenu()
+      {
+          try
+          {
+              StartCancelableCommand();
+              if (!TryResolveSldprtPathFromContextSelection(out string sourcePath, out string err))
+              {
+                  if (!string.IsNullOrEmpty(err))
+                  {
+                      Debug.WriteLine($"复制当前sldprt失败：{err}");
+                  }
+
+                  return err ?? "复制失败";
+              }
+
+              if (!File.Exists(sourcePath))
+              {
+                  string msg = $"源文件不存在: {sourcePath}";
+                  swApp?.SendMsgToUser(msg);
+                  return msg;
+              }
+
+              string resultMsg = null;
+              CopySldprtAsDuplicateToClipboard(sourcePath, msg =>
+              {
+                  resultMsg = msg;
+                  swApp?.SendMsgToUser(msg);
+              });
+              return resultMsg ?? "复制失败";
+          }
+          catch (OperationCanceledException)
+          {
+              swApp?.SendMsgToUser("命令已中止");
+              return "命令已中止";
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"右键复制当前sldprt失败：{ex.Message}");
+              swApp?.SendMsgToUser($"复制当前sldprt失败：{ex.Message}");
+              return $"复制当前sldprt失败：{ex.Message}";
+          }
+      }
+
+      /// <summary>
       /// 右键菜单：从选中组件读取磁盘路径与文档名，不打开目标 sldprt/sldasm。
       /// </summary>
       private bool TryResolvePaintTargetPathFromContextSelection(out string filePath, out string errorMessage)
@@ -759,7 +905,7 @@ namespace SolidWorksAddinStudy
           return PaintedPartVectorStore.TryDeleteByFilePath(filePath, out message);
       }
 
-      [SolidWorksAddinStudy.Command(2010, "标注为喷漆件", "按选中组件路径与文档名写入喷漆件向量库（不打开目标文档）", "mark_painted_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2002, "标注为喷漆件", "按选中组件路径与文档名写入喷漆件向量库（不打开目标文档）", "mark_painted_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string MarkPaintedPartMenuCore()
       {
           try
@@ -805,7 +951,7 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2006, "标注为方管", "将当前选中对象对应零件标注为方管（用于拓扑识别）", "mark_square_tube", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2007, "标注为方管", "将当前选中对象对应零件标注为方管（用于拓扑识别）", "mark_square_tube", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string MarkSquareTubeCore()
       {
           try
@@ -844,7 +990,7 @@ namespace SolidWorksAddinStudy
       /// <summary>
       /// 与 HTTP 桥 <c>QueryCurrentPartCategoryTypeBridge</c> 同源逻辑；注册后可通过 <c>list_commands</c> / <c>execute_command</c>（commandName=<c>query_current_part_category_type</c>）执行。返回与 BOM「类别」列一致的分类及可选拓扑库用户标注。
       /// </summary>
-      [SolidWorksAddinStudy.Command(2009, "查询零件类别", "与 BOM「类别」列一致（钣金件/管件/其他等）；并提示拓扑库用户标注。零件窗口用活动文档，装配体须选中零件上的对象", "query_current_part_category_type", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2010, "查询零件类别", "与 BOM「类别」列一致（钣金件/管件/其他等）；并提示拓扑库用户标注。零件窗口用活动文档，装配体须选中零件上的对象", "query_current_part_category_type", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string QueryCurrentPartCategoryTypeCommand()
       {
           try
@@ -876,7 +1022,7 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2008, "从拓扑库删除零件", "删除拓扑库中当前零件及其 bodies、WL 结果与用户标注（级联）", "mark_part_for_deletion", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2009, "从拓扑库删除零件", "删除拓扑库中当前零件及其 bodies、WL 结果与用户标注（级联）", "mark_part_for_deletion", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string MarkPartForDeletionCore()
       {
           try
@@ -899,7 +1045,7 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2004, "实体修改方程式", "修改当前选中对象相关零件的方程式", "modify_equations", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2005, "实体修改方程式", "修改当前选中对象相关零件的方程式", "modify_equations", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string ModifyEquationsCore()
       {
           try
@@ -1151,13 +1297,16 @@ namespace SolidWorksAddinStudy
                 }
 
                 var type = GetType();
-                foreach (var method in _commandRegistry.Values)
+                var contextMenuMethods = _commandRegistry.Values
+                    .Select(method => new { Method = method, Attr = method.GetCustomAttribute<CommandAttribute>() })
+                    .Where(x => x.Attr != null && x.Attr.Source == CommandSource.ContextMenu)
+                    .OrderBy(x => x.Attr!.Id)
+                    .ToList();
+
+                foreach (var entry in contextMenuMethods)
                 {
-                    var attr = method.GetCustomAttribute<CommandAttribute>();
-                    if (attr == null || attr.Source != CommandSource.ContextMenu)
-                    {
-                        continue;
-                    }
+                    var attr = entry.Attr!;
+                    var method = entry.Method;
 
                     if (type.GetMethod(attr.LocalizedName, BindingFlags.Public | BindingFlags.Instance) == null)
                     {

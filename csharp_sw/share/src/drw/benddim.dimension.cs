@@ -13,6 +13,11 @@ namespace tools
 {
     public partial class benddim
     {
+        /// <summary>节点间：拾取成功后直接保留 SW 测量值，不按 BREP 面距/棱中点距复核丢弃。</summary>
+        static bool BendDimIsInterNodeDirectPlaceLogTag(string logTag) =>
+            !string.IsNullOrEmpty(logTag) &&
+            logTag.StartsWith("节点间", StringComparison.Ordinal);
+
         static bool FinalizeCreatedDimension(
             ModelDoc2 drawingDoc,
             DisplayDimension? added,
@@ -29,6 +34,23 @@ namespace tools
             {
                 failReason = "AddDimension2返回空";
                 return false;
+            }
+
+            if (BendDimIsInterNodeDirectPlaceLogTag(logTag))
+            {
+                if (registerUniqueMeasure &&
+                    TryGetDisplayDimensionSystemValueM(added, out var interMeasuredM) &&
+                    !TryRegisterUniqueMeasureValue(interMeasuredM, out failReason))
+                {
+                    TryRevertErroneousDimension(drawingDoc, added);
+                    Console.WriteLine(
+                        $"[benddim {logTag}] 已丢弃: {failReason}" +
+                        "（撤销失败，图面可能仍残留该尺寸）");
+                    return false;
+                }
+
+                LogCreatedDisplayDimension(added, logTag, leaderSheetX, leaderSheetY);
+                return true;
             }
 
             if (TryGetDisplayDimensionSystemValueM(added, out var measuredM))
@@ -154,6 +176,12 @@ namespace tools
         static void ResetBendDimSelectByRayDebug()
         {
             _selectByRayProbes.Clear();
+        }
+
+        static void ResetBendDimNonParallelEdgeMidpointDebug()
+        {
+            _nonParallelEdgeMidpointAnchorEdges.Clear();
+            _nonParallelEdgeMidpointAnchors.Clear();
         }
 
         static void ResetBendDimFaceEdgeMidpointDebug()
@@ -630,6 +658,184 @@ namespace tools
             catch (Exception ex)
             {
                 Console.WriteLine($"[benddim 棱中点调试] 建点异常: {ex.Message}");
+            }
+            finally
+            {
+                ExitDrawingSketchIfActive(swModel);
+            }
+        }
+
+        /// <summary>记录与折弯轴不平行的棱中点（SelectByRay 锚点），命令结束在视图草图建点。</summary>
+        static void BendDimRecordNonParallelEdgeMidpointAnchor(
+            ISldWorks? swApp,
+            View? view,
+            Edge edge,
+            Face hostFace,
+            string sideLabel,
+            string context,
+            double[]? bendAxis)
+        {
+            if (!BendDimDebugDrawNonParallelEdgeMidpoints || edge == null || hostFace == null)
+                return;
+            if (bendAxis != null && IsEdgeParallelToBendAxis(edge, bendAxis))
+                return;
+            if (!EdgeIsAdjacentToFace(edge, hostFace))
+                return;
+            if (!_nonParallelEdgeMidpointAnchorEdges.Add(edge))
+                return;
+            if (!TryGetEdgeMidpointModel(edge, out var mid) || mid == null)
+                return;
+
+            string lenTag = "";
+            if (TryGetEdgeLineEndpointsModel(edge, out _, out _, out var len))
+                lenTag = $"·L{len * 1000:F0}mm";
+            _nonParallelEdgeMidpointAnchors.Add((
+                new[] { mid[0], mid[1], mid[2] },
+                $"{sideLabel}·⊥折弯轴棱中点{lenTag}",
+                context));
+        }
+
+        /// <summary>该折弯所有外圆柱一级面：与折弯轴不平行的直线棱中点（调试建点）。</summary>
+        static int BendDimRecordBendNodeOuterFirstNonParallelEdgeMidpoints(
+            ISldWorks swApp,
+            View view,
+            BendNode? node,
+            int nodeIndex,
+            string pairContext)
+        {
+            if (!BendDimDebugDrawNonParallelEdgeMidpoints || node?.OuterFirstLevelFaces == null)
+                return 0;
+
+            int added = 0;
+            string bendName = node.BendFeature?.Name ?? $"#{nodeIndex}";
+            string ctx = $"{pairContext}·{bendName}";
+            var axis = node.Axis;
+
+            foreach (var f in node.OuterFirstLevelFaces)
+            {
+                if (f == null)
+                    continue;
+                double areaMm2 = f.GetArea() * 1000000;
+                string faceTag = $"外一级{areaMm2:F0}mm²";
+
+                foreach (Edge e in (object[])f.GetEdges())
+                {
+                    if (e == null)
+                        continue;
+                    var curve = (Curve)e.GetCurve();
+                    if (curve == null || !curve.IsLine())
+                        continue;
+                    if (axis != null && IsEdgeParallelToBendAxis(e, axis))
+                        continue;
+
+                    int before = _nonParallelEdgeMidpointAnchors.Count;
+                    BendDimRecordNonParallelEdgeMidpointAnchor(
+                        swApp, view, e, f, $"{bendName}·{faceTag}", ctx, axis);
+                    if (_nonParallelEdgeMidpointAnchors.Count > before)
+                        added++;
+                }
+            }
+
+            return added;
+        }
+
+        static void BendDimRecordInterNodeNonParallelEdgeMidpoints(
+            ISldWorks swApp,
+            View view,
+            BendNode? bendNodeA,
+            BendNode? bendNodeB,
+            int nodeIndexA,
+            int nodeIndexB,
+            double expectedDistM,
+            string context,
+            List<Edge> candA,
+            List<Edge> candB)
+        {
+            if (!BendDimDebugDrawNonParallelEdgeMidpoints)
+                return;
+
+            string pairCtx = $"{context}·面距{expectedDistM * 1000:F1}mm";
+            int nA = BendDimRecordBendNodeOuterFirstNonParallelEdgeMidpoints(
+                swApp, view, bendNodeA, nodeIndexA, pairCtx);
+            int nB = BendDimRecordBendNodeOuterFirstNonParallelEdgeMidpoints(
+                swApp, view, bendNodeB, nodeIndexB, pairCtx);
+
+            Console.WriteLine(
+                $"[benddim ⊥棱中点] {context} · 外一级面⊥轴棱中点 折弯A={nA} 折弯B={nB} 条" +
+                $"（节点间候选 A={candA.Count} B={candB.Count}）");
+        }
+
+        /// <summary>命令结束：在视图草图仅为已记录的 ⊥ 棱中点建点。</summary>
+        static void BendDimFlushNonParallelEdgeMidpointMarkers(ISldWorks swApp, ModelDoc2 swModel, View view)
+        {
+            if (_nonParallelEdgeMidpointAnchors.Count == 0)
+            {
+                Console.WriteLine("[benddim ⊥棱中点] 本次无 ⊥折弯轴棱中点记录");
+                return;
+            }
+
+            Console.WriteLine(
+                $"[benddim ⊥棱中点] 共 {_nonParallelEdgeMidpointAnchors.Count} 个（与折弯轴不平行的棱中点，即 SelectByRay 锚点）：");
+            for (int i = 0; i < _nonParallelEdgeMidpointAnchors.Count; i++)
+            {
+                var p = _nonParallelEdgeMidpointAnchors[i];
+                string sheet = double.IsNaN(p.Model[0])
+                    ? "—"
+                    : TryModelPointToSheetXY(swApp, view, p.Model, out var sx, out var sy)
+                        ? $"图纸XY({sx * 1000:F2},{sy * 1000:F2})"
+                        : "—";
+                Console.WriteLine(
+                    $"  [#{i + 1}] {p.Label} · {p.Context} · 模型mm({p.Model[0] * 1000:F1},{p.Model[1] * 1000:F1},{p.Model[2] * 1000:F1}) · {sheet}");
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                Console.WriteLine("[benddim ⊥棱中点] 当前文档非工程图，跳过草图建点");
+                return;
+            }
+
+            var drawingDoc = (DrawingDoc)swModel;
+            ExitDrawingSketchIfActive(swModel);
+            swModel.ClearSelection2(true);
+            int created = 0;
+            try
+            {
+                drawingDoc.ActivateView(view.Name);
+                if (view.GetSketch() == null)
+                {
+                    Console.WriteLine("[benddim ⊥棱中点] view.GetSketch() 为空");
+                    return;
+                }
+
+                swModel.SketchManager.AddToDB = true;
+                swModel.SketchManager.DisplayWhenAdded = true;
+                foreach (var (model, _, _) in _nonParallelEdgeMidpointAnchors)
+                {
+                    if (!TryModelPointToDrawingViewSketchLocal(swApp, view, swModel, model, out var sk, out _))
+                        continue;
+                    try
+                    {
+                        if (swModel.SketchManager.CreatePoint(sk[0], sk[1], sk[2]) != null)
+                            created++;
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
+                }
+
+                swModel.SketchManager.AddToDB = false;
+                try
+                {
+                    swModel.SketchManager.InsertSketch(false);
+                }
+                catch
+                {
+                    // ignored
+                }
+
+                Console.WriteLine(
+                    $"[benddim ⊥棱中点] 已在视图「{view.Name}」草图创建 {created}/{_nonParallelEdgeMidpointAnchors.Count} 个点");
             }
             finally
             {
@@ -1340,7 +1546,10 @@ namespace tools
             }
 
             bool isStepOrCross = innerFirstToSecondaryPair || innerInnerFirstLevelPair;
-            bool preferSpanEdge = expectedDistM >= InterNodeLargeSpanPreferDistM && !isStepOrCross;
+            bool preferSpanEdge = !isStepOrCross && (
+                (interNodeOuterFirstPair &&
+                 (expectedDistM >= InterNodeSpanPreferMinM || IsStepBandDistanceM(expectedDistM))) ||
+                expectedDistM >= InterNodeLargeSpanPreferDistM);
             vis1List = FilterAndOrderVisibleEdgesForPairDimension(
                 swApp, view, vis1List, expectedDistM, allowEdgeOnInView, isStepOrCross, preferSpanEdge, bendAxisForFaceDist);
             vis2List = FilterAndOrderVisibleEdgesForPairDimension(
@@ -1398,8 +1607,9 @@ namespace tools
 
                 foreach (var (visEdge1, visEdge2, midSep, sepErr) in visPairs)
                 {
-                    if (!IsVisibleEdgePairGeometricallyPlausible(
-                            visEdge1, visEdge2, midSep, expectedDistM, out var geomReject))
+                    if (!interNodeOuterFirstPair &&
+                        !IsVisibleEdgePairGeometricallyPlausible(
+                            visEdge1, visEdge2, midSep, expectedDistM, out _))
                         continue;
 
                     if (!TryGetEdgeDrawingAnchorModel(swApp, view, visEdge1, out var mid1) || mid1 == null ||
@@ -1425,9 +1635,12 @@ namespace tools
                         continue;
                     }
 
+                    string visLogTag = interNodeOuterFirstPair
+                        ? $"节点间·边—边可见×可见 中点距{midSep * 1000:F1}mm"
+                        : $"边—边 可见×可见 中点距{midSep * 1000:F1}mm";
                     if (FinalizeCreatedDimension(
                             swModel, added, expectedDistM,
-                            $"边—边 可见×可见 中点距{midSep * 1000:F1}mm",
+                            visLogTag,
                             x, y, out var visFail, anchorSeparationM: midSep,
                             registerUniqueMeasure: !skipGlobalMeasureDedup))
                     {
@@ -1440,8 +1653,6 @@ namespace tools
 
                     swModel.ClearSelection2(true);
                     lastVisFail = visFail;
-                    if (visFail != null && visFail.Contains("测量") && visFail.Contains("不符"))
-                        break;
                 }
 
                 if (pairAttempts > 0)
@@ -1458,9 +1669,10 @@ namespace tools
 
             if (allowHiddenPrimaryEdgeSketchFallback)
             {
+                string interHiddenVisLogTag = interNodeOuterFirstPair ? "节点间·面约束点—边" : "面约束点—边";
                 if (vis1List.Count == 0 && vis2List.Count > 0 &&
                     TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
-                        swApp, swModel, view, planeA, edgeCandidates1, planeB, vis2List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist))
+                        swApp, swModel, view, planeA, edgeCandidates1, planeB, vis2List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist, interHiddenVisLogTag))
                 {
                     usedHiddenEdgeSketchFallback = true;
                     failReason = "";
@@ -1470,7 +1682,7 @@ namespace tools
 
                 if (vis2List.Count == 0 && vis1List.Count > 0 &&
                     TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
-                        swApp, swModel, view, planeB, edgeCandidates2, planeA, vis1List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist))
+                        swApp, swModel, view, planeB, edgeCandidates2, planeA, vis1List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist, interHiddenVisLogTag))
                 {
                     usedHiddenEdgeSketchFallback = true;
                     failReason = "";
@@ -1480,7 +1692,8 @@ namespace tools
 
                 if (vis1List.Count == 0 && vis2List.Count == 0 &&
                     TryAddHiddenEdgesMidpointsPointToPointDimension(
-                        swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM, ref textStaggerM, out failReason, skipGlobalMeasureDedup, bendAxisForFaceDist))
+                        swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM, ref textStaggerM, out failReason, skipGlobalMeasureDedup, bendAxisForFaceDist,
+                        logTag: interNodeOuterFirstPair ? "节点间·外一级⊥棱中点SelectByRay" : "面约束棱—棱"))
                 {
                     usedHiddenEdgeSketchFallback = true;
                     failReason = "";
@@ -1492,7 +1705,8 @@ namespace tools
                 if (vis1List.Count == 0 || vis2List.Count == 0)
                 {
                     if (TryAddHiddenEdgesMidpointsPointToPointDimension(
-                            swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM, ref textStaggerM, out failReason, skipGlobalMeasureDedup, bendAxisForFaceDist))
+                            swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM, ref textStaggerM, out failReason, skipGlobalMeasureDedup, bendAxisForFaceDist,
+                            logTag: interNodeOuterFirstPair ? "节点间·外一级⊥棱中点SelectByRay" : "面约束棱—棱"))
                     {
                         usedHiddenEdgeSketchFallback = true;
                         failReason = "";
@@ -1504,7 +1718,7 @@ namespace tools
                 if (vis1List.Count > 0 && vis2List.Count > 0)
                 {
                     if (TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
-                            swApp, swModel, view, planeA, edgeCandidates1, planeB, vis2List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist))
+                            swApp, swModel, view, planeA, edgeCandidates1, planeB, vis2List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist, interHiddenVisLogTag))
                     {
                         usedHiddenEdgeSketchFallback = true;
                         failReason = "";
@@ -1513,7 +1727,7 @@ namespace tools
                     }
 
                     if (TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
-                            swApp, swModel, view, planeB, edgeCandidates2, planeA, vis1List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist))
+                            swApp, swModel, view, planeB, edgeCandidates2, planeA, vis1List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist, interHiddenVisLogTag))
                     {
                         usedHiddenEdgeSketchFallback = true;
                         failReason = "";
@@ -1527,7 +1741,8 @@ namespace tools
                 ArePlanesParallelWithinTolerance(planeA, planeB, ParallelPlaneToleranceDeg) &&
                 TryAddParallelPlaneFacePointToPointDimension(
                     swApp, swModel, view, planeA, planeB, expectedDistM, ref textStaggerM, out var planePtFail,
-                    skipGlobalMeasureDedup, "边—边回退·平行面点—点", bendAxisForFaceDist, tryEdgeMidpointsFirst: false))
+                    skipGlobalMeasureDedup, "边—边回退·平行面点—点", bendAxisForFaceDist,
+                    tryEdgeMidpointsFirst: false, allowNeighborEdgeFallback: false))
             {
                 usedHiddenEdgeSketchFallback = true;
                 failReason = "";
@@ -1650,7 +1865,7 @@ namespace tools
             string context,
             int maxEdges = 4)
         {
-            if (!BendDimDebugDrawSelectByRayPoints)
+            if (!BendDimDebugDrawSelectByRayPoints && !BendDimDebugDrawNonParallelEdgeMidpoints)
                 return;
 
             int n = 0;
@@ -1658,12 +1873,17 @@ namespace tools
             {
                 if (e == null || n >= maxEdges)
                     break;
-                if (!TryGetEdgeLineEndpointsModel(e, out var p0, out var p1, out var len))
+                if (!TryGetEdgeLineEndpointsModel(e, out _, out _, out var len))
                     continue;
-                string lenTag = $"{len * 1000:F1}mm";
-                string edgeOn = IsEdgeEdgeOnInDrawingView(swApp, view, e) ? "边线" : "棱";
-                if (TryGetEdgeMidpointModel(e, out var mid) && mid != null)
+                if (!TryGetEdgeMidpointModel(e, out var mid) || mid == null)
+                    continue;
+                if (BendDimDebugDrawSelectByRayPoints)
+                {
+                    string lenTag = $"{len * 1000:F1}mm";
+                    string edgeOn = IsEdgeEdgeOnInDrawingView(swApp, view, e) ? "边线" : "棱";
                     BendDimRecordAnchorCandidateProbe(swApp, view, mid, $"{edgeOn}·中点·L={lenTag}", context);
+                }
+
                 n++;
             }
         }
@@ -1684,9 +1904,11 @@ namespace tools
             out string failReason,
             bool skipGlobalMeasureDedup = false,
             double[]? bendAxis = null,
-            bool allowParallelPlaneFallback = true)
+            bool allowParallelPlaneFallback = true,
+            string logTag = "面约束棱—棱")
         {
             failReason = "";
+            bool interNodePair = logTag.StartsWith("节点间", StringComparison.Ordinal);
             var orderedA = OrderEdgeCandidatesForSelectByRayAnchor(
                 swApp, view, edgeCandidatesA, expectedDistM, bendAxis);
             var orderedB = OrderEdgeCandidatesForSelectByRayAnchor(
@@ -1713,10 +1935,32 @@ namespace tools
                     if (!TryGetEdgeDrawingAnchorModel(swApp, view, ea, out var midEa) || midEa == null ||
                         !TryGetEdgeDrawingAnchorModel(swApp, view, eb, out var midEb) || midEb == null)
                         continue;
-                    if (!AreModelPointsPlausibleForHiddenFallback(
-                            midEa, midEb, expectedDistM, out var sepM, swApp, view, faceA, faceB, bendAxis))
+                    double sepErr = 0;
+                    if (!interNodePair)
+                    {
+                        if (!AreModelPointsPlausibleForHiddenFallback(
+                                midEa, midEb, expectedDistM, out var sepM, swApp, view, faceA, faceB, bendAxis,
+                                false))
+                            continue;
+                        sepErr = Math.Abs(sepM - expectedDistM);
+                    }
+
+                    rankedPairs.Add((ea, eb, sepErr));
+                }
+            }
+
+            if (interNodePair && rankedPairs.Count == 0)
+            {
+                foreach (var ea in orderedA)
+                {
+                    if (!EdgeIsAdjacentToFace(ea, faceA))
                         continue;
-                    rankedPairs.Add((ea, eb, Math.Abs(sepM - expectedDistM)));
+                    foreach (var eb in orderedB)
+                    {
+                        if (!EdgeIsAdjacentToFace(eb, faceB))
+                            continue;
+                        rankedPairs.Add((ea, eb, 0));
+                    }
                 }
             }
 
@@ -1726,11 +1970,9 @@ namespace tools
             {
                 if (TryAddDimensionBetweenEdgesOnFaces(
                         swApp, swModel, view, faceA, ea, faceB, eb, expectedDistM, ref textStaggerM, out var oneFail,
-                        skipGlobalMeasureDedup: skipGlobalMeasureDedup, bendAxis: bendAxis))
+                        logTag, skipGlobalMeasureDedup, bendAxis))
                     return true;
                 lastFail = oneFail;
-                if (oneFail != null && oneFail.Contains("测量") && oneFail.Contains("不符"))
-                    break;
             }
 
             if (TryAddInterNodeDimensionViaRankedEdgeMidpoints(
@@ -1767,7 +2009,8 @@ namespace tools
             bool allowEdgeOnInView = false,
             bool preferSpanEdge = false,
             bool skipGlobalMeasureDedup = false,
-            double[]? bendAxis = null)
+            double[]? bendAxis = null,
+            string logTag = "面约束点—边")
         {
             failReason = "";
             if (hiddenFaceEdgeCandidates == null || hiddenFaceEdgeCandidates.Count == 0)
@@ -1821,13 +2064,13 @@ namespace tools
                             hiddenFace, modelEdge, modelMid,
                             visibleFace, visEdge, null,
                             expectedDistM,
-                            ref textStaggerM, out var oneFail))
+                            ref textStaggerM, out var oneFail, logTag))
                         return true;
                     lastFail = oneFail;
                 }
             }
 
-            failReason = lastFail ?? "面约束点—边均未成功";
+            failReason = lastFail ?? $"{logTag}均未成功";
             return false;
         }
 
@@ -1872,8 +2115,12 @@ namespace tools
                 return false;
             }
 
-            if (!AreModelPointsPlausibleForHiddenFallback(
-                    midA, midB, expectedDistM, out var anchorSepM, swApp, view, faceA, faceB, bendAxis))
+            bool interNodePair = BendDimIsInterNodeDirectPlaceLogTag(logTag);
+            double anchorSepM = GetAnchorSeparationForFaceDistanceCheck(
+                swApp, view, midA, midB, faceA, faceB, bendAxis, expectedDistM);
+            if (!interNodePair &&
+                !AreModelPointsPlausibleForHiddenFallback(
+                    midA, midB, expectedDistM, out anchorSepM, swApp, view, faceA, faceB, bendAxis, false))
             {
                 failReason = $"棱中点距{anchorSepM * 1000:F1}mm与期望{expectedDistM * 1000:F1}mm不符";
                 return false;

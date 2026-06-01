@@ -359,15 +359,17 @@ namespace tools
 
             double refD = referenceDistM > 1e-9 ? referenceDistM : dPicked;
             double slack = refD > 1e-6 ? GetDimensionMatchSlackM(refD) : 1e-4;
+            if (refD >= 0.015)
+                slack = Math.Max(slack, 0.002);
 
             bool Matches(double d) => !double.IsNaN(d) && d > 1e-9 && Math.Abs(d - refD) <= slack;
 
             double dInBend = bendAxis != null ? TryParallelPlaneInPlaneSeparationM(faceA, faceB, bendAxis) : 0;
 
+            // 节点间 ~30 mm：ref 与顶点跨距一致时沿顶点方向量，勿落回面内 2 mm 导致拾取校验失败
             if (Matches(dMinVtx) &&
-                dMinVtx >= InterNodeLargeVtxSpanMinM &&
-                dMinVtx <= InterNodeLargeVtxSpanMaxM &&
-                TryGetMinVertexSeparationUnitDirection(faceA, faceB, out var vtxDir, out _))
+                TryGetMinVertexSeparationUnitDirection(faceA, faceB, out var vtxDir, out _) &&
+                vtxDir != null)
             {
                 unitDir = vtxDir;
                 return true;
@@ -1016,22 +1018,83 @@ namespace tools
             View? view = null,
             Face? measureFaceA = null,
             Face? measureFaceB = null,
-            double[]? bendAxis = null)
+            double[]? bendAxis = null,
+            bool interNodePair = false)
         {
             separationM = GetAnchorSeparationForFaceDistanceCheck(
                 swApp, view, pointA, pointB, measureFaceA, measureFaceB, bendAxis, faceDistM);
             if (faceDistM <= 1e-6 || double.IsNaN(separationM) || separationM <= 0)
                 return true;
 
-            return Math.Abs(separationM - faceDistM) <= GetDimensionMatchSlackM(faceDistM);
+            double slack = GetDimensionMatchSlackM(faceDistM);
+            if (interNodePair)
+                slack = Math.Max(slack, 0.002);
+
+            if (Math.Abs(separationM - faceDistM) <= slack)
+                return true;
+
+            // 节点间外一级：顶点 3D 跨距与 FaceToFaceDistanceInterNode 常差 0.02 mm，投影分量可能误为板厚
+            if (interNodePair)
+            {
+                double d3 = Distance3D(pointA, pointB);
+                if (Math.Abs(d3 - faceDistM) <= slack)
+                {
+                    separationM = d3;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        static int GetMeasureValueBucket(double measuredM) =>
+            (int)Math.Round(measuredM / BendDimDuplicateMeasureBucketM);
+
+        static void RecordInterNodeMeasureAttempt(double distM, double areaAMm2, double areaBMm2)
+        {
+            _interNodeAttemptedMeasures ??= new List<(double distM, double areaAMm2, double areaBMm2)>();
+            _interNodeAttemptedMeasures.Add((distM, areaAMm2, areaBMm2));
+        }
+
+        static bool AreasMatchCrossPairMm2(double a1, double a2, double b1, double b2)
+        {
+            double tol = Math.Max(Math.Max(a1, a2), Math.Max(b1, b2)) * 0.02;
+            return (Math.Abs(a1 - b1) <= tol && Math.Abs(a2 - b2) <= tol) ||
+                   (Math.Abs(a1 - b2) <= tol && Math.Abs(a2 - b1) <= tol);
+        }
+
+        /// <summary>节点间已尝试过的跨距，节点内三级面不再重复（如 32.13 mm）。</summary>
+        static bool TertiaryMatchesInterNodeAttempt(Face firstFace, Face secFace, double distM)
+        {
+            if (_interNodeAttemptedMeasures == null || _interNodeAttemptedMeasures.Count == 0)
+                return false;
+            double a1 = GetFaceAreaMm2(firstFace);
+            double a2 = GetFaceAreaMm2(secFace);
+            foreach (var t in _interNodeAttemptedMeasures)
+            {
+                double slack = GetDimensionMatchSlackM(Math.Max(t.distM, distM));
+                if (Math.Abs(t.distM - distM) > slack)
+                    continue;
+                if (AreasMatchCrossPairMm2(a1, a2, t.areaAMm2, t.areaBMm2))
+                    return true;
+            }
+
+            return false;
+        }
+
+        static bool IsMeasureValueBucketOccupied(double measuredM)
+        {
+            if (measuredM <= 1e-6)
+                return false;
+            _placedMeasureValueBuckets ??= new HashSet<int>();
+            return _placedMeasureValueBuckets.Contains(GetMeasureValueBucket(measuredM));
         }
 
         static bool TryRegisterUniqueMeasureValue(double measuredM, out string failReason)
         {
             failReason = "";
             _placedMeasureValueBuckets ??= new HashSet<int>();
-            int bucket = (int)Math.Round(measuredM / BendDimDuplicateMeasureBucketM);
-            if (_placedMeasureValueBuckets.Add(bucket))
+            if (_placedMeasureValueBuckets.Add(GetMeasureValueBucket(measuredM)))
                 return true;
 
             failReason = $"测量值{measuredM * 1000:F1}mm与本命令已建尺寸重复";
