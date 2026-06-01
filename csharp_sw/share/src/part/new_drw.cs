@@ -90,6 +90,14 @@ namespace tools
               var view4 = drawingDoc.CreateFlatPatternViewFromModelView3(partdoc.GetPathName(), "", 0.20, 0.15, 0, false, false);
               Console.WriteLine(view4 == null ? "view4 创建失败" : $"view4 创建成功，名称：{view4.Name}");
 
+              if (view4 != null)
+              {
+                  drawingDoc.ActivateView(view4.Name);
+                  swModel.ClearSelection2(true);
+                  threadhol_dim.OnlyPrintFeatureTypeNames = false;
+                  threadhol_dim.DimensionThreadHolesForDrawingView(swApp, view4);
+              }
+
               // 注意：这里是米单位，0.0035 = 3.5mm
               SetViewTextCharHeight(swModel, view4, 0.35);
         

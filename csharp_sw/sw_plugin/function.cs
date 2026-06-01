@@ -1341,7 +1341,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1045, "导出BOM（装配体层级表）", "首行当前装配体名称；其下递归列出喷漆件向量库中的子零件/子装配体（子装配体未标注则继续向下找）；写表前自动在「(缩略图)」补充缺失PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1045, "导出喷漆bom", "首行当前装配体名称；其下递归列出喷漆件向量库中的子零件/子装配体（子装配体未标注则继续向下找）；写表前自动在「(缩略图)」补充缺失PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmHierarchicalBom()
     {
         try
@@ -1840,6 +1840,91 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1057, "批量导出SLDASM为SLDPRT", "弹窗拖入多个 .sldasm，逐个另存为 .sldprt 到指定文件夹", "export_dropped_sldasm_sldprt", 0, ShowOutputWindow = true)]
+    private void ExportDroppedSldasmBatchToSldprt()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            IReadOnlyList<string> asmPaths;
+            string outputDir;
+            using (var form = new BatchExportSldasmToSldprtForm())
+            {
+                if (form.ShowDialog() != DialogResult.OK)
+                {
+                    return;
+                }
+
+                asmPaths = form.SelectedAssemblyPaths;
+                outputDir = form.OutputDirectory;
+            }
+
+            if (asmPaths.Count == 0)
+            {
+                swApp.SendMsgToUser("未选择有效的 .sldasm 文件。");
+                return;
+            }
+
+            Directory.CreateDirectory(outputDir);
+            string? prevActiveTitle = (swApp.ActiveDoc as ModelDoc2)?.GetTitle();
+
+            int ok = 0;
+            int fail = 0;
+            bool prevCommandInProgress = swApp.CommandInProgress;
+            swApp.CommandInProgress = true;
+            try
+            {
+                foreach (string asmPath in asmPaths)
+                {
+                    CommandCancelManager.ThrowIfCancellationRequested();
+
+                    if (TryExportSldasmToSldprtInFolder(swApp, asmPath, outputDir, out string? errorMessage))
+                    {
+                        ok++;
+                        Debug.WriteLine($"[SLDASM→SLDPRT] 已导出 {asmPath}");
+                    }
+                    else
+                    {
+                        fail++;
+                        Debug.WriteLine($"[SLDASM→SLDPRT] 失败 {asmPath}: {errorMessage}");
+                    }
+                }
+            }
+            finally
+            {
+                swApp.CommandInProgress = prevCommandInProgress;
+                if (!string.IsNullOrWhiteSpace(prevActiveTitle))
+                {
+                    int reActErr = 0;
+                    swApp.ActivateDoc3(
+                        prevActiveTitle,
+                        true,
+                        (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                        ref reActErr);
+                }
+            }
+
+            string msg = $"SLDASM 批量导出 SLDPRT 完成。\n输出目录：{outputDir}\n成功 {ok} 个，失败 {fail} 个。";
+            swApp.SendMsgToUser(msg);
+            Debug.WriteLine(msg);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"批量导出 SLDASM 为 SLDPRT 失败：{ex.Message}");
+            swApp?.SendMsgToUser($"批量导出 SLDASM 为 SLDPRT 失败：{ex.Message}");
+        }
+    }
+
     /// <summary>
     /// 与 <see cref="AsmAllDrw2Dwg"/> 同源：按 BOM 零件路径打开同名 SLDDRW 并 <c>drw2dwg.run</c>；是否在母装配体侧落盘由是否处于 <see cref="PartDrawingExportOutputScope"/> 决定。
     /// </summary>
@@ -2244,7 +2329,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1017, "复制当前零件", "复制当前sldprt为新文件", "copy_current_sldprt", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1017, "复制当前零件", "复制当前sldprt为同目录副本并放入剪贴板（可在资源管理器中粘贴）", "copy_current_sldprt", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
     private void CopyCurrentSldprt()
     {
         try
@@ -2282,12 +2367,7 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            string targetPath = BuildUniquePartCopyPath(sourcePath);
-            File.Copy(sourcePath, targetPath, false);
-
-            string targetName = Path.GetFileName(targetPath);
-            swApp.SendMsgToUser($"复制完成: {targetName}");
-            Debug.WriteLine($"已复制零件: {sourcePath} -> {targetPath}");
+            CopySldprtAsDuplicateToClipboard(sourcePath, msg => swApp.SendMsgToUser(msg));
         }
         catch (OperationCanceledException)
         {
@@ -2441,6 +2521,26 @@ using SolidWorksAddinStudy.Services;
 
             index++;
         }
+    }
+
+    /// <summary>复制 sldprt 为同目录 *_副本 文件，并将新文件路径放入剪贴板（可在资源管理器中粘贴）。</summary>
+    private void CopySldprtAsDuplicateToClipboard(string sourcePath, Action<string> notifyUser)
+    {
+        string targetPath = BuildUniquePartCopyPath(sourcePath);
+        File.Copy(sourcePath, targetPath, false);
+
+        string targetName = Path.GetFileName(targetPath);
+        if (!TryCopyFilePathsToClipboard(new[] { targetPath }, out string? clipboardError))
+        {
+            string msg = $"已复制: {targetName}，但复制到剪贴板失败：{clipboardError}";
+            notifyUser(msg);
+            Debug.WriteLine($"已复制零件: {sourcePath} -> {targetPath}；剪贴板失败: {clipboardError}");
+            return;
+        }
+
+        string okMsg = $"已复制并放入剪贴板: {targetName}";
+        notifyUser(okMsg);
+        Debug.WriteLine($"已复制零件: {sourcePath} -> {targetPath}，已复制到剪贴板");
     }
 
     [SolidWorksAddinStudy.Command(1018, "名称尺寸匹配替换", "检查名称尺寸与GetBox尺寸并自动替换", "check_name_size_match", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
@@ -3553,6 +3653,94 @@ using SolidWorksAddinStudy.Services;
         }
 
         return map;
+    }
+
+    private static bool TryExportSldasmToSldprtInFolder(
+        SldWorks app,
+        string asmPath,
+        string outputDir,
+        out string? errorMessage)
+    {
+        errorMessage = null;
+        asmPath = asmPath.Trim();
+        if (string.IsNullOrWhiteSpace(asmPath) || !File.Exists(asmPath))
+        {
+            errorMessage = "装配体文件不存在";
+            return false;
+        }
+
+        if (!asmPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+        {
+            errorMessage = "不是 .sldasm 文件";
+            return false;
+        }
+
+        string baseName = Path.GetFileNameWithoutExtension(asmPath);
+        if (string.IsNullOrWhiteSpace(baseName))
+        {
+            errorMessage = "无法解析文件名";
+            return false;
+        }
+
+        string safeBase = SanitizeFileNameForDisk(baseName);
+        string targetPath = Path.Combine(outputDir, safeBase + ".sldprt");
+
+        string fullAsmPath = Path.GetFullPath(asmPath);
+        ModelDoc2? asmDoc = app.GetOpenDocumentByName(fullAsmPath) as ModelDoc2;
+        bool openedHere = false;
+        if (asmDoc == null)
+        {
+            int openErrors = 0;
+            int openWarnings = 0;
+            asmDoc = app.OpenDoc6(
+                    fullAsmPath,
+                    (int)swDocumentTypes_e.swDocASSEMBLY,
+                    (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                    "",
+                    ref openErrors,
+                    ref openWarnings)
+                as ModelDoc2;
+            openedHere = asmDoc != null;
+            if (asmDoc == null)
+            {
+                errorMessage = $"打开失败 errors={openErrors}, warnings={openWarnings}";
+                return false;
+            }
+        }
+
+        int activateErrors = 0;
+        app.ActivateDoc3(
+            asmDoc.GetTitle(),
+            true,
+            (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+            ref activateErrors);
+
+        asmDoc.ClearSelection2(true);
+        int saveErrors = 0;
+        int saveWarnings = 0;
+        bool saveOk = asmDoc.Extension.SaveAs(
+            targetPath,
+            (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+            (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+            null,
+            ref saveErrors,
+            ref saveWarnings);
+        bool exists = File.Exists(targetPath);
+        long size = exists ? new FileInfo(targetPath).Length : 0;
+
+        if (openedHere)
+        {
+            fast_document_close.CloseWithoutSave(app, asmDoc, fullAsmPath);
+        }
+
+        if (!saveOk || saveErrors != 0 || !exists || size <= 0)
+        {
+            errorMessage = $"SaveAs 失败 saveOk={saveOk}, errors={saveErrors}, warnings={saveWarnings}";
+            return false;
+        }
+
+        LastExportedSubAsmSldprtPath = targetPath;
+        return true;
     }
 
     private static ModelDoc2? TryGetAssemblyModelDocForBomSldprtExport(
