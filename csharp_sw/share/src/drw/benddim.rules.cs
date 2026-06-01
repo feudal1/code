@@ -274,28 +274,39 @@ namespace tools
             bool append,
             out string failDetail)
         {
+            double[] pick = model3;
+            if (TrySnapModelPointOntoFacePlane(hostFace, model3, out var onPlane) && onPlane != null)
+                pick = onPlane;
+
             if (TrySelectModelPointByRayInDrawing(
-                    drawingDoc, swApp, view, model3, append, out failDetail, debugContext: "面点"))
+                    drawingDoc, swApp, view, pick, append, out failDetail, debugContext: "面点"))
                 return true;
 
             if (!TryGetPlaneUnitNormal(hostFace, out var nx, out var ny, out var nz))
                 return false;
 
+            double bias = BendDimFaceRayNormalBiasM;
             double[] pos = {
-                model3[0] + nx * BendDimFaceRayNormalBiasM,
-                model3[1] + ny * BendDimFaceRayNormalBiasM,
-                model3[2] + nz * BendDimFaceRayNormalBiasM };
+                pick[0] + nx * bias,
+                pick[1] + ny * bias,
+                pick[2] + nz * bias };
             if (TrySelectModelPointByRayInDrawing(
                     drawingDoc, swApp, view, pos, append, out failDetail,
                     logFailures: false, debugContext: "面点·法向+"))
                 return true;
 
             double[] neg = {
-                model3[0] - nx * BendDimFaceRayNormalBiasM,
-                model3[1] - ny * BendDimFaceRayNormalBiasM,
-                model3[2] - nz * BendDimFaceRayNormalBiasM };
+                pick[0] - nx * bias,
+                pick[1] - ny * bias,
+                pick[2] - nz * bias };
+            if (TrySelectModelPointByRayInDrawing(
+                    drawingDoc, swApp, view, neg, append, out failDetail, debugContext: "面点·法向-"))
+                return true;
+
+            double bias2 = bias * 3.0;
+            double[] pos2 = { pick[0] + nx * bias2, pick[1] + ny * bias2, pick[2] + nz * bias2 };
             return TrySelectModelPointByRayInDrawing(
-                drawingDoc, swApp, view, neg, append, out failDetail, debugContext: "面点·法向-");
+                drawingDoc, swApp, view, pos2, append, out failDetail, debugContext: "面点·法向++");
         }
 
         static bool IsOuterCylinderFirstLevelFace(BendNode node, Face face)
@@ -370,6 +381,76 @@ namespace tools
         /// <summary>三级面是否由当前外一级「同侧」引出（一级—三级面须为另一侧一级面）。</summary>
         static bool IsCrossArcOppositeSecondarySource(Face outerFirst, Face sourceFirst) =>
             sourceFirst != null && !IsSameFirstLevelFace(outerFirst, sourceFirst);
+
+        /// <summary>路径上二级圆柱/圆弧是否与本折弯外圆柱为同一柱面（半径+轴）。</summary>
+        static bool IsBridgeArcOnOuterCylinder(BendNode node, Face? bridgeArcFace)
+        {
+            if (bridgeArcFace == null || node.OuterCylinderFace == null)
+                return false;
+            if (IsSameFace(bridgeArcFace, node.OuterCylinderFace))
+                return true;
+            return CylinderFacesMatch(bridgeArcFace, node.OuterCylinderFace);
+        }
+
+        /// <summary>路径上二级圆柱/圆弧是否与本折弯内圆柱为同一柱面。</summary>
+        static bool IsBridgeArcOnInnerCylinder(BendNode node, Face? bridgeArcFace)
+        {
+            if (bridgeArcFace == null || node.InnerCylinderFace == null ||
+                node.InnerCylinderFace == node.OuterCylinderFace)
+                return false;
+            if (IsSameFace(bridgeArcFace, node.InnerCylinderFace))
+                return true;
+            return CylinderFacesMatch(bridgeArcFace, node.InnerCylinderFace);
+        }
+
+        static bool CylinderFacesMatch(Face a, Face b)
+        {
+            if (!TryGetCylinderData(a, out _, out var axA, out var rA) ||
+                !TryGetCylinderData(b, out _, out var axB, out var rB))
+                return false;
+            if (!IsParallel(axA, axB))
+                return false;
+            double tol = Math.Max(rA, rB) * 0.08;
+            return Math.Abs(rA - rB) <= tol;
+        }
+
+        /// <summary>
+        /// 三级面内外由路径上二级圆弧判定：经内圆柱传出时，不以内侧台阶平面为三级面，
+        /// 改选与当前外一级面<strong>平行</strong>且来源为另一侧的外一级面（勿用折弯两侧互相垂直的法兰面）。
+        /// </summary>
+        static Face? ResolveCrossArcTertiaryFace(
+            BendNode node,
+            Face outerFirstFace,
+            Face sourceFirstFace,
+            Face propagatedPlane,
+            Face? bridgeArcFace)
+        {
+            if (bridgeArcFace == null || !IsBridgeArcOnInnerCylinder(node, bridgeArcFace))
+                return propagatedPlane;
+
+            Face? best = null;
+            double bestDistMm = double.MaxValue;
+            foreach (var f in node.OuterFirstLevelFaces)
+            {
+                if (!IsOuterCylinderFirstLevelFace(node, f))
+                    continue;
+                if (IsSameFirstLevelFace(f, outerFirstFace))
+                    continue;
+                if (!ArePlanesParallelWithinTolerance(outerFirstFace, f, ParallelPlaneToleranceDeg))
+                    continue;
+                if (!IsCrossArcOppositeSecondarySource(outerFirstFace, f))
+                    continue;
+
+                double dMm = FaceToFaceDistance(outerFirstFace, f, node.Axis, innerFirstToSecond: true) * 1000;
+                if (dMm < bestDistMm)
+                {
+                    bestDistMm = dMm;
+                    best = f;
+                }
+            }
+
+            return best;
+        }
 
         /// <summary>
         /// 分解两平面间距（米），便于核对日志中的 244.9 mm 等指标。
@@ -550,7 +631,7 @@ namespace tools
             BendNode node,
             Face firstFace,
             double[] axis,
-            List<(Face face, string level, Face sourceFirstFace)> secondaryFaces,
+            List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaryFaces,
             string nodeCtx,
             HashSet<string> dimensionedPairs,
             Dictionary<string, int> reasonStats,
@@ -559,6 +640,7 @@ namespace tools
             ref int diagTooFar,
             ref int diagNotParallel,
             ref int diagSameSide,
+            ref int diagInnerArcSubstitute,
             ref double? diagNearestParallelDistMm,
             ref List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)> candidates,
             bool requireOppositeArcSource)
@@ -568,14 +650,25 @@ namespace tools
                 string srcTag = IsOuterCylinderFirstLevelFace(node, item.sourceFirstFace)
                     ? $"外一级{FormatOuterFirstFaceAreaMm2(item.sourceFirstFace)}"
                     : $"一级{FormatOuterFirstFaceAreaMm2(item.sourceFirstFace)}";
+                var tertiaryFace = ResolveCrossArcTertiaryFace(
+                    node, firstFace, item.sourceFirstFace, item.face, item.bridgeArcFace);
+                if (tertiaryFace == null)
+                {
+                    diagInnerArcSubstitute++;
+                    continue;
+                }
+
+                string tertTag = IsSameFace(tertiaryFace, item.face)
+                    ? FormatOuterFirstFaceAreaMm2(item.face)
+                    : $"外一级代三级{FormatOuterFirstFaceAreaMm2(tertiaryFace)}(原台阶{FormatOuterFirstFaceAreaMm2(item.face)})";
                 TryCollectCrossBendSecondaryCandidate(
-                    firstFace, item.face, null, axis,
-                    $"{nodeCtx}·二级{FormatOuterFirstFaceAreaMm2(item.face)}·来源{srcTag}",
+                    node, firstFace, tertiaryFace, null, axis,
+                    $"{nodeCtx}·{tertTag}·来源{srcTag}",
                     nodeCtx, dimensionedPairs, reasonStats,
                     ref diagScanned, ref diagTooClose, ref diagTooFar, ref diagNotParallel,
                     ref diagNearestParallelDistMm, ref candidates,
                     item.sourceFirstFace, nodeCtx + "·三级台阶面",
-                    requireOppositeArcSource, ref diagSameSide);
+                    requireOppositeArcSource, ref diagSameSide, item.bridgeArcFace);
             }
         }
 
@@ -583,13 +676,14 @@ namespace tools
             BendNode node,
             Face firstFace,
             double[] axis,
-            List<(Face face, string level, Face sourceFirstFace)> secondaryFaces,
+            List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaryFaces,
             string nodeCtx,
             int diagScanned,
             int diagTooClose,
             int diagTooFar,
             int diagNotParallel,
             int diagSameSide,
+            int diagInnerArcSubstitute,
             double? diagNearestParallelDistMm)
         {
             string nearPart = diagNearestParallelDistMm.HasValue
@@ -597,24 +691,34 @@ namespace tools
                 : "";
             Console.WriteLine(
                 $"[benddim 三级面无候选] {nodeCtx} · 外一级 {FormatOuterFirstFaceAreaMm2(firstFace)} mm² · 本折弯三级面扫描 {diagScanned} 个"
-                + $" · 同侧来源:{diagSameSide} · 面距<{_crossBendStepMinDistM * 1000:F2}mm:{diagTooClose}"
+                + $" · 同侧来源:{diagSameSide} · 内弧改外一级失败:{diagInnerArcSubstitute}"
+                + $" · 面距<{_crossBendStepMinDistM * 1000:F2}mm:{diagTooClose}"
                 + $" · 不平行:{diagNotParallel}{nearPart}");
             int n = 0;
             foreach (var item in secondaryFaces)
             {
                 if (n >= 12)
                     break;
-                if (item.face == null || !((Surface)item.face.GetSurface()).IsPlane())
+                var tertiaryFace = ResolveCrossArcTertiaryFace(
+                    node, firstFace, item.sourceFirstFace, item.face, item.bridgeArcFace);
+                if (tertiaryFace == null)
                     continue;
-                bool par = ArePlanesParallelWithinTolerance(firstFace, item.face, ParallelPlaneToleranceDeg);
+                if (!((Surface)tertiaryFace.GetSurface()).IsPlane())
+                    continue;
+                bool par = ArePlanesParallelWithinTolerance(firstFace, tertiaryFace, ParallelPlaneToleranceDeg);
                 bool opp = IsCrossArcOppositeSecondarySource(firstFace, item.sourceFirstFace);
                 string src = IsOuterCylinderFirstLevelFace(node, item.sourceFirstFace) ? "外" : "内";
+                string arc = item.bridgeArcFace == null
+                    ? "无圆弧"
+                    : (IsBridgeArcOnInnerCylinder(node, item.bridgeArcFace) ? "内圆柱" : "外圆柱");
                 GetParallelPlaneDistanceBreakdownM(
-                    firstFace, item.face, axis,
+                    firstFace, tertiaryFace, axis,
                     out var dp, out var db, out var di, out var dv, out var dk, out _, out var ang);
-                double dStepMm = ComputeCrossArcOuterToSecondaryDistanceM(firstFace, item.face, item.sourceFirstFace, axis) * 1000;
+                double dStepMm = ComputeCrossArcOuterToSecondaryDistanceM(
+                    firstFace, tertiaryFace, item.sourceFirstFace, axis) * 1000;
                 Console.WriteLine(
-                    $"  [三级面诊断] 三级面 {FormatOuterFirstFaceAreaMm2(item.face)} mm² · 来源{src}一级 {FormatOuterFirstFaceAreaMm2(item.sourceFirstFace)} mm²"
+                    $"  [三级面诊断] 三级{FormatOuterFirstFaceAreaMm2(tertiaryFace)} mm² · 传播面{FormatOuterFirstFaceAreaMm2(item.face)} · 二级弧{arc}"
+                    + $" · 来源{src}一级 {FormatOuterFirstFaceAreaMm2(item.sourceFirstFace)} mm²"
                     + $" · 锐角{ang:F1}° · ①法向{dp * 1000:F2} ②沿折弯{db * 1000:F2} ③面内{di * 1000:F2} ④顶点{dv * 1000:F2} ⑤Pick{dk * 1000:F2} →采用{dStepMm:F2}mm · 平行:{par} · 另一侧:{opp}");
                 n++;
             }
@@ -657,6 +761,7 @@ namespace tools
 
         /// <summary>尝试将一级—二级候选加入列表；返回 true 表示已加入。</summary>
         static bool TryCollectCrossBendSecondaryCandidate(
+            BendNode node,
             Face firstFace,
             Face secFace,
             Face? connectedOnNeighbor,
@@ -674,7 +779,8 @@ namespace tools
             Face sourceFirstFace,
             string neighborCtx,
             bool requireOppositeArcSource,
-            ref int diagSameSide)
+            ref int diagSameSide,
+            Face? bridgeArcFace)
         {
             if (secFace == null || firstFace == null)
                 return false;
@@ -688,6 +794,7 @@ namespace tools
                 return false;
 
             diagScanned++;
+
             if (requireOppositeArcSource && !IsCrossArcOppositeSecondarySource(firstFace, sourceFirstFace))
             {
                 diagSameSide++;
@@ -1355,7 +1462,7 @@ namespace tools
             Face currentOuterFirst,
             Face currentCandSourceInner,
             List<Face> firstLevelFaces,
-            List<(Face face, string level, Face sourceFirstFace)> secondaryFaces,
+            List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaryFaces,
             HashSet<string> dimensionedPairs)
         {
             if (node.InnerCylinderFace == null) return false;
@@ -1409,20 +1516,24 @@ namespace tools
         }
 
         /// <summary>
-        /// 从一级面邻接面解析二级面：平面直接采用；圆柱/圆弧面沿与折弯轴平行的棱继续传递到下一平面（三级面当作二级面）。
+        /// 从一级面邻接面解析三级平面；<paramref name="bridgeArcFace"/> 为路径上首个圆柱/圆弧（判定内外侧）。
         /// </summary>
-        static Face? ResolvePlaneSecondaryFaceThroughCylinder(
+        static bool TryResolvePlaneSecondaryFaceThroughCylinder(
             Face sourceFirstFace,
             Face? adjacentFace,
             double[] axis,
+            out Face? resolvedPlane,
+            out Face? bridgeArcFace,
             HashSet<Face>? visited = null)
         {
+            resolvedPlane = null;
+            bridgeArcFace = null;
             if (adjacentFace == null || adjacentFace == sourceFirstFace)
-                return null;
+                return false;
 
             visited ??= new HashSet<Face>(new ReferenceEqualityComparer<Face>());
             if (!visited.Add(adjacentFace))
-                return null;
+                return false;
 
             Surface surf;
             try
@@ -1431,14 +1542,17 @@ namespace tools
             }
             catch
             {
-                return null;
+                return false;
             }
 
             if (surf.IsPlane())
-                return adjacentFace;
+            {
+                resolvedPlane = adjacentFace;
+                return true;
+            }
 
             if (!surf.IsCylinder())
-                return null;
+                return false;
 
             foreach (Edge e in (object[])adjacentFace.GetEdges())
             {
@@ -1455,14 +1569,28 @@ namespace tools
                 {
                     if (f == null || f == adjacentFace)
                         continue;
-                    var resolved = ResolvePlaneSecondaryFaceThroughCylinder(sourceFirstFace, f, axis, visited);
-                    if (resolved != null)
-                        return resolved;
+                    if (TryResolvePlaneSecondaryFaceThroughCylinder(
+                            sourceFirstFace, f, axis, out var plane, out var bridge, visited))
+                    {
+                        resolvedPlane = plane;
+                        bridgeArcFace = bridge ?? adjacentFace;
+                        return true;
+                    }
                 }
             }
 
-            return null;
+            return false;
         }
+
+        static Face? ResolvePlaneSecondaryFaceThroughCylinder(
+            Face sourceFirstFace,
+            Face? adjacentFace,
+            double[] axis,
+            HashSet<Face>? visited = null) =>
+            TryResolvePlaneSecondaryFaceThroughCylinder(
+                sourceFirstFace, adjacentFace, axis, out var plane, out _, visited)
+                ? plane
+                : null;
 
         static int CollectFirstLevelFacesFromCylinder(Face cylFace, double[] axis, List<Face> firstLevelFaces, List<Face>? sourceFacesCollector = null)
         {
@@ -1791,6 +1919,38 @@ namespace tools
             }
 
             return false;
+        }
+
+        /// <summary>棱若也贴在内弧一级面上，则从外一级标注候选中剔除（避免 28 mm 标到内侧）。</summary>
+        static bool EdgeIsOnInnerArcFirstLevelFace(BendNode node, Edge edge)
+        {
+            if (node?.InnerFirstLevelFaces == null || edge == null)
+                return false;
+            foreach (var inner in node.InnerFirstLevelFaces)
+            {
+                if (EdgeIsAdjacentToFace(edge, inner))
+                    return true;
+            }
+
+            return false;
+        }
+
+        static int PruneEdgesOnInnerArcFirstLevelFaces(BendNode node, Face hostFace, List<Edge> edges)
+        {
+            if (node == null || edges == null || hostFace == null ||
+                !IsOuterCylinderFirstLevelFace(node, hostFace))
+                return 0;
+
+            int removed = 0;
+            for (int i = edges.Count - 1; i >= 0; i--)
+            {
+                if (!EdgeIsOnInnerArcFirstLevelFace(node, edges[i]))
+                    continue;
+                edges.RemoveAt(i);
+                removed++;
+            }
+
+            return removed;
         }
 
         /// <summary>从候选中移除与对侧面的公共棱，仅保留本面上非交界棱。</summary>
