@@ -30,5 +30,6 @@ flask-cors>=4.0.0
 # --- 打包 ---
 pyinstaller>=6.0.0
 
-# --- GSV TTS（若本机已单独安装 gsv_tts 可注释）---
-# gsv-tts
+# --- GSV TTS（蔚蓝档案等角色语音，需 GPU 或 CPU 推理）---
+# pip install gsv-tts-lite==0.4.3
+# gsv-tts-lite

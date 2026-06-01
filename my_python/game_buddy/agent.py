@@ -35,6 +35,7 @@ class GameBuddy:
         self.memory = GameMemory(data_dir / "buddy.db", session_id)
         self.last_observation: dict[str, Any] | None = None
         self._tick_count = 0
+        self._ticks_since_vlm = 0
 
     def _log(self, msg: str, *, verbose: bool) -> None:
         if verbose:
@@ -73,6 +74,14 @@ class GameBuddy:
                 kw[key] = self.cfg.get(key)
         return kw
 
+    def _vlm_interval(self) -> int:
+        return max(1, int(self.cfg.get("vlm_interval_ticks", 1)))
+
+    def _should_refresh_vlm(self) -> bool:
+        if self.last_observation is None:
+            return True
+        return (self._tick_count - 1) % self._vlm_interval() == 0
+
     def observe(self, *, verbose: bool = False) -> dict[str, Any]:
         self._log("[截图] 全屏截取中…", verbose=verbose)
         b64, w, h = capture_screen_jpeg_base64(
@@ -87,6 +96,7 @@ class GameBuddy:
         )
         obs["_capture"] = {"width": w, "height": h}
         self.last_observation = obs
+        self._ticks_since_vlm = 0
         notable = obs.get("notable") or []
         if isinstance(notable, list) and notable:
             self.memory.append_events(
@@ -185,6 +195,8 @@ class GameBuddy:
             tick,
             web_search_tick_mode=tick_mode if tick else "off",
             minimal=minimal_ctx,
+            observation_stale=bool(observation.get("_stale")),
+            ticks_since_capture=int(observation.get("_ticks_since_capture") or 0),
         )
         messages: list[dict[str, Any]] = []
         if self._use_brain_prompt():
@@ -242,6 +254,8 @@ class GameBuddy:
             tick,
             search_results=block,
             minimal=minimal_ctx,
+            observation_stale=bool(observation.get("_stale")),
+            ticks_since_capture=int(observation.get("_ticks_since_capture") or 0),
         )
         if self._use_json_output():
             follow += (
@@ -279,7 +293,19 @@ class GameBuddy:
 
     def tick(self, *, verbose: bool = False) -> str:
         self._tick_count += 1
-        obs = self.observe(verbose=verbose)
+        interval = self._vlm_interval()
+        if self._should_refresh_vlm():
+            obs = self.observe(verbose=verbose)
+        else:
+            self._ticks_since_vlm += 1
+            obs = dict(self.last_observation or {})
+            obs["_stale"] = True
+            obs["_ticks_since_capture"] = self._ticks_since_vlm
+            self._log(
+                f"[观察] 跳过通义看图（每 {interval} 轮一次），复用上轮观察"
+                f"（已 {self._ticks_since_vlm} 轮未刷新）",
+                verbose=verbose,
+            )
         scene = obs.get("scene", "?")
         loc = obs.get("location_guess", "?")
         self._log(f"[观察] scene={scene} 地点={loc}", verbose=verbose)

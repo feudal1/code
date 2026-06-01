@@ -69,7 +69,14 @@ def loop(
     buddy = GameBuddy()
     sec = interval or float(buddy.cfg.get("sample_interval_sec", 25))
     typer.echo(f"开始循环，间隔 {sec}s，Ctrl+C 退出")
-    typer.echo("每轮：截图 → 通义 → LLM（约 10~30 秒），请稍候…")
+    vlm_iv = max(1, int(buddy.cfg.get("vlm_interval_ticks", 1)))
+    if vlm_iv > 1:
+        typer.echo(
+            f"每 {vlm_iv} 轮通义看图一次，其余轮复用观察；"
+            "每轮仍走 LLM（约 5~20 秒），请稍候…"
+        )
+    else:
+        typer.echo("每轮：截图 → 通义 → LLM（约 10~30 秒），请稍候…")
     n = 0
     try:
         while True:

@@ -31,8 +31,8 @@ try:
     from ptools.cmd_wrappers import pdf_commands
     from ptools.cmd_wrappers import ue_commands
   
-except (ImportError, ModuleNotFoundError) as e:
-    print(f"警告：cmd_wrappers 模块导入失败：{e}")
+except (ImportError, ModuleNotFoundError):
+    pass
 
 # 显式导入 ptools 的所有导出函数，确保 PyInstaller 能发现
 from ptools import (
@@ -127,9 +127,6 @@ def list_all_cmd():
 # 注册所有直接添加到主应用的命令
 register_all_main_commands()
 
-print("\n命令系统初始化完成")
-print(f"已加载 {len(get_all_commands())} 个命令组\n")
-
 
 if __name__ == "__main__":
-  app()
+    app()

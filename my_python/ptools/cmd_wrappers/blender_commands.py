@@ -41,7 +41,7 @@ def blender_import_pmx_cmd():
 
 @register_command('blender', 'import-psk')
 def blender_import_psk_cmd():
-    """导入 PSK 模型到 Blender"""
+    """导入 PSK / PSKX 模型到 Blender"""
     try:
         from ptools.blender_skill.import_psk import import_psk
         result = import_psk()
