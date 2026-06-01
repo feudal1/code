@@ -65,16 +65,27 @@ def build_brain_user_message(
     search_results: str | None = None,
     web_search_tick_mode: str = "off",
     minimal: bool = False,
+    observation_stale: bool = False,
+    ticks_since_capture: int = 0,
 ) -> str:
-    obs = {k: v for k, v in observation.items() if k != "_capture"}
+    obs = {
+        k: v
+        for k, v in observation.items()
+        if not k.startswith("_")
+    }
     obs_text = json.dumps(obs, ensure_ascii=False)
-    parts = [memory_context, f"【最新画面观察】\n{obs_text}"]
+    obs_label = "【最新画面观察】"
+    if observation_stale:
+        obs_label = f"【上轮画面观察（本轮未重新截图，约 {ticks_since_capture} 轮前）】"
+    parts = [memory_context, f"{obs_label}\n{obs_text}"]
     if search_results:
         parts.append(f"【联网搜索结果】\n{search_results}")
     if user_text:
         parts.append(f"【玩家说】\n{user_text}")
     elif tick and not minimal:
         hint = "【系统】定时采样，请决定是否开口、更新记忆。"
+        if observation_stale:
+            hint += " 本轮无新截图，勿假设画面已变化；除非记忆/对话需要，否则少主动开口。"
         if web_search_tick_mode != "off":
             hint += (
                 " 若画面为游戏内(dialog/explore/combat)且出现陌生角色/地名/机制，"

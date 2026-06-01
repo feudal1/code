@@ -1,32 +1,53 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""加载 ptools 命令注册表（供 CLI 与 HTTP 命令桥共用，避免重复 main 侧效应）。"""
+"""加载 ptools 命令注册表（供 CLI 与 HTTP 命令桥共用）。"""
 
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 
-_BOOTSTRAPPED = False
+# 含 @register_command 的模块；每次刷新前从 sys.modules 卸载，确保装饰器重新执行
+_REGISTRY_MODULES = (
+    "ptools.pdf_server.merge_pdf",
+    "ptools.my_llm.llm_use",
+    "ptools.my_llm.reset_memory",
+    "ptools.my_llm.file_memory",
+    "ptools.cmd_wrappers.blender_commands",
+    "ptools.cmd_wrappers.cad_commands",
+    "ptools.cmd_wrappers.ue_commands",
+    "ptools.cmd_wrappers.llm_commands",
+    "ptools.cmd_wrappers.pdf_commands",
+    "ptools.cmd_wrappers.memory_commands",
+)
+
+
+def _project_root() -> str:
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def reload_registry() -> None:
+    """清空并重新加载命令注册表（命令桥 list_commands / execute_command 校验用）。"""
+    from ptools import COMMAND_REGISTRY, MAIN_COMMAND_REGISTRY
+
+    COMMAND_REGISTRY.clear()
+    MAIN_COMMAND_REGISTRY.clear()
+
+    root = _project_root()
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+    for name in _REGISTRY_MODULES:
+        sys.modules.pop(name, None)
+
+    for name in _REGISTRY_MODULES:
+        try:
+            importlib.import_module(name)
+        except (ImportError, ModuleNotFoundError):
+            pass
 
 
 def ensure_registry_loaded() -> None:
-    global _BOOTSTRAPPED
-    if _BOOTSTRAPPED:
-        return
-
-    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if project_root not in sys.path:
-        sys.path.insert(0, project_root)
-
-    try:
-        from ptools.cmd_wrappers import blender_commands  # noqa: F401
-        from ptools.cmd_wrappers import cad_commands  # noqa: F401
-        from ptools.cmd_wrappers import llm_commands  # noqa: F401
-        from ptools.cmd_wrappers import pdf_commands  # noqa: F401
-        from ptools.cmd_wrappers import ue_commands  # noqa: F401
-        from ptools.cmd_wrappers import memory_commands  # noqa: F401
-    except (ImportError, ModuleNotFoundError):
-        pass
-
-    _BOOTSTRAPPED = True
+    """每次调用都刷新，避免命令桥长驻进程持有旧命令列表。"""
+    reload_registry()

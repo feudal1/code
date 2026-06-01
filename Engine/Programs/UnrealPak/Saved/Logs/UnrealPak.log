@@ -1,6 +1,6 @@
-﻿Log file open, 05/17/26 14:12:55
+﻿Log file open, 05/31/26 19:27:02
 LogPlatformFile: Not using cached read wrapper
-LogInit:Display: RandInit(1553630622) SRandInit(1553630624).
+LogInit:Display: RandInit(-1971897644) SRandInit(-1971897642).
 LogTaskGraph: Started task graph with 3 named threads and 8 total threads with 1 sets of task threads.
 LogInit: Version: 4.12.0-0+UE4
 LogInit: API Version: 0
@@ -23,7 +23,7 @@ LogInit: Compiled (64-bit): Mar 29 2016 06:45:58
 LogInit: Compiled with Visual C++: 19.00.23026.00
 LogInit: Build Configuration: Development
 LogInit: Branch Name: UE4
-LogInit: Command line: C:\Users\Administrator\AppData\Local\Temp\sifu_mod_h5yda3bq\pakchunk99-XXX-P.pak -create=C:\Users\Administrator\AppData\Local\Temp\sifu_mod_h5yda3bq\filelist.txt -compress
+LogInit: Command line: C:\Users\Administrator\AppData\Local\Temp\sifu_mod_8ndyaxbl\pakchunk99-XXX-P.pak -create=C:\Users\Administrator\AppData\Local\Temp\sifu_mod_8ndyaxbl\filelist.txt -compress
 LogInit: Base directory: E:/code/my_python/ptools/ue_skill/
 LogInit: Installed Engine Build: 0
 LogInit: Computer: WIN-OMD7FBORB2F
@@ -32,75 +32,33 @@ LogInit: CPU Page size=65536, Cores=6
 LogInit: High frequency timer resolution =10.000000 MHz
 LogMemory: Memory total: Physical=15.8GB (16GB approx)
 LogMemory: Platform Memory Stats for Windows
-LogMemory: Process Physical Memory: 17.32 MB used, 17.32 MB peak
-LogMemory: Process Virtual Memory: 41.56 MB used, 41.56 MB peak
-LogMemory: Physical Memory: 11964.35 MB used, 16223.25 MB total
-LogMemory: Virtual Memory: 4283.67 MB used, 134217728.00 MB total
+LogMemory: Process Physical Memory: 17.33 MB used, 17.33 MB peak
+LogMemory: Process Virtual Memory: 41.54 MB used, 41.54 MB peak
+LogMemory: Physical Memory: 10575.55 MB used, 16223.25 MB total
+LogMemory: Virtual Memory: 4283.36 MB used, 134217728.00 MB total
 LogPaths:Warning: No paths for game localization data were specifed in the game configuration.
 LogInit:Warning: No paths for engine localization data were specifed in the engine configuration.
 LogTextLocalizationManager: No translations for ('') exist, falling back to 'en' for localization and internationalization data.
-LogPakFile:Display: Loading response file C:\Users\Administrator\AppData\Local\Temp\sifu_mod_h5yda3bq\filelist.txt
-LogPakFile: Added file Source: C:/Users/Administrator/AppData/Local/Temp/sifu_mod_h5yda3bq/pakchunk99-XXX-P/*.* Dest: ../../../
+LogPakFile:Display: Loading response file C:\Users\Administrator\AppData\Local\Temp\sifu_mod_8ndyaxbl\filelist.txt
+LogPakFile: Added file Source: C:/Users/Administrator/AppData/Local/Temp/sifu_mod_8ndyaxbl/pakchunk99-XXX-P/*.* Dest: ../../../
 LogPakFile:Display: Added 1 entries to add to pak file.
 LogPakFile:Display: Collecting files to add to pak file...
-LogPakFile:Display: Collected 59 files in 0.00s.
-LogPakFile: Added compressed file "Materials/5xing.uasset", 45.11% of original size. Compressed Size 914 bytes, Original Size 2026 bytes. 
-LogPakFile: Added compressed file "Materials/5xing.uexp", 33.90% of original size. Compressed Size 179 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/Bangs_D.uasset", 45.03% of original size. Compressed Size 915 bytes, Original Size 2032 bytes. 
-LogPakFile: Added compressed file "Materials/Bangs_D.uexp", 33.71% of original size. Compressed Size 178 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/bqb.uasset", 45.10% of original size. Compressed Size 911 bytes, Original Size 2020 bytes. 
-LogPakFile: Added compressed file "Materials/bqb.uexp", 33.71% of original size. Compressed Size 178 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/Eye_D.uasset", 45.01% of original size. Compressed Size 912 bytes, Original Size 2026 bytes. 
-LogPakFile: Added compressed file "Materials/Eye_D.uexp", 33.14% of original size. Compressed Size 175 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/eyehi.uasset", 45.11% of original size. Compressed Size 914 bytes, Original Size 2026 bytes. 
-LogPakFile: Added compressed file "Materials/eyehi.uexp", 33.14% of original size. Compressed Size 175 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/face+.uasset", 45.01% of original size. Compressed Size 912 bytes, Original Size 2026 bytes. 
-LogPakFile: Added compressed file "Materials/face+.uexp", 33.14% of original size. Compressed Size 175 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/Face_D.uasset", 44.90% of original size. Compressed Size 911 bytes, Original Size 2029 bytes. 
-LogPakFile: Added compressed file "Materials/Face_D.uexp", 33.14% of original size. Compressed Size 175 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/Hair_Alpha.uasset", 44.83% of original size. Compressed Size 915 bytes, Original Size 2041 bytes. 
-LogPakFile: Added compressed file "Materials/Hair_Alpha.uexp", 33.14% of original size. Compressed Size 175 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/Hair_D.uasset", 44.95% of original size. Compressed Size 912 bytes, Original Size 2029 bytes. 
-LogPakFile: Added compressed file "Materials/Hair_D.uexp", 33.14% of original size. Compressed Size 175 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/Suit_Alpha.uasset", 44.83% of original size. Compressed Size 915 bytes, Original Size 2041 bytes. 
-LogPakFile: Added compressed file "Materials/Suit_Alpha.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/Suit_D.uasset", 45.00% of original size. Compressed Size 913 bytes, Original Size 2029 bytes. 
-LogPakFile: Added compressed file "Materials/Suit_D.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Meshes/SK_W_MainChar_01.uasset", 44.71% of original size. Compressed Size 4543 bytes, Original Size 10162 bytes. 
-LogPakFile: Added compressed file "Meshes/SK_W_MainChar_01.uexp", 44.04% of original size. Compressed Size 1337497 bytes, Original Size 3037065 bytes. 
-LogPakFile: Added compressed file "Meshes/SK_W_MainChar_01_PhysicsAsset.uasset", 30.84% of original size. Compressed Size 1644 bytes, Original Size 5330 bytes. 
-LogPakFile: Added compressed file "Meshes/SK_W_MainChar_01_PhysicsAsset.uexp", 12.41% of original size. Compressed Size 2041 bytes, Original Size 16450 bytes. 
-LogPakFile: Added compressed file "textures/5xing.uasset", 57.58% of original size. Compressed Size 410 bytes, Original Size 712 bytes. 
-LogPakFile: Added compressed file "textures/5xing.ubulk", 1.14% of original size. Compressed Size 31846 bytes, Original Size 2793472 bytes. 
-LogPakFile: Added compressed file "textures/5xing.uexp", 19.28% of original size. Compressed Size 652 bytes, Original Size 3382 bytes. 
-LogPakFile: Added compressed file "textures/Bangs_D.uasset", 57.68% of original size. Compressed Size 413 bytes, Original Size 716 bytes. 
-LogPakFile: Added compressed file "textures/Bangs_D.ubulk", 43.96% of original size. Compressed Size 4915084 bytes, Original Size 11182080 bytes. 
-LogPakFile: Added compressed file "textures/Bangs_D.uexp", 76.48% of original size. Compressed Size 2614 bytes, Original Size 3418 bytes. 
-LogPakFile: Added compressed file "textures/bqb.uasset", 58.05% of original size. Compressed Size 411 bytes, Original Size 708 bytes. 
-LogPakFile: Added compressed file "textures/bqb.ubulk", 12.03% of original size. Compressed Size 672050 bytes, Original Size 5586944 bytes. 
-LogPakFile: Added compressed file "textures/bqb.uexp", 63.65% of original size. Compressed Size 3899 bytes, Original Size 6126 bytes. 
-LogPakFile: Added compressed file "textures/Eye_D.uasset", 57.72% of original size. Compressed Size 411 bytes, Original Size 712 bytes. 
-LogPakFile: Added compressed file "textures/Eye_D.ubulk", 26.99% of original size. Compressed Size 753844 bytes, Original Size 2793472 bytes. 
-LogPakFile: Added compressed file "textures/Eye_D.uexp", 61.44% of original size. Compressed Size 2078 bytes, Original Size 3382 bytes. 
-LogPakFile: Added compressed file "textures/eyehi.uasset", 57.87% of original size. Compressed Size 412 bytes, Original Size 712 bytes. 
-LogPakFile: Added compressed file "textures/eyehi.ubulk", 0.38% of original size. Compressed Size 20958 bytes, Original Size 5586944 bytes. 
-LogPakFile: Added compressed file "textures/eyehi.uexp", 7.66% of original size. Compressed Size 469 bytes, Original Size 6126 bytes. 
-LogPakFile: Added compressed file "textures/face+.uasset", 57.72% of original size. Compressed Size 411 bytes, Original Size 712 bytes. 
-LogPakFile: Added compressed file "textures/face+.ubulk", 11.08% of original size. Compressed Size 154237 bytes, Original Size 1392640 bytes. 
-LogPakFile: Added compressed file "textures/face+.uexp", 23.60% of original size. Compressed Size 1437 bytes, Original Size 6090 bytes. 
-LogPakFile: Added compressed file "textures/Face_D.uasset", 57.84% of original size. Compressed Size 413 bytes, Original Size 714 bytes. 
-LogPakFile: Added compressed file "textures/Face_D.ubulk", 21.94% of original size. Compressed Size 612777 bytes, Original Size 2793472 bytes. 
-LogPakFile: Added compressed file "textures/Face_D.uexp", 55.32% of original size. Compressed Size 1871 bytes, Original Size 3382 bytes. 
-LogPakFile: Added compressed file "textures/Hair_Alpha.uasset", 57.76% of original size. Compressed Size 417 bytes, Original Size 722 bytes. 
-LogPakFile: Added compressed file "textures/Hair_Alpha.ubulk", 36.27% of original size. Compressed Size 2026641 bytes, Original Size 5586944 bytes. 
-LogPakFile: Added compressed file "textures/Hair_Alpha.uexp", 77.03% of original size. Compressed Size 4719 bytes, Original Size 6126 bytes. 
-LogPakFile: Added compressed file "textures/Hair_D.uasset", 57.84% of original size. Compressed Size 413 bytes, Original Size 714 bytes. 
-LogPakFile: Added compressed file "textures/Hair_D.ubulk", 32.68% of original size. Compressed Size 3654274 bytes, Original Size 11182080 bytes. 
-LogPakFile: Added compressed file "textures/Hair_D.uexp", 74.61% of original size. Compressed Size 2550 bytes, Original Size 3418 bytes. 
-LogPakFile: Added compressed file "textures/Suit_Alpha.uasset", 58.03% of original size. Compressed Size 419 bytes, Original Size 722 bytes. 
-LogPakFile: Added compressed file "textures/Suit_Alpha.ubulk", 43.84% of original size. Compressed Size 2449440 bytes, Original Size 5586944 bytes. 
-LogPakFile: Added compressed file "textures/Suit_Alpha.uexp", 81.95% of original size. Compressed Size 5020 bytes, Original Size 6126 bytes. 
-LogPakFile: Added compressed file "textures/Suit_D.uasset", 57.98% of original size. Compressed Size 414 bytes, Original Size 714 bytes. 
-LogPakFile: Added compressed file "textures/Suit_D.ubulk", 42.39% of original size. Compressed Size 1184200 bytes, Original Size 2793472 bytes. 
-LogPakFile: Added compressed file "textures/Suit_D.uexp", 80.48% of original size. Compressed Size 2722 bytes, Original Size 3382 bytes. 
-LogPakFile:Display: Added 59 files, 17905241 bytes total, time 2.26s.
+LogPakFile:Display: Collected 17 files in 0.00s.
+LogPakFile: Added compressed file "Materials/tex_bdy_COM_413_01_C.uasset", 44.95% of original size. Compressed Size 931 bytes, Original Size 2071 bytes. 
+LogPakFile: Added compressed file "Materials/tex_bdy_COM_413_01_C.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Materials/tex_chr_SCL_D_10_C.uasset", 44.94% of original size. Compressed Size 928 bytes, Original Size 2065 bytes. 
+LogPakFile: Added compressed file "Materials/tex_chr_SCL_D_10_C.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Materials/tex_chr_SCL_D_413_01_C.uasset", 45.06% of original size. Compressed Size 936 bytes, Original Size 2077 bytes. 
+LogPakFile: Added compressed file "Materials/tex_chr_SCL_D_413_01_C.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Meshes/SK_W_MainChar_01.uasset", 44.90% of original size. Compressed Size 4226 bytes, Original Size 9413 bytes. 
+LogPakFile: Added compressed file "Meshes/SK_W_MainChar_01.uexp", 47.77% of original size. Compressed Size 446367 bytes, Original Size 934444 bytes. 
+LogPakFile: Added compressed file "Textures/tex_bdy_COM_413_01_C.uasset", 57.41% of original size. Compressed Size 426 bytes, Original Size 742 bytes. 
+LogPakFile: Added compressed file "Textures/tex_bdy_COM_413_01_C.ubulk", 24.99% of original size. Compressed Size 174007 bytes, Original Size 696320 bytes. 
+LogPakFile: Added compressed file "Textures/tex_bdy_COM_413_01_C.uexp", 77.88% of original size. Compressed Size 2606 bytes, Original Size 3346 bytes. 
+LogPakFile: Added compressed file "Textures/tex_chr_SCL_D_10_C.uasset", 57.32% of original size. Compressed Size 423 bytes, Original Size 738 bytes. 
+LogPakFile: Added compressed file "Textures/tex_chr_SCL_D_10_C.ubulk", 24.12% of original size. Compressed Size 167944 bytes, Original Size 696320 bytes. 
+LogPakFile: Added compressed file "Textures/tex_chr_SCL_D_10_C.uexp", 67.12% of original size. Compressed Size 2246 bytes, Original Size 3346 bytes. 
+LogPakFile: Added compressed file "Textures/tex_chr_SCL_D_413_01_C.uasset", 57.37% of original size. Compressed Size 428 bytes, Original Size 746 bytes. 
+LogPakFile: Added compressed file "Textures/tex_chr_SCL_D_413_01_C.ubulk", 9.77% of original size. Compressed Size 68052 bytes, Original Size 696320 bytes. 
+LogPakFile: Added compressed file "Textures/tex_chr_SCL_D_413_01_C.uexp", 28.48% of original size. Compressed Size 953 bytes, Original Size 3346 bytes. 
+LogPakFile:Display: Added 17 files, 875653 bytes total, time 0.12s.

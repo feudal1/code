@@ -9,6 +9,6 @@ LLM 命令包装（触发命令注册）
 try:
     from ptools.my_llm import llm_use  # noqa: F401
     from ptools.my_llm import reset_memory  # noqa: F401
-except Exception as e:
-    print(f"警告：LLM 模块导入失败：{type(e).__name__}: {e}")
+except Exception:
+    pass
 

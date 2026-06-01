@@ -98,6 +98,26 @@ def list_commands_snapshot() -> List[Dict[str, Any]]:
     return rows
 
 
+def _bridge_subprocess_env() -> Dict[str, str]:
+    env = os.environ.copy()
+    root = _project_root()
+    env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    return env
+
+
+def _decode_subprocess_bytes(raw: Optional[bytes]) -> str:
+    if not raw:
+        return ""
+    for encoding in ("utf-8", "gbk", "gb2312", "cp936"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def _build_argv(group: str, command: str, argument: str) -> List[str]:
     argv = [sys.executable, "-m", "ptools.main"]
     if group:
@@ -144,9 +164,8 @@ def execute_command(
             return {"success": False, "message": f"未找到命令: {group}:{cmd}"}
         argv = _build_argv(group, cmd, argument)
 
-    env = os.environ.copy()
     root = _project_root()
-    env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env = _bridge_subprocess_env()
 
     try:
         proc = subprocess.run(
@@ -154,9 +173,6 @@ def execute_command(
             cwd=root,
             env=env,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=timeout_sec,
         )
     except subprocess.TimeoutExpired:
@@ -164,8 +180,8 @@ def execute_command(
     except Exception as ex:
         return {"success": False, "message": f"启动子进程失败: {ex}"}
 
-    stdout = (proc.stdout or "").strip()
-    stderr = (proc.stderr or "").strip()
+    stdout = _decode_subprocess_bytes(proc.stdout).strip()
+    stderr = _decode_subprocess_bytes(proc.stderr).strip()
     output = stdout
     if stderr:
         output = (output + "\n" if output else "") + stderr

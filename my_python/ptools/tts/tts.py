@@ -13,8 +13,8 @@ import os
 import sys
 import asyncio
 
-def play_mp3_bytes(temp_path: str) -> None:
-    """使用 Windows MCI 播放本地 MP3 文件。"""
+def play_audio_file(temp_path: str) -> None:
+    """Windows MCI 播放本地 mp3/wav。"""
     if sys.platform != "win32":
         print("TTS仅支持Windows系统")
         return
@@ -39,11 +39,19 @@ def play_mp3_bytes(temp_path: str) -> None:
         if result != 0:
             print(f"MCI错误 {result}: {msg}")
 
-    mp3_shortname = get_short_path_name(temp_path)
+    short = get_short_path_name(temp_path)
+    ext = os.path.splitext(temp_path)[1].lower()
+    media_type = "waveaudio" if ext == ".wav" else "MPEGVideo"
+    alias = "theAudio"
     mci_send("Close All")
-    mci_send(f'Open "{mp3_shortname}" Type MPEGVideo Alias theMP3')
-    mci_send("Play theMP3 Wait")
-    mci_send("Close theMP3")
+    mci_send(f'Open "{short}" Type {media_type} Alias {alias}')
+    mci_send(f"Play {alias} Wait")
+    mci_send(f"Close {alias}")
+
+
+def play_mp3_bytes(temp_path: str) -> None:
+    """使用 Windows MCI 播放本地 MP3 文件。"""
+    play_audio_file(temp_path)
 
 
 def speak_text(
