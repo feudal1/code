@@ -12,13 +12,26 @@ using tools;
 namespace SolidWorksAddinStudy
 {
     /// <summary>
-    /// 实体右键菜单：图形区选中面/实体/组件时 <c>AddMenuPopupItem2</c> 回调；亦可由 TS 经 HTTP 桥按名称调用。
+    /// 图形区右键菜单：零件/装配体选中面/实体/组件，或工程图选中视图/空白处；亦可由 TS 经 HTTP 桥按名称或 ID 调用。
     /// </summary>
   public partial class AddinStudy 
 {
 
-              
-      
+      public string copyfile()
+      {
+          return ExecuteContextMenuCommand("copyfile");
+      }
+
+      public string dimension_bends()
+      {
+          return ExecuteContextMenuCommand("dimension_bends");
+      }
+
+      public string dimension_selected_view_overall_size()
+      {
+          return ExecuteContextMenuCommand("dimension_selected_view_overall_size");
+      }
+
       public string new_drw_menu()
       {
           return ExecuteContextMenuCommand("new_drw_menu");
@@ -285,6 +298,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("export_selected_to_step");
       }
 
+      public string exportdwg_menu()
+      {
+          return ExecuteContextMenuCommand("exportdwg_menu");
+      }
+
       [SolidWorksAddinStudy.Command(2003, "实体导出STEP", "导出当前选中实体为STEP", "export_selected_to_step", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string ExportSelectedToStepCore()
       {
@@ -346,6 +364,37 @@ namespace SolidWorksAddinStudy
               swApp?.SendMsgToUser($"导出STEP失败：{ex.Message}");
               return $"导出STEP失败：{ex.Message}";
           }
+      }
+
+      [SolidWorksAddinStudy.Command(2013, "导出展开", "导出展开 DWG 并复制到剪贴板（可在资源管理器中粘贴；同工具栏命令 1002）", "exportdwg_menu", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string ExportDwgFromContextMenu()
+      {
+          if (swApp == null)
+          {
+              return "SolidWorks 未初始化";
+          }
+
+          var activeModel = (ModelDoc2)swApp.ActiveDoc;
+          if (activeModel == null)
+          {
+              swApp.SendMsgToUser("请先打开一个零件文档");
+              return "没有打开的文档";
+          }
+
+          if (activeModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+          {
+              swApp.SendMsgToUser("请在零件文档中使用「导出展开」");
+              return "文档类型不支持";
+          }
+
+          if (!TryExecuteCommandById(1002, out string errorMessage))
+          {
+              Debug.WriteLine($"导出展开失败：{errorMessage}");
+              swApp.SendMsgToUser($"导出展开失败：{errorMessage}");
+              return errorMessage;
+          }
+
+          return "ok";
       }
 
       public string check_k_factor()
@@ -1314,12 +1363,42 @@ namespace SolidWorksAddinStudy
                         continue;
                     }
 
-                    RegisterContextMenuForCommonSelections(attr.Name, attr.LocalizedName, attr.DocumentTypes);
+                    int[] docTypes = attr.DocumentTypes?.Where(t => t > 0).Distinct().ToArray() ?? Array.Empty<int>();
+                    int[] partAsmDocTypes = docTypes
+                        .Where(t => t != (int)swDocumentTypes_e.swDocDRAWING)
+                        .ToArray();
+                    if (partAsmDocTypes.Length > 0)
+                    {
+                        RegisterContextMenuForCommonSelections(attr.Name, attr.LocalizedName, partAsmDocTypes);
+                    }
+
+                    if (docTypes.Contains((int)swDocumentTypes_e.swDocDRAWING))
+                    {
+                        RegisterDrawingContextMenu(attr.Name, attr.LocalizedName);
+                    }
                 }
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"[实体右键菜单] 初始化失败：{ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 工程图图形区右键：选中视图或任意空白/对象（selectType -1）。
+        /// </summary>
+        private void RegisterDrawingContextMenu(string menuText, string callbackName)
+        {
+            int docType = (int)swDocumentTypes_e.swDocDRAWING;
+            int[] selectTypes =
+            {
+                (int)swSelectType_e.swSelDRAWINGVIEWS,
+                -1,
+            };
+
+            foreach (int selectType in selectTypes)
+            {
+                swApp.AddMenuPopupItem2(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
             }
         }
 

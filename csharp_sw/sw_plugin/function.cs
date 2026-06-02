@@ -2225,7 +2225,7 @@ using SolidWorksAddinStudy.Services;
 
 
   
-    [SolidWorksAddinStudy.Command(1015, "复制DWG文件到剪贴板", "将当前文档对应的DWG文件路径复制到剪贴板", "copyfile", 0, ShowOutputWindow = false)]
+    [SolidWorksAddinStudy.Command(1015, "复制DWG文件到剪贴板", "将当前文档对应的DWG文件路径复制到剪贴板", "copyfile", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
     private void CopyFileToClipboard()
     {
         try
@@ -2581,7 +2581,7 @@ using SolidWorksAddinStudy.Services;
 
 
 
-    [SolidWorksAddinStudy.Command(1016, "标折弯尺寸", "自动标注选中视图的折弯尺寸", "dimension_bends", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1016, "标折弯尺寸", "自动标注选中视图的折弯尺寸", "dimension_bends", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
     private void DimensionBends()
     {
         try
@@ -2618,7 +2618,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1040, "选中视图标总长宽", "在工程图中选中一个视图后，为该视图可见几何包络添加水平与竖直总体尺寸", "dimension_selected_view_overall_size", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1040, "选中视图标总长宽", "在工程图中选中一个视图后，为该视图可见几何包络添加水平与竖直总体尺寸", "dimension_selected_view_overall_size", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
     private void DimensionSelectedViewOverallSize()
     {
         try
