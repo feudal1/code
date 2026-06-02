@@ -3831,9 +3831,11 @@ static double AcuteAngleBetweenPlanesDegrees(double[] n1, double[] n2)
                 lastFail = oneFail;
             }
 
-            if (TryAddInterNodeDimensionViaRankedEdgeMidpoints(
+            // 仅节点间外一级允许无期望校验的棱中点回退；三级面等路径勿误用（否则会标到内一级 ~18mm 而棱中点距 ~20mm）
+            if (interNodePair &&
+                TryAddInterNodeDimensionViaRankedEdgeMidpoints(
                     swApp, swModel, view, faceA, edgeCandidatesA, faceB, edgeCandidatesB, expectedDistM, bendAxis,
-                    ref textStaggerM, out var interNodeEdgeFail, skipGlobalMeasureDedup))
+                    ref textStaggerM, out _, skipGlobalMeasureDedup))
                 return true;
 
             string? planePtFail = null;
@@ -4610,7 +4612,8 @@ static int ProcessBendNode(
                     // 约 90° 节点内一级—二级：须保留视图中边线化的短台阶棱（如 1.8mm），否则二级「可见：无」只能走易错的 SelectByRay。
                     bool allowEdgeOnInView = bend90Node || BendNodeAllowsInnerArcCenterSketchDimensions(node);
                     var edgeCandidates1 = CollectOuterFirstParallelFaceNonParallelEdges(
-                        node, firstFace, axis, swApp, view, allowEdgeOnInView);
+                        node, firstFace, axis, swApp, view, allowEdgeOnInView,
+                        includeParallelSiblingOuterFirstFaces: false);
                     var edgeCandidates2 = GetEdgesForDimension(
                         cand.secFace, axis, cand.level, false, swApp, view, allowEdgeOnInView);
                     PruneEdgesOnInnerArcFirstLevelFaces(node, cand.secFace, edgeCandidates2);
@@ -6873,7 +6876,8 @@ static int ProcessBendNode(
             double[]? bendAxis,
             ISldWorks swApp,
             View view,
-            bool allowEdgeOnInView)
+            bool allowEdgeOnInView,
+            bool includeParallelSiblingOuterFirstFaces = true)
         {
             var list = new List<Edge>();
             var seen = new HashSet<Edge>(new ReferenceEqualityComparer<Edge>());
@@ -6893,7 +6897,7 @@ static int ProcessBendNode(
             }
 
             AddFromFace(hostOuterFirst);
-            if (node.OuterFirstLevelFaces != null)
+            if (includeParallelSiblingOuterFirstFaces && node.OuterFirstLevelFaces != null)
             {
                 foreach (var f in node.OuterFirstLevelFaces)
                     AddFromFace(f);
@@ -8699,6 +8703,29 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
 
         static bool IsInterNodeSpanPreferDistanceM(double dM) =>
             dM >= InterNodeSpanPreferMinM && dM <= InterNodeSpanPreferMaxM;
+
+        /// <summary>台阶带内优先 ~20 mm；并列时勿仅凭外法向距（易偏短，如 18 mm 而沿折弯/棱中点 ~20 mm）。</summary>
+        static double SelectPreferredNominalStepDistanceM(
+            IEnumerable<double> candidates,
+            double dPerpStrict,
+            double nominalStepM = 0.02)
+        {
+            var band = candidates.Where(v => !double.IsNaN(v) && v > 1e-9).ToList();
+            if (band.Count == 0)
+                return double.NaN;
+
+            double bestDelta = band.Min(v => Math.Abs(v - nominalStepM));
+            var tied = band.Where(v => Math.Abs(Math.Abs(v - nominalStepM) - bestDelta) < 1e-9).ToList();
+            if (tied.Count > 1)
+            {
+                var nonPerp = tied.Where(v => Math.Abs(v - dPerpStrict) > 0.0008).ToList();
+                if (nonPerp.Count > 0)
+                    return nonPerp.OrderBy(v => Math.Abs(v - nominalStepM)).First();
+            }
+
+            return band.OrderBy(v => Math.Abs(v - nominalStepM)).First();
+        }
+
         static double SelectCrossArcStepDistanceM(
             double dPerpStrict,
             double dPicked,
@@ -8714,7 +8741,7 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
 
             var inStepBand = vals.Where(IsStepBandDistanceM).ToList();
             if (inStepBand.Count > 0)
-                return inStepBand.OrderBy(v => Math.Abs(v - nominalStepM)).First();
+                return SelectPreferredNominalStepDistanceM(inStepBand, dPerpStrict, nominalStepM);
 
             // 法向距 &gt;100mm 但沿折弯/面内有台阶间隙（折弯17：dPerp≈245，实际台阶≈20）
             if (dPerpStrict > FaceDistStepPerpMaxM)
@@ -8730,9 +8757,9 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
 
             var moderate = vals.Where(v => v < 0.15).ToList();
             if (moderate.Count > 0)
-                return moderate.OrderBy(v => Math.Abs(v - nominalStepM)).First();
+                return SelectPreferredNominalStepDistanceM(moderate, dPerpStrict, nominalStepM);
 
-            return vals.OrderBy(v => Math.Abs(v - nominalStepM)).First();
+            return SelectPreferredNominalStepDistanceM(vals, dPerpStrict, nominalStepM);
         }
 
         static void LogCrossArcDistanceBreakdown(

@@ -24,6 +24,12 @@ namespace tools
 
                 var partdoc = swModel;
                 string fullpath = swModel.GetPathName();
+                string partname = Path.GetFileNameWithoutExtension(fullpath);
+                clear_thread_hole_near_countersink.Run(swModel, partname, "new_drw");
+
+                // 与 BOM 一致：识别钣金厚度后写入零件「材料」自定义属性（SPPC/SUS + 厚度）
+                asm2bom.ComputeBomStylePartCategory(partdoc, null, allowMaterialPropertyWrite: true, partname);
+
                 string drwpath = Path.ChangeExtension(fullpath, ".slddrw");
                  
                  // 检查工程图文件是否已存在
@@ -99,7 +105,7 @@ namespace tools
               }
 
               // 注意：这里是米单位，0.0035 = 3.5mm
-              SetViewTextCharHeight(swModel, view4, 0.35);
+              SetViewTextCharHeight(swModel, view4, 0.0035);
         
                      var boolstatus =
                 swModel.Extension.SetUserPreferenceDouble((int)swUserPreferenceDoubleValue_e.swDetailingArrowWidth, 0,
