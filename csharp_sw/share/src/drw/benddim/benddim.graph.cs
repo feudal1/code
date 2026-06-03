@@ -1,0 +1,488 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using Newtonsoft.Json;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using View = SolidWorks.Interop.sldworks.View;
+
+namespace tools
+{
+    public partial class benddim
+    {
+        static List<BendEdge> BuildBendEdges(List<BendNode> nodes)
+        {
+            var edges = new List<BendEdge>();
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                var axisI = nodes[i].Axis;
+                if (axisI == null) continue;
+
+                for (int j = i + 1; j < nodes.Count; j++)
+                {
+                    var axisJ = nodes[j].Axis;
+                    if (axisJ == null) continue;
+
+                    // 除共享一级面外，两折弯的轴线（与一级面上折弯对应平行边同向）须互相平行
+                    if (!IsParallel(axisI, axisJ)) continue;
+
+                    Face? connectedA = null;
+                    Face? connectedB = null;
+                    foreach (var fa in nodes[i].FirstLevelFaces)
+                    {
+                        foreach (var fb in nodes[j].FirstLevelFaces)
+                        {
+                            if (!IsSameFace(fa, fb)) continue;
+                            connectedA = fa;
+                            connectedB = fb;
+                            break;
+                        }
+                        if (connectedA != null) break;
+                    }
+                    if (connectedA == null || connectedB == null) continue;
+
+                    edges.Add(new BendEdge
+                    {
+                        NodeA = i,
+                        NodeB = j,
+                        ConnectedFirstFaceA = connectedA,
+                        ConnectedFirstFaceB = connectedB
+                    });
+                }
+            }
+            return edges;
+        }
+static bool FeatureDefinesOneBendData(Feature feat)
+        {
+            try
+            {
+                return feat.GetDefinition() is OneBendFeatureData;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static bool IsLinearSheetMetalBendSubFeature(Feature subFeat) =>
+            string.Equals(subFeat.GetTypeName(), "OneBend", StringComparison.Ordinal)
+            || string.Equals(subFeat.GetTypeName2() ?? "", "OneBend", StringComparison.Ordinal)
+            || FeatureDefinesOneBendData(subFeat);
+
+        static bool TryReadOneBendAngleDegrees(Feature bendFeat, out double bendAngleDeg)
+        {
+            bendAngleDeg = double.NaN;
+            try
+            {
+                if (bendFeat.GetDefinition() is OneBendFeatureData ob)
+                {
+                    bendAngleDeg = ob.BendAngle * 180.0 / Math.PI;
+                    return true;
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return false;
+        }
+        static IEnumerable<Face> EnumerateFeatureFaces(Feature feat)
+        {
+            if (feat == null) yield break;
+            object raw;
+            try
+            {
+                raw = feat.GetFaces();
+            }
+            catch
+            {
+                yield break;
+            }
+
+            if (raw == null) yield break;
+            if (raw is object[] arr)
+            {
+                foreach (var o in arr)
+                {
+                    if (o is Face f) yield return f;
+                }
+
+                yield break;
+            }
+
+            if (raw is Face one) yield return one;
+        }
+        static bool BendNodeIsAbout90Degrees(BendNode node)
+        {
+            if (double.IsNaN(node.BendAngleDeg)) return false;
+            return Math.Abs(node.BendAngleDeg - 90.0) <= BendAngleNear90DegTolDeg;
+        }
+        static bool BendNodeAllowsInnerArcCenterSketchDimensions(BendNode node)
+            => !BendNodeIsAbout90Degrees(node);
+
+        static void LogBendAngleDimensionPolicy(Feature bendFeat, BendNode node)
+        {
+            double angDeg = node.BendAngleDeg;
+            if (double.IsNaN(angDeg)) return;
+
+            if (Math.Abs(angDeg - 90.0) <= BendAngleNear90DegTolDeg)
+            {
+                Console.WriteLine(
+                    $"折弯「{bendFeat.Name}」角度≈90°（{angDeg:F1}°，容差±{BendAngleNear90DegTolDeg:F0}°）：本折弯内弧二级面不标；外圆柱一级—另一侧二级台阶面边—边（~20 mm，优先图边共用外一级）；节点间外圆柱非连接一级面边—边；不使用内弧中心标注");
+                return;
+            }
+
+            Console.WriteLine(
+                $"折弯「{bendFeat.Name}」非约90°（{angDeg:F1}°）：节点内两内一级面间标角度；内弧草图点—二级面；内弧草图点—外三级面；节点间双侧非约90°草图双点；与约90°邻接时草图点—邻折弯非共边一级面");
+        }
+
+        static BendNode? BuildBendNode(Feature bendFeat)
+        {
+            var node = new BendNode { BendFeature = bendFeat };
+
+            if (TryReadOneBendAngleDegrees(bendFeat, out var angDeg))
+                node.BendAngleDeg = angDeg;
+
+            // 1. 找最大圆柱面（节点主圆柱）
+            Face cylFace = null;
+            double[] axis = null;
+            double[] center = null;
+            double maxArea = 0;
+
+            foreach (Face f in EnumerateFeatureFaces(bendFeat))
+            {
+                if (!TryGetCylinderData(f, out var ctr, out var ax, out _)) continue;
+
+                double area = f.GetArea();
+                if (area > maxArea)
+                {
+                    maxArea = area;
+                    axis = ax;
+                    center = ctr;
+                    cylFace = f;
+                }
+            }
+            if (cylFace == null) return null;
+            Console.WriteLine("最大圆柱面面积: " + maxArea * 1000000 + " mm^2");
+            node.MainCylinderFace = cylFace;
+            node.Axis = axis;
+            node.Center = center;
+
+            if (!double.IsNaN(node.BendAngleDeg))
+                LogBendAngleDimensionPolicy(bendFeat, node);
+
+            // 1.1 当前折弯通常有一对内/外圆柱面：半径小的是内圆柱，半径大的是外圆柱
+            Face bendInnerCylinderFace = null;
+            Face bendOuterCylinderFace = null;
+            double minRadius = double.MaxValue;
+            double maxRadius = double.MinValue;
+            foreach (Face f in EnumerateFeatureFaces(bendFeat))
+            {
+                if (!TryGetCylinderData(f, out _, out var cylAxis, out var radius)) continue;
+                if (!IsParallel(cylAxis, axis)) continue;
+
+                if (radius < minRadius)
+                {
+                    minRadius = radius;
+                    bendInnerCylinderFace = f;
+                }
+
+                if (radius > maxRadius)
+                {
+                    maxRadius = radius;
+                    bendOuterCylinderFace = f;
+                }
+            }
+            if (bendInnerCylinderFace != null && bendOuterCylinderFace != null && bendInnerCylinderFace != bendOuterCylinderFace)
+                Console.WriteLine($"识别到折弯内外圆柱面：R内={minRadius * 1000:F2} mm, R外={maxRadius * 1000:F2} mm");
+            node.InnerCylinderFace = bendInnerCylinderFace;
+            node.OuterCylinderFace = bendOuterCylinderFace;
+
+            // 2/3. 从外圆柱和内圆柱都收集一级面（每个节点应包含两侧共4个一级面）
+            var firstLevelFaces = new List<Face>();
+            int parallelEdgeCount = 0;
+            var outerFirstLevelFaces = new List<Face>();
+            var innerSourcedFirstLevelFaces = new List<Face>();
+            if (bendOuterCylinderFace != null)
+                parallelEdgeCount += CollectFirstLevelFacesFromCylinder(bendOuterCylinderFace, axis, firstLevelFaces, outerFirstLevelFaces);
+            if (bendInnerCylinderFace != null && bendInnerCylinderFace != bendOuterCylinderFace)
+                parallelEdgeCount += CollectFirstLevelFacesFromCylinder(
+                    bendInnerCylinderFace, axis, firstLevelFaces, innerSourcedFirstLevelFaces);
+
+            var innerArcFirstLevelFaces = BuildInnerArcFirstLevelFaceList(
+                firstLevelFaces, outerFirstLevelFaces, innerSourcedFirstLevelFaces);
+
+            Console.WriteLine("找到 " + parallelEdgeCount + " 条与轴线平行的边");
+            if (firstLevelFaces.Count == 0) return null;
+            Console.WriteLine("找到 " + firstLevelFaces.Count + " 个下一级面");
+            Console.WriteLine("其中外圆柱来源一级面: " + outerFirstLevelFaces.Count + " 个");
+            var innerArcAreaMm2 = innerArcFirstLevelFaces.Count > 0
+                ? string.Join(", ", innerArcFirstLevelFaces.Select(f => $"{f.GetArea() * 1000000:F2}"))
+                : "(无)";
+            Console.WriteLine(
+                $"其中内圆柱扫出一级面: {innerSourcedFirstLevelFaces.Count} 个，内弧一级面(剔除外一级): {innerArcFirstLevelFaces.Count} 个（面积 mm²: {innerArcAreaMm2}）");
+            node.FirstLevelFaces = firstLevelFaces;
+            node.OuterFirstLevelFaces = outerFirstLevelFaces;
+            node.InnerFirstLevelFaces = innerArcFirstLevelFaces;
+
+            // 4. 二级面：外圆柱一级面上与折弯轴平行的直线棱 → 邻面；遇圆柱/圆弧面则沿同向棱继续传递到下一平面（三级面当作二级面）
+            var secondLevelPairs = new List<(Face sourceFirstFace, Face secondFace, Face? bridgeArcFace)>();
+            int secondLevelParallelEdgeCount = 0;
+            int secondLevelPropagatedThroughCylinder = 0;
+
+            void TryAddSecondLevelPair(Face sourceFirstFace, Face adjacentFace)
+            {
+                if (!TryResolvePlaneSecondaryFaceThroughCylinder(
+                        sourceFirstFace, adjacentFace, axis, out var resolved, out var bridgeArc) ||
+                    resolved == null)
+                    return;
+
+                if (secondLevelPairs.Any(x =>
+                        IsSameFace(x.secondFace, resolved) ||
+                        FacesAreGeometricallySamePlane(x.secondFace, resolved)))
+                    return;
+
+                if (bridgeArc != null)
+                    secondLevelPropagatedThroughCylinder++;
+
+                if (!secondLevelPairs.Any(x =>
+                        x.sourceFirstFace == sourceFirstFace &&
+                        (IsSameFace(x.secondFace, resolved) ||
+                         FacesAreGeometricallySamePlane(x.secondFace, resolved))))
+                    secondLevelPairs.Add((sourceFirstFace, resolved, bridgeArc));
+            }
+
+            foreach (var face in outerFirstLevelFaces)
+            {
+                foreach (Edge e in (object[])face.GetEdges())
+                {
+                    var c = (Curve)e.GetCurve();
+                    if (!c.IsLine()) continue;
+
+                    var lineParams = (double[])c.LineParams;
+                    var edgeDir = new[] { lineParams[3], lineParams[4], lineParams[5] };
+                    if (!IsParallel(edgeDir, axis))
+                        continue;
+
+                    secondLevelParallelEdgeCount++;
+                    foreach (Face f in (object[])e.GetTwoAdjacentFaces())
+                        TryAddSecondLevelPair(face, f);
+                }
+            }
+
+            if (secondLevelParallelEdgeCount > 0)
+                Console.WriteLine("外圆柱一级面上找到 " + secondLevelParallelEdgeCount + " 条与轴线平行的边（用于引出二级面）");
+            if (secondLevelPropagatedThroughCylinder > 0)
+                Console.WriteLine("其中经圆柱/圆弧面传递到下一平面（三级作二级）: " + secondLevelPropagatedThroughCylinder + " 次");
+
+            // 5. 外二级面列表：平面去重，且不得与外一级面共面
+            var secondaryFaces = new List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>();
+            foreach (var pair in secondLevelPairs)
+            {
+                var sourceFirstFace = pair.sourceFirstFace;
+                var face = pair.secondFace;
+                if (!IsOuterPlaneSecondaryFace(node, face, sourceFirstFace))
+                    continue;
+                if (secondaryFaces.Any(x =>
+                        IsSameFace(x.face, face) || FacesAreGeometricallySamePlane(x.face, face)))
+                    continue;
+                secondaryFaces.Add((face, "二级面", sourceFirstFace, pair.bridgeArcFace));
+            }
+            node.SecondaryFaces = secondaryFaces;
+
+            if (secondLevelPairs.Count == 0)
+            {
+                Console.WriteLine("未找到可用二级面：保留折弯节点，仅参与跨节点处理");
+            }
+            else if (secondaryFaces.Count == 0)
+            {
+                Console.WriteLine(
+                    $"外圆柱一级引出 {secondLevelPairs.Count} 条传播面，经剔除外一级同面后无外二级平面");
+            }
+            else
+            {
+                var areas = string.Join(", ",
+                    secondaryFaces.Select(x => $"{x.face.GetArea() * 1000000:F2}").Distinct());
+                Console.WriteLine(
+                    $"找到 {secondaryFaces.Count} 个外二级平面（外圆柱一级引出，mm²: {areas}）");
+            }
+
+            return node;
+        }
+
+        static string FormatBendNodeContext(BendNode node, int nodeIndex)
+        {
+            var name = node.BendFeature?.Name;
+            return string.IsNullOrEmpty(name) ? $"#{nodeIndex}" : $"#{nodeIndex} {name}";
+        }
+
+        static string FormatGraphEdgeContext(List<BendNode> nodes, BendEdge edge)
+        {
+            string nameA = nodes[edge.NodeA].BendFeature?.Name ?? "?";
+            string nameB = nodes[edge.NodeB].BendFeature?.Name ?? "?";
+            return $"#{edge.NodeA}:{nameA} ↔ #{edge.NodeB}:{nameB}";
+        }
+
+        static string FormatOuterFirstFaceAreaMm2(Face face) =>
+            face == null ? "?" : $"{face.GetArea() * 1000000:F2}";
+
+        static double GetFaceAreaMm2(Face face) => face == null ? 0 : face.GetArea() * 1000000;
+        static double ResolveInnerInnerDisplayAngleDeg(double bendAngleDeg)
+        {
+            if (double.IsNaN(bendAngleDeg) || bendAngleDeg <= 0)
+                return bendAngleDeg;
+            return bendAngleDeg < 90.0 ? 180.0 - bendAngleDeg : bendAngleDeg;
+        }
+
+        static bool IsPlateThicknessScaleDistanceM(double dM) =>
+            dM >= _crossBendTargetThicknessM * 0.45 && dM <= _crossBendTargetThicknessM * 2.5;
+
+        /// <summary>内弧—二级斜棱开口：法向距须明显大于板厚/贴弧距离，且二级面不与内圆柱面相交。</summary>
+        static bool IsViableInnerArcToSecondarySlantOpening(BendNode node, Face secFace, double arcPlaneDistM)
+        {
+            if (secFace == null || arcPlaneDistM < FaceDistStepPerpMinM)
+                return false;
+            if (IsPlateThicknessScaleDistanceM(arcPlaneDistM))
+                return false;
+            if (node.InnerCylinderFace != null && FacesIntersect(secFace, node.InnerCylinderFace))
+                return false;
+            return true;
+        }
+
+        static bool IsTypicalCrossArcStepSecondaryArea(Face secFace)
+        {
+            if (secFace == null) return false;
+            double a = GetFaceAreaMm2(secFace);
+            return a >= CrossArcTypicalStepSecondaryAreaLoMm2 && a <= CrossArcTypicalStepSecondaryAreaHiMm2;
+        }
+
+        static bool IsPreferredInnerArcToSecondaryArea(Face secFace)
+        {
+            if (secFace == null) return false;
+            double a = GetFaceAreaMm2(secFace);
+            return a >= InnerArcToSecondaryPreferredAreaLoMm2 && a <= InnerArcToSecondaryPreferredAreaHiMm2;
+        }
+
+        static int CompareSecondaryFaceForInnerArcPoint(
+            (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) a,
+            (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) b)
+        {
+            bool aPref = IsPreferredInnerArcToSecondaryArea(a.face);
+            bool bPref = IsPreferredInnerArcToSecondaryArea(b.face);
+            if (aPref != bPref)
+                return bPref.CompareTo(aPref);
+            bool aTyp = IsTypicalCrossArcStepSecondaryArea(a.face);
+            bool bTyp = IsTypicalCrossArcStepSecondaryArea(b.face);
+            if (aTyp != bTyp)
+                return bTyp.CompareTo(aTyp);
+            return GetFaceAreaMm2(b.face).CompareTo(GetFaceAreaMm2(a.face));
+        }
+
+        /// <summary>内弧—二级面：优先非法向台阶带(5～100mm)的二级面，以便拾到 ~33mm 斜棱开口而非 ~49mm 法向距。</summary>
+        static int CompareSecondaryFaceForInnerArcSlantOpening(
+            (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) a,
+            (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) b,
+            double[] arcModelM)
+        {
+            bool aStep = TryPointToPlaneDistanceM(a.face, arcModelM, out var da) && IsStepBandDistanceM(da);
+            bool bStep = TryPointToPlaneDistanceM(b.face, arcModelM, out var db) && IsStepBandDistanceM(db);
+            if (aStep != bStep)
+                return aStep.CompareTo(bStep);
+            return CompareSecondaryFaceForInnerArcPoint(a, b);
+        }
+
+        static HashSet<Face> GetOrCreateInterNodeUsedFacesForNode(
+            Dictionary<int, HashSet<Face>> byNode,
+            int nodeIndex)
+        {
+            if (!byNode.TryGetValue(nodeIndex, out var set))
+            {
+                set = new HashSet<Face>(new ReferenceEqualityComparer<Face>());
+                byNode[nodeIndex] = set;
+            }
+
+            return set;
+        }
+
+        static void RecordInterNodeOuterFirstFaceUsed(
+            Dictionary<int, HashSet<Face>> byNode,
+            List<BendDimInterNodeFaceReservation> reservations,
+            List<BendNode> nodes,
+            int nodeIndex,
+            Face face,
+            int partnerNodeIndex,
+            BendEdge edge,
+            double distM)
+        {
+            if (face == null) return;
+            GetOrCreateInterNodeUsedFacesForNode(byNode, nodeIndex).Add(face);
+            string edgeCtx = FormatGraphEdgeContext(nodes, edge);
+            double areaMm2 = face.GetArea() * 1000000;
+            reservations.Add(new BendDimInterNodeFaceReservation
+            {
+                NodeIndex = nodeIndex,
+                Face = face,
+                PartnerNodeIndex = partnerNodeIndex,
+                EdgeCtx = edgeCtx,
+                DistM = distM,
+                AreaMm2 = areaMm2
+            });
+            Console.WriteLine(
+                $"[benddim 节点间占用] {FormatBendNodeContext(nodes[nodeIndex], nodeIndex)} · 外一级面 {areaMm2:F2} mm² · 节点间 {edgeCtx} · 面距 {distM * 1000:F2} mm · 对面 {FormatBendNodeContext(nodes[partnerNodeIndex], partnerNodeIndex)}");
+        }
+
+        static bool IsOuterFirstFaceUsedInInterNodeOnBend(
+            Dictionary<int, HashSet<Face>> byNode,
+            int nodeIndex,
+            Face face) =>
+            byNode.TryGetValue(nodeIndex, out var set) && set.Contains(face);
+
+        static string? DescribeInterNodeReservationOnBend(
+            List<BendDimInterNodeFaceReservation> reservations,
+            int nodeIndex,
+            Face face)
+        {
+            foreach (var r in reservations)
+            {
+                if (r.NodeIndex != nodeIndex || !IsSameFace(r.Face, face))
+                    continue;
+                return $"节点间 {r.EdgeCtx}，面距 {r.DistM * 1000:F2} mm，占用面 {r.AreaMm2:F2} mm²，对面 #{r.PartnerNodeIndex}";
+            }
+
+            return null;
+        }
+
+        static void PrintInterNodeOuterFirstReservationsSummary(
+            List<BendDimInterNodeFaceReservation> reservations,
+            List<BendNode> nodes)
+        {
+            if (reservations.Count == 0)
+            {
+                Console.WriteLine("[benddim 节点间占用] 本命令无节点间外一级面占用记录");
+                return;
+            }
+
+            Console.WriteLine($"[benddim 节点间占用] 汇总（共 {reservations.Count} 条，按折弯节点分组；仅阻塞本节点内跨折弯一级—二级）：");
+            foreach (var g in reservations.GroupBy(r => r.NodeIndex).OrderBy(x => x.Key))
+            {
+                var node = nodes[g.Key];
+                Console.WriteLine($"  {FormatBendNodeContext(node, g.Key)}：");
+                foreach (var r in g)
+                    Console.WriteLine(
+                        $"    外一级 {r.AreaMm2:F2} mm² ← {r.EdgeCtx}，面距 {r.DistM * 1000:F2} mm，对面 #{r.PartnerNodeIndex} {nodes[r.PartnerNodeIndex].BendFeature?.Name ?? "?"}");
+            }
+        }
+static double AcuteAngleBetweenPlanesDegrees(double[] n1, double[] n2)
+        {
+            double dot = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2];
+            dot = Math.Max(-1, Math.Min(1, dot));
+            double ang = Math.Acos(dot) * 180 / Math.PI;
+            return ang > 90 ? 180 - ang : ang;
+        }
+
+    }
+}

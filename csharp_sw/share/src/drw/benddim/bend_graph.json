@@ -1,0 +1,51 @@
+{
+  "CreatedAt": "2026-06-03T13:49:56.136173+08:00",
+  "NodeCount": 2,
+  "EdgeCount": 1,
+  "Nodes": [
+    {
+      "index": 0,
+      "featureName": "边线折弯1",
+      "mainCylinderAreaMm2": 114.53710445510903,
+      "innerRadiusMm": 0.1,
+      "outerRadiusMm": 2.1,
+      "firstLevelFaceAreasMm2": [
+        969.656,
+        968.749,
+        969.656,
+        968.749
+      ],
+      "outerPlaneSecondaryFaceAreasMm2": [
+        621.527,
+        69.444
+      ]
+    },
+    {
+      "index": 1,
+      "featureName": "边线折弯4",
+      "mainCylinderAreaMm2": 114.53710445510903,
+      "innerRadiusMm": 0.1,
+      "outerRadiusMm": 2.1,
+      "firstLevelFaceAreasMm2": [
+        969.656,
+        621.527,
+        969.656,
+        621.527
+      ],
+      "outerPlaneSecondaryFaceAreasMm2": [
+        968.749,
+        69.444
+      ]
+    }
+  ],
+  "Edges": [
+    {
+      "nodeA": 0,
+      "nodeB": 1,
+      "featureNameA": "边线折弯1",
+      "featureNameB": "边线折弯4",
+      "connectedFaceAAreaMm2": 969.656,
+      "connectedFaceBAreaMm2": 969.656
+    }
+  ]
+}
