@@ -23,20 +23,17 @@ namespace SolidWorksAddinStudy.Services
         /// <summary>幂等：<c>ShowOutputWindow</c> 仅挂载镜像，不再创建宿主窗体。</summary>
         public static void EnsureConsoleMirroring()
         {
-            if (attached)
-            {
-                return;
-            }
-
             lock (AttachLock)
             {
-                if (attached)
+                if (attached && activeDuplex != null && ReferenceEquals(Console.Out, activeDuplex))
                 {
                     return;
                 }
 
                 try
                 {
+                    DetachConsoleMirroringUnsafe();
+
                     string dir = Path.GetDirectoryName(LogFilePath);
                     if (!string.IsNullOrEmpty(dir))
                     {
@@ -47,10 +44,14 @@ namespace SolidWorksAddinStudy.Services
                     activeDuplex = new DuplexConsoleWriter(prev ?? TextWriter.Null, LogFilePath);
                     Console.SetOut(activeDuplex);
                     attached = true;
+                    activeDuplex.WriteLine(
+                        $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 插件 Console 镜像已就绪 → {LogFilePath}");
                     Debug.WriteLine("Console 已镜像到 AppData SolidWorksAddinStudy\\plugin_runtime_log.txt（无实时窗口）");
                 }
                 catch (Exception ex)
                 {
+                    attached = false;
+                    activeDuplex = null;
                     Debug.WriteLine($"PluginRuntimeLog.EnsureConsoleMirroring: {ex.Message}");
                 }
             }
@@ -63,14 +64,7 @@ namespace SolidWorksAddinStudy.Services
             {
                 try
                 {
-                    if (activeDuplex != null)
-                    {
-                        TextWriter orig = activeDuplex.OriginalWriter;
-                        Console.SetOut(orig);
-                        activeDuplex.Dispose();
-                        activeDuplex = null;
-                        attached = false;
-                    }
+                    DetachConsoleMirroringUnsafe();
 
                     string dir = Path.GetDirectoryName(LogFilePath);
                     if (!string.IsNullOrEmpty(dir))
@@ -84,10 +78,30 @@ namespace SolidWorksAddinStudy.Services
                 {
                     return ex.Message;
                 }
+
+                EnsureConsoleMirroring();
             }
 
-            EnsureConsoleMirroring();
             return "";
+        }
+
+        private static void DetachConsoleMirroringUnsafe()
+        {
+            if (activeDuplex == null)
+            {
+                attached = false;
+                return;
+            }
+
+            TextWriter orig = activeDuplex.OriginalWriter;
+            if (ReferenceEquals(Console.Out, activeDuplex))
+            {
+                Console.SetOut(orig);
+            }
+
+            activeDuplex.Dispose();
+            activeDuplex = null;
+            attached = false;
         }
 
         /// <summary>供 HTTP <c>/api/sw-plugin-log</c> 读取 UTF-8 尾部文本。</summary>
@@ -162,15 +176,8 @@ namespace SolidWorksAddinStudy.Services
             {
                 lock (gate)
                 {
-                    original.Write(value);
-                    try
-                    {
-                        file.Write(value);
-                    }
-                    catch
-                    {
-                        // ignore
-                    }
+                    WriteFileFirst(() => file.Write(value));
+                    WriteOriginalSafe(() => original.Write(value));
                 }
             }
 
@@ -178,10 +185,36 @@ namespace SolidWorksAddinStudy.Services
             {
                 lock (gate)
                 {
-                    original.Write(value);
+                    WriteFileFirst(() => file.Write(value));
+                    WriteOriginalSafe(() => original.Write(value));
+                }
+            }
+
+            public override void WriteLine(string? value)
+            {
+                lock (gate)
+                {
+                    WriteFileFirst(() => file.WriteLine(value));
+                    WriteOriginalSafe(() => original.WriteLine(value));
+                }
+            }
+
+            public override void Flush()
+            {
+                lock (gate)
+                {
                     try
                     {
-                        file.Write(value);
+                        file.Flush();
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+
+                    try
+                    {
+                        original.Flush();
                     }
                     catch
                     {
@@ -190,19 +223,27 @@ namespace SolidWorksAddinStudy.Services
                 }
             }
 
-            public override void WriteLine(string? value)
+            private static void WriteFileFirst(Action writeFile)
             {
-                lock (gate)
+                try
                 {
-                    original.WriteLine(value);
-                    try
-                    {
-                        file.WriteLine(value);
-                    }
-                    catch
-                    {
-                        // ignore
-                    }
+                    writeFile();
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+
+            private static void WriteOriginalSafe(Action writeOriginal)
+            {
+                try
+                {
+                    writeOriginal();
+                }
+                catch
+                {
+                    // SW 宿主常无控制台；原 Console.Out 抛错时仍须写文件
                 }
             }
 

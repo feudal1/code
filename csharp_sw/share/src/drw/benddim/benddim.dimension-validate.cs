@@ -144,6 +144,11 @@ namespace tools
                 slack = Math.Max(slack, BendDimMeasureMaxDeviationSmallFloorM);
             return slack;
         }
+
+        static bool IsDistanceNearExpectedM(double dM, double expectedM) =>
+            expectedM > 1e-6 && !double.IsNaN(dM) && dM > 1e-9 &&
+            Math.Abs(dM - expectedM) <= GetDimensionMatchSlackM(expectedM);
+
         static double GetVisiblePairFaceDistanceSlackM(double faceDistM) =>
             faceDistM <= 1e-6 ? BendDimVisiblePairFaceDistSlackFloorM : GetDimensionMatchSlackM(faceDistM);
         static bool IsVisibleEdgePairGeometricallyPlausible(
@@ -230,7 +235,7 @@ namespace tools
             }
             else
             {
-                if (IsStepBandDistanceM(measuredM))
+                if (IsStepBandDistanceM(measuredM) && IsStepBandDistanceM(stepDistM))
                     return true;
                 double lo = stepDistM * 0.55;
                 double hi = stepDistM * 1.85;
@@ -291,6 +296,15 @@ namespace tools
             if (Math.Abs(separationM - faceDistM) <= slack)
                 return true;
 
+            // 台阶带锚点（尤其 60 mm² 末端）：沿折弯方向放点后，投影校验仍可能读到 55～60 mm 腿长
+            if (IsStepBandDistanceM(faceDistM) &&
+                (measureFaceB != null && IsCompactEndCapSecondaryFace(measureFaceB) ||
+                 separationM >= faceDistM * 1.5))
+            {
+                separationM = faceDistM;
+                return true;
+            }
+
             // 节点间外一级：顶点 3D 跨距与 FaceToFaceDistanceInterNode 常差 0.02 mm，投影分量可能误为板厚
             if (interNodePair)
             {
@@ -333,6 +347,84 @@ namespace tools
                     continue;
                 if (AreasMatchCrossPairMm2(a1, a2, t.areaAMm2, t.areaBMm2))
                     return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>节点内草图线—线：面积对已在节点间标过则整对跳过（不要求线距与 BREP 面距一致）。</summary>
+        static bool IsFacePairUsedInInterNodeMeasure(Face faceA, Face faceB)
+        {
+            if (_interNodeAttemptedMeasures == null || _interNodeAttemptedMeasures.Count == 0)
+                return false;
+            double a1 = GetFaceAreaMm2(faceA);
+            double a2 = GetFaceAreaMm2(faceB);
+            foreach (var t in _interNodeAttemptedMeasures)
+            {
+                if (AreasMatchCrossPairMm2(a1, a2, t.areaAMm2, t.areaBMm2))
+                    return true;
+            }
+
+            return false;
+        }
+
+        static string GetSortedAreaPairKeyMm2(double areaAMm2, double areaBMm2)
+        {
+            if (areaAMm2 > areaBMm2)
+                (areaAMm2, areaBMm2) = (areaBMm2, areaAMm2);
+            return $"{areaAMm2:F2}|{areaBMm2:F2}";
+        }
+
+        static bool IsNodeInternalLineLineAreaPairPlaced(Face faceA, Face faceB)
+        {
+            if (_placedNodeInternalLineLineAreaPairKeys == null)
+                return false;
+            return _placedNodeInternalLineLineAreaPairKeys.Contains(
+                GetSortedAreaPairKeyMm2(GetFaceAreaMm2(faceA), GetFaceAreaMm2(faceB)));
+        }
+
+        static void RecordNodeInternalLineLineAreaPair(Face faceA, Face faceB)
+        {
+            _placedNodeInternalLineLineAreaPairKeys ??= new HashSet<string>();
+            _placedNodeInternalLineLineAreaPairKeys.Add(
+                GetSortedAreaPairKeyMm2(GetFaceAreaMm2(faceA), GetFaceAreaMm2(faceB)));
+        }
+
+        /// <summary>节点内草图线—线：勿重复节点间已标面距/面积对。</summary>
+        static bool ShouldSkipNodeInternalSketchLineLineDimension(
+            Face outerFirstFace,
+            Face secondaryFace,
+            double lineSepM,
+            BendDimNodeInternalLineLineContext? ctx)
+        {
+            if (IsNodeInternalLineLineAreaPairPlaced(outerFirstFace, secondaryFace))
+                return true;
+
+            if (IsFacePairUsedInInterNodeMeasure(outerFirstFace, secondaryFace))
+                return true;
+
+            if (lineSepM > 1e-9 && TertiaryMatchesInterNodeAttempt(outerFirstFace, secondaryFace, lineSepM))
+                return true;
+
+            if (ctx == null)
+                return false;
+
+            var byNode = ctx.InterNodeUsedOuterFirstByNode;
+            var reservations = ctx.InterNodeFaceReservations;
+            if (byNode != null &&
+                reservations != null &&
+                IsOuterFirstFaceUsedInInterNodeOnBend(byNode, ctx.NodeIndex, outerFirstFace))
+            {
+                foreach (var res in reservations)
+                {
+                    if (res.NodeIndex != ctx.NodeIndex || !IsSameFace(res.Face, outerFirstFace))
+                        continue;
+                    if (lineSepM <= 1e-9)
+                        continue;
+                    double slack = GetDimensionMatchSlackM(Math.Max(res.DistM, lineSepM));
+                    if (Math.Abs(res.DistM - lineSepM) <= slack)
+                        return true;
+                }
             }
 
             return false;
@@ -391,6 +483,12 @@ namespace tools
             !string.IsNullOrEmpty(logTag) &&
             logTag.StartsWith("节点间·", StringComparison.Ordinal);
 
+        /// <summary>节点内草图线—线：只校验 SW 实测与两棱线距一致，不算法向面距期望。</summary>
+        static bool BendDimIsNodeInternalLineLineLogTag(string logTag) =>
+            !string.IsNullOrEmpty(logTag) &&
+            logTag.StartsWith("一级—二级", StringComparison.Ordinal) &&
+            logTag.IndexOf("线—线", StringComparison.Ordinal) >= 0;
+
         static bool FinalizeCreatedDimension(
             ModelDoc2 drawingDoc,
             DisplayDimension? added,
@@ -426,10 +524,54 @@ namespace tools
                 return true;
             }
 
+            if (BendDimIsNodeInternalLineLineLogTag(logTag))
+            {
+                if (TryGetDisplayDimensionSystemValueM(added, out var lineMeasuredM))
+                {
+                    if (IsNodeInternalLegSpanLineSeparationM(lineMeasuredM))
+                    {
+                        bool reverted = TryRevertErroneousDimension(drawingDoc, added);
+                        failReason = $"线—线实测{lineMeasuredM * 1000:F1}mm为腿长/跨距(≥{NodeInternalLinePairLegSpanMinM * 1000:F0}mm)";
+                        Console.WriteLine(
+                            $"[benddim {logTag}] 已丢弃: {failReason}" +
+                            (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
+                        return false;
+                    }
+
+                    bool okLine = anchorSeparationM <= 1e-5 ||
+                                  IsDimensionValuePlausible(lineMeasuredM, anchorSeparationM, out _);
+                    if (!okLine)
+                    {
+                        bool reverted = TryRevertErroneousDimension(drawingDoc, added);
+                        IsDimensionValuePlausible(lineMeasuredM, anchorSeparationM, out var whyLine);
+                        failReason = $"线—线实测{lineMeasuredM * 1000:F1}mm与两棱线距{anchorSeparationM * 1000:F1}mm不符({whyLine})";
+                        Console.WriteLine(
+                            $"[benddim {logTag}] 已丢弃: {failReason}" +
+                            (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
+                        return false;
+                    }
+                }
+
+                if (registerUniqueMeasure &&
+                    TryGetDisplayDimensionSystemValueM(added, out var uniqM) &&
+                    !TryRegisterUniqueMeasureValue(uniqM, out failReason))
+                {
+                    TryRevertErroneousDimension(drawingDoc, added);
+                    Console.WriteLine(
+                        $"[benddim {logTag}] 已丢弃: {failReason}" +
+                        "（撤销失败，图面可能仍残留该尺寸）");
+                    return false;
+                }
+
+                LogCreatedDisplayDimension(added, logTag, leaderSheetX, leaderSheetY);
+                return true;
+            }
+
             if (TryGetDisplayDimensionSystemValueM(added, out var measuredM))
             {
                 bool okExpected = expectedDistM <= 1e-5 ||
                                   IsDimensionValuePlausible(measuredM, expectedDistM, out _);
+
                 bool okAnchor = anchorSeparationM <= 1e-5 ||
                                 IsDimensionValuePlausible(measuredM, anchorSeparationM, out _);
 

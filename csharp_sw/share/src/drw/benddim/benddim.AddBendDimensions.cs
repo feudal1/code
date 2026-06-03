@@ -49,6 +49,7 @@ namespace tools
                 ResetBendDimFaceEdgeMidpointDebug();
                 _placedMeasureValueBuckets = new HashSet<int>();
                 _interNodeAttemptedMeasures = new List<(double distM, double areaAMm2, double areaBMm2)>();
+                _placedNodeInternalLineLineAreaPairKeys = new HashSet<string>();
                 // 预取视图可见折线缓存（FindVisibleEdge 用）
                 PrepareViewPolylineCacheForBendDim(debugView);
                 // 统一工程图注释字高
@@ -170,12 +171,6 @@ namespace tools
                     totalDimensions += ProcessGraphEdgesInnerArcMidpointDimensions(
                         swApp, swModel, debugView, xformData, bendNodes, graphEdges,
                         ref textStaggerM, graphArcMidKeys, reasonStats);
-
-                    // 混合图边：内弧点 ↔ 外一级面
-                    totalDimensions += ProcessGraphEdgesMixedInnerArcToOuterFirst(
-                        swApp, swModel, debugView, xformData, bendNodes, graphEdges,
-                        ref textStaggerM, dimensionedPairs, interNodeUsedOuterFirstByNode,
-                        interNodeFaceReservations, reasonStats);
 
                     Console.WriteLine($"标注完成，共 {totalDimensions} 个尺寸，涉及 {count}/{bendNodes.Count} 个折弯节点");
                     // 打印各跳过/失败原因统计
