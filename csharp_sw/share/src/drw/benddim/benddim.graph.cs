@@ -132,12 +132,12 @@ static bool FeatureDefinesOneBendData(Feature feat)
             if (Math.Abs(angDeg - 90.0) <= BendAngleNear90DegTolDeg)
             {
                 Console.WriteLine(
-                    $"折弯「{bendFeat.Name}」角度≈90°（{angDeg:F1}°，容差±{BendAngleNear90DegTolDeg:F0}°）：本折弯内弧二级面不标；外圆柱一级—另一侧二级台阶面边—边（~20 mm，优先图边共用外一级）；节点间外圆柱非连接一级面边—边；不使用内弧中心标注");
+                    $"折弯「{bendFeat.Name}」角度≈90°（{angDeg:F1}°，容差±{BendAngleNear90DegTolDeg:F0}°）：本折弯内弧二级面不标；外圆柱一级—另一侧二级面边—边（BREP 面距，优先图边共用外一级）；节点间外圆柱非连接一级面边—边；不使用内弧中心标注");
                 return;
             }
 
             Console.WriteLine(
-                $"折弯「{bendFeat.Name}」非约90°（{angDeg:F1}°）：节点内两内一级面间标角度；内弧草图点—二级面；内弧草图点—外三级面；节点间双侧非约90°草图双点；与约90°邻接时草图点—邻折弯非共边一级面");
+                $"折弯「{bendFeat.Name}」非约90°（{angDeg:F1}°）：节点内两内一级面间标角度；内弧草图点—二级面；内弧草图点—外三级面；节点间双侧非约90°草图双点；与约90°邻接时节点间内弧点—本折弯二级及邻接非共用外一级（各一项）");
         }
 
         static BendNode? BuildBendNode(Feature bendFeat)
@@ -359,6 +359,9 @@ static bool FeatureDefinesOneBendData(Feature feat)
             double a = GetFaceAreaMm2(secFace);
             return a >= CrossArcTypicalStepSecondaryAreaLoMm2 && a <= CrossArcTypicalStepSecondaryAreaHiMm2;
         }
+
+        static bool IsCompactEndCapSecondaryFace(Face? secFace) =>
+            secFace != null && GetFaceAreaMm2(secFace) <= CrossArcCompactEndCapSecondaryAreaMaxMm2;
 
         static bool IsPreferredInnerArcToSecondaryArea(Face secFace)
         {

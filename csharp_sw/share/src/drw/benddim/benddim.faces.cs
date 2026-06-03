@@ -120,7 +120,7 @@ namespace tools
             }
 
             Console.WriteLine(
-                $"[benddim] 一级—二级台阶面距下限 {_crossBendStepMinDistM * 1000:F2} mm（无上限；面距优先 {FaceDistStepPerpMinM * 1000:F0}～{FaceDistStepPerpMaxM * 1000:F0} mm 台阶带，常见 ~20 mm）"
+                $"[benddim] 一级—二级面距下限 {_crossBendStepMinDistM * 1000:F2} mm（无上限；采用 BREP 面距分解 Pick 值，不假定固定台阶深）"
                 + (thickMm > 0.5 ? $" · 板厚 {thickMm:F2} mm" : "（未读到板厚，用默认下限）"));
         }
         static bool IsSameFirstLevelFace(Face a, Face b)
@@ -196,7 +196,8 @@ namespace tools
                 }
             }
 
-            return best;
+            // 约 90° 时两外一级面互相垂直，无法_substitute 平行对侧外一级；仍用传播台阶平面（~20 mm）
+            return best ?? propagatedPlane;
         }
         static void GetParallelPlaneDistanceBreakdownM(
             Face faceA,
@@ -250,13 +251,22 @@ namespace tools
             Face? sourceFirst,
             double[] axis)
         {
-            _ = sourceFirst;
             GetParallelPlaneDistanceBreakdownM(
                 outerFirst, secFace, axis,
-                out var dPerp, out var dAlongBend, out var dInPlane, out var dMinVtx, out var dPicked, out _, out _);
+                out var dPerp, out var dAlongBend, out var dInPlane, out var dMinVtx, out var dPicked, out var parallel, out _);
 
-            return SelectCrossArcStepDistanceM(
-                dPerp, dPicked, dAlongBend, dInPlane, dMinVtx);
+            double chosen = RefineParallelOppositeStepDistanceM(
+                outerFirst, secFace, axis, parallel,
+                dPerp, dAlongBend, dInPlane, dMinVtx, dPicked);
+
+            if (chosen < _crossBendStepMinDistM)
+            {
+                double alt = Math.Max(Math.Max(dAlongBend, dInPlane), 0);
+                if (alt >= _crossBendStepMinDistM)
+                    chosen = alt;
+            }
+
+            return chosen;
         }
 
         static bool IsStepBandDistanceM(double dM) =>
@@ -265,13 +275,12 @@ namespace tools
         static bool IsInterNodeSpanPreferDistanceM(double dM) =>
             dM >= InterNodeSpanPreferMinM && dM <= InterNodeSpanPreferMaxM;
 
-        /// <summary>节点内一级—二级台阶距；≥28 mm 或与已标节点间面距同量级者属跨折弯，勿在本折弯内当台阶试。</summary>
+        /// <summary>节点内一级—二级：仅当与已标节点间面距同量级时排除，勿用固定 mm 阈值误杀合法面距。</summary>
         static bool IsInterNodeScaleStepDistanceM(double distM)
         {
-            if (distM >= 0.028)
-                return true;
             if (_interNodeAttemptedMeasures == null || _interNodeAttemptedMeasures.Count == 0)
-                return false;
+                return distM >= InterNodeSpanPreferMinM;
+
             foreach (var t in _interNodeAttemptedMeasures)
             {
                 double slack = GetDimensionMatchSlackM(Math.Max(t.distM, distM));
@@ -279,7 +288,7 @@ namespace tools
                     return true;
             }
 
-            return false;
+            return distM >= InterNodeSpanPreferMinM;
         }
 
         static List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>
@@ -292,28 +301,6 @@ namespace tools
             return kept;
         }
 
-        /// <summary>台阶带内优先 ~20 mm；并列时勿仅凭外法向距（易偏短，如 18 mm 而沿折弯/棱中点 ~20 mm）。</summary>
-        static double SelectPreferredNominalStepDistanceM(
-            IEnumerable<double> candidates,
-            double dPerpStrict,
-            double nominalStepM = 0.02)
-        {
-            var band = candidates.Where(v => !double.IsNaN(v) && v > 1e-9).ToList();
-            if (band.Count == 0)
-                return double.NaN;
-
-            double bestDelta = band.Min(v => Math.Abs(v - nominalStepM));
-            var tied = band.Where(v => Math.Abs(Math.Abs(v - nominalStepM) - bestDelta) < 1e-9).ToList();
-            if (tied.Count > 1)
-            {
-                var nonPerp = tied.Where(v => Math.Abs(v - dPerpStrict) > 0.0008).ToList();
-                if (nonPerp.Count > 0)
-                    return nonPerp.OrderBy(v => Math.Abs(v - nominalStepM)).First();
-            }
-
-            return band.OrderBy(v => Math.Abs(v - nominalStepM)).First();
-        }
-
         static double SelectCrossArcStepDistanceM(
             double dPerpStrict,
             double dPicked,
@@ -321,33 +308,18 @@ namespace tools
             double dInPlane,
             double dMinVtx)
         {
-            const double nominalStepM = 0.02;
-            var vals = new List<double> { dPerpStrict, dPicked, dAlongBend, dInPlane, dMinVtx };
-            vals = vals.Where(v => !double.IsNaN(v) && v > 1e-9).ToList();
-            if (vals.Count == 0)
-                return 0;
+            if (dPicked > 1e-9)
+                return dPicked;
 
-            var inStepBand = vals.Where(IsStepBandDistanceM).ToList();
-            if (inStepBand.Count > 0)
-                return SelectPreferredNominalStepDistanceM(inStepBand, dPerpStrict, nominalStepM);
+            double picked = PickParallelPlaneFaceDistanceM(
+                dPerpStrict, dAlongBend, dInPlane, dMinVtx, parallel: true);
+            if (picked > 1e-9)
+                return picked;
 
-            // 法向距 &gt;100mm 但沿折弯/面内有台阶间隙（折弯17：dPerp≈245，实际台阶≈20）
-            if (dPerpStrict > FaceDistStepPerpMaxM)
-            {
-                double span = Math.Max(dAlongBend, Math.Max(dInPlane, dMinVtx));
-                if (IsStepBandDistanceM(span))
-                    return span;
-                // 法向开口远大于面内/沿折弯分量：用法向距（跨大面到台阶，勿误选 ~1 mm 板厚方向分量）
-                double inPlaneMax = Math.Max(dAlongBend, dInPlane);
-                if (dPerpStrict <= 0.20 && inPlaneMax > 1e-9 && inPlaneMax < dPerpStrict * 0.15)
-                    return dPerpStrict;
-            }
-
-            var moderate = vals.Where(v => v < 0.15).ToList();
-            if (moderate.Count > 0)
-                return SelectPreferredNominalStepDistanceM(moderate, dPerpStrict, nominalStepM);
-
-            return SelectPreferredNominalStepDistanceM(vals, dPerpStrict, nominalStepM);
+            var vals = new[] { dPerpStrict, dAlongBend, dInPlane, dMinVtx }
+                .Where(v => !double.IsNaN(v) && v > 1e-9)
+                .ToList();
+            return vals.Count > 0 ? vals.Max() : 0;
         }
 
         static void LogCrossArcDistanceBreakdown(
@@ -379,7 +351,7 @@ namespace tools
             Console.WriteLine(
                 $"  ⑤Pick 合并 dPicked = {dPick * 1000:F2} mm（PickParallelPlaneFaceDistanceM，非 inner 法向）");
             Console.WriteLine(
-                $"  → 本次标注采用面距 = {chosenDistM * 1000:F2} mm（优先 5～100 mm 台阶带，常见 ~20 mm）");
+                $"  → 本次标注采用面距 = {chosenDistM * 1000:F2} mm（BREP 分解 Pick，不假定固定台阶深）");
 
             if (sourceFirst != null)
             {
@@ -595,7 +567,7 @@ namespace tools
             if (parallel)
             {
                 double dMm = dist * 1000;
-                if (diagNearestParallelDistMm == null || Math.Abs(dMm - 20) < Math.Abs(diagNearestParallelDistMm.Value - 20))
+                if (diagNearestParallelDistMm == null || dMm < diagNearestParallelDistMm.Value)
                     diagNearestParallelDistMm = dMm;
             }
 
@@ -607,8 +579,15 @@ namespace tools
 
             if (!parallel)
             {
-                diagNotParallel++;
-                return false;
+                bool allowStepNonParallel =
+                    sourceFirstFace != null &&
+                    IsCrossArcOppositeSecondarySource(firstFace, sourceFirstFace) &&
+                    (IsCompactEndCapSecondaryFace(secFace) || IsStepBandDistanceM(dist));
+                if (!allowStepNonParallel)
+                {
+                    diagNotParallel++;
+                    return false;
+                }
             }
 
             foreach (var existing in candidates)
@@ -631,7 +610,6 @@ namespace tools
             if (candidates.Count <= 1)
                 return candidates;
 
-            const double nominalStepM = 0.02;
             var parallel = new List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>();
             foreach (var c in candidates)
             {
@@ -643,26 +621,19 @@ namespace tools
             }
 
             if (parallel.Count == 0)
-                return candidates.OrderBy(c => Math.Abs(c.dist - nominalStepM)).ToList();
+                return candidates.OrderBy(c => c.dist).ToList();
 
-            var inStepBand = parallel
-                .Where(c => c.dist >= FaceDistStepPerpMinM && c.dist <= FaceDistStepPerpMaxM)
-                .ToList();
-            var pool = inStepBand.Count > 0 ? inStepBand : parallel.Where(c => c.dist < 0.15).ToList();
-            if (pool.Count == 0)
-                pool = parallel;
-
-            var kept = pool
-                .OrderBy(c => Math.Abs(c.dist - nominalStepM))
+            var kept = parallel
+                .OrderBy(c => c.dist)
                 .ThenByDescending(c => IsTypicalCrossArcStepSecondaryArea(c.secFace))
                 .ThenByDescending(c => GetFaceAreaMm2(c.secFace))
                 .ToList();
             int dropped = candidates.Count - kept.Count;
-            if (dropped > 0 || inStepBand.Count > 0)
+            if (dropped > 0)
             {
                 var best = kept[0];
                 Console.WriteLine(
-                    $"  [一级—二级台阶] 外一级面保留台阶带候选 {kept.Count} 组（{FaceDistStepPerpMinM * 1000:F0}～{FaceDistStepPerpMaxM * 1000:F0} mm，首选 {best.dist * 1000:F2} mm，剔除 {dropped} 组）");
+                    $"  [一级—二级] 外一级面保留平行候选 {kept.Count} 组（首选面距 {best.dist * 1000:F2} mm，剔除 {dropped} 组）");
             }
 
             return kept;
@@ -672,18 +643,17 @@ namespace tools
             (Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx) a,
             (Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx) b)
         {
-            const double nominalStepM = 0.02;
-            bool aIn = a.dist >= FaceDistStepPerpMinM && a.dist <= FaceDistStepPerpMaxM;
-            bool bIn = b.dist >= FaceDistStepPerpMinM && b.dist <= FaceDistStepPerpMaxM;
-            if (aIn != bIn)
-                return bIn.CompareTo(aIn);
+            bool aEnd = IsCompactEndCapSecondaryFace(a.secFace);
+            bool bEnd = IsCompactEndCapSecondaryFace(b.secFace);
+            if (aEnd != bEnd)
+                return bEnd.CompareTo(aEnd);
             bool aTyp = IsTypicalCrossArcStepSecondaryArea(a.secFace);
             bool bTyp = IsTypicalCrossArcStepSecondaryArea(b.secFace);
             if (aTyp != bTyp)
                 return bTyp.CompareTo(aTyp);
-            int byStep = Math.Abs(a.dist - nominalStepM).CompareTo(Math.Abs(b.dist - nominalStepM));
-            if (byStep != 0)
-                return byStep;
+            int byDist = a.dist.CompareTo(b.dist);
+            if (byDist != 0)
+                return byDist;
             return GetFaceAreaMm2(b.secFace).CompareTo(GetFaceAreaMm2(a.secFace));
         }
 
@@ -755,8 +725,6 @@ namespace tools
             double dMinVtx,
             double dPicked)
         {
-            const double nominalStepM = 0.02;
-
             static void AddSpan(double d, List<double> dest)
             {
                 if (IsInterNodeSpanPreferDistanceM(d) || IsStepBandDistanceM(d))
@@ -777,20 +745,20 @@ namespace tools
                 AddSpan(dMinVtx, span);
                 AddSpan(dPicked, span);
                 if (span.Count > 0)
-                    return span.OrderBy(d => Math.Abs(d - nominalStepM)).First();
+                    return span.OrderByDescending(d => d).First();
             }
 
             var inBand = new List<double>();
             CollectStepBandFaceDistanceComponents(dPerp, dAlong, dInPlane, dMinVtx, inBand);
             if (inBand.Count > 0)
-                return inBand.OrderBy(d => Math.Abs(d - nominalStepM)).First();
+                return inBand.OrderByDescending(d => d).First();
 
             var preferSpan = new List<double>();
             AddSpan(dAlong, preferSpan);
             AddSpan(dInPlane, preferSpan);
             AddSpan(dMinVtx, preferSpan);
             if (preferSpan.Count > 0)
-                return preferSpan.OrderBy(d => Math.Abs(d - nominalStepM)).First();
+                return preferSpan.OrderByDescending(d => d).First();
 
             if (!double.IsNaN(dPerp) && dPerp > FaceDistStepPerpMaxM)
             {

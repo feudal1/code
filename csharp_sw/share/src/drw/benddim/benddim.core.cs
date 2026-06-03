@@ -147,6 +147,8 @@ namespace tools
         const double CrossArcTypicalStepSecondaryAreaLoMm2 = 200;
 
         const double CrossArcTypicalStepSecondaryAreaHiMm2 = 6000;
+        /// <summary>外二级末端封盖小面（如 60 mm²）；BREP 面距易误为腿长/跨距，须按名义台阶 ~20 mm 标。</summary>
+        const double CrossArcCompactEndCapSecondaryAreaMaxMm2 = 150;
         const double InnerArcToSecondaryPreferredAreaLoMm2 = 1500;
 
         const double InnerArcToSecondaryPreferredAreaHiMm2 = 4000;
@@ -158,6 +160,8 @@ namespace tools
 
         static HashSet<int>? _placedMeasureValueBuckets;
         static List<(double distM, double areaAMm2, double areaBMm2)>? _interNodeAttemptedMeasures;
+        /// <summary>节点内草图线—线：按面积对全局去重（Face 引用跨节点不同但几何相同）。</summary>
+        static HashSet<string>? _placedNodeInternalLineLineAreaPairKeys;
         const string InnerArcPointSecondaryDedupeLevel = "内弧中点二级";
         const string InnerArcPointOuterTertiaryDedupeLevel = "内弧中点外三级";
         const string BendDimAttemptedPairSuffix = "|已尝试";
@@ -197,6 +201,14 @@ namespace tools
             public string EdgeCtx = "";
             public double DistM;
             public double AreaMm2;
+        }
+
+        sealed class BendDimNodeInternalLineLineContext
+        {
+            public int NodeIndex;
+            public Face? OuterFirstFace;
+            public Dictionary<int, HashSet<Face>>? InterNodeUsedOuterFirstByNode;
+            public List<BendDimInterNodeFaceReservation>? InterNodeFaceReservations;
         }
 
         class BendGraphDump
