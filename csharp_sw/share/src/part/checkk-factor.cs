@@ -9,12 +9,65 @@ using Newtonsoft.Json;
 
 public class checkk_factor
 {
+    /// <summary>非 90° 折弯要求的 K 因子（须精确等于该值，见 <see cref="IsNon90KFactorExact"/>）。</summary>
+    public const double KcheckNon90RequiredK = 0.35;
+
+    /// <summary>判断 K 是否等于 <see cref="KcheckNon90RequiredK"/>（仅容差 COM 双精度误差，不接受 0.3 等近似值）。</summary>
+    public static bool IsNon90KFactorExact(double kFactor) =>
+        Math.Abs(kFactor - KcheckNon90RequiredK) <= 1e-4;
+
     public class CheckResult
     {
         public int BendCount { get; set; }
         public int ErrorCount { get; set; }
         public int WarningCount { get; set; }
         public bool IsSheetMetal { get; set; }
+    }
+
+    /// <summary>一次性从 COM 读出折弯系数，避免多次属性访问触发 RCW/ObjectDisposedException。</summary>
+    private readonly struct BendAllowanceSnapshot
+    {
+        public BendAllowanceSnapshot(
+            int type,
+            double kFactor,
+            double bendDeductionMm,
+            double bendAllowanceMm,
+            string bendTableFile)
+        {
+            Type = type;
+            KFactor = kFactor;
+            BendDeductionMm = bendDeductionMm;
+            BendAllowanceMm = bendAllowanceMm;
+            BendTableFile = bendTableFile;
+        }
+
+        public int Type { get; }
+        public double KFactor { get; }
+        public double BendDeductionMm { get; }
+        public double BendAllowanceMm { get; }
+        public string BendTableFile { get; }
+
+        public static BendAllowanceSnapshot? TryFrom(CustomBendAllowance? cba)
+        {
+            if (cba == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                return new BendAllowanceSnapshot(
+                    cba.Type,
+                    cba.KFactor,
+                    Math.Round(cba.BendDeduction * 1000.0, 2),
+                    Math.Round(cba.BendAllowance * 1000.0, 2),
+                    cba.BendTableFile ?? string.Empty);
+            }
+            catch (Exception ex) when (ex is ObjectDisposedException || ex is System.Runtime.InteropServices.COMException)
+            {
+                return null;
+            }
+        }
     }
 
     private static bool TryGetPoint75ThicknessSuggestion(double thicknessMm, out double suggestedThicknessMm)
@@ -39,6 +92,28 @@ public class checkk_factor
     public static bool Process_CustomBendAllowance(string modelname, CustomBendAllowance swCustBend, double BendRadius,
         string FeatureName, double thickness, double angle, bool quiet = false, List<string>? kCheckErrorSink = null)
     {
+        BendAllowanceSnapshot? snap = BendAllowanceSnapshot.TryFrom(swCustBend);
+        return Process_CustomBendAllowance(
+            modelname,
+            snap,
+            BendRadius,
+            FeatureName,
+            thickness,
+            angle,
+            quiet,
+            kCheckErrorSink);
+    }
+
+    private static bool Process_CustomBendAllowance(
+        string modelname,
+        BendAllowanceSnapshot? snap,
+        double BendRadius,
+        string FeatureName,
+        double thickness,
+        double angle,
+        bool quiet = false,
+        List<string>? kCheckErrorSink = null)
+    {
         void KcLog(string line)
         {
             if (!quiet)
@@ -53,42 +128,42 @@ public class checkk_factor
             kCheckErrorSink?.Add(line);
         }
 
-        if (swCustBend == null)
+        if (snap == null)
         {
-            Err($"k 因子错误，{modelname}+{FeatureName}，CustomBendAllowance 为空（API 未返回折弯系数）。");
+            Err($"k 因子错误，{modelname}+{FeatureName}，CustomBendAllowance 为空或 COM 引用已失效。");
             return true;
         }
 
-        var debuct_factor = Math.Round(swCustBend.BendDeduction * 1000.0 , 2);
-        var allow_factor = Math.Round( swCustBend.BendAllowance * 1000.0 , 2);
+        var debuct_factor = snap.Value.BendDeductionMm;
+        var allow_factor = snap.Value.BendAllowanceMm;
         double bendradius_limit = Type4BendTable.KcheckBendRadiusLimitMm;
 
         // 检查大半径折弯的 K 因子设置 (R>=2mm 时必须使用 Type=2 且 KFactor=0.5)
         if (BendRadius >= bendradius_limit)
         {
-            bool isTypeInvalid = swCustBend.Type != 2;
-            bool isKFactorInvalid = swCustBend.Type == 2 && swCustBend.KFactor != 0.5;
+            bool isTypeInvalid = snap.Value.Type != 2;
+            bool isKFactorInvalid = snap.Value.Type == 2 && snap.Value.KFactor != 0.5;
             
             if (isTypeInvalid || isKFactorInvalid)
             {
                 string reason = isTypeInvalid ? "未使用 K 因子类型" : "K 因子不等于 0.5";
-                Err($"k 因子错误，{modelname}+{FeatureName},原因:{reason},当前值：Type={swCustBend.Type}, K 因子={swCustBend.KFactor}");
+                Err($"k 因子错误，{modelname}+{FeatureName},原因:{reason},当前值：Type={snap.Value.Type}, K 因子={snap.Value.KFactor}");
                 return true;
             }
 
-            Debug.Print("      扣除倍数      = " + debuct_factor);
-            Debug.Print("      补偿换扣除 = " + allow_factor);
+            KcDetailLog(quiet, "      扣除倍数      = " + debuct_factor);
+            KcDetailLog(quiet, "      补偿换扣除 = " + allow_factor);
             KcLog($"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
 
-        else if (Math.Abs(angle - 90) > Type4BendTable.KcheckAngle90TolDeg && Math.Abs(swCustBend.KFactor - 0.35) > 0.05)
+        else if (Math.Abs(angle - 90) > Type4BendTable.KcheckAngle90TolDeg && !IsNon90KFactorExact(snap.Value.KFactor))
         {
-            Err($"非 90 度折弯，k 因子错误，{modelname}+{FeatureName},触发条件：角度≠90°且 K 因子≠0.35,当前值：角度={angle}°, K 因子={swCustBend.KFactor}");
+            Err($"非 90 度折弯，k 因子错误，{modelname}+{FeatureName},触发条件：角度≠90°且 K 因子必须等于 {KcheckNon90RequiredK},当前值：角度={angle}°, K 因子={snap.Value.KFactor}");
             return true;
         }
 
-        else if (swCustBend.Type == 4)
+        else if (snap.Value.Type == 4)
         {
             // Type=4：仅按表校验“折弯扣除”(BendDeduction)，未命中板厚时取最近板厚。
             // 板厚未落在表列上时：约 90° 且 R<6 对扣除用「板厚×1.7」mm（非 90°、大半径等仍用最近表列扣除）。
@@ -113,13 +188,13 @@ public class checkk_factor
                 return true;
             }
 
-            Debug.Print("      扣除(期望)   = " + expectDeduction);
+            KcDetailLog(quiet, "      扣除(期望)   = " + expectDeduction);
             KcLog($"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
 
 
-        else if (swCustBend.Type == 3)
+        else if (snap.Value.Type == 3)
         {
             // Type=3：补偿(mm)=2*板厚-表中扣除+2*半径，扣除按最近板厚取值。
             const double tableTolMm = 0.2;
@@ -144,14 +219,14 @@ public class checkk_factor
                 return true;
             }
 
-            Debug.Print("      扣除(期望)   = " + deductionUse);
-            Debug.Print("      补偿(公式)  = " + expectAllow);
+            KcDetailLog(quiet, "      扣除(期望)   = " + deductionUse);
+            KcDetailLog(quiet, "      补偿(公式)  = " + expectAllow);
             KcLog($"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
-        else if (BendRadius < bendradius_limit && swCustBend.Type == 2 && Math.Abs(swCustBend.KFactor - 0.35) > 0.05)
+        else if (BendRadius < bendradius_limit && snap.Value.Type == 2 && Math.Abs(snap.Value.KFactor - 0.35) > 0.05)
         {
-            Err($"k 因子错误，{modelname}+{FeatureName},触发条件：R<{BendRadius}mm 且 Type=2 且 K 因子超出范围 [0.3-0.4],当前值：{swCustBend.KFactor}");
+            Err($"k 因子错误，{modelname}+{FeatureName},触发条件：R<{BendRadius}mm 且 Type=2 且 K 因子超出范围 [0.3-0.4],当前值：{snap.Value.KFactor}");
             return true;
         }
 
@@ -160,30 +235,44 @@ public class checkk_factor
      
         else
         {
-            Debug.Print("      扣除倍数      = " + debuct_factor);
-            Debug.Print("      补偿换扣除 = " + allow_factor);
+            KcDetailLog(quiet, "      扣除倍数      = " + debuct_factor);
+            KcDetailLog(quiet, "      补偿换扣除 = " + allow_factor);
         
             KcLog($"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
     }
 
+    private static void KcDetailLog(bool quiet, string line)
+    {
+        if (!quiet)
+        {
+            Console.WriteLine(line);
+        }
+    }
+
     public static void PrintBendDebug(CustomBendAllowance swCustBend, double thickness, double bendRadius, double angle)
     {
-        void Line(string s)
+        BendAllowanceSnapshot? snap = BendAllowanceSnapshot.TryFrom(swCustBend);
+        if (snap == null)
         {
-            Console.WriteLine(s);
-            Debug.Print(s);
+            Console.WriteLine("      (折弯系数 COM 引用已失效，跳过明细)");
+            return;
         }
 
-        Line("      BendAllowance    = " + swCustBend.BendAllowance * 1000.0 + " mm");
-        Line("      BendDeduction    = " + swCustBend.BendDeduction * 1000.0 + " mm");
-        Line("      BendTableFile    = " + swCustBend.BendTableFile);
-        Line("      KFactor          = " + swCustBend.KFactor);
-        Line("      Type             = " + swCustBend.Type);
-        Line("      thickness            = " + thickness);
-        Line("      Radius = " + bendRadius + " mm");
-        Line("      angle = " + angle + "°");
+        PrintBendDebug(snap.Value, thickness, bendRadius, angle);
+    }
+
+    private static void PrintBendDebug(BendAllowanceSnapshot snap, double thickness, double bendRadius, double angle)
+    {
+        Console.WriteLine("      BendAllowance    = " + snap.BendAllowanceMm + " mm");
+        Console.WriteLine("      BendDeduction    = " + snap.BendDeductionMm + " mm");
+        Console.WriteLine("      BendTableFile    = " + snap.BendTableFile);
+        Console.WriteLine("      KFactor          = " + snap.KFactor);
+        Console.WriteLine("      Type             = " + snap.Type);
+        Console.WriteLine("      thickness            = " + thickness);
+        Console.WriteLine("      Radius = " + bendRadius + " mm");
+        Console.WriteLine("      angle = " + angle + "°");
     }
   
     private const double BendRadiusLimitMm = 6.0;
@@ -258,8 +347,6 @@ public class checkk_factor
         string featureNameLog,
         List<string>? kCheckErrorSink = null)
     {
-        Debug.Print("    +" + featureNameLog);
-
         OneBendFeatureData swOneBend = (OneBendFeatureData)swFeat.GetDefinition();
         double angle = Math.Round(swOneBend.BendAngle * 180.0 / Math.PI, 2);
         double bendRadiusMm = swOneBend.BendRadius * 1000.0;
@@ -278,16 +365,16 @@ public class checkk_factor
             swCustBend = swOneBend.GetCustomBendAllowance();
         }
 
+        BendAllowanceSnapshot? snap = BendAllowanceSnapshot.TryFrom(swCustBend);
         Console.WriteLine("    +" + featureNameLog);
-        Debug.Print("    +" + featureNameLog);
-        if (swCustBend != null)
+        if (snap != null)
         {
-            PrintBendDebug(swCustBend, thicknessMm, bendRadiusMm, angle);
+            PrintBendDebug(snap.Value, thicknessMm, bendRadiusMm, angle);
         }
 
         return Process_CustomBendAllowance(
             swModel.GetTitle(),
-            swCustBend,
+            snap,
             bendRadiusMm,
             featureNameLog,
             thicknessMm,

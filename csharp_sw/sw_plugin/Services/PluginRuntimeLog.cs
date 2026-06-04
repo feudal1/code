@@ -11,8 +11,7 @@ namespace SolidWorksAddinStudy.Services
     internal static class PluginRuntimeLog
     {
         private static readonly object AttachLock = new object();
-        private static bool attached;
-        private static DuplexConsoleWriter? activeDuplex;
+        private static StableConsoleMirror? mirror;
 
         public static string LogFilePath =>
             Path.Combine(
@@ -25,14 +24,12 @@ namespace SolidWorksAddinStudy.Services
         {
             lock (AttachLock)
             {
-                if (attached && activeDuplex != null && ReferenceEquals(Console.Out, activeDuplex))
-                {
-                    return;
-                }
-
                 try
                 {
-                    DetachConsoleMirroringUnsafe();
+                    if (mirror != null && ReferenceEquals(Console.Out, mirror))
+                    {
+                        return;
+                    }
 
                     string dir = Path.GetDirectoryName(LogFilePath);
                     if (!string.IsNullOrEmpty(dir))
@@ -40,68 +37,58 @@ namespace SolidWorksAddinStudy.Services
                         Directory.CreateDirectory(dir);
                     }
 
-                    TextWriter prev = Console.Out;
-                    activeDuplex = new DuplexConsoleWriter(prev ?? TextWriter.Null, LogFilePath);
-                    Console.SetOut(activeDuplex);
-                    attached = true;
-                    activeDuplex.WriteLine(
+                    if (mirror == null)
+                    {
+                        mirror = new StableConsoleMirror(AttachLock, LogFilePath);
+                    }
+
+                    Console.SetOut(mirror);
+
+                    mirror.WriteLine(
                         $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 插件 Console 镜像已就绪 → {LogFilePath}");
                     Debug.WriteLine("Console 已镜像到 AppData SolidWorksAddinStudy\\plugin_runtime_log.txt（无实时窗口）");
                 }
                 catch (Exception ex)
                 {
-                    attached = false;
-                    activeDuplex = null;
                     Debug.WriteLine($"PluginRuntimeLog.EnsureConsoleMirroring: {ex.Message}");
                 }
             }
         }
 
-        /// <summary>清空日志文件并重建 Console 镜像（HTTP <c>DELETE /api/sw-plugin-log</c>）。成功返回空串。</summary>
+        /// <summary>清空日志文件（HTTP <c>DELETE /api/sw-plugin-log</c>）。成功返回空串；不拆除 <see cref="Console.Out"/>。</summary>
         public static string ClearUtf8Log()
         {
             lock (AttachLock)
             {
                 try
                 {
-                    DetachConsoleMirroringUnsafe();
-
                     string dir = Path.GetDirectoryName(LogFilePath);
                     if (!string.IsNullOrEmpty(dir))
                     {
                         Directory.CreateDirectory(dir);
                     }
 
-                    File.WriteAllText(LogFilePath, "", new UTF8Encoding(false));
+                    if (mirror == null)
+                    {
+                        File.WriteAllText(LogFilePath, "", new UTF8Encoding(false));
+                        EnsureConsoleMirroring();
+                    }
+                    else
+                    {
+                        mirror.ClearLogFile();
+                        if (!ReferenceEquals(Console.Out, mirror))
+                        {
+                            Console.SetOut(mirror);
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
                     return ex.Message;
                 }
-
-                EnsureConsoleMirroring();
             }
 
             return "";
-        }
-
-        private static void DetachConsoleMirroringUnsafe()
-        {
-            if (activeDuplex == null)
-            {
-                attached = false;
-                return;
-            }
-
-            TextWriter orig = activeDuplex.OriginalWriter;
-            if (ReferenceEquals(Console.Out, activeDuplex))
-            {
-                Console.SetOut(orig);
-            }
-
-            activeDuplex.Dispose();
-            activeDuplex = null;
-            attached = false;
         }
 
         /// <summary>供 HTTP <c>/api/sw-plugin-log</c> 读取 UTF-8 尾部文本。</summary>
@@ -149,18 +136,96 @@ namespace SolidWorksAddinStudy.Services
             return t;
         }
 
-        private sealed class DuplexConsoleWriter : TextWriter
+        /// <summary>插件存活期内常驻的 Console 镜像；避免 Detach/Dispose 后 <see cref="Console.Out"/> 仍指向已释放的 <see cref="StreamWriter"/>。</summary>
+        private sealed class StableConsoleMirror : TextWriter
         {
-            private readonly TextWriter original;
-            private readonly StreamWriter file;
-            private readonly object gate = new object();
+            private readonly object attachLock;
+            private readonly string logPath;
+            private StreamWriter file;
+            private bool fileReady;
 
-            internal TextWriter OriginalWriter => original;
-
-            public DuplexConsoleWriter(TextWriter original, string logPath)
+            public StableConsoleMirror(object attachLock, string logPath)
             {
-                this.original = original;
-                file = new StreamWriter(
+                this.attachLock = attachLock;
+                this.logPath = logPath;
+                file = CreateFileWriter();
+                fileReady = true;
+            }
+
+            public override Encoding Encoding => Encoding.UTF8;
+
+            public void ClearLogFile()
+            {
+                lock (attachLock)
+                {
+                    CloseFileWriterNoThrow();
+                    // 须截断文件；CreateFileWriter 使用 Append，仅重开会保留旧内容导致 DELETE 后 GET 仍读到历史日志。
+                    file = new StreamWriter(
+                        new FileStream(
+                            logPath,
+                            FileMode.Create,
+                            FileAccess.Write,
+                            FileShare.ReadWrite),
+                        new UTF8Encoding(false))
+                    { AutoFlush = true };
+                    fileReady = true;
+                }
+            }
+
+            public override void Write(char value)
+            {
+                if (!fileReady)
+                {
+                    return;
+                }
+
+                lock (attachLock)
+                {
+                    WriteToFile(() => file.Write(value));
+                }
+            }
+
+            public override void Write(string? value)
+            {
+                if (!fileReady || value == null)
+                {
+                    return;
+                }
+
+                lock (attachLock)
+                {
+                    WriteToFile(() => file.Write(value));
+                }
+            }
+
+            public override void WriteLine(string? value)
+            {
+                if (!fileReady)
+                {
+                    return;
+                }
+
+                lock (attachLock)
+                {
+                    WriteToFile(() => file.WriteLine(value));
+                }
+            }
+
+            public override void Flush()
+            {
+                if (!fileReady)
+                {
+                    return;
+                }
+
+                lock (attachLock)
+                {
+                    WriteToFile(() => file.Flush());
+                }
+            }
+
+            private StreamWriter CreateFileWriter() =>
+                new StreamWriter(
                     new FileStream(
                         logPath,
                         FileMode.Append,
@@ -168,66 +233,30 @@ namespace SolidWorksAddinStudy.Services
                         FileShare.ReadWrite),
                     new UTF8Encoding(false))
                 { AutoFlush = true };
-            }
 
-            public override Encoding Encoding => Encoding.UTF8;
-
-            public override void Write(char value)
+            private void WriteToFile(Action write)
             {
-                lock (gate)
+                if (!fileReady)
                 {
-                    WriteFileFirst(() => file.Write(value));
-                    WriteOriginalSafe(() => original.Write(value));
+                    return;
                 }
-            }
 
-            public override void Write(string? value)
-            {
-                lock (gate)
-                {
-                    WriteFileFirst(() => file.Write(value));
-                    WriteOriginalSafe(() => original.Write(value));
-                }
-            }
-
-            public override void WriteLine(string? value)
-            {
-                lock (gate)
-                {
-                    WriteFileFirst(() => file.WriteLine(value));
-                    WriteOriginalSafe(() => original.WriteLine(value));
-                }
-            }
-
-            public override void Flush()
-            {
-                lock (gate)
-                {
-                    try
-                    {
-                        file.Flush();
-                    }
-                    catch
-                    {
-                        // ignore
-                    }
-
-                    try
-                    {
-                        original.Flush();
-                    }
-                    catch
-                    {
-                        // ignore
-                    }
-                }
-            }
-
-            private static void WriteFileFirst(Action writeFile)
-            {
                 try
                 {
-                    writeFile();
+                    write();
+                }
+                catch (ObjectDisposedException)
+                {
+                    fileReady = false;
+                }
+            }
+
+            private void CloseFileWriterNoThrow()
+            {
+                fileReady = false;
+                try
+                {
+                    file.Dispose();
                 }
                 catch
                 {
@@ -235,33 +264,17 @@ namespace SolidWorksAddinStudy.Services
                 }
             }
 
-            private static void WriteOriginalSafe(Action writeOriginal)
-            {
-                try
-                {
-                    writeOriginal();
-                }
-                catch
-                {
-                    // SW 宿主常无控制台；原 Console.Out 抛错时仍须写文件
-                }
-            }
-
             protected override void Dispose(bool disposing)
             {
                 if (disposing)
                 {
-                    try
+                    lock (attachLock)
                     {
-                        file.Dispose();
-                    }
-                    catch
-                    {
-                        // ignore
+                        CloseFileWriterNoThrow();
                     }
                 }
 
-                base.Dispose(disposing);
+                // 不调用 base.Dispose：避免 TextWriter 标记为已释放后 Console.Out 仍指向本实例时每次写入都抛异常
             }
         }
     }

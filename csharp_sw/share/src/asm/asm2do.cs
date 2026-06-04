@@ -17,7 +17,11 @@ namespace tools
     {
         static private Dictionary<string, int> docnameCount = new Dictionary<string, int>();
         static private Dictionary<string, int> dwgExportCount = new Dictionary<string, int>();
+        static private readonly List<string> LastSkippedExpandErrorPartNamesInternal = new List<string>();
         static private readonly object _swApiLock = new object();
+
+        /// <summary>最近一次 <see cref="run"/> 中因 BOM「钣金件展开错误」跳过批量展开导出的零件名（去重保序）。</summary>
+        public static IReadOnlyList<string> LastSkippedExpandErrorPartNames => LastSkippedExpandErrorPartNamesInternal;
 
         public delegate int SolidWorksAction( ModelDoc2 swModel,SldWorks swApp=null);
 
@@ -28,13 +32,15 @@ namespace tools
             string[] filterKeywords = null,
             bool sheetMetalPartsOnly = false,
             bool discardPartFileChangesOnClose = false,
-            bool pipePartsOnly = false)
+            bool pipePartsOnly = false,
+            bool sheetMetalExpandExportOnly = false)
         {
             try
             {
                 // 清空上次的统计结果
                 docnameCount.Clear();
                 dwgExportCount.Clear();
+                LastSkippedExpandErrorPartNamesInternal.Clear();
 
                 if (swModel == null)
                 {
@@ -143,14 +149,20 @@ namespace tools
 
                     if (sheetMetalPartsOnly
                         && pathToBomCategory.TryGetValue(resolvedPath, out string bomCachedCategory)
-                        && !asm2bom.IsSheetMetalExpandCategory(bomCachedCategory))
+                        && !ShouldQueueSheetMetalPart(
+                            bomCachedCategory,
+                            sheetMetalExpandExportOnly,
+                            partName,
+                            out bool skippedExpandErrorFromCache))
                     {
                         skippedFromBomCategory++;
                         PerfTimingLog.WriteRow(
                             "part_skip_bom_cache",
                             partName,
                             totalMs: 0,
-                            note: $"BOM缓存跳过 category={bomCachedCategory}");
+                            note: skippedExpandErrorFromCache
+                                ? $"BOM缓存跳过 钣金件展开错误 category={bomCachedCategory}"
+                                : $"BOM缓存跳过 category={bomCachedCategory}");
                         continue;
                     }
 
@@ -266,11 +278,17 @@ namespace tools
                             string category = asm2bom.ComputeBomStylePartCategory(partDoc, null, false, partName).Category;
                             catSw.Stop();
                             totalCategoryMs += catSw.ElapsedMilliseconds;
-                            if (!asm2bom.IsSheetMetalExpandCategory(category))
+                            if (!ShouldQueueSheetMetalPart(
+                                    category,
+                                    sheetMetalExpandExportOnly,
+                                    partName,
+                                    out bool skippedExpandErrorLive))
                             {
                                 skippedNonSheetMetal++;
                                 Console.WriteLine(
-                                    $"[{processedCount}/{totalCount}] 跳过非钣金件: {partName}（无 BOM 类别缓存，现场分类 {category}）");
+                                    skippedExpandErrorLive
+                                        ? $"[{processedCount}/{totalCount}] 跳过钣金件展开错误: {partName}（现场分类 {category}）"
+                                        : $"[{processedCount}/{totalCount}] 跳过非钣金件: {partName}（无 BOM 类别缓存，现场分类 {category}）");
                                 PartCloseTiming skipCloseTiming = ClosePartAfterProcessing(
                                     swApp,
                                     partDoc,
@@ -495,6 +513,64 @@ namespace tools
             }
 
             return null;
+        }
+
+        /// <summary>批量展开导出仅含「钣金件」；K 检查等含「钣金件展开错误」。</summary>
+        private static bool ShouldQueueSheetMetalPart(
+            string? category,
+            bool sheetMetalExpandExportOnly,
+            string partName,
+            out bool skippedAsExpandError)
+        {
+            skippedAsExpandError = false;
+            string cat = (category ?? string.Empty).Trim();
+            if (sheetMetalExpandExportOnly)
+            {
+                if (asm2bom.IsSheetMetalExpandErrorCategory(cat))
+                {
+                    skippedAsExpandError = true;
+                    RecordSkippedExpandErrorPart(partName);
+                    return false;
+                }
+
+                return asm2bom.IsSheetMetalExpandCategory(cat);
+            }
+
+            return asm2bom.IsSheetMetalBomCategory(cat);
+        }
+
+        private static void RecordSkippedExpandErrorPart(string partName)
+        {
+            string t = (partName ?? string.Empty).Trim();
+            if (t.Length == 0)
+            {
+                return;
+            }
+
+            if (!LastSkippedExpandErrorPartNamesInternal.Contains(t, StringComparer.OrdinalIgnoreCase))
+            {
+                LastSkippedExpandErrorPartNamesInternal.Add(t);
+            }
+        }
+
+        /// <summary>批量展开导出结束后弹窗：列出因「钣金件展开错误」跳过的零件。</summary>
+        public static void NotifySkippedExpandErrorsIfAny(SldWorks? swApp)
+        {
+            if (swApp == null || LastSkippedExpandErrorPartNamesInternal.Count == 0)
+            {
+                return;
+            }
+
+            const int maxShow = 8;
+            var names = LastSkippedExpandErrorPartNamesInternal;
+            string preview = string.Join("、", names.Take(maxShow));
+            if (names.Count > maxShow)
+            {
+                preview += $" 等共 {names.Count} 个";
+            }
+
+            swApp.SendMsgToUser(
+                $"以下 {names.Count} 个零件 BOM 类别为「钣金件展开错误」，已跳过批量展开导出，请先修正展开后再导出：\n{preview}");
         }
 
         private struct PartCloseTiming

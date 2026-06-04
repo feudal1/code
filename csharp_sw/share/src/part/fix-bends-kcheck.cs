@@ -831,9 +831,9 @@ public static class fix_bends_kcheck
             return TryUpdateSheetMetalType2K(swModel, smFeat, 0.5);
         }
 
-        if (Math.Abs(angleDeg - 90.0) > Angle90TolDeg && Math.Abs(cbaKFactor - 0.35) > 0.05)
+        if (Math.Abs(angleDeg - 90.0) > Angle90TolDeg && !checkk_factor.IsNon90KFactorExact(cbaKFactor))
         {
-            return TryUpdateSheetMetalType2K(swModel, smFeat, 0.35);
+            return TryUpdateSheetMetalType2K(swModel, smFeat, checkk_factor.KcheckNon90RequiredK);
         }
 
         if (cbaType == 4)
@@ -1199,7 +1199,7 @@ public static class fix_bends_kcheck
         }
 
         cba.Type = 2;
-        cba.KFactor = 0.35;
+        cba.KFactor = checkk_factor.KcheckNon90RequiredK;
     }
 
     /// <summary>约 90° 且已自定义：按原 Type 与板厚套用 kcheck。</summary>
@@ -1250,6 +1250,6 @@ public static class fix_bends_kcheck
         }
 
         cba.Type = 2;
-        cba.KFactor = 0.35;
+        cba.KFactor = checkk_factor.KcheckNon90RequiredK;
     }
 }
