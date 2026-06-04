@@ -802,10 +802,29 @@ namespace tools
             return false;
         }
 
-        /// <summary>与 <see cref="asm2do"/> 批量展开导出筛选一致。</summary>
+        /// <summary>与 <see cref="asm2do"/> 批量展开导出筛选一致（仅正常钣金件，不含展开错误）。</summary>
         public static bool IsSheetMetalExpandCategory(string? category) =>
-            string.Equals(category, "钣金件", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(category, "钣金件展开错误", StringComparison.OrdinalIgnoreCase);
+            string.Equals((category ?? string.Empty).Trim(), "钣金件", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>BOM「类别」为钣金但展开图异常，批量展开导出应跳过。</summary>
+        public static bool IsSheetMetalExpandErrorCategory(string? category) =>
+            string.Equals((category ?? string.Empty).Trim(), "钣金件展开错误", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>与 asm2check / 批量修正折弯等一致：含正常钣金与展开错误类。</summary>
+        public static bool IsSheetMetalBomCategory(string? category) =>
+            IsSheetMetalExpandCategory(category) || IsSheetMetalExpandErrorCategory(category);
+
+        /// <summary>零件出图状态页「零件类型」展示：将「钣金件展开错误」并入「钣金件」（BOM「类别」列仍保留细分）。</summary>
+        public static string NormalizePartDrawingDisplayType(string? partType)
+        {
+            string t = (partType ?? string.Empty).Trim();
+            if (string.Equals(t, "钣金件展开错误", StringComparison.OrdinalIgnoreCase))
+            {
+                return "钣金件";
+            }
+
+            return t;
+        }
 
         /// <summary>与 BOM「类别」列、管件专项导出及 STEP 出图判定一致。</summary>
         public static bool IsPipePartCategory(string? category) =>
@@ -2069,6 +2088,9 @@ namespace tools
                     Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? expansionsForExcel = sheetMetalSplitByEntity && sheetMetalExcelRowExpansions.Count > 0
                         ? sheetMetalExcelRowExpansions
                         : null;
+                    string? assemblyTitleForExcel = (filterSheetMetal || filterTube)
+                        ? GetAssemblyDisplayName(swModel, fullPath)
+                        : null;
                     bomExcelWriteOk = TryWriteBomExcelFromSolidWorksTable(
                         swTableAnnotation,
                         bomCols,
@@ -2077,6 +2099,7 @@ namespace tools
                         thumbDirForExcel,
                         bomPartsForExport.Values,
                         expansionsForExcel,
+                        assemblyTitleForExcel,
                         out string? writeErr);
                     if (!bomExcelWriteOk)
                     {
@@ -4997,6 +5020,7 @@ namespace tools
 
         /// <summary>
         /// 根据内存中已编辑的 <see cref="TableAnnotation"/> 写出 .xlsx（首列「缩略图」，其后为各 BOM 列），不调用 <c>BomTableAnnotation.SaveAsExcel</c>。
+        /// <paramref name="assemblyDisplayName"/> 非空时在第 1 行写入合并的装配体名称（方管/钣金 BOM），第 2 行为列名。
         /// </summary>
         private static bool TryWriteBomExcelFromSolidWorksTable(
             TableAnnotation table,
@@ -5006,6 +5030,7 @@ namespace tools
             string? thumbnailDirectory,
             IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
             Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? sheetMetalRowExpansions,
+            string? assemblyDisplayName,
             out string? failureReason)
         {
             failureReason = null;
@@ -5033,10 +5058,34 @@ namespace tools
                 centered.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
                 centered.VerticalAlignment = NPOI.SS.UserModel.VerticalAlignment.Center;
 
-                IRow headerRow = sheet.CreateRow(0);
+                ICellStyle titleMerged = wb.CreateCellStyle();
+                titleMerged.CloneStyleFrom(centered);
+                IFont titleFont = wb.CreateFont();
+                titleFont.IsBold = true;
+                titleMerged.SetFont(titleFont);
+
+                int excelRowIndex = 0;
+                bool hasAssemblyTitleRow = !string.IsNullOrWhiteSpace(assemblyDisplayName);
+                int lastExcelCol0 = colCount;
+                if (hasAssemblyTitleRow)
+                {
+                    IRow asmTitleRow = sheet.CreateRow(excelRowIndex);
+                    ICell asmTitleCell = asmTitleRow.CreateCell(0);
+                    asmTitleCell.SetCellValue(assemblyDisplayName!.Trim());
+                    asmTitleCell.CellStyle = titleMerged;
+                    for (int c = 1; c <= lastExcelCol0; c++)
+                    {
+                        asmTitleRow.CreateCell(c).CellStyle = titleMerged;
+                    }
+
+                    sheet.AddMergedRegion(new CellRangeAddress(excelRowIndex, excelRowIndex, 0, lastExcelCol0));
+                    excelRowIndex++;
+                }
+
+                IRow headerRow = sheet.CreateRow(excelRowIndex);
                 ICell thumbTitleCell = headerRow.CreateCell(0);
                 thumbTitleCell.SetCellValue("缩略图");
-                thumbTitleCell.CellStyle = centered;
+                thumbTitleCell.CellStyle = hasAssemblyTitleRow ? titleMerged : centered;
 
                 for (int c = 0; c < colCount; c++)
                 {
@@ -5044,9 +5093,10 @@ namespace tools
                     string titlePlain = NormalizeBomColumnTitleForMatch(title);
                     ICell hc = headerRow.CreateCell(c + 1);
                     hc.SetCellValue(string.IsNullOrWhiteSpace(titlePlain) ? $"列{c + 1}" : titlePlain);
-                    hc.CellStyle = centered;
+                    hc.CellStyle = hasAssemblyTitleRow ? titleMerged : centered;
                 }
 
+                excelRowIndex++;
 
                 Dictionary<string, string>? thumbNormKeyToPath = null;
                 if (!string.IsNullOrWhiteSpace(thumbnailDirectory) && Directory.Exists(thumbnailDirectory))
@@ -5056,7 +5106,6 @@ namespace tools
 
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
 
-                int excelRow0 = 0;
                 for (int bomRow = 1; bomRow <= bomDataRowCount; bomRow++)
                 {
                     string basePartName = SafeGetBomCellText(table, bomRow, bomCols.PartName).Trim().Replace("=", "");
@@ -5070,7 +5119,8 @@ namespace tools
                     int writeCount = expandEntities ? entityRows!.Count : 1;
                     for (int entityIndex = 0; entityIndex < writeCount; entityIndex++)
                     {
-                        excelRow0++;
+                        int excelRow0 = excelRowIndex;
+                        excelRowIndex++;
                         SheetMetalBomEntityRow entityItem = expandEntities ? entityRows![entityIndex] : default;
 
                         string partNameForThumb = expandEntities
@@ -5124,7 +5174,9 @@ namespace tools
                 }
 
                 wb.Close();
-                Console.WriteLine($"已写入 BOM Excel（TableAnnotation → NPOI，未调用 SaveAsExcel）：{excelPath}");
+                Console.WriteLine(hasAssemblyTitleRow
+                    ? $"已写入 BOM Excel（首行装配体「{assemblyDisplayName}」）：{excelPath}"
+                    : $"已写入 BOM Excel（TableAnnotation → NPOI，未调用 SaveAsExcel）：{excelPath}");
                 return true;
             }
             catch (Exception ex)
@@ -7307,7 +7359,8 @@ namespace tools
                     string dimension = cols.HasDimensionColumn
                         ? (swTableAnnotation.get_Text(i, cols.Dimension)?.Trim() ?? "")
                         : string.Empty;
-                    string partType = swTableAnnotation.get_Text(i, cols.Category)?.Trim() ?? "";
+                    string partType = NormalizePartDrawingDisplayType(
+                        swTableAnnotation.get_Text(i, cols.Category)?.Trim() ?? "");
                     string isDrawn = "未出图";
                     if (_bomPartDrawnDuringBuild != null
                         && _bomPartDrawnDuringBuild.TryGetValue(partName, out string? drawnFromBuild))

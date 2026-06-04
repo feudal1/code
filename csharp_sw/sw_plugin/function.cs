@@ -120,7 +120,9 @@ using SolidWorksAddinStudy.Services;
                     return exported;
                 },
                 sheetMetalPartsOnly: true,
-                discardPartFileChangesOnClose: true);
+                discardPartFileChangesOnClose: true,
+                sheetMetalExpandExportOnly: true);
+            asm2do.NotifySkippedExpandErrorsIfAny(swApp);
             asmExportSw.Stop();
             PerfTimingLog.EndSession("asm2export", asmExportSw.ElapsedMilliseconds);
         }
