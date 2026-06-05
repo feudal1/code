@@ -65,6 +65,25 @@ namespace tools
             return true;
         }
 
+        /// <summary>
+        /// 展开 DWG 导出成功后：若零件名称含「面板」，返回亮面提醒文案；否则为空。
+        /// </summary>
+        public static string TryGetPanelBrightFaceExportReminder(ModelDoc2 partModel)
+        {
+            if (partModel == null || partModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return string.Empty;
+            }
+
+            if (!PartNameContainsPanel(partModel))
+            {
+                return string.Empty;
+            }
+
+            string partDisplayName = GetPartDisplayName(partModel);
+            return $"零件「{partDisplayName}」名称含「{PanelNameMarker}」，请注意亮面。";
+        }
+
         public static void ReportError(SldWorks swApp, string errorMessage)
         {
             if (string.IsNullOrWhiteSpace(errorMessage))

@@ -1,0 +1,745 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using Newtonsoft.Json;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+
+namespace tools
+{
+    /// <summary>配合实体的几何记录：面用 WL 拓扑，其余实体用装配坐标点云。</summary>
+    public sealed class MateEntityGeometryRecord
+    {
+        public string ComponentName { get; set; } = "";
+        public string ComponentPath { get; set; } = "";
+        public string EntityType { get; set; } = "";
+        /// <summary><c>topology</c> 或 <c>pointcloud</c></summary>
+        public string RecordMode { get; set; } = "";
+
+        public string BodyName { get; set; } = "";
+        public int FaceIndex { get; set; }
+        public string FaceType { get; set; } = "";
+        public string WlLabel { get; set; } = "";
+        public double Area { get; set; }
+
+        /// <summary>装配坐标系下的点（毫米），每项为 [x,y,z]。</summary>
+        public List<double[]> Points { get; set; } = new List<double[]>();
+    }
+
+    public sealed class RegisteredMateRecord
+    {
+        public string MateName { get; set; } = "";
+        public string MateType { get; set; } = "";
+        public string Alignment { get; set; } = "";
+        public double? MateValue { get; set; }
+        public string MateValueUnit { get; set; } = "";
+        public DateTime RegisteredAt { get; set; } = DateTime.UtcNow;
+        public List<MateEntityGeometryRecord> Entities { get; set; } = new List<MateEntityGeometryRecord>();
+    }
+
+    public sealed class AssemblyMateAnnotationSnapshot
+    {
+        public string AssemblyName { get; set; } = "";
+        public string AssemblyPath { get; set; } = "";
+        public long UpdatedAt { get; set; }
+        public List<RegisteredMateRecord> Mates { get; set; } = new List<RegisteredMateRecord>();
+    }
+
+    /// <summary>
+    /// 标注装配体配合：记录配合两侧物体与配合面（面→WL 拓扑，其它→点云）。
+    /// </summary>
+    public static class MateAnnotationRecorder
+    {
+        private const int TopologyFaceCountThreshold = 64;
+        private const int PointCloudGridSize = 4;
+
+        public static AssemblyMateAnnotationSnapshot? RegisterSelectedMates(
+            SldWorks swApp,
+            ModelDoc2 assemblyDoc,
+            out string? errorMessage)
+        {
+            errorMessage = null;
+            if (swApp == null || assemblyDoc == null)
+            {
+                errorMessage = "SolidWorks 或装配体文档未就绪";
+                return null;
+            }
+
+            if (assemblyDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                errorMessage = "本命令仅在装配体窗口中可用";
+                return null;
+            }
+
+            string asmPath = assemblyDoc.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(asmPath))
+            {
+                errorMessage = "装配体尚未保存，请先保存后再标注配合";
+                return null;
+            }
+
+            if (!TryCollectTargetMates(assemblyDoc, out List<(Feature Feat, Mate2 Mate)> targets, out errorMessage))
+            {
+                return null;
+            }
+
+            var snapshot = new AssemblyMateAnnotationSnapshot
+            {
+                AssemblyName = Path.GetFileNameWithoutExtension(asmPath),
+                AssemblyPath = asmPath,
+                UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            };
+
+            MathUtility? mathUtil = swApp.GetMathUtility() as MathUtility;
+
+            foreach ((Feature feat, Mate2 mate) in targets)
+            {
+                RegisteredMateRecord record = BuildMateRecord(feat, mate, mathUtil);
+                if (record.Entities.Count > 0)
+                {
+                    snapshot.Mates.Add(record);
+                }
+            }
+
+            if (snapshot.Mates.Count == 0)
+            {
+                errorMessage = "未能为所选配合采集到有效的物体/面几何信息";
+                return null;
+            }
+
+            return snapshot;
+        }
+
+        private static bool TryCollectTargetMates(
+            ModelDoc2 assemblyDoc,
+            out List<(Feature Feat, Mate2 Mate)> targets,
+            out string? errorMessage)
+        {
+            targets = new List<(Feature, Mate2)>();
+            errorMessage = null;
+
+            var selMgr = assemblyDoc.SelectionManager as SelectionMgr;
+            if (selMgr == null)
+            {
+                errorMessage = "无法读取当前选择";
+                return false;
+            }
+
+            int count = selMgr.GetSelectedObjectCount2(-1);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 1; i <= count; i++)
+            {
+                object? sel = selMgr.GetSelectedObject6(i, -1);
+                if (sel is Feature feat && feat.GetSpecificFeature2() is Mate2 mate)
+                {
+                    string name = feat.Name?.Trim() ?? string.Empty;
+                    if (!string.IsNullOrEmpty(name) && seen.Add(name))
+                    {
+                        targets.Add((feat, mate));
+                    }
+                }
+            }
+
+            if (targets.Count > 0)
+            {
+                return true;
+            }
+
+            if (count > 0)
+            {
+                errorMessage = "选中项中未找到配合特征，请在特征树中选中一个或多个 Mate 配合";
+                return false;
+            }
+
+            errorMessage = "请先在特征树中选中要标注的配合（Mate），或在图形区选中配合";
+            return false;
+        }
+
+        private static RegisteredMateRecord BuildMateRecord(Feature feat, Mate2 mate, MathUtility? mathUtil)
+        {
+            string mateType = "";
+            try { mateType = ((swMateType_e)mate.Type).ToString(); } catch { mateType = ""; }
+
+            string alignment = "";
+            try { alignment = ((swMateAlign_e)mate.Alignment).ToString(); } catch { alignment = ""; }
+
+            var record = new RegisteredMateRecord
+            {
+                MateName = feat.Name?.Trim() ?? "",
+                MateType = mateType,
+                Alignment = alignment,
+                RegisteredAt = DateTime.UtcNow
+            };
+
+            TryReadMateValue(mate, record);
+
+            int entityCount;
+            try { entityCount = mate.GetMateEntityCount(); }
+            catch { return record; }
+
+            for (int i = 0; i < entityCount; i++)
+            {
+                MateEntity2? entity = null;
+                try { entity = mate.MateEntity(i) as MateEntity2; }
+                catch { continue; }
+
+                if (entity == null)
+                {
+                    continue;
+                }
+
+                MateEntityGeometryRecord? geo = CaptureEntityGeometry(entity, mathUtil);
+                if (geo != null)
+                {
+                    record.Entities.Add(geo);
+                }
+            }
+
+            return record;
+        }
+
+        private static void TryReadMateValue(Mate2 mate, RegisteredMateRecord record)
+        {
+            try
+            {
+                int type = mate.Type;
+                if (type == (int)swMateType_e.swMateDISTANCE)
+                {
+                    record.MateValue = mate.MaximumVariation * 1000.0;
+                    record.MateValueUnit = "mm";
+                    return;
+                }
+
+                if (type == (int)swMateType_e.swMateANGLE)
+                {
+                    record.MateValue = mate.MaximumVariation * 180.0 / Math.PI;
+                    record.MateValueUnit = "deg";
+                }
+            }
+            catch
+            {
+                // no numeric value
+            }
+        }
+
+        private static MateEntityGeometryRecord? CaptureEntityGeometry(MateEntity2 entity, MathUtility? mathUtil)
+        {
+            Component2? comp = null;
+            try { comp = entity.ReferenceComponent as Component2; }
+            catch { comp = null; }
+
+            string entityType = "";
+            try { entityType = ((swSelectType_e)entity.ReferenceType).ToString(); }
+            catch { entityType = ""; }
+
+            string compName = comp?.Name2?.Trim() ?? "";
+            string compPath = comp?.GetPathName()?.Trim() ?? "";
+            if (string.IsNullOrEmpty(compPath) && comp != null)
+            {
+                compPath = SafeGetModelDoc(comp)?.GetPathName()?.Trim() ?? "";
+            }
+
+            object? reference = null;
+            try { reference = entity.Reference; }
+            catch { reference = null; }
+
+            if (reference is Face2 face)
+            {
+                return CaptureFaceGeometry(face, comp, compName, compPath, entityType, mathUtil);
+            }
+
+            if (reference is Edge edge)
+            {
+                return CaptureEdgePointCloud(edge, comp, compName, compPath, entityType, mathUtil);
+            }
+
+            if (reference is Vertex vertex)
+            {
+                return CaptureVertexPointCloud(vertex, comp, compName, compPath, entityType, mathUtil);
+            }
+
+            return CaptureGenericPointCloud(reference, comp, compName, compPath, entityType, mathUtil);
+        }
+
+        private static MateEntityGeometryRecord CaptureFaceGeometry(
+            Face2 face,
+            Component2? comp,
+            string compName,
+            string compPath,
+            string entityType,
+            MathUtility? mathUtil)
+        {
+            Body2? body = null;
+            try { body = face.GetBody() as Body2; }
+            catch { body = null; }
+
+            int faceCount = CountBodyFaces(body);
+            bool useTopology = faceCount > 0 && faceCount <= TopologyFaceCountThreshold;
+
+            if (useTopology && TryCaptureFaceTopology(face, body, comp, out string bodyName, out int faceIndex, out string faceType, out string wlLabel, out double area))
+            {
+                return new MateEntityGeometryRecord
+                {
+                    ComponentName = compName,
+                    ComponentPath = compPath,
+                    EntityType = entityType,
+                    RecordMode = "topology",
+                    BodyName = bodyName,
+                    FaceIndex = faceIndex,
+                    FaceType = faceType,
+                    WlLabel = wlLabel,
+                    Area = area
+                };
+            }
+
+            List<double[]> points = SampleFacePointCloud(face, comp, mathUtil);
+            return new MateEntityGeometryRecord
+            {
+                ComponentName = compName,
+                ComponentPath = compPath,
+                EntityType = entityType,
+                RecordMode = "pointcloud",
+                BodyName = body?.Name ?? "",
+                FaceType = SafeFaceType(face),
+                Area = SafeFaceArea(face),
+                Points = points
+            };
+        }
+
+        private static bool TryCaptureFaceTopology(
+            Face2 face,
+            Body2? body,
+            Component2? comp,
+            out string bodyName,
+            out int faceIndex,
+            out string faceType,
+            out string wlLabel,
+            out double area)
+        {
+            bodyName = body?.Name ?? "";
+            faceIndex = -1;
+            faceType = SafeFaceType(face);
+            wlLabel = faceType;
+            area = SafeFaceArea(face);
+
+            ModelDoc2? partDoc = comp != null ? SafeGetModelDoc(comp) : null;
+            if (partDoc == null || body == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                List<BodyGraph> graphs = FaceGraphBuilder.BuildGraphs(partDoc);
+                foreach (BodyGraph graph in graphs)
+                {
+                    if (!string.Equals(graph.BodyName, body.Name, StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(graph.FullBodyName, body.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    WLGraphKernel.PerformWLIterations(graph, 1);
+                    int targetFaceId = -1;
+                    try { targetFaceId = face.GetFaceId(); } catch { targetFaceId = -1; }
+
+                    foreach (FaceNode node in graph.Nodes)
+                    {
+                        bool match = ReferenceEquals(node.FaceObject, face);
+                        if (!match && targetFaceId >= 0)
+                        {
+                            try { match = node.FaceObject.GetFaceId() == targetFaceId; }
+                            catch { match = false; }
+                        }
+
+                        if (!match)
+                        {
+                            continue;
+                        }
+
+                        faceIndex = node.Id;
+                        faceType = node.FaceType;
+                        wlLabel = string.IsNullOrWhiteSpace(node.CurrentLabel) ? node.FaceType : node.CurrentLabel;
+                        area = node.Area;
+                        bodyName = graph.BodyName;
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryCaptureFaceTopology: {ex.Message}");
+            }
+
+            return false;
+        }
+
+        private static MateEntityGeometryRecord CaptureEdgePointCloud(
+            Edge edge,
+            Component2? comp,
+            string compName,
+            string compPath,
+            string entityType,
+            MathUtility? mathUtil)
+        {
+            return new MateEntityGeometryRecord
+            {
+                ComponentName = compName,
+                ComponentPath = compPath,
+                EntityType = entityType,
+                RecordMode = "pointcloud",
+                Points = SampleEdgePointCloud(edge, comp, mathUtil)
+            };
+        }
+
+        private static MateEntityGeometryRecord CaptureVertexPointCloud(
+            Vertex vertex,
+            Component2? comp,
+            string compName,
+            string compPath,
+            string entityType,
+            MathUtility? mathUtil)
+        {
+            var points = new List<double[]>();
+            double[]? pt = SafeVertexPoint(vertex, comp, mathUtil);
+            if (pt != null)
+            {
+                points.Add(pt);
+            }
+
+            return new MateEntityGeometryRecord
+            {
+                ComponentName = compName,
+                ComponentPath = compPath,
+                EntityType = entityType,
+                RecordMode = "pointcloud",
+                Points = points
+            };
+        }
+
+        private static MateEntityGeometryRecord CaptureGenericPointCloud(
+            object? reference,
+            Component2? comp,
+            string compName,
+            string compPath,
+            string entityType,
+            MathUtility? mathUtil)
+        {
+            var points = new List<double[]>();
+            if (reference is Face2 face)
+            {
+                points = SampleFacePointCloud(face, comp, mathUtil);
+            }
+            else if (reference is Edge edge)
+            {
+                points = SampleEdgePointCloud(edge, comp, mathUtil);
+            }
+            else if (reference is Vertex vertex)
+            {
+                double[]? pt = SafeVertexPoint(vertex, comp, mathUtil);
+                if (pt != null)
+                {
+                    points.Add(pt);
+                }
+            }
+
+            return new MateEntityGeometryRecord
+            {
+                ComponentName = compName,
+                ComponentPath = compPath,
+                EntityType = entityType,
+                RecordMode = "pointcloud",
+                Points = points
+            };
+        }
+
+        private static List<double[]> SampleFacePointCloud(Face2 face, Component2? comp, MathUtility? mathUtil)
+        {
+            var points = new List<double[]>();
+            try
+            {
+                double[] uv = (double[])face.GetUVBounds();
+                if (uv == null || uv.Length < 4)
+                {
+                    return points;
+                }
+
+                Surface surf = (Surface)face.GetSurface();
+                if (surf == null)
+                {
+                    return points;
+                }
+
+                double uMin = uv[0];
+                double uMax = uv[1];
+                double vMin = uv[2];
+                double vMax = uv[3];
+                int grid = Math.Max(2, PointCloudGridSize);
+
+                for (int iu = 0; iu < grid; iu++)
+                {
+                    double u = grid == 1 ? uMin : uMin + (uMax - uMin) * iu / (grid - 1);
+                    for (int iv = 0; iv < grid; iv++)
+                    {
+                        double v = grid == 1 ? vMin : vMin + (vMax - vMin) * iv / (grid - 1);
+                        double[] eval = (double[])surf.Evaluate(u, v, 0, 0);
+                        if (eval == null || eval.Length < 3)
+                        {
+                            continue;
+                        }
+
+                        double[]? asmPt = TransformPartPointToAssembly(eval[0], eval[1], eval[2], comp, mathUtil);
+                        if (asmPt != null)
+                        {
+                            points.Add(asmPt);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"SampleFacePointCloud: {ex.Message}");
+            }
+
+            return points;
+        }
+
+        private static List<double[]> SampleEdgePointCloud(Edge edge, Component2? comp, MathUtility? mathUtil)
+        {
+            var points = new List<double[]>();
+            try
+            {
+                Curve? curve = edge.GetCurve() as Curve;
+                if (curve == null)
+                {
+                    return points;
+                }
+
+                double start = 0;
+                double end = 1;
+                try
+                {
+                    double[] bounds = (double[])edge.GetCurveParams2();
+                    if (bounds != null && bounds.Length >= 2)
+                    {
+                        start = bounds[0];
+                        end = bounds[1];
+                    }
+                }
+                catch
+                {
+                    // use 0..1
+                }
+
+                const int samples = 8;
+                for (int i = 0; i < samples; i++)
+                {
+                    double t = samples == 1 ? start : start + (end - start) * i / (samples - 1);
+                    object? ev = curve.Evaluate(t);
+                    double[]? eval = ev as double[];
+                    if (eval == null || eval.Length < 3)
+                    {
+                        continue;
+                    }
+
+                    double[]? asmPt = TransformPartPointToAssembly(eval[0], eval[1], eval[2], comp, mathUtil);
+                    if (asmPt != null)
+                    {
+                        points.Add(asmPt);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"SampleEdgePointCloud: {ex.Message}");
+            }
+
+            return points;
+        }
+
+        private static double[]? SafeVertexPoint(Vertex vertex, Component2? comp, MathUtility? mathUtil)
+        {
+            try
+            {
+                double[] pt = (double[])vertex.GetPoint();
+                if (pt == null || pt.Length < 3)
+                {
+                    return null;
+                }
+
+                return TransformPartPointToAssembly(pt[0], pt[1], pt[2], comp, mathUtil);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static double[]? TransformPartPointToAssembly(
+            double x,
+            double y,
+            double z,
+            Component2? comp,
+            MathUtility? mathUtil)
+        {
+            if (mathUtil == null)
+            {
+                return new[] { Math.Round(x * 1000, 3), Math.Round(y * 1000, 3), Math.Round(z * 1000, 3) };
+            }
+
+            try
+            {
+                MathPoint? mp = mathUtil.CreatePoint(new[] { x, y, z }) as MathPoint;
+                if (mp == null)
+                {
+                    return null;
+                }
+
+                if (comp != null)
+                {
+                    MathTransform? xform = comp.Transform2 as MathTransform;
+                    if (xform != null)
+                    {
+                        mp = mp.MultiplyTransform(xform) as MathPoint;
+                    }
+                }
+
+                double[] data = (double[])mp.ArrayData;
+                if (data == null || data.Length < 3)
+                {
+                    return null;
+                }
+
+                return new[] { Math.Round(data[0] * 1000, 3), Math.Round(data[1] * 1000, 3), Math.Round(data[2] * 1000, 3) };
+            }
+            catch
+            {
+                return new[] { Math.Round(x * 1000, 3), Math.Round(y * 1000, 3), Math.Round(z * 1000, 3) };
+            }
+        }
+
+        private static int CountBodyFaces(Body2? body)
+        {
+            if (body == null)
+            {
+                return 0;
+            }
+
+            try
+            {
+                object[]? faces = body.GetFaces() as object[];
+                return faces?.Length ?? 0;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        private static string SafeFaceType(Face2 face)
+        {
+            try
+            {
+                Surface surf = (Surface)face.GetSurface();
+                if (surf == null)
+                {
+                    return "";
+                }
+
+                if (surf.IsPlane())
+                {
+                    return "Plane";
+                }
+
+                if (surf.IsCylinder())
+                {
+                    return "Cylinder";
+                }
+
+                if (surf.IsCone())
+                {
+                    return "Cone";
+                }
+
+                if (surf.IsSphere())
+                {
+                    return "Sphere";
+                }
+
+                if (surf.IsTorus())
+                {
+                    return "Torus";
+                }
+
+                return "Surface";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static double SafeFaceArea(Face2 face)
+        {
+            try
+            {
+                return Math.Round(face.GetArea() * 1_000_000, 2);
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        private static ModelDoc2? SafeGetModelDoc(Component2 comp)
+        {
+            try
+            {
+                if (comp.IsLoaded())
+                {
+                    return comp.GetModelDoc2() as ModelDoc2;
+                }
+            }
+            catch
+            {
+                // ignore
+            }
+
+            return null;
+        }
+
+        public static string FormatSummary(AssemblyMateAnnotationSnapshot snapshot)
+        {
+            var lines = new List<string>
+            {
+                $"装配体：{snapshot.AssemblyName}",
+                $"本次标注配合：{snapshot.Mates.Count} 个"
+            };
+
+            foreach (RegisteredMateRecord mate in snapshot.Mates)
+            {
+                string valueText = mate.MateValue.HasValue
+                    ? $" {mate.MateValue:0.###}{mate.MateValueUnit}"
+                    : "";
+                lines.Add($"- {mate.MateName} [{mate.MateType}]{valueText}");
+                foreach (MateEntityGeometryRecord ent in mate.Entities)
+                {
+                    string mode = ent.RecordMode == "topology"
+                        ? $"拓扑 WL={ent.WlLabel} 面#{ent.FaceIndex}"
+                        : $"点云 {ent.Points.Count} 点";
+                    lines.Add($"    · {ent.ComponentName} ({ent.EntityType}) → {mode}");
+                }
+            }
+
+            return string.Join(System.Environment.NewLine, lines);
+        }
+
+        public static string ToJson(AssemblyMateAnnotationSnapshot snapshot)
+        {
+            return JsonConvert.SerializeObject(snapshot, Formatting.Indented);
+        }
+    }
+}

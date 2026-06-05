@@ -154,6 +154,14 @@ namespace SolidWorksAddinStudy
         [JsonProperty("resolvedPartName", NullValueHandling = NullValueHandling.Ignore)]
         public string? ResolvedPartName { get; set; }
 
+        /// <summary>已注册配合行（<c>read_mate_annotations_latest</c>）。</summary>
+        [JsonProperty("registeredMateRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeRegisteredMateRow>? RegisteredMateRows { get; set; }
+
+        /// <summary>配合标注 JSON 的 updatedAt（毫秒）。</summary>
+        [JsonProperty("mateAnnotationSnapshotUpdatedAt", NullValueHandling = NullValueHandling.Ignore)]
+        public long? MateAnnotationSnapshotUpdatedAt { get; set; }
+
         [JsonProperty("tools", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeMcpToolInfo>? Tools { get; set; }
 
@@ -234,6 +242,63 @@ namespace SolidWorksAddinStudy
         public string CheckError { get; set; } = "";
     }
 
+    internal sealed class BridgeRegisteredMateEntityRow
+    {
+        [JsonProperty("componentName")]
+        public string ComponentName { get; set; } = "";
+
+        [JsonProperty("componentPath")]
+        public string ComponentPath { get; set; } = "";
+
+        [JsonProperty("entityType")]
+        public string EntityType { get; set; } = "";
+
+        [JsonProperty("recordMode")]
+        public string RecordMode { get; set; } = "";
+
+        [JsonProperty("bodyName")]
+        public string BodyName { get; set; } = "";
+
+        [JsonProperty("faceIndex")]
+        public int FaceIndex { get; set; }
+
+        [JsonProperty("faceType")]
+        public string FaceType { get; set; } = "";
+
+        [JsonProperty("wlLabel")]
+        public string WlLabel { get; set; } = "";
+
+        [JsonProperty("area")]
+        public double Area { get; set; }
+
+        [JsonProperty("pointCount")]
+        public int PointCount { get; set; }
+    }
+
+    internal sealed class BridgeRegisteredMateRow
+    {
+        [JsonProperty("mateName")]
+        public string MateName { get; set; } = "";
+
+        [JsonProperty("mateType")]
+        public string MateType { get; set; } = "";
+
+        [JsonProperty("alignment")]
+        public string Alignment { get; set; } = "";
+
+        [JsonProperty("mateValue")]
+        public double? MateValue { get; set; }
+
+        [JsonProperty("mateValueUnit")]
+        public string MateValueUnit { get; set; } = "";
+
+        [JsonProperty("registeredAt")]
+        public string RegisteredAt { get; set; } = "";
+
+        [JsonProperty("entities")]
+        public List<BridgeRegisteredMateEntityRow> Entities { get; set; } = new List<BridgeRegisteredMateEntityRow>();
+    }
+
     /// <summary>与 MCP tools/list 类似的元数据（供 TS / AI 发现能力）。</summary>
     internal sealed class BridgeMcpToolInfo
     {
@@ -307,6 +372,11 @@ namespace SolidWorksAddinStudy
                 return ReadPartDrawingStatusLatestBridge();
             }
 
+            if (string.Equals(rawAction, "read_mate_annotations_latest", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadMateAnnotationsLatestBridge();
+            }
+
             return RunOnMainThread(() => HandleBridgeRequestCore(request));
         }
 
@@ -341,6 +411,56 @@ namespace SolidWorksAddinStudy
                 AssemblyPath = asm,
                 PartDrawingRows = bridgeRows,
                 PartDrawingSnapshotUpdatedAt = updatedAt
+            };
+        }
+
+        /// <summary>
+        /// 仅读取 %AppData%\SolidWorksAddinStudy\assembly_mate_annotations.json，不访问 SolidWorks。
+        /// </summary>
+        private static BridgeResponse ReadMateAnnotationsLatestBridge()
+        {
+            if (!MateAnnotationPublisher.TryReadLatest(out AssemblyMateAnnotationSnapshot snapshot))
+            {
+                return BridgeResponse.Fail("尚无配合标注缓存，请先在装配体特征树选中 Mate 并执行「标注配合」。");
+            }
+
+            return BuildMateAnnotationBridgeResponse(snapshot);
+        }
+
+        private static BridgeResponse BuildMateAnnotationBridgeResponse(AssemblyMateAnnotationSnapshot snapshot)
+        {
+            List<BridgeRegisteredMateRow> rows = snapshot.Mates
+                .Select(m => new BridgeRegisteredMateRow
+                {
+                    MateName = m.MateName ?? "",
+                    MateType = m.MateType ?? "",
+                    Alignment = m.Alignment ?? "",
+                    MateValue = m.MateValue,
+                    MateValueUnit = m.MateValueUnit ?? "",
+                    RegisteredAt = m.RegisteredAt.ToUniversalTime().ToString("o"),
+                    Entities = m.Entities?.Select(e => new BridgeRegisteredMateEntityRow
+                    {
+                        ComponentName = e.ComponentName ?? "",
+                        ComponentPath = e.ComponentPath ?? "",
+                        EntityType = e.EntityType ?? "",
+                        RecordMode = e.RecordMode ?? "",
+                        BodyName = e.BodyName ?? "",
+                        FaceIndex = e.FaceIndex,
+                        FaceType = e.FaceType ?? "",
+                        WlLabel = e.WlLabel ?? "",
+                        Area = e.Area,
+                        PointCount = e.Points?.Count ?? 0
+                    }).ToList() ?? new List<BridgeRegisteredMateEntityRow>()
+                })
+                .ToList();
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = "ok",
+                AssemblyPath = snapshot.AssemblyPath,
+                RegisteredMateRows = rows,
+                MateAnnotationSnapshotUpdatedAt = snapshot.UpdatedAt
             };
         }
 
@@ -771,6 +891,8 @@ namespace SolidWorksAddinStudy
                     return RefreshPartDrawingStatusBridge();
                 case "read_part_drawing_status_latest":
                     return ReadPartDrawingStatusLatestBridge();
+                case "read_mate_annotations_latest":
+                    return ReadMateAnnotationsLatestBridge();
                 case "select_part_drawing_row":
                     return SelectPartDrawingRowBridge(request);
                 case "list_tools":
@@ -886,6 +1008,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "read_part_drawing_status_latest", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadPartDrawingStatusLatestBridge();
+            }
+
+            if (string.Equals(actionName, "read_mate_annotations_latest", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadMateAnnotationsLatestBridge();
             }
 
             if (string.Equals(actionName, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase))

@@ -240,16 +240,18 @@ using SolidWorksAddinStudy.Services;
 
             if (!string.IsNullOrEmpty(clipboardError))
             {
-                swApp.SendMsgToUser(
-                    $"已导出 {totalExported} 个展开 DWG，但复制到剪贴板失败：{clipboardError}");
+                swApp.SendMsgToUser(AppendPanelBrightFaceReminder(
+                    $"已导出 {totalExported} 个展开 DWG，但复制到剪贴板失败：{clipboardError}",
+                    targetPart));
                 return;
             }
 
             var names = exportdwg2_body.LastExportedPaths
                 .Select(Path.GetFileName)
                 .Where(n => !string.IsNullOrEmpty(n));
-            swApp.SendMsgToUser(
-                $"已导出 {totalExported} 个展开 DWG 并复制到剪贴板:\n{string.Join("\n", names)}");
+            swApp.SendMsgToUser(AppendPanelBrightFaceReminder(
+                $"已导出 {totalExported} 个展开 DWG 并复制到剪贴板:\n{string.Join("\n", names)}",
+                targetPart));
         }
         catch (OperationCanceledException)
         {
@@ -330,7 +332,9 @@ using SolidWorksAddinStudy.Services;
 
             if (!TryCopyFilePathsToClipboard(exportdwg2_body.LastExportedPaths, out string? clipboardError))
             {
-                string msg = $"已导出 {exportedCount} 个展开 DWG，但复制到剪贴板失败：{clipboardError}";
+                string msg = AppendPanelBrightFaceReminder(
+                    $"已导出 {exportedCount} 个展开 DWG，但复制到剪贴板失败：{clipboardError}",
+                    swModel);
                 if (!string.IsNullOrEmpty(motherAsmNote))
                 {
                     msg += "\n\n" + motherAsmNote;
@@ -344,7 +348,9 @@ using SolidWorksAddinStudy.Services;
                 .Select(Path.GetFileName)
                 .Where(n => !string.IsNullOrEmpty(n));
             {
-                string msg = $"已导出 {exportedCount} 个展开 DWG 并复制到剪贴板:\n{string.Join("\n", names)}";
+                string msg = AppendPanelBrightFaceReminder(
+                    $"已导出 {exportedCount} 个展开 DWG 并复制到剪贴板:\n{string.Join("\n", names)}",
+                    swModel);
                 if (!string.IsNullOrEmpty(motherAsmNote))
                 {
                     msg += "\n\n" + motherAsmNote;
@@ -403,6 +409,18 @@ using SolidWorksAddinStudy.Services;
         }
 
         return null;
+    }
+
+    /// <summary>在消息末尾追加面板件亮面提醒（名称含「面板」时）。</summary>
+    private static string AppendPanelBrightFaceReminder(string message, ModelDoc2 partModel)
+    {
+        string reminder = panel_bend_dim_check.TryGetPanelBrightFaceExportReminder(partModel);
+        if (string.IsNullOrEmpty(reminder))
+        {
+            return message;
+        }
+
+        return message + "\n\n" + reminder;
     }
 
     /// <summary>母装配体所在目录：零件出图状态作用域内绑定的装配体 → 工作项目绑定 → <paramref name="activeDoc"/> 为已保存装配体。</summary>
@@ -679,6 +697,55 @@ using SolidWorksAddinStudy.Services;
         {
             Debug.WriteLine($"焊接图创建失败：{ex.Message}");
             swApp?.SendMsgToUser($"焊接图创建失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1059, "标注配合", "特征树选中 Mate 配合：记录两侧物体与配合面（面→WL 拓扑，其它→装配坐标点云）并写入 AppData", "register_mate_annotation", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void RegisterMateAnnotationCommand()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2? swModel = swApp.ActiveDoc as ModelDoc2;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开装配体文档");
+                return;
+            }
+
+            AssemblyMateAnnotationSnapshot? snapshot = MateAnnotationRecorder.RegisterSelectedMates(
+                swApp,
+                swModel,
+                out string? errorMessage);
+            if (snapshot == null)
+            {
+                swApp.SendMsgToUser(errorMessage ?? "标注配合失败");
+                return;
+            }
+
+            MateAnnotationPublisher.MergeAndWrite(snapshot);
+            string summary = MateAnnotationRecorder.FormatSummary(snapshot);
+            string json = MateAnnotationRecorder.ToJson(snapshot);
+            Debug.WriteLine(summary);
+            Debug.WriteLine(json);
+            Console.WriteLine(summary);
+            Console.WriteLine(json);
+            swApp.SendMsgToUser(summary);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"标注配合失败：{ex.Message}");
+            swApp?.SendMsgToUser($"标注配合失败：{ex.Message}");
         }
     }
 
