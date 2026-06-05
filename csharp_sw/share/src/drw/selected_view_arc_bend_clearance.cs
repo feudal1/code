@@ -219,6 +219,7 @@ namespace tools
             Console.WriteLine($"[arc_bend_clearance] 圆弧/圆线段 {arcs.Count} 处");
 
             var violations = new List<string>();
+            var violationByCenter = new Dictionary<string, (double DistMm, string Msg)>(StringComparer.Ordinal);
             foreach (var arc in arcs)
             {
                 double centerDistM = MinDistancePointToBendRefs(
@@ -244,10 +245,23 @@ namespace tools
 
                 if (centerDistM <= requiredCenterDistM + 1e-9)
                 {
-                    violations.Add(
+                    string centerKey = BuildCircleCenterDedupeKey(
+                        arc.CenterModel[0], arc.CenterModel[1], arc.CenterModel[2],
+                        arc.RadiusM, arc.AxisModel);
+                    string msg =
                         $"  · {arc.Kind} R={holeRadiusMm:F2} mm，距「{nearestBendName}」{centerDistMm:F2} mm"
-                        + $" ≤ {requiredCenterDistMm:F2} mm（4×板厚+圆R），会拉孔");
+                        + $" ≤ {requiredCenterDistMm:F2} mm（4×板厚+圆R），会拉孔";
+                    if (!violationByCenter.TryGetValue(centerKey, out var prev)
+                        || centerDistMm < prev.DistMm - 1e-6)
+                    {
+                        violationByCenter[centerKey] = (centerDistMm, msg);
+                    }
                 }
+            }
+
+            foreach (var entry in violationByCenter.Values)
+            {
+                violations.Add(entry.Msg);
             }
 
             if (violations.Count > 0)
@@ -356,8 +370,7 @@ namespace tools
             View view,
             List<BendRefInfo> distanceRefs)
         {
-            var items = new List<CircleArcItem>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var bestByCenter = new Dictionary<string, CircleArcItem>(StringComparer.Ordinal);
 
             object[]? comps = null;
             try
@@ -371,7 +384,7 @@ namespace tools
 
             if (comps == null || comps.Length == 0)
             {
-                return items;
+                return new List<CircleArcItem>();
             }
 
             foreach (Component2 comp in comps)
@@ -412,12 +425,6 @@ namespace tools
                     double radiusM = cp[6];
                     var centerModel = new[] { cp[0], cp[1], cp[2] };
                     var axisModel = new[] { cp[3], cp[4], cp[5] };
-                    string key = BuildCircleDedupeKey(cp[0], cp[1], cp[2], radiusM, span);
-                    if (!seen.Add(key))
-                    {
-                        continue;
-                    }
-
                     if (IsLikelyBendReliefArc(span, centerModel, distanceRefs))
                     {
                         Console.WriteLine(
@@ -426,24 +433,26 @@ namespace tools
                     }
 
                     string kind = span >= NearFullCircleParamSpanRad ? "圆孔" : "圆弧";
-                    items.Add(new CircleArcItem
-                    {
-                        RadiusM = radiusM,
-                        ParamSpanRad = span,
-                        Kind = kind,
-                        CenterModel = centerModel,
-                        AxisModel = axisModel,
-                    });
+                    TryKeepCloserCircleByCenter(
+                        bestByCenter,
+                        new CircleArcItem
+                        {
+                            RadiusM = radiusM,
+                            ParamSpanRad = span,
+                            Kind = kind,
+                            CenterModel = centerModel,
+                            AxisModel = axisModel,
+                        },
+                        distanceRefs);
                 }
             }
 
-            return items;
+            return CircleArcItemsFromCenterMap(bestByCenter);
         }
 
         static List<CircleArcItem> CollectCircleArcItemsFromPart(PartDoc partDoc, List<BendRefInfo> distanceRefs)
         {
-            var items = new List<CircleArcItem>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var bestByCenter = new Dictionary<string, CircleArcItem>(StringComparer.Ordinal);
 
             object[]? bodies;
             try
@@ -452,12 +461,12 @@ namespace tools
             }
             catch
             {
-                return items;
+                return new List<CircleArcItem>();
             }
 
             if (bodies == null || bodies.Length == 0)
             {
-                return items;
+                return new List<CircleArcItem>();
             }
 
             foreach (Body2 body in bodies)
@@ -497,12 +506,6 @@ namespace tools
                     double radiusM = cp[6];
                     var centerModel = new[] { cp[0], cp[1], cp[2] };
                     var axisModel = new[] { cp[3], cp[4], cp[5] };
-                    string key = BuildCircleDedupeKey(cp[0], cp[1], cp[2], radiusM, span);
-                    if (!seen.Add(key))
-                    {
-                        continue;
-                    }
-
                     if (IsLikelyBendReliefArc(span, centerModel, distanceRefs))
                     {
                         Console.WriteLine(
@@ -511,18 +514,21 @@ namespace tools
                     }
 
                     string kind = span >= NearFullCircleParamSpanRad ? "圆孔" : "圆弧";
-                    items.Add(new CircleArcItem
-                    {
-                        RadiusM = radiusM,
-                        ParamSpanRad = span,
-                        Kind = kind,
-                        CenterModel = centerModel,
-                        AxisModel = axisModel,
-                    });
+                    TryKeepCloserCircleByCenter(
+                        bestByCenter,
+                        new CircleArcItem
+                        {
+                            RadiusM = radiusM,
+                            ParamSpanRad = span,
+                            Kind = kind,
+                            CenterModel = centerModel,
+                            AxisModel = axisModel,
+                        },
+                        distanceRefs);
                 }
             }
 
-            return items;
+            return CircleArcItemsFromCenterMap(bestByCenter);
         }
 
         static bool TryParseCircleEdge(Edge edge, out double[] cp, out double span)
@@ -553,16 +559,74 @@ namespace tools
             }
         }
 
-        static string BuildCircleDedupeKey(double cx, double cy, double cz, double r, double span)
+        /// <summary>沿圆轴线投影后的圆心 + 半径，通孔上下两面边视为同一圆心。</summary>
+        static string BuildCircleCenterDedupeKey(
+            double cx, double cy, double cz, double r, double[] axisModel)
         {
+            double ax = axisModel.Length > 0 ? axisModel[0] : 0;
+            double ay = axisModel.Length > 1 ? axisModel[1] : 0;
+            double az = axisModel.Length > 2 ? axisModel[2] : 0;
+            double lenSq = ax * ax + ay * ay + az * az;
+            double px = cx;
+            double py = cy;
+            double pz = cz;
+            if (lenSq > 1e-18)
+            {
+                double dot = (cx * ax + cy * ay + cz * az) / lenSq;
+                px = cx - dot * ax;
+                py = cy - dot * ay;
+                pz = cz - dot * az;
+            }
+
             double cTol = CircleDedupeCenterTolM;
             double rTol = Math.Max(1e-6, r * CircleDedupeRadiusRelTol);
-            long qx = (long)Math.Round(cx / cTol);
-            long qy = (long)Math.Round(cy / cTol);
-            long qz = (long)Math.Round(cz / cTol);
+            long qx = (long)Math.Round(px / cTol);
+            long qy = (long)Math.Round(py / cTol);
+            long qz = (long)Math.Round(pz / cTol);
             long qr = (long)Math.Round(r / rTol);
-            long qSpan = (long)Math.Round(span * 100.0);
-            return $"{qx}:{qy}:{qz}:{qr}:{qSpan}";
+            return $"{qx}:{qy}:{qz}:{qr}";
+        }
+
+        static void TryKeepCloserCircleByCenter(
+            Dictionary<string, CircleArcItem> bestByCenter,
+            CircleArcItem candidate,
+            List<BendRefInfo> distanceRefs)
+        {
+            string centerKey = BuildCircleCenterDedupeKey(
+                candidate.CenterModel[0],
+                candidate.CenterModel[1],
+                candidate.CenterModel[2],
+                candidate.RadiusM,
+                candidate.AxisModel);
+            if (bestByCenter.TryGetValue(centerKey, out var existing)
+                && !IsCloserToBends(candidate, existing, distanceRefs))
+            {
+                return;
+            }
+
+            bestByCenter[centerKey] = candidate;
+        }
+
+        static bool IsCloserToBends(
+            CircleArcItem candidate,
+            CircleArcItem existing,
+            List<BendRefInfo> distanceRefs)
+        {
+            double dNew = MinDistancePointToBendRefs(candidate.CenterModel, distanceRefs, out _);
+            double dOld = MinDistancePointToBendRefs(existing.CenterModel, distanceRefs, out _);
+            return dNew < dOld - 1e-9;
+        }
+
+        static List<CircleArcItem> CircleArcItemsFromCenterMap(
+            Dictionary<string, CircleArcItem> bestByCenter)
+        {
+            var items = new List<CircleArcItem>(bestByCenter.Count);
+            foreach (var entry in bestByCenter.Values)
+            {
+                items.Add(entry);
+            }
+
+            return items;
         }
 
         static bool IsLikelyBendReliefArc(double spanRad, double[] centerModel, List<BendRefInfo> distanceRefs)
