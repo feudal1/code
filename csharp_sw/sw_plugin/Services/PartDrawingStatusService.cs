@@ -1,0 +1,246 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SolidWorksAddinStudy;
+using tools;
+
+namespace SolidWorksAddinStudy.Services
+{
+    /// <summary>
+    /// 零件出图状态：与历史任务窗格同源逻辑，集中为无 UI 场景（桥接、工具栏）可调用。
+    /// </summary>
+    public sealed class PartDrawingRefreshOutcome
+    {
+        public bool Ok { get; set; }
+
+        public string ErrorMessage { get; set; } = string.Empty;
+
+        public string AssemblyPath { get; set; } = string.Empty;
+
+        public List<PartStatusInfo> Parts { get; set; } = new List<PartStatusInfo>();
+
+        public string WorkflowSummary { get; set; } = string.Empty;
+    }
+
+    public static class PartDrawingStatusService
+    {
+        /// <summary>
+        /// 须在 SolidWorks COM/插件主线程调用：从装配体 BOM 采集，经工程图/STEP 等磁盘校验与流程 XML 同步后，写项目快照与 assistant JSON（不合并历史缓存）。
+        /// </summary>
+        /// <param name="runKFactorBatchCheck">为 true 时经 asm2do 逐件执行 K 因子检查并写入 <see cref="PartStatusInfo.CheckError"/>（与 asm2check 一致）；「刷新模型」应传 false。</param>
+        public static PartDrawingRefreshOutcome RefreshFromAssemblyModel(
+            SldWorks swApp,
+            ModelDoc2 assemblyModel,
+            bool runKFactorBatchCheck = false)
+        {
+            var outcome = new PartDrawingRefreshOutcome();
+            if (swApp == null)
+            {
+                outcome.ErrorMessage = "SolidWorks 未连接";
+                return outcome;
+            }
+
+            if (assemblyModel == null || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                outcome.ErrorMessage = "当前文档不是装配体";
+                return outcome;
+            }
+
+            string assemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(assemblyPath))
+            {
+                outcome.ErrorMessage = "请先保存装配体文件，以便保存出图状态。";
+                return outcome;
+            }
+
+            var refreshSessionSw = Stopwatch.StartNew();
+            try
+            {
+                PerfTimingLog.BeginSession("refresh_part_drawing_status", assemblyPath);
+                var refreshSw = Stopwatch.StartNew();
+                List<TaskPaneBomPartRow>? rows =
+                    asm2bom.CollectPartRowsForTaskPaneAsync(swApp, assemblyModel).GetAwaiter().GetResult();
+                refreshSw.Stop();
+                PerfTimingLog.WriteRow(
+                    "refresh_bom_collect",
+                    totalMs: refreshSw.ElapsedMilliseconds,
+                    note: "CollectPartRowsForTaskPaneAsync");
+                if (rows == null)
+                {
+                    outcome.ErrorMessage = "采集 BOM 失败（返回为空）";
+                    refreshSessionSw.Stop();
+                    PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: "BOM null");
+                    return outcome;
+                }
+
+                var partInfoList = new List<PartStatusInfo>(rows.Count);
+
+                foreach (TaskPaneBomPartRow r in rows)
+                {
+                    partInfoList.Add(
+                        new PartStatusInfo(
+                            r.PartName ?? string.Empty,
+                            r.PartType ?? string.Empty,
+                            r.Dimension ?? string.Empty,
+                            r.IsDrawn ?? "未出图",
+                            r.Quantity ?? string.Empty,
+                            r.PartPath ?? string.Empty));
+                }
+
+                // 刷新仅信任本次 BOM 采集 + 下方磁盘校验（工程图/STEP 等），不再合并项目库或旧的 assistant JSON，
+                // 避免删图后仍被历史「已出图」抬回。
+                string? asmDirForDwg = Path.GetDirectoryName(assemblyPath);
+                if (string.IsNullOrWhiteSpace(asmDirForDwg))
+                {
+                    asmDirForDwg = null;
+                }
+
+                var expandDiskSw = Stopwatch.StartNew();
+                PartDrawingExpandStatus.ApplyFromFlattenDwgDisk(partInfoList, asmDirForDwg, assemblyModel);
+                expandDiskSw.Stop();
+                PerfTimingLog.WriteRow(
+                    "refresh_expand_disk_scan",
+                    totalMs: expandDiskSw.ElapsedMilliseconds,
+                    queueCount: partInfoList.Count);
+
+                PartDrawingDrwFileStatus.ApplyFromDisk(partInfoList);
+
+                PartDrawingStatusSanitizer.ClampDrawnWhenSiblingEngineeringDrawingMissing(partInfoList, asmDirForDwg, swApp);
+
+                if (runKFactorBatchCheck)
+                {
+                    try
+                    {
+                        ApplyKCheckErrorsFromAsm2Do(swApp, assemblyModel, partInfoList);
+                    }
+                    catch (Exception kEx)
+                    {
+                        Debug.WriteLine($"PartDrawingStatusService: K 因子批量检查未完全执行: {kEx.Message}");
+                    }
+                }
+
+                string workflowSummary = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
+
+                PartStatusProjectStore.SaveSnapshot(assemblyPath, partInfoList);
+                PartDrawingStatusPublisher.WriteLatest(assemblyPath, partInfoList);
+
+                outcome.Ok = true;
+                outcome.AssemblyPath = assemblyPath;
+                outcome.Parts = partInfoList;
+                outcome.WorkflowSummary = workflowSummary ?? string.Empty;
+                refreshSessionSw.Stop();
+                PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds);
+                return outcome;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartDrawingStatusService.RefreshFromAssemblyModel: {ex}");
+                outcome.ErrorMessage = $"采集或合并失败: {ex.Message}";
+                refreshSessionSw.Stop();
+                PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: ex.Message);
+                return outcome;
+            }
+        }
+
+        /// <summary>
+        /// 与菜单「装配体批量检查展开」(asm2check) 同源：经 asm2do 打开 BOM 中各零件并执行
+        /// <see cref="checkk_factor.RunWithStats"/>（按 body 板厚；使用钣金默认时校验该 body 的 SheetMetal 默认系数），
+        /// 将 K 因子错误摘要写入 PartStatusInfo.CheckError（按零件路径匹配多行 BOM）。
+        /// </summary>
+        private static void ApplyKCheckErrorsFromAsm2Do(SldWorks swApp, ModelDoc2 assemblyModel, List<PartStatusInfo> partInfoList)
+        {
+            if (swApp == null || assemblyModel == null || partInfoList == null || partInfoList.Count == 0)
+            {
+                return;
+            }
+
+            foreach (PartStatusInfo p in partInfoList)
+            {
+                if (p != null)
+                {
+                    p.CheckError = string.Empty;
+                }
+            }
+
+            string[]? processed = asm2do.run(
+                swApp,
+                assemblyModel,
+                (partDoc, app) =>
+                {
+                    CommandCancelManager.ThrowIfCancellationRequested();
+                    if (partDoc == null || app == null)
+                    {
+                        return 0;
+                    }
+
+                    var sink = new List<string>();
+                    checkk_factor.CheckResult checkResult = checkk_factor.RunWithStats(app, partDoc, sink);
+                    string openedPath = partDoc.GetPathName()?.Trim() ?? string.Empty;
+                    string keyOpened = NormalizePartPathKey(openedPath);
+
+                    if (checkResult.ErrorCount <= 0 || string.IsNullOrEmpty(keyOpened))
+                    {
+                        return 0;
+                    }
+
+                    string errorText;
+                    if (sink.Count > 0)
+                    {
+                        const int maxLines = 4;
+                        errorText = string.Join("；", sink.Take(maxLines));
+                        if (sink.Count > maxLines)
+                        {
+                            errorText += $"（共{sink.Count}条）";
+                        }
+                    }
+                    else
+                    {
+                        errorText = $"K因子检查共{checkResult.ErrorCount}处错误";
+                    }
+
+                    foreach (PartStatusInfo row in partInfoList)
+                    {
+                        if (row == null || string.IsNullOrWhiteSpace(row.PartPath))
+                        {
+                            continue;
+                        }
+
+                        if (string.Equals(NormalizePartPathKey(row.PartPath), keyOpened, StringComparison.OrdinalIgnoreCase))
+                        {
+                            row.CheckError = errorText;
+                        }
+                    }
+
+                    return 0;
+                },
+                null);
+
+            if (processed == null)
+            {
+                Debug.WriteLine("PartDrawingStatusService.ApplyKCheckErrorsFromAsm2Do: asm2do 返回 null，跳过写入检查错误");
+            }
+        }
+
+        private static string NormalizePartPathKey(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                return Path.GetFullPath(path.Trim());
+            }
+            catch
+            {
+                return path.Trim();
+            }
+        }
+
+    }
+}

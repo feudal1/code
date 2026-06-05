@@ -13,6 +13,7 @@ using System.Drawing;
 using System.Windows.Forms;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace SolidWorksAddinStudy
@@ -27,52 +28,90 @@ namespace SolidWorksAddinStudy
     {
         
         private static SldWorks? swApp;
-        private static ICommandManager? iCmdMgr;
         private static int addinCookieID;
         private static bool consoleOpened = false;
         private static ConsoleOutputForm? consoleForm;
         private static System.Threading.SynchronizationContext? mainSynchronizationContext;
         private static EscCancelMessageFilter? escCancelMessageFilter;
-        
-        // 任务窗格相关
-        private static ITaskpaneView? machineProjectTaskPaneView;
-        private static MachineProjectTaskPaneControl? machineProjectTaskPaneControl;
-        private static ITaskpaneView? equationModelTaskPaneView;
-        private static EquationModelTaskPaneControl? equationModelTaskPaneControl;
+        private static bool pluginAssemblyResolveRegistered;
 
-
-        /// <summary>
-        /// 显示输出窗口
-        /// </summary>
-        public static void ShowOutputWindow()
+        /// <summary>NPOI 等依赖须从插件目录加载；SW 宿主常忽略 dll.config，导致找不到 Unsafe 4.0.4.1。</summary>
+        private static void EnsurePluginAssemblyResolve()
         {
-            if (consoleForm == null || consoleForm.IsDisposed)
+            if (pluginAssemblyResolveRegistered)
             {
-                consoleForm = new ConsoleOutputForm();
-               // 设置窗口置顶
-                consoleForm.Show();
-                consoleForm.StartIntercept();
+                return;
             }
-            else
+
+            pluginAssemblyResolveRegistered = true;
+            AppDomain.CurrentDomain.AssemblyResolve += OnPluginAssemblyResolve;
+        }
+
+        private static Assembly? OnPluginAssemblyResolve(object? sender, ResolveEventArgs args)
+        {
+            try
             {
-                if (consoleForm.WindowState == FormWindowState.Minimized)
+                var requested = new AssemblyName(args.Name);
+                string? simpleName = requested.Name;
+                if (string.IsNullOrEmpty(simpleName))
                 {
-                    consoleForm.WindowState = FormWindowState.Normal;
+                    return null;
                 }
-              
-                consoleForm.BringToFront();
+
+                string? pluginDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+                if (string.IsNullOrEmpty(pluginDir))
+                {
+                    return null;
+                }
+
+                string dllPath = Path.Combine(pluginDir, simpleName + ".dll");
+                if (!File.Exists(dllPath))
+                {
+                    return null;
+                }
+
+                Debug.WriteLine($"AssemblyResolve: {simpleName} <- {dllPath}");
+                return Assembly.LoadFrom(dllPath);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"AssemblyResolve 失败 ({args.Name}): {ex.Message}");
+                return null;
             }
         }
 
+        /// <summary>隐藏宿主窗体：承载机型方程式等 WinForms 控件（界面在 Electron）；由本机 HTTP 命令桥调用。</summary>
+        private static Form? pluginControlHostForm;
+        private static EquationModelTaskPaneControl? equationModelTaskPaneControl;
+
+        /// <summary>最近一次「导出选中子装配体为 SLDPRT」成功后的文件完整路径。</summary>
+        public static string? LastExportedSubAsmSldprtPath { get; set; }
+
         /// <summary>
-        /// 关闭输出窗口
+        /// 原「实时输出」WinForms 窗体会阻塞 SOLIDWORKS 主线程；现仅挂载 Console 到 AppData 日志，由 TS「插件日志」页查看。
+        /// </summary>
+        public static void ShowOutputWindow()
+        {
+            PluginRuntimeLog.EnsureConsoleMirroring();
+        }
+
+        /// <summary>
+        /// 已无独立输出窗；保留方法以免旧调用编译失败。
         /// </summary>
         public static void CloseOutputWindow()
         {
             if (consoleForm != null && !consoleForm.IsDisposed)
             {
-                consoleForm.StopIntercept();
-                consoleForm.Close();
+                try
+                {
+                    consoleForm.StopIntercept();
+                    consoleForm.Close();
+                }
+                catch
+                {
+                    // ignore
+                }
+
                 consoleForm = null;
             }
         }
@@ -105,12 +144,20 @@ namespace SolidWorksAddinStudy
 
         public bool ConnectToSW(object ThisSW, int Cookie)
         {
+            EnsurePluginAssemblyResolve();
+            tools.asm2bom.EnsureNpoiRuntimeDependenciesForSolidWorksHost();
             swApp = (SldWorks)ThisSW;
-            mainSynchronizationContext = System.Threading.SynchronizationContext.Current;
+            // SW 在非 WinForms Application.Run 宿主下加载插件时 Current 常为 null，
+            // 导致命令桥 BOM 刷新等无法 marshal 回 STA 线程；显式安装 UI 上下文。
+            if (SynchronizationContext.Current == null)
+            {
+                SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            }
+
+            mainSynchronizationContext = SynchronizationContext.Current;
             addinCookieID = Cookie;
             swApp.SetAddinCallbackInfo(0, this, addinCookieID);
-            iCmdMgr = swApp.GetCommandManager(addinCookieID);
-            
+
             Debug.WriteLine("插件已加载...");
             
             // 初始化全局 SolidWorks 上下文
@@ -119,16 +166,12 @@ namespace SolidWorksAddinStudy
             
             // 初始化命令注册表
             InitializeCommandRegistry();
-            
 
- 
-            AddCommandMgr();
+            // 工具栏仍由 TS/Electron 经 HTTP 桥调用；实体右键菜单在 SW 图形区注册（AddMenuPopupItem2）。
+            PopupMenuInitialize();
             ShowWelcomeImage();
             
-            PopupMenuInitialize();
-            
-            // 初始化任务窗格
-            InitializeTaskPane();
+            InitializePluginControlHost();
 
             if (escCancelMessageFilter == null)
             {
@@ -137,6 +180,7 @@ namespace SolidWorksAddinStudy
             }
 
             StartCommandBridgeServer();
+            PluginRuntimeLog.EnsureConsoleMirroring();
 
             return true;
         }
@@ -233,10 +277,10 @@ namespace SolidWorksAddinStudy
         public bool DisconnectFromSW()
         {
             Debug.WriteLine("插件已卸载");
+
             StopCommandBridgeServer();
 
-            // 清理任务窗格
-            CleanupTaskPane();
+            CleanupPluginControlHost();
             if (escCancelMessageFilter != null)
             {
                 Application.RemoveMessageFilter(escCancelMessageFilter);
@@ -260,32 +304,6 @@ namespace SolidWorksAddinStudy
 
 
   
-
-        /// <summary>
-        /// 比较 ID 集
-        /// </summary>
-        private bool CompareIDs(int[] storedIDs, int[] addinIDs)
-        {
-            List<int> storedList = new List<int>(storedIDs);
-            List<int> addinList = new List<int>(addinIDs);
-
-            addinList.Sort();
-            storedList.Sort();
-
-            if (addinList.Count != storedList.Count)
-            {
-                return false;
-            }
-
-            for (int i = 0; i < addinList.Count; i++)
-            {
-                if (addinList[i] != storedList[i])
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
 
  #region SolidWorks Registration
  
@@ -365,139 +383,66 @@ namespace SolidWorksAddinStudy
         #endregion SolidWorks Registration
 
         /// <summary>
-        /// 初始化任务窗格
+        /// 初始化隐藏宿主：创建命令桥所需的 WinForms 控件（不挂 SolidWorks 任务窗格）。
         /// </summary>
-        private void InitializeTaskPane()
+        private void InitializePluginControlHost()
         {
             try
             {
                 if (swApp == null) return;
-                
-                // 如果已经存在任务窗格，先清理
-                CleanupTaskPane();
 
-                // 分别加载两套上下文：机型管理与项目管理
+                CleanupPluginControlHost();
+
                 MachineProjectContext.LoadFromDisk();
                 WorkProjectContext.LoadFromDisk();
 
-                machineProjectTaskPaneView = swApp.CreateTaskpaneView2("", "项目管理");
-                if (machineProjectTaskPaneView != null)
+                pluginControlHostForm = new Form
                 {
-                    machineProjectTaskPaneControl = new MachineProjectTaskPaneControl();
-                    machineProjectTaskPaneView.DisplayWindowFromHandlex64(machineProjectTaskPaneControl.Handle.ToInt64());
-                    Debug.WriteLine("项目管理任务窗格已初始化");
-                }
+                    ShowInTaskbar = false,
+                    FormBorderStyle = FormBorderStyle.None,
+                    Size = new Size(800, 600),
+                    StartPosition = FormStartPosition.Manual,
+                    Location = new Point(-12000, -12000),
+                    Opacity = 0,
+                    Enabled = false,
+                };
 
-                // 再初始化机型方程式，以便 WorkProject / PartStatus 创建时能读到共享路径
-                equationModelTaskPaneView = swApp.CreateTaskpaneView2("", "机型管理");
-                if (equationModelTaskPaneView != null)
+                equationModelTaskPaneControl = new EquationModelTaskPaneControl
                 {
-                    equationModelTaskPaneControl = new EquationModelTaskPaneControl();
-                    equationModelTaskPaneView.DisplayWindowFromHandlex64(equationModelTaskPaneControl.Handle.ToInt64());
-                    Debug.WriteLine("机型管理任务窗格已初始化");
-                }
+                    Dock = DockStyle.Fill,
+                };
+                pluginControlHostForm.Controls.Add(equationModelTaskPaneControl);
 
+                pluginControlHostForm.CreateControl();
+                equationModelTaskPaneControl.CreateControl();
+
+                Debug.WriteLine("插件控件宿主已创建（供 HTTP 命令桥调用）");
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"初始化任务窗格失败: {ex.Message}");
+                Debug.WriteLine($"初始化插件控件宿主失败: {ex.Message}");
             }
         }
-        
-        /// <summary>
-        /// 清理任务窗格
-        /// </summary>
-        private void CleanupTaskPane()
+
+        private void CleanupPluginControlHost()
         {
             try
             {
-                if (machineProjectTaskPaneControl != null)
-                {
-                    machineProjectTaskPaneControl.Dispose();
-                    machineProjectTaskPaneControl = null;
-                }
-
-
                 if (equationModelTaskPaneControl != null)
                 {
                     equationModelTaskPaneControl.Dispose();
                     equationModelTaskPaneControl = null;
                 }
-                
-                if (machineProjectTaskPaneView != null)
-                {
-                    machineProjectTaskPaneView.DeleteView();
-                    machineProjectTaskPaneView = null;
-                }
 
-
-                if (equationModelTaskPaneView != null)
+                if (pluginControlHostForm != null)
                 {
-                    equationModelTaskPaneView.DeleteView();
-                    equationModelTaskPaneView = null;
+                    pluginControlHostForm.Dispose();
+                    pluginControlHostForm = null;
                 }
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"清理任务窗格失败: {ex.Message}");
-            }
-        }
-        
-        /// <summary>
-        /// 获取任务窗格控件实例
-        /// </summary>
-        public static PartStatusControl? GetTaskPaneControl()
-        {
-            return machineProjectTaskPaneControl?.GetPartStatusPageControl();
-        }
-
-        public static MachineProjectTaskPaneControl? GetMachineProjectTaskPaneControl()
-        {
-            return machineProjectTaskPaneControl;
-        }
-
-        public static WorkProjectTaskPaneControl? GetWorkProjectTaskPaneControl()
-        {
-            return machineProjectTaskPaneControl?.GetWorkProjectPageControl();
-        }
-
-        public static bool FocusWorkProjectTaskPane()
-        {
-            if (machineProjectTaskPaneControl == null)
-            {
-                return false;
-            }
-
-            try
-            {
-                machineProjectTaskPaneControl.ShowWorkflowPage();
-                machineProjectTaskPaneControl.Select();
-                machineProjectTaskPaneControl.Focus();
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        public static bool FocusPartStatusTaskPane()
-        {
-            if (machineProjectTaskPaneControl == null)
-            {
-                return false;
-            }
-
-            try
-            {
-                machineProjectTaskPaneControl.ShowPartStatusPage();
-                machineProjectTaskPaneControl.Select();
-                machineProjectTaskPaneControl.Focus();
-                return true;
-            }
-            catch
-            {
-                return false;
+                Debug.WriteLine($"清理插件控件宿主失败: {ex.Message}");
             }
         }
 

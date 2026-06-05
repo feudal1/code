@@ -33,31 +33,12 @@ namespace tools
 
                         while (subfeat != null)
                         {
-                            var manger = subfeat.CustomPropertyManager;
-
-                            object? vPropNames = null;
-                            object? vPropTypes = null;
-                            object? vPropValues = null;
-                            object? resolved = null;
-                            object? linkProp = null;
-
-                            manger.GetAll3(ref vPropNames, ref vPropTypes, ref vPropValues, ref resolved, ref linkProp);
-
-                            string[] propValues = (string[])vPropValues;
-                            string[] propNames = (string[])vPropNames;
-
-                            // 查找厚度相关属性
-                            for (int j = 0; j < propNames.Length; j++)
+                            if (CutListProperties.TryReadItemMeasurements(subfeat.CustomPropertyManager, out CutListItemMeasurements meas)
+                                && meas.SheetMetalThickness > 1e-9)
                             {
-                                if (propNames[j] == "厚度" || propNames[j] == "Thickness" || propNames[j] == "钣金厚度")
-                                {
-                                    if (double.TryParse(propValues[j], out double thickness))
-                                    {
-                                        thickness = Math.Round(thickness, 2);
-                                        Console.WriteLine("厚度：" + thickness);
-                                        return thickness;
-                                    }
-                                }
+                                double thickness = Math.Round(meas.SheetMetalThickness, 2);
+                                Console.WriteLine("厚度：" + thickness);
+                                return thickness;
                             }
 
                             subfeat = (Feature)subfeat.GetNextSubFeature();

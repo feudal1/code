@@ -158,6 +158,42 @@ namespace tools
                         UNIQUE(face_id, label_category)
                     );";
 
+                string createAssembliesTable = @"
+                    CREATE TABLE IF NOT EXISTS assemblies (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        assembly_name TEXT NOT NULL,
+                        file_path TEXT NOT NULL,
+                        part_count INTEGER NOT NULL DEFAULT 0,
+                        face_count INTEGER NOT NULL DEFAULT 0,
+                        wl_iteration INTEGER NOT NULL DEFAULT 1,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        UNIQUE(assembly_name, file_path)
+                    );";
+
+                string createAssemblyPartsTable = @"
+                    CREATE TABLE IF NOT EXISTS assembly_parts (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        assembly_id INTEGER NOT NULL,
+                        part_name TEXT NOT NULL,
+                        file_path TEXT NOT NULL,
+                        FOREIGN KEY (assembly_id) REFERENCES assemblies(id) ON DELETE CASCADE,
+                        UNIQUE(assembly_id, file_path)
+                    );";
+
+                string createAssemblyWlFacesTable = @"
+                    CREATE TABLE IF NOT EXISTS assembly_wl_faces (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        assembly_part_id INTEGER NOT NULL,
+                        body_name TEXT NOT NULL,
+                        face_index INTEGER NOT NULL,
+                        face_type TEXT NOT NULL,
+                        area REAL NOT NULL,
+                        wl_label TEXT NOT NULL,
+                        FOREIGN KEY (assembly_part_id) REFERENCES assembly_parts(id) ON DELETE CASCADE,
+                        UNIQUE(assembly_part_id, body_name, face_index)
+                    );";
+
                 // 创建索引
                 string createIndexes = @"
                     CREATE INDEX IF NOT EXISTS idx_part_name ON parts(part_name);
@@ -188,6 +224,15 @@ namespace tools
                     command.ExecuteNonQuery();
 
                     command.CommandText = createFaceLabelsTable;
+                    command.ExecuteNonQuery();
+
+                    command.CommandText = createAssembliesTable;
+                    command.ExecuteNonQuery();
+
+                    command.CommandText = createAssemblyPartsTable;
+                    command.ExecuteNonQuery();
+
+                    command.CommandText = createAssemblyWlFacesTable;
                     command.ExecuteNonQuery();
 
                     command.CommandText = createIndexes;
@@ -782,6 +827,63 @@ namespace tools
                         Console.WriteLine($"× 删除零件失败：{ex.Message}");
                         throw;
                     }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 读取拓扑库中该零件用户标注的「零件类别」值（如 方管）。
+        /// 零件无记录、或无任何「零件类别」标注时返回 null。
+        /// </summary>
+        public string? TryGetUserPartCategoryType(string partName, string filePath)
+        {
+            const string categoryKey = "零件类别";
+            int? pid = TryGetPartIdByNameAndPath(partName, filePath);
+            if (pid == null)
+            {
+                return null;
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string q = @"
+                    SELECT ul.label_value
+                    FROM user_labels ul
+                    INNER JOIN bodies b ON b.id = ul.body_id
+                    WHERE b.part_id = @part_id AND ul.label_category = @category
+                    LIMIT 1";
+                using (var cmd = new SQLiteCommand(q, connection))
+                {
+                    cmd.Parameters.AddWithValue("@part_id", pid.Value);
+                    cmd.Parameters.AddWithValue("@category", categoryKey);
+                    object? o = cmd.ExecuteScalar();
+                    if (o == null || o == DBNull.Value)
+                    {
+                        return null;
+                    }
+
+                    return Convert.ToString(o);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 按与 <see cref="UpsertPartWithBodies"/> 一致的零件名、文件路径查找零件主键；无记录时返回 null。
+        /// </summary>
+        public int? TryGetPartIdByNameAndPath(string partName, string filePath)
+        {
+            string partNameWithoutExtension = Path.GetFileNameWithoutExtension(partName);
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string select = "SELECT id FROM parts WHERE part_name = @part_name AND file_path = @file_path";
+                using (var cmd = new SQLiteCommand(select, connection))
+                {
+                    cmd.Parameters.AddWithValue("@part_name", partNameWithoutExtension);
+                    cmd.Parameters.AddWithValue("@file_path", filePath);
+                    object? result = cmd.ExecuteScalar();
+                    return result != null ? Convert.ToInt32(result) : (int?)null;
                 }
             }
         }
@@ -1641,6 +1743,182 @@ namespace tools
                     var result = cmd.ExecuteScalar();
                     return result != null ? Convert.ToInt32(result) : -1;
                 }
+            }
+        }
+
+        /// <summary>
+        /// 记录装配体拓扑：写入装配体、所含零件及 WL 拓扑面。
+        /// </summary>
+        public int UpsertAssemblyTopologyRecord(AssemblyTopologyRecord record)
+        {
+            if (record == null)
+            {
+                throw new ArgumentNullException(nameof(record));
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                using (var transaction = connection.BeginTransaction())
+                {
+                    try
+                    {
+                        int assemblyId = GetOrCreateAssembly(
+                            connection,
+                            transaction,
+                            record.AssemblyName,
+                            record.AssemblyPath,
+                            record.PartNames.Count,
+                            record.TotalFaceCount,
+                            record.WlIterationCount);
+
+                        ClearAssemblyChildRows(connection, transaction, assemblyId);
+
+                        foreach (AssemblyPartTopologyInfo part in record.Parts)
+                        {
+                            int assemblyPartId = InsertAssemblyPart(
+                                connection,
+                                transaction,
+                                assemblyId,
+                                part.PartName,
+                                part.FilePath);
+
+                            foreach (WlTopologyFaceInfo face in part.WlFaces)
+                            {
+                                InsertAssemblyWlFace(connection, transaction, assemblyPartId, face);
+                            }
+                        }
+
+                        transaction.Commit();
+                        Console.WriteLine($"✓ 装配体 '{record.AssemblyName}' 已记录：{record.PartNames.Count} 零件, {record.TotalFaceCount} WL 面");
+                        return assemblyId;
+                    }
+                    catch
+                    {
+                        transaction.Rollback();
+                        throw;
+                    }
+                }
+            }
+        }
+
+        private static int GetOrCreateAssembly(
+            SQLiteConnection connection,
+            SQLiteTransaction transaction,
+            string assemblyName,
+            string filePath,
+            int partCount,
+            int faceCount,
+            int wlIteration)
+        {
+            string select = "SELECT id FROM assemblies WHERE assembly_name = @name AND file_path = @path";
+            using (var cmd = new SQLiteCommand(select, connection, transaction))
+            {
+                cmd.Parameters.AddWithValue("@name", assemblyName);
+                cmd.Parameters.AddWithValue("@path", filePath);
+                object? existing = cmd.ExecuteScalar();
+                if (existing != null)
+                {
+                    int assemblyId = Convert.ToInt32(existing);
+                    string update = @"
+                        UPDATE assemblies
+                        SET part_count = @part_count,
+                            face_count = @face_count,
+                            wl_iteration = @wl_iteration,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = @id";
+                    using (var updateCmd = new SQLiteCommand(update, connection, transaction))
+                    {
+                        updateCmd.Parameters.AddWithValue("@part_count", partCount);
+                        updateCmd.Parameters.AddWithValue("@face_count", faceCount);
+                        updateCmd.Parameters.AddWithValue("@wl_iteration", wlIteration);
+                        updateCmd.Parameters.AddWithValue("@id", assemblyId);
+                        updateCmd.ExecuteNonQuery();
+                    }
+
+                    return assemblyId;
+                }
+            }
+
+            string insert = @"
+                INSERT INTO assemblies (assembly_name, file_path, part_count, face_count, wl_iteration)
+                VALUES (@name, @path, @part_count, @face_count, @wl_iteration)";
+            using (var cmd = new SQLiteCommand(insert, connection, transaction))
+            {
+                cmd.Parameters.AddWithValue("@name", assemblyName);
+                cmd.Parameters.AddWithValue("@path", filePath);
+                cmd.Parameters.AddWithValue("@part_count", partCount);
+                cmd.Parameters.AddWithValue("@face_count", faceCount);
+                cmd.Parameters.AddWithValue("@wl_iteration", wlIteration);
+                cmd.ExecuteNonQuery();
+                cmd.CommandText = "SELECT last_insert_rowid()";
+                return Convert.ToInt32(cmd.ExecuteScalar());
+            }
+        }
+
+        private static void ClearAssemblyChildRows(SQLiteConnection connection, SQLiteTransaction transaction, int assemblyId)
+        {
+            string deleteFaces = @"
+                DELETE FROM assembly_wl_faces
+                WHERE assembly_part_id IN (
+                    SELECT id FROM assembly_parts WHERE assembly_id = @assembly_id
+                )";
+            using (var cmd = new SQLiteCommand(deleteFaces, connection, transaction))
+            {
+                cmd.Parameters.AddWithValue("@assembly_id", assemblyId);
+                cmd.ExecuteNonQuery();
+            }
+
+            string deleteParts = "DELETE FROM assembly_parts WHERE assembly_id = @assembly_id";
+            using (var cmd = new SQLiteCommand(deleteParts, connection, transaction))
+            {
+                cmd.Parameters.AddWithValue("@assembly_id", assemblyId);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        private static int InsertAssemblyPart(
+            SQLiteConnection connection,
+            SQLiteTransaction transaction,
+            int assemblyId,
+            string partName,
+            string filePath)
+        {
+            string insert = @"
+                INSERT INTO assembly_parts (assembly_id, part_name, file_path)
+                VALUES (@assembly_id, @part_name, @file_path)";
+            using (var cmd = new SQLiteCommand(insert, connection, transaction))
+            {
+                cmd.Parameters.AddWithValue("@assembly_id", assemblyId);
+                cmd.Parameters.AddWithValue("@part_name", partName);
+                cmd.Parameters.AddWithValue("@file_path", filePath);
+                cmd.ExecuteNonQuery();
+                cmd.CommandText = "SELECT last_insert_rowid()";
+                return Convert.ToInt32(cmd.ExecuteScalar());
+            }
+        }
+
+        private static void InsertAssemblyWlFace(
+            SQLiteConnection connection,
+            SQLiteTransaction transaction,
+            int assemblyPartId,
+            WlTopologyFaceInfo face)
+        {
+            string insert = @"
+                INSERT INTO assembly_wl_faces (
+                    assembly_part_id, body_name, face_index, face_type, area, wl_label
+                ) VALUES (
+                    @assembly_part_id, @body_name, @face_index, @face_type, @area, @wl_label
+                )";
+            using (var cmd = new SQLiteCommand(insert, connection, transaction))
+            {
+                cmd.Parameters.AddWithValue("@assembly_part_id", assemblyPartId);
+                cmd.Parameters.AddWithValue("@body_name", face.FullBodyName);
+                cmd.Parameters.AddWithValue("@face_index", face.FaceIndex);
+                cmd.Parameters.AddWithValue("@face_type", face.FaceType);
+                cmd.Parameters.AddWithValue("@area", face.Area);
+                cmd.Parameters.AddWithValue("@wl_label", face.WlLabel);
+                cmd.ExecuteNonQuery();
             }
         }
     }

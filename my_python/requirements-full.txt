@@ -1,0 +1,35 @@
+# ptools 全量可选依赖（在 requirements.txt 之上）
+# 安装：pip install -r requirements-full.txt
+# 含 SolidWorks COM、YOLO、UE FastAPI 等，体积大、耗时长，非日常必需
+
+-r requirements.txt
+
+# --- Windows COM（SolidWorks / 部分 CAD）---
+pywin32>=306; platform_system == "win32"
+
+# --- SolidWorks 插件 HTTP 客户端（已有 requests）---
+
+# --- 嵌套排版 ---
+rectpack>=0.2.2
+
+# --- OCR / 视觉 ---
+opencv-python>=4.8.0
+
+# --- YOLO 训练（体积大，仅 yolo_skill 需要）---
+# ultralytics>=8.0.0
+# torch>=2.0.0
+
+# --- Blender FastAPI 插件侧 ---
+fastapi>=0.110.0
+uvicorn[standard]>=0.27.0
+
+# --- Web 工具 ---
+flask-socketio>=5.3.0
+flask-cors>=4.0.0
+
+# --- 打包 ---
+pyinstaller>=6.0.0
+
+# --- GSV TTS（蔚蓝档案等角色语音，需 GPU 或 CPU 推理）---
+# pip install gsv-tts-lite==0.4.3
+# gsv-tts-lite

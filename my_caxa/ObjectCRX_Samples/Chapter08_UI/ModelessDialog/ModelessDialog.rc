@@ -1,0 +1,187 @@
+// Microsoft Visual C++ generated resource script.
+//
+#include "resource.h"
+
+#define APSTUDIO_READONLY_SYMBOLS
+/////////////////////////////////////////////////////////////////////////////
+//
+// Generated from the TEXTINCLUDE 2 resource.
+//
+#include "afxres.h"
+
+/////////////////////////////////////////////////////////////////////////////
+#undef APSTUDIO_READONLY_SYMBOLS
+
+/////////////////////////////////////////////////////////////////////////////
+// Chinese (Simplified, PRC) resources
+
+#if !defined(AFX_RESOURCE_DLL) || defined(AFX_TARG_CHS)
+LANGUAGE LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED
+#pragma code_page(936)
+
+#ifdef APSTUDIO_INVOKED
+/////////////////////////////////////////////////////////////////////////////
+//
+// TEXTINCLUDE
+//
+
+1 TEXTINCLUDE 
+BEGIN
+    "resource.h\0"
+END
+
+2 TEXTINCLUDE 
+BEGIN
+    "#include ""afxres.h""\r\n"
+    "\0"
+END
+
+3 TEXTINCLUDE 
+BEGIN
+    "\0"
+END
+
+#endif    // APSTUDIO_INVOKED
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Version
+//
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,1
+ PRODUCTVERSION 1,0,0,1
+ FILEFLAGSMASK 0x3fL
+#ifdef _DEBUG
+ FILEFLAGS 0x1L
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS 0x4L
+ FILETYPE 0x2L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "ModelessDialog CAXA CRX application"
+            VALUE "FileVersion", "1, 0, 0, 1"
+            VALUE "InternalName", "ModelessDialog"
+            VALUE "LegalCopyright", "Copyright ?2009"
+            VALUE "OriginalFilename", "ModelessDialog.crx"
+            VALUE "ProductName", "ModelessDialog Application"
+            VALUE "ProductVersion", "1, 0, 0, 1"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Dialog
+//
+
+IDD_DIALOG_MODELESS DIALOGEX 0, 0, 324, 182
+STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "非模态对话框--创建直线"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+    DEFPUSHBUTTON   "创建直线",IDOK,82,148,66,14
+    PUSHBUTTON      "关闭",IDCANCEL,203,148,66,14
+    GROUPBOX        "起点",IDC_STATIC,10,17,138,115
+    GROUPBOX        "终点",IDC_STATIC,167,17,138,115
+    PUSHBUTTON      "拾取起点",IDC_BUTTON_PICK_ST,17,30,50,14
+    PUSHBUTTON      "拾取终点",IDC_BUTTON_PICK_EN,175,30,50,14
+    LTEXT           "X=",IDC_STATIC,20,56,10,8
+    LTEXT           "Y=",IDC_STATIC,20,85,10,8
+    LTEXT           "Z=",IDC_STATIC,20,116,10,8
+    LTEXT           "X=",IDC_STATIC,180,55,10,8
+    LTEXT           "Y=",IDC_STATIC,180,85,10,8
+    LTEXT           "Z=",IDC_STATIC,180,116,10,8
+    EDITTEXT        IDC_EDIT_STX,39,53,74,14,ES_AUTOHSCROLL
+    EDITTEXT        IDC_EDIT_STY,39,84,74,14,ES_AUTOHSCROLL
+    EDITTEXT        IDC_EDIT_STZ,39,113,74,14,ES_AUTOHSCROLL
+    EDITTEXT        IDC_EDIT_ENX,196,52,74,14,ES_AUTOHSCROLL
+    EDITTEXT        IDC_EDIT_ENY,196,84,74,14,ES_AUTOHSCROLL
+    EDITTEXT        IDC_EDIT_ENZ,196,112,74,14,ES_AUTOHSCROLL
+END
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// DESIGNINFO
+//
+
+#ifdef APSTUDIO_INVOKED
+GUIDELINES DESIGNINFO
+BEGIN
+    IDD_DIALOG_MODELESS, DIALOG
+    BEGIN
+        RIGHTMARGIN, 323
+    END
+END
+#endif    // APSTUDIO_INVOKED
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// String Table
+//
+
+STRINGTABLE
+BEGIN
+    IDS_PROJNAME            "ModelessDialog"
+END
+
+#endif    // Chinese (Simplified, PRC) resources
+/////////////////////////////////////////////////////////////////////////////
+
+
+/////////////////////////////////////////////////////////////////////////////
+// English (United States) resources
+
+#if !defined(AFX_RESOURCE_DLL) || defined(AFX_TARG_ENU)
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+#pragma code_page(1252)
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Dialog
+//
+
+IDD_DIALOGBAR DIALOGEX 0, 0, 330, 16
+STYLE DS_SETFONT | DS_FIXEDSYS | WS_CHILD
+FONT 8, "MS Shell Dlg", 400, 0, 0x0
+BEGIN
+    LTEXT           "TODO: layout dialog bar",IDC_STATIC,126,4,77,8
+END
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// DESIGNINFO
+//
+
+#ifdef APSTUDIO_INVOKED
+GUIDELINES DESIGNINFO
+BEGIN
+    IDD_DIALOGBAR, DIALOG
+    BEGIN
+        LEFTMARGIN, 6
+        RIGHTMARGIN, 323
+        TOPMARGIN, 7
+        BOTTOMMARGIN, 9
+    END
+END
+#endif    // APSTUDIO_INVOKED
+
+#endif    // English (United States) resources
+/////////////////////////////////////////////////////////////////////////////
+
+

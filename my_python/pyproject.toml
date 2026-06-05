@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "game-buddy"
+version = "0.1.0"
+description = "游戏陪玩助手：通义看图 + DeepSeek 文本"
+requires-python = ">=3.10"
+dependencies = [
+    "pyautogui>=0.9.54",
+    "Pillow>=10.0.0",
+    "PyYAML>=6.0",
+    "typer>=0.12.0",
+    "edge-tts>=6.1.0",
+    "duckduckgo-search>=6.0.0",
+]
+
+[project.scripts]
+game-buddy = "game_buddy.main:app"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["game_buddy*"]

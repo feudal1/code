@@ -1,0 +1,82 @@
+from __future__ import annotations
+
+from typing import Any
+
+
+def speak(cfg: dict[str, Any], text: str) -> None:
+    if not text or text.isspace():
+        return
+
+    provider = str(cfg.get("tts_provider", "dashscope")).lower()
+    if provider == "dashscope":
+        from .dashscope_tts import speak_text
+
+        speak_text(
+            text,
+            model=str(cfg.get("tts_model", "cosyvoice-v3-flash")),
+            voice=str(cfg.get("voice", "longxian_v3")),
+            rate=float(cfg.get("tts_rate", 1.02)),
+            pitch=float(cfg.get("tts_pitch", 1.06)),
+            instruction=cfg.get("tts_instruction") or None,
+        )
+        return
+
+    if provider == "edge":
+        from ptools.tts.tts import speak_text
+
+        speak_text(
+            text,
+            voice=str(cfg.get("voice", "zh-CN-shaanxi-XiaoniNeural")),
+            rate=str(cfg.get("tts_edge_rate", "+10%")),
+            pitch=str(cfg.get("tts_edge_pitch", "+40Hz")),
+        )
+        return
+
+    if provider == "gsv":
+        from ptools.tts.gsv import speak_text
+
+        speak_text(
+            text,
+            preset=str(cfg.get("gsv_character", "bu_hez")),
+            spk_audio_path=cfg.get("gsv_spk_audio") or None,
+            prompt_audio_path=cfg.get("gsv_prompt_audio") or None,
+            prompt_audio_text=cfg.get("gsv_prompt_text") or None,
+            use_bert=bool(cfg.get("gsv_use_bert", True)),
+            use_flash_attn=bool(cfg.get("gsv_use_flash_attn", False)),
+            stream=bool(cfg.get("gsv_stream", True)),
+        )
+        return
+
+    if provider in ("gsv_api", "gptsovits"):
+        from .gsv_api_tts import speak_text
+
+        speak_text(
+            text,
+            base_url=str(cfg.get("gsv_api_url", "http://127.0.0.1:9880")),
+            role=(cfg.get("gsv_role") or None),
+            text_lang=str(cfg.get("gsv_text_lang", "zh")),
+            emotion=cfg.get("gsv_emotion") or None,
+            ref_audio_path=cfg.get("gsv_spk_audio") or None,
+            prompt_text=cfg.get("gsv_prompt_text") or None,
+            prompt_lang=str(cfg.get("gsv_prompt_lang", "ja")),
+            spk_audio=str(cfg.get("gsv_spk_audio_default", "bu.mp3")),
+            default_prompt_text=str(
+                cfg.get(
+                    "gsv_prompt_text_default",
+                    "貴方さまの手を、取ってしまうと思うのです。",
+                )
+            ),
+        )
+        return
+
+    if provider == "genie":
+        from .genie_tts import speak_text
+
+        speak_text(
+            text,
+            character=str(cfg.get("genie_character", "mika")),
+            use_bert=bool(cfg.get("genie_use_bert", True)),
+        )
+        return
+
+    raise RuntimeError(f"未知 tts_provider: {provider}")

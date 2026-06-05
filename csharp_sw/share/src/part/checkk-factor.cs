@@ -1,4 +1,5 @@
 namespace tools;
+using System.Collections.Generic;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using System.Diagnostics;
@@ -8,12 +9,65 @@ using Newtonsoft.Json;
 
 public class checkk_factor
 {
+    /// <summary>非 90° 折弯要求的 K 因子（须精确等于该值，见 <see cref="IsNon90KFactorExact"/>）。</summary>
+    public const double KcheckNon90RequiredK = 0.35;
+
+    /// <summary>判断 K 是否等于 <see cref="KcheckNon90RequiredK"/>（仅容差 COM 双精度误差，不接受 0.3 等近似值）。</summary>
+    public static bool IsNon90KFactorExact(double kFactor) =>
+        Math.Abs(kFactor - KcheckNon90RequiredK) <= 1e-4;
+
     public class CheckResult
     {
         public int BendCount { get; set; }
         public int ErrorCount { get; set; }
         public int WarningCount { get; set; }
         public bool IsSheetMetal { get; set; }
+    }
+
+    /// <summary>一次性从 COM 读出折弯系数，避免多次属性访问触发 RCW/ObjectDisposedException。</summary>
+    private readonly struct BendAllowanceSnapshot
+    {
+        public BendAllowanceSnapshot(
+            int type,
+            double kFactor,
+            double bendDeductionMm,
+            double bendAllowanceMm,
+            string bendTableFile)
+        {
+            Type = type;
+            KFactor = kFactor;
+            BendDeductionMm = bendDeductionMm;
+            BendAllowanceMm = bendAllowanceMm;
+            BendTableFile = bendTableFile;
+        }
+
+        public int Type { get; }
+        public double KFactor { get; }
+        public double BendDeductionMm { get; }
+        public double BendAllowanceMm { get; }
+        public string BendTableFile { get; }
+
+        public static BendAllowanceSnapshot? TryFrom(CustomBendAllowance? cba)
+        {
+            if (cba == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                return new BendAllowanceSnapshot(
+                    cba.Type,
+                    cba.KFactor,
+                    Math.Round(cba.BendDeduction * 1000.0, 2),
+                    Math.Round(cba.BendAllowance * 1000.0, 2),
+                    cba.BendTableFile ?? string.Empty);
+            }
+            catch (Exception ex) when (ex is ObjectDisposedException || ex is System.Runtime.InteropServices.COMException)
+            {
+                return null;
+            }
+        }
     }
 
     private static bool TryGetPoint75ThicknessSuggestion(double thicknessMm, out double suggestedThicknessMm)
@@ -33,89 +87,146 @@ public class checkk_factor
     }
 
 
+    /// <param name="quiet">为 true 时不向控制台输出（供 fix_bends_kcheck 等静默判断）。</param>
+    /// <param name="kCheckErrorSink">非空时追加本条折弯的 K 检查错误说明（与输出窗口文案一致）。</param>
     public static bool Process_CustomBendAllowance(string modelname, CustomBendAllowance swCustBend, double BendRadius,
-        string FeatureName, double thickness, double angle)
+        string FeatureName, double thickness, double angle, bool quiet = false, List<string>? kCheckErrorSink = null)
     {
-        var debuct_factor = Math.Round(swCustBend.BendDeduction * 1000.0 , 2);
-        var allow_factor = Math.Round( swCustBend.BendAllowance * 1000.0 , 2);
-        double bendradius_limit = 6;
+        BendAllowanceSnapshot? snap = BendAllowanceSnapshot.TryFrom(swCustBend);
+        return Process_CustomBendAllowance(
+            modelname,
+            snap,
+            BendRadius,
+            FeatureName,
+            thickness,
+            angle,
+            quiet,
+            kCheckErrorSink);
+    }
+
+    private static bool Process_CustomBendAllowance(
+        string modelname,
+        BendAllowanceSnapshot? snap,
+        double BendRadius,
+        string FeatureName,
+        double thickness,
+        double angle,
+        bool quiet = false,
+        List<string>? kCheckErrorSink = null)
+    {
+        void KcLog(string line)
+        {
+            if (!quiet)
+            {
+                Console.WriteLine(line);
+            }
+        }
+
+        void Err(string line)
+        {
+            KcLog(line);
+            kCheckErrorSink?.Add(line);
+        }
+
+        if (snap == null)
+        {
+            Err($"k 因子错误，{modelname}+{FeatureName}，CustomBendAllowance 为空或 COM 引用已失效。");
+            return true;
+        }
+
+        var debuct_factor = snap.Value.BendDeductionMm;
+        var allow_factor = snap.Value.BendAllowanceMm;
+        double bendradius_limit = Type4BendTable.KcheckBendRadiusLimitMm;
 
         // 检查大半径折弯的 K 因子设置 (R>=2mm 时必须使用 Type=2 且 KFactor=0.5)
         if (BendRadius >= bendradius_limit)
         {
-            bool isTypeInvalid = swCustBend.Type != 2;
-            bool isKFactorInvalid = swCustBend.Type == 2 && swCustBend.KFactor != 0.5;
+            bool isTypeInvalid = snap.Value.Type != 2;
+            bool isKFactorInvalid = snap.Value.Type == 2 && snap.Value.KFactor != 0.5;
             
             if (isTypeInvalid || isKFactorInvalid)
             {
                 string reason = isTypeInvalid ? "未使用 K 因子类型" : "K 因子不等于 0.5";
-                Console.WriteLine($"k 因子错误，{modelname}+{FeatureName},原因:{reason},当前值：Type={swCustBend.Type}, K 因子={swCustBend.KFactor}");
+                Err($"k 因子错误，{modelname}+{FeatureName},原因:{reason},当前值：Type={snap.Value.Type}, K 因子={snap.Value.KFactor}");
                 return true;
             }
 
-            Debug.Print("      扣除倍数      = " + debuct_factor);
-            Debug.Print("      补偿换扣除 = " + allow_factor);
-            Console.WriteLine($"k因子正确,{modelname}+{FeatureName}");
+            KcDetailLog(quiet, "      扣除倍数      = " + debuct_factor);
+            KcDetailLog(quiet, "      补偿换扣除 = " + allow_factor);
+            KcLog($"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
 
-        else if (Math.Abs(angle - 90) > 0.5 && Math.Abs(swCustBend.KFactor - 0.35) > 0.05)
+        else if (Math.Abs(angle - 90) > Type4BendTable.KcheckAngle90TolDeg && !IsNon90KFactorExact(snap.Value.KFactor))
         {
-            Console.WriteLine($"非 90 度折弯，k 因子错误，{modelname}+{FeatureName},触发条件：角度≠90°且 K 因子≠0.35,当前值：角度={angle}°, K 因子={swCustBend.KFactor}");
+            Err($"非 90 度折弯，k 因子错误，{modelname}+{FeatureName},触发条件：角度≠90°且 K 因子必须等于 {KcheckNon90RequiredK},当前值：角度={angle}°, K 因子={snap.Value.KFactor}");
             return true;
         }
 
-        else if (swCustBend.Type == 4)
+        else if (snap.Value.Type == 4)
         {
             // Type=4：仅按表校验“折弯扣除”(BendDeduction)，未命中板厚时取最近板厚。
+            // 板厚未落在表列上时：约 90° 且 R<6 对扣除用「板厚×1.7」mm（非 90°、大半径等仍用最近表列扣除）。
             const double tableTolMm = 0.2;
-            if (!Type4BendTable.TryGetNearest(thickness, out var tableThickness, out var deduction))
+            if (!Type4BendTable.TryGetKcheckExpectedBendDeductionMm(
+                    thickness,
+                    angle,
+                    BendRadius,
+                    out var tableThickness,
+                    out var expectDeduction,
+                    out var scaleOffTable17))
             {
-                Console.WriteLine(
+                Err(
                     $"k 因子错误，{modelname}+{FeatureName}，Type=4 但无法加载扣除表 (请部署 type4_deduction_table.json 与 share.dll 同目录)。");
                 return true;
             }
 
-            if (Math.Abs(debuct_factor - deduction) > tableTolMm)
+            if (Math.Abs(debuct_factor - expectDeduction) > tableTolMm)
             {
-                Console.WriteLine(
-                    $"k 因子错误，{modelname}+{FeatureName}，Type=4 折弯扣除与表不一致：最近表列板厚 {tableThickness:F2}mm 对应扣除≈{deduction:F2}mm，当前 {debuct_factor:F2}mm");
+                Err(
+                    $"k 因子错误，{modelname}+{FeatureName}，Type=4 折弯扣除与表不一致：最近表列板厚 {tableThickness:F2}mm 对应扣除≈{expectDeduction:F2}mm{(scaleOffTable17 ? "（板厚非表列：板厚×1.7）" : "")}，当前 {debuct_factor:F2}mm");
                 return true;
             }
 
-            Debug.Print("      扣除(表)     = " + deduction);
-            Console.WriteLine($"k因子正确,{modelname}+{FeatureName}");
+            KcDetailLog(quiet, "      扣除(期望)   = " + expectDeduction);
+            KcLog($"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
 
 
-        else if (swCustBend.Type == 3)
+        else if (snap.Value.Type == 3)
         {
             // Type=3：补偿(mm)=2*板厚-表中扣除+2*半径，扣除按最近板厚取值。
             const double tableTolMm = 0.2;
-            if (!Type4BendTable.TryGetNearest(thickness, out var tableThickness, out var deduction))
+            if (!Type4BendTable.TryGetKcheckExpectedBendDeductionMm(
+                    thickness,
+                    angle,
+                    BendRadius,
+                    out var tableThickness,
+                    out var deductionUse,
+                    out var scaleOffTable17))
             {
-                Console.WriteLine(
+                Err(
                     $"k 因子错误，{modelname}+{FeatureName}，Type=3 但无法加载扣除表 (请部署 type4_deduction_table.json 与 share.dll 同目录)。");
                 return true;
             }
 
-            double expectAllow = 2.0 * thickness - deduction + 2.0 * BendRadius;
+            double expectAllow = 2.0 * thickness - deductionUse + 2.0 * BendRadius;
             if (Math.Abs(allow_factor - expectAllow) > tableTolMm)
             {
-                Console.WriteLine(
-                    $"k 因子错误，{modelname}+{FeatureName}，Type=3 补偿与公式不一致：最近表列板厚 {tableThickness:F2}mm，补偿≈2×{thickness:F2}-{deduction:F2}+2×{BendRadius:F2}={expectAllow:F2}mm，当前 {allow_factor:F2}mm");
+                Err(
+                    $"k 因子错误，{modelname}+{FeatureName}，Type=3 补偿与公式不一致：最近表列板厚 {tableThickness:F2}mm，补偿≈2×{thickness:F2}-{deductionUse:F2}+2×{BendRadius:F2}={expectAllow:F2}mm{(scaleOffTable17 ? "（板厚非表列：扣除=板厚×1.7）" : "")}，当前 {allow_factor:F2}mm");
                 return true;
             }
 
-            Debug.Print("      扣除(表)     = " + deduction);
-            Debug.Print("      补偿(公式)  = " + expectAllow);
-            Console.WriteLine($"k因子正确,{modelname}+{FeatureName}");
+            KcDetailLog(quiet, "      扣除(期望)   = " + deductionUse);
+            KcDetailLog(quiet, "      补偿(公式)  = " + expectAllow);
+            KcLog($"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
-        else if (BendRadius < bendradius_limit && swCustBend.Type == 2 && Math.Abs(swCustBend.KFactor - 0.35) > 0.05)
+        else if (BendRadius < bendradius_limit && snap.Value.Type == 2 && Math.Abs(snap.Value.KFactor - 0.35) > 0.05)
         {
-            Console.WriteLine($"k 因子错误，{modelname}+{FeatureName},触发条件：R<{BendRadius}mm 且 Type=2 且 K 因子超出范围 [0.3-0.4],当前值：{swCustBend.KFactor}");
+            Err($"k 因子错误，{modelname}+{FeatureName},触发条件：R<{BendRadius}mm 且 Type=2 且 K 因子超出范围 [0.3-0.4],当前值：{snap.Value.KFactor}");
             return true;
         }
 
@@ -124,50 +235,156 @@ public class checkk_factor
      
         else
         {
-            Debug.Print("      扣除倍数      = " + debuct_factor);
-            Debug.Print("      补偿换扣除 = " + allow_factor);
+            KcDetailLog(quiet, "      扣除倍数      = " + debuct_factor);
+            KcDetailLog(quiet, "      补偿换扣除 = " + allow_factor);
         
-            Console.WriteLine($"k因子正确,{modelname}+{FeatureName}");
+            KcLog($"k因子正确,{modelname}+{FeatureName}");
             return false;
+        }
+    }
+
+    private static void KcDetailLog(bool quiet, string line)
+    {
+        if (!quiet)
+        {
+            Console.WriteLine(line);
         }
     }
 
     public static void PrintBendDebug(CustomBendAllowance swCustBend, double thickness, double bendRadius, double angle)
     {
-        Debug.Print("      BendAllowance    = " + swCustBend.BendAllowance * 1000.0 + " mm");
-        Debug.Print("      BendDeduction    = " + swCustBend.BendDeduction * 1000.0 + " mm");
-        Debug.Print("      BendTableFile    = " + swCustBend.BendTableFile);
-        Debug.Print("      KFactor          = " + swCustBend.KFactor);
-        Debug.Print("      Type             = " + swCustBend.Type);
-        Debug.Print("      thickness            = " + thickness);
-        Debug.Print("      Radius = " + bendRadius + " mm");
-        Debug.Print("      angle = " + angle + "°");
+        BendAllowanceSnapshot? snap = BendAllowanceSnapshot.TryFrom(swCustBend);
+        if (snap == null)
+        {
+            Console.WriteLine("      (折弯系数 COM 引用已失效，跳过明细)");
+            return;
+        }
+
+        PrintBendDebug(snap.Value, thickness, bendRadius, angle);
+    }
+
+    private static void PrintBendDebug(BendAllowanceSnapshot snap, double thickness, double bendRadius, double angle)
+    {
+        Console.WriteLine("      BendAllowance    = " + snap.BendAllowanceMm + " mm");
+        Console.WriteLine("      BendDeduction    = " + snap.BendDeductionMm + " mm");
+        Console.WriteLine("      BendTableFile    = " + snap.BendTableFile);
+        Console.WriteLine("      KFactor          = " + snap.KFactor);
+        Console.WriteLine("      Type             = " + snap.Type);
+        Console.WriteLine("      thickness            = " + thickness);
+        Console.WriteLine("      Radius = " + bendRadius + " mm");
+        Console.WriteLine("      angle = " + angle + "°");
     }
   
-    public static bool Process_OneBend(SldWorks swApp, ModelDoc2 swModel, Feature swFeat,double  thickness)
+    private const double BendRadiusLimitMm = 6.0;
+    private const double Angle90TolDeg = 0.5;
+
+    private static bool PreferPerBendKcheckOverSheetMetalDefault(
+        bool useDefaultBendAllowance,
+        double angleDeg,
+        double bendRadiusMm) =>
+        useDefaultBendAllowance
+        && (bendRadiusMm >= BendRadiusLimitMm || Math.Abs(angleDeg - 90.0) > Angle90TolDeg);
+
+    private static bool TryGetBodySheetMetalInfo(
+        Body2 body,
+        out double thicknessMm,
+        out Feature? sheetMetalFeature)
     {
-        Debug.Print("    +" + swFeat.Name + " [" + swFeat.GetTypeName() + "]");
-
-        OneBendFeatureData swOneBend = default(OneBendFeatureData);
-        CustomBendAllowance swCustBend = default(CustomBendAllowance);
-
-        swOneBend = (OneBendFeatureData)swFeat.GetDefinition();
-        swCustBend = swOneBend.GetCustomBendAllowance(); 
-        var angle=Math.Round(swOneBend.BendAngle* 180.0 / Math.PI,2);
-        
-
-
-        bool hasError = Process_CustomBendAllowance(swModel.GetTitle(), swCustBend, swOneBend.BendRadius * 1000.0, swFeat.Name, thickness, angle);
-        if (hasError)
+        thicknessMm = 0;
+        sheetMetalFeature = null;
+        object[]? features = (object[]?)body.GetFeatures();
+        if (features == null)
         {
-            PrintBendDebug(swCustBend, thickness, swOneBend.BendRadius * 1000.0, angle);
+            return false;
         }
-        return hasError;
 
+        foreach (object featureObject in features)
+        {
+            if (featureObject is not Feature feature)
+            {
+                continue;
+            }
+
+            if (!string.Equals(feature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (feature.GetDefinition() is not SheetMetalFeatureData smData || smData.Thickness <= 1e-12)
+            {
+                return false;
+            }
+
+            thicknessMm = smData.Thickness * 1000.0;
+            sheetMetalFeature = feature;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void ForEachLinearSubFeature(Feature top, Action<Feature> onSub)
+    {
+        const int maxSteps = 100_000;
+        int steps = 0;
+        Feature? sub = (Feature?)top.GetFirstSubFeature();
+        while (sub != null && steps < maxSteps)
+        {
+            steps++;
+            onSub(sub);
+            sub = (Feature?)sub.GetNextSubFeature();
+        }
+    }
+
+    /// <summary>
+    /// 检查单处折弯；使用钣金默认且约 90°、R&lt;6 时按该 body 的 SheetMetal 默认系数与 body 板厚校验（与 fix_bends_kcheck 一致）。
+    /// </summary>
+    public static bool Process_OneBend(
+        ModelDoc2 swModel,
+        Feature swFeat,
+        double thicknessMm,
+        Feature? bodySheetMetalFeature,
+        string featureNameLog,
+        List<string>? kCheckErrorSink = null)
+    {
+        OneBendFeatureData swOneBend = (OneBendFeatureData)swFeat.GetDefinition();
+        double angle = Math.Round(swOneBend.BendAngle * 180.0 / Math.PI, 2);
+        double bendRadiusMm = swOneBend.BendRadius * 1000.0;
+        bool useDefault = swOneBend.UseDefaultBendAllowance;
+
+        CustomBendAllowance? swCustBend;
+        if (useDefault
+            && bodySheetMetalFeature != null
+            && !PreferPerBendKcheckOverSheetMetalDefault(useDefault, angle, bendRadiusMm)
+            && bodySheetMetalFeature.GetDefinition() is SheetMetalFeatureData smData)
+        {
+            swCustBend = smData.GetCustomBendAllowance();
+        }
+        else
+        {
+            swCustBend = swOneBend.GetCustomBendAllowance();
+        }
+
+        BendAllowanceSnapshot? snap = BendAllowanceSnapshot.TryFrom(swCustBend);
+        Console.WriteLine("    +" + featureNameLog);
+        if (snap != null)
+        {
+            PrintBendDebug(snap.Value, thicknessMm, bendRadiusMm, angle);
+        }
+
+        return Process_CustomBendAllowance(
+            swModel.GetTitle(),
+            snap,
+            bendRadiusMm,
+            featureNameLog,
+            thicknessMm,
+            angle,
+            quiet: false,
+            kCheckErrorSink);
     }
 
 
-    static public CheckResult RunWithStats(SldWorks swApp, ModelDoc2 swModel)
+    static public CheckResult RunWithStats(SldWorks swApp, ModelDoc2 swModel, List<string>? errorMessageSink = null)
     {
         CheckResult result = new CheckResult();
 
@@ -192,75 +409,93 @@ public class checkk_factor
         bool hasSheetMetalBody = false;
         int bendCount = 0;
         int errorCount = 0;
+        var seenBendKeys = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (object bodyObject in bodyObjects)
         {
-            Body2 body = (Body2)bodyObject;
-            object[] features = (object[])body.GetFeatures();
+            if (bodyObject is not Body2 body)
+            {
+                continue;
+            }
+
+            if (!TryGetBodySheetMetalInfo(body, out double thicknessMm, out Feature? bodySheetMetalFeature))
+            {
+                continue;
+            }
+
+            hasSheetMetalBody = true;
+            result.IsSheetMetal = true;
+
+            if (TryGetPoint75ThicknessSuggestion(thicknessMm, out double suggestedThickness))
+            {
+                string reminder =
+                    $"板厚提醒：{modelName}+{body.Name} 当前板厚 {Math.Round(thicknessMm, 2)}mm 为整数，建议改为对应 .75 板厚（建议 {suggestedThickness:F2}mm）。";
+                Console.WriteLine(reminder);
+                result.WarningCount++;
+            }
+
+            Debug.WriteLine($"开始检查钣金 body: {modelName}+{body.Name}, 厚度: {thicknessMm}mm");
+
+            object[]? features = (object[]?)body.GetFeatures();
             if (features == null || features.Length == 0)
             {
                 continue;
             }
 
-            double thickness = 0;
-            bool isSheetMetalBody = false;
+            string bodyName = body.Name ?? string.Empty;
             foreach (object featureObject in features)
             {
-                Feature feature = (Feature)featureObject;
-                if (feature.GetTypeName2() == "SheetMetal")
+                if (featureObject is not Feature swFeature)
                 {
-                    SheetMetalFeatureData swSheetMetalData = (SheetMetalFeatureData)feature.GetDefinition();
-                    thickness = swSheetMetalData.Thickness * 1000;
-                    isSheetMetalBody = true;
-                    hasSheetMetalBody = true;
-                    result.IsSheetMetal = true;
-                    break;
+                    continue;
                 }
-            }
 
-            if (!isSheetMetalBody)
-            {
-                continue;
-            }
-
-            if (TryGetPoint75ThicknessSuggestion(thickness, out double suggestedThickness))
-            {
-                string reminder = $"板厚提醒：{modelName}+{body.Name} 当前板厚 {Math.Round(thickness, 2)}mm 为整数，建议改为对应 .75 板厚（建议 {suggestedThickness:F2}mm）。";
-                Console.WriteLine(reminder);
-                result.WarningCount++;
-           
-            }
-
-            Debug.WriteLine($"开始检查钣金 body: {modelName}+{body.Name}, 厚度: {thickness}mm");
-
-            foreach (object featureObject in features)
-            {
-                Feature swFeature = (Feature)featureObject;
-                Feature swSubFeat = (Feature)swFeature.GetFirstSubFeature();
-                while (swSubFeat != null)
+                ForEachLinearSubFeature(swFeature, swSubFeat =>
                 {
-                    // 只处理 OneBend 特征
-                    if (swSubFeat.GetTypeName() == "OneBend")
+                    try
                     {
-                        bendCount++;
-                        try
+                        if (swSubFeat.GetDefinition() is not OneBendFeatureData)
                         {
-                            bool hasError = Process_OneBend(swApp, swModel, swSubFeat, thickness);
-                            if (hasError)
-                            {
-                                errorCount++;
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            errorCount++;
-                            Console.WriteLine($"检查折弯特征 '{swSubFeat.Name}' 时出错: {ex.Message}");
+                            return;
                         }
                     }
-                    
-                    swSubFeat = (Feature)swSubFeat.GetNextSubFeature();
-               
-                }
+                    catch
+                    {
+                        return;
+                    }
+
+                    string bendKey = $"{bodyName}\0{swFeature.Name ?? ""}\0{swSubFeat.Name ?? ""}";
+                    if (!seenBendKeys.Add(bendKey))
+                    {
+                        return;
+                    }
+
+                    bendCount++;
+                    string featureNameLog = string.IsNullOrEmpty(bodyName)
+                        ? $"{swFeature.Name}+{swSubFeat.Name}"
+                        : $"{bodyName}+{swFeature.Name}+{swSubFeat.Name}";
+                    try
+                    {
+                        bool hasError = Process_OneBend(
+                            swModel,
+                            swSubFeat,
+                            thicknessMm,
+                            bodySheetMetalFeature,
+                            featureNameLog,
+                            errorMessageSink);
+                        if (hasError)
+                        {
+                            errorCount++;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        errorCount++;
+                        string exLine = $"检查折弯特征 '{featureNameLog}' 时出错: {ex.Message}";
+                        Console.WriteLine(exLine);
+                        errorMessageSink?.Add(exLine);
+                    }
+                });
             }
         }
 
@@ -291,9 +526,69 @@ public class checkk_factor
 /// <summary>Type=4 板厚→扣除 (mm)，来自 type4_deduction_table.json；未命中时取最近板厚。</summary>
 internal static class Type4BendTable
 {
+    /// <summary>与表列板厚视为一致的最大偏差 (mm)。</summary>
+    public const double ThicknessOnTableTolMm = 0.05;
+
+    /// <summary>与 <see cref="checkk_factor.Process_CustomBendAllowance"/> 中大半径分支阈值一致 (mm)。</summary>
+    public const double KcheckBendRadiusLimitMm = 6.0;
+
+    /// <summary>与 kcheck 中「约 90°」容差一致 (deg)。</summary>
+    public const double KcheckAngle90TolDeg = 0.5;
+
+    /// <summary>
+    /// 先按零件板厚取最近表列；板厚非表列且约 90°、R&lt;6 时扣除用「零件板厚×1.7」mm，否则用表列扣除 (mm)。
+    /// </summary>
+    public static bool TryGetKcheckExpectedBendDeductionMm(
+        double partThicknessMm,
+        double angleDeg,
+        double bendRadiusMm,
+        out double nearestTableThicknessMm,
+        out double expectedDeductionMm,
+        out bool scaledOffTable17x)
+    {
+        nearestTableThicknessMm = 0;
+        expectedDeductionMm = 0;
+        scaledOffTable17x = false;
+        if (!TryGetNearest(partThicknessMm, out nearestTableThicknessMm, out double baseDeductionMm))
+        {
+            return false;
+        }
+
+        expectedDeductionMm = DeductionMmAfterOffTable17xRule(
+            partThicknessMm,
+            angleDeg,
+            bendRadiusMm,
+            KcheckBendRadiusLimitMm,
+            KcheckAngle90TolDeg,
+            baseDeductionMm);
+        scaledOffTable17x = !IsThicknessOnTable(partThicknessMm)
+            && bendRadiusMm < KcheckBendRadiusLimitMm
+            && Math.Abs(angleDeg - 90.0) <= KcheckAngle90TolDeg;
+        return true;
+    }
+
     private static readonly object LoadLock = new();
     private static List<(double Thickness, double Deduction)>? _rows;
     private static bool _loadFailed;
+
+    /// <summary>零件板厚是否落在表的某一行的板厚上（非「仅最近邻」）。</summary>
+    public static bool IsThicknessOnTable(double thicknessMm)
+    {
+        if (!EnsureLoaded() || _rows == null || _rows.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var row in _rows)
+        {
+            if (Math.Abs(row.Thickness - thicknessMm) <= ThicknessOnTableTolMm)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     public static bool TryGetNearest(double thicknessMm, out double tableThicknessMm, out double deductionMm)
     {
@@ -317,6 +612,26 @@ internal static class Type4BendTable
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// 板厚未落在表列、且为约 90° 小半径折弯时，扣除取「板厚×1.7」mm；大半径或非 90° 或板厚在表上则返回最近邻表列扣除。
+    /// </summary>
+    public static double DeductionMmAfterOffTable17xRule(
+        double thicknessMm,
+        double angleDeg,
+        double bendRadiusMm,
+        double bendRadiusLimitMm,
+        double angle90TolDeg,
+        double deductionMmFromNearestRow)
+    {
+        if (bendRadiusMm >= bendRadiusLimitMm || Math.Abs(angleDeg - 90.0) > angle90TolDeg
+            || IsThicknessOnTable(thicknessMm))
+        {
+            return deductionMmFromNearestRow;
+        }
+
+        return thicknessMm * 1.7;
     }
 
     private static bool EnsureLoaded()

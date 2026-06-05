@@ -1,0 +1,281 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+
+namespace SolidWorksAddinStudy.Services
+{
+    /// <summary>
+    /// 将 <see cref="Console.Out"/> 镜像到助手可读日志文件（不弹 WinForms「实时输出」窗，避免 SOLIDWORKS 主线程卡顿）。
+    /// </summary>
+    internal static class PluginRuntimeLog
+    {
+        private static readonly object AttachLock = new object();
+        private static StableConsoleMirror? mirror;
+
+        public static string LogFilePath =>
+            Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "SolidWorksAddinStudy",
+                "plugin_runtime_log.txt");
+
+        /// <summary>幂等：<c>ShowOutputWindow</c> 仅挂载镜像，不再创建宿主窗体。</summary>
+        public static void EnsureConsoleMirroring()
+        {
+            lock (AttachLock)
+            {
+                try
+                {
+                    if (mirror != null && ReferenceEquals(Console.Out, mirror))
+                    {
+                        return;
+                    }
+
+                    string dir = Path.GetDirectoryName(LogFilePath);
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
+
+                    if (mirror == null)
+                    {
+                        mirror = new StableConsoleMirror(AttachLock, LogFilePath);
+                    }
+
+                    Console.SetOut(mirror);
+
+                    mirror.WriteLine(
+                        $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 插件 Console 镜像已就绪 → {LogFilePath}");
+                    Debug.WriteLine("Console 已镜像到 AppData SolidWorksAddinStudy\\plugin_runtime_log.txt（无实时窗口）");
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"PluginRuntimeLog.EnsureConsoleMirroring: {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>清空日志文件（HTTP <c>DELETE /api/sw-plugin-log</c>）。成功返回空串；不拆除 <see cref="Console.Out"/>。</summary>
+        public static string ClearUtf8Log()
+        {
+            lock (AttachLock)
+            {
+                try
+                {
+                    string dir = Path.GetDirectoryName(LogFilePath);
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
+
+                    if (mirror == null)
+                    {
+                        File.WriteAllText(LogFilePath, "", new UTF8Encoding(false));
+                        EnsureConsoleMirroring();
+                    }
+                    else
+                    {
+                        mirror.ClearLogFile();
+                        if (!ReferenceEquals(Console.Out, mirror))
+                        {
+                            Console.SetOut(mirror);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    return ex.Message;
+                }
+            }
+
+            return "";
+        }
+
+        /// <summary>供 HTTP <c>/api/sw-plugin-log</c> 读取 UTF-8 尾部文本。</summary>
+        public static string ReadUtf8Tail(int maxBytes = 96 * 1024)
+        {
+            if (maxBytes < 4096)
+            {
+                maxBytes = 4096;
+            }
+
+            try
+            {
+                if (!File.Exists(LogFilePath))
+                {
+                    return "";
+                }
+
+                byte[] tail = ReadTailBytes(LogFilePath, maxBytes);
+                return Encoding.UTF8.GetString(tail);
+            }
+            catch (Exception ex)
+            {
+                return $"读取日志失败: {ex.Message}";
+            }
+        }
+
+        private static byte[] ReadTailBytes(string path, int maxBytes)
+        {
+            using FileStream fs = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            long len = fs.Length;
+            if (len <= maxBytes)
+            {
+                byte[] buf = new byte[len];
+                _ = fs.Read(buf, 0, (int)len);
+                return buf;
+            }
+
+            fs.Seek(-maxBytes, SeekOrigin.End);
+            byte[] t = new byte[maxBytes];
+            _ = fs.Read(t, 0, maxBytes);
+            return t;
+        }
+
+        /// <summary>插件存活期内常驻的 Console 镜像；避免 Detach/Dispose 后 <see cref="Console.Out"/> 仍指向已释放的 <see cref="StreamWriter"/>。</summary>
+        private sealed class StableConsoleMirror : TextWriter
+        {
+            private readonly object attachLock;
+            private readonly string logPath;
+            private StreamWriter file;
+            private bool fileReady;
+
+            public StableConsoleMirror(object attachLock, string logPath)
+            {
+                this.attachLock = attachLock;
+                this.logPath = logPath;
+                file = CreateFileWriter();
+                fileReady = true;
+            }
+
+            public override Encoding Encoding => Encoding.UTF8;
+
+            public void ClearLogFile()
+            {
+                lock (attachLock)
+                {
+                    CloseFileWriterNoThrow();
+                    // 须截断文件；CreateFileWriter 使用 Append，仅重开会保留旧内容导致 DELETE 后 GET 仍读到历史日志。
+                    file = new StreamWriter(
+                        new FileStream(
+                            logPath,
+                            FileMode.Create,
+                            FileAccess.Write,
+                            FileShare.ReadWrite),
+                        new UTF8Encoding(false))
+                    { AutoFlush = true };
+                    fileReady = true;
+                }
+            }
+
+            public override void Write(char value)
+            {
+                if (!fileReady)
+                {
+                    return;
+                }
+
+                lock (attachLock)
+                {
+                    WriteToFile(() => file.Write(value));
+                }
+            }
+
+            public override void Write(string? value)
+            {
+                if (!fileReady || value == null)
+                {
+                    return;
+                }
+
+                lock (attachLock)
+                {
+                    WriteToFile(() => file.Write(value));
+                }
+            }
+
+            public override void WriteLine(string? value)
+            {
+                if (!fileReady)
+                {
+                    return;
+                }
+
+                lock (attachLock)
+                {
+                    WriteToFile(() => file.WriteLine(value));
+                }
+            }
+
+            public override void Flush()
+            {
+                if (!fileReady)
+                {
+                    return;
+                }
+
+                lock (attachLock)
+                {
+                    WriteToFile(() => file.Flush());
+                }
+            }
+
+            private StreamWriter CreateFileWriter() =>
+                new StreamWriter(
+                    new FileStream(
+                        logPath,
+                        FileMode.Append,
+                        FileAccess.Write,
+                        FileShare.ReadWrite),
+                    new UTF8Encoding(false))
+                { AutoFlush = true };
+
+            private void WriteToFile(Action write)
+            {
+                if (!fileReady)
+                {
+                    return;
+                }
+
+                try
+                {
+                    write();
+                }
+                catch (ObjectDisposedException)
+                {
+                    fileReady = false;
+                }
+            }
+
+            private void CloseFileWriterNoThrow()
+            {
+                fileReady = false;
+                try
+                {
+                    file.Dispose();
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    lock (attachLock)
+                    {
+                        CloseFileWriterNoThrow();
+                    }
+                }
+
+                // 不调用 base.Dispose：避免 TextWriter 标记为已释放后 Console.Out 仍指向本实例时每次写入都抛异常
+            }
+        }
+    }
+}

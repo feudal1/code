@@ -6,12 +6,17 @@
     <Nullable>annotations</Nullable>
     <EnableComHosting>true</EnableComHosting>
     <ComVisible>true</ComVisible>
-    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <!-- 由 Properties/AssemblyInfo.cs 统一声明版本类特性，避免与 SDK 自动生成的 obj\*.AssemblyInfo.cs 重复 -->
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <LangVersion>10.0</LangVersion>
     <PlatformTarget>x64</PlatformTarget>
     <OutputType>Library</OutputType>
     <RootNamespace>plugin</RootNamespace>
     <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+    <!-- NPOI 依赖项须与 sw_plugin.dll 同目录，否则 SW 宿主找不到 System.Runtime.CompilerServices.Unsafe 等 -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
@@ -39,15 +44,22 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="NPOI" Version="2.7.2" />
     <PackageReference Include="System.Net.Http" Version="4.3.4" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="System.Data.SQLite" Version="1.0.118" />
+    <PackageReference Include="System.Memory" Version="4.5.5" />
+    <PackageReference Include="System.Buffers" Version="4.5.1" />
+    <!-- net48 + SW 宿主：Unsafe 6.x 易与 System.Memory 4.0.1.x 冲突；NPOI 2.7 需 >= 5.0 -->
+    <PackageReference Include="System.Runtime.CompilerServices.Unsafe" Version="5.0.0" />
+    <PackageReference Include="System.Numerics.Vectors" Version="4.5.0" />
   </ItemGroup>
 
   <ItemGroup>
     <Compile Include="..\share\src\nomal\**\*.cs" Link="share\src\nomal\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\share\src\asm\**\*.cs" Link="share\src\asm\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\share\src\drw\**\*.cs" Link="share\src\drw\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Remove="..\share\src\drw\benddim1.0\**\*.cs" />
     <Compile Include="..\share\src\modeldoc\**\*.cs" Link="share\src\modeldoc\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\share\src\part\**\*.cs" Link="share\src\part\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\share\src\train\**\*.cs" Link="share\src\train\%(RecursiveDir)%(Filename)%(Extension)" />
@@ -74,10 +86,28 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="..\share\dwgmaping" Link="dwgmaping">
-      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-    </None>
     <None Include="..\share\type4_deduction_table.json" Link="type4_deduction_table.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="dwgmaping">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="gb_assembly.asmdot">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="gb_part.prtdot">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="my_a4.DRWDOT">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="space.DRWDOT">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="bend_graph.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="bom-standard.sldbomtbt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>
@@ -96,6 +126,29 @@
     <None Update="welcome.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Update="dwgmaping">
+      <Link>share\dwgmaping</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Update="gb_assembly.asmdot">
+      <Link>share\gb_assembly.asmdot</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Update="gb_part.prtdot">
+      <Link>share\gb_part.prtdot</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Update="my_a4.DRWDOT">
+      <Link>share\my_a4.DRWDOT</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Update="space.DRWDOT">
+      <Link>share\space.DRWDOT</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
 </Project>

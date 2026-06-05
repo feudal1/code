@@ -118,11 +118,33 @@ namespace SolidWorksAddinStudy.Services
                     continue;
                 }
 
+                // 本次从 BOM 读到的「已出图」优先：不要被项目文件里旧的「未出图」缓存盖掉。
+                if (IsDrawnYes(p.IsDrawn))
+                {
+                    continue;
+                }
+
+                // BOM 已标明「未出图」时以 BOM 为准（例如已删除工程图/DWG 后用户在表中改过），不要用磁盘里旧的「已出图」覆盖。
+                if (IsDrawnNo(p.IsDrawn))
+                {
+                    continue;
+                }
+
                 if (disk.PartDrawnByName.TryGetValue(p.PartName, out string saved) && !string.IsNullOrWhiteSpace(saved))
                 {
                     p.IsDrawn = saved;
                 }
             }
+        }
+
+        private static bool IsDrawnYes(string? isDrawn)
+        {
+            return string.Equals((isDrawn ?? string.Empty).Trim(), "已出图", StringComparison.Ordinal);
+        }
+
+        private static bool IsDrawnNo(string? isDrawn)
+        {
+            return string.Equals((isDrawn ?? string.Empty).Trim(), "未出图", StringComparison.Ordinal);
         }
 
         /// <summary>更新单个零件的出图状态并保存到当前项目文件。</summary>
@@ -160,7 +182,11 @@ namespace SolidWorksAddinStudy.Services
                     part.PartType ?? string.Empty,
                     part.Dimension ?? string.Empty,
                     part.IsDrawn ?? "未出图",
-                    part.Quantity ?? string.Empty));
+                    part.Quantity ?? string.Empty,
+                    part.PartPath ?? string.Empty,
+                    part.Expanded ?? "未展开",
+                    part.CheckError ?? string.Empty,
+                    part.HasSlddrw ?? "无SLDDRW"));
 
                 disk.PartDrawnByName[part.PartName] = part.IsDrawn ?? "未出图";
             }
@@ -241,7 +267,11 @@ namespace SolidWorksAddinStudy.Services
                     p.PartType ?? string.Empty,
                     p.Dimension ?? string.Empty,
                     p.IsDrawn ?? "未出图",
-                    p.Quantity ?? string.Empty));
+                    p.Quantity ?? string.Empty,
+                    p.PartPath ?? string.Empty,
+                    p.Expanded ?? "未展开",
+                    p.CheckError ?? string.Empty,
+                    p.HasSlddrw ?? "无SLDDRW"));
             }
 
             return cloned;
