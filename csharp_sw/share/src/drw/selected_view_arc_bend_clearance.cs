@@ -87,6 +87,54 @@ namespace tools
             }
         }
 
+        /// <summary>
+        /// 在零件模型 3D 坐标中检查圆孔/圆弧到折弯距离（new_drw 出图前自动执行；仅违规弹窗）。
+        /// </summary>
+        public static void runForPart(SldWorks swApp, ModelDoc2 partModel)
+        {
+            if (partModel == null || partModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return;
+            }
+
+            double thicknessMm = get_thickness.run(partModel);
+            if (thicknessMm <= 1e-6)
+            {
+                Console.WriteLine("[arc_bend_clearance] 跳过：无法读取板厚");
+                return;
+            }
+
+            Console.WriteLine(
+                $"[arc_bend_clearance] 零件「{partModel.GetTitle()}」板厚={thicknessMm:F2} mm，"
+                + $"圆心距折弯要求 > 4×板厚+圆半径（4×板厚={thicknessMm * MinClearanceThicknessFactor:F2} mm）");
+
+            var partDoc = (PartDoc)partModel;
+            string foldedCfg = TryResolveFoldedConfigurationName(partModel);
+            List<BendRefInfo> bendRefs;
+            using (new PartConfigurationScope(partModel, foldedCfg))
+            {
+                bendRefs = CollectNamedBendRefsFromPart(partModel, partDoc);
+            }
+
+            if (bendRefs.Count == 0)
+            {
+                Console.WriteLine("[arc_bend_clearance] 跳过：零件未读到 OneBend 折弯");
+                return;
+            }
+
+            LogNamedBendRefs(bendRefs);
+
+            var distanceRefs = BuildDistanceRefs(bendRefs, new List<ModelSegment3D>());
+            var arcs = CollectCircleArcItemsFromPart(partDoc, distanceRefs);
+            if (arcs.Count == 0)
+            {
+                Console.WriteLine("[arc_bend_clearance] 跳过：零件未找到圆弧或圆孔边");
+                return;
+            }
+
+            CheckArcClearanceAndNotify(swApp, thicknessMm, arcs, distanceRefs, reportPass: false);
+        }
+
         public static void runForView(SldWorks swApp, ModelDoc2 swModel, View view)
         {
             if (view == null)
@@ -157,61 +205,71 @@ namespace tools
                     return;
                 }
 
-                Console.WriteLine($"[arc_bend_clearance] 圆弧/圆线段 {arcs.Count} 处");
+                CheckArcClearanceAndNotify(swApp, thicknessMm, arcs, distanceRefs, reportPass: true);
+            }
+        }
 
-                var violations = new List<string>();
-                foreach (var arc in arcs)
+        static void CheckArcClearanceAndNotify(
+            SldWorks swApp,
+            double thicknessMm,
+            List<CircleArcItem> arcs,
+            List<BendRefInfo> distanceRefs,
+            bool reportPass)
+        {
+            Console.WriteLine($"[arc_bend_clearance] 圆弧/圆线段 {arcs.Count} 处");
+
+            var violations = new List<string>();
+            foreach (var arc in arcs)
+            {
+                double centerDistM = MinDistancePointToBendRefs(
+                    arc.CenterModel, distanceRefs, out string nearestBendName);
+                double holeRadiusMm = arc.RadiusM * 1000.0;
+                double requiredCenterDistMm =
+                    thicknessMm * MinClearanceThicknessFactor + holeRadiusMm;
+                double requiredCenterDistM = requiredCenterDistMm / 1000.0;
+                double centerDistMm = centerDistM * 1000.0;
+                string bendHint = string.IsNullOrEmpty(nearestBendName)
+                    ? ""
+                    : $"（最近折弯「{nearestBendName}」）";
+
+                Console.WriteLine($"[arc_bend_clearance] {arc.Kind} R={holeRadiusMm:F2} mm");
+                Console.WriteLine(
+                    $"[arc_bend_clearance]   圆心 3D C={FormatPointMm(arc.CenterModel)}");
+                Console.WriteLine(
+                    $"[arc_bend_clearance]   圆轴线 {FormatAxisParametricMm(arc.CenterModel, arc.AxisModel)}");
+                Console.WriteLine(
+                    $"[arc_bend_clearance]   圆心距折弯 {centerDistMm:F2} mm{bendHint}，"
+                    + $"要求 > {requiredCenterDistMm:F2} mm"
+                    + $"（4×{thicknessMm:F2}+{holeRadiusMm:F2}）");
+
+                if (centerDistM <= requiredCenterDistM + 1e-9)
                 {
-                    double centerDistM = MinDistancePointToBendRefs(
-                        arc.CenterModel, distanceRefs, out string nearestBendName);
-                    double holeRadiusMm = arc.RadiusM * 1000.0;
-                    double requiredCenterDistMm =
-                        thicknessMm * MinClearanceThicknessFactor + holeRadiusMm;
-                    double requiredCenterDistM = requiredCenterDistMm / 1000.0;
-                    double centerDistMm = centerDistM * 1000.0;
-                    string bendHint = string.IsNullOrEmpty(nearestBendName)
-                        ? ""
-                        : $"（最近折弯「{nearestBendName}」）";
+                    violations.Add(
+                        $"  · {arc.Kind} R={holeRadiusMm:F2} mm，距「{nearestBendName}」{centerDistMm:F2} mm"
+                        + $" ≤ {requiredCenterDistMm:F2} mm（4×板厚+圆R），会拉孔");
+                }
+            }
 
-                    Console.WriteLine($"[arc_bend_clearance] {arc.Kind} R={holeRadiusMm:F2} mm");
-                    Console.WriteLine(
-                        $"[arc_bend_clearance]   圆心 3D C={FormatPointMm(arc.CenterModel)}");
-                    Console.WriteLine(
-                        $"[arc_bend_clearance]   圆轴线 {FormatAxisParametricMm(arc.CenterModel, arc.AxisModel)}");
-                    Console.WriteLine(
-                        $"[arc_bend_clearance]   圆心距折弯 {centerDistMm:F2} mm{bendHint}，"
-                        + $"要求 > {requiredCenterDistMm:F2} mm"
-                        + $"（4×{thicknessMm:F2}+{holeRadiusMm:F2}）");
-
-                    if (centerDistM <= requiredCenterDistM + 1e-9)
-                    {
-                        violations.Add(
-                            $"  · {arc.Kind} R={holeRadiusMm:F2} mm，距「{nearestBendName}」{centerDistMm:F2} mm"
-                            + $" ≤ {requiredCenterDistMm:F2} mm（4×板厚+圆R），会拉孔");
-                    }
+            if (violations.Count > 0)
+            {
+                string preview = string.Join(
+                    "\n",
+                    violations.Count <= 8 ? violations : violations.GetRange(0, 8));
+                if (violations.Count > 8)
+                {
+                    preview += $"\n… 另有 {violations.Count - 8} 处";
                 }
 
-                if (violations.Count > 0)
-                {
-                    string preview = string.Join(
-                        "\n",
-                        violations.Count <= 8 ? violations : violations.GetRange(0, 8));
-                    if (violations.Count > 8)
-                    {
-                        preview += $"\n… 另有 {violations.Count - 8} 处";
-                    }
-
-                    string msg =
-                        $"板厚 {thicknessMm:F2} mm：以下圆心到折弯距离未大于 4×板厚+圆半径，会拉孔：\n"
-                        + preview;
-                    Console.WriteLine(msg);
-                    swApp.SendMsgToUser(msg);
-                }
-                else
-                {
-                    swApp.SendMsgToUser(
-                        $"检查通过：{arcs.Count} 处圆孔/圆弧圆心到最近折弯均 > 4×板厚+圆半径。");
-                }
+                string msg =
+                    $"板厚 {thicknessMm:F2} mm：以下圆心到折弯距离未大于 4×板厚+圆半径，会拉孔：\n"
+                    + preview;
+                Console.WriteLine(msg);
+                swApp.SendMsgToUser(msg);
+            }
+            else if (reportPass)
+            {
+                swApp.SendMsgToUser(
+                    $"检查通过：{arcs.Count} 处圆孔/圆弧圆心到最近折弯均 > 4×板厚+圆半径。");
             }
         }
 
@@ -328,6 +386,91 @@ namespace tools
                 {
                     edges = (object[])view.GetVisibleEntities(
                         comp, (int)swViewEntityType_e.swViewEntityType_Edge);
+                }
+                catch
+                {
+                    edges = null;
+                }
+
+                if (edges == null)
+                {
+                    continue;
+                }
+
+                foreach (object edgeObj in edges)
+                {
+                    if (edgeObj is not Edge edge)
+                    {
+                        continue;
+                    }
+
+                    if (!TryParseCircleEdge(edge, out var cp, out var span))
+                    {
+                        continue;
+                    }
+
+                    double radiusM = cp[6];
+                    var centerModel = new[] { cp[0], cp[1], cp[2] };
+                    var axisModel = new[] { cp[3], cp[4], cp[5] };
+                    string key = BuildCircleDedupeKey(cp[0], cp[1], cp[2], radiusM, span);
+                    if (!seen.Add(key))
+                    {
+                        continue;
+                    }
+
+                    if (IsLikelyBendReliefArc(span, centerModel, distanceRefs))
+                    {
+                        Console.WriteLine(
+                            $"[arc_bend_clearance] 跳过折弯圆角弧 R={radiusM * 1000:F2} mm span={span:F2} rad");
+                        continue;
+                    }
+
+                    string kind = span >= NearFullCircleParamSpanRad ? "圆孔" : "圆弧";
+                    items.Add(new CircleArcItem
+                    {
+                        RadiusM = radiusM,
+                        ParamSpanRad = span,
+                        Kind = kind,
+                        CenterModel = centerModel,
+                        AxisModel = axisModel,
+                    });
+                }
+            }
+
+            return items;
+        }
+
+        static List<CircleArcItem> CollectCircleArcItemsFromPart(PartDoc partDoc, List<BendRefInfo> distanceRefs)
+        {
+            var items = new List<CircleArcItem>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            object[]? bodies;
+            try
+            {
+                bodies = (object[]?)partDoc.GetBodies2((int)swBodyType_e.swSolidBody, false);
+            }
+            catch
+            {
+                return items;
+            }
+
+            if (bodies == null || bodies.Length == 0)
+            {
+                return items;
+            }
+
+            foreach (Body2 body in bodies)
+            {
+                if (body == null)
+                {
+                    continue;
+                }
+
+                object[]? edges;
+                try
+                {
+                    edges = (object[]?)body.GetEdges();
                 }
                 catch
                 {

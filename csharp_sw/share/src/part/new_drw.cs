@@ -21,6 +21,8 @@ namespace tools
                 // 出图前始终执行 K 检查并修正折弯 K（与 exportdwg 一致；无论工程图是否已存在）
                 checkk_factor.run(swApp, swModel);
                 fix_bends_kcheck.Run(swApp, swModel);
+                // 1058 圆弧折弯距：出图前对零件模型执行一次（仅违规弹窗）
+                selected_view_arc_bend_clearance.runForPart(swApp, swModel);
 
                 var partdoc = swModel;
                 string fullpath = swModel.GetPathName();
