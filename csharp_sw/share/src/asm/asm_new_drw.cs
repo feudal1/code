@@ -81,13 +81,13 @@ namespace tools
                 string configuration = swApp.GetActiveConfigurationName(fullpath);
                 
                 var scaleRatio = (double)activeView.ScaleDecimal;
-                string bomTemplatePath = @"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\lang\chinese-simplified\bom-standard.sldbomtbt";
-                if (!File.Exists(bomTemplatePath))
+                string? bomTemplatePath = asm2bom.ResolveBomTableTemplatePath();
+                if (string.IsNullOrEmpty(bomTemplatePath))
                 {
-                    // 如果指定路径不存在，使用备用路径
-                    bomTemplatePath = @"E:\solidworks\SOLIDWORKS\lang\chinese-simplified\bom-standard.sldbomtbt";
-                    Console.WriteLine($"警告：未找到 BOM 模板 {bomTemplatePath}，使用备用路径");
+                    Console.WriteLine("警告：未在插件输出目录找到 bom-standard.sldbomtbt，跳过 BOM 表插入");
                 }
+                else
+                {
                 BomTableAnnotation bomTable = activeView.InsertBomTable4(
                         false,                           // 使用默认锚点位置
                         0.0505 * scaleRatio,                   // X 位置（米）/ 图纸比例
@@ -105,7 +105,13 @@ namespace tools
                     {
                         Console.WriteLine("警告：BOM 表插入失败");
                     }
-                   swModel.Extension.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingAutoInsertCenterMarksForHoles,
+                    else
+                    {
+                        var bomTbl = (TableAnnotation)bomTable;
+                        asm2bom.TryDeleteBomDescriptionColumn(bomTbl, swModel);
+                    }
+                }
+                swModel.Extension.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingAutoInsertCenterMarksForHoles,
                     0, false);
            
                 swModel.Extension.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingAutoInsertDowelSymbols,

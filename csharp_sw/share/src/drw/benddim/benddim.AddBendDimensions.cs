@@ -1,0 +1,231 @@
+using System;
+using System.Collections.Generic;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using View = SolidWorks.Interop.sldworks.View;
+
+namespace tools
+{
+    public partial class benddim
+    {
+        /// <summary>折弯尺寸标注主流程：校验视图 → 建折弯图 → 节点间/节点内标注 → 汇总。</summary>
+        public static void AddBendDimensions(ISldWorks swApp)
+        {
+            bool restoreInputDimValOnCreate = false;
+            bool prevInputDimValOnCreate = false;
+            ModelDoc2? swModel = null;
+            View? debugView = null;
+            try
+            {
+                swModel = (ModelDoc2)swApp.ActiveDoc;
+                if (swModel == null) { Console.WriteLine("没有活动文档"); return; }
+
+                var swSelMgr = (SelectionMgr)swModel.SelectionManager;
+                if (swSelMgr.GetSelectedObjectType3(1, -1) != (int)swSelectType_e.swSelDRAWINGVIEWS)
+                { Console.WriteLine("请先选择一个视图"); return; }
+
+                debugView = (View)swSelMgr.GetSelectedObject(1);
+                // 从工程图视图解析钣金零件及装配作用域组件
+                if (!TryResolvePartModelForBendDim(debugView, out var partModel, out var viewScopeComponent, out var resolveFail))
+                {
+                    Console.WriteLine(resolveFail);
+                    return;
+                }
+
+                // 转为 PartDoc，供 GetBodies2 遍历实体与折弯特征
+                if (!TryGetPartDocFromModel(partModel, out var partDoc))
+                {
+                    Console.WriteLine("无法将引用模型作为零件文档访问（GetBodies2）");
+                    return;
+                }
+
+                // 重置本命令可见边调试 dump 计数
+                ResetBendDimVisibleEdgeDebugDumpCount();
+                // 清空 SelectByRay 调试探针
+                ResetBendDimSelectByRayDebug();
+                // 清空非平行边中点调试锚点
+                ResetBendDimNonParallelEdgeMidpointDebug();
+                // 清空面棱中点调试探针
+                ResetBendDimFaceEdgeMidpointDebug();
+                _placedMeasureValueBuckets = new HashSet<int>();
+                _interNodeAttemptedMeasures = new List<(double distM, double areaAMm2, double areaBMm2)>();
+                _placedNodeInternalLineLineAreaPairKeys = new HashSet<string>();
+                // 预取视图可见折线缓存（FindVisibleEdge 用）
+                PrepareViewPolylineCacheForBendDim(debugView);
+                // 统一工程图注释字高
+                ApplyGlobalAnnotationTextHeight(partModel);
+                // 解析跨折弯台阶最小间距阈值
+                ResolveCrossBendStepMinDistM(partModel);
+
+                prevInputDimValOnCreate = swApp.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate);
+                swApp.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate, false);
+                restoreInputDimValOnCreate = true;
+
+                swApp.CommandInProgress = true;
+
+                var xformData = (double[])debugView.ModelToViewTransform.ArrayData;
+
+                // 退出可能残留的草图编辑，避免后续 AddDimension2 失败
+                ExitDrawingSketchIfActive(swModel);
+
+                int count = 0;
+                int totalDimensions = 0;
+                double textStaggerM = 0;
+                var reasonStats = new Dictionary<string, int>();
+
+                // 全局已标注面组合集合，用于跨折弯去重
+                var dimensionedPairs = new HashSet<string>();
+                // 节点间成功标注：按折弯节点记录本节点被占用的外一级面（不阻塞其它折弯上的同名面积面）
+                var interNodeUsedOuterFirstByNode = new Dictionary<int, HashSet<Face>>();
+                var interNodeFaceReservations = new List<BendDimInterNodeFaceReservation>();
+                var bendNodes = new List<BendNode>();
+
+                // 临时切换到视图引用配置，保证展开图坐标与工程图一致
+                using (ActivateViewReferencedPartConfiguration(partModel, debugView, viewScopeComponent))
+                {
+                    // 遍历 Body 的特征找折弯（须与工程图视图同一引用配置，否则展开图坐标对不上）
+                    foreach (Body2 body in (object[])partDoc.GetBodies2((int)swBodyType_e.swSolidBody, false))
+                    {
+                        foreach (Feature feat in (object[])body.GetFeatures())
+                        {
+                            var subFeat = (Feature)feat.GetFirstSubFeature();
+                            while (subFeat != null)
+                            {
+                                // 识别线性钣金折弯子特征
+                                if (IsLinearSheetMetalBendSubFeature(subFeat))
+                                {
+                                    Console.WriteLine("找到折弯特征" + subFeat.Name);
+                                    try
+                                    {
+                                        // 从折弯子特征构建 BendNode（圆柱轴、一级/二级面等）
+                                        var node = BuildBendNode(subFeat);
+                                        if (node != null)
+                                        {
+                                            bendNodes.Add(node);
+                                            if (node.SecondaryFaces.Count == 0)
+                                                // 记录无二级面的节点
+                                                AddReason(reasonStats, "节点构建_无可用二级面", subFeat.Name);
+                                        }
+                                        else
+                                        {
+                                            Console.WriteLine($"折弯特征 {subFeat.Name} 未构建出有效节点，已跳过");
+                                            // 记录节点构建失败
+                                            AddReason(reasonStats, "节点构建失败", subFeat.Name);
+                                        }
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        Console.WriteLine($"折弯特征 {subFeat.Name} 处理失败，已跳过: {ex.Message}");
+                                        // 记录节点构建异常
+                                        AddReason(reasonStats, "节点构建异常", subFeat.Name);
+                                    }
+                                }
+
+                                subFeat = (Feature)subFeat.GetNextSubFeature();
+                            }
+                        }
+                    }
+
+                    // 按图邻接关系生成折弯边
+                    var graphEdges = BuildBendEdges(bendNodes);
+                    Console.WriteLine($"折弯图构建完成：节点={bendNodes.Count}，边={graphEdges.Count}");
+                    // 导出折弯图 JSON 供调试
+                    SaveBendGraphAsJson(bendNodes, graphEdges);
+
+                    if (BendDimDebugDrawFaceEdgeMidpoints)
+                        // 调试：收集并在视图上绘制面棱中点
+                        BendDimCollectFaceEdgeMidpointsDebug(swApp, debugView, xformData, bendNodes, graphEdges);
+
+                    // 优先节点间（约 90° 外圆柱一级面—一级面）；占用按折弯节点记账，仅阻塞本节点内跨折弯一级—二级
+                    totalDimensions += ProcessGraphEdges(
+                        swApp, swModel, debugView, xformData, bendNodes, graphEdges, ref textStaggerM,
+                        dimensionedPairs, interNodeUsedOuterFirstByNode, interNodeFaceReservations, reasonStats);
+                    // 打印节点间外一级面占用汇总
+                    PrintInterNodeOuterFirstReservationsSummary(interNodeFaceReservations, bendNodes);
+
+                    for (int nodeIndex = 0; nodeIndex < bendNodes.Count; nodeIndex++)
+                    {
+                        var node = bendNodes[nodeIndex];
+                        try
+                        {
+                            // 逐节点标注（约 90° 内一级—二级/三级；非 90° 专用路径）
+                            int dimCount = ProcessBendNode(
+                                swApp, swModel, debugView, xformData, bendNodes, graphEdges, node, nodeIndex,
+                                ref textStaggerM, dimensionedPairs, interNodeUsedOuterFirstByNode,
+                                interNodeFaceReservations, reasonStats);
+                            totalDimensions += dimCount;
+                            if (dimCount > 0)
+                                count++;
+                        }
+                        catch (Exception ex)
+                        {
+                            string nodeName = node.BendFeature?.Name ?? "未知折弯";
+                            Console.WriteLine($"折弯节点 {nodeName} 标注失败，已跳过: {ex.Message}");
+                            // 记录节点内处理异常（含节点上下文）
+                            AddReason(reasonStats, "节点内处理异常", FormatBendNodeContext(node, nodeIndex));
+                        }
+                    }
+
+                    var graphArcMidKeys = new HashSet<string>();
+                    // 图边内弧中点标注（非平行棱中点距）
+                    totalDimensions += ProcessGraphEdgesInnerArcMidpointDimensions(
+                        swApp, swModel, debugView, xformData, bendNodes, graphEdges,
+                        ref textStaggerM, graphArcMidKeys, reasonStats);
+
+                    Console.WriteLine($"标注完成，共 {totalDimensions} 个尺寸，涉及 {count}/{bendNodes.Count} 个折弯节点");
+                    // 打印各跳过/失败原因统计
+                    PrintReasonStats(reasonStats);
+                } // ActivateViewReferencedPartConfiguration
+
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"错误: {ex.Message}");
+            }
+            finally
+            {
+                if (BendDimDebugDrawFaceEdgeMidpoints && swModel != null && debugView != null)
+                    // 刷新面棱中点调试标记到视图
+                    BendDimFlushFaceEdgeMidpointDebugMarkers(swApp, swModel, debugView);
+
+                if (BendDimDebugDrawSelectByRayPoints && swModel != null && debugView != null)
+                    // 刷新 SelectByRay 调试标记到视图
+                    BendDimFlushSelectByRayDebugMarkers(swApp, swModel, debugView);
+
+                if (BendDimDebugDrawNonParallelEdgeMidpoints && swModel != null && debugView != null)
+                    // 刷新非平行边中点调试标记到视图
+                    BendDimFlushNonParallelEdgeMidpointMarkers(swApp, swModel, debugView);
+
+                if (swModel != null)
+                    // 再次退出草图，避免影响后续用户操作
+                    ExitDrawingSketchIfActive(swModel);
+
+                // 恢复视图显示模式（HLV 临时切换）
+                RestoreViewPolylineDisplayModeIfNeeded();
+                // 释放可见折线缓存
+                ClearViewPolylineCache();
+
+                if (restoreInputDimValOnCreate)
+                {
+                    try
+                    {
+                        swApp.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate, prevInputDimValOnCreate);
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
+                }
+
+                try
+                {
+                    swApp.CommandInProgress = false;
+                }
+                catch
+                {
+                    // ignored
+                }
+            }
+        }
+    }
+}

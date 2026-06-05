@@ -1826,6 +1826,8 @@ namespace SolidWorksAddinStudy
 
                 statusLabel.Text = $"已导出: {Path.GetFileName(targetPath)}";
                 message = $"已导出 SLDPRT: {targetPath}";
+                AddinStudy.LastExportedSubAsmSldprtPath = targetPath;
+
                 app.SendMsgToUser(message);
                 Debug.WriteLine("[ExportSubAsm] 导出成功");
                 return true;

@@ -18,8 +18,18 @@ namespace tools
         {
             try
             {
+                // 出图前始终执行 K 检查并修正折弯 K（与 exportdwg 一致；无论工程图是否已存在）
+                checkk_factor.run(swApp, swModel);
+                fix_bends_kcheck.Run(swApp, swModel);
+
                 var partdoc = swModel;
-                string fullpath= swModel .GetPathName();
+                string fullpath = swModel.GetPathName();
+                string partname = Path.GetFileNameWithoutExtension(fullpath);
+                clear_thread_hole_near_countersink.Run(swModel, partname, "new_drw");
+
+                // 与 BOM 一致：识别钣金厚度后写入零件「材料」自定义属性（SPPC/SUS + 厚度）
+                asm2bom.ComputeBomStylePartCategory(partdoc, null, allowMaterialPropertyWrite: true, partname);
+
                 string drwpath = Path.ChangeExtension(fullpath, ".slddrw");
                  
                  // 检查工程图文件是否已存在
@@ -27,7 +37,7 @@ namespace tools
                  {
                      Console.WriteLine($"工程图已存在，直接打开：{drwpath}");
                   swApp.OpenDoc(drwpath, (int)swDocumentTypes_e.swDocDRAWING);
-                    
+                  ReportPanelBendDimCheck(swApp, (ModelDoc2)swApp.ActiveDoc);
                   return;
                  }
                  
@@ -86,8 +96,16 @@ namespace tools
               var view4 = drawingDoc.CreateFlatPatternViewFromModelView3(partdoc.GetPathName(), "", 0.20, 0.15, 0, false, false);
               Console.WriteLine(view4 == null ? "view4 创建失败" : $"view4 创建成功，名称：{view4.Name}");
 
+              if (view4 != null)
+              {
+                  drawingDoc.ActivateView(view4.Name);
+                  swModel.ClearSelection2(true);
+                  threadhol_dim.OnlyPrintFeatureTypeNames = false;
+                  threadhol_dim.DimensionThreadHolesForDrawingView(swApp, view4);
+              }
+
               // 注意：这里是米单位，0.0035 = 3.5mm
-              SetViewTextCharHeight(swModel, view4, 0.35);
+              SetViewTextCharHeight(swModel, view4, 0.0035);
         
                      var boolstatus =
                 swModel.Extension.SetUserPreferenceDouble((int)swUserPreferenceDoubleValue_e.swDetailingArrowWidth, 0,
@@ -109,7 +127,7 @@ namespace tools
                swModel.EditRebuild3();
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");
- 
+              ReportPanelBendDimCheck(swApp, swModel);
 
                 }
             
@@ -119,6 +137,19 @@ namespace tools
             {
                 Console.WriteLine($"发生错误：{ex.Message}");
                 Console.WriteLine("提示：请确保 SolidWorks 正在运行。");
+            }
+        }
+
+        static void ReportPanelBendDimCheck(SldWorks swApp, ModelDoc2? drawingModel)
+        {
+            if (drawingModel == null)
+            {
+                return;
+            }
+
+            if (panel_bend_dim_check.TryGetPanelBendDimShangError(drawingModel, out string errorMessage))
+            {
+                panel_bend_dim_check.ReportError(swApp, errorMessage);
             }
         }
 
@@ -308,8 +339,9 @@ namespace tools
 
         /// <summary>
         /// 在若干候选方向中创建并比较视图外框面积，保留面积最大的视图作为主视图。
+        /// 机加工程图 <see cref="New_drw_cnc"/> 与钣金共用同一套主视图选取逻辑。
         /// </summary>
-        private static View? CreateLargestAreaModelView(ModelDoc2 swModel, DrawingDoc drawingDoc, string modelPath, double x, double y)
+        internal static View? CreateLargestAreaModelView(ModelDoc2 swModel, DrawingDoc drawingDoc, string modelPath, double x, double y)
         {
             // 常规只在三个主方向中选主视图，兼顾速度与稳定性
             string[] candidateNames = new[]

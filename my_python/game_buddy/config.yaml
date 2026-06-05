@@ -1,0 +1,74 @@
+# 游戏陪玩助手
+# 环境变量：DASHSCOPE_API_KEY（通义看图）、LLM_API_KEY（文本推理）
+
+# 改成真实游戏名，联网搜索才好用（例：重返未来1999）
+game_name: "当前游戏"
+sample_interval_sec: 25
+
+# 通义 DashScope 视觉模型
+vlm_model: "qwen-vl-plus"
+# 每 N 轮 tick 才截屏+通义看图一次，其余轮复用上次观察（省 API / 降延迟）
+vlm_interval_ticks: 10
+
+# 文本 LLM — SpicyChat（prod.nd-api.com）
+llm_provider: spicychat
+llm_base_url: "https://prod.nd-api.com"
+llm_model: "default"
+llm_temperature: 0.7
+# LLM 上下文：recent=仅最近事件+画面；full=含长期事实与会话摘要
+llm_context: recent
+# SpicyChat 角色自带人设：不发小悠 system / 不要求 JSON
+llm_brain_prompt: false
+llm_json_output: false
+# 密钥：环境变量 LLM_API_KEY = 浏览器里 Authorization: Bearer 后面的 JWT
+spicychat_character_id: "1404187d-f1ad-47d8-a135-cf171cedc0da"
+spicychat_user_persona_id: "d19508c0-ded8-40c0-a6ba-6d7b33541e31"
+spicychat_guest_user_id: "f861d775-d01f-4a5c-a06d-9c956665a237"
+spicychat_conversation_id: "df1ad897-0c65-486a-b432-f876435bd3e8"
+spicychat_language: "zh"
+spicychat_max_new_tokens: 512
+spicychat_top_p: 0.7
+spicychat_top_k: 90
+
+screenshot_max_width: 1280
+screenshot_jpeg_quality: 85
+
+voice_enabled: true
+# TTS 提供商：
+#   gsv_api  — 本机 GPT-SoVITS API（社区现成蔚蓝档案角色包，推荐）
+#   genie    — pip install genie-tts，内置 mika 等 ONNX 模型
+#   dashscope — 通义 CosyVoice
+#   edge     — 微软 edge-tts
+tts_provider: gsv_api
+
+# 本机 GPT-SoVITS：先运行 python api_v2.py 或 api_role_v3.py（默认 9880）
+gsv_api_url: "http://127.0.0.1:9880"
+# roles/ 里的角色名（社区模型包常用英文名，留空则用下方参考音频）
+gsv_role: "mika"
+gsv_text_lang: zh
+# gsv_emotion: "开心"
+# 无 role 时 fallback：ptools/tts/ 里的参考音频
+# gsv_spk_audio: bu.mp3
+# gsv_prompt_text: "貴方さまの手を、取ってしまうと思うのです。"
+
+# genie 备选（pip install genie-tts==2.0.2）：
+# tts_provider: genie
+# genie_character: mika
+
+# dashscope 备选：
+# tts_provider: dashscope
+# tts_model: cosyvoice-v3-flash
+# voice: longxian_v3
+
+spoiler_policy: "avoid"
+proactivity: "medium"
+
+# 联网搜索
+web_search_enabled: true
+web_search_max_results: 5
+web_search_provider: auto   # auto | bocha | serper | tavily | searx | duckduckgo
+# loop 时自动联网：off=仅模型决定 | smart=每N轮游戏画面搜一次 | aggressive=每轮游戏画面都搜
+web_search_tick: smart
+web_search_interval_ticks: 4
+
+data_dir: "data"

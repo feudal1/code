@@ -1,0 +1,46 @@
+# ptools 默认依赖（命令桥 + 常用命令组）
+# 安装：setup_venv.ps1 或  pip install -r requirements.txt
+# 更重可选包见 requirements-full.txt
+
+# --- 核心：CLI / HTTP 命令桥 ---
+typer>=0.12.0
+click>=8.1.0
+requests>=2.31.0
+psutil>=5.9.0
+python-dotenv>=1.0.0
+
+# --- PDF ---
+PyPDF2>=3.0.0
+Pillow>=10.0.0
+
+# --- LLM / 记忆 ---
+cloudscraper>=1.2.71
+
+# --- CAD（AutoCAD COM，仅 Windows）---
+pyautocad>=0.2.0
+numpy>=1.24.0
+pyperclip>=1.8.0
+
+# --- DXF / Excel ---
+ezdxf>=1.0.0
+pandas>=2.0.0
+openpyxl>=3.1.0
+matplotlib>=3.7.0
+
+# --- 本地 HTTP 小服务（cad / excel / ezdxf 部分脚本）---
+flask>=3.0.0
+
+# --- Blender 技能（HTTP 调 Blender）---
+# requests 已包含
+
+# --- 截图 / 自动化 ---
+pyautogui>=0.9.54
+
+# --- 语音（game_buddy / ptools.tts）---
+edge-tts>=6.1.0
+
+# --- 搜索 ---
+duckduckgo-search>=6.0.0
+
+# --- 打包（可选，按需安装）---
+# pyinstaller>=6.0.0

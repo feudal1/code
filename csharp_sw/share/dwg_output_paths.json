@@ -6,5 +6,8 @@
   "CncFolder": "CNC",
   "EngineeringFolder": "工程图",
   "SheetMetalFolder": "下料",
+  "SheetMetalThickFolder": "厚下料",
+  "SheetMetalThinFolder": "薄下料",
+  "SheetMetalThickMinMm": 2.5,
   "SusThicknessPrefix": "sus"
 }

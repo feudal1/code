@@ -1,0 +1,5 @@
+# 图片向量库（CLIP）可选依赖
+# pip install -r requirements-clip.txt
+torch>=2.0.0
+open-clip-torch>=2.24.0
+Pillow>=10.0.0

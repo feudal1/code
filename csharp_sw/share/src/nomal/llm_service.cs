@@ -1217,7 +1217,7 @@ EndStream:
                 return new BridgeResponse
                 {
                     Success = false,
-                    Error = $"无法连接本地桥接（Pipe: {BridgePipeName}）。请确认 sw_ai.exe 或 llm_bridge.exe 已启动且未被安全策略拦截。"
+                    Error = $"无法连接本地桥接（Pipe: {BridgePipeName}）。请确认 llm_bridge.exe 已启动；SolidWorks 侧对话 CLI 请使用 my_typescript 目录下 npm run sw-ai。"
                 };
             }
             catch (Exception ex)
@@ -1256,7 +1256,7 @@ EndStream:
                 string? bridgePath = candidates.FirstOrDefault(File.Exists);
                 if (string.IsNullOrWhiteSpace(bridgePath))
                 {
-                    Console.WriteLine("[调试] 未找到桥接可执行文件（llm_bridge.exe/sw_ai.exe），将继续使用当前进程网络。");
+                    Console.WriteLine("[调试] 未找到桥接可执行文件（llm_bridge.exe），将继续使用当前进程网络。");
                     Console.WriteLine($"[调试] 桥接搜索基目录：{baseDir}");
                     return;
                 }
@@ -1281,7 +1281,7 @@ EndStream:
 
         private static IEnumerable<string> BuildBridgeExecutableCandidates(string baseDir)
         {
-            var candidateNames = new[] { "llm_bridge.exe", "sw_ai.exe" };
+            var candidateNames = new[] { "llm_bridge.exe" };
             var searchDirs = new List<string>();
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1316,7 +1316,7 @@ EndStream:
                 dirInfo = dirInfo.Parent;
             }
 
-            // 再回退到宿主目录，避免优先命中被复制到插件目录中的旧版本 sw_ai.exe
+            // 再回退到宿主目录，避免优先命中被复制到插件目录中的旧版本 llm_bridge.exe
             AddDir(baseDir);
             AddDir(Environment.CurrentDirectory);
 

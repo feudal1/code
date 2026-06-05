@@ -1,70 +1,20 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using SolidWorks.Interop.sldworks;
-using SolidWorks.Interop.swconst;
-using cad_tools;
 
 namespace tools
 {
     public class opendwg
     {
-        static public void run(ModelDoc2 swModel, SldWorks swApp)
+        /// <param name="dwgOutputRootModelDirectoryOverride">与 <see cref="drw2dwg.run"/> 一致；主装配体目录时 DWG 落在装配体侧。</param>
+        static public void run(ModelDoc2 swModel, SldWorks swApp, string? dwgOutputRootModelDirectoryOverride = null)
         {
+            // 打开 DWG 前始终先导出（与 drw2dwg 一致的路径与映射），保证为最新
+            string dwgFileName = drw2dwg.run(swModel, swApp, dwgOutputRootModelDirectoryOverride);
 
-            string fullpath = swModel.GetPathName();
-
-            string? directory = Path.GetDirectoryName(fullpath);
-            if (string.IsNullOrEmpty(directory))
-            {
-                Console.WriteLine("错误：无法获取文件所在目录。");
-                return;
-            }
-
-
-
-
-            var drawingDoc = (DrawingDoc)swModel;
-
-            var swSheet = (Sheet)drawingDoc.IGetCurrentSheet();
-            var swViews = (object[])swSheet.GetViews();
-            var partDoc = ((SolidWorks.Interop.sldworks.View)swViews[1]).ReferencedDocument;
-
-            string outputRoot = DwgOutputPaths.ResolveOutputRoot(directory);
-            var pathSettings = DwgOutputPaths.Get();
-            string outputfile;
-            
-            if (partDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
-            {
-                Debug.WriteLine($"{partDoc.GetPathName()},type:assembly");
-                outputfile = Path.Combine(outputRoot, pathSettings.WeldmentFolder);
-            }
-            else
-            {
-                var thickness = get_thickness.run(partDoc);
-                Debug.WriteLine($"{partDoc.GetPathName()},thickness:{thickness}");
-
-                if (thickness == 0)
-                {
-                    outputfile = Path.Combine(outputRoot, pathSettings.CncFolder);
-                }
-                else
-                {
-                    string materialThickness = DwgOutputPaths.BuildMaterialThicknessFolderName(partDoc, thickness.ToString());
-                    outputfile = Path.Combine(outputRoot, pathSettings.EngineeringFolder, materialThickness);
-                }
-            }
-
-            string dwgFileName = Path.Combine(outputfile, Path.GetFileNameWithoutExtension(fullpath) + ".dwg");
-            if (!File.Exists(dwgFileName))
-            {
-                // 目标 DWG 不存在时，先尝试从当前工程图导出
-                dwgFileName = drw2dwg.run(swModel, swApp);
-            }
-
-            if (!File.Exists(dwgFileName))
+            if (string.IsNullOrEmpty(dwgFileName) || !File.Exists(dwgFileName))
             {
                 Console.WriteLine($"错误：无法找到工程图。{dwgFileName}");
                 return;

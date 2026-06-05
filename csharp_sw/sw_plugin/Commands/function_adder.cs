@@ -66,11 +66,35 @@ using Newtonsoft.Json;
         }
 
         /// <summary>
-        /// 按命令名执行插件命令（供 sw_ai / AI 桥接层调用）
+        /// 按命令名执行插件命令（供 npm run sw-ai / AI 桥接层调用）
         /// </summary>
         public bool ExecuteCommandByName(string commandName)
         {
             return ExecuteCommandByName(commandName, null);
+        }
+
+        /// <summary>
+        /// 按命令 ID 执行（供命名管道 MCP 风格 <c>call_tool</c> 等远程调用，不依赖任务窗格）。
+        /// </summary>
+        public bool TryExecuteCommandById(int commandId, out string errorMessage)
+        {
+            errorMessage = "";
+            if (!_commandRegistry.TryGetValue(commandId, out var method))
+            {
+                errorMessage = $"未找到命令 ID: {commandId}";
+                return false;
+            }
+
+            try
+            {
+                ExecuteRegisteredMethod(method);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = ex.Message;
+                return false;
+            }
         }
 
         public bool ExecuteCommandByName(string commandName, CommandSource? source)
@@ -126,6 +150,11 @@ using Newtonsoft.Json;
             finally
             {
                 WriteCommandActionLog(cmdAttr, method.Name, success, message);
+                if (success)
+                {
+                    string label = cmdAttr?.LocalizedName ?? cmdAttr?.Name ?? method.Name;
+                    SwToolbarEnqueueClient.TryEnqueue(label);
+                }
             }
         }
 
@@ -244,137 +273,6 @@ using Newtonsoft.Json;
 
             [JsonProperty("type")]
             public string Type { get; set; } = "";
-        }
-   private void AddCommandMgr()
-        {
-            try
-            {
-                InitializeCommandRegistry();
-
-                var toolbarCommands = _commandRegistry.Values
-                    .Where(m => m.GetCustomAttribute<SolidWorksAddinStudy.CommandAttribute>()?.Source == CommandSource.CommandBar)
-                    .Select(m => m.GetCustomAttribute<SolidWorksAddinStudy.CommandAttribute>())
-                    .Where(attr => attr != null)
-                    .ToArray();
-
-                int mainCmdGroupID = 5001;
-                int[] mainItemIds = toolbarCommands.Select(a => a.Id).ToArray();
-
-                int cmdGroupErr = 0;
-                bool ignorePrevious = false;
-
-                object registryIDs = null;
-                bool getDataResult = iCmdMgr?.GetGroupDataFromRegistry(mainCmdGroupID, out registryIDs) ?? false;
-
-                if (getDataResult && registryIDs != null && registryIDs is int[] regIds)
-                {
-                    if (!CompareIDs(regIds, mainItemIds))
-                    {
-                        ignorePrevious = true;
-                    }
-                }
-
-                // 强制忽略之前的配置，确保重新创建所有 CommandTab
-                ignorePrevious = true;
-
-                var cmdGroup = iCmdMgr?.CreateCommandGroup2(
-                    mainCmdGroupID,
-                    "调试工具",
-                    "调试控制台控制",
-                    "",
-                    -1,
-                    ignorePrevious,
-                    ref cmdGroupErr
-                );
-
-                if (cmdGroup == null) return;
-
-                string[] icons = new string[6];
-                for (int i = 0; i < 6; i++)
-                {
-                    icons[i] = "";
-                }
-                cmdGroup.IconList = icons;
-
-                int menuToolbarOption = (int)(swCommandItemType_e.swMenuItem | swCommandItemType_e.swToolbarItem);
-
-                foreach (var cmdAttr in toolbarCommands)
-                {
-                    int cmdIndex = cmdGroup.AddCommandItem2(
-                        cmdAttr.Name,
-                        -1,
-                        cmdAttr.Tooltip,
-                        cmdAttr.LocalizedName,
-                        0,
-                        $"FunctionProxy({cmdAttr.Id})",
-                        $"EnableFunction({cmdAttr.Id})",
-                        cmdAttr.Id,
-                        menuToolbarOption
-                    );
-                }
-
-                cmdGroup.HasToolbar = true;
-                cmdGroup.HasMenu = true;
-                cmdGroup.Activate();
-
-                // 按文档类型分组命令
-                var allDocTypes = new[] { 
-                    (int)swDocumentTypes_e.swDocPART, 
-                    (int)swDocumentTypes_e.swDocASSEMBLY, 
-                    (int)swDocumentTypes_e.swDocDRAWING 
-                };
-
-                foreach (var docType in allDocTypes)
-                {
-                    // 获取该文档类型应该显示的命令
-                    var commandsForDocType = toolbarCommands
-                        .Where(attr => attr != null && 
-                              (attr.DocumentTypes.Contains(0) || attr.DocumentTypes.Contains(docType)))
-                        .ToArray();
-
-                    if (commandsForDocType.Length == 0) continue;
-
-                    string docTypeName = docType == (int)swDocumentTypes_e.swDocPART ? "零件" :
-                                        docType == (int)swDocumentTypes_e.swDocASSEMBLY ? "装配体" : "工程图";
-                    
-                    Debug.WriteLine($"[文档类型:{docTypeName}] 命令数：{commandsForDocType.Length}");
-                    foreach (var cmd in commandsForDocType)
-                    {
-                        Debug.WriteLine($"  - {cmd.Name} (ID:{cmd.Id}, 文档类型:[{string.Join(",", cmd.DocumentTypes)}])");
-                    }
-
-                    var cmdTab = iCmdMgr?.GetCommandTab(docType, "调试工具");
-
-                    if (cmdTab != null && (!getDataResult || ignorePrevious))
-                    {
-                        iCmdMgr?.RemoveCommandTab(cmdTab);
-                        cmdTab = null;
-                    }
-
-                    if (cmdTab == null)
-                    {
-                        cmdTab = iCmdMgr?.AddCommandTab(docType, "调试工具");
-
-                        var cmdBox = cmdTab?.AddCommandTabBox();
-
-                        List<int> cmdIDs = new List<int>();
-                        List<int> showTextType = new List<int>();
-
-                        foreach (var cmdAttr in commandsForDocType)
-                        {
-                            int cmdIndexInGroup = Array.IndexOf(mainItemIds, cmdAttr.Id);
-                            cmdIDs.Add(cmdGroup.get_CommandID(cmdIndexInGroup));
-                            showTextType.Add((int)swCommandTabButtonTextDisplay_e.swCommandTabButton_TextBelow);
-                        }
-
-                        cmdBox?.AddCommands(cmdIDs.ToArray(), showTextType.ToArray());
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                swApp?.SendMsgToUser($"添加按钮失败：{ex.Message}");
-            }
         }
 
 }}

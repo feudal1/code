@@ -7,6 +7,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
 namespace tools
@@ -409,8 +410,70 @@ namespace tools
                 mainPanel.Controls.Add(buttonPanel, 0, 4);
 
                 form.Controls.Add(mainPanel);
-                form.AcceptButton = applyButton;
+                // Enter 由下方 textBox 专门处理（应用或跳过未改项后跳到下一条），不设 AcceptButton，避免与文本框冲突。
                 form.CancelButton = cancelButton;
+
+                void ApplyEnterThenNext()
+                {
+                    if (listBox.SelectedIndex < 0)
+                    {
+                        swApp.SendMsgToUser("请先选择一条方程式");
+                        return;
+                    }
+
+                    string newValue = textBox.Text.Trim();
+                    if (string.IsNullOrEmpty(newValue))
+                    {
+                        swApp.SendMsgToUser("请输入新的方程式值");
+                        return;
+                    }
+
+                    var row = rows[listBox.SelectedIndex];
+                    var mgr = (EquationMgr)row.Part.GetEquationMgr();
+                    if (mgr == null)
+                    {
+                        return;
+                    }
+
+                    string originalRhs = ExtractEquationValue(mgr.get_Equation(row.EquationIndex));
+                    string calculatedValue = EvaluateExpression(newValue);
+                    bool unchanged = IsEquationValueEquivalent(originalRhs, calculatedValue);
+
+                    if (!unchanged)
+                    {
+                        if (!TryApplyEquationRhs(mgr, row.Part, row.EquationIndex, newValue, swApp, row.PartDisplayLabel))
+                        {
+                            return;
+                        }
+
+                        try
+                        {
+                            row.Part.EditRebuild3();
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"重建失败: {ex.Message}");
+                        }
+
+                        RefreshListLine(listBox.SelectedIndex);
+                        appliedFlag[0] = true;
+                        statusLabel.Text =
+                            $"已应用：{DateTime.Now:HH:mm:ss}  [{row.PartDisplayLabel}] 第 {row.EquationIndex + 1} 条";
+                    }
+                    else
+                    {
+                        statusLabel.Text =
+                            $"未改动·Enter 下一项：{DateTime.Now:HH:mm:ss}  [{row.PartDisplayLabel}] 第 {row.EquationIndex + 1} 条";
+                    }
+
+                    int next = listBox.SelectedIndex + 1;
+                    if (next >= rows.Count)
+                    {
+                        next = 0;
+                    }
+
+                    listBox.SelectedIndex = next;
+                }
 
                 void ApplyCurrent()
                 {
@@ -454,6 +517,15 @@ namespace tools
                 }
 
                 applyButton.Click += (s, e) => ApplyCurrent();
+
+                textBox.KeyDown += (s, e) =>
+                {
+                    if (e.KeyCode == Keys.Enter)
+                    {
+                        e.SuppressKeyPress = true;
+                        ApplyEnterThenNext();
+                    }
+                };
 
                 form.Shown += (s, e) =>
                 {
@@ -512,28 +584,132 @@ namespace tools
                 }
             }
 
-            TryRebuildActiveAssemblyDocument(swApp);
+            var partKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in rows)
+            {
+                if (row.Part == null)
+                {
+                    continue;
+                }
+
+                string pk = GetPartStorageKey(row.Part);
+                if (!string.IsNullOrWhiteSpace(pk))
+                {
+                    partKeys.Add(pk);
+                }
+            }
+
+            TryRebuildOpenAssembliesReferencingPartKeys(swApp, partKeys);
         }
 
-        private static void TryRebuildActiveAssemblyDocument(SldWorks swApp)
+        /// <summary>
+        /// 方程式改完后当前活动文档常为零件；对所有已打开且引用这些零件路径的装配体执行重建。
+        /// </summary>
+        private static void TryRebuildOpenAssembliesReferencingPartKeys(SldWorks swApp, IEnumerable<string> partStorageKeys)
         {
-            if (swApp == null)
+            if (swApp == null || partStorageKeys == null)
             {
                 return;
             }
 
+            var keySet = partStorageKeys
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (keySet.Count == 0)
+            {
+                return;
+            }
+
+            var toRebuild = new List<ModelDoc2>();
             try
             {
-                var active = swApp.ActiveDoc as ModelDoc2;
-                if (active != null && active.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                object[] docs = (object[])swApp.GetDocuments();
+                if (docs == null)
                 {
-                    active.EditRebuild3();
+                    return;
+                }
+
+                foreach (object o in docs)
+                {
+                    var md = o as ModelDoc2;
+                    if (md == null || md.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        continue;
+                    }
+
+                    if (AssemblyReferencesAnyPartPath((AssemblyDoc)md, keySet))
+                    {
+                        toRebuild.Add(md);
+                    }
                 }
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"装配体重建失败: {ex.Message}");
+                Debug.WriteLine($"枚举装配体以重建时出错: {ex.Message}");
             }
+
+            toRebuild.Sort((a, b) => GetAssemblyFlatComponentCount(a).CompareTo(GetAssemblyFlatComponentCount(b)));
+
+            foreach (ModelDoc2 asmModel in toRebuild)
+            {
+                try
+                {
+                    asmModel.EditRebuild3();
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"装配体重建失败 {asmModel.GetTitle()}: {ex.Message}");
+                }
+            }
+        }
+
+        private static int GetAssemblyFlatComponentCount(ModelDoc2 asmModel)
+        {
+            try
+            {
+                object[] comps = (object[])((AssemblyDoc)asmModel).GetComponents(false);
+                return comps?.Length ?? 0;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        private static bool AssemblyReferencesAnyPartPath(AssemblyDoc assy, HashSet<string> partKeys)
+        {
+            object[] comps = (object[])assy.GetComponents(false);
+            if (comps == null)
+            {
+                return false;
+            }
+
+            foreach (object obj in comps)
+            {
+                var comp = obj as Component2;
+                if (comp == null)
+                {
+                    continue;
+                }
+
+                string path = comp.GetPathName();
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    continue;
+                }
+
+                if (!path.EndsWith(".SLDPRT", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (partKeys.Contains(path))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -570,6 +746,9 @@ namespace tools
                     return false;
                 }
 
+                // 用于同步文件名：记录实际被改写的那条方程式在写入前的右侧值（回退到 fallback 索引时用 fallback 的旧值）。
+                string previousRhsForRename = NormalizeEquationValue(ExtractEquationValue(originalEquation));
+
                 string equationName = originalParts[0];
 
                 string newEquation = $"{equationName}={calculatedValue}";
@@ -585,6 +764,7 @@ namespace tools
                     if (fallbackIndex >= 0 && fallbackIndex != targetIndex)
                     {
                         string fbEq = eqnMgr.get_Equation(fallbackIndex);
+                        previousRhsForRename = NormalizeEquationValue(ExtractEquationValue(fbEq));
                         string[] fbParts = fbEq.Split(new[] { '=' }, 2);
                         if (fbParts.Length >= 2)
                         {
@@ -608,6 +788,8 @@ namespace tools
                         return false;
                     }
                 }
+
+                TryRenamePartStemViaRenameDocument(swApp, swModel, previousRhsForRename, calculatedValue ?? "");
 
                 Debug.WriteLine($"方程式已更新: {newEquation}");
 
@@ -985,7 +1167,7 @@ namespace tools
                 }
             }
 
-            TryRebuildActiveAssemblyDocument(swApp);
+            TryRebuildOpenAssembliesReferencingPartKeys(swApp, touchedParts.Keys);
 
             return $"一键应用完成：成功 {ok} 条，失败 {fail} 条";
         }
@@ -1080,6 +1262,454 @@ namespace tools
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// 改方程式后同步装配体组件名：优先用「修改前方程右侧值」匹配组件名中的独立数字并替换为新值；
+        /// 支持数值容差（597.5 与 597.50）；若组件名首位数字与 .sldprt 文件名首位数字一致，亦用新方程值替换（数对得上即改）。
+        /// 在<strong>已打开的装配体</strong>中通过 <see cref="ModelDocExtension.RenameDocument"/> 重命名。
+        /// </summary>
+        private static void TryRenamePartStemViaRenameDocument(
+            SldWorks swApp,
+            ModelDoc2 partDoc,
+            string previousRhsNormalized,
+            string newRhsRaw)
+        {
+            if (swApp == null || partDoc == null)
+            {
+                return;
+            }
+
+            string newRhsNormalized = NormalizeEquationValue(newRhsRaw);
+            if (string.IsNullOrEmpty(previousRhsNormalized) || string.IsNullOrEmpty(newRhsNormalized))
+            {
+                return;
+            }
+
+            if (string.Equals(previousRhsNormalized, newRhsNormalized, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            try
+            {
+                string partPath = partDoc.GetPathName() ?? "";
+                if (string.IsNullOrWhiteSpace(partPath) || !partPath.EndsWith(".SLDPRT", StringComparison.OrdinalIgnoreCase))
+                {
+                    Debug.WriteLine("同步零件名跳过：零件未保存为 .sldprt 路径，无法匹配装配体引用");
+                    return;
+                }
+
+                if (!TryFindPartComponentForRenameInOpenAssemblies(swApp, partPath, out Component2 comp, out ModelDoc2 owningAssemblyDoc)
+                    || comp == null
+                    || owningAssemblyDoc == null)
+                {
+                    Debug.WriteLine($"同步零件名跳过：未在已打开文档中找到引用该零件的装配体组件（{partPath}）");
+                    return;
+                }
+
+                string oldLeaf = ExtractLeafComponentNameFromComponentPath(comp.Name2 ?? "");
+                string newLeaf = TryBuildRenamedComponentLeaf(
+                    oldLeaf,
+                    partPath,
+                    previousRhsNormalized,
+                    newRhsNormalized);
+                if (string.Equals(newLeaf, oldLeaf, StringComparison.Ordinal))
+                {
+                    Debug.WriteLine(
+                        $"同步零件名跳过：组件名中未找到可替换数字（旧值={previousRhsNormalized}，新值={newRhsNormalized}，组件={oldLeaf}）");
+                    return;
+                }
+
+                string renameTarget = newLeaf;
+                if (TryStripComponentInstanceSuffix(newLeaf, out string stripped))
+                {
+                    renameTarget = stripped;
+                }
+
+                if (string.IsNullOrWhiteSpace(renameTarget))
+                {
+                    return;
+                }
+
+                ModelDoc2 activeBefore = swApp.ActiveDoc as ModelDoc2;
+                int activateErrors = 0;
+                try
+                {
+                    swApp.ActivateDoc3(
+                        owningAssemblyDoc.GetTitle() ?? "",
+                        true,
+                        (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                        ref activateErrors);
+
+                    owningAssemblyDoc.ClearSelection2(true);
+                    if (!comp.Select4(false, null, false))
+                    {
+                        Debug.WriteLine("同步零件名跳过：组件选择失败");
+                        return;
+                    }
+
+                    ModelDocExtension modelExt = owningAssemblyDoc.Extension;
+                    if (modelExt == null)
+                    {
+                        Debug.WriteLine("同步零件名跳过：装配体 Extension 为空");
+                        return;
+                    }
+
+                    int renameError = modelExt.RenameDocument(renameTarget);
+                    if (renameError == (int)swRenameDocumentError_e.swRenameDocumentError_None)
+                    {
+                        Debug.WriteLine($"方程式驱动 RenameDocument: {oldLeaf} -> {renameTarget}");
+                    }
+                    else
+                    {
+                        Debug.WriteLine($"同步零件名 RenameDocument 失败: error={renameError}, 目标={renameTarget}");
+                    }
+                }
+                finally
+                {
+                    if (activeBefore != null)
+                    {
+                        try
+                        {
+                            int restoreErr = 0;
+                            swApp.ActivateDoc3(
+                                activeBefore.GetTitle() ?? "",
+                                true,
+                                (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                                ref restoreErr);
+                        }
+                        catch (Exception exRestore)
+                        {
+                            Debug.WriteLine($"恢复活动文档失败: {exRestore.Message}");
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"同步零件名 RenameDocument 异常: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 在已打开的装配体中递归查找路径匹配的零件组件，并返回其<strong>直接所属</strong>装配体文档（与 RenameDocument 用法一致）。
+        /// </summary>
+        private static bool TryFindPartComponentForRenameInOpenAssemblies(
+            SldWorks swApp,
+            string partPath,
+            out Component2 foundComp,
+            out ModelDoc2 owningAssemblyDoc)
+        {
+            foundComp = null;
+            owningAssemblyDoc = null;
+            if (swApp == null || string.IsNullOrWhiteSpace(partPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                object[] docs = (object[])swApp.GetDocuments();
+                if (docs == null)
+                {
+                    return false;
+                }
+
+                foreach (object o in docs)
+                {
+                    var md = o as ModelDoc2;
+                    if (md == null || md.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        continue;
+                    }
+
+                    if (TryFindPartComponentRecursive(md, partPath, out foundComp, out owningAssemblyDoc))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"查找装配体中的零件组件失败: {ex.Message}");
+            }
+
+            return false;
+        }
+
+        private static bool TryFindPartComponentRecursive(
+            ModelDoc2 assemblyDoc,
+            string partPath,
+            out Component2 foundComp,
+            out ModelDoc2 owningAssemblyDoc)
+        {
+            foundComp = null;
+            owningAssemblyDoc = null;
+            try
+            {
+                object[] comps = (object[])((AssemblyDoc)assemblyDoc).GetComponents(true);
+                if (comps == null)
+                {
+                    return false;
+                }
+
+                foreach (object obj in comps)
+                {
+                    var comp = obj as Component2;
+                    if (comp == null)
+                    {
+                        continue;
+                    }
+
+                    string p = comp.GetPathName() ?? "";
+                    if (p.EndsWith(".SLDPRT", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(p, partPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundComp = comp;
+                        owningAssemblyDoc = assemblyDoc;
+                        return true;
+                    }
+
+                    ModelDoc2 refDoc = null;
+                    try
+                    {
+                        refDoc = comp.GetModelDoc2() as ModelDoc2;
+                    }
+                    catch
+                    {
+                        refDoc = null;
+                    }
+
+                    if (refDoc != null && refDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        if (TryFindPartComponentRecursive(refDoc, partPath, out foundComp, out owningAssemblyDoc))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"遍历装配体失败: {ex.Message}");
+            }
+
+            return false;
+        }
+
+        private static string ExtractLeafComponentNameFromComponentPath(string componentName)
+        {
+            if (string.IsNullOrWhiteSpace(componentName))
+            {
+                return string.Empty;
+            }
+
+            int slashIndex = componentName.LastIndexOf('/');
+            if (slashIndex >= 0 && slashIndex < componentName.Length - 1)
+            {
+                return componentName.Substring(slashIndex + 1);
+            }
+
+            return componentName;
+        }
+
+        private static bool TryStripComponentInstanceSuffix(string leafName, out string nameWithoutSuffix)
+        {
+            nameWithoutSuffix = string.Empty;
+            if (string.IsNullOrWhiteSpace(leafName))
+            {
+                return false;
+            }
+
+            int lastDashIndex = leafName.LastIndexOf('-');
+            if (lastDashIndex > 0 && lastDashIndex < leafName.Length - 1)
+            {
+                string possibleSuffix = leafName.Substring(lastDashIndex + 1);
+                if (int.TryParse(possibleSuffix, out _))
+                {
+                    nameWithoutSuffix = leafName.Substring(0, lastDashIndex);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static readonly Regex StandaloneNumberRegex = new Regex(
+            @"(?<!\d)(\d+(?:\.\d+)?)(?!\d)",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private static readonly Regex AxBxCSizeNameRegex = new Regex(
+            @"\d+(?:\.\d+)?\s*[xX×]\s*\d+",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// 按优先级尝试：精确字符串 → 数值匹配旧方程值 → 文件名与组件名首位数字一致时替换为首段数字。
+        /// </summary>
+        private static string TryBuildRenamedComponentLeaf(
+            string oldLeaf,
+            string partPath,
+            string previousRhsNormalized,
+            string newRhsNormalized)
+        {
+            if (string.IsNullOrEmpty(oldLeaf))
+            {
+                return oldLeaf;
+            }
+
+            string formattedNew = FormatValueForComponentName(newRhsNormalized);
+
+            string newLeaf = ReplaceFirstStandaloneNumberOccurrence(oldLeaf, previousRhsNormalized, formattedNew);
+            if (!string.Equals(newLeaf, oldLeaf, StringComparison.Ordinal))
+            {
+                Debug.WriteLine($"同步零件名：字符串匹配 {previousRhsNormalized} -> {formattedNew}");
+                return newLeaf;
+            }
+
+            newLeaf = ReplaceFirstStandaloneNumberOccurrenceNumeric(oldLeaf, previousRhsNormalized, formattedNew);
+            if (!string.Equals(newLeaf, oldLeaf, StringComparison.Ordinal))
+            {
+                Debug.WriteLine($"同步零件名：数值匹配旧方程值 {previousRhsNormalized} -> {formattedNew}");
+                return newLeaf;
+            }
+
+            newLeaf = TryReplaceLeadingNumberWhenFileStemAgrees(oldLeaf, partPath, formattedNew);
+            if (!string.Equals(newLeaf, oldLeaf, StringComparison.Ordinal))
+            {
+                Debug.WriteLine($"同步零件名：文件名与组件名首位数字一致 -> {formattedNew}");
+            }
+
+            return newLeaf;
+        }
+
+        private static bool ValuesMatchNumerically(string a, string b)
+        {
+            string na = NormalizeEquationValue(a);
+            string nb = NormalizeEquationValue(b);
+            if (string.Equals(na, nb, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return double.TryParse(na, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ad)
+                && double.TryParse(nb, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double bd)
+                && Math.Abs(ad - bd) < 1e-6;
+        }
+
+        private static bool LooksLikeAxBxCSizeName(string name)
+        {
+            return !string.IsNullOrEmpty(name) && AxBxCSizeNameRegex.IsMatch(name);
+        }
+
+        private static bool TryGetFirstStandaloneNumber(string text, out string numberToken, out int index)
+        {
+            numberToken = "";
+            index = -1;
+            if (string.IsNullOrEmpty(text))
+            {
+                return false;
+            }
+
+            Match m = StandaloneNumberRegex.Match(text);
+            if (!m.Success || m.Groups.Count < 2)
+            {
+                return false;
+            }
+
+            numberToken = m.Groups[1].Value;
+            index = m.Index;
+            return !string.IsNullOrEmpty(numberToken);
+        }
+
+        private static string FormatValueForComponentName(string value)
+        {
+            string v = NormalizeEquationValue(value);
+            if (double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d))
+            {
+                if (Math.Abs(d - Math.Round(d)) < 1e-9)
+                {
+                    return ((int)Math.Round(d)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+
+                return d.ToString("G", System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            return v;
+        }
+
+        /// <summary>
+        /// 组件名首位独立数字与磁盘 .sldprt 文件名（不含扩展名）首位数字一致时，用新方程值替换组件名中的该数字。
+        /// </summary>
+        private static string TryReplaceLeadingNumberWhenFileStemAgrees(
+            string oldLeaf,
+            string partPath,
+            string formattedNew)
+        {
+            if (string.IsNullOrEmpty(oldLeaf) || LooksLikeAxBxCSizeName(oldLeaf))
+            {
+                return oldLeaf;
+            }
+
+            string fileStem = Path.GetFileNameWithoutExtension(partPath ?? "");
+            if (string.IsNullOrEmpty(fileStem) || LooksLikeAxBxCSizeName(fileStem))
+            {
+                return oldLeaf;
+            }
+
+            if (!TryGetFirstStandaloneNumber(oldLeaf, out string leafNum, out int leafIndex)
+                || !TryGetFirstStandaloneNumber(fileStem, out string fileNum, out _)
+                || !ValuesMatchNumerically(leafNum, fileNum))
+            {
+                return oldLeaf;
+            }
+
+            return oldLeaf.Substring(0, leafIndex) + formattedNew + oldLeaf.Substring(leafIndex + leafNum.Length);
+        }
+
+        /// <summary>
+        /// 将文本中第一次出现的「前后都不是数字」且数值等于 oldNum 的独立数字替换为 newNum。
+        /// </summary>
+        private static string ReplaceFirstStandaloneNumberOccurrenceNumeric(string text, string oldNum, string newNum)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(oldNum))
+            {
+                return text;
+            }
+
+            Match m = StandaloneNumberRegex.Match(text);
+            while (m.Success)
+            {
+                if (m.Groups.Count >= 2 && ValuesMatchNumerically(m.Groups[1].Value, oldNum))
+                {
+                    return text.Substring(0, m.Index) + newNum + text.Substring(m.Index + m.Groups[1].Length);
+                }
+
+                m = m.NextMatch();
+            }
+
+            return text;
+        }
+
+        /// <summary>
+        /// 将文本中第一次出现的「前后都不是数字」的 oldNum 替换为 newNum（字面量匹配）。
+        /// </summary>
+        private static string ReplaceFirstStandaloneNumberOccurrence(string text, string oldNum, string newNum)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(oldNum))
+            {
+                return text;
+            }
+
+            string escaped = Regex.Escape(oldNum);
+            string pattern = "(?<!\\d)" + escaped + "(?!\\d)";
+            Match m = Regex.Match(text, pattern);
+            if (!m.Success)
+            {
+                return text;
+            }
+
+            return text.Substring(0, m.Index) + newNum + text.Substring(m.Index + m.Length);
         }
 
         private static string ExtractEquationValue(string equation)
