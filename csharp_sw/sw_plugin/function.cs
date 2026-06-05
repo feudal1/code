@@ -2695,7 +2695,39 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1023, "选中视图注解字号", "仅修改选中视图注解文字大小", "set_selected_view_note_size", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1058, "选中视图圆弧折弯距检查", "选中视图：圆心到折弯距离须>4×板厚+圆半径，不足弹窗提示会拉孔", "check_selected_view_arc_bend_clearance", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+    private void CheckSelectedViewArcBendClearance()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开工程图文档");
+                return;
+            }
+
+            selected_view_arc_bend_clearance.run(swApp, swModel);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"选中视图圆弧折弯距检查失败：{ex.Message}");
+            swApp?.SendMsgToUser($"选中视图圆弧折弯距检查失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1023, "选中视图折弯注释字号", "仅修改选中视图中带上/下折弯注释的字号（3.5mm×图纸比例×3）", "set_selected_view_bend_note_size", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
     private void SetSelectedViewNoteSize()
     {
         try
@@ -2714,8 +2746,7 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            // 只处理当前选中视图里的注解，按 0.85m 设置
-            selected_view_note_text_size.run(swApp, swModel, 0.85);
+            selected_view_note_text_size.run(swApp, swModel);
         }
         catch (OperationCanceledException)
         {
@@ -2723,8 +2754,8 @@ using SolidWorksAddinStudy.Services;
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"设置选中视图注解字号失败: {ex.Message}");
-            swApp?.SendMsgToUser($"设置选中视图注解字号失败: {ex.Message}");
+            Debug.WriteLine($"设置选中视图折弯注释字号失败: {ex.Message}");
+            swApp?.SendMsgToUser($"设置选中视图折弯注释字号失败: {ex.Message}");
         }
     }
 
