@@ -167,11 +167,8 @@ namespace tools
         const string BendDimAttemptedPairSuffix = "|已尝试";
 
         const string FirstSecondaryFacePointDedupeLevel = "一级—二级面点";
-        const double DimensionTextPerpBaseOffsetM = 0.0015;
-        const double DimensionTextPerpStaggerStepM = 0.001;
-
-        static void BendDimAdvanceTextStagger(ref double perpStaggerM) =>
-            perpStaggerM += DimensionTextPerpStaggerStepM;
+        const double DimensionTextPerpBaseOffsetM = 0.003;
+        const double DimensionTextPerpStaggerStepM = 0.0025;
 
         class BendNode
         {

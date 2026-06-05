@@ -485,7 +485,6 @@ namespace tools
                         registerUniqueMeasure: registerUniqueMeasure))
                     return false;
 
-                BendDimAdvanceTextStagger(ref textStaggerM);
                 return true;
             }
             catch (Exception ex)
@@ -666,9 +665,12 @@ namespace tools
                         swModel, added, expectedDistM, logTag, x, y, out failReason,
                         anchorSeparationM: anchorSepM,
                         registerUniqueMeasure: registerUniqueMeasure))
+                {
+                    if (string.IsNullOrEmpty(failReason))
+                        failReason = "AddDimension2返回空";
                     return false;
+                }
 
-                BendDimAdvanceTextStagger(ref textStaggerM);
                 return true;
             }
             catch (Exception ex)
@@ -783,7 +785,6 @@ namespace tools
                         registerUniqueMeasure: registerUniqueMeasure))
                     return false;
 
-                BendDimAdvanceTextStagger(ref textStaggerM);
                 return true;
             }
             catch (Exception ex)
@@ -1299,7 +1300,6 @@ namespace tools
                     return false;
                 }
 
-                BendDimAdvanceTextStagger(ref textStaggerM);
                 swModel.ClearSelection2(true);
                 Console.WriteLine(
                     $"  [{logTag}] 已用⊥棱中点SelectByRay两点（面距≈{expectedDistM * 1000:F1}mm，棱中点距≈{anchorSep * 1000:F1}mm）");
@@ -1479,8 +1479,7 @@ namespace tools
             out double[]? pointOnB,
             ISldWorks? swApp = null,
             View? view = null,
-            Face? guideFace = null,
-            bool skipEdgeMidpointAnchors = false)
+            Face? guideFace = null)
         {
             pointOnA = pointOnB = null;
             bool parallel = ArePlanesParallelWithinTolerance(faceA, faceB, ParallelPlaneToleranceDeg);
@@ -1491,9 +1490,7 @@ namespace tools
             if (!parallel)
                 return false;
 
-            // 节点间平行面距：用法向面内代表点，勿取 ⊥ 折弯轴棱中点（非 90° 内弧中心另路径建点）
-            if (!skipEdgeMidpointAnchors &&
-                bendAxis != null && swApp != null && view != null && !compactEndCap &&
+            if (bendAxis != null && swApp != null && view != null && !compactEndCap &&
                 TryGetParallelPlaneAnchorPointsFromNonParallelEdgeMidpoints(
                     swApp, view, faceA, faceB, expectedDistM, bendAxis, out pointOnA, out pointOnB) &&
                 pointOnA != null && pointOnB != null)
@@ -1519,7 +1516,7 @@ namespace tools
             double slack = expectedDistM > 1e-6 ? GetDimensionMatchSlackM(expectedDistM) : BendDimMeasureMaxDeviationM;
             double vtxSlack = Math.Max(slack, 0.002);
 
-            // 无折弯轴时可用顶点最小距；有折弯轴且未 skip 时已在上方尝试 ⊥ 轴棱中点
+            // 有折弯轴时画点须用 ⊥ 圆柱轴棱中点，勿用两面顶点最小距（常为板角端点）
             if (bendAxis == null)
             {
                 double dVtx = MinVertexSeparationBetweenFacesM(faceA, faceB, out var vtxA, out var vtxB);
@@ -1737,32 +1734,28 @@ namespace tools
             if (!tryEdgeMidpointsFirst)
                 allowNeighborEdgeFallback = false;
 
-            bool interNodeParallelFace = BendDimIsInterNodeParallelFaceNoSketchLogTag(logTag);
             if (!TryGetParallelPlaneDimensionAnchorPoints(
-                    faceA, faceB, expectedDistM, bendAxis, out var pa, out var pb, swApp, view, guideFace,
-                    skipEdgeMidpointAnchors: interNodeParallelFace) ||
+                    faceA, faceB, expectedDistM, bendAxis, out var pa, out var pb, swApp, view, guideFace) ||
                 pa == null || pb == null)
             {
-                failReason = interNodeParallelFace
-                    ? "平行面拾取点无效(面代表点/法向)"
-                    : "平行面拾取点无效(⊥折弯轴棱中点)";
+                failReason = "平行面拾取点无效(⊥折弯轴棱中点)";
                 return false;
             }
 
             double anchorSep = GetAnchorSeparationForFaceDistanceCheck(
                 swApp, view, pa, pb, faceA, faceB, bendAxis, expectedDistM);
             BendDimLogVerbose(
-                $"  [平行面锚点] A({pa[0] * 1000:F1},{pa[1] * 1000:F1},{pa[2] * 1000:F1}) → B({pb[0] * 1000:F1},{pb[1] * 1000:F1},{pb[2] * 1000:F1}) · 沿测量方向{anchorSep * 1000:F2}mm · 期望{expectedDistM * 1000:F2}mm");
+                $"  [平行面⊥棱中点] A({pa[0] * 1000:F1},{pa[1] * 1000:F1},{pa[2] * 1000:F1}) → B({pb[0] * 1000:F1},{pb[1] * 1000:F1},{pb[2] * 1000:F1}) · 沿测量方向{anchorSep * 1000:F2}mm · 期望{expectedDistM * 1000:F2}mm");
 
-            // 一级—二级：不用草图双点；节点间平行面距：不建棱中点/面间草图点；非90°内弧中心仍另路径建点
+            // 一级—二级：不用草图双点（易沿面法向偏）；走 SelectByRay / 邻棱 / 线—线
             bool nodeInternalStep = logTag.StartsWith("一级—二级", StringComparison.Ordinal);
-            bool interNodePair = logTag.StartsWith("节点间", StringComparison.Ordinal);
             bool preferSketch = bendAxis != null && IsStepBandDistanceM(expectedDistM) &&
-                                !tryEdgeMidpointsFirst && !nodeInternalStep && !interNodeParallelFace;
+                                !tryEdgeMidpointsFirst && !nodeInternalStep;
+            bool interNodePair = logTag.StartsWith("节点间", StringComparison.Ordinal);
             if (expectedDistM > 1e-6 &&
                 !AreModelPointsPlausibleForHiddenFallback(
                     pa, pb, expectedDistM, out _, swApp, view, faceA, faceB, bendAxis, interNodePair) &&
-                !preferSketch && !interNodePair)
+                !preferSketch)
             {
                 failReason = $"拾取点距{anchorSep * 1000:F1}mm与期望面距{expectedDistM * 1000:F1}mm不符";
                 return false;
@@ -1788,8 +1781,8 @@ namespace tools
                 return true;
             }
 
-            // ⊥折弯轴棱中点 + SelectByRay（节点间平行面距已在上方走面点 SelectByRay，不建草图点）
-            if (!tryEdgeMidpointsFirst && bendAxis != null && !interNodeParallelFace &&
+            // ⊥折弯轴棱中点 + SelectByRay 选两点（勿建草图点，避免视图出现斜向参照线）
+            if (!tryEdgeMidpointsFirst && bendAxis != null &&
                 TryAddParallelPlanePointToPointByEdgeMidpointSelectByRay(
                     swApp, swModel, view, faceA, faceB, expectedDistM, bendAxis, ref textStaggerM, out failReason,
                     logTag, skipGlobalMeasureDedup))
@@ -1851,7 +1844,6 @@ namespace tools
                             swApp, swModel, view, faceA, faceB, pa, pb, expectedDistM, ref textStaggerM,
                             out failReason, skipGlobalMeasureDedup, logTag + "·面点失败回退邻棱", bendAxis))
                     {
-                        BendDimAdvanceTextStagger(ref textStaggerM);
                         Console.WriteLine($"  [{logTag}] 面点测量异常，已回退拾取点邻棱边—边");
                         return true;
                     }
@@ -1869,7 +1861,6 @@ namespace tools
                     return false;
                 }
 
-                BendDimAdvanceTextStagger(ref textStaggerM);
                 swModel.ClearSelection2(true);
                 return true;
             }
@@ -1947,8 +1938,6 @@ namespace tools
 
                 bool ok = FinalizeCreatedDimension(
                     swModel, added, expectedDistM, "一级—二级面点", x, y, out failReason);
-                if (ok)
-                    BendDimAdvanceTextStagger(ref textStaggerM);
                 swModel.ClearSelection2(true);
                 return ok;
             }
@@ -2229,8 +2218,6 @@ namespace tools
                     return false;
                 }
 
-                BendDimAdvanceTextStagger(ref textStaggerM);
-
                 swModel.ClearSelection2(true);
                 return true;
             }
@@ -2396,14 +2383,6 @@ namespace tools
                 Console.WriteLine(
                     $"  [节点间棱] {dbgCtx} · 非平行候选 A={edgeCandidates1.Count} B={edgeCandidates2.Count} · 面距{faceDistM * 1000:F2}mm");
 
-                // 节点间面间：优先平行面约束点（法向/台阶距），再尝试棱边回退
-                if (ArePlanesParallelWithinTolerance(face1, face2, ParallelPlaneToleranceDeg) &&
-                    TryAddParallelPlaneFacePointToPointDimension(
-                        swApp, swModel, view, face1, face2, faceDistM, ref textStaggerM, out failReason,
-                        skipGlobalMeasureDedup, "节点间·平行面点—点", axis, tryEdgeMidpointsFirst: false,
-                        allowNeighborEdgeFallback: false))
-                    return true;
-
                 if (faceDistM >= InterNodeLargeVtxSpanMinM &&
                     ArePlanesParallelWithinTolerance(face1, face2, ParallelPlaneToleranceDeg) &&
                     axis != null &&
@@ -2434,10 +2413,20 @@ namespace tools
                         ref textStaggerM, out failReason, skipGlobalMeasureDedup))
                     return true;
 
+                string planePtFail = "";
+                if (ArePlanesParallelWithinTolerance(face1, face2, ParallelPlaneToleranceDeg) &&
+                    TryAddParallelPlaneFacePointToPointDimension(
+                        swApp, swModel, view, face1, face2, faceDistM, ref textStaggerM, out planePtFail,
+                        skipGlobalMeasureDedup, "节点间·平行面点—点", axis, tryEdgeMidpointsFirst: false,
+                        allowNeighborEdgeFallback: false))
+                    return true;
+
                 if (edgeCandidates1.Count == 0 || edgeCandidates2.Count == 0)
                     failReason = edgeCandidates1.Count == 0 ? "一级面无可用直边" : "二级面无可用直边";
-                else if (string.IsNullOrEmpty(failReason))
-                    failReason = "节点间平行面点与棱边回退均未成功";
+                else
+                    failReason = !string.IsNullOrEmpty(planePtFail)
+                        ? planePtFail
+                        : (failReason.Length > 0 ? failReason : "非平行棱中点SelectByRay均未成功");
 
                 return false;
             }

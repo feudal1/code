@@ -478,18 +478,10 @@ namespace tools
             Console.WriteLine("[benddim] 警告: 误建尺寸未能撤销/删除，请手动删除图纸上残留尺寸");
             return false;
         }
-        /// <summary>节点间建尺 logTag（仍须校验实测与期望面距；内弧中心草图点等非此列）。</summary>
+        /// <summary>节点间 SelectByRay/棱中点直接建尺（跳过期望校验）；草图点—面路径（如节点间内弧点—非共边面）不在此列。</summary>
         static bool BendDimIsInterNodeDirectPlaceLogTag(string logTag) =>
             !string.IsNullOrEmpty(logTag) &&
             logTag.StartsWith("节点间·", StringComparison.Ordinal);
-
-        /// <summary>
-        /// 节点间 90° 平行面距：面点 SelectByRay 建尺，不建棱中点/面间草图点。
-        /// 非 90° 内弧中心仍走 <see cref="TryCreateSketchPointAtModelInView"/> / 内弧草图双点。
-        /// </summary>
-        static bool BendDimIsInterNodeParallelFaceNoSketchLogTag(string logTag) =>
-            !string.IsNullOrEmpty(logTag) &&
-            logTag.StartsWith("节点间·平行面", StringComparison.Ordinal);
 
         /// <summary>节点内草图线—线：只校验 SW 实测与两棱线距一致，不算法向面距期望。</summary>
         static bool BendDimIsNodeInternalLineLineLogTag(string logTag) =>
@@ -517,30 +509,15 @@ namespace tools
 
             if (BendDimIsInterNodeDirectPlaceLogTag(logTag))
             {
-                if (TryGetDisplayDimensionSystemValueM(added, out var interMeasuredM))
+                if (registerUniqueMeasure &&
+                    TryGetDisplayDimensionSystemValueM(added, out var interMeasuredM) &&
+                    !TryRegisterUniqueMeasureValue(interMeasuredM, out failReason))
                 {
-                    if (expectedDistM > 1e-5 &&
-                        !IsDimensionValuePlausible(interMeasuredM, expectedDistM, out _))
-                    {
-                        bool reverted = TryRevertErroneousDimension(drawingDoc, added);
-                        IsDimensionValuePlausible(interMeasuredM, expectedDistM, out var why);
-                        failReason =
-                            $"测量{interMeasuredM * 1000:F1}mm与节点间面距{expectedDistM * 1000:F1}mm不符({why})";
-                        Console.WriteLine(
-                            $"[benddim {logTag}] 已丢弃: {failReason}" +
-                            (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
-                        return false;
-                    }
-
-                    if (registerUniqueMeasure &&
-                        !TryRegisterUniqueMeasureValue(interMeasuredM, out failReason))
-                    {
-                        TryRevertErroneousDimension(drawingDoc, added);
-                        Console.WriteLine(
-                            $"[benddim {logTag}] 已丢弃: {failReason}" +
-                            "（撤销失败，图面可能仍残留该尺寸）");
-                        return false;
-                    }
+                    TryRevertErroneousDimension(drawingDoc, added);
+                    Console.WriteLine(
+                        $"[benddim {logTag}] 已丢弃: {failReason}" +
+                        "（撤销失败，图面可能仍残留该尺寸）");
+                    return false;
                 }
 
                 LogCreatedDisplayDimension(added, logTag, leaderSheetX, leaderSheetY);

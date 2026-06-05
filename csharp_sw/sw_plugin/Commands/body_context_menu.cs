@@ -674,7 +674,7 @@ namespace SolidWorksAddinStudy
       }
 
       /// <summary>
-      /// 右键菜单：解析当前或选中组件对应的已保存 .sldprt / .sldasm 路径，不打开目标文档。
+      /// 右键菜单：解析当前或选中组件对应的已保存 .sldprt 路径，不打开目标文档。
       /// </summary>
       private bool TryResolveSldprtPathFromContextSelection(out string filePath, out string errorMessage)
       {
@@ -717,7 +717,7 @@ namespace SolidWorksAddinStudy
 
           if (activeModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
           {
-              swApp.SendMsgToUser("请在零件或装配体中选中目标零件/子装配体（面/实体/组件）");
+              swApp.SendMsgToUser("请在零件或装配体中选中目标零件（面/实体/组件）");
               errorMessage = "文档类型不支持";
               return false;
           }
@@ -726,7 +726,7 @@ namespace SolidWorksAddinStudy
           int n = swSelMgr.GetSelectedObjectCount2(-1);
           if (n <= 0)
           {
-              swApp.SendMsgToUser("请先在装配体中选中目标零件或子装配体（面/实体/组件）");
+              swApp.SendMsgToUser("请先在装配体中选中目标零件（面/实体/组件）");
               errorMessage = "未选中有效对象";
               return false;
           }
@@ -740,32 +740,14 @@ namespace SolidWorksAddinStudy
                   comp = directComp;
               }
 
-              if (comp == null)
-              {
-                  IBody2 body = null;
-                  if (selObj is Face2 face)
-                  {
-                      body = (IBody2)face.GetBody();
-                  }
-                  else if (selObj is IBody2 b)
-                  {
-                      body = b;
-                  }
-
-                  if (body != null)
-                  {
-                      comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
-                  }
-              }
-
               if (comp != null && TryResolveSldprtPathFromComponent(comp, out filePath))
               {
                   return true;
               }
           }
 
-          swApp.SendMsgToUser("请选中已保存的零件(.sldprt)或子装配体(.sldasm)组件");
-          errorMessage = "未能从选中项解析到 .sldprt / .sldasm 路径";
+          swApp.SendMsgToUser("请选中已保存的零件(.sldprt)组件");
+          errorMessage = "未能从选中项解析到 .sldprt 路径";
           return false;
       }
 
@@ -784,88 +766,11 @@ namespace SolidWorksAddinStudy
               filePath = loaded?.GetPathName()?.Trim() ?? string.Empty;
           }
 
-          if (string.IsNullOrEmpty(filePath))
-          {
-              return false;
-          }
-
-          return filePath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
-              || filePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+          return !string.IsNullOrEmpty(filePath)
+              && filePath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
       }
 
-      /// <summary>选中 .sldasm 时，优先使用同目录同名 .sldprt；不存在则导出后再复制。</summary>
-      private bool TryEnsureSldprtPathForCopy(string resolvedPath, out string sldprtPath, out string errorMessage)
-      {
-          sldprtPath = resolvedPath?.Trim() ?? string.Empty;
-          errorMessage = null;
-
-          if (string.IsNullOrEmpty(sldprtPath))
-          {
-              errorMessage = "路径为空";
-              return false;
-          }
-
-          if (sldprtPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
-          {
-              return true;
-          }
-
-          if (!sldprtPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
-          {
-              errorMessage = "不是 .sldprt 或 .sldasm 文件";
-              swApp?.SendMsgToUser(errorMessage);
-              return false;
-          }
-
-          string asmPath = sldprtPath;
-          string dir = Path.GetDirectoryName(asmPath) ?? string.Empty;
-          if (string.IsNullOrEmpty(dir))
-          {
-              errorMessage = "无法解析子装配体所在目录";
-              swApp?.SendMsgToUser(errorMessage);
-              return false;
-          }
-
-          string baseName = Path.GetFileNameWithoutExtension(asmPath) ?? string.Empty;
-          if (string.IsNullOrEmpty(baseName))
-          {
-              errorMessage = "无法解析子装配体文件名";
-              swApp?.SendMsgToUser(errorMessage);
-              return false;
-          }
-
-          string candidate = Path.Combine(dir, baseName + ".sldprt");
-          if (File.Exists(candidate))
-          {
-              sldprtPath = candidate;
-              return true;
-          }
-
-          if (swApp == null)
-          {
-              errorMessage = "SolidWorks 未初始化";
-              return false;
-          }
-
-          if (!TryExportSldasmToSldprtInFolder(swApp, asmPath, dir, out string? exportErr))
-          {
-              errorMessage = exportErr ?? "子装配体导出 SLDPRT 失败";
-              swApp.SendMsgToUser(errorMessage);
-              return false;
-          }
-
-          if (!File.Exists(candidate))
-          {
-              errorMessage = $"导出后未找到 SLDPRT: {candidate}";
-              swApp.SendMsgToUser(errorMessage);
-              return false;
-          }
-
-          sldprtPath = candidate;
-          return true;
-      }
-
-      [SolidWorksAddinStudy.Command(2012, "复制当前sldprt", "将当前或选中组件的 sldprt 文件路径放入剪贴板（选中子装配体时先导出或复用同名 SLDPRT）", "copy_current_sldprt_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2012, "复制当前sldprt", "将当前或选中组件的零件复制为同目录 *_副本.sldprt 并放入剪贴板", "copy_current_sldprt_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string CopyCurrentSldprtFromContextMenu()
       {
           try
@@ -888,18 +793,8 @@ namespace SolidWorksAddinStudy
                   return msg;
               }
 
-              if (!TryEnsureSldprtPathForCopy(sourcePath, out string sldprtPath, out string ensureErr))
-              {
-                  if (!string.IsNullOrEmpty(ensureErr))
-                  {
-                      Debug.WriteLine($"复制当前sldprt失败：{ensureErr}");
-                  }
-
-                  return ensureErr ?? "复制失败";
-              }
-
               string resultMsg = null;
-              CopySldprtAsDuplicateToClipboard(sldprtPath, msg =>
+              CopySldprtAsDuplicateToClipboard(sourcePath, msg =>
               {
                   resultMsg = msg;
                   swApp?.SendMsgToUser(msg);

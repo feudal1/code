@@ -40,12 +40,6 @@ static int ProcessBendNode(
             string nodeCtx = FormatBendNodeContext(node, nodeIndex);
             if (!IsBendAxisNormalToDrawingViewPlane(axis, xformData))
             {
-                if (TryGetDrawingViewPlaneUnitNormal(xformData, out var viewN) && viewN != null)
-                {
-                    Console.WriteLine(
-                        $"[benddim 轴-视图] {nodeCtx} 折弯轴=({axis[0]:F4},{axis[1]:F4},{axis[2]:F4}) " +
-                        $"视图法向=({viewN[0]:F4},{viewN[1]:F4},{viewN[2]:F4})");
-                }
                 AddReason(reasonStats, "跳过_圆柱轴未垂直于视图平面", nodeCtx);
                 return 0;
             }
@@ -881,8 +875,7 @@ static int ProcessBendNode(
             string logTag,
             double leaderSheetX,
             double leaderSheetY,
-            out string failReason,
-            ref double textStaggerM)
+            out string failReason)
         {
             failReason = "";
             if (added == null)
@@ -988,12 +981,9 @@ static int ProcessBendNode(
                 }
 
                 _mixedInterNodeLastPlacedMeasureM = measuredM;
-                if (!FinalizeCreatedDimension(
-                        swModel, added, measuredM, logTag, leaderSheetX, leaderSheetY, out failReason,
-                        anchorSeparationM: measuredM, registerUniqueMeasure: false))
-                    return false;
-                BendDimAdvanceTextStagger(ref textStaggerM);
-                return true;
+                return FinalizeCreatedDimension(
+                    swModel, added, measuredM, logTag, leaderSheetX, leaderSheetY, out failReason,
+                    anchorSeparationM: measuredM, registerUniqueMeasure: false);
             }
 
             if (logTag == InterNodeMixedInnerArcToOuterFirstLogTag)
@@ -1008,12 +998,9 @@ static int ProcessBendNode(
                     return false;
                 }
 
-                if (!FinalizeCreatedDimension(
-                        swModel, added, measuredM, logTag, leaderSheetX, leaderSheetY, out failReason,
-                        anchorSeparationM: measuredM, registerUniqueMeasure: false))
-                    return false;
-                BendDimAdvanceTextStagger(ref textStaggerM);
-                return true;
+                return FinalizeCreatedDimension(
+                    swModel, added, measuredM, logTag, leaderSheetX, leaderSheetY, out failReason,
+                    anchorSeparationM: measuredM, registerUniqueMeasure: false);
             }
 
             if ((logTag == IntraNodeInnerArcToOuterTertiaryLogTag ||
@@ -1033,21 +1020,15 @@ static int ProcessBendNode(
                     return false;
                 }
 
-                if (!FinalizeCreatedDimension(
-                        swModel, added, measuredM, logTag, leaderSheetX, leaderSheetY, out failReason,
-                        anchorSeparationM: measuredM))
-                    return false;
-                BendDimAdvanceTextStagger(ref textStaggerM);
-                return true;
+                return FinalizeCreatedDimension(
+                    swModel, added, measuredM, logTag, leaderSheetX, leaderSheetY, out failReason,
+                    anchorSeparationM: measuredM);
             }
 
             double expectedM = brepExpectedDistM > 1e-6 ? brepExpectedDistM : measuredM;
-            if (!FinalizeCreatedDimension(
-                    swModel, added, expectedM, logTag, leaderSheetX, leaderSheetY, out failReason,
-                    anchorSeparationM: measuredM))
-                return false;
-            BendDimAdvanceTextStagger(ref textStaggerM);
-            return true;
+            return FinalizeCreatedDimension(
+                swModel, added, expectedM, logTag, leaderSheetX, leaderSheetY, out failReason,
+                anchorSeparationM: measuredM);
         }
         static bool TrySelectInnerArcPointToPlaneTarget(
             ISldWorks swApp,
@@ -1299,8 +1280,7 @@ static int ProcessBendNode(
 
                 DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
                 if (!TryFinalizeInnerArcPointToPlaneDimension(
-                        swModel, added, finalizeExpectedM, expectedDistM, logTag, x, y, out failReason,
-                        ref textStaggerM))
+                        swModel, added, finalizeExpectedM, expectedDistM, logTag, x, y, out failReason))
                 {
                     swModel.ClearSelection2(true);
                     return false;
