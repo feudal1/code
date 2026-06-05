@@ -1,26 +1,132 @@
 {
-  "CreatedAt": "2026-06-05T17:00:27.9521147+08:00",
-  "NodeCount": 1,
-  "EdgeCount": 0,
+  "CreatedAt": "2026-06-05T20:18:58.0427825+08:00",
+  "NodeCount": 6,
+  "EdgeCount": 2,
   "Nodes": [
     {
       "index": 0,
-      "featureName": "边线折弯4",
-      "mainCylinderAreaMm2": 84.821692649985408,
-      "innerRadiusMm": 0.5,
-      "outerRadiusMm": 3.5,
+      "featureName": "边线折弯1",
+      "mainCylinderAreaMm2": 391.47386056383107,
+      "innerRadiusMm": 0.2,
+      "outerRadiusMm": 1.7,
       "firstLevelFaceAreasMm2": [
-        384.931,
-        527.922,
-        384.931,
-        527.922
+        19060.674,
+        10019.47,
+        19060.674,
+        10019.47
       ],
       "outerPlaneSecondaryFaceAreasMm2": [
-        48.0,
-        33.0,
-        3.0
+        2.55
+      ]
+    },
+    {
+      "index": 1,
+      "featureName": "边线折弯2",
+      "mainCylinderAreaMm2": 391.47386056382652,
+      "innerRadiusMm": 0.2,
+      "outerRadiusMm": 1.7,
+      "firstLevelFaceAreasMm2": [
+        10019.47,
+        19060.674,
+        10019.47,
+        19060.674
+      ],
+      "outerPlaneSecondaryFaceAreasMm2": [
+        10019.47,
+        2.55
+      ]
+    },
+    {
+      "index": 2,
+      "featureName": "边线折弯4",
+      "mainCylinderAreaMm2": 356.75926174165733,
+      "innerRadiusMm": 0.2,
+      "outerRadiusMm": 1.7,
+      "firstLevelFaceAreasMm2": [
+        19060.674,
+        7360.841,
+        19060.674,
+        7360.841
+      ],
+      "outerPlaneSecondaryFaceAreasMm2": [
+        10834.441,
+        174.9,
+        12.3
+      ]
+    },
+    {
+      "index": 3,
+      "featureName": "边线折弯3",
+      "mainCylinderAreaMm2": 356.75926174165744,
+      "innerRadiusMm": 0.2,
+      "outerRadiusMm": 1.7,
+      "firstLevelFaceAreasMm2": [
+        19060.674,
+        10834.441,
+        19060.674,
+        10834.441
+      ],
+      "outerPlaneSecondaryFaceAreasMm2": [
+        7360.841,
+        174.9,
+        12.3
+      ]
+    },
+    {
+      "index": 4,
+      "featureName": "边线折弯7",
+      "mainCylinderAreaMm2": 406.33206749545553,
+      "innerRadiusMm": 0.2,
+      "outerRadiusMm": 1.7,
+      "firstLevelFaceAreasMm2": [
+        10019.47,
+        890.963,
+        10019.47,
+        890.963
+      ],
+      "outerPlaneSecondaryFaceAreasMm2": [
+        111.0,
+        87.471,
+        21.0,
+        0.648
+      ]
+    },
+    {
+      "index": 5,
+      "featureName": "边线折弯8",
+      "mainCylinderAreaMm2": 406.32434327650367,
+      "innerRadiusMm": 0.2,
+      "outerRadiusMm": 1.7,
+      "firstLevelFaceAreasMm2": [
+        10019.47,
+        890.963,
+        10019.47,
+        890.963
+      ],
+      "outerPlaneSecondaryFaceAreasMm2": [
+        111.0,
+        87.471,
+        21.0,
+        0.648
       ]
     }
   ],
-  "Edges": []
+  "Edges": [
+    {
+      "nodeA": 0,
+      "nodeB": 1,
+      "featureNameA": "边线折弯1",
+      "featureNameB": "边线折弯2",
+      "connectedFaceAAreaMm2": 19060.674,
+      "connectedFaceBAreaMm2": 19060.674
+    },
+    {
+      "nodeA": 2,
+      "nodeB": 3,
+      "featureNameA": "边线折弯4",
+      "featureNameB": "边线折弯3",
+      "connectedFaceAAreaMm2": 19060.674,
+      "connectedFaceBAreaMm2": 19060.674
+    }
+  ]
 }
