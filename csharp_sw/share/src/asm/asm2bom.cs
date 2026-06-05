@@ -2712,12 +2712,83 @@ namespace tools
         {
             public string DisplayName { get; }
             public int Quantity { get; }
+            public string PaintColor { get; }
 
-            public TopLevelBomExportRow(string displayName, int quantity)
+            public TopLevelBomExportRow(string displayName, int quantity, string paintColor = "")
             {
                 DisplayName = displayName ?? "";
                 Quantity = quantity;
+                PaintColor = paintColor ?? "";
             }
+        }
+
+        private static readonly string[] PaintColorCustomPropertyKeys =
+        {
+            "喷漆颜色",
+            "颜色",
+            "Paint Color",
+        };
+
+        /// <summary>从组件关联文档的自定义属性读取喷漆颜色（文件级与引用配置）。</summary>
+        private static string TryGetPaintColorFromComponent(Component2 component)
+        {
+            if (component == null)
+            {
+                return "";
+            }
+
+            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+            if (doc == null)
+            {
+                TryResolveLightweightComponentForBomFilter(component);
+                doc = component.GetModelDoc2() as ModelDoc2;
+            }
+
+            return TryGetPaintColorFromModel(doc, component.ReferencedConfiguration);
+        }
+
+        private static string TryGetPaintColorFromModel(ModelDoc2? model, string? referencedConfiguration = null)
+        {
+            if (model == null)
+            {
+                return "";
+            }
+
+            string cfg = referencedConfiguration?.Trim() ?? "";
+            if (string.IsNullOrEmpty(cfg))
+            {
+                try
+                {
+                    cfg = model.ConfigurationManager?.ActiveConfiguration?.Name?.Trim() ?? "";
+                }
+                catch
+                {
+                    cfg = "";
+                }
+            }
+
+            foreach (string key in PaintColorCustomPropertyKeys)
+            {
+                foreach (string scope in new[] { "", cfg })
+                {
+                    string raw;
+                    try
+                    {
+                        raw = model.GetCustomInfoValue(scope, key)?.Trim() ?? "";
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    if (!string.IsNullOrEmpty(raw))
+                    {
+                        return raw;
+                    }
+                }
+            }
+
+            return "";
         }
 
         /// <summary>统计子装配体文件在母装配体特征树中的实例数（<see cref="AssemblyDoc.GetComponents"/> false = 全树）。</summary>
@@ -2927,6 +2998,7 @@ namespace tools
         {
             var nameOrder = new List<string>();
             var qtyByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var paintColorByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
             object[]? topComponents = swAssembly.GetComponents(true) as object[];
             if (topComponents != null)
@@ -2941,7 +3013,8 @@ namespace tools
                             bomPartsForExport,
                             paintedNameSet,
                             nameOrder,
-                            qtyByName);
+                            qtyByName,
+                            paintColorByName);
                     }
                 }
             }
@@ -2950,7 +3023,8 @@ namespace tools
             foreach (string name in nameOrder)
             {
                 qtyByName.TryGetValue(name, out int qty);
-                result.Add(new TopLevelBomExportRow(name, qty));
+                paintColorByName.TryGetValue(name, out string? paintColor);
+                result.Add(new TopLevelBomExportRow(name, qty, paintColor ?? ""));
             }
 
             Console.WriteLine($"层级 BOM：递归喷漆件 {result.Count} 项（向量库 {paintedNameSet.Count} 个文档名）。");
@@ -2963,7 +3037,8 @@ namespace tools
             Dictionary<string, BomPartExportInfo> bomPartsForExport,
             HashSet<string> paintedNameSet,
             List<string> nameOrder,
-            Dictionary<string, int> qtyByName)
+            Dictionary<string, int> qtyByName,
+            Dictionary<string, string> paintColorByName)
         {
             if (component == null)
             {
@@ -3025,6 +3100,11 @@ namespace tools
                 if (!qtyByName.ContainsKey(name))
                 {
                     nameOrder.Add(name);
+                    string paintColor = TryGetPaintColorFromComponent(component);
+                    if (!string.IsNullOrEmpty(paintColor))
+                    {
+                        paintColorByName[name] = paintColor;
+                    }
                 }
 
                 qtyByName.TryGetValue(name, out int existingQty);
@@ -3054,7 +3134,8 @@ namespace tools
                         bomPartsForExport,
                         paintedNameSet,
                         nameOrder,
-                        qtyByName);
+                        qtyByName,
+                        paintColorByName);
                 }
             }
         }
@@ -3643,6 +3724,7 @@ namespace tools
                 sheet.SetColumnWidth(0, 16 * 256);
                 sheet.SetColumnWidth(1, 42 * 256);
                 sheet.SetColumnWidth(2, 10 * 256);
+                sheet.SetColumnWidth(3, 16 * 256);
 
                 ICellStyle centered = wb.CreateCellStyle();
                 centered.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
@@ -3656,7 +3738,7 @@ namespace tools
 
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
                 int excelRow0 = -1;
-                string[] headers = { "缩略图", "零件号", "数量" };
+                string[] headers = { "缩略图", "零件号", "数量", "喷漆颜色" };
 
                 var mergedThumbnailDirectories = new List<string>();
                 foreach (TopLevelAssemblyBomSection section in sections)
@@ -3698,7 +3780,8 @@ namespace tools
                     asmTitleCell.CellStyle = titleMerged;
                     rootTitleRow.CreateCell(1).CellStyle = titleMerged;
                     rootTitleRow.CreateCell(2).CellStyle = titleMerged;
-                    sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 0, 2));
+                    rootTitleRow.CreateCell(3).CellStyle = titleMerged;
+                    sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 0, 3));
 
                     excelRow0++;
                     IRow columnHeaderRow = sheet.CreateRow(excelRow0);
@@ -3723,6 +3806,10 @@ namespace tools
                         ICell qtyCell = dataRow.CreateCell(2);
                         qtyCell.SetCellValue(qtyText);
                         qtyCell.CellStyle = centered;
+
+                        ICell paintColorCell = dataRow.CreateCell(3);
+                        paintColorCell.SetCellValue(row.PaintColor);
+                        paintColorCell.CellStyle = centered;
 
                         var otherThumbDirs = new List<string>();
                         foreach (string thumbSearchDir in mergedThumbnailDirectories)
@@ -3808,6 +3895,7 @@ namespace tools
                 sheet.SetColumnWidth(0, 16 * 256);
                 sheet.SetColumnWidth(1, 42 * 256);
                 sheet.SetColumnWidth(2, 10 * 256);
+                sheet.SetColumnWidth(3, 16 * 256);
 
                 ICellStyle centered = wb.CreateCellStyle();
                 centered.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
@@ -3828,11 +3916,12 @@ namespace tools
                 asmTitleCell.CellStyle = titleMerged;
                 rootTitleRow.CreateCell(1).CellStyle = titleMerged;
                 rootTitleRow.CreateCell(2).CellStyle = titleMerged;
-                sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 0, 2));
+                rootTitleRow.CreateCell(3).CellStyle = titleMerged;
+                sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 0, 3));
 
                 excelRow0++;
                 IRow columnHeaderRow = sheet.CreateRow(excelRow0);
-                string[] headers = { "缩略图", "零件号", "数量" };
+                string[] headers = { "缩略图", "零件号", "数量", "喷漆颜色" };
                 for (int c = 0; c < headers.Length; c++)
                 {
                     ICell hc = columnHeaderRow.CreateCell(c);
@@ -3854,6 +3943,10 @@ namespace tools
                     ICell qtyCell = dataRow.CreateCell(2);
                     qtyCell.SetCellValue(qtyText);
                     qtyCell.CellStyle = centered;
+
+                    ICell paintColorCell = dataRow.CreateCell(3);
+                    paintColorCell.SetCellValue(row.PaintColor);
+                    paintColorCell.CellStyle = centered;
 
                     TryEmbedTopLevelRowThumbnailFromSavedPng(
                         wb,

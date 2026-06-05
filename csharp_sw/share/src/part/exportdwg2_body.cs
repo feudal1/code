@@ -461,6 +461,12 @@ namespace tools
                     {
                         Console.WriteLine($"  → {savedPath}");
                     }
+
+                    string panelReminder = panel_bend_dim_check.TryGetPanelBrightFaceExportReminder(swModel);
+                    if (!string.IsNullOrEmpty(panelReminder))
+                    {
+                        Console.WriteLine($"exportdwg2_body: {panelReminder}");
+                    }
                 }
             }
             catch (Exception ex)

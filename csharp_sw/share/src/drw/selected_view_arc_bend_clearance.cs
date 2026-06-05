@@ -125,7 +125,8 @@ namespace tools
             LogNamedBendRefs(bendRefs);
 
             var distanceRefs = BuildDistanceRefs(bendRefs, new List<ModelSegment3D>());
-            var arcs = CollectCircleArcItemsFromPart(partDoc, distanceRefs);
+            var filletFaces = BuildFilletFeatureFaces(partModel, partDoc);
+            var arcs = CollectCircleArcItemsFromPart(partDoc, distanceRefs, filletFaces);
             if (arcs.Count == 0)
             {
                 Console.WriteLine("[arc_bend_clearance] 跳过：零件未找到圆弧或圆孔边");
@@ -197,8 +198,9 @@ namespace tools
                 }
 
                 var distanceRefs = BuildDistanceRefs(bendRefs, viewBendLines);
+                var filletFaces = BuildFilletFeatureFaces(partModel, partDoc);
 
-                var arcs = CollectCircleArcItems(swApp, view, distanceRefs);
+                var arcs = CollectCircleArcItems(swApp, view, distanceRefs, filletFaces);
                 if (arcs.Count == 0)
                 {
                     swApp.SendMsgToUser("视图中未找到圆弧或圆线段。");
@@ -368,7 +370,8 @@ namespace tools
         static List<CircleArcItem> CollectCircleArcItems(
             SldWorks swApp,
             View view,
-            List<BendRefInfo> distanceRefs)
+            List<BendRefInfo> distanceRefs,
+            HashSet<Face> filletFaces)
         {
             var bestByCenter = new Dictionary<string, CircleArcItem>(StringComparer.Ordinal);
 
@@ -425,10 +428,10 @@ namespace tools
                     double radiusM = cp[6];
                     var centerModel = new[] { cp[0], cp[1], cp[2] };
                     var axisModel = new[] { cp[3], cp[4], cp[5] };
-                    if (IsLikelyBendReliefArc(span, centerModel, distanceRefs))
+                    if (ShouldSkipNonHoleArc(edge, span, radiusM, centerModel, distanceRefs, filletFaces, out string skipReason))
                     {
                         Console.WriteLine(
-                            $"[arc_bend_clearance] 跳过折弯圆角弧 R={radiusM * 1000:F2} mm span={span:F2} rad");
+                            $"[arc_bend_clearance] 跳过{skipReason} R={radiusM * 1000:F2} mm span={span:F2} rad");
                         continue;
                     }
 
@@ -450,7 +453,10 @@ namespace tools
             return CircleArcItemsFromCenterMap(bestByCenter);
         }
 
-        static List<CircleArcItem> CollectCircleArcItemsFromPart(PartDoc partDoc, List<BendRefInfo> distanceRefs)
+        static List<CircleArcItem> CollectCircleArcItemsFromPart(
+            PartDoc partDoc,
+            List<BendRefInfo> distanceRefs,
+            HashSet<Face> filletFaces)
         {
             var bestByCenter = new Dictionary<string, CircleArcItem>(StringComparer.Ordinal);
 
@@ -506,10 +512,10 @@ namespace tools
                     double radiusM = cp[6];
                     var centerModel = new[] { cp[0], cp[1], cp[2] };
                     var axisModel = new[] { cp[3], cp[4], cp[5] };
-                    if (IsLikelyBendReliefArc(span, centerModel, distanceRefs))
+                    if (ShouldSkipNonHoleArc(edge, span, radiusM, centerModel, distanceRefs, filletFaces, out string skipReason))
                     {
                         Console.WriteLine(
-                            $"[arc_bend_clearance] 跳过折弯圆角弧 R={radiusM * 1000:F2} mm span={span:F2} rad");
+                            $"[arc_bend_clearance] 跳过{skipReason} R={radiusM * 1000:F2} mm span={span:F2} rad");
                         continue;
                     }
 
@@ -529,6 +535,195 @@ namespace tools
             }
 
             return CircleArcItemsFromCenterMap(bestByCenter);
+        }
+
+        static bool ShouldSkipNonHoleArc(
+            Edge edge,
+            double spanRad,
+            double radiusM,
+            double[] centerModel,
+            List<BendRefInfo> distanceRefs,
+            HashSet<Face> filletFaces,
+            out string skipReason)
+        {
+            if (IsLikelyBendReliefArc(spanRad, centerModel, distanceRefs))
+            {
+                skipReason = "折弯圆角弧";
+                return true;
+            }
+
+            if (IsFilletFeatureArc(edge, spanRad, filletFaces))
+            {
+                skipReason = "圆角特征弧";
+                return true;
+            }
+
+            skipReason = string.Empty;
+            return false;
+        }
+
+        static HashSet<Face> BuildFilletFeatureFaces(ModelDoc2 partModel, PartDoc partDoc)
+        {
+            var faces = new HashSet<Face>();
+            int count = 0;
+
+            try
+            {
+                foreach (Body2 body in (object[])partDoc.GetBodies2((int)swBodyType_e.swSolidBody, false))
+                {
+                    if (body == null)
+                    {
+                        continue;
+                    }
+
+                    object[]? bodyFeatures = (object[]?)body.GetFeatures();
+                    if (bodyFeatures == null)
+                    {
+                        continue;
+                    }
+
+                    foreach (object featureObject in bodyFeatures)
+                    {
+                        if (featureObject is Feature feat)
+                        {
+                            CollectFilletFeatureFaces(feat, faces, ref count);
+                        }
+                    }
+                }
+
+                int steps = 0;
+                Feature? top = (Feature?)partModel.FirstFeature();
+                while (top != null && steps < MaxSubFeatureWalkSteps)
+                {
+                    CollectFilletFeatureFaces(top, faces, ref count);
+                    top = (Feature?)top.GetNextFeature();
+                    steps++;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[arc_bend_clearance] 读取圆角特征面失败：{ex.Message}");
+            }
+
+            Console.WriteLine($"[arc_bend_clearance] 圆角特征面 {faces.Count} 处（特征节点 {count} 个）");
+            return faces;
+        }
+
+        static void CollectFilletFeatureFaces(Feature feat, HashSet<Face> sink, ref int featureCount)
+        {
+            if (feat == null)
+            {
+                return;
+            }
+
+            int steps = 0;
+            WalkFilletFeatureSubtree(feat, sink, ref featureCount, ref steps);
+        }
+
+        static void WalkFilletFeatureSubtree(
+            Feature node,
+            HashSet<Face> sink,
+            ref int featureCount,
+            ref int steps)
+        {
+            if (node == null || steps >= MaxSubFeatureWalkSteps)
+            {
+                return;
+            }
+
+            steps++;
+            if (IsFilletLikeFeature(node))
+            {
+                featureCount++;
+                foreach (Face face in EnumerateFeatureFaces(node))
+                {
+                    sink.Add(face);
+                }
+            }
+
+            Feature? sub = (Feature?)node.GetFirstSubFeature();
+            while (sub != null && steps < MaxSubFeatureWalkSteps)
+            {
+                WalkFilletFeatureSubtree(sub, sink, ref featureCount, ref steps);
+                sub = (Feature?)sub.GetNextSubFeature();
+            }
+        }
+
+        static bool IsFilletLikeFeature(Feature feat)
+        {
+            string type1 = string.Empty;
+            string type2 = string.Empty;
+            try
+            {
+                type1 = feat.GetTypeName() ?? string.Empty;
+                type2 = feat.GetTypeName2() ?? string.Empty;
+            }
+            catch
+            {
+                return false;
+            }
+
+            return IsFilletLikeFeatureType(type1) || IsFilletLikeFeatureType(type2);
+        }
+
+        static bool IsFilletLikeFeatureType(string typeName)
+        {
+            if (string.IsNullOrWhiteSpace(typeName))
+            {
+                return false;
+            }
+
+            return string.Equals(typeName, "Fillet", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "AdvFillet", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "VarFillet", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "FaceFillet", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "ConstRadiusFillet", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "SimpleFillet", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "FullRoundFillet", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>仅当圆弧邻接面属于特征树中的 Fillet 类特征时跳过；切除/造型圆弧不在此列。</summary>
+        static bool IsFilletFeatureArc(Edge edge, double spanRad, HashSet<Face> filletFaces)
+        {
+            if (spanRad >= NearFullCircleParamSpanRad)
+            {
+                return false;
+            }
+
+            return IsEdgeOnFilletFeatureFace(edge, filletFaces);
+        }
+
+        static bool IsEdgeOnFilletFeatureFace(Edge edge, HashSet<Face> filletFaces)
+        {
+            if (filletFaces.Count == 0)
+            {
+                return false;
+            }
+
+            object[]? adjFaces;
+            try
+            {
+                adjFaces = (object[]?)edge.GetTwoAdjacentFaces();
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (adjFaces == null)
+            {
+                return false;
+            }
+
+            foreach (object faceObj in adjFaces)
+            {
+                if (faceObj is Face face && filletFaces.Contains(face))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         static bool TryParseCircleEdge(Edge edge, out double[] cp, out double span)
