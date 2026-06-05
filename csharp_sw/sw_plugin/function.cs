@@ -1343,7 +1343,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1045, "导出喷漆bom", "首行当前装配体名称；其下递归列出喷漆件向量库中的子零件/子装配体（子装配体未标注则继续向下找）；输出「钣金\\装配体名_喷漆.xlsx」；写表前自动在「(缩略图)」补充缺失PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1045, "导出喷漆bom", "首行当前装配体名称；其下递归列出喷漆件向量库中的子零件/子装配体（子装配体未标注则继续向下找）；写表前自动在「(缩略图)」补充缺失PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmHierarchicalBom()
     {
         try
@@ -1393,7 +1393,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1048, "导出BOM（多装配体层级合并）", "选中多个装配体：每段首行为该装配体名称，其下递归列出喷漆件（同1045：子装配体未标注则向下找），合并为「钣金\\母装配体名_喷漆_层级合并.xlsx」", "export_bom_assembly_hierarchical_merged", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1048, "导出BOM（多装配体层级合并）", "选中多个装配体：每段首行为该装配体名称，其下递归列出喷漆件（同1045：子装配体未标注则向下找），合并为「母装配体名_层级合并.xlsx」", "export_bom_assembly_hierarchical_merged", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmHierarchicalBomMerged()
     {
         try
@@ -2331,7 +2331,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1017, "复制当前零件", "将当前 sldprt 文件路径放入剪贴板（可在资源管理器中粘贴）", "copy_current_sldprt", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1017, "复制当前零件", "复制当前sldprt为同目录副本并放入剪贴板（可在资源管理器中粘贴）", "copy_current_sldprt", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
     private void CopyCurrentSldprt()
     {
         try
@@ -2499,21 +2499,50 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    /// <summary>将 sldprt 源文件路径放入剪贴板（可在资源管理器中粘贴）。</summary>
+    private string BuildUniquePartCopyPath(string sourcePath)
+    {
+        string directory = Path.GetDirectoryName(sourcePath) ?? string.Empty;
+        string fileNameWithoutExtension = Path.GetFileNameWithoutExtension(sourcePath);
+        string extension = Path.GetExtension(sourcePath);
+
+        string candidate = Path.Combine(directory, $"{fileNameWithoutExtension}_副本{extension}");
+        if (!File.Exists(candidate))
+        {
+            return candidate;
+        }
+
+        int index = 2;
+        while (true)
+        {
+            CommandCancelManager.ThrowIfCancellationRequested();
+            candidate = Path.Combine(directory, $"{fileNameWithoutExtension}_副本{index}{extension}");
+            if (!File.Exists(candidate))
+            {
+                return candidate;
+            }
+
+            index++;
+        }
+    }
+
+    /// <summary>复制 sldprt 为同目录 *_副本 文件，并将新文件路径放入剪贴板（可在资源管理器中粘贴）。</summary>
     private void CopySldprtAsDuplicateToClipboard(string sourcePath, Action<string> notifyUser)
     {
-        string fileName = Path.GetFileName(sourcePath);
-        if (!TryCopyFilePathsToClipboard(new[] { sourcePath }, out string? clipboardError))
+        string targetPath = BuildUniquePartCopyPath(sourcePath);
+        File.Copy(sourcePath, targetPath, false);
+
+        string targetName = Path.GetFileName(targetPath);
+        if (!TryCopyFilePathsToClipboard(new[] { targetPath }, out string? clipboardError))
         {
-            string msg = $"复制到剪贴板失败：{clipboardError}";
+            string msg = $"已复制: {targetName}，但复制到剪贴板失败：{clipboardError}";
             notifyUser(msg);
-            Debug.WriteLine($"复制零件到剪贴板失败: {sourcePath}；{clipboardError}");
+            Debug.WriteLine($"已复制零件: {sourcePath} -> {targetPath}；剪贴板失败: {clipboardError}");
             return;
         }
 
-        string okMsg = $"已放入剪贴板: {fileName}";
+        string okMsg = $"已复制并放入剪贴板: {targetName}";
         notifyUser(okMsg);
-        Debug.WriteLine($"零件路径已复制到剪贴板: {sourcePath}");
+        Debug.WriteLine($"已复制零件: {sourcePath} -> {targetPath}，已复制到剪贴板");
     }
 
     [SolidWorksAddinStudy.Command(1018, "名称尺寸匹配替换", "检查名称尺寸与GetBox尺寸并自动替换", "check_name_size_match", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]

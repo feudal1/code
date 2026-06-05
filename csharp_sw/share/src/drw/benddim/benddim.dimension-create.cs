@@ -113,13 +113,13 @@ namespace tools
                 return true;
             NoteFail("变换Z", f2);
 
-            // 4) 沿视图法向（ModelToView 旋转第三列 [2,5,8]）反向
+            // 4) 沿视图法向（ModelToView 第三轴）反向
             var xform = (double[])view.ModelToViewTransform.ArrayData;
-            if (xform != null && xform.Length >= 9)
+            if (xform != null && xform.Length >= 11)
             {
-                double nx = xform[2];
-                double ny = xform[5];
-                double nz = xform[8];
+                double nx = xform[8];
+                double ny = xform[9];
+                double nz = xform[10];
                 double nl = Math.Sqrt(nx * nx + ny * ny + nz * nz);
                 if (nl > 1e-9)
                 {
@@ -263,6 +263,7 @@ namespace tools
             }
 
             double off = DimensionTextPerpBaseOffsetM + perpStaggerM;
+            perpStaggerM += DimensionTextPerpStaggerStepM;
             sheetX = mx + nx * off;
             sheetY = my + ny * off;
             return true;
@@ -581,7 +582,6 @@ namespace tools
                             x, y, out var visFail, anchorSeparationM: midSep,
                             registerUniqueMeasure: !skipGlobalMeasureDedup))
                     {
-                        BendDimAdvanceTextStagger(ref textStaggerM);
                         swModel.ClearSelection2(true);
                         Console.WriteLine(
                             $"  [边—边] 配对成功（{pairAttempts} 组候选，两面距≈{expectedDistM * 1000:F1}mm，棱中点距≈{midSep * 1000:F1}mm）");
@@ -1075,8 +1075,6 @@ namespace tools
                     swModel, added, expectedDistM, logTag, x, y, out failReason,
                     anchorSeparationM: anchorSepM,
                     registerUniqueMeasure: !skipGlobalMeasureDedup);
-                if (ok)
-                    BendDimAdvanceTextStagger(ref textStaggerM);
                 swModel.ClearSelection2(true);
                 return ok;
             }
@@ -1432,7 +1430,6 @@ namespace tools
                         swModel, added, expectedAngleDeg, "节点内一级面间·角度", x, y, out lastFail,
                         registerUniqueMeasure: false))
                 {
-                    BendDimAdvanceTextStagger(ref textStaggerM);
                     swModel.ClearSelection2(true);
                     Console.WriteLine(
                         $"  [一级面间·角度] SelectByRay棱中点已创建（期望≈{expectedAngleDeg:F1}°，棱夹角误差≈{angErr:F1}°）");

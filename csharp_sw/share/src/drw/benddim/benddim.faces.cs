@@ -1340,10 +1340,16 @@ namespace tools
                 return edges.Where(e => e != null).ToList();
             return edges.Where(e => e != null && !IsEdgeParallelToBendAxis(e, axis)).ToList();
         }
-        /// <summary>
-        /// ModelToView ArrayData[0..8] 为 3×3 旋转（行优先 a-i）；视图深度轴在模型空间的方向为第三列 [2,5,8]，
-        /// 非第三行 [6,7,8]（后者为模型 +Z 在视图坐标中的分量，GetPlacement 用其判断水平/竖直）。
-        /// </summary>
+        static bool IsBendAxisNormalToDrawingViewPlane(double[] bendAxis, double[] modelToViewArrayData)
+        {
+            if (bendAxis == null || modelToViewArrayData == null || modelToViewArrayData.Length < 9)
+                return false;
+            var planeN = new[] { modelToViewArrayData[6], modelToViewArrayData[7], modelToViewArrayData[8] };
+            if (NormalizeVector3(planeN) == null)
+                return false;
+            return IsParallel(bendAxis, planeN);
+        }
+
         static bool TryGetDrawingViewPlaneUnitNormal(double[]? modelToViewArrayData, out double[]? unitNormal)
         {
             unitNormal = null;
@@ -1351,20 +1357,11 @@ namespace tools
                 return false;
             unitNormal = NormalizeVector3(new[]
             {
-                modelToViewArrayData[2],
-                modelToViewArrayData[5],
+                modelToViewArrayData[6],
+                modelToViewArrayData[7],
                 modelToViewArrayData[8]
             });
             return unitNormal != null;
-        }
-
-        static bool IsBendAxisNormalToDrawingViewPlane(double[] bendAxis, double[] modelToViewArrayData)
-        {
-            if (bendAxis == null || modelToViewArrayData == null || modelToViewArrayData.Length < 9)
-                return false;
-            if (!TryGetDrawingViewPlaneUnitNormal(modelToViewArrayData, out var planeN) || planeN == null)
-                return false;
-            return IsParallel(bendAxis, planeN);
         }
 
         static double EdgeDirectionAbsCosViewNormal(double[] edgeDir, double[]? viewPlaneUnitNormal)

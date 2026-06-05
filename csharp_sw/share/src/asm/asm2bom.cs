@@ -3243,9 +3243,7 @@ namespace tools
             }
 
             string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
-            string bomExcelDir = Path.Combine(assemblyDirectory, outputRootName);
-            Directory.CreateDirectory(bomExcelDir);
-            string excelpath = Path.Combine(bomExcelDir, asmBase + "_喷漆.xlsx");
+            string excelpath = Path.Combine(assemblyDirectory, asmBase + "_喷漆.xlsx");
             bool bomExcelWriteOk = true;
             string containerName = GetAssemblyDisplayName(swModel, fullPath);
 
@@ -3368,7 +3366,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 对多个装配体分别执行层级 BOM（同 1045），合并写入母装配体目录下「钣金\母装配体名_喷漆_层级合并.xlsx」。
+        /// 对多个装配体分别执行层级 BOM（同 1045），合并写入母装配体目录下「母装配体名_层级合并.xlsx」。
         /// </summary>
         public static Task<int> runHierarchicalMerged(
             SldWorks swApp,
@@ -3423,11 +3421,9 @@ namespace tools
                 ResetPartListCache();
                 var bomPartsForExport = new Dictionary<string, BomPartExportInfo>(StringComparer.OrdinalIgnoreCase);
                 var topLevelSections = new List<TopLevelAssemblyBomSection>();
-                string outputRootName = "钣金";
-                string bomExcelDir = Path.Combine(parentDirectory, outputRootName);
                 var drawingSearchRoots = new List<string>
                 {
-                    bomExcelDir
+                    Path.Combine(parentDirectory, "钣金")
                 };
                 Dictionary<string, bool> dwgFileCache = ScanDwgFilesForBomExport(drawingSearchRoots);
 
@@ -3533,8 +3529,7 @@ namespace tools
                 }
 
                 string parentBase = Path.GetFileNameWithoutExtension(parentPath) ?? "assembly";
-                Directory.CreateDirectory(bomExcelDir);
-                string excelPath = Path.Combine(bomExcelDir, parentBase + "_喷漆_层级合并.xlsx");
+                string excelPath = Path.Combine(parentDirectory, parentBase + "_层级合并.xlsx");
 
                 bool bomExcelWriteOk = TryWriteMergedTopLevelAssemblyBomExcel(
                     swApp,
@@ -3588,7 +3583,7 @@ namespace tools
         private sealed class TopLevelAssemblyBomSection
         {
             public string AssemblyDisplayName { get; }
-            /// <summary>该子装配体在母装配体中的实例套数（1048 合并段标题与数量乘算用）。</summary>
+            /// <summary>该子装配体在母装配体中的实例套数（1048 合并段标题用）。</summary>
             public int AssemblySetCount { get; }
             public IReadOnlyList<TopLevelBomExportRow> TopRows { get; }
             public string? ThumbnailDirectory { get; }
@@ -3723,13 +3718,7 @@ namespace tools
                         nameCell.SetCellValue(row.DisplayName);
                         nameCell.CellStyle = centered;
 
-                        int exportQty = row.Quantity;
-                        if (section.AssemblySetCount > 0)
-                        {
-                            exportQty = row.Quantity * section.AssemblySetCount;
-                        }
-
-                        string qtyText = exportQty > 0 ? exportQty.ToString() : "";
+                        string qtyText = row.Quantity > 0 ? row.Quantity.ToString() : "";
 
                         ICell qtyCell = dataRow.CreateCell(2);
                         qtyCell.SetCellValue(qtyText);
