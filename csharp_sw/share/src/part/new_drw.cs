@@ -102,10 +102,8 @@ namespace tools
                   swModel.ClearSelection2(true);
                   threadhol_dim.OnlyPrintFeatureTypeNames = false;
                   threadhol_dim.DimensionThreadHolesForDrawingView(swApp, view4);
+                  selected_view_note_text_size.runForView(swApp, swModel, view4);
               }
-
-              // 注意：这里是米单位，0.0035 = 3.5mm
-              SetViewTextCharHeight(swModel, view4, 0.0035);
         
                      var boolstatus =
                 swModel.Extension.SetUserPreferenceDouble((int)swUserPreferenceDoubleValue_e.swDetailingArrowWidth, 0,
