@@ -115,6 +115,8 @@ namespace tools
                 return false;
             }
 
+            TryActivateDrawingView(swModel, view);
+
             List<ModelSegment3D> bendLines;
             List<SheetSegment2D> visibleLinesSheet2D;
             List<ModelSegment3D> visibleLines3D;
@@ -173,6 +175,44 @@ namespace tools
             LogViolations(violations);
             NotifyFail(swApp, BuildViolationMessage(violations), appendAbortHint);
             return false;
+        }
+
+        /// <summary>对工程图内全部平板型式视图依次执行 1060（newdrw 自动化出图调用）。</summary>
+        /// <returns>全部通过 true；任一未通过 false。</returns>
+        public static bool runForDrawingSheetMetalViews(
+            SldWorks swApp,
+            ModelDoc2 drawingModel,
+            bool appendAbortHint = false)
+        {
+            if (swApp == null || drawingModel == null)
+            {
+                Console.WriteLine("[bend_line_endpoint] 参数无效，检查未通过。");
+                return false;
+            }
+
+            if (drawingModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                Console.WriteLine("[bend_line_endpoint] 当前文档不是工程图，跳过批量检查。");
+                return true;
+            }
+
+            List<View> views = CollectSheetMetalDrawingViewsForBendLineCheck(drawingModel);
+            if (views.Count == 0)
+            {
+                Console.WriteLine("[bend_line_endpoint] 工程图中未找到需检查的钣金视图，跳过。");
+                return true;
+            }
+
+            Console.WriteLine($"[bend_line_endpoint] 工程图批量检查：{views.Count} 个平板型式视图");
+            foreach (View view in views)
+            {
+                if (!runForView(swApp, drawingModel, view, appendAbortHint))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         static void NotifyFail(SldWorks swApp, string message, bool appendAbortHint)
@@ -1044,6 +1084,174 @@ namespace tools
             return true;
         }
 
+        const string FlatPatternConfigMarker = "SM-FLAT-PATTERN";
+
+        static void TryActivateDrawingView(ModelDoc2 drawingModel, View view)
+        {
+            try
+            {
+                var drawingDoc = (DrawingDoc)drawingModel;
+                drawingDoc.ActivateView(view.Name);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[bend_line_endpoint] ActivateView 失败: {ex.Message}");
+            }
+        }
+
+        static bool IsFlatPatternSheetMetalConfigurationName(string cfgName)
+            => !string.IsNullOrWhiteSpace(cfgName)
+               && cfgName.IndexOf(FlatPatternConfigMarker, StringComparison.OrdinalIgnoreCase) >= 0;
+
+        static bool ViewNeedsFlatPatternConfiguration(View view)
+        {
+            if (TryIsFlatPatternDrawingView(view))
+            {
+                return true;
+            }
+
+            try
+            {
+                var baseView = view.GetBaseView() as View;
+                if (baseView != null && !TryIsFlatPatternDrawingView(baseView))
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return false;
+        }
+
+        static string ResolveViewReferencedConfiguration(
+            ModelDoc2 partModel,
+            View view,
+            Component2? scopeComponent)
+        {
+            string refCfg = "";
+            try
+            {
+                refCfg = (scopeComponent?.ReferencedConfiguration ?? view.ReferencedConfiguration ?? "").Trim();
+            }
+            catch
+            {
+                refCfg = "";
+            }
+
+            if (!ViewNeedsFlatPatternConfiguration(view))
+            {
+                return refCfg;
+            }
+
+            if (IsFlatPatternSheetMetalConfigurationName(refCfg))
+            {
+                return refCfg;
+            }
+
+            string hint = refCfg;
+            if (string.IsNullOrEmpty(hint))
+            {
+                try
+                {
+                    hint = partModel.ConfigurationManager?.ActiveConfiguration?.Name?.Trim() ?? "";
+                }
+                catch
+                {
+                    hint = "";
+                }
+            }
+
+            string? flatCfg = TryFindFlatPatternConfigurationName(partModel, hint);
+            if (!string.IsNullOrEmpty(flatCfg))
+            {
+                Console.WriteLine(
+                    $"[bend_line_endpoint] 视图引用配置「{(string.IsNullOrEmpty(refCfg) ? hint : refCfg)}」"
+                    + $"非展开配置，改用「{flatCfg}」");
+                return flatCfg;
+            }
+
+            if (string.IsNullOrEmpty(refCfg))
+            {
+                Console.WriteLine("[bend_line_endpoint] 视图未指定引用配置，使用零件当前活动配置");
+                return hint;
+            }
+
+            return refCfg;
+        }
+
+        static string? TryFindFlatPatternConfigurationName(ModelDoc2 partModel, string foldedCfgHint)
+        {
+            var names = EnumerateConfigurationNames(partModel);
+            if (names.Count == 0)
+            {
+                return null;
+            }
+
+            foldedCfgHint = (foldedCfgHint ?? "").Trim();
+            string? bestPrefixed = null;
+            var flatConfigs = new List<string>();
+            foreach (string name in names)
+            {
+                if (!IsFlatPatternSheetMetalConfigurationName(name))
+                {
+                    continue;
+                }
+
+                flatConfigs.Add(name);
+                if (!string.IsNullOrEmpty(foldedCfgHint)
+                    && name.StartsWith(foldedCfgHint, StringComparison.OrdinalIgnoreCase)
+                    && (bestPrefixed == null
+                        || string.Compare(name, bestPrefixed, StringComparison.OrdinalIgnoreCase) < 0))
+                {
+                    bestPrefixed = name;
+                }
+            }
+
+            if (bestPrefixed != null)
+            {
+                return bestPrefixed;
+            }
+
+            if (flatConfigs.Count == 0)
+            {
+                return null;
+            }
+
+            flatConfigs.Sort(StringComparer.OrdinalIgnoreCase);
+            return flatConfigs[0];
+        }
+
+        static List<string> EnumerateConfigurationNames(ModelDoc2 partModel)
+        {
+            var list = new List<string>();
+            try
+            {
+                object[]? names = partModel.GetConfigurationNames() as object[];
+                if (names == null)
+                {
+                    return list;
+                }
+
+                foreach (object obj in names)
+                {
+                    string name = obj?.ToString()?.Trim() ?? "";
+                    if (!string.IsNullOrEmpty(name))
+                    {
+                        list.Add(name);
+                    }
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return list;
+        }
+
         static IDisposable ActivateViewReferencedPartConfiguration(
             ModelDoc2 partModel,
             View view,
@@ -1071,19 +1279,9 @@ namespace tools
                     // ignored
                 }
 
-                string refCfg = "";
-                try
-                {
-                    refCfg = (scopeComponent?.ReferencedConfiguration ?? view.ReferencedConfiguration ?? "").Trim();
-                }
-                catch
-                {
-                    refCfg = "";
-                }
-
+                string refCfg = ResolveViewReferencedConfiguration(partModel, view, scopeComponent);
                 if (string.IsNullOrEmpty(refCfg))
                 {
-                    Console.WriteLine("[bend_line_endpoint] 视图未指定引用配置，使用零件当前活动配置");
                     return;
                 }
 
@@ -1240,6 +1438,107 @@ namespace tools
             }
 
             return new[] { dx / len, dy / len };
+        }
+
+        static List<View> CollectSheetMetalDrawingViewsForBendLineCheck(ModelDoc2 drawingModel)
+        {
+            var views = new List<View>();
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (View view in EnumerateDrawingViews(drawingModel))
+            {
+                if (!TryIsFlatPatternDrawingView(view))
+                {
+                    continue;
+                }
+
+                string viewKey = GetViewDedupeKey(view);
+                if (!seenNames.Add(viewKey))
+                {
+                    continue;
+                }
+
+                views.Add(view);
+            }
+
+            return views;
+        }
+
+        static IEnumerable<View> EnumerateDrawingViews(ModelDoc2 drawingModel)
+        {
+            var drawingDoc = (DrawingDoc)drawingModel;
+            object[]? sheets = drawingDoc.GetSheetNames() as object[];
+            if (sheets == null)
+            {
+                yield break;
+            }
+
+            foreach (object sheetObj in sheets)
+            {
+                string sheetName = sheetObj?.ToString()?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(sheetName))
+                {
+                    continue;
+                }
+
+                drawingDoc.ActivateSheet(sheetName);
+                Sheet? sheet = drawingDoc.IGetCurrentSheet() as Sheet;
+                if (sheet == null)
+                {
+                    continue;
+                }
+
+                object[]? sheetViews = sheet.GetViews() as object[];
+                if (sheetViews == null)
+                {
+                    continue;
+                }
+
+                for (int viewIndex = 0; viewIndex < sheetViews.Length; viewIndex++)
+                {
+                    if (sheetViews[viewIndex] is View view && viewIndex != 0)
+                    {
+                        yield return view;
+                    }
+                }
+            }
+        }
+
+        static bool TryIsFlatPatternDrawingView(View view)
+        {
+            try
+            {
+                return view.IsFlatPatternView();
+            }
+            catch
+            {
+                // 旧版 Interop 无 IsFlatPatternView 时回退方向名
+            }
+
+            string orientation = view.GetOrientationName()?.Trim() ?? string.Empty;
+            if (orientation.Equals("平板型式", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            return orientation.Equals("Flat pattern", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static string GetViewDedupeKey(View view)
+        {
+            try
+            {
+                string name2 = view.GetName2()?.Trim();
+                if (!string.IsNullOrEmpty(name2))
+                {
+                    return name2;
+                }
+            }
+            catch
+            {
+                // ignore
+            }
+
+            return view.Name?.Trim() ?? view.GetHashCode().ToString();
         }
     }
 }

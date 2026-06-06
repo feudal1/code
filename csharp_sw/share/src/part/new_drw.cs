@@ -40,9 +40,17 @@ namespace tools
                  if (File.Exists(drwpath))
                  {
                      Console.WriteLine($"工程图已存在，直接打开：{drwpath}");
-                  swApp.OpenDoc(drwpath, (int)swDocumentTypes_e.swDocDRAWING);
-                  ReportPanelBendDimCheck(swApp, (ModelDoc2)swApp.ActiveDoc);
-                  return;
+                     swApp.OpenDoc(drwpath, (int)swDocumentTypes_e.swDocDRAWING);
+                     var existingDrawing = (ModelDoc2)swApp.ActiveDoc;
+                     // 1060 折弯线端点检查：对已有工程图内全部平板型式视图各执行一次
+                     if (existingDrawing != null)
+                     {
+                         selected_view_bend_line_endpoint_check.runForDrawingSheetMetalViews(
+                             swApp, existingDrawing, appendAbortHint: false);
+                     }
+
+                     ReportPanelBendDimCheck(swApp, existingDrawing);
+                     return;
                  }
                  
                 // SolidWorks 宿主下 AppContext.BaseDirectory 往往是 SW 安装目录，应用 share.dll 所在目录
@@ -110,11 +118,14 @@ namespace tools
                   threadhol_dim.OnlyPrintFeatureTypeNames = false;
                   threadhol_dim.DimensionThreadHolesForDrawingView(swApp, view4);
                   selected_view_note_text_size.runForView(swApp, swModel, view4);
-                  if (!selected_view_bend_line_endpoint_check.runForView(swApp, swModel, view4, appendAbortHint: true))
-                  {
-                      Console.WriteLine("折弯线端点检查未通过，跳过后续保存（工程图保持打开）。");
-                      return;
-                  }
+              }
+
+              // 1060 折弯线端点检查：对全部平板型式视图各执行一次
+              if (!selected_view_bend_line_endpoint_check.runForDrawingSheetMetalViews(
+                      swApp, swModel, appendAbortHint: true))
+              {
+                  Console.WriteLine("折弯线端点检查未通过，跳过后续保存（工程图保持打开）。");
+                  return;
               }
         
                      var boolstatus =
