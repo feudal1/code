@@ -84,7 +84,7 @@ namespace tools
                 Console.WriteLine(
                     $"开始处理视图[{view.Name}]折弯注释，注解总数：{annotations.Length}，"
                     + $"图纸比例倍数={scaleRatio:G4}，系数={HeightScaleCoeff:G4}，"
-                    + $"目标字高：{charHeightMeters:F6}m ({charHeightMeters * 1000:F2}mm, {charHeightPts}pt)");
+                    + $"目标字高：{charHeightMeters:F6}m ({charHeightMeters * 1000:F2}mm, {charHeightPts}pt，上限 {BaseCharHeightM * 1000:F1}mm)");
                 int successCount = 0;
                 int skipCount = 0;
                 int failCount = 0;
@@ -160,9 +160,12 @@ namespace tools
             }
         }
 
-        /// <summary>3.5 mm × 图纸比例倍数 × 系数。</summary>
-        static double ComputeBendNoteCharHeightMeters(double scaleRatio) =>
-            BaseCharHeightM * scaleRatio * HeightScaleCoeff;
+        /// <summary>3.5 mm × 图纸比例倍数 × 系数，上限 3.5 mm。</summary>
+        static double ComputeBendNoteCharHeightMeters(double scaleRatio)
+        {
+            double scaled = BaseCharHeightM * scaleRatio * HeightScaleCoeff;
+            return Math.Min(scaled, BaseCharHeightM);
+        }
 
         /// <summary>
         /// 视图 ScaleDecimal：≤1 为小数比例（1:5→0.2），&gt;1 为比例分母（1:5→5）。
