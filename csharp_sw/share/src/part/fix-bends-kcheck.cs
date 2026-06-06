@@ -169,6 +169,7 @@ public static class fix_bends_kcheck
 
     /// <summary>单元素数组，供 lambda 内累加探测次数（不能用 ref 参数）。</summary>
     private static void TryEnqueueKcheckJobFromSubBend(
+        ModelDoc2 swModel,
         string modelName,
         double thicknessMm,
         string sheetMetalFeatureName,
@@ -205,7 +206,8 @@ public static class fix_bends_kcheck
                 bendFeat.Name ?? string.Empty,
                 thicknessMm,
                 angleDegProbe,
-                quiet: true);
+                quiet: true,
+                modelForMaterial: swModel);
 
             if (!hasKcheckErr)
             {
@@ -295,6 +297,7 @@ public static class fix_bends_kcheck
                     }
 
                     TryEnqueueKcheckJobFromSubBend(
+                        swModel,
                         modelName,
                         thicknessMm,
                         sheetMetalFeatureName,
@@ -750,7 +753,9 @@ public static class fix_bends_kcheck
                     radiusUse,
                     out double tableThicknessMm,
                     out double deductionMm,
-                    out _))
+                    out _,
+                    out _,
+                    swModel))
             {
                 Console.WriteLine(
                     $"fix_bends_kcheck: 无法按板厚设置默认折弯扣除（缺少 type4_deduction_table.json 或表为空），跳过钣金特征 ({smFeat.Name})");
@@ -849,7 +854,9 @@ public static class fix_bends_kcheck
                     bendRadiusMm,
                     out _,
                     out double deduction,
-                    out _))
+                    out _,
+                    out _,
+                    swModel))
             {
                 return TryUpdateSheetMetalDefault(swModel, smFeat, thicknessMm, out _, out _, angleDeg, bendRadiusMm);
             }
@@ -993,7 +1000,8 @@ public static class fix_bends_kcheck
         CustomBendAllowance cba,
         double angleDeg,
         double bendRadiusMm,
-        double thicknessMm)
+        double thicknessMm,
+        ModelDoc2 swModel)
     {
         if (Math.Abs(angleDeg - 90.0) > Angle90TolDeg)
         {
@@ -1001,7 +1009,7 @@ public static class fix_bends_kcheck
         }
         else
         {
-            ApplyKcheckForCustom90(cba, thicknessMm, bendRadiusMm, angleDeg);
+            ApplyKcheckForCustom90(cba, thicknessMm, bendRadiusMm, angleDeg, swModel);
         }
     }
 
@@ -1034,7 +1042,7 @@ public static class fix_bends_kcheck
 
             var before = (cba.Type, cba.KFactor, cba.BendDeduction, cba.BendAllowance, useDefault);
 
-            ApplyKcheckBendRulesToCba(cba, angleDeg, bendRadiusMm, thicknessMm);
+            ApplyKcheckBendRulesToCba(cba, angleDeg, bendRadiusMm, thicknessMm, swModel);
 
             var desired = (cba.Type, cba.KFactor, cba.BendDeduction, cba.BendAllowance, false);
             changed = before != desired;
@@ -1203,7 +1211,7 @@ public static class fix_bends_kcheck
     }
 
     /// <summary>约 90° 且已自定义：按原 Type 与板厚套用 kcheck。</summary>
-    private static void ApplyKcheckForCustom90(CustomBendAllowance cba, double thicknessMm, double bendRadiusMm, double angleDeg)
+    private static void ApplyKcheckForCustom90(CustomBendAllowance cba, double thicknessMm, double bendRadiusMm, double angleDeg, ModelDoc2 swModel)
     {
         if (bendRadiusMm >= BendRadiusLimitMm)
         {
@@ -1220,7 +1228,9 @@ public static class fix_bends_kcheck
                     bendRadiusMm,
                     out _,
                     out double deductionMm,
-                    out _))
+                    out _,
+                    out _,
+                    swModel))
             {
                 cba.Type = 4;
                 cba.BendDeduction = deductionMm / 1000.0;
@@ -1237,7 +1247,9 @@ public static class fix_bends_kcheck
                     bendRadiusMm,
                     out _,
                     out double deductionMm,
-                    out _))
+                    out _,
+                    out _,
+                    swModel))
             {
                 cba.Type = 3;
                 double tM = thicknessMm / 1000.0;

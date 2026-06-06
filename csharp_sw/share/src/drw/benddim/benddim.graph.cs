@@ -285,6 +285,8 @@ static bool FeatureDefinesOneBendData(Feature feat)
             {
                 var sourceFirstFace = pair.sourceFirstFace;
                 var face = pair.secondFace;
+                if (IsFaceBelowBendDimMinArea(face))
+                    continue;
                 if (!IsOuterPlaneSecondaryFace(node, face, sourceFirstFace))
                     continue;
                 if (secondaryFaces.Any(x =>
@@ -331,6 +333,9 @@ static bool FeatureDefinesOneBendData(Feature feat)
             face == null ? "?" : $"{face.GetArea() * 1000000:F2}";
 
         static double GetFaceAreaMm2(Face face) => face == null ? 0 : face.GetArea() * 1000000;
+
+        static bool IsFaceBelowBendDimMinArea(Face? face) =>
+            face != null && GetFaceAreaMm2(face) < BendDimMinFaceAreaMm2;
         static double ResolveInnerInnerDisplayAngleDeg(double bendAngleDeg)
         {
             if (double.IsNaN(bendAngleDeg) || bendAngleDeg <= 0)

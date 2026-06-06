@@ -88,6 +88,11 @@ namespace tools
                 panel_bend_dim_check.ReportError(swApp, panelBendDimError);
                 return string.Empty;
             }
+
+            if (panel_bend_dim_check.TryGetSheetMetalViewCountMismatchError(swModel, out string viewCountError))
+            {
+                panel_bend_dim_check.ReportError(swApp, viewCountError);
+            }
             
             swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfOutputNoScale, 1); 
             

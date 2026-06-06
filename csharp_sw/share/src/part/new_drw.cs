@@ -23,6 +23,8 @@ namespace tools
                 fix_bends_kcheck.Run(swApp, swModel);
                 // 1058 圆弧折弯距：出图前对零件模型执行一次（仅违规弹窗）
                 selected_view_arc_bend_clearance.runForPart(swApp, swModel);
+                // 折弯半径 > 0.3 mm 弹窗提示（不阻断出图）
+                check_bend_radius_newdrw.runForPart(swApp, swModel);
 
                 var partdoc = swModel;
                 string fullpath = swModel.GetPathName();
@@ -66,7 +68,8 @@ namespace tools
                 else
                 {
                     ApplyDrawingDocumentFont(swModel, BendNoteFontName);
-                 
+                    EnableDrawingDocumentShowSketches(swModel);
+         
                     
                         DrawingDoc drawingDoc = (DrawingDoc)swModel;
                       
@@ -90,16 +93,18 @@ namespace tools
                             swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
                 var view3 = drawingDoc.CreateUnfoldedViewAt3(0.08, 0.15, 0, false);
 
-               swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
-                    swModel.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDisplaySketches, false);
+               ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view1, "主视图");
+               ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view2, "展开视图1");
+               ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view3, "展开视图2");
 
-            
+               swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
               // 创建平板视图（view4），后续仅对这个视图内的注解改字体高度
               var view4 = drawingDoc.CreateFlatPatternViewFromModelView3(partdoc.GetPathName(), "", 0.20, 0.15, 0, false, false);
               Console.WriteLine(view4 == null ? "view4 创建失败" : $"view4 创建成功，名称：{view4.Name}");
 
               if (view4 != null)
               {
+                  ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view4, "平板型式");
                   drawingDoc.ActivateView(view4.Name);
                   swModel.ClearSelection2(true);
                   threadhol_dim.OnlyPrintFeatureTypeNames = false;
@@ -334,6 +339,56 @@ namespace tools
             catch (Exception ex)
             {
                 Console.WriteLine($"设置文档字体失败：{ex.Message}");
+            }
+        }
+
+        /// <summary>工程图文档级：显示草图（与零件中可见草图一致，供各视图 ResetSketchVisibility 同步）。</summary>
+        private static void EnableDrawingDocumentShowSketches(ModelDoc2 drwModel)
+        {
+            try
+            {
+                bool docToggle = drwModel.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDisplaySketches, true);
+                bool extToggle = drwModel.Extension.SetUserPreferenceToggle(
+                    (int)swUserPreferenceToggle_e.swDisplaySketches, 0, true);
+                Console.WriteLine($"工程图文档显示草图：SetUserPreferenceToggle={docToggle}, Extension={extToggle}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"工程图文档显示草图设置失败：{ex.Message}");
+            }
+        }
+
+        /// <summary>为单个工程图视图设置隐藏线可见（HLV）显示模式，并重置草图可见性以反映模型。</summary>
+        private static void ApplyDrawingViewDisplaySettings(
+            ModelDoc2 drwModel,
+            DrawingDoc drawingDoc,
+            View? view,
+            string logTag)
+        {
+            if (view == null)
+            {
+                return;
+            }
+
+            try
+            {
+                drawingDoc.ActivateView(view.Name);
+                drwModel.ClearSelection2(true);
+                drwModel.Extension.SelectByID2(view.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+
+                int modeBefore = view.GetDisplayMode();
+                if (modeBefore != 3)
+                {
+                    view.SetDisplayMode3(false, (int)swDisplayMode_e.swFACETED_HIDDEN_GREYED, false, true);
+                }
+
+                view.ResetSketchVisibility();
+                Console.WriteLine(
+                    $"[{logTag}] 视图 {view.Name}：DisplayMode {modeBefore}->{view.GetDisplayMode()}，已 ResetSketchVisibility");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[{logTag}] 视图 {view.Name} 显示设置失败：{ex.Message}");
             }
         }
 

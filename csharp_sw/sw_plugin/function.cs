@@ -596,7 +596,7 @@ using SolidWorksAddinStudy.Services;
 
 
        
-    [SolidWorksAddinStudy.Command(1006, "打开 DWG工程图", "打开 DWG工程图", "opendwg", (int)swDocumentTypes_e.swDocDRAWING)]
+    [SolidWorksAddinStudy.Command(1006, "打开 DWG工程图", "打开 DWG工程图", "opendwg", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
     private void Opendwg()
     {
         try
@@ -619,7 +619,7 @@ using SolidWorksAddinStudy.Services;
            
             // opendwg 内会先 drw2dwg 再选择 CAD/CAXA 打开
             string? dwgRootForOpen = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out _);
-            opendwg.run(swModel, swApp, dwgRootForOpen);
+            tools.opendwg.run(swModel, swApp, dwgRootForOpen);
             UpdatePartDrawnStatusFromDrawing(swModel, dwgRootForOpen);
         }
         catch (OperationCanceledException)
@@ -2762,7 +2762,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1058, "选中视图圆弧折弯距检查", "选中视图：圆心到折弯距离须>4×板厚+圆半径，不足弹窗提示会拉孔", "check_selected_view_arc_bend_clearance", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+    [SolidWorksAddinStudy.Command(1058, "选中视图圆弧折弯距检查", "选中视图：圆心到折弯距离须>2×板厚+圆半径，不足弹窗提示会拉孔", "check_selected_view_arc_bend_clearance", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
     private void CheckSelectedViewArcBendClearance()
     {
         try

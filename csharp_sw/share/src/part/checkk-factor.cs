@@ -81,7 +81,12 @@ public class checkk_factor
             return false;
         }
 
-        // 按工艺约束：整数板厚提示改为对应 .75 规格（如 3 -> 2.75）。
+        // 按工艺约束：整数板厚提示改为对应规格（SPCC：2→1.8，3→2.75，4→3.75；其余整数→.75）。
+        if (Type4BendTable.TryGetSpccIntegerMappedTableThickness(normalized, out suggestedThicknessMm))
+        {
+            return suggestedThicknessMm > 0;
+        }
+
         suggestedThicknessMm = Math.Round(nearestInteger - 0.25, 2);
         return suggestedThicknessMm > 0;
     }
@@ -89,8 +94,10 @@ public class checkk_factor
 
     /// <param name="quiet">为 true 时不向控制台输出（供 fix_bends_kcheck 等静默判断）。</param>
     /// <param name="kCheckErrorSink">非空时追加本条折弯的 K 检查错误说明（与输出窗口文案一致）。</param>
+    /// <param name="modelForMaterial">非空时用于识别 SPCC/冷轧材料，以应用整数板厚查表映射。</param>
     public static bool Process_CustomBendAllowance(string modelname, CustomBendAllowance swCustBend, double BendRadius,
-        string FeatureName, double thickness, double angle, bool quiet = false, List<string>? kCheckErrorSink = null)
+        string FeatureName, double thickness, double angle, bool quiet = false, List<string>? kCheckErrorSink = null,
+        ModelDoc2? modelForMaterial = null)
     {
         BendAllowanceSnapshot? snap = BendAllowanceSnapshot.TryFrom(swCustBend);
         return Process_CustomBendAllowance(
@@ -101,7 +108,8 @@ public class checkk_factor
             thickness,
             angle,
             quiet,
-            kCheckErrorSink);
+            kCheckErrorSink,
+            modelForMaterial);
     }
 
     private static bool Process_CustomBendAllowance(
@@ -112,7 +120,8 @@ public class checkk_factor
         double thickness,
         double angle,
         bool quiet = false,
-        List<string>? kCheckErrorSink = null)
+        List<string>? kCheckErrorSink = null,
+        ModelDoc2? modelForMaterial = null)
     {
         void KcLog(string line)
         {
@@ -174,7 +183,9 @@ public class checkk_factor
                     BendRadius,
                     out var tableThickness,
                     out var expectDeduction,
-                    out var scaleOffTable17))
+                    out var scaleOffTable17,
+                    out var spccIntegerMap,
+                    modelForMaterial))
             {
                 Err(
                     $"k 因子错误，{modelname}+{FeatureName}，Type=4 但无法加载扣除表 (请部署 type4_deduction_table.json 与 share.dll 同目录)。");
@@ -184,7 +195,7 @@ public class checkk_factor
             if (Math.Abs(debuct_factor - expectDeduction) > tableTolMm)
             {
                 Err(
-                    $"k 因子错误，{modelname}+{FeatureName}，Type=4 折弯扣除与表不一致：最近表列板厚 {tableThickness:F2}mm 对应扣除≈{expectDeduction:F2}mm{(scaleOffTable17 ? "（板厚非表列：板厚×1.7）" : "")}，当前 {debuct_factor:F2}mm");
+                    $"k 因子错误，{modelname}+{FeatureName}，Type=4 折弯扣除与表不一致：最近表列板厚 {tableThickness:F2}mm 对应扣除≈{expectDeduction:F2}mm{FormatDeductionRuleNote(thickness, tableThickness, scaleOffTable17, spccIntegerMap)}，当前 {debuct_factor:F2}mm");
                 return true;
             }
 
@@ -204,7 +215,9 @@ public class checkk_factor
                     BendRadius,
                     out var tableThickness,
                     out var deductionUse,
-                    out var scaleOffTable17))
+                    out var scaleOffTable17,
+                    out var spccIntegerMap,
+                    modelForMaterial))
             {
                 Err(
                     $"k 因子错误，{modelname}+{FeatureName}，Type=3 但无法加载扣除表 (请部署 type4_deduction_table.json 与 share.dll 同目录)。");
@@ -215,7 +228,7 @@ public class checkk_factor
             if (Math.Abs(allow_factor - expectAllow) > tableTolMm)
             {
                 Err(
-                    $"k 因子错误，{modelname}+{FeatureName}，Type=3 补偿与公式不一致：最近表列板厚 {tableThickness:F2}mm，补偿≈2×{thickness:F2}-{deductionUse:F2}+2×{BendRadius:F2}={expectAllow:F2}mm{(scaleOffTable17 ? "（板厚非表列：扣除=板厚×1.7）" : "")}，当前 {allow_factor:F2}mm");
+                    $"k 因子错误，{modelname}+{FeatureName}，Type=3 补偿与公式不一致：最近表列板厚 {tableThickness:F2}mm，补偿≈2×{thickness:F2}-{deductionUse:F2}+2×{BendRadius:F2}={expectAllow:F2}mm{FormatDeductionRuleNote(thickness, tableThickness, scaleOffTable17, spccIntegerMap)}，当前 {allow_factor:F2}mm");
                 return true;
             }
 
@@ -249,6 +262,20 @@ public class checkk_factor
         {
             Console.WriteLine(line);
         }
+    }
+
+    private static string FormatDeductionRuleNote(
+        double partThicknessMm,
+        double tableThicknessMm,
+        bool scaleOffTable17,
+        bool spccIntegerMap)
+    {
+        if (spccIntegerMap)
+        {
+            return $"（SPCC 整数板厚 {partThicknessMm:F2}mm：查 {tableThicknessMm:F2}mm 表列）";
+        }
+
+        return scaleOffTable17 ? "（板厚非表列：板厚×1.7）" : string.Empty;
     }
 
     public static void PrintBendDebug(CustomBendAllowance swCustBend, double thickness, double bendRadius, double angle)
@@ -380,7 +407,8 @@ public class checkk_factor
             thicknessMm,
             angle,
             quiet: false,
-            kCheckErrorSink);
+            kCheckErrorSink,
+            swModel);
     }
 
 
@@ -536,7 +564,8 @@ internal static class Type4BendTable
     public const double KcheckAngle90TolDeg = 0.5;
 
     /// <summary>
-    /// 先按零件板厚取最近表列；板厚非表列且约 90°、R&lt;6 时扣除用「零件板厚×1.7」mm，否则用表列扣除 (mm)。
+    /// 先按零件板厚取最近表列；SPCC 整数板厚 2/3/4 查 1.8/2.75/3.75 表列；
+    /// 其余板厚非表列且约 90°、R&lt;6 时扣除用「零件板厚×1.7」mm，否则用表列扣除 (mm)。
     /// </summary>
     public static bool TryGetKcheckExpectedBendDeductionMm(
         double partThicknessMm,
@@ -544,14 +573,29 @@ internal static class Type4BendTable
         double bendRadiusMm,
         out double nearestTableThicknessMm,
         out double expectedDeductionMm,
-        out bool scaledOffTable17x)
+        out bool scaledOffTable17x,
+        out bool spccIntegerTableMap,
+        ModelDoc2? modelForMaterial = null)
     {
         nearestTableThicknessMm = 0;
         expectedDeductionMm = 0;
         scaledOffTable17x = false;
+        spccIntegerTableMap = false;
         if (!TryGetNearest(partThicknessMm, out nearestTableThicknessMm, out double baseDeductionMm))
         {
             return false;
+        }
+
+        if (IsSpccColdRolledMaterial(modelForMaterial)
+            && bendRadiusMm < KcheckBendRadiusLimitMm
+            && Math.Abs(angleDeg - 90.0) <= KcheckAngle90TolDeg
+            && TryGetSpccIntegerMappedTableThickness(partThicknessMm, out double mappedTableThicknessMm)
+            && TryGetDeductionForTableThickness(mappedTableThicknessMm, out double mappedDeductionMm))
+        {
+            nearestTableThicknessMm = mappedTableThicknessMm;
+            expectedDeductionMm = mappedDeductionMm;
+            spccIntegerTableMap = true;
+            return true;
         }
 
         expectedDeductionMm = DeductionMmAfterOffTable17xRule(
@@ -565,6 +609,131 @@ internal static class Type4BendTable
             && bendRadiusMm < KcheckBendRadiusLimitMm
             && Math.Abs(angleDeg - 90.0) <= KcheckAngle90TolDeg;
         return true;
+    }
+
+    /// <summary>SPCC/冷轧整数板厚 → 查表规格 (mm)：2→1.8，3→2.75，4→3.75。</summary>
+    public static bool TryGetSpccIntegerMappedTableThickness(double partThicknessMm, out double tableThicknessMm)
+    {
+        tableThicknessMm = 0;
+        double normalized = Math.Round(partThicknessMm, 2);
+        double nearestInteger = Math.Round(normalized, 0);
+        if (Math.Abs(normalized - nearestInteger) > 0.05)
+        {
+            return false;
+        }
+
+        switch ((int)Math.Round(nearestInteger))
+        {
+            case 2:
+                tableThicknessMm = 1.8;
+                return true;
+            case 3:
+                tableThicknessMm = 2.75;
+                return true;
+            case 4:
+                tableThicknessMm = 3.75;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>材料为 SPCC/SPPC/冷轧（非不锈钢）时返回 true。</summary>
+    public static bool IsSpccColdRolledMaterial(ModelDoc2? model)
+    {
+        if (model == null || model.GetType() != (int)swDocumentTypes_e.swDocPART)
+        {
+            return false;
+        }
+
+        var part = (PartDoc)model;
+        string materialProp = model.GetCustomInfoValue("", "材料")?.Trim() ?? string.Empty;
+        if (!string.IsNullOrEmpty(materialProp))
+        {
+            if (MaterialTextIsStainless(materialProp))
+            {
+                return false;
+            }
+
+            if (MaterialTextIsSpccColdRolled(materialProp))
+            {
+                return true;
+            }
+        }
+
+        string config = "Default";
+        try
+        {
+            config = model.ConfigurationManager?.ActiveConfiguration?.Name ?? "Default";
+        }
+        catch
+        {
+            // 部分 COM 状态下 ActiveConfiguration 不可用，回退 Default。
+        }
+
+        string materialDb = string.Empty;
+        string materialName = part.GetMaterialPropertyName2(config, out materialDb) ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(materialName)
+            && !string.Equals(config, "Default", StringComparison.OrdinalIgnoreCase))
+        {
+            materialName = part.GetMaterialPropertyName2("Default", out materialDb) ?? string.Empty;
+        }
+
+        string combined = $"{materialName} {materialDb}";
+        if (MaterialTextIsStainless(combined))
+        {
+            return false;
+        }
+
+        return MaterialTextIsSpccColdRolled(combined);
+    }
+
+    private static bool MaterialTextIsSpccColdRolled(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        string normalized = text.Trim().ToLowerInvariant();
+        return normalized.Contains("spcc")
+            || normalized.Contains("sppc")
+            || normalized.Contains("冷轧")
+            || normalized.Contains("cold rolled")
+            || normalized.Contains("cold-rolled");
+    }
+
+    private static bool MaterialTextIsStainless(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        string normalized = text.Trim().ToLowerInvariant();
+        return normalized.Contains("不锈钢")
+            || normalized.Contains("sus")
+            || normalized.Contains("stainless");
+    }
+
+    private static bool TryGetDeductionForTableThickness(double tableThicknessMm, out double deductionMm)
+    {
+        deductionMm = 0;
+        if (!EnsureLoaded() || _rows == null || _rows.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var row in _rows)
+        {
+            if (Math.Abs(row.Thickness - tableThicknessMm) <= ThicknessOnTableTolMm)
+            {
+                deductionMm = row.Deduction;
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static readonly object LoadLock = new();
