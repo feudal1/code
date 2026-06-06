@@ -536,6 +536,8 @@ namespace tools
         {
             if (secFace == null || firstFace == null)
                 return false;
+            if (IsFaceBelowBendDimMinArea(secFace))
+                return false;
             if (IsSameFace(secFace, firstFace))
                 return false;
             if (connectedOnNeighbor != null && IsSameFace(secFace, connectedOnNeighbor))
@@ -1305,6 +1307,8 @@ namespace tools
                 foreach (Face f in (object[])e.GetTwoAdjacentFaces())
                 {
                     if (f == cylFace) continue;
+                    if (IsFaceBelowBendDimMinArea(f))
+                        continue;
                     if (!firstLevelFaces.Contains(f))
                         firstLevelFaces.Add(f);
 

@@ -7,13 +7,13 @@ using View = SolidWorks.Interop.sldworks.View;
 namespace tools
 {
     /// <summary>
-    /// 选中工程图视图：在模型 3D 坐标中检查圆孔/圆弧圆心到折弯中心线距离是否 &gt; 4×板厚 + 圆半径。
+    /// 选中工程图视图：在模型 3D 坐标中检查圆孔/圆弧圆心到折弯中心线距离是否 &gt; 2×板厚 + 圆半径。
     /// 折弯中心线取折弯前（折叠配置）OneBend 圆柱轴线，不用平板型式草图坐标。
     /// <see cref="View.GetBendLines"/> 仅作对照日志。
     /// </summary>
     public static class selected_view_arc_bend_clearance
     {
-        const double MinClearanceThicknessFactor = 4.0;
+        const double MinClearanceThicknessFactor = 2.0;
         const double MinCircleEdgeParamSpanRad = 0.08;
         const double BendLineCoincidentTolM = 0.00005;
         const double CircleDedupeCenterTolM = 0.00035;
@@ -106,7 +106,7 @@ namespace tools
 
             Console.WriteLine(
                 $"[arc_bend_clearance] 零件「{partModel.GetTitle()}」板厚={thicknessMm:F2} mm，"
-                + $"圆心距折弯要求 > 4×板厚+圆半径（4×板厚={thicknessMm * MinClearanceThicknessFactor:F2} mm）");
+                + $"圆心距折弯要求 > 2×板厚+圆半径（2×板厚={thicknessMm * MinClearanceThicknessFactor:F2} mm）");
 
             var partDoc = (PartDoc)partModel;
             string foldedCfg = TryResolveFoldedConfigurationName(partModel);
@@ -159,7 +159,7 @@ namespace tools
 
             Console.WriteLine(
                 $"[arc_bend_clearance] 视图「{view.Name}」板厚={thicknessMm:F2} mm，"
-                + $"圆心距折弯要求 > 4×板厚+圆半径（4×板厚={thicknessMm * MinClearanceThicknessFactor:F2} mm）");
+                + $"圆心距折弯要求 > 2×板厚+圆半径（2×板厚={thicknessMm * MinClearanceThicknessFactor:F2} mm）");
 
             using (ActivateViewReferencedPartConfiguration(partModel, view))
             {
@@ -243,7 +243,7 @@ namespace tools
                 Console.WriteLine(
                     $"[arc_bend_clearance]   圆心距折弯 {centerDistMm:F2} mm{bendHint}，"
                     + $"要求 > {requiredCenterDistMm:F2} mm"
-                    + $"（4×{thicknessMm:F2}+{holeRadiusMm:F2}）");
+                    + $"（2×{thicknessMm:F2}+{holeRadiusMm:F2}）");
 
                 if (centerDistM <= requiredCenterDistM + 1e-9)
                 {
@@ -252,7 +252,7 @@ namespace tools
                         arc.RadiusM, arc.AxisModel);
                     string msg =
                         $"  · {arc.Kind} R={holeRadiusMm:F2} mm，距「{nearestBendName}」{centerDistMm:F2} mm"
-                        + $" ≤ {requiredCenterDistMm:F2} mm（4×板厚+圆R），会拉孔";
+                        + $" ≤ {requiredCenterDistMm:F2} mm（2×板厚+圆R），会拉孔";
                     if (!violationByCenter.TryGetValue(centerKey, out var prev)
                         || centerDistMm < prev.DistMm - 1e-6)
                     {
@@ -277,7 +277,7 @@ namespace tools
                 }
 
                 string msg =
-                    $"板厚 {thicknessMm:F2} mm：以下圆心到折弯距离未大于 4×板厚+圆半径，会拉孔：\n"
+                    $"板厚 {thicknessMm:F2} mm：以下圆心到折弯距离未大于 2×板厚+圆半径，会拉孔：\n"
                     + preview;
                 Console.WriteLine(msg);
                 swApp.SendMsgToUser(msg);
@@ -285,7 +285,7 @@ namespace tools
             else if (reportPass)
             {
                 swApp.SendMsgToUser(
-                    $"检查通过：{arcs.Count} 处圆孔/圆弧圆心到最近折弯均 > 4×板厚+圆半径。");
+                    $"检查通过：{arcs.Count} 处圆孔/圆弧圆心到最近折弯均 > 2×板厚+圆半径。");
             }
         }
 

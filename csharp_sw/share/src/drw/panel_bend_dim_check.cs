@@ -12,17 +12,17 @@ namespace tools
     /// </summary>
     public static class panel_bend_dim_check
     {
-        /// <summary>英文 SW 视图方向/调色板名称（见 Flat pattern 视图）。</summary>
-        const string FlatPatternOrientationEnglish = "Flat pattern";
+        /// <summary>英文 SW 默认工程图视图名前缀。</summary>
+        const string DrawingViewNameEnglish = "Drawing View";
 
-        /// <summary>中文 SW 视图方向名称。</summary>
-        const string FlatPatternOrientationChinese = "平板型式";
+        /// <summary>中文 SW 默认工程图视图名。</summary>
+        const string DrawingViewNameChinese = "工程图视图";
 
         const string PanelNameMarker = "面板";
         const string ForbiddenCalloutChar = "上";
 
         /// <summary>
-        /// 若引用零件为钣金且名称含「面板」，仅扫描平板/Flat pattern 视图中的尺寸文字；无平板视图则不检查。
+        /// 若引用零件为钣金且名称含「面板」，仅扫描名称含 Drawing View / 工程图视图的视图中的尺寸文字。
         /// </summary>
         public static bool TryGetPanelBendDimShangError(ModelDoc2 drawingModel, out string errorMessage)
         {
@@ -59,8 +59,8 @@ namespace tools
             }
 
             errorMessage =
-                $"零件「{partDisplayName}」为钣金面板件：平板/Flat pattern 视图中折弯标注不得含「{ForbiddenCalloutChar}」字（共 {offenders.Count} 处）。\n"
-                + "请检查平板视图中的折弯注解（Note）或尺寸文字，将「上」改为「下」或删除后再继续。\n"
+                $"零件「{partDisplayName}」为钣金面板件：Drawing View/工程图视图中折弯标注不得含「{ForbiddenCalloutChar}」字（共 {offenders.Count} 处）。\n"
+                + "请检查工程图视图中的折弯注解（Note）或尺寸文字，将「上」改为「下」或删除后再继续。\n"
                 + preview;
             return true;
         }
@@ -100,6 +100,276 @@ namespace tools
             {
                 // ignored
             }
+        }
+
+        /// <summary>
+        /// 钣金零件工程图：名称含 Drawing View / 工程图视图，且为平板型式视图（<see cref="View.IsFlatPatternView"/> 为 true）。
+        /// </summary>
+        public static bool TryGetSheetMetalViewCountMismatchError(ModelDoc2 drawingModel, out string errorMessage)
+        {
+            errorMessage = string.Empty;
+            if (drawingModel == null || drawingModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return false;
+            }
+
+            if (!drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refPart)
+                || refPart.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return false;
+            }
+
+            if (!PartIsSheetMetal(refPart))
+            {
+                return false;
+            }
+
+            LogSheetMetalViewCountInventory(drawingModel, refPart);
+
+            int flatPatternViewCount = CountFlatPatternDrawingViews(drawingModel);
+            int expectedFlatPatternCount = CountSheetMetalFlatPatternBodies(refPart);
+            if (flatPatternViewCount == expectedFlatPatternCount)
+            {
+                Console.WriteLine(
+                    $"[drw_sheet_metal_view_count] 平板型式 Drawing View {flatPatternViewCount} = 实体 {expectedFlatPatternCount}（通过）");
+                return false;
+            }
+
+            string partDisplayName = GetPartDisplayName(refPart);
+            errorMessage =
+                $"零件「{partDisplayName}」为钣金件：工程图平板型式视图（Drawing View/工程图视图，IsFlatPatternView）{flatPatternViewCount} 个，"
+                + $"与零件可展开钣金实体 {expectedFlatPatternCount} 个不一致。\n"
+                + "请为每个钣金实体创建对应的平板型式工程图视图后再导出 DWG。";
+            Console.WriteLine(
+                $"[drw_sheet_metal_view_count] 平板型式 Drawing View {flatPatternViewCount} ≠ 实体 {expectedFlatPatternCount}");
+            return true;
+        }
+
+        static int CountFlatPatternDrawingViews(ModelDoc2 drawingModel)
+        {
+            return CollectFlatPatternDrawingViews(drawingModel).Count;
+        }
+
+        static List<(string SheetName, View View)> CollectFlatPatternDrawingViews(ModelDoc2 drawingModel)
+        {
+            var sheetMetalViews = new List<(string SheetName, View View)>();
+            foreach ((string sheetName, View view) in EnumerateDrawingSheetViews(drawingModel))
+            {
+                if (!HasDrawingViewName(view) || !IsCountedFlatPatternDrawingView(view))
+                {
+                    continue;
+                }
+
+                sheetMetalViews.Add((sheetName, view));
+            }
+
+            return sheetMetalViews;
+        }
+
+        static void LogSheetMetalViewCountInventory(ModelDoc2 drawingModel, ModelDoc2 refPart)
+        {
+            Console.WriteLine("[drw_sheet_metal_view_count] ── 工程图视图清单（Drawing View / 工程图视图）──");
+            int drawingViewIndex = 0;
+            foreach ((string sheetName, View view) in EnumerateDrawingSheetViews(drawingModel))
+            {
+                if (!HasDrawingViewName(view))
+                {
+                    continue;
+                }
+
+                drawingViewIndex++;
+                bool isFlatPattern = TryIsFlatPatternDrawingView(view);
+                bool counted = IsCountedFlatPatternDrawingView(view);
+                Console.WriteLine(
+                    $"[drw_sheet_metal_view_count]   #{drawingViewIndex} {FormatViewTag(sheetName, view)}"
+                    + $"  方向={FormatViewOrientation(view)}"
+                    + $"  IsFlatPatternView={isFlatPattern}"
+                    + $"  纳入平板型式统计={(counted ? "是" : "否")}");
+            }
+
+            if (drawingViewIndex == 0)
+            {
+                Console.WriteLine("[drw_sheet_metal_view_count]   （未找到名称含 Drawing View / 工程图视图的视图）");
+            }
+
+            var countedViews = CollectFlatPatternDrawingViews(drawingModel);
+            if (countedViews.Count == 0)
+            {
+                Console.WriteLine("[drw_sheet_metal_view_count] 纳入平板型式统计的视图：（无）");
+            }
+            else
+            {
+                Console.WriteLine(
+                    $"[drw_sheet_metal_view_count] 纳入平板型式统计的视图共 {countedViews.Count} 个："
+                    + string.Join("、", countedViews.ConvertAll(v => FormatViewTag(v.SheetName, v.View))));
+            }
+
+            LogSheetMetalBodyInventory(refPart);
+        }
+
+        static void LogSheetMetalBodyInventory(ModelDoc2 partModel)
+        {
+            Console.WriteLine("[drw_sheet_metal_view_count] ── 零件可展开钣金实体 ──");
+            if (partModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                Console.WriteLine("[drw_sheet_metal_view_count]   （引用模型非零件）");
+                return;
+            }
+
+            var partDoc = (PartDoc)partModel;
+            object[]? bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+            if (bodies == null || bodies.Length == 0)
+            {
+                Console.WriteLine("[drw_sheet_metal_view_count]   （无 solid body）");
+                return;
+            }
+
+            int qualifiedIndex = 0;
+            for (int bi = 0; bi < bodies.Length; bi++)
+            {
+                if (bodies[bi] is not Body2 body)
+                {
+                    continue;
+                }
+
+                string bodyName = body.Name?.Trim() ?? $"Body{bi}";
+                object[]? features = body.GetFeatures() as object[];
+                Feature? lastFeature = features != null && features.Length > 0
+                    ? features[features.Length - 1] as Feature
+                    : null;
+                string lastType = lastFeature?.GetTypeName2() ?? "?";
+                bool hasSheetMetal = BodyFeatureTreeHasSheetMetal(features);
+                bool qualified = hasSheetMetal
+                                 && string.Equals(lastType, "FlatPattern", StringComparison.OrdinalIgnoreCase);
+                if (qualified)
+                {
+                    qualifiedIndex++;
+                }
+
+                Console.WriteLine(
+                    $"[drw_sheet_metal_view_count]   body[{bi}] 「{bodyName}」末特征={lastType}"
+                    + $"  含SheetMetal={hasSheetMetal}"
+                    + $"  纳入实体统计={(qualified ? "是" : "否")}");
+            }
+
+            Console.WriteLine(
+                $"[drw_sheet_metal_view_count] 纳入实体统计共 {CountSheetMetalFlatPatternBodies(partModel)} 个");
+        }
+
+        static bool BodyFeatureTreeHasSheetMetal(object[]? features)
+        {
+            if (features == null)
+            {
+                return false;
+            }
+
+            foreach (object featureObj in features)
+            {
+                if (featureObj is Feature feature
+                    && string.Equals(feature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        static string FormatViewTag(string sheetName, View view)
+        {
+            string viewName = view.Name?.Trim() ?? "?";
+            string name2 = view.GetName2()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(name2) || name2.Equals(viewName, StringComparison.Ordinal))
+            {
+                return $"「{sheetName}/{viewName}」";
+            }
+
+            return $"「{sheetName}/{viewName}」GetName2=「{name2}」";
+        }
+
+        static string FormatViewOrientation(View view)
+        {
+            try
+            {
+                return view.GetOrientationName()?.Trim() ?? "?";
+            }
+            catch
+            {
+                return "?";
+            }
+        }
+
+        /// <summary>与 <c>exportdwg2_body</c> 一致：含 SheetMetal 且末特征为 FlatPattern 的实体数。</summary>
+        static int CountSheetMetalFlatPatternBodies(ModelDoc2 partModel)
+        {
+            if (partModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return 0;
+            }
+
+            var partDoc = (PartDoc)partModel;
+            object[]? bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+            int count = 0;
+            if (bodies != null)
+            {
+                foreach (object bodyObj in bodies)
+                {
+                    if (bodyObj is not Body2 body)
+                    {
+                        continue;
+                    }
+
+                    object[]? features = body.GetFeatures() as object[];
+                    if (features == null || features.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    if (features[features.Length - 1] is not Feature lastFeature
+                        || !string.Equals(lastFeature.GetTypeName2(), "FlatPattern", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    bool hasSheetMetal = false;
+                    foreach (object featureObj in features)
+                    {
+                        if (featureObj is Feature feature
+                            && string.Equals(feature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasSheetMetal = true;
+                            break;
+                        }
+                    }
+
+                    if (hasSheetMetal)
+                    {
+                        count++;
+                    }
+                }
+            }
+
+            if (count > 0)
+            {
+                return count;
+            }
+
+            if (!PartIsSheetMetal(partModel))
+            {
+                return 0;
+            }
+
+            for (Feature? feature = (Feature?)partModel.FirstFeature();
+                 feature != null;
+                 feature = (Feature?)feature.GetNextFeature())
+            {
+                if (string.Equals(feature.GetTypeName2(), "FlatPattern", StringComparison.OrdinalIgnoreCase))
+                {
+                    count++;
+                }
+            }
+
+            return count;
         }
 
         static bool PartNameContainsPanel(ModelDoc2 partModel)
@@ -172,14 +442,49 @@ namespace tools
         static List<string> CollectDimensionsWithShangText(ModelDoc2 drawingModel)
         {
             var offenders = new List<string>();
+            var flatPatternViews = CollectPanelBendTextCheckViews(drawingModel);
+
+            if (flatPatternViews.Count == 0)
+            {
+                Console.WriteLine("[panel_bend_dim_check] 未找到含折弯注释的 Drawing View/工程图视图，跳过面板折弯文字检查");
+                return offenders;
+            }
+
+            Console.WriteLine(
+                $"[panel_bend_dim_check] 找到 {flatPatternViews.Count} 个含折弯注释的 Drawing View/工程图视图，开始检查文字");
+            foreach ((string sheetName, View view) in flatPatternViews)
+            {
+                LogFlatPatternViewAllTexts(sheetName, view);
+                CollectOffendersInView(sheetName, view, offenders);
+            }
+
+            return offenders;
+        }
+
+        static List<(string SheetName, View View)> CollectPanelBendTextCheckViews(ModelDoc2 drawingModel)
+        {
+            var views = new List<(string SheetName, View View)>();
+            foreach ((string sheetName, View view) in EnumerateDrawingSheetViews(drawingModel))
+            {
+                if (!HasDrawingViewName(view) || !HasCheckableAnnotations(view))
+                {
+                    continue;
+                }
+
+                views.Add((sheetName, view));
+            }
+
+            return views;
+        }
+
+        static IEnumerable<(string SheetName, View View)> EnumerateDrawingSheetViews(ModelDoc2 drawingModel)
+        {
             var drawingDoc = (DrawingDoc)drawingModel;
             object[]? sheets = drawingDoc.GetSheetNames() as object[];
             if (sheets == null)
             {
-                return offenders;
+                yield break;
             }
-
-            var flatPatternViews = new List<(string SheetName, View View)>();
 
             foreach (object sheetObj in sheets)
             {
@@ -204,69 +509,78 @@ namespace tools
 
                 for (int viewIndex = 0; viewIndex < views.Length; viewIndex++)
                 {
-                    if (views[viewIndex] is not View view)
+                    if (views[viewIndex] is View view && viewIndex != 0)
                     {
-                        continue;
-                    }
-
-                    // views[0] 为图纸格式
-                    if (viewIndex == 0)
-                    {
-                        continue;
-                    }
-
-                    if (IsFlatPatternDrawingView(view))
-                    {
-                        flatPatternViews.Add((sheetName, view));
+                        yield return (sheetName, view);
                     }
                 }
             }
-
-            if (flatPatternViews.Count == 0)
-            {
-                Console.WriteLine("[panel_bend_dim_check] 未找到平板/Flat pattern 视图，跳过面板折弯文字检查");
-                return offenders;
-            }
-
-            Console.WriteLine($"[panel_bend_dim_check] 找到 {flatPatternViews.Count} 个平板/Flat pattern 视图，开始检查尺寸文字");
-            foreach ((string sheetName, View view) in flatPatternViews)
-            {
-                LogFlatPatternViewAllTexts(sheetName, view);
-                CollectOffendersInView(sheetName, view, offenders);
-            }
-
-            return offenders;
         }
 
         /// <summary>
-        /// 识别工程图平板型式视图：中文「平板型式」/ 英文「Flat pattern」（调色板与 GetOrientationName 一致）。
+        /// 纳入与可展开实体比对的平板型式视图：SW 默认 Drawing View 名，且 <see cref="View.IsFlatPatternView"/> 为 true。
         /// </summary>
-        static bool IsFlatPatternDrawingView(View view)
+        static bool IsCountedFlatPatternDrawingView(View view)
+        {
+            return TryIsFlatPatternDrawingView(view);
+        }
+
+        /// <summary>平板型式 / Flat pattern 视图（<see cref="View.IsFlatPatternView"/> 或方向名）。</summary>
+        static bool TryIsFlatPatternDrawingView(View view)
         {
             try
             {
-                if (IsFlatPatternOrientationRaw(view.GetOrientationName()))
-                {
-                    return true;
-                }
+                return view.IsFlatPatternView();
+            }
+            catch
+            {
+                // 旧版 Interop 无 IsFlatPatternView 时回退方向名
+            }
 
-                string orientationKey = NormalizeFlatViewToken(view.GetOrientationName());
-                if (IsFlatPatternOrientationKey(orientationKey))
-                {
-                    return true;
-                }
+            string orientation = view.GetOrientationName()?.Trim() ?? string.Empty;
+            if (orientation.Equals("平板型式", StringComparison.Ordinal))
+            {
+                return true;
+            }
 
-                if (IsFlatPatternOrientationRaw(view.Name) || IsFlatPatternViewNameKey(NormalizeFlatViewToken(view.Name)))
-                {
-                    return true;
-                }
+            return orientation.Equals("Flat pattern", StringComparison.OrdinalIgnoreCase);
+        }
 
-                if (IsFlatPatternOrientationRaw(view.GetName2()) || IsFlatPatternViewNameKey(NormalizeFlatViewToken(view.GetName2())))
-                {
-                    return true;
-                }
-
+        static bool HasCheckableAnnotations(View view)
+        {
+            object[]? annotations = view.GetAnnotations() as object[];
+            if (annotations == null || annotations.Length == 0)
+            {
                 return false;
+            }
+
+            foreach (object annObj in annotations)
+            {
+                if (annObj is not Annotation annotation)
+                {
+                    continue;
+                }
+
+                int annType = annotation.GetType();
+                if (annType == (int)swAnnotationType_e.swDisplayDimension
+                    || annType == (int)swAnnotationType_e.swNote)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 名称含 <c>Drawing View</c> / <c>工程图视图</c>（SW 默认工程图视图命名）。
+        /// </summary>
+        static bool HasDrawingViewName(View view)
+        {
+            try
+            {
+                return NameMatchesDrawingViewToken(view.Name)
+                       || NameMatchesDrawingViewToken(view.GetName2());
             }
             catch
             {
@@ -274,7 +588,7 @@ namespace tools
             }
         }
 
-        static bool IsFlatPatternOrientationRaw(string? raw)
+        static bool NameMatchesDrawingViewToken(string? raw)
         {
             if (string.IsNullOrWhiteSpace(raw))
             {
@@ -282,60 +596,12 @@ namespace tools
             }
 
             string trimmed = raw.Trim();
-            if (trimmed.Equals(FlatPatternOrientationChinese, StringComparison.Ordinal))
+            if (trimmed.IndexOf(DrawingViewNameChinese, StringComparison.Ordinal) >= 0)
             {
                 return true;
             }
 
-            return trimmed.Equals(FlatPatternOrientationEnglish, StringComparison.OrdinalIgnoreCase);
-        }
-
-        static string NormalizeFlatViewToken(string? raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-            {
-                return string.Empty;
-            }
-
-            return raw.Trim()
-                .Replace(" ", string.Empty)
-                .Replace("-", string.Empty)
-                .Replace("_", string.Empty)
-                .ToLowerInvariant();
-        }
-
-        static bool IsFlatPatternOrientationKey(string orientationKey)
-        {
-            if (string.IsNullOrEmpty(orientationKey))
-            {
-                return false;
-            }
-
-            // 中文 SW：平板型式
-            if (orientationKey.IndexOf(FlatPatternOrientationChinese, StringComparison.Ordinal) >= 0)
-            {
-                return true;
-            }
-
-            // 英文 SW：Flat pattern（Normalize 后 flatpattern）
-            return orientationKey.IndexOf("flatpattern", StringComparison.Ordinal) >= 0;
-        }
-
-        static bool IsFlatPatternViewNameKey(string viewNameKey)
-        {
-            if (string.IsNullOrEmpty(viewNameKey))
-            {
-                return false;
-            }
-
-            if (viewNameKey.IndexOf("平板", StringComparison.Ordinal) >= 0)
-            {
-                return true;
-            }
-
-            return viewNameKey.IndexOf("flatpattern", StringComparison.Ordinal) >= 0
-                   || viewNameKey.IndexOf("flatview", StringComparison.Ordinal) >= 0
-                   || viewNameKey.IndexOf("flatpat", StringComparison.Ordinal) >= 0;
+            return trimmed.IndexOf(DrawingViewNameEnglish, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         static void LogFlatPatternViewAllTexts(string sheetName, View view)
@@ -343,7 +609,7 @@ namespace tools
             string viewName = view.Name?.Trim() ?? "?";
             string orientation = view.GetOrientationName()?.Trim() ?? "?";
             string viewTag = $"{sheetName}/{viewName}";
-            Console.WriteLine($"[panel_bend_dim_check] ── 平板视图「{viewTag}」方向={orientation} ──");
+            Console.WriteLine($"[panel_bend_dim_check] ── 工程图视图「{viewTag}」方向={orientation} ──");
 
             object[]? annotations = view.GetAnnotations() as object[];
             if (annotations == null || annotations.Length == 0)

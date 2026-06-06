@@ -144,6 +144,8 @@ namespace tools
         /// <summary>内弧—外三级实测相对 BREP 台阶距上限倍率（49.5→100.2 ≈ 2.02）。</summary>
         const double InnerArcOuterTertiaryStepRatioMax = 2.25;
         const double CrossBendStepMinDistMDefault = 0.001;
+        /// <summary>面积小于此值的面不参与折弯标注（忽略几何碎面/倒角面）。</summary>
+        const double BendDimMinFaceAreaMm2 = 5.0;
         const double CrossArcTypicalStepSecondaryAreaLoMm2 = 200;
 
         const double CrossArcTypicalStepSecondaryAreaHiMm2 = 6000;

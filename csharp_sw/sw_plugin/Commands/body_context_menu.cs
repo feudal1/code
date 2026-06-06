@@ -22,6 +22,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("copyfile");
       }
 
+      public string opendwg()
+      {
+          return ExecuteContextMenuCommand("opendwg");
+      }
+
       public string dimension_bends()
       {
           return ExecuteContextMenuCommand("dimension_bends");

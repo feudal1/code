@@ -609,6 +609,8 @@ static int ProcessBendNode(
             {
                 if (secFace == null || sourceFirst == null || !((Surface)secFace.GetSurface()).IsPlane())
                     return;
+                if (IsFaceBelowBendDimMinArea(secFace))
+                    return;
                 if (IsMixedEdgeFaceOnNeighborBend(secFace, ninetyNode))
                     return;
                 if (list.Any(x =>
