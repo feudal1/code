@@ -10,17 +10,22 @@ using View = SolidWorks.Interop.sldworks.View;
 namespace tools
 {
     /// <summary>
-    /// 工程图螺纹/孔：在零件中识别目标特征，将模型整圆边映射到视图可见边并创建直径尺寸。
+    /// 工程图螺纹/孔：在零件中识别目标特征，将整圆边映射到视图可见边并创建直径尺寸。
+    /// 默认优先从视图可见圆边反查螺纹/孔特征（<see cref="UseVisibleEdgeThreadHoleSource"/>）；
+    /// 平板型式视图亦可回退到展开配置下从特征面收集圆边。
     /// 支持选中「视图」或「零件/组件」（装配体工程图内点选零件）；首次使用请看控制台 TypeName2 列表并调整 <see cref="TargetFeatureTypeNames"/>。
     /// 装饰螺纹（CosmeticThread）通常 <c>GetFaces()</c> 为 0，圆边优先来自 <see cref="CosmeticThreadFeatureData"/> 的 <c>Edge</c>；
     /// 若定义边读不到，可在工程图中用 <c>SelectByID2(..., \"CTHREAD\", ...)</c> 选中装饰螺纹再 <c>AddDimension2</c>（与录制宏一致）。
     /// 与 <see cref="benddim"/> 一致：创建尺寸前对关联零件调用全局明细注释文字格式；面数统计与圆边收集使用 <see cref="EnumerateFeatureFaces"/>，兼容 COM 仅返回单个 <see cref="Face"/> 的情形。
     /// 孔向导类特征（如 HoleWzd）名称中含 <c>M5</c>、<c>M8x1.25</c> 等时，可在直径尺寸创建后将显示文字改为该规格串（见 <see cref="ReplaceHoleWizardDiameterTextWithThreadLabel"/>）。
     /// </summary>
-    public static class threadhol_dim
+    public static partial class threadhol_dim
     {
         /// <summary>为 true 时仅打印特征 TypeName2 统计与明细，不创建尺寸。</summary>
         public static bool OnlyPrintFeatureTypeNames = false;
+
+        /// <summary>为 true 时在标注流程末尾保存可见线与螺纹孔圆边调试图（threadhol_dim_debug.png/svg）。</summary>
+        public static bool SaveThreadHoleDebugVisualization = true;
 
         /// <summary>为 true 时，TypeName2 包含子串 "thread"（忽略大小写）的特征也视为目标（便于覆盖本地化名称）。</summary>
         public static bool MatchTypeNameContainsThread = true;
@@ -163,7 +168,12 @@ namespace tools
 
                 if (OnlyPrintFeatureTypeNames)
                 {
-                    LogTargetFeaturesThreadFaceSummary((ModelDoc2)partDoc, partDoc, view, restrictComp);
+                    var partModelDbg = (ModelDoc2)partDoc;
+                    using (ActivateViewReferencedPartConfiguration(partModelDbg, view, restrictComp))
+                    {
+                        LogTargetFeaturesThreadFaceSummary(partModelDbg, partDoc, view, restrictComp);
+                    }
+
                     Console.WriteLine("[threadhol_dim] OnlyPrintFeatureTypeNames=true，已跳过标注。需要出尺寸时请设为 false 并调整 TargetFeatureTypeNames。");
                     Console.WriteLine("[threadhol_dim] 提示：孔向导等从特征面扫整圆模型边，再映射视图可见边出直径（非 CTHREAD）；装饰螺纹定义边读不到时才用下方「CTHREAD 候选名」SelectByID2，可与录制宏第一参数对照。");
                     return;
@@ -181,51 +191,61 @@ namespace tools
                 Console.WriteLine($"[threadhol_dim] 匹配到 {candidates.Count} 个候选特征，开始收集圆边…");
 
                 var partModel = (ModelDoc2)partDoc;
-                var circleDimTargets = BuildThreadHoleCircleDimTargets(partModel, candidates);
-
-                Console.WriteLine($"[threadhol_dim] 去重后模型圆边 {circleDimTargets.Count} 条");
-
                 double textStagger = 0;
                 int ok = 0;
                 int fail = 0;
-
                 var drawingDoc = (DrawingDoc)swModel;
-                foreach (var feat in candidates)
-                {
-                    if (!IsCosmeticThreadType(feat))
-                        continue;
-                    if (TryHasUsableCosmeticThreadDefinitionCircleEdge(partModel, feat))
-                        continue;
 
-                    if (TryAddCosmeticThreadDiameterViaCthreadSelect(
-                            swModel, drawingDoc, view, partDoc, feat, restrictComp, ref textStagger))
+                List<(Edge ModelEdge, string? ThreadCalloutDisplay)> circleDimTargets;
+                bool dimFromVisibleEdgeSource = false;
+
+                if (UseVisibleEdgeThreadHoleSource)
+                {
+                    circleDimTargets = BuildThreadHoleDimTargetsFromVisibleEdges(
+                        view, partModel, candidates, restrictComp);
+                    dimFromVisibleEdgeSource = circleDimTargets.Count > 0;
+                    if (!dimFromVisibleEdgeSource)
                     {
-                        ok++;
-                    }
-                    else
-                    {
-                        fail++;
-                        Console.WriteLine($"[threadhol_dim] 装饰螺纹 CTHREAD 捷径未成功: {feat.Name}（可对照宏中 SelectByID2 全名字符串）");
+                        Console.WriteLine("[threadhol_dim] 可见圆边未匹配到螺纹/孔特征，回退特征面→可见边映射…");
                     }
                 }
-
-                foreach (var t in circleDimTargets)
+                else
                 {
-                    var vis = FindVisibleCircleEdge(view, t.ModelEdge, restrictComp);
-                    if (vis == null)
-                    {
-                        fail++;
-                        LogCircleSkip(t.ModelEdge, restrictComp != null ? "可见边中未匹配到同圆（已限定零件实例）" : "可见边中未匹配到同圆");
-                        continue;
-                    }
+                    circleDimTargets = new List<(Edge ModelEdge, string? ThreadCalloutDisplay)>();
+                }
 
-                    if (!TryAddDiameterDimension(swApp, swModel, view, t.ModelEdge, vis, t.ThreadCalloutDisplay, ref textStagger))
-                    {
-                        fail++;
-                        continue;
-                    }
+                if (dimFromVisibleEdgeSource)
+                {
+                    Console.WriteLine($"[threadhol_dim] 去重后模型圆边 {circleDimTargets.Count} 条（来源：视图可见边）");
+                    ok += DimensionThreadHoleTargets(
+                        swApp, swModel, drawingDoc, view, partDoc, partModel, candidates, restrictComp,
+                        circleDimTargets, dimFromVisibleEdgeSource: true,
+                        ref textStagger, ref fail);
 
-                    ok++;
+                    if (SaveThreadHoleDebugVisualization)
+                    {
+                        SaveThreadHoleDebugVisualizationImage(
+                            swApp, partModel, view, restrictComp, candidates, circleDimTargets);
+                    }
+                }
+                else
+                {
+                    using (ActivateViewReferencedPartConfiguration(partModel, view, restrictComp))
+                    {
+                        circleDimTargets = BuildThreadHoleCircleDimTargets(partModel, candidates);
+                        Console.WriteLine($"[threadhol_dim] 去重后模型圆边 {circleDimTargets.Count} 条（来源：特征面）");
+
+                        ok += DimensionThreadHoleTargets(
+                            swApp, swModel, drawingDoc, view, partDoc, partModel, candidates, restrictComp,
+                            circleDimTargets, dimFromVisibleEdgeSource: false,
+                            ref textStagger, ref fail);
+
+                        if (SaveThreadHoleDebugVisualization)
+                        {
+                            SaveThreadHoleDebugVisualizationImage(
+                                swApp, partModel, view, restrictComp, candidates, circleDimTargets);
+                        }
+                    }
                 }
 
                 Console.WriteLine($"[threadhol_dim] 完成：成功 {ok}，失败 {fail}。");
@@ -257,6 +277,78 @@ namespace tools
                     // ignored
                 }
             }
+        }
+
+        static int DimensionThreadHoleTargets(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            DrawingDoc drawingDoc,
+            View view,
+            PartDoc partDoc,
+            ModelDoc2 partModel,
+            List<Feature> candidates,
+            Component2? restrictComp,
+            List<(Edge ModelEdge, string? ThreadCalloutDisplay)> circleDimTargets,
+            bool dimFromVisibleEdgeSource,
+            ref double textStaggerM,
+            ref int fail)
+        {
+            int ok = 0;
+
+            if (!dimFromVisibleEdgeSource)
+            {
+                foreach (var feat in candidates)
+                {
+                    if (!IsCosmeticThreadType(feat))
+                        continue;
+                    if (TryHasUsableCosmeticThreadDefinitionCircleEdge(partModel, feat))
+                        continue;
+
+                    if (TryAddCosmeticThreadDiameterViaCthreadSelect(
+                            swModel, drawingDoc, view, partDoc, feat, restrictComp, ref textStaggerM))
+                    {
+                        ok++;
+                    }
+                    else
+                    {
+                        fail++;
+                        Console.WriteLine($"[threadhol_dim] 装饰螺纹 CTHREAD 捷径未成功: {feat.Name}（可对照宏中 SelectByID2 全名字符串）");
+                    }
+                }
+            }
+
+            foreach (var t in circleDimTargets)
+            {
+                Edge? vis = dimFromVisibleEdgeSource
+                    ? t.ModelEdge
+                    : FindVisibleCircleEdge(view, t.ModelEdge, restrictComp);
+                if (vis == null && !string.IsNullOrWhiteSpace(t.ThreadCalloutDisplay))
+                {
+                    vis = FindVisibleCircleEdgeByThreadCallout(view, t.ThreadCalloutDisplay, restrictComp);
+                    if (vis != null)
+                    {
+                        Console.WriteLine(
+                            $"[threadhol_dim] 规格 {t.ThreadCalloutDisplay} 按底孔半径在可见圆边中匹配成功");
+                    }
+                }
+
+                if (vis == null)
+                {
+                    fail++;
+                    LogCircleSkip(t.ModelEdge, "可见边中未匹配到同圆");
+                    continue;
+                }
+
+                if (!TryAddDiameterDimension(swApp, swModel, view, vis, vis, t.ThreadCalloutDisplay, ref textStaggerM))
+                {
+                    fail++;
+                    continue;
+                }
+
+                ok++;
+            }
+
+            return ok;
         }
 
         /// <summary>
@@ -1479,73 +1571,80 @@ namespace tools
 
         static Edge? FindVisibleCircleEdge(View view, Edge modelEdge, Component2? restrictToComponent)
         {
-            var mCurve = (Curve)modelEdge.GetCurve();
-            if (mCurve == null || !mCurve.IsCircle())
-                return null;
-            var mCp = (double[])mCurve.CircleParams;
-            if (mCp == null || mCp.Length < 7)
-                return null;
-            double rM = mCp[6];
-            double cxM = mCp[0], cyM = mCp[1], czM = mCp[2];
-            double radTol = Math.Max(CircleRadiusAbsTolM, rM * CircleRadiusRelTol);
-
-            var visibleComps = (object[])view.GetVisibleComponents();
-            if (visibleComps == null)
-                return null;
-
-            Edge? best = null;
-            double bestScore = double.MaxValue;
-
-            foreach (Component2 comp in visibleComps)
+            try
             {
-                if (comp == null)
-                    continue;
-                if (restrictToComponent != null && !ComponentSubtreeContains(comp, restrictToComponent))
-                    continue;
-                var visibleEdges = (object[])view.GetVisibleEntities(
-                    comp, (int)swViewEntityType_e.swViewEntityType_Edge);
-                if (visibleEdges == null)
-                    continue;
+                var mCurve = (Curve)modelEdge.GetCurve();
+                if (mCurve == null || !mCurve.IsCircle())
+                    return null;
+                var mCp = (double[])mCurve.CircleParams;
+                if (mCp == null || mCp.Length < 7)
+                    return null;
+                double rM = mCp[6];
+                double cxM = mCp[0], cyM = mCp[1], czM = mCp[2];
+                double radTol = Math.Max(CircleRadiusAbsTolM, rM * CircleRadiusRelTol);
 
-                foreach (object obj in visibleEdges)
+                var visibleComps = (object[])view.GetVisibleComponents();
+                if (visibleComps == null)
+                    return null;
+
+                Edge? best = null;
+                double bestScore = double.MaxValue;
+
+                foreach (Component2 comp in visibleComps)
                 {
-                    if (obj is not Edge visEdge)
+                    if (comp == null)
                         continue;
-                    if (ReferenceEquals(visEdge, modelEdge))
-                        return visEdge;
+                    if (restrictToComponent != null && !ComponentSubtreeContains(comp, restrictToComponent))
+                        continue;
+                    var visibleEdges = (object[])view.GetVisibleEntities(
+                        comp, (int)swViewEntityType_e.swViewEntityType_Edge);
+                    if (visibleEdges == null)
+                        continue;
 
-                    try
+                    foreach (object obj in visibleEdges)
                     {
-                        var vCurve = (Curve)visEdge.GetCurve();
-                        if (vCurve == null || !vCurve.IsCircle())
+                        if (obj is not Edge visEdge)
                             continue;
-                        var vCp = (double[])vCurve.CircleParams;
-                        if (vCp == null || vCp.Length < 7)
-                            continue;
-                        double rV = vCp[6];
-                        if (Math.Abs(rV - rM) > radTol)
-                            continue;
-                        double dx = vCp[0] - cxM;
-                        double dy = vCp[1] - cyM;
-                        double dz = vCp[2] - czM;
-                        double dCtr = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-                        if (dCtr > CircleCenterTolM)
-                            continue;
-                        double score = dCtr + Math.Abs(rV - rM);
-                        if (score < bestScore)
+                        if (ReferenceEquals(visEdge, modelEdge))
+                            return visEdge;
+
+                        try
                         {
-                            bestScore = score;
-                            best = visEdge;
+                            var vCurve = (Curve)visEdge.GetCurve();
+                            if (vCurve == null || !vCurve.IsCircle())
+                                continue;
+                            var vCp = (double[])vCurve.CircleParams;
+                            if (vCp == null || vCp.Length < 7)
+                                continue;
+                            double rV = vCp[6];
+                            if (Math.Abs(rV - rM) > radTol)
+                                continue;
+                            double dx = vCp[0] - cxM;
+                            double dy = vCp[1] - cyM;
+                            double dz = vCp[2] - czM;
+                            double dCtr = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                            if (dCtr > CircleCenterTolM)
+                                continue;
+                            double score = dCtr + Math.Abs(rV - rM);
+                            if (score < bestScore)
+                            {
+                                bestScore = score;
+                                best = visEdge;
+                            }
+                        }
+                        catch
+                        {
+                            // continue
                         }
                     }
-                    catch
-                    {
-                        // continue
-                    }
                 }
-            }
 
-            return best;
+                return best;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         static void LogCircleSkip(Edge modelEdge, string reason)
@@ -1608,7 +1707,10 @@ namespace tools
         {
             ExitDrawingSketchIfActive(swModel);
 
-            if (!TryCircleDiameterOppositePoints(modelCircleEdge, out var pA, out var pB))
+            Edge geomEdge = visibleCircleEdge ?? modelCircleEdge;
+            if (!TryCircleDiameterOppositePoints(geomEdge, out var pA, out var pB)
+                && !ReferenceEquals(geomEdge, modelCircleEdge)
+                && !TryCircleDiameterOppositePoints(modelCircleEdge, out pA, out pB))
             {
                 Console.WriteLine("[threadhol_dim] 无法取圆直径端点，跳过。");
                 return false;
