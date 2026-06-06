@@ -23,8 +23,6 @@ namespace tools
                 fix_bends_kcheck.Run(swApp, swModel);
                 // 1058 圆弧折弯距：出图前对零件模型执行一次（仅违规弹窗）
                 selected_view_arc_bend_clearance.runForPart(swApp, swModel);
-                // 折弯半径 > 0.3 mm 弹窗提示（不阻断出图）
-                check_bend_radius_newdrw.runForPart(swApp, swModel);
 
                 var partdoc = swModel;
                 string fullpath = swModel.GetPathName();
