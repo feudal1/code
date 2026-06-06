@@ -110,6 +110,11 @@ namespace tools
                   threadhol_dim.OnlyPrintFeatureTypeNames = false;
                   threadhol_dim.DimensionThreadHolesForDrawingView(swApp, view4);
                   selected_view_note_text_size.runForView(swApp, swModel, view4);
+                  if (!selected_view_bend_line_endpoint_check.runForView(swApp, swModel, view4, appendAbortHint: true))
+                  {
+                      Console.WriteLine("折弯线端点检查未通过，跳过后续保存（工程图保持打开）。");
+                      return;
+                  }
               }
         
                      var boolstatus =

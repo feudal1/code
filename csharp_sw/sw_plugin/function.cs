@@ -2762,6 +2762,38 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1060, "选中视图折弯线端点检查", "选中视图：折弯线端点须被零件可见几何线穿过，否则弹窗提示", "check_selected_view_bend_line_endpoint", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+    private void CheckSelectedViewBendLineEndpoint()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开工程图文档");
+                return;
+            }
+
+            selected_view_bend_line_endpoint_check.run(swApp, swModel);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"选中视图折弯线端点检查失败：{ex.Message}");
+            swApp?.SendMsgToUser($"选中视图折弯线端点检查失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1058, "选中视图圆弧折弯距检查", "选中视图：圆心到折弯距离须>2×板厚+圆半径，不足弹窗提示会拉孔", "check_selected_view_arc_bend_clearance", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
     private void CheckSelectedViewArcBendClearance()
     {
@@ -2794,7 +2826,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1023, "选中视图折弯注释字号", "仅修改选中视图中带上/下折弯注释的字号（3.5mm×图纸比例×3）", "set_selected_view_bend_note_size", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1023, "选中视图折弯注释字号", "仅修改选中视图中带上/下折弯注释的字号（3.5mm×图纸比例×3，上限3.5mm）", "set_selected_view_bend_note_size", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
     private void SetSelectedViewNoteSize()
     {
         try
