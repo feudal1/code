@@ -1666,13 +1666,7 @@ namespace tools
                     }
 
                     Component2 component = (Component2)compObj;
-                    string componentName = NormalizeComponentLeafNameForBomMatch(component.Name2);
-                    
-                    // 存储到字典中（如果已存在，保留第一个）
-                    if (!componentMap.ContainsKey(componentName))
-                    {
-                        componentMap[componentName] = component;
-                    }
+                    RegisterComponentForBomMap(componentMap, component);
                 }
                 Console.WriteLine($"组件索引构建完成，共 {componentMap.Count} 个唯一组件，耗时: {stopwatch.ElapsedMilliseconds}ms");
 
@@ -1829,12 +1823,12 @@ namespace tools
                                     continue;
                                 }
 
-                                // 钣金/方管专项：必须能打开零件并写入类别；否则行留在表里无「类别」、专项筛选也未执行，会混入 Excel。
-                                if ((filterSheetMetal || filterTube)
+                                // 钣金/方管/零件出图状态：必须能打开零件并写入类别；装配体无板厚且会与同名零件冲突，须排除。
+                                if ((filterSheetMetal || filterTube || filterPart)
                                     && (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART))
                                 {
                                     bool deleted = swTableAnnotation.DeleteRow2(i, false);
-                                    Console.WriteLine($"删除专项BOM非零件或未加载行: row={i}, part={partname}, docNull={partDoc == null}, docType={rowDocType}, result={deleted}");
+                                    Console.WriteLine($"删除非零件或未加载行: row={i}, part={partname}, docNull={partDoc == null}, docType={rowDocType}, result={deleted}");
                                     currentRowCount--;
                                     i--;
                                     continue;
@@ -2610,11 +2604,7 @@ namespace tools
                     continue;
                 }
 
-                string componentName = NormalizeComponentLeafNameForBomMatch(component.Name2);
-                if (!string.IsNullOrEmpty(componentName) && !componentMap.ContainsKey(componentName))
-                {
-                    componentMap[componentName] = component;
-                }
+                RegisterComponentForBomMap(componentMap, component);
             }
 
             return componentMap;
@@ -4172,6 +4162,30 @@ namespace tools
             TryResolveLightweightComponentForBomFilter(component);
             ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
             return doc?.GetType() == (int)swDocumentTypes_e.swDocPART;
+        }
+
+        /// <summary>
+        /// 装配体组件名 ↔ BOM 零件名列：同名 .sldasm 与 .sldprt 并存时优先登记零件，避免出图状态/K 因子误打开装配体（无板厚）。
+        /// </summary>
+        private static void RegisterComponentForBomMap(Dictionary<string, Component2> componentMap, Component2 component)
+        {
+            string componentName = NormalizeComponentLeafNameForBomMatch(component.Name2);
+            if (string.IsNullOrEmpty(componentName))
+            {
+                return;
+            }
+
+            if (!componentMap.TryGetValue(componentName, out Component2? existing))
+            {
+                componentMap[componentName] = component;
+                return;
+            }
+
+            if (IsComponentPart(component, resolveLightweight: false)
+                && !IsComponentPart(existing, resolveLightweight: false))
+            {
+                componentMap[componentName] = component;
+            }
         }
 
         private static void TryRegisterBomPartExportFromComponent(
@@ -7502,15 +7516,30 @@ namespace tools
                     continue;
                 }
 
+                string? fallbackPath = null;
                 foreach (BomPartExportInfo info in bomPartsForExport.Values)
                 {
-                    if (info != null
-                        && string.Equals(info.PartName, row.PartName, StringComparison.OrdinalIgnoreCase)
-                        && !string.IsNullOrWhiteSpace(info.PartPath))
+                    if (info == null
+                        || !string.Equals(info.PartName, row.PartName, StringComparison.OrdinalIgnoreCase)
+                        || string.IsNullOrWhiteSpace(info.PartPath))
                     {
-                        row.PartPath = info.PartPath.Trim();
+                        continue;
+                    }
+
+                    string path = info.PartPath.Trim();
+                    if (path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        row.PartPath = path;
+                        fallbackPath = null;
                         break;
                     }
+
+                    fallbackPath ??= path;
+                }
+
+                if (string.IsNullOrWhiteSpace(row.PartPath) && !string.IsNullOrWhiteSpace(fallbackPath))
+                {
+                    row.PartPath = fallbackPath;
                 }
             }
         }
