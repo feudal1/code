@@ -162,6 +162,14 @@ namespace SolidWorksAddinStudy
         [JsonProperty("mateAnnotationSnapshotUpdatedAt", NullValueHandling = NullValueHandling.Ignore)]
         public long? MateAnnotationSnapshotUpdatedAt { get; set; }
 
+        /// <summary>BOM 导出历史行（<c>read_bom_export_history_latest</c>）。</summary>
+        [JsonProperty("bomExportHistoryEntries", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeBomExportHistoryEntry>? BomExportHistoryEntries { get; set; }
+
+        /// <summary>BOM 导出历史 JSON 的 updatedAt（毫秒）。</summary>
+        [JsonProperty("bomExportHistoryUpdatedAt", NullValueHandling = NullValueHandling.Ignore)]
+        public long? BomExportHistoryUpdatedAt { get; set; }
+
         [JsonProperty("tools", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeMcpToolInfo>? Tools { get; set; }
 
@@ -275,6 +283,27 @@ namespace SolidWorksAddinStudy
         public int PointCount { get; set; }
     }
 
+    internal sealed class BridgeBomExportHistoryEntry
+    {
+        [JsonProperty("id")]
+        public string Id { get; set; } = "";
+
+        [JsonProperty("exportedAt")]
+        public long ExportedAt { get; set; }
+
+        [JsonProperty("assemblyPath")]
+        public string AssemblyPath { get; set; } = "";
+
+        [JsonProperty("exportType")]
+        public string ExportType { get; set; } = "";
+
+        [JsonProperty("excelPath")]
+        public string ExcelPath { get; set; } = "";
+
+        [JsonProperty("success")]
+        public bool Success { get; set; } = true;
+    }
+
     internal sealed class BridgeRegisteredMateRow
     {
         [JsonProperty("mateName")]
@@ -377,6 +406,11 @@ namespace SolidWorksAddinStudy
                 return ReadMateAnnotationsLatestBridge();
             }
 
+            if (string.Equals(rawAction, "read_bom_export_history_latest", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadBomExportHistoryLatestBridge();
+            }
+
             return RunOnMainThread(() => HandleBridgeRequestCore(request));
         }
 
@@ -425,6 +459,37 @@ namespace SolidWorksAddinStudy
             }
 
             return BuildMateAnnotationBridgeResponse(snapshot);
+        }
+
+        /// <summary>
+        /// 仅读取 %AppData%\SolidWorksAddinStudy\bom_export_history_latest.json，不访问 SolidWorks。
+        /// </summary>
+        private static BridgeResponse ReadBomExportHistoryLatestBridge()
+        {
+            if (!BomExportHistoryPublisher.TryReadLatest(out BomExportHistoryFileDto dto))
+            {
+                return BridgeResponse.Fail("尚无 BOM 导出历史，请先在 SolidWorks 中执行导出 BOM 命令。");
+            }
+
+            List<BridgeBomExportHistoryEntry> rows = (dto.Entries ?? new List<BomExportHistoryEntryDto>())
+                .Select(e => new BridgeBomExportHistoryEntry
+                {
+                    Id = e.Id ?? "",
+                    ExportedAt = e.ExportedAt,
+                    AssemblyPath = e.AssemblyPath ?? "",
+                    ExportType = e.ExportType ?? "",
+                    ExcelPath = e.ExcelPath ?? "",
+                    Success = e.Success
+                })
+                .ToList();
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = "ok",
+                BomExportHistoryEntries = rows,
+                BomExportHistoryUpdatedAt = dto.UpdatedAt
+            };
         }
 
         private static BridgeResponse BuildMateAnnotationBridgeResponse(AssemblyMateAnnotationSnapshot snapshot)
@@ -893,6 +958,8 @@ namespace SolidWorksAddinStudy
                     return ReadPartDrawingStatusLatestBridge();
                 case "read_mate_annotations_latest":
                     return ReadMateAnnotationsLatestBridge();
+                case "read_bom_export_history_latest":
+                    return ReadBomExportHistoryLatestBridge();
                 case "select_part_drawing_row":
                     return SelectPartDrawingRowBridge(request);
                 case "list_tools":
@@ -1013,6 +1080,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "read_mate_annotations_latest", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadMateAnnotationsLatestBridge();
+            }
+
+            if (string.Equals(actionName, "read_bom_export_history_latest", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadBomExportHistoryLatestBridge();
             }
 
             if (string.Equals(actionName, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase))

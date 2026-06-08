@@ -70,14 +70,23 @@ public class checkk_factor
         }
     }
 
-    private static bool TryGetPoint75ThicknessSuggestion(double thicknessMm, out double suggestedThicknessMm)
+    private static bool TryGetPoint75ThicknessSuggestion(
+        double thicknessMm,
+        ModelDoc2? modelForMaterial,
+        out double suggestedThicknessMm)
     {
+        suggestedThicknessMm = 0;
+        // 仅 SPCC/冷轧铁料提示改 .75 规格；不锈钢等保持整数板厚（如 3.0→扣除 5.2）。
+        if (!Type4BendTable.IsSpccColdRolledMaterial(modelForMaterial))
+        {
+            return false;
+        }
+
         // 按 0.01mm 精度处理，避免浮点误差导致的误报。
         double normalized = Math.Round(thicknessMm, 2);
         double nearestInteger = Math.Round(normalized, 0);
         if (Math.Abs(normalized - nearestInteger) > 0.05)
         {
-            suggestedThicknessMm = 0;
             return false;
         }
 
@@ -195,10 +204,11 @@ public class checkk_factor
             if (Math.Abs(debuct_factor - expectDeduction) > tableTolMm)
             {
                 Err(
-                    $"k 因子错误，{modelname}+{FeatureName}，Type=4 折弯扣除与表不一致：最近表列板厚 {tableThickness:F2}mm 对应扣除≈{expectDeduction:F2}mm{FormatDeductionRuleNote(thickness, tableThickness, scaleOffTable17, spccIntegerMap)}，当前 {debuct_factor:F2}mm");
+                    $"k 因子错误，{modelname}+{FeatureName}，Type=4 折弯扣除与表不一致：最近表列板厚 {tableThickness:F2}mm 对应扣除≈{expectDeduction:F2}mm{FormatDeductionRuleNote(thickness, tableThickness, scaleOffTable17, spccIntegerMap)}（{Type4BendTable.DescribeMaterialForKcheck(modelForMaterial)}），当前 {debuct_factor:F2}mm");
                 return true;
             }
 
+            KcDetailLog(quiet, "      材料识别       = " + Type4BendTable.DescribeMaterialForKcheck(modelForMaterial));
             KcDetailLog(quiet, "      扣除(期望)   = " + expectDeduction);
             KcLog($"k因子正确,{modelname}+{FeatureName}");
             return false;
@@ -287,31 +297,27 @@ public class checkk_factor
             return;
         }
 
-        PrintBendDebug(snap.Value, thickness, bendRadius, angle);
+        PrintBendDebug(snap.Value, thickness, bendRadius, angle, useDefaultBendAllowance: false);
     }
 
-    private static void PrintBendDebug(BendAllowanceSnapshot snap, double thickness, double bendRadius, double angle)
+    private static void PrintBendDebug(
+        BendAllowanceSnapshot snap,
+        double thickness,
+        double bendRadius,
+        double angle,
+        bool useDefaultBendAllowance)
     {
         Console.WriteLine("      BendAllowance    = " + snap.BendAllowanceMm + " mm");
         Console.WriteLine("      BendDeduction    = " + snap.BendDeductionMm + " mm");
         Console.WriteLine("      BendTableFile    = " + snap.BendTableFile);
         Console.WriteLine("      KFactor          = " + snap.KFactor);
         Console.WriteLine("      Type             = " + snap.Type);
+        Console.WriteLine("      UseDefault       = " + useDefaultBendAllowance);
         Console.WriteLine("      thickness            = " + thickness);
         Console.WriteLine("      Radius = " + bendRadius + " mm");
         Console.WriteLine("      angle = " + angle + "°");
     }
   
-    private const double BendRadiusLimitMm = 6.0;
-    private const double Angle90TolDeg = 0.5;
-
-    private static bool PreferPerBendKcheckOverSheetMetalDefault(
-        bool useDefaultBendAllowance,
-        double angleDeg,
-        double bendRadiusMm) =>
-        useDefaultBendAllowance
-        && (bendRadiusMm >= BendRadiusLimitMm || Math.Abs(angleDeg - 90.0) > Angle90TolDeg);
-
     private static bool TryGetBodySheetMetalInfo(
         Body2 body,
         out double thicknessMm,
@@ -364,7 +370,7 @@ public class checkk_factor
     }
 
     /// <summary>
-    /// 检查单处折弯；使用钣金默认且约 90°、R&lt;6 时按该 body 的 SheetMetal 默认系数与 body 板厚校验（与 fix_bends_kcheck 一致）。
+    /// 检查单处折弯；始终从 OneBend 读取折弯系数（与 fix_bends_kcheck 探测一致），避免误读 body SheetMetal 默认而漏掉自定义 4.6 等。
     /// </summary>
     public static bool Process_OneBend(
         ModelDoc2 swModel,
@@ -378,25 +384,13 @@ public class checkk_factor
         double angle = Math.Round(swOneBend.BendAngle * 180.0 / Math.PI, 2);
         double bendRadiusMm = swOneBend.BendRadius * 1000.0;
         bool useDefault = swOneBend.UseDefaultBendAllowance;
-
-        CustomBendAllowance? swCustBend;
-        if (useDefault
-            && bodySheetMetalFeature != null
-            && !PreferPerBendKcheckOverSheetMetalDefault(useDefault, angle, bendRadiusMm)
-            && bodySheetMetalFeature.GetDefinition() is SheetMetalFeatureData smData)
-        {
-            swCustBend = smData.GetCustomBendAllowance();
-        }
-        else
-        {
-            swCustBend = swOneBend.GetCustomBendAllowance();
-        }
+        CustomBendAllowance? swCustBend = swOneBend.GetCustomBendAllowance();
 
         BendAllowanceSnapshot? snap = BendAllowanceSnapshot.TryFrom(swCustBend);
         Console.WriteLine("    +" + featureNameLog);
         if (snap != null)
         {
-            PrintBendDebug(snap.Value, thicknessMm, bendRadiusMm, angle);
+            PrintBendDebug(snap.Value, thicknessMm, bendRadiusMm, angle, useDefault);
         }
 
         return Process_CustomBendAllowance(
@@ -437,6 +431,7 @@ public class checkk_factor
         bool hasSheetMetalBody = false;
         int bendCount = 0;
         int errorCount = 0;
+        bool materialKcheckLogged = false;
         var seenBendKeys = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (object bodyObject in bodyObjects)
@@ -454,7 +449,13 @@ public class checkk_factor
             hasSheetMetalBody = true;
             result.IsSheetMetal = true;
 
-            if (TryGetPoint75ThicknessSuggestion(thicknessMm, out double suggestedThickness))
+            if (!materialKcheckLogged)
+            {
+                Console.WriteLine("K因子检查材料识别：" + Type4BendTable.DescribeMaterialForKcheck(swModel));
+                materialKcheckLogged = true;
+            }
+
+            if (TryGetPoint75ThicknessSuggestion(thicknessMm, swModel, out double suggestedThickness))
             {
                 string reminder =
                     $"板厚提醒：{modelName}+{body.Name} 当前板厚 {Math.Round(thicknessMm, 2)}mm 为整数，建议改为对应 .75 板厚（建议 {suggestedThickness:F2}mm）。";
@@ -554,6 +555,101 @@ public class checkk_factor
 /// <summary>Type=4 板厚→扣除 (mm)，来自 type4_deduction_table.json；未命中时取最近板厚。</summary>
 internal static class Type4BendTable
 {
+    internal enum MaterialKcheckKind
+    {
+        Unknown,
+        SpccColdRolled,
+        Stainless,
+    }
+
+    internal readonly struct MaterialKcheckInfo
+    {
+        public MaterialKcheckInfo(
+            string customMaterialProp,
+            string swMaterialName,
+            MaterialKcheckKind kind)
+        {
+            CustomMaterialProp = customMaterialProp;
+            SwMaterialName = swMaterialName;
+            Kind = kind;
+        }
+
+        public string CustomMaterialProp { get; }
+        public string SwMaterialName { get; }
+        public MaterialKcheckKind Kind { get; }
+    }
+
+    /// <summary>读取 K 检查用的材料来源与判定（自定义属性「材料」优先，其次 SW 材料库）。</summary>
+    public static MaterialKcheckInfo GetMaterialKcheckInfo(ModelDoc2? model)
+    {
+        if (model == null || model.GetType() != (int)swDocumentTypes_e.swDocPART)
+        {
+            return new MaterialKcheckInfo(string.Empty, string.Empty, MaterialKcheckKind.Unknown);
+        }
+
+        var part = (PartDoc)model;
+        string materialProp = model.GetCustomInfoValue("", "材料")?.Trim() ?? string.Empty;
+        if (!string.IsNullOrEmpty(materialProp))
+        {
+            if (MaterialTextIsStainless(materialProp))
+            {
+                return new MaterialKcheckInfo(materialProp, string.Empty, MaterialKcheckKind.Stainless);
+            }
+
+            if (MaterialTextIsSpccColdRolled(materialProp))
+            {
+                return new MaterialKcheckInfo(materialProp, string.Empty, MaterialKcheckKind.SpccColdRolled);
+            }
+        }
+
+        string config = "Default";
+        try
+        {
+            config = model.ConfigurationManager?.ActiveConfiguration?.Name ?? "Default";
+        }
+        catch
+        {
+            // 部分 COM 状态下 ActiveConfiguration 不可用，回退 Default。
+        }
+
+        string materialDb = string.Empty;
+        string materialName = part.GetMaterialPropertyName2(config, out materialDb) ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(materialName)
+            && !string.Equals(config, "Default", StringComparison.OrdinalIgnoreCase))
+        {
+            materialName = part.GetMaterialPropertyName2("Default", out materialDb) ?? string.Empty;
+        }
+
+        string swCombined = string.IsNullOrWhiteSpace(materialDb)
+            ? materialName
+            : $"{materialName} ({materialDb})";
+        if (MaterialTextIsStainless($"{materialName} {materialDb}"))
+        {
+            return new MaterialKcheckInfo(materialProp, swCombined, MaterialKcheckKind.Stainless);
+        }
+
+        if (MaterialTextIsSpccColdRolled($"{materialName} {materialDb}"))
+        {
+            return new MaterialKcheckInfo(materialProp, swCombined, MaterialKcheckKind.SpccColdRolled);
+        }
+
+        return new MaterialKcheckInfo(materialProp, swCombined, MaterialKcheckKind.Unknown);
+    }
+
+    public static string DescribeMaterialForKcheck(ModelDoc2? model)
+    {
+        MaterialKcheckInfo info = GetMaterialKcheckInfo(model);
+        string customText = string.IsNullOrEmpty(info.CustomMaterialProp) ? "(空)" : info.CustomMaterialProp;
+        string swText = string.IsNullOrEmpty(info.SwMaterialName) ? "(空)" : info.SwMaterialName;
+        string kindText = info.Kind switch
+        {
+            MaterialKcheckKind.SpccColdRolled => "SPCC/冷轧铁",
+            MaterialKcheckKind.Stainless => "不锈钢",
+            _ => "未识别",
+        };
+        return $"自定义属性「材料」={customText}，SW材料={swText}，判定={kindText}";
+    }
+
     /// <summary>与表列板厚视为一致的最大偏差 (mm)。</summary>
     public const double ThicknessOnTableTolMm = 0.05;
 
@@ -639,54 +735,8 @@ internal static class Type4BendTable
     }
 
     /// <summary>材料为 SPCC/SPPC/冷轧（非不锈钢）时返回 true。</summary>
-    public static bool IsSpccColdRolledMaterial(ModelDoc2? model)
-    {
-        if (model == null || model.GetType() != (int)swDocumentTypes_e.swDocPART)
-        {
-            return false;
-        }
-
-        var part = (PartDoc)model;
-        string materialProp = model.GetCustomInfoValue("", "材料")?.Trim() ?? string.Empty;
-        if (!string.IsNullOrEmpty(materialProp))
-        {
-            if (MaterialTextIsStainless(materialProp))
-            {
-                return false;
-            }
-
-            if (MaterialTextIsSpccColdRolled(materialProp))
-            {
-                return true;
-            }
-        }
-
-        string config = "Default";
-        try
-        {
-            config = model.ConfigurationManager?.ActiveConfiguration?.Name ?? "Default";
-        }
-        catch
-        {
-            // 部分 COM 状态下 ActiveConfiguration 不可用，回退 Default。
-        }
-
-        string materialDb = string.Empty;
-        string materialName = part.GetMaterialPropertyName2(config, out materialDb) ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(materialName)
-            && !string.Equals(config, "Default", StringComparison.OrdinalIgnoreCase))
-        {
-            materialName = part.GetMaterialPropertyName2("Default", out materialDb) ?? string.Empty;
-        }
-
-        string combined = $"{materialName} {materialDb}";
-        if (MaterialTextIsStainless(combined))
-        {
-            return false;
-        }
-
-        return MaterialTextIsSpccColdRolled(combined);
-    }
+    public static bool IsSpccColdRolledMaterial(ModelDoc2? model) =>
+        GetMaterialKcheckInfo(model).Kind == MaterialKcheckKind.SpccColdRolled;
 
     private static bool MaterialTextIsSpccColdRolled(string text)
     {

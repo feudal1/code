@@ -1,50 +1,47 @@
 {
-  "CreatedAt": "2026-06-08T09:02:32.0862878+08:00",
+  "CreatedAt": "2026-06-08T13:31:41.5443804+08:00",
   "NodeCount": 2,
   "EdgeCount": 1,
   "Nodes": [
     {
       "index": 0,
       "featureName": "边线折弯1",
-      "mainCylinderAreaMm2": 8231.3654514869286,
+      "mainCylinderAreaMm2": 5772.6765009712526,
       "innerRadiusMm": 0.5,
-      "outerRadiusMm": 4.25,
+      "outerRadiusMm": 3.5,
       "firstLevelFaceAreasMm2": [
-        75555.804,
-        80409.692,
-        75555.804,
-        80409.692
+        294496.666,
+        27814.27,
+        294496.666,
+        27814.27
       ],
       "outerPlaneSecondaryFaceAreasMm2": [
-        80409.692,
-        999.375,
-        993.858,
-        867.938,
-        862.5,
-        300.079,
-        300.0
+        8891.983,
+        3120.0,
+        360.0,
+        160.5,
+        100.5
       ]
     },
     {
       "index": 1,
       "featureName": "边线折弯2",
-      "mainCylinderAreaMm2": 8231.3654514869559,
+      "mainCylinderAreaMm2": 437.13392030042081,
       "innerRadiusMm": 0.5,
-      "outerRadiusMm": 4.25,
+      "outerRadiusMm": 3.5,
       "firstLevelFaceAreasMm2": [
-        75555.804,
-        80409.692,
-        75555.804,
-        80409.692
+        8891.983,
+        294496.666,
+        8891.983,
+        294496.666
       ],
       "outerPlaneSecondaryFaceAreasMm2": [
-        80409.692,
-        999.375,
-        993.858,
-        867.938,
-        862.5,
-        300.079,
-        300.0
+        27814.27,
+        1210.451,
+        510.146,
+        360.0,
+        160.5,
+        100.5
       ]
     }
   ],
@@ -54,8 +51,8 @@
       "nodeB": 1,
       "featureNameA": "边线折弯1",
       "featureNameB": "边线折弯2",
-      "connectedFaceAAreaMm2": 75555.804,
-      "connectedFaceBAreaMm2": 75555.804
+      "connectedFaceAAreaMm2": 294496.666,
+      "connectedFaceBAreaMm2": 294496.666
     }
   ]
 }
