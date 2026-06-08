@@ -162,6 +162,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("mateAnnotationSnapshotUpdatedAt", NullValueHandling = NullValueHandling.Ignore)]
         public long? MateAnnotationSnapshotUpdatedAt { get; set; }
 
+        /// <summary>装配体各零件点云（<c>sample_assembly_mate_point_cloud_preview</c>）。</summary>
+        [JsonProperty("assemblyComponentPointClouds", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeAssemblyComponentPointCloudRow>? AssemblyComponentPointClouds { get; set; }
+
         /// <summary>BOM 导出历史行（<c>read_bom_export_history_latest</c>）。</summary>
         [JsonProperty("bomExportHistoryEntries", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeBomExportHistoryEntry>? BomExportHistoryEntries { get; set; }
@@ -281,6 +285,24 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("pointCount")]
         public int PointCount { get; set; }
+
+        [JsonProperty("points")]
+        public List<double[]> Points { get; set; } = new List<double[]>();
+    }
+
+    internal sealed class BridgeAssemblyComponentPointCloudRow
+    {
+        [JsonProperty("componentName")]
+        public string ComponentName { get; set; } = "";
+
+        [JsonProperty("componentPath")]
+        public string ComponentPath { get; set; } = "";
+
+        [JsonProperty("points")]
+        public List<double[]> Points { get; set; } = new List<double[]>();
+
+        [JsonProperty("isAnnotated")]
+        public bool IsAnnotated { get; set; }
     }
 
     internal sealed class BridgeBomExportHistoryEntry
@@ -406,6 +428,11 @@ namespace SolidWorksAddinStudy
                 return ReadMateAnnotationsLatestBridge();
             }
 
+            if (string.Equals(rawAction, "sample_assembly_mate_point_cloud_preview", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => SampleAssemblyMatePointCloudPreviewBridge());
+            }
+
             if (string.Equals(rawAction, "read_bom_export_history_latest", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadBomExportHistoryLatestBridge();
@@ -461,6 +488,73 @@ namespace SolidWorksAddinStudy
             return BuildMateAnnotationBridgeResponse(snapshot);
         }
 
+        private static BridgeResponse SampleAssemblyMatePointCloudPreviewBridge()
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            ModelDoc2? doc = app.ActiveDoc as ModelDoc2;
+            if (doc == null)
+            {
+                return BridgeResponse.Fail("没有打开的活动文档");
+            }
+
+            if (doc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("请在装配体窗口中刷新点云预览");
+            }
+
+            string asmPath = doc.GetPathName()?.Trim() ?? string.Empty;
+            AssemblyMateAnnotationSnapshot snapshot = new AssemblyMateAnnotationSnapshot();
+            if (!string.IsNullOrEmpty(asmPath))
+            {
+                MateAnnotationPublisher.TryReadForAssembly(asmPath, out snapshot);
+            }
+
+            if (snapshot.Mates == null || snapshot.Mates.Count == 0)
+            {
+                MateAnnotationPublisher.TryReadLatest(out snapshot);
+            }
+
+            AssemblyPointCloudSampler.CollectAnnotatedComponentKeys(
+                snapshot,
+                out HashSet<string> annotatedPaths,
+                out HashSet<string> annotatedNames);
+
+            List<AssemblyComponentPointCloud> clouds = AssemblyPointCloudSampler.SampleActiveAssembly(
+                app,
+                doc,
+                annotatedPaths,
+                annotatedNames,
+                out string? sampleError);
+
+            if (clouds.Count == 0)
+            {
+                return BridgeResponse.Fail(sampleError ?? "未能采样装配体点云");
+            }
+
+            List<BridgeAssemblyComponentPointCloudRow> rows = clouds
+                .Select(c => new BridgeAssemblyComponentPointCloudRow
+                {
+                    ComponentName = c.ComponentName ?? "",
+                    ComponentPath = c.ComponentPath ?? "",
+                    Points = c.Points ?? new List<double[]>(),
+                    IsAnnotated = c.IsAnnotated
+                })
+                .ToList();
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = "ok",
+                AssemblyPath = asmPath,
+                AssemblyComponentPointClouds = rows
+            };
+        }
+
         /// <summary>
         /// 仅读取 %AppData%\SolidWorksAddinStudy\bom_export_history_latest.json，不访问 SolidWorks。
         /// </summary>
@@ -514,7 +608,8 @@ namespace SolidWorksAddinStudy
                         FaceType = e.FaceType ?? "",
                         WlLabel = e.WlLabel ?? "",
                         Area = e.Area,
-                        PointCount = e.Points?.Count ?? 0
+                        PointCount = e.Points?.Count ?? 0,
+                        Points = e.Points ?? new List<double[]>()
                     }).ToList() ?? new List<BridgeRegisteredMateEntityRow>()
                 })
                 .ToList();
@@ -958,6 +1053,8 @@ namespace SolidWorksAddinStudy
                     return ReadPartDrawingStatusLatestBridge();
                 case "read_mate_annotations_latest":
                     return ReadMateAnnotationsLatestBridge();
+                case "sample_assembly_mate_point_cloud_preview":
+                    return SampleAssemblyMatePointCloudPreviewBridge();
                 case "read_bom_export_history_latest":
                     return ReadBomExportHistoryLatestBridge();
                 case "select_part_drawing_row":
