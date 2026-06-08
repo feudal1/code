@@ -749,6 +749,68 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1062, "重建配合", "按 AppData 配合标注：点云/路径找零件、WL 拓扑找面，重新 AddMate（可先删配合、改零件名）", "restore_mate_annotations", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void RestoreMateAnnotationsCommand()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2? swModel = swApp.ActiveDoc as ModelDoc2;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开装配体文档");
+                return;
+            }
+
+            string asmPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(asmPath))
+            {
+                swApp.SendMsgToUser("装配体尚未保存，请先保存后再重建配合");
+                return;
+            }
+
+            if (!MateAnnotationPublisher.TryReadForAssembly(asmPath, out AssemblyMateAnnotationSnapshot snapshot))
+            {
+                swApp.SendMsgToUser($"未找到本装配体的配合标注，请先执行「标注配合」：\n{asmPath}");
+                return;
+            }
+
+            MateRestoreSummary restoreSummary = MateAnnotationRestorer.RestoreForAssembly(
+                swApp,
+                swModel,
+                snapshot,
+                mateNamesFilter: null,
+                out string? restoreError);
+
+            string text = MateAnnotationRestorer.FormatSummary(restoreSummary);
+            Debug.WriteLine(text);
+            Console.WriteLine(text);
+
+            if (!string.IsNullOrWhiteSpace(restoreError) && restoreSummary.Attempted == 0)
+            {
+                swApp.SendMsgToUser(restoreError);
+                return;
+            }
+
+            swApp.SendMsgToUser(text);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"重建配合失败：{ex.Message}");
+            swApp?.SendMsgToUser($"重建配合失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1056, "获取选中配合信息", "装配体中选中零件或子装配体：采集相关 Mate 配合（类型、距离/角度、对齐、实体、报错等）并输出 JSON", "get_selected_mate_info", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void GetSelectedAssemblyInfoCommand()
     {
