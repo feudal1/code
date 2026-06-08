@@ -2309,6 +2309,7 @@ namespace tools
                 // 只在需要时启动 Excel 文件
                 if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
                 {
+                    BomExportHistoryPublisher.RecordExport(fullPath, exportType, excelpath);
                     ProcessStartInfo startInfo = new ProcessStartInfo(excelpath)
                     {
                         UseShellExecute = true
@@ -3557,6 +3558,7 @@ namespace tools
 
             if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
             {
+                BomExportHistoryPublisher.RecordExport(fullPath, "喷漆", excelpath);
                 Process.Start(new ProcessStartInfo(excelpath) { UseShellExecute = true });
             }
 
@@ -3813,6 +3815,7 @@ namespace tools
 
                 if (bomExcelWriteOk && File.Exists(excelPath))
                 {
+                    BomExportHistoryPublisher.RecordExport(parentPath, "多装配体层级合并", excelPath);
                     Process.Start(new ProcessStartInfo(excelPath) { UseShellExecute = true });
                 }
 

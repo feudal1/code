@@ -229,6 +229,11 @@ public static class fix_bends_kcheck
                     cbaProbe.KFactor,
                     cbaProbe.BendDeduction,
                     cbaProbe.BendAllowance));
+                // 勾选「使用钣金默认」时 OneBend 仍可能缓存旧扣除值（如 4.6），仅改 SheetMetal 不会刷新子折弯。
+                jobs.Add(new OneBendJob(
+                    topOwner.Name ?? string.Empty,
+                    bendFeat.Name ?? string.Empty,
+                    thicknessMm));
             }
             else
             {
@@ -486,7 +491,7 @@ public static class fix_bends_kcheck
                     }
 
                     Console.WriteLine(
-                        $"fix_bends_kcheck: {smj.BendNameLog} 使用钣金默认且 K 检查不通过 → 仅按 kcheck 修正钣金「{smLive.Name}」（板厚≈{Math.Round(thicknessLiveMm, 2)}mm，不改子折弯）");
+                        $"fix_bends_kcheck: {smj.BendNameLog} 使用钣金默认且 K 检查不通过 → 修正钣金「{smLive.Name}」（板厚≈{Math.Round(thicknessLiveMm, 2)}mm；子折弯将另入队显式写回自定义折弯扣除）");
                     if (TryFixSheetMetalInsteadOfOneBend(
                             swModel,
                             smLive,
@@ -512,8 +517,7 @@ public static class fix_bends_kcheck
                 else if (job is OneBendJob ob)
                 {
                     Feature? bendLive = FindBendSubForOneBendJob(swModel, ob.TopFeatureName, ob.BendNameLog);
-                    Feature? topLive = FindFeatureInPartTreeByName(swModel, ob.TopFeatureName);
-                    if (bendLive == null || topLive == null)
+                    if (bendLive == null)
                     {
                         stats.Errors++;
                         Console.WriteLine(
@@ -522,7 +526,6 @@ public static class fix_bends_kcheck
                     else if (TryUpdateOneBend(
                                  swModel,
                                  bendLive,
-                                 topLive,
                                  ob.ThicknessMm,
                                  out bool changedBend))
                     {
@@ -742,7 +745,6 @@ public static class fix_bends_kcheck
     {
         deductionMmLogged = 0;
         tableThicknessMmLogged = 0;
-        SheetMetalFeatureData? data = null;
         try
         {
             double angleUse = angleDegFor17 ?? 90.0;
@@ -765,15 +767,9 @@ public static class fix_bends_kcheck
             deductionMmLogged = deductionMm;
             tableThicknessMmLogged = tableThicknessMm;
 
-            data = (SheetMetalFeatureData)smFeat.GetDefinition();
+            SheetMetalFeatureData? data = (SheetMetalFeatureData)smFeat.GetDefinition();
             if (data == null)
             {
-                return false;
-            }
-
-            if (!data.AccessSelections(swModel, null))
-            {
-                Console.WriteLine($"fix_bends_kcheck: SheetMetal AccessSelections 失败 ({smFeat.Name})");
                 return false;
             }
 
@@ -801,20 +797,9 @@ public static class fix_bends_kcheck
             Console.WriteLine($"fix_bends_kcheck: 更新钣金特征失败 ({smFeat.Name}): {ex.Message}");
             return false;
         }
-        finally
-        {
-            try
-            {
-                data?.ReleaseSelectionAccess();
-            }
-            catch
-            {
-                // 部分版本接口差异，忽略
-            }
-        }
     }
 
-    /// <summary>子折弯勾选了「使用钣金默认」且仍报 K 检查错误时，只改钣金特征的默认折弯（与 Process_CustomBendAllowance 分支一致）。</summary>
+    /// <summary>子折弯勾选了「使用钣金默认」且仍报 K 检查错误时，先改钣金默认；同批还会对 OneBend 取消默认并显式写回（见入队逻辑）。</summary>
     /// <param name="cbaType">入队时从子折弯 <see cref="CustomBendAllowance"/> 拷贝的 Type，勿在执行阶段再读 COM 引用。</param>
     private static bool TryFixSheetMetalInsteadOfOneBend(
         ModelDoc2 swModel,
@@ -880,19 +865,12 @@ public static class fix_bends_kcheck
 
     private static bool TryUpdateSheetMetalType2K(ModelDoc2 swModel, Feature smFeat, double kFactor)
     {
-        SheetMetalFeatureData? data = null;
         try
         {
-            data = (SheetMetalFeatureData)smFeat.GetDefinition();
+            SheetMetalFeatureData? data = (SheetMetalFeatureData)smFeat.GetDefinition();
             if (data == null)
             {
                 Console.WriteLine($"fix_bends_kcheck: 错误 SheetMetal GetDefinition 为空 ({smFeat.Name})，Type2 K");
-                return false;
-            }
-
-            if (!data.AccessSelections(swModel, null))
-            {
-                Console.WriteLine($"fix_bends_kcheck: SheetMetal AccessSelections 失败 ({smFeat.Name})，Type2 K");
                 return false;
             }
 
@@ -920,16 +898,6 @@ public static class fix_bends_kcheck
             Console.WriteLine($"fix_bends_kcheck: 钣金 Type2 K 更新失败 ({smFeat.Name}): {ex.Message}");
             return false;
         }
-        finally
-        {
-            try
-            {
-                data?.ReleaseSelectionAccess();
-            }
-            catch
-            {
-            }
-        }
     }
 
     /// <param name="deductionMm">表中扣除值（mm）。</param>
@@ -940,19 +908,12 @@ public static class fix_bends_kcheck
         double bendRadiusMm,
         double deductionMm)
     {
-        SheetMetalFeatureData? data = null;
         try
         {
-            data = (SheetMetalFeatureData)smFeat.GetDefinition();
+            SheetMetalFeatureData? data = (SheetMetalFeatureData)smFeat.GetDefinition();
             if (data == null)
             {
                 Console.WriteLine($"fix_bends_kcheck: 错误 SheetMetal GetDefinition 为空 ({smFeat.Name})，Type3");
-                return false;
-            }
-
-            if (!data.AccessSelections(swModel, null))
-            {
-                Console.WriteLine($"fix_bends_kcheck: SheetMetal AccessSelections 失败 ({smFeat.Name})，Type3");
                 return false;
             }
 
@@ -983,16 +944,6 @@ public static class fix_bends_kcheck
             Console.WriteLine($"fix_bends_kcheck: 钣金 Type3 更新失败 ({smFeat.Name}): {ex.Message}");
             return false;
         }
-        finally
-        {
-            try
-            {
-                data?.ReleaseSelectionAccess();
-            }
-            catch
-            {
-            }
-        }
     }
 
     /// <summary>按约 90°/非 90° 对已有自定义折弯系数结构体套用 kcheck 修正规则（与 <see cref="checkk_factor.Process_CustomBendAllowance"/> 一致）。</summary>
@@ -1013,16 +964,17 @@ public static class fix_bends_kcheck
         }
     }
 
-    /// <param name="ownerFeat">子折弯所属的顶层特征（如边线折弯 EdgeFlange），用于选择上下文；可为 null。</param>
-    /// <remarks>调用方已保证 K 检查报错；子折弯可仍为「使用钣金默认」（由 <see cref="PreferPerBendKcheckOverSheetMetalDefault"/> 转入本路径），此处按约 90°/非 90° 与 <see cref="checkk_factor.Process_CustomBendAllowance"/> 对齐写回并取消默认。</remarks>
-    private static bool TryUpdateOneBend(ModelDoc2 swModel, Feature bendFeat, Feature? ownerFeat, double thicknessMm, out bool changed)
+    /// <remarks>SheetMetal / OneBend 均直接 GetCustomBendAllowance + ModifyDefinition，无需 AccessSelections。</remarks>
+    private static bool TryUpdateOneBend(
+        ModelDoc2 swModel,
+        Feature bendFeat,
+        double thicknessMm,
+        out bool changed)
     {
         changed = false;
-        OneBendFeatureData? def = null;
-        bool accessOk = false;
         try
         {
-            def = (OneBendFeatureData)bendFeat.GetDefinition();
+            OneBendFeatureData? def = (OneBendFeatureData)bendFeat.GetDefinition();
             if (def == null)
             {
                 Console.WriteLine($"fix_bends_kcheck: 错误 OneBend GetDefinition 为空 ({bendFeat.Name})");
@@ -1033,7 +985,7 @@ public static class fix_bends_kcheck
             double bendRadiusMm = def.BendRadius * 1000.0;
             bool useDefault = def.UseDefaultBendAllowance;
 
-            CustomBendAllowance cba = def.GetCustomBendAllowance();
+            CustomBendAllowance? cba = def.GetCustomBendAllowance();
             if (cba == null)
             {
                 Console.WriteLine($"fix_bends_kcheck: 错误 OneBend GetCustomBendAllowance 为空 ({bendFeat.Name})");
@@ -1041,7 +993,6 @@ public static class fix_bends_kcheck
             }
 
             var before = (cba.Type, cba.KFactor, cba.BendDeduction, cba.BendAllowance, useDefault);
-
             ApplyKcheckBendRulesToCba(cba, angleDeg, bendRadiusMm, thicknessMm, swModel);
 
             var desired = (cba.Type, cba.KFactor, cba.BendDeduction, cba.BendAllowance, false);
@@ -1051,49 +1002,9 @@ public static class fix_bends_kcheck
                 return true;
             }
 
-            accessOk = TryOneBendAccessSelections(swModel, bendFeat, ownerFeat, def);
-            if (!accessOk)
-            {
-                Console.WriteLine(
-                    $"fix_bends_kcheck: OneBend AccessSelections 未通过，将直接 SetCustomBendAllowance/ModifyDefinition ({bendFeat.Name})");
-                def = (OneBendFeatureData)bendFeat.GetDefinition();
-                if (def == null)
-                {
-                    return false;
-                }
-            }
-
             def.UseDefaultBendAllowance = false;
             def.SetCustomBendAllowance(cba);
             bool ok = bendFeat.ModifyDefinition(def, swModel, null);
-            if (!ok && accessOk)
-            {
-                try
-                {
-                    def.ReleaseSelectionAccess();
-                }
-                catch
-                {
-                }
-
-                accessOk = false;
-                try
-                {
-                    swModel.ClearSelection2(true);
-                }
-                catch
-                {
-                }
-
-                def = (OneBendFeatureData)bendFeat.GetDefinition();
-                if (def != null)
-                {
-                    def.UseDefaultBendAllowance = false;
-                    def.SetCustomBendAllowance(cba);
-                    ok = bendFeat.ModifyDefinition(def, swModel, null);
-                }
-            }
-
             if (!ok)
             {
                 try
@@ -1104,18 +1015,17 @@ public static class fix_bends_kcheck
                 {
                 }
 
-                def = (OneBendFeatureData)bendFeat.GetDefinition();
-                if (def != null)
-                {
-                    def.UseDefaultBendAllowance = false;
-                    def.SetCustomBendAllowance(cba);
-                    ok = bendFeat.ModifyDefinition(def, swModel, null);
-                }
+                ok = TryModifyOneBendAfterRefresh(swModel, bendFeat, angleDeg, bendRadiusMm, thicknessMm);
             }
 
             if (!ok)
             {
                 Console.WriteLine($"fix_bends_kcheck: OneBend ModifyDefinition 失败 ({bendFeat.Name})");
+            }
+            else
+            {
+                Console.WriteLine(
+                    $"fix_bends_kcheck: OneBend 写回 Type={cba.Type} 扣除={Math.Round(cba.BendDeduction * 1000.0, 2)}mm ({bendFeat.Name})");
             }
 
             return ok;
@@ -1127,17 +1037,6 @@ public static class fix_bends_kcheck
         }
         finally
         {
-            if (accessOk)
-            {
-                try
-                {
-                    def?.ReleaseSelectionAccess();
-                }
-                catch
-                {
-                }
-            }
-
             try
             {
                 swModel.ClearSelection2(true);
@@ -1148,52 +1047,29 @@ public static class fix_bends_kcheck
         }
     }
 
-    /// <summary>边线折弯等父特征下的 OneBend 常需先清空选择并选中特征，AccessSelections 才能成功。</summary>
-    private static bool TryOneBendAccessSelections(ModelDoc2 swModel, Feature bendFeat, Feature? ownerFeat, OneBendFeatureData def)
+    private static bool TryModifyOneBendAfterRefresh(
+        ModelDoc2 swModel,
+        Feature bendFeat,
+        double angleDeg,
+        double bendRadiusMm,
+        double thicknessMm)
     {
-        try
+        OneBendFeatureData? def = (OneBendFeatureData)bendFeat.GetDefinition();
+        if (def == null)
         {
-            swModel.ClearSelection2(true);
-            if (def.AccessSelections(swModel, null))
-            {
-                return true;
-            }
-        }
-        catch
-        {
+            return false;
         }
 
-        try
+        CustomBendAllowance? cba = def.GetCustomBendAllowance();
+        if (cba == null)
         {
-            swModel.ClearSelection2(true);
-            bendFeat.Select2(false, 0);
-            if (def.AccessSelections(swModel, null))
-            {
-                return true;
-            }
-        }
-        catch
-        {
+            return false;
         }
 
-        if (ownerFeat != null)
-        {
-            try
-            {
-                swModel.ClearSelection2(true);
-                ownerFeat.Select2(false, 0);
-                bendFeat.Select2(true, 0);
-                if (def.AccessSelections(swModel, null))
-                {
-                    return true;
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        return false;
+        ApplyKcheckBendRulesToCba(cba, angleDeg, bendRadiusMm, thicknessMm, swModel);
+        def.UseDefaultBendAllowance = false;
+        def.SetCustomBendAllowance(cba);
+        return bendFeat.ModifyDefinition(def, swModel, null);
     }
 
     /// <summary>与 check 顺序一致：R≥6 → 0.5K；否则非 90° → 0.35K。</summary>
@@ -1211,7 +1087,12 @@ public static class fix_bends_kcheck
     }
 
     /// <summary>约 90° 且已自定义：按原 Type 与板厚套用 kcheck。</summary>
-    private static void ApplyKcheckForCustom90(CustomBendAllowance cba, double thicknessMm, double bendRadiusMm, double angleDeg, ModelDoc2 swModel)
+    private static void ApplyKcheckForCustom90(
+        CustomBendAllowance cba,
+        double thicknessMm,
+        double bendRadiusMm,
+        double angleDeg,
+        ModelDoc2 swModel)
     {
         if (bendRadiusMm >= BendRadiusLimitMm)
         {
@@ -1220,48 +1101,42 @@ public static class fix_bends_kcheck
             return;
         }
 
-        if (cba.Type == 4)
-        {
-            if (Type4BendTable.TryGetKcheckExpectedBendDeductionMm(
-                    thicknessMm,
-                    angleDeg,
-                    bendRadiusMm,
-                    out _,
-                    out double deductionMm,
-                    out _,
-                    out _,
-                    swModel))
-            {
-                cba.Type = 4;
-                cba.BendDeduction = deductionMm / 1000.0;
-            }
+        // 约 90°、R<6：统一写 Type=4 折弯扣除（仅写 BendDeduction，勿写 BendAllowance，否则 SW 会切成 Type=3 折弯补偿）
+        TryApplyType4DeductionToCba(cba, thicknessMm, angleDeg, bendRadiusMm, swModel);
+    }
 
-            return;
+    private static bool TryApplyType4DeductionToCba(
+        CustomBendAllowance cba,
+        double thicknessMm,
+        double angleDeg,
+        double bendRadiusMm,
+        ModelDoc2 swModel)
+    {
+        if (!Type4BendTable.TryGetKcheckExpectedBendDeductionMm(
+                thicknessMm,
+                angleDeg,
+                bendRadiusMm,
+                out _,
+                out double deductionMm,
+                out _,
+                out _,
+                swModel))
+        {
+            return false;
         }
 
-        if (cba.Type == 3)
+        cba.Type = 4;
+        cba.BendDeduction = deductionMm / 1000.0;
+        // Type=4 只写 BendDeduction；若同时赋值 BendAllowance，SolidWorks 会显示为 Type=3 折弯补偿。
+        try
         {
-            if (Type4BendTable.TryGetKcheckExpectedBendDeductionMm(
-                    thicknessMm,
-                    angleDeg,
-                    bendRadiusMm,
-                    out _,
-                    out double deductionMm,
-                    out _,
-                    out _,
-                    swModel))
-            {
-                cba.Type = 3;
-                double tM = thicknessMm / 1000.0;
-                double rM = bendRadiusMm / 1000.0;
-                double dedM = deductionMm / 1000.0;
-                cba.BendAllowance = 2.0 * tM - dedM + 2.0 * rM;
-            }
-
-            return;
+            cba.BendTableFile = string.Empty;
+        }
+        catch
+        {
+            // 部分版本 CustomBendAllowance 无 BendTableFile 写权限，忽略。
         }
 
-        cba.Type = 2;
-        cba.KFactor = checkk_factor.KcheckNon90RequiredK;
+        return true;
     }
 }
