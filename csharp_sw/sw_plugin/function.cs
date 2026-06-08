@@ -1376,6 +1376,40 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1061, "导出BOM（机加）", "仅导出装配体中的机加件BOM到Excel；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_machining", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private async void Machining2bom()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            await asm2bom.run(swApp, swModel, "机加件");
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"机加 BOM 导出失败：{ex.Message}");
+            swApp?.SendMsgToUser($"机加 BOM 导出失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1022, "导出BOM（钣金工程图）", "仅导出装配体中的钣金件BOM到Excel（一行/零件），文件名为「装配体名_工程图.xlsx」；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_sheet_drawing", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void SheetMetalDrawing2bom()
     {

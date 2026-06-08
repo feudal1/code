@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using View = SolidWorks.Interop.sldworks.View;
@@ -7,13 +8,19 @@ using View = SolidWorks.Interop.sldworks.View;
 namespace tools
 {
     /// <summary>
-    /// 选中工程图视图：在模型 3D 坐标中检查圆孔/圆弧圆心到折弯中心线距离是否 &gt; 2×板厚 + 圆半径。
+    /// 选中工程图视图：在模型 3D 坐标中检查圆孔/圆弧圆心到折弯中心线距离。
+    /// 攻牙圆孔要求 &gt; 2×板厚 + 圆半径；非攻牙圆孔要求 &gt; 2×板厚 + ½圆半径；圆弧仍用 2×板厚 + 圆半径。
     /// 折弯中心线取折弯前（折叠配置）OneBend 圆柱轴线，不用平板型式草图坐标。
     /// <see cref="View.GetBendLines"/> 仅作对照日志。
     /// </summary>
     public static class selected_view_arc_bend_clearance
     {
         const double MinClearanceThicknessFactor = 2.0;
+        const double MinClearanceRadiusFactorTap = 1.0;
+        const double MinClearanceRadiusFactorPlainHole = 0.5;
+        static readonly Regex ThreadCalloutInFeatureName = new(
+            @"\b(M\s*[\d.]+(?:\s*[x×]\s*[\d.]+)?)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
         const double MinCircleEdgeParamSpanRad = 0.08;
         const double BendLineCoincidentTolM = 0.00005;
         const double CircleDedupeCenterTolM = 0.00035;
@@ -44,6 +51,7 @@ namespace tools
             public double RadiusM;
             public double ParamSpanRad;
             public string Kind = string.Empty;
+            public bool IsTapHole;
             public double[] CenterModel = Array.Empty<double>();
             public double[] AxisModel = Array.Empty<double>();
         }
@@ -106,7 +114,7 @@ namespace tools
 
             Console.WriteLine(
                 $"[arc_bend_clearance] 零件「{partModel.GetTitle()}」板厚={thicknessMm:F2} mm，"
-                + $"圆心距折弯要求 > 2×板厚+圆半径（2×板厚={thicknessMm * MinClearanceThicknessFactor:F2} mm）");
+                + "圆心距折弯：攻牙圆孔>2×板厚+圆R，非攻牙圆孔>2×板厚+½圆R，圆弧>2×板厚+圆R");
 
             var partDoc = (PartDoc)partModel;
             string foldedCfg = TryResolveFoldedConfigurationName(partModel);
@@ -126,7 +134,8 @@ namespace tools
 
             var distanceRefs = BuildDistanceRefs(bendRefs, new List<ModelSegment3D>());
             var filletFaces = BuildFilletFeatureFaces(partModel, partDoc);
-            var arcs = CollectCircleArcItemsFromPart(partDoc, distanceRefs, filletFaces);
+            var tapHoleCenterKeys = BuildTapHoleCenterKeys(partModel, partDoc);
+            var arcs = CollectCircleArcItemsFromPart(partDoc, distanceRefs, filletFaces, tapHoleCenterKeys);
             if (arcs.Count == 0)
             {
                 Console.WriteLine("[arc_bend_clearance] 跳过：零件未找到圆弧或圆孔边");
@@ -159,7 +168,7 @@ namespace tools
 
             Console.WriteLine(
                 $"[arc_bend_clearance] 视图「{view.Name}」板厚={thicknessMm:F2} mm，"
-                + $"圆心距折弯要求 > 2×板厚+圆半径（2×板厚={thicknessMm * MinClearanceThicknessFactor:F2} mm）");
+                + "圆心距折弯：攻牙圆孔>2×板厚+圆R，非攻牙圆孔>2×板厚+½圆R，圆弧>2×板厚+圆R");
 
             using (ActivateViewReferencedPartConfiguration(partModel, view))
             {
@@ -199,8 +208,9 @@ namespace tools
 
                 var distanceRefs = BuildDistanceRefs(bendRefs, viewBendLines);
                 var filletFaces = BuildFilletFeatureFaces(partModel, partDoc);
+                var tapHoleCenterKeys = BuildTapHoleCenterKeys(partModel, partDoc);
 
-                var arcs = CollectCircleArcItems(swApp, view, distanceRefs, filletFaces);
+                var arcs = CollectCircleArcItems(swApp, view, distanceRefs, filletFaces, tapHoleCenterKeys);
                 if (arcs.Count == 0)
                 {
                     swApp.SendMsgToUser("视图中未找到圆弧或圆线段。");
@@ -227,15 +237,24 @@ namespace tools
                 double centerDistM = MinDistancePointToBendRefs(
                     arc.CenterModel, distanceRefs, out string nearestBendName);
                 double holeRadiusMm = arc.RadiusM * 1000.0;
-                double requiredCenterDistMm =
-                    thicknessMm * MinClearanceThicknessFactor + holeRadiusMm;
+                ResolveClearanceRule(
+                    arc,
+                    thicknessMm,
+                    holeRadiusMm,
+                    out double requiredCenterDistMm,
+                    out string ruleDesc,
+                    out string ruleFormula);
                 double requiredCenterDistM = requiredCenterDistMm / 1000.0;
                 double centerDistMm = centerDistM * 1000.0;
                 string bendHint = string.IsNullOrEmpty(nearestBendName)
                     ? ""
                     : $"（最近折弯「{nearestBendName}」）";
+                string tapTag = arc.Kind == "圆孔"
+                    ? (arc.IsTapHole ? "攻牙" : "非攻牙")
+                    : string.Empty;
+                string kindLabel = string.IsNullOrEmpty(tapTag) ? arc.Kind : $"{arc.Kind}（{tapTag}）";
 
-                Console.WriteLine($"[arc_bend_clearance] {arc.Kind} R={holeRadiusMm:F2} mm");
+                Console.WriteLine($"[arc_bend_clearance] {kindLabel} R={holeRadiusMm:F2} mm");
                 Console.WriteLine(
                     $"[arc_bend_clearance]   圆心 3D C={FormatPointMm(arc.CenterModel)}");
                 Console.WriteLine(
@@ -243,7 +262,7 @@ namespace tools
                 Console.WriteLine(
                     $"[arc_bend_clearance]   圆心距折弯 {centerDistMm:F2} mm{bendHint}，"
                     + $"要求 > {requiredCenterDistMm:F2} mm"
-                    + $"（2×{thicknessMm:F2}+{holeRadiusMm:F2}）");
+                    + $"（{ruleFormula}）");
 
                 if (centerDistM <= requiredCenterDistM + 1e-9)
                 {
@@ -251,8 +270,8 @@ namespace tools
                         arc.CenterModel[0], arc.CenterModel[1], arc.CenterModel[2],
                         arc.RadiusM, arc.AxisModel);
                     string msg =
-                        $"  · {arc.Kind} R={holeRadiusMm:F2} mm，距「{nearestBendName}」{centerDistMm:F2} mm"
-                        + $" ≤ {requiredCenterDistMm:F2} mm（2×板厚+圆R），会拉孔";
+                        $"  · {kindLabel} R={holeRadiusMm:F2} mm，距「{nearestBendName}」{centerDistMm:F2} mm"
+                        + $" ≤ {requiredCenterDistMm:F2} mm（{ruleDesc}），会拉孔";
                     if (!violationByCenter.TryGetValue(centerKey, out var prev)
                         || centerDistMm < prev.DistMm - 1e-6)
                     {
@@ -277,7 +296,8 @@ namespace tools
                 }
 
                 string msg =
-                    $"板厚 {thicknessMm:F2} mm：以下圆心到折弯距离未大于 2×板厚+圆半径，会拉孔：\n"
+                    $"板厚 {thicknessMm:F2} mm：以下圆心到折弯距离不足，会拉孔：\n"
+                    + "（攻牙圆孔>2×板厚+圆R，非攻牙圆孔>2×板厚+½圆R，圆弧>2×板厚+圆R）\n"
                     + preview;
                 Console.WriteLine(msg);
                 swApp.SendMsgToUser(msg);
@@ -285,8 +305,35 @@ namespace tools
             else if (reportPass)
             {
                 swApp.SendMsgToUser(
-                    $"检查通过：{arcs.Count} 处圆孔/圆弧圆心到最近折弯均 > 2×板厚+圆半径。");
+                    $"检查通过：{arcs.Count} 处圆孔/圆弧圆心到最近折弯均满足间距要求。");
             }
+        }
+
+        static void ResolveClearanceRule(
+            CircleArcItem arc,
+            double thicknessMm,
+            double holeRadiusMm,
+            out double requiredCenterDistMm,
+            out string ruleDesc,
+            out string ruleFormula)
+        {
+            double radiusFactor;
+            if (arc.Kind == "圆孔" && !arc.IsTapHole)
+            {
+                radiusFactor = MinClearanceRadiusFactorPlainHole;
+                ruleDesc = "2×板厚+½圆R";
+                ruleFormula =
+                    $"2×{thicknessMm:F2}+{holeRadiusMm * radiusFactor:F2}";
+            }
+            else
+            {
+                radiusFactor = MinClearanceRadiusFactorTap;
+                ruleDesc = arc.IsTapHole ? "2×板厚+圆R（攻牙）" : "2×板厚+圆R";
+                ruleFormula = $"2×{thicknessMm:F2}+{holeRadiusMm:F2}";
+            }
+
+            requiredCenterDistMm =
+                thicknessMm * MinClearanceThicknessFactor + holeRadiusMm * radiusFactor;
         }
 
         /// <summary>与 benddim 一致：草图局部 → 逆 ModelToSketch → 逆 ModelToView → 模型坐标。</summary>
@@ -371,7 +418,8 @@ namespace tools
             SldWorks swApp,
             View view,
             List<BendRefInfo> distanceRefs,
-            HashSet<Face> filletFaces)
+            HashSet<Face> filletFaces,
+            HashSet<string> tapHoleCenterKeys)
         {
             var bestByCenter = new Dictionary<string, CircleArcItem>(StringComparer.Ordinal);
 
@@ -436,6 +484,8 @@ namespace tools
                     }
 
                     string kind = span >= NearFullCircleParamSpanRad ? "圆孔" : "圆弧";
+                    string centerKey = BuildCircleCenterDedupeKey(
+                        centerModel[0], centerModel[1], centerModel[2], radiusM, axisModel);
                     TryKeepCloserCircleByCenter(
                         bestByCenter,
                         new CircleArcItem
@@ -443,6 +493,7 @@ namespace tools
                             RadiusM = radiusM,
                             ParamSpanRad = span,
                             Kind = kind,
+                            IsTapHole = tapHoleCenterKeys.Contains(centerKey),
                             CenterModel = centerModel,
                             AxisModel = axisModel,
                         },
@@ -456,7 +507,8 @@ namespace tools
         static List<CircleArcItem> CollectCircleArcItemsFromPart(
             PartDoc partDoc,
             List<BendRefInfo> distanceRefs,
-            HashSet<Face> filletFaces)
+            HashSet<Face> filletFaces,
+            HashSet<string> tapHoleCenterKeys)
         {
             var bestByCenter = new Dictionary<string, CircleArcItem>(StringComparer.Ordinal);
 
@@ -520,6 +572,8 @@ namespace tools
                     }
 
                     string kind = span >= NearFullCircleParamSpanRad ? "圆孔" : "圆弧";
+                    string centerKey = BuildCircleCenterDedupeKey(
+                        centerModel[0], centerModel[1], centerModel[2], radiusM, axisModel);
                     TryKeepCloserCircleByCenter(
                         bestByCenter,
                         new CircleArcItem
@@ -527,6 +581,7 @@ namespace tools
                             RadiusM = radiusM,
                             ParamSpanRad = span,
                             Kind = kind,
+                            IsTapHole = tapHoleCenterKeys.Contains(centerKey),
                             CenterModel = centerModel,
                             AxisModel = axisModel,
                         },
@@ -607,6 +662,267 @@ namespace tools
 
             Console.WriteLine($"[arc_bend_clearance] 圆角特征面 {faces.Count} 处（特征节点 {count} 个）");
             return faces;
+        }
+
+        static HashSet<string> BuildTapHoleCenterKeys(ModelDoc2 partModel, PartDoc partDoc)
+        {
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            int featureCount = 0;
+
+            try
+            {
+                int steps = 0;
+                Feature? top = (Feature?)partModel.FirstFeature();
+                while (top != null && steps < MaxSubFeatureWalkSteps)
+                {
+                    WalkTapHoleFeatureSubtree(partModel, top, keys, ref featureCount, ref steps);
+                    top = (Feature?)top.GetNextFeature();
+                    steps++;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[arc_bend_clearance] 读取攻牙孔特征失败：{ex.Message}");
+            }
+
+            Console.WriteLine($"[arc_bend_clearance] 攻牙圆孔 {keys.Count} 处（特征节点 {featureCount} 个）");
+            return keys;
+        }
+
+        static void WalkTapHoleFeatureSubtree(
+            ModelDoc2 partModel,
+            Feature node,
+            HashSet<string> sink,
+            ref int featureCount,
+            ref int steps)
+        {
+            if (node == null || steps >= MaxSubFeatureWalkSteps)
+            {
+                return;
+            }
+
+            steps++;
+            if (IsTapHoleFeature(partModel, node))
+            {
+                featureCount++;
+                CollectTapHoleCenterKeysFromFeature(partModel, node, sink);
+            }
+
+            Feature? sub = (Feature?)node.GetFirstSubFeature();
+            while (sub != null && steps < MaxSubFeatureWalkSteps)
+            {
+                WalkTapHoleFeatureSubtree(partModel, sub, sink, ref featureCount, ref steps);
+                sub = (Feature?)sub.GetNextSubFeature();
+            }
+        }
+
+        static bool IsTapHoleFeature(ModelDoc2 partModel, Feature feat)
+        {
+            if (feat == null)
+            {
+                return false;
+            }
+
+            string tn;
+            try
+            {
+                tn = feat.GetTypeName2() ?? string.Empty;
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (string.Equals(tn, "CosmeticThread", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (string.Equals(tn, "HoleWzd", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(tn, "AdvHole", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(tn, "AdvancedHole", StringComparison.OrdinalIgnoreCase))
+            {
+                return IsThreadedHoleWizardFeature(feat);
+            }
+
+            return string.Equals(tn, "Thread", StringComparison.OrdinalIgnoreCase)
+                || tn.IndexOf("thread", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        static bool IsThreadedHoleWizardFeature(Feature feat)
+        {
+            string name;
+            try
+            {
+                name = feat.Name ?? string.Empty;
+            }
+            catch
+            {
+                name = string.Empty;
+            }
+
+            if (!string.IsNullOrWhiteSpace(name) && ThreadCalloutInFeatureName.IsMatch(name))
+            {
+                return true;
+            }
+
+            if (feat.GetDefinition() is not WizardHoleFeatureData2 data)
+            {
+                return false;
+            }
+
+            try
+            {
+                return data.TapDrillDepth > 1e-12
+                    || data.ThreadDepth > 1e-12
+                    || data.ThruTapDrillDepth > 1e-12
+                    || data.TapDrillDiameter > 1e-12
+                    || data.ThruTapDrillDiameter > 1e-12;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static void CollectTapHoleCenterKeysFromFeature(
+            ModelDoc2 partModel,
+            Feature feat,
+            HashSet<string> sink)
+        {
+            string tn;
+            try
+            {
+                tn = feat.GetTypeName2() ?? string.Empty;
+            }
+            catch
+            {
+                tn = string.Empty;
+            }
+
+            if (string.Equals(tn, "CosmeticThread", StringComparison.OrdinalIgnoreCase))
+            {
+                TryAddTapHoleCenterKeyFromCosmeticThread(partModel, feat, sink);
+                return;
+            }
+
+            foreach (Face face in EnumerateFeatureFaces(feat))
+            {
+                object? edgesObj;
+                try
+                {
+                    edgesObj = face.GetEdges();
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (edgesObj is not object[] edgeArr)
+                {
+                    continue;
+                }
+
+                foreach (object? edgeObj in edgeArr)
+                {
+                    if (edgeObj is Edge edge)
+                    {
+                        TryAddTapHoleCenterKey(sink, edge);
+                    }
+                }
+            }
+        }
+
+        static void TryAddTapHoleCenterKeyFromCosmeticThread(
+            ModelDoc2 partModel,
+            Feature feat,
+            HashSet<string> sink)
+        {
+            object? defObj;
+            try
+            {
+                defObj = feat.GetDefinition();
+            }
+            catch
+            {
+                return;
+            }
+
+            if (defObj is not CosmeticThreadFeatureData ctData)
+            {
+                return;
+            }
+
+            Edge? edge = TryGetCosmeticThreadAttachmentEdge(partModel, ctData);
+            if (edge != null)
+            {
+                TryAddTapHoleCenterKey(sink, edge);
+            }
+        }
+
+        static Edge? TryGetCosmeticThreadAttachmentEdge(ModelDoc2 partModel, CosmeticThreadFeatureData ctData)
+        {
+            try
+            {
+                var edge = ctData.Edge;
+                if (edge != null)
+                {
+                    return edge;
+                }
+            }
+            catch
+            {
+                // 部分版本需 AccessSelections 后才可读 Edge
+            }
+
+            try
+            {
+                try
+                {
+                    partModel.ClearSelection2(true);
+                }
+                catch
+                {
+                    // ignored
+                }
+
+                if (!ctData.AccessSelections(partModel, null))
+                {
+                    return null;
+                }
+
+                try
+                {
+                    return ctData.Edge;
+                }
+                finally
+                {
+                    try
+                    {
+                        ctData.ReleaseSelectionAccess();
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static void TryAddTapHoleCenterKey(HashSet<string> sink, Edge edge)
+        {
+            if (!TryParseCircleEdge(edge, out var cp, out var span)
+                || span < NearFullCircleParamSpanRad)
+            {
+                return;
+            }
+
+            sink.Add(BuildCircleCenterDedupeKey(
+                cp[0], cp[1], cp[2], cp[6], new[] { cp[3], cp[4], cp[5] }));
         }
 
         static void CollectFilletFeatureFaces(Feature feat, HashSet<Face> sink, ref int featureCount)
@@ -796,6 +1112,11 @@ namespace tools
             if (bestByCenter.TryGetValue(centerKey, out var existing)
                 && !IsCloserToBends(candidate, existing, distanceRefs))
             {
+                if (candidate.IsTapHole)
+                {
+                    existing.IsTapHole = true;
+                }
+
                 return;
             }
 

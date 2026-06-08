@@ -54,6 +54,8 @@ namespace tools
         const double CircleRadiusAbsTolM = 0.00015;
         const double CircleRadiusRelTol = 0.004;
         const double CircleCenterTolM = 0.00035;
+        /// <summary>图纸坐标下匹配圆心的容差（米）；平板型式视图可见边 3D 参数常与模型边不一致，优先用图纸 XY。</summary>
+        const double CircleCenterSheetTolM = 0.0012;
         const int MaxSubFeatureWalkSteps = 50_000;
 
         /// <summary>圆弧视为「整圆孔边」的最小参数跨度（弧度），略小于 2π 以包容拓扑缝隙。</summary>
@@ -202,7 +204,7 @@ namespace tools
                 if (UseVisibleEdgeThreadHoleSource)
                 {
                     circleDimTargets = BuildThreadHoleDimTargetsFromVisibleEdges(
-                        view, partModel, candidates, restrictComp);
+                        swApp, view, partModel, candidates, restrictComp);
                     dimFromVisibleEdgeSource = circleDimTargets.Count > 0;
                     if (!dimFromVisibleEdgeSource)
                     {
@@ -230,9 +232,27 @@ namespace tools
                 }
                 else
                 {
-                    using (ActivateViewReferencedPartConfiguration(partModel, view, restrictComp))
+                    using (ActivatePartConfiguration(
+                        partModel,
+                        ResolveHoleSheetMarkerConfiguration(partModel, view, restrictComp)))
                     {
-                        circleDimTargets = BuildThreadHoleCircleDimTargets(partModel, candidates);
+                        if (ViewNeedsFlatPatternConfiguration(view))
+                        {
+                            TryEnsureFlatPatternFeaturesUnsuppressed(partModel);
+                            try
+                            {
+                                partModel.EditRebuild3();
+                            }
+                            catch
+                            {
+                                // ignored
+                            }
+                        }
+
+                        var flatBodies = GetSheetMetalFlatPatternBodies(partModel);
+                        circleDimTargets = flatBodies.Count > 0
+                            ? BuildThreadHoleCircleDimTargetsForFlatPattern(partModel, candidates, flatBodies)
+                            : BuildThreadHoleCircleDimTargets(partModel, candidates);
                         Console.WriteLine($"[threadhol_dim] 去重后模型圆边 {circleDimTargets.Count} 条（来源：特征面）");
 
                         ok += DimensionThreadHoleTargets(
@@ -319,16 +339,24 @@ namespace tools
 
             foreach (var t in circleDimTargets)
             {
+                HoleSheetMarker? expectedSheet = null;
+                if (!dimFromVisibleEdgeSource
+                    && TryBuildHoleSheetMarker(swApp, view, t.ModelEdge, out var sheetMarker))
+                {
+                    expectedSheet = sheetMarker;
+                }
+
                 Edge? vis = dimFromVisibleEdgeSource
                     ? t.ModelEdge
-                    : FindVisibleCircleEdge(view, t.ModelEdge, restrictComp);
+                    : FindVisibleCircleEdge(swApp, view, t.ModelEdge, restrictComp);
                 if (vis == null && !string.IsNullOrWhiteSpace(t.ThreadCalloutDisplay))
                 {
-                    vis = FindVisibleCircleEdgeByThreadCallout(view, t.ThreadCalloutDisplay, restrictComp);
+                    vis = FindVisibleCircleEdgeByThreadCallout(
+                        swApp, view, t.ThreadCalloutDisplay, restrictComp, t.ModelEdge, expectedSheet);
                     if (vis != null)
                     {
                         Console.WriteLine(
-                            $"[threadhol_dim] 规格 {t.ThreadCalloutDisplay} 按底孔半径在可见圆边中匹配成功");
+                            $"[threadhol_dim] 规格 {t.ThreadCalloutDisplay} 按图纸坐标在可见圆边中匹配成功");
                     }
                 }
 
@@ -858,11 +886,11 @@ namespace tools
 
             foreach (var feat in candidates)
             {
-                var edges = new List<Edge>();
                 if (anyHoleLike && IsCosmeticThreadType(feat))
-                    CollectNearFullCircleEdgesFromFeature(feat, edges);
-                else
-                    CollectThreadHoleCircleEdgesFromFeature(partModel, feat, edges);
+                    continue;
+
+                var edges = new List<Edge>();
+                CollectThreadHoleCircleEdgesFromFeature(partModel, feat, edges);
 
                 string? callout = ReplaceHoleWizardDiameterTextWithThreadLabel
                     ? TryParseThreadCalloutFromHoleLikeFeature(feat)
@@ -1569,73 +1597,107 @@ namespace tools
             }
         }
 
-        static Edge? FindVisibleCircleEdge(View view, Edge modelEdge, Component2? restrictToComponent)
+        static bool TryGetCircleSheetMarker(
+            ISldWorks swApp,
+            View view,
+            Edge edge,
+            out double sheetCx,
+            out double sheetCy,
+            out double sheetR)
+        {
+            sheetCx = sheetCy = sheetR = 0;
+            if (!TryGetCircleCenterRadiusM(edge, out var cxM, out var cyM, out var czM, out _))
+                return false;
+            if (!TryModelPointToSheetXY(swApp, view, new[] { cxM, cyM, czM }, out sheetCx, out sheetCy))
+                return false;
+
+            if (TryCircleDiameterOppositePoints(edge, out var pA, out _)
+                && TryModelPointToSheetXY(swApp, view, pA, out var px, out var py))
+            {
+                sheetR = Math.Sqrt(
+                    (px - sheetCx) * (px - sheetCx) + (py - sheetCy) * (py - sheetCy));
+                return sheetR > 1e-9;
+            }
+
+            if (TryGetCircleCenterRadiusM(edge, out _, out _, out _, out var rM))
+            {
+                sheetR = rM;
+                return true;
+            }
+
+            return false;
+        }
+
+        static bool CirclesMatchOnSheet(
+            double ax,
+            double ay,
+            double aR,
+            double bx,
+            double by,
+            double bR,
+            out double score)
+        {
+            double radTol = Math.Max(CircleRadiusAbsTolM, Math.Max(aR, bR) * CircleRadiusRelTol);
+            if (Math.Abs(aR - bR) > radTol)
+            {
+                score = double.MaxValue;
+                return false;
+            }
+
+            double dx = ax - bx;
+            double dy = ay - by;
+            double dCtr = Math.Sqrt(dx * dx + dy * dy);
+            if (dCtr > CircleCenterSheetTolM)
+            {
+                score = double.MaxValue;
+                return false;
+            }
+
+            score = dCtr + Math.Abs(aR - bR);
+            return true;
+        }
+
+        static Edge? FindVisibleCircleEdge(
+            ISldWorks swApp,
+            View view,
+            Edge modelEdge,
+            Component2? restrictToComponent)
         {
             try
             {
-                var mCurve = (Curve)modelEdge.GetCurve();
-                if (mCurve == null || !mCurve.IsCircle())
-                    return null;
-                var mCp = (double[])mCurve.CircleParams;
-                if (mCp == null || mCp.Length < 7)
-                    return null;
-                double rM = mCp[6];
-                double cxM = mCp[0], cyM = mCp[1], czM = mCp[2];
-                double radTol = Math.Max(CircleRadiusAbsTolM, rM * CircleRadiusRelTol);
+                if (TryBuildHoleSheetMarker(swApp, view, modelEdge, out var sheet))
+                    return FindVisibleCircleEdgeNearSheetMarker(swApp, view, sheet, restrictToComponent);
 
-                var visibleComps = (object[])view.GetVisibleComponents();
-                if (visibleComps == null)
+                return FindVisibleCircleEdgeByModel3D(view, modelEdge, restrictToComponent);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static Edge? FindVisibleCircleEdgeByModel3D(View view, Edge modelEdge, Component2? restrictToComponent)
+        {
+            try
+            {
+                if (!TryGetCircleCenterRadiusM(modelEdge, out var cxM, out var cyM, out var czM, out var rM))
                     return null;
 
                 Edge? best = null;
                 double bestScore = double.MaxValue;
 
-                foreach (Component2 comp in visibleComps)
+                foreach (Edge visEdge in EnumerateVisibleCircleEdges(view, restrictToComponent))
                 {
-                    if (comp == null)
+                    if (ReferenceEquals(visEdge, modelEdge))
+                        return visEdge;
+                    if (!TryGetCircleCenterRadiusM(visEdge, out var vx, out var vy, out var vz, out var vR))
                         continue;
-                    if (restrictToComponent != null && !ComponentSubtreeContains(comp, restrictToComponent))
+                    if (!CirclesMatch3D(cxM, cyM, czM, rM, vx, vy, vz, vR, out var score))
                         continue;
-                    var visibleEdges = (object[])view.GetVisibleEntities(
-                        comp, (int)swViewEntityType_e.swViewEntityType_Edge);
-                    if (visibleEdges == null)
-                        continue;
-
-                    foreach (object obj in visibleEdges)
+                    if (score < bestScore)
                     {
-                        if (obj is not Edge visEdge)
-                            continue;
-                        if (ReferenceEquals(visEdge, modelEdge))
-                            return visEdge;
-
-                        try
-                        {
-                            var vCurve = (Curve)visEdge.GetCurve();
-                            if (vCurve == null || !vCurve.IsCircle())
-                                continue;
-                            var vCp = (double[])vCurve.CircleParams;
-                            if (vCp == null || vCp.Length < 7)
-                                continue;
-                            double rV = vCp[6];
-                            if (Math.Abs(rV - rM) > radTol)
-                                continue;
-                            double dx = vCp[0] - cxM;
-                            double dy = vCp[1] - cyM;
-                            double dz = vCp[2] - czM;
-                            double dCtr = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-                            if (dCtr > CircleCenterTolM)
-                                continue;
-                            double score = dCtr + Math.Abs(rV - rM);
-                            if (score < bestScore)
-                            {
-                                bestScore = score;
-                                best = visEdge;
-                            }
-                        }
-                        catch
-                        {
-                            // continue
-                        }
+                        bestScore = score;
+                        best = visEdge;
                     }
                 }
 
@@ -1723,10 +1785,22 @@ namespace tools
                 return false;
             }
 
+            if (swModel is DrawingDoc drawingDoc)
+                TryActivateDrawingSheetAndView(drawingDoc, view);
+
+            swModel.ClearSelection2(true);
+
             var selMgr = (SelectionMgr)swModel.SelectionManager;
             var selData = selMgr.CreateSelectData();
             selData.View = view;
-            ((Entity)visibleCircleEdge).Select4(true, selData);
+            bool selected = ((Entity)visibleCircleEdge).Select4(false, selData);
+            if (!selected || selMgr.GetSelectedObjectCount() != 1)
+            {
+                swModel.ClearSelection2(true);
+                Console.WriteLine(
+                    $"[threadhol_dim] 可见圆边 Select4 失败（selected={selected}, count={selMgr.GetSelectedObjectCount()}），跳过。");
+                return false;
+            }
 
             var dimObj = swModel.AddDimension2(x, y, 0);
             swModel.ClearSelection2(true);

@@ -87,7 +87,24 @@ namespace tools
                     switched = true;
                 }
 
-                var targets = BuildThreadHoleCircleDimTargets(partModel, candidates);
+                bool isFlatCfg = IsFlatPatternSheetMetalConfigurationName(targetConfigName);
+                if (isFlatCfg)
+                {
+                    TryEnsureFlatPatternFeaturesUnsuppressed(partModel);
+                    try
+                    {
+                        partModel.EditRebuild3();
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
+                }
+
+                var flatBodies = isFlatCfg ? GetSheetMetalFlatPatternBodies(partModel) : new List<Body2>();
+                var targets = isFlatCfg && flatBodies.Count > 0
+                    ? BuildThreadHoleCircleDimTargetsForFlatPattern(partModel, candidates, flatBodies)
+                    : BuildThreadHoleCircleDimTargets(partModel, candidates);
                 foreach (var t in targets)
                 {
                     if (!TryGetModelCircleCenterMm(t.ModelEdge, out var cxMm, out var cyMm, out var czMm, out var rMm))
@@ -168,45 +185,61 @@ namespace tools
                 var visibleCircles = CollectVisibleCirclePolylinesSheet2D(swApp, view, restrictComp);
 
                 string flatCfg = ResolveViewReferencedConfiguration(partModel, view, restrictComp);
+                string holeCfg = ResolveHoleSheetMarkerConfiguration(partModel, view, restrictComp);
                 string? foldedCfg = TryFindFoldedConfigurationName(partModel, flatCfg);
                 string activeCfg = GetActiveConfigurationName(partModel);
+                bool flatPatternView = ViewNeedsFlatPatternConfiguration(view);
                 Console.WriteLine(
-                    $"[threadhol_dim] 可视化配置：活动「{activeCfg}」展开「{flatCfg}」折叠「{foldedCfg ?? "(未识别)"}」");
+                    $"[threadhol_dim] 可视化配置：活动「{activeCfg}」视图展开「{flatCfg}」孔圆读取「{holeCfg}」"
+                    + (flatPatternView ? "（FlatPattern 钣金实体）" : ""));
 
                 var foldedConfigHoles = new List<(Polyline2D Poly, CircleMarker2D Marker)>();
                 var flatConfigHoles = new List<(Polyline2D Poly, CircleMarker2D Marker)>();
 
-                if (!string.IsNullOrWhiteSpace(foldedCfg)
+                if (!flatPatternView
+                    && !string.IsNullOrWhiteSpace(foldedCfg)
                     && !string.Equals(foldedCfg, flatCfg, StringComparison.OrdinalIgnoreCase))
                 {
                     foldedConfigHoles = CollectHoleCirclePolylinesInConfiguration(
                         swApp, partModel, view, candidates, foldedCfg, "折叠");
                 }
-                else
-                {
-                    Console.WriteLine("[threadhol_dim] 折叠/展开配置相同或未识别折叠配置，跳过折叠对比圆");
-                }
 
-                if (!string.IsNullOrWhiteSpace(flatCfg))
+                if (!string.IsNullOrWhiteSpace(holeCfg))
                 {
+                    string refTag = flatPatternView ? "展开FlatPattern实体" : "孔圆基准";
                     flatConfigHoles = CollectHoleCirclePolylinesInConfiguration(
-                        swApp, partModel, view, candidates, flatCfg, "展开");
+                        swApp, partModel, view, candidates, holeCfg, refTag);
                 }
 
                 var modelTargets = new List<(Polyline2D Poly, CircleMarker2D Marker, Edge? MatchedVisEdge)>();
                 foreach (var t in circleDimTargets)
                 {
-                    if (!TryEdgeToSheetPolyline(swApp, view, t.ModelEdge, out var poly, out var marker))
-                        continue;
+                    Edge drawEdge = t.ModelEdge;
+                    if (!TryEdgeToSheetPolyline(swApp, view, drawEdge, out var poly, out var marker))
+                    {
+                        Edge? byGeom = null;
+                        if (TryBuildHoleSheetMarker(swApp, view, t.ModelEdge, out var expSheet))
+                            byGeom = FindVisibleCircleEdgeNearSheetMarker(
+                                swApp, view, expSheet, restrictComp);
+                        if (byGeom != null
+                            && TryEdgeToSheetPolyline(swApp, view, byGeom, out poly, out marker))
+                        {
+                            drawEdge = byGeom;
+                        }
+                        else
+                        {
+                            continue;
+                        }
+                    }
 
                     marker.Label = string.IsNullOrWhiteSpace(t.ThreadCalloutDisplay)
                         ? $"标注 {marker.RadiusSheetM * 1000:F2}mm"
                         : $"标注 {t.ThreadCalloutDisplay}";
-                    var matched = FindVisibleCircleEdge(view, t.ModelEdge, restrictComp);
+                    var matched = FindVisibleCircleEdge(swApp, view, drawEdge, restrictComp);
                     marker.Matched = matched != null;
                     marker.Label += marker.Matched ? " ✓" : " ✗";
 
-                    if (TryGetModelCircleCenterMm(t.ModelEdge, out var cxMm, out var cyMm, out var czMm, out var rMm))
+                    if (TryGetModelCircleCenterMm(drawEdge, out var cxMm, out var cyMm, out var czMm, out var rMm))
                     {
                         marker.Label += $" 3D({cxMm:F1},{cyMm:F1},{czMm:F1})";
                     }

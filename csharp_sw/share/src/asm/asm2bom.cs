@@ -39,7 +39,7 @@ namespace tools
         public string PartPath { get; set; } = string.Empty;
         /// <summary>装配体中引用该零件的配置名；<see cref="ModelDoc2.SaveBMP"/> 导出前会切换到该配置。</summary>
         public string ReferencedConfiguration { get; set; } = string.Empty;
-        /// <summary>与 BOM「类别」列一致（钣金件 / 钣金件展开错误 / 管件 / 组合件 / 其他），供 asm2do 批量导出时跳过非钣金打开。</summary>
+        /// <summary>与 BOM「类别」列一致（钣金件 / 钣金件展开错误 / 管件 / 机加件 / 组合件 / 其他），供 asm2do 批量导出时跳过非钣金打开。</summary>
         public string Category { get; set; } = string.Empty;
         /// <summary>多实体钣金件时的实体名（Body.Name）；SaveBMP 导出前会孤立该实体。</summary>
         public string EntityName { get; set; } = string.Empty;
@@ -59,7 +59,7 @@ namespace tools
 
     public class asm2bom
     {
-        /// <summary>与 BOM 表「规格尺寸」「类别」列写入逻辑同源（钣金件 / 钣金件展开错误 / 管件 / 组合件 / 其他）；若零件上存在「文档类别」等自定义属性则<strong>优先</strong>采用，与几何推断不一致时以文档为准。</summary>
+        /// <summary>与 BOM 表「规格尺寸」「类别」列写入逻辑同源（钣金件 / 钣金件展开错误 / 管件 / 机加件 / 组合件 / 其他）；若零件上存在「文档类别」等自定义属性则<strong>优先</strong>采用，与几何推断不一致时以文档为准。</summary>
         public readonly struct BomPartCategoryResolution
         {
             public string Category { get; }
@@ -538,6 +538,14 @@ namespace tools
 
             string partLogName = string.IsNullOrWhiteSpace(logPartName) ? (partDoc.GetTitle() ?? "") : logPartName;
 
+            // 标注/文档指定的「机加件」「管件」等优先于切割清单钣金推断
+            bool materialPropertyWriteAllowed = allowMaterialPropertyWrite;
+            if (TryResolveForcedBomCategory(partDoc, out string forcedCategoryEarly)
+                && (IsMachiningPartCategory(forcedCategoryEarly) || IsPipePartCategory(forcedCategoryEarly)))
+            {
+                materialPropertyWriteAllowed = false;
+            }
+
             // GetPartBox / 切割清单 / 拓扑体均随「当前激活配置」变化；装配体 BOM 行必须对齐该实例的引用配置，否则会读到其它配置的尺寸（方管常见为截面错成 60x75.6 等）。
             TryActivateReferencedConfigurationForBomPart(partDoc, targetComponent);
 
@@ -594,7 +602,7 @@ namespace tools
                         thickness = meas.SheetMetalThickness;
                         isSheetMetal = true;
 
-                        if (meas.SheetMetalThickness > 0.1 && allowMaterialPropertyWrite)
+                        if (meas.SheetMetalThickness > 0.1 && materialPropertyWriteAllowed)
                         {
                             string material = "SPPC " + thickness.ToString("F2");
                             string materialdataname = "";
@@ -634,7 +642,21 @@ namespace tools
             string categoryStr = "";
             double? nonSheetMinDim = null;
 
-            if (isSheetMetal && boundingBoxLength > 0 && boundingBoxWidth > 0)
+            if (TryResolveForcedBomCategory(partDoc, out string forcedCategory))
+            {
+                categoryStr = forcedCategory;
+                FillPartDimensionDisplayForCategory(
+                    part,
+                    isSheetMetal,
+                    boundingBoxLength,
+                    boundingBoxWidth,
+                    thickness,
+                    forcedCategory,
+                    out dimensionStr,
+                    out nonSheetMinDim);
+                Console.WriteLine($"指定类别 '{partLogName}' -> {categoryStr}, 尺寸: {dimensionStr}");
+            }
+            else if (isSheetMetal && boundingBoxLength > 0 && boundingBoxWidth > 0)
             {
                 double maxLength = Math.Max(boundingBoxLength, boundingBoxWidth);
                 double minLength = Math.Min(boundingBoxLength, boundingBoxWidth);
@@ -661,10 +683,16 @@ namespace tools
                 dimensionStr = $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
 
                 bool isTubePart = IsTubePart(partDoc);
+                bool isMachiningPart = IsMachiningPart(partDoc);
                 if (isTubePart)
                 {
                     categoryStr = "管件";
                     Console.WriteLine($"管件 '{partLogName}' 尺寸: {dimensionStr}");
+                }
+                else if (isMachiningPart)
+                {
+                    categoryStr = "机加件";
+                    Console.WriteLine($"机加件 '{partLogName}' 尺寸: {dimensionStr}");
                 }
                 else
                 {
@@ -679,11 +707,6 @@ namespace tools
                         categoryStr = "其他";
                     }
                 }
-            }
-
-            if (TryResolveBomCategoryFromPartDocumentCustomProperties(partDoc, out string docCategory))
-            {
-                categoryStr = docCategory;
             }
 
             return new BomPartCategoryResolution(
@@ -731,6 +754,137 @@ namespace tools
             return false;
         }
 
+        /// <summary>拓扑库用户「零件类别」或零件文件自定义属性；优先于切割清单钣金推断。</summary>
+        private static bool TryResolveForcedBomCategory(ModelDoc2 partDoc, out string bomCategory)
+        {
+            if (TryResolveBomCategoryFromUserTopologyLabel(partDoc, out bomCategory))
+            {
+                return true;
+            }
+
+            return TryResolveBomCategoryFromPartDocumentCustomProperties(partDoc, out bomCategory);
+        }
+
+        /// <summary>读取拓扑库 <c>user_labels</c> 中该零件的「零件类别」并映射为 BOM 标准类别。</summary>
+        private static bool TryResolveBomCategoryFromUserTopologyLabel(ModelDoc2 partDoc, out string bomCategory)
+        {
+            bomCategory = "";
+            try
+            {
+                if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                {
+                    return false;
+                }
+
+                TopologyDatabase? db = TopologyLabeler.GetDatabase();
+                if (db == null)
+                {
+                    return false;
+                }
+
+                string partTitle = partDoc.GetTitle() ?? string.Empty;
+                string partPath = partDoc.GetPathName() ?? string.Empty;
+                string? cat = db.TryGetUserPartCategoryType(partTitle, partPath);
+                if (string.IsNullOrWhiteSpace(cat))
+                {
+                    return false;
+                }
+
+                return TryMapRawDocumentCategoryToBomCategory(cat.Trim(), out bomCategory);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"读取拓扑零件类别标注失败: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>标注为方管/机加件时写入零件「零件类别」自定义属性，供 BOM 与出图状态刷新读取。</summary>
+        public static bool TryWritePartDocumentCategoryCustomProperty(ModelDoc2 partDoc, string categoryValue)
+        {
+            if (partDoc == null || string.IsNullOrWhiteSpace(categoryValue))
+            {
+                return false;
+            }
+
+            string raw = categoryValue.Trim();
+            string mapped = TryMapRawDocumentCategoryToBomCategory(raw, out string bomCat) ? bomCat : raw;
+
+            try
+            {
+                partDoc.DeleteCustomInfo2("", "零件类别");
+                return partDoc.AddCustomInfo2("零件类别", (int)swCustomInfoType_e.swCustomInfoText, mapped);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"写入零件类别自定义属性失败: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>清除零件上与 BOM 类别相关的自定义属性（文档类别/零件类别/类别）。</summary>
+        public static void TryClearPartDocumentCategoryCustomProperties(ModelDoc2 partDoc)
+        {
+            if (partDoc == null)
+            {
+                return;
+            }
+
+            foreach (string key in DocumentCategoryCustomPropertyKeys)
+            {
+                try
+                {
+                    partDoc.DeleteCustomInfo2("", key);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"清除零件自定义属性 {key} 失败: {ex.Message}");
+                }
+            }
+        }
+
+        private static void FillPartDimensionDisplayForCategory(
+            PartDoc part,
+            bool isSheetMetal,
+            double boundingBoxLength,
+            double boundingBoxWidth,
+            double thickness,
+            string category,
+            out string dimensionStr,
+            out double? nonSheetMinDim)
+        {
+            dimensionStr = "";
+            nonSheetMinDim = null;
+
+            bool useSheetMetalUnfoldBox = isSheetMetal
+                && boundingBoxLength > 0
+                && boundingBoxWidth > 0
+                && IsSheetMetalExpandCategory(category);
+
+            if (useSheetMetalUnfoldBox)
+            {
+                double maxLength = Math.Max(boundingBoxLength, boundingBoxWidth);
+                double minLength = Math.Min(boundingBoxLength, boundingBoxWidth);
+                double[] dimensions = new double[] { maxLength, minLength, thickness };
+                Array.Sort(dimensions);
+                dimensionStr = $"{FormatDimension(dimensions[0])}x{FormatDimension(dimensions[1])}x{FormatDimension(dimensions[2])}";
+                return;
+            }
+
+            if (isSheetMetal && IsSheetMetalExpandErrorCategory(category))
+            {
+                PartDimensionHelper.GetPartDimensions(part);
+                dimensionStr = "000";
+                return;
+            }
+
+            var dimensionsStruct = PartDimensionHelper.GetPartDimensions(part);
+            double[] dims = new double[] { dimensionsStruct.length, dimensionsStruct.width, dimensionsStruct.height };
+            Array.Sort(dims);
+            nonSheetMinDim = dims[0];
+            dimensionStr = $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
+        }
+
         /// <summary>与 PDM/企业模板常见字段一致：按顺序尝试，先命中的为准。</summary>
         private static readonly string[] DocumentCategoryCustomPropertyKeys =
         {
@@ -739,7 +893,7 @@ namespace tools
             "类别",
         };
 
-        /// <summary>将属性中的文字映射为 BOM「类别」列五类之一；无法识别则返回 false。</summary>
+        /// <summary>将属性中的文字映射为 BOM「类别」列标准类别之一；无法识别则返回 false。</summary>
         private static bool TryMapRawDocumentCategoryToBomCategory(string raw, out string mapped)
         {
             mapped = "";
@@ -752,6 +906,7 @@ namespace tools
             if (string.Equals(s, "钣金件", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(s, "钣金件展开错误", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(s, "管件", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "机加件", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(s, "组合件", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(s, "其他", StringComparison.OrdinalIgnoreCase))
             {
@@ -784,6 +939,12 @@ namespace tools
                 || compact.Contains("管材"))
             {
                 mapped = "管件";
+                return true;
+            }
+
+            if (compact.Contains("机加"))
+            {
+                mapped = "机加件";
                 return true;
             }
 
@@ -829,6 +990,10 @@ namespace tools
         /// <summary>与 BOM「类别」列、管件专项导出及 STEP 出图判定一致。</summary>
         public static bool IsPipePartCategory(string? category) =>
             string.Equals((category ?? string.Empty).Trim(), "管件", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>与 BOM「类别」列、机加专项导出一致。</summary>
+        public static bool IsMachiningPartCategory(string? category) =>
+            string.Equals((category ?? string.Empty).Trim(), "机加件", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>从 <see cref="GetLastBomParts"/> 按零件完整路径查「类别」；路径按 <see cref="Path.GetFullPath"/> 规范化后匹配。</summary>
         public static bool TryGetCachedBomCategoryForPartPath(string? partFullPath, out string category)
@@ -1525,11 +1690,12 @@ namespace tools
                 /// <summary>下料 BOM 按实体拆行；工程图 BOM 一行/零件。</summary>
                 bool sheetMetalSplitByEntity = filterSheetMetalBlanking;
                 bool filterTube = string.Equals(exportType, "管件", StringComparison.OrdinalIgnoreCase);
+                bool filterMachining = string.Equals(exportType, "机加件", StringComparison.OrdinalIgnoreCase);
                 bool filterPart = string.Equals(exportType, "零件", StringComparison.OrdinalIgnoreCase);
-                bool isValidType = isAssemblyMode || isHierarchicalAssemblyBom || filterSheetMetal || filterTube || filterPart;
+                bool isValidType = isAssemblyMode || isHierarchicalAssemblyBom || filterSheetMetal || filterTube || filterMachining || filterPart;
                 if (!isValidType)
                 {
-                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件下料/钣金件工程图/钣金件/管件/装配体/装配体层级表/零件");
+                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件下料/钣金件工程图/钣金件/管件/机加件/装配体/装配体层级表/零件");
                     return -1;
                 }
 
@@ -1557,6 +1723,10 @@ namespace tools
                 {
                     outputRootName = "方管";
                 }
+                else if (filterMachining)
+                {
+                    outputRootName = "机加";
+                }
                 else
                 {
                     outputRootName = "钣金";
@@ -1565,6 +1735,15 @@ namespace tools
                 var drawingSearchRoots = new List<string>();
                 string currentDrawingRoot = Path.Combine(assemblyDirectory, outputRootName);
                 drawingSearchRoots.Add(currentDrawingRoot);
+                // 任务窗格/全零件出图状态：机加工程图 DWG 可能在「钣金\CNC」，也可能落在「机加」目录
+                if (filterPart)
+                {
+                    string machiningRoot = Path.Combine(assemblyDirectory, "机加");
+                    if (!drawingSearchRoots.Contains(machiningRoot, StringComparer.OrdinalIgnoreCase))
+                    {
+                        drawingSearchRoots.Add(machiningRoot);
+                    }
+                }
 
                 ModelDocExtension swModelDocExt = (ModelDocExtension)swModel.Extension;
                 BomTableAnnotation swBOMAnnotation;
@@ -1786,7 +1965,7 @@ namespace tools
                                 }
 
                                 targetComponent = foundComponent;
-                                if (filterSheetMetal || filterTube)
+                                if (filterSheetMetal || filterTube || filterMachining)
                                 {
                                     TryResolveLightweightComponentForBomFilter(targetComponent);
                                 }
@@ -1824,7 +2003,7 @@ namespace tools
                                 }
 
                                 // 钣金/方管/零件出图状态：必须能打开零件并写入类别；装配体无板厚且会与同名零件冲突，须排除。
-                                if ((filterSheetMetal || filterTube || filterPart)
+                                if ((filterSheetMetal || filterTube || filterMachining || filterPart)
                                     && (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART))
                                 {
                                     bool deleted = swTableAnnotation.DeleteRow2(i, false);
@@ -1885,6 +2064,10 @@ namespace tools
                                     else if (filterTube)
                                     {
                                         shouldKeepRow = categoryStr == "管件";
+                                    }
+                                    else if (filterMachining)
+                                    {
+                                        shouldKeepRow = categoryStr == "机加件";
                                     }
 
                                     if (!shouldKeepRow)
@@ -2012,7 +2195,7 @@ namespace tools
                             catch (Exception ex)
                             {
                                 Debug.WriteLine($"获取管件 '{partname}' 尺寸时出错: {ex.Message}");
-                                if (filterSheetMetal || filterTube)
+                                if (filterSheetMetal || filterTube || filterMachining)
                                 {
                                     try
                                     {
@@ -2051,10 +2234,11 @@ namespace tools
                 if (filterSheetMetalDrawing) excelFileName = asmBase + "_工程图.xlsx";
                 else if (filterSheetMetalBlanking) excelFileName = asmBase + "_下料.xlsx";
                 if (filterTube) excelFileName = asmBase + "_方管.xlsx";
+                if (filterMachining) excelFileName = asmBase + "_机加.xlsx";
                 if (isAssemblyMode) excelFileName = asmBase + "_asm.xlsx";
 
                 string bomExcelDir = assemblyDirectory;
-                if (filterSheetMetal || filterTube)
+                if (filterSheetMetal || filterTube || filterMachining)
                 {
                     bomExcelDir = Path.Combine(assemblyDirectory, outputRootName);
                     Directory.CreateDirectory(bomExcelDir);
@@ -2082,7 +2266,7 @@ namespace tools
                     Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? expansionsForExcel = sheetMetalSplitByEntity && sheetMetalExcelRowExpansions.Count > 0
                         ? sheetMetalExcelRowExpansions
                         : null;
-                    string? assemblyTitleForExcel = (filterSheetMetal || filterTube)
+                    string? assemblyTitleForExcel = (filterSheetMetal || filterTube || filterMachining)
                         ? GetAssemblyDisplayName(swModel, fullPath)
                         : null;
                     bomExcelWriteOk = TryWriteBomExcelFromSolidWorksTable(
@@ -7000,6 +7184,62 @@ namespace tools
             return normalized.Contains("不锈钢")
                 || normalized.Contains("sus")
                 || normalized.Contains("stainless");
+        }
+
+        static private bool IsMachiningPart(ModelDoc2 partDoc)
+        {
+            if (partDoc == null)
+            {
+                return false;
+            }
+
+            if (IsMachiningPartByUserPartCategoryLabel(partDoc))
+            {
+                return true;
+            }
+
+            string title = partDoc.GetTitle() ?? string.Empty;
+            if (title.Length > 0 && title.Contains("机加"))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 拓扑库 <c>user_labels</c> 中该零件的「零件类别」含机加时视为机加件。
+        /// </summary>
+        static private bool IsMachiningPartByUserPartCategoryLabel(ModelDoc2 partDoc)
+        {
+            try
+            {
+                if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                {
+                    return false;
+                }
+
+                TopologyDatabase? db = TopologyLabeler.GetDatabase();
+                if (db == null)
+                {
+                    return false;
+                }
+
+                string partTitle = partDoc.GetTitle() ?? string.Empty;
+                string partPath = partDoc.GetPathName() ?? string.Empty;
+                string? cat = db.TryGetUserPartCategoryType(partTitle, partPath);
+                if (string.IsNullOrWhiteSpace(cat))
+                {
+                    return false;
+                }
+
+                return cat.Trim().IndexOf("机加", StringComparison.Ordinal) >= 0;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"读取机加件类别标注失败: {ex.Message}");
+                return false;
+            }
         }
 
         static private bool IsTubePart(ModelDoc2 partDoc)
