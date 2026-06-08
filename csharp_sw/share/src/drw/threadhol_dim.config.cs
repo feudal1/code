@@ -223,20 +223,26 @@ namespace tools
             ModelDoc2 partModel,
             View view,
             Component2? scopeComponent)
-            => new ViewReferencedConfigurationScope(partModel, view, scopeComponent);
+            => ActivatePartConfiguration(
+                partModel,
+                ResolveViewReferencedConfiguration(partModel, view, scopeComponent));
 
-        sealed class ViewReferencedConfigurationScope : IDisposable
+        static IDisposable ActivatePartConfiguration(ModelDoc2 partModel, string targetConfigName)
+            => new PartConfigurationScope(partModel, targetConfigName);
+
+        sealed class PartConfigurationScope : IDisposable
         {
             readonly ModelDoc2 _model;
             readonly string _restoreName;
             readonly bool _switched;
             bool _disposed;
 
-            public ViewReferencedConfigurationScope(ModelDoc2 partModel, View view, Component2? scopeComponent)
+            public PartConfigurationScope(ModelDoc2 partModel, string targetConfigName)
             {
                 _model = partModel;
                 _restoreName = "";
                 _switched = false;
+                targetConfigName = (targetConfigName ?? "").Trim();
                 try
                 {
                     _restoreName = partModel.ConfigurationManager?.ActiveConfiguration?.Name ?? "";
@@ -246,21 +252,17 @@ namespace tools
                     // ignored
                 }
 
-                string refCfg = ResolveViewReferencedConfiguration(partModel, view, scopeComponent);
-                if (string.IsNullOrEmpty(refCfg))
+                if (string.IsNullOrEmpty(targetConfigName))
                     return;
 
-                if (string.Equals(_restoreName, refCfg, StringComparison.OrdinalIgnoreCase))
-                {
-                    Console.WriteLine($"[threadhol_dim] 零件已处于视图引用配置「{refCfg}」");
+                if (string.Equals(_restoreName, targetConfigName, StringComparison.OrdinalIgnoreCase))
                     return;
-                }
 
                 try
                 {
                     Console.WriteLine(
-                        $"[threadhol_dim] 切换零件到视图引用配置「{refCfg}」（原「{_restoreName}」）");
-                    partModel.ShowConfiguration2(refCfg);
+                        $"[threadhol_dim] 切换零件到配置「{targetConfigName}」（原「{_restoreName}」）");
+                    partModel.ShowConfiguration2(targetConfigName);
                     _switched = true;
                     try
                     {
@@ -294,6 +296,36 @@ namespace tools
                     Console.WriteLine($"[threadhol_dim] 恢复配置失败: {ex.Message}");
                 }
             }
+        }
+
+        sealed class ViewReferencedConfigurationScope : IDisposable
+        {
+            readonly PartConfigurationScope _inner;
+
+            public ViewReferencedConfigurationScope(ModelDoc2 partModel, View view, Component2? scopeComponent)
+            {
+                string refCfg = ResolveViewReferencedConfiguration(partModel, view, scopeComponent);
+                if (string.IsNullOrEmpty(refCfg))
+                {
+                    _inner = new PartConfigurationScope(partModel, "");
+                    return;
+                }
+
+                try
+                {
+                    string active = partModel.ConfigurationManager?.ActiveConfiguration?.Name ?? "";
+                    if (string.Equals(active, refCfg, StringComparison.OrdinalIgnoreCase))
+                        Console.WriteLine($"[threadhol_dim] 零件已处于视图引用配置「{refCfg}」");
+                }
+                catch
+                {
+                    // ignored
+                }
+
+                _inner = new PartConfigurationScope(partModel, refCfg);
+            }
+
+            public void Dispose() => _inner.Dispose();
         }
     }
 }

@@ -832,6 +832,34 @@ namespace tools
         }
 
         /// <summary>
+        /// 清除该零件所有 body 上的「零件类别」用户标注；无零件或无标注时返回 0。
+        /// </summary>
+        public int ClearUserPartCategoryLabels(string partName, string filePath)
+        {
+            const string categoryKey = "零件类别";
+            int? pid = TryGetPartIdByNameAndPath(partName, filePath);
+            if (pid == null)
+            {
+                return 0;
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string delete = @"
+                    DELETE FROM user_labels
+                    WHERE label_category = @category
+                      AND body_id IN (SELECT id FROM bodies WHERE part_id = @part_id)";
+                using (var cmd = new SQLiteCommand(delete, connection))
+                {
+                    cmd.Parameters.AddWithValue("@category", categoryKey);
+                    cmd.Parameters.AddWithValue("@part_id", pid.Value);
+                    return cmd.ExecuteNonQuery();
+                }
+            }
+        }
+
+        /// <summary>
         /// 读取拓扑库中该零件用户标注的「零件类别」值（如 方管）。
         /// 零件无记录、或无任何「零件类别」标注时返回 null。
         /// </summary>

@@ -16,6 +16,351 @@ namespace tools
 
         /// <summary>从视图可见圆边反查螺纹孔特征，返回用于标注的边（即可见边自身）及显示文字。</summary>
         static List<(Edge ModelEdge, string? ThreadCalloutDisplay)> BuildThreadHoleDimTargetsFromVisibleEdges(
+            ISldWorks swApp,
+            View view,
+            ModelDoc2 partModel,
+            List<Feature> candidates,
+            Component2? restrictComp)
+        {
+            var merged = BuildThreadHoleDimTargetsByFlatPatternSheetMatch(
+                swApp, view, partModel, candidates, restrictComp);
+            if (merged.Count > 0)
+                return merged;
+
+            return BuildThreadHoleDimTargetsFromVisibleEdgesLegacyScan(
+                view, partModel, candidates, restrictComp);
+        }
+
+        /// <summary>
+        /// 展开配置下读取 FlatPattern 钣金实体孔圆，投影到图纸后与可见圆边匹配。
+        /// </summary>
+        static List<(Edge ModelEdge, string? ThreadCalloutDisplay)> BuildThreadHoleDimTargetsByFlatPatternSheetMatch(
+            ISldWorks swApp,
+            View view,
+            ModelDoc2 partModel,
+            List<Feature> candidates,
+            Component2? restrictComp)
+        {
+            var merged = new List<(Edge ModelEdge, string? ThreadCalloutDisplay)>();
+            var seenVisEdges = new List<Edge>();
+            var expectedOnSheet = new List<(string? Callout, HoleSheetMarker Sheet)>();
+
+            string holeCfg = ResolveHoleSheetMarkerConfiguration(partModel, view, restrictComp);
+            bool flatPatternView = ViewNeedsFlatPatternConfiguration(view);
+            string? foldedCfg = flatPatternView
+                ? TryFindFoldedConfigurationName(partModel, holeCfg)
+                : null;
+
+            if (flatPatternView)
+            {
+                Console.WriteLine(
+                    $"[threadhol_dim] 平板型式视图：配置「{holeCfg}」读取 FlatPattern 钣金实体孔圆"
+                    + (string.IsNullOrWhiteSpace(foldedCfg) ? "" : $"（对照折叠「{foldedCfg}」GetBodyBox）"));
+            }
+            else
+            {
+                Console.WriteLine($"[threadhol_dim] 在配置「{holeCfg}」读取孔圆并投影到图纸…");
+            }
+
+            using (ActivatePartConfiguration(partModel, holeCfg))
+            {
+                if (flatPatternView)
+                {
+                    var cfgsToLog = new List<string> { holeCfg };
+                    if (!string.IsNullOrWhiteSpace(foldedCfg))
+                        cfgsToLog.Add(foldedCfg!);
+                    LogConfigurationSolidBodyBoxes(partModel, cfgsToLog);
+
+                    TryEnsureFlatPatternFeaturesUnsuppressed(partModel);
+                    try
+                    {
+                        partModel.EditRebuild3();
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
+
+                    LogConfigurationSolidBodyBoxes(partModel, new[] { holeCfg }, "解除FlatPattern抑制后");
+                }
+
+                var flatBodies = GetSheetMetalFlatPatternBodies(partModel);
+                Console.WriteLine(
+                    $"[threadhol_dim] 配置「{holeCfg}」SheetMetal+FlatPattern 实体 {flatBodies.Count} 个");
+
+                var holeTargets = flatPatternView && flatBodies.Count > 0
+                    ? BuildThreadHoleCircleDimTargetsForFlatPattern(partModel, candidates, flatBodies)
+                    : BuildThreadHoleCircleDimTargets(partModel, candidates);
+
+                foreach (var t in holeTargets)
+                {
+                    if (!TryBuildHoleSheetMarker(swApp, view, t.ModelEdge, out var sheet))
+                    {
+                        Console.WriteLine(
+                            $"[threadhol_dim] 配置「{holeCfg}」无法投影孔圆: {t.ThreadCalloutDisplay ?? "?"}");
+                        continue;
+                    }
+
+                    if (TryGetCircleCenterRadiusM(t.ModelEdge, out var cx, out var cy, out var cz, out var rM))
+                    {
+                        Console.WriteLine(
+                            $"[threadhol_dim] 孔圆({holeCfg}): {t.ThreadCalloutDisplay ?? "?"} "
+                            + $"3D({cx * 1000:F2},{cy * 1000:F2},{cz * 1000:F2})mm "
+                            + $"图纸({sheet.Sx * 1000:F2},{sheet.Sy * 1000:F2})mm R={sheet.Sr * 1000:F2}mm "
+                            + $"(模型R={rM * 1000:F2}mm)");
+                    }
+                    else
+                    {
+                        Console.WriteLine(
+                            $"[threadhol_dim] 孔圆({holeCfg}): {t.ThreadCalloutDisplay ?? "?"} "
+                            + $"图纸({sheet.Sx * 1000:F2},{sheet.Sy * 1000:F2})mm R={sheet.Sr * 1000:F2}mm");
+                    }
+
+                    expectedOnSheet.Add((t.ThreadCalloutDisplay, sheet));
+                }
+            }
+
+            int matched = 0;
+            foreach (var (callout, sheet) in expectedOnSheet)
+            {
+                Edge? visEdge = FindVisibleCircleEdgeNearSheetMarker(
+                    swApp, view, sheet, restrictComp, seenVisEdges);
+                if (visEdge == null)
+                {
+                    Console.WriteLine(
+                        $"[threadhol_dim] 未匹配可见边: {callout ?? "?"} "
+                        + $"期望图纸({sheet.Sx * 1000:F2},{sheet.Sy * 1000:F2})mm R={sheet.Sr * 1000:F2}mm");
+                    LogNearestVisibleCirclesOnSheet(swApp, view, sheet, restrictComp, maxShow: 4);
+                    continue;
+                }
+
+                matched++;
+                seenVisEdges.Add(visEdge);
+                LogVisibleEdgeSheetMatch(swApp, view, visEdge, callout, sheet);
+                merged.Add((visEdge, callout));
+            }
+
+            Console.WriteLine(
+                $"[threadhol_dim] 孔圆图纸基准 {expectedOnSheet.Count} 条，匹配可见边 {matched} 条");
+            return merged;
+        }
+
+        readonly struct HoleSheetMarker
+        {
+            public readonly double Sx;
+            public readonly double Sy;
+            public readonly double Sr;
+
+            public HoleSheetMarker(double sx, double sy, double sr)
+            {
+                Sx = sx;
+                Sy = sy;
+                Sr = sr;
+            }
+        }
+
+        static bool TryBuildHoleSheetMarker(
+            ISldWorks swApp,
+            View view,
+            Edge edge,
+            out HoleSheetMarker marker)
+        {
+            marker = default;
+            if (TryEdgeToSheetPolyline(swApp, view, edge, out _, out var cm))
+            {
+                marker = new HoleSheetMarker(cm.CenterX, cm.CenterY, cm.RadiusSheetM);
+                return cm.RadiusSheetM > 1e-9;
+            }
+
+            if (TryGetCircleSheetMarker(swApp, view, edge, out var sx, out var sy, out var sr))
+            {
+                marker = new HoleSheetMarker(sx, sy, sr);
+                return sr > 1e-9;
+            }
+
+            return false;
+        }
+
+        static Edge? FindVisibleCircleEdgeNearSheetMarker(
+            ISldWorks swApp,
+            View view,
+            HoleSheetMarker target,
+            Component2? restrictComp,
+            List<Edge>? exclude = null)
+        {
+            Edge? best = null;
+            double bestScore = double.MaxValue;
+
+            foreach (Edge visEdge in EnumerateVisibleCircleEdges(view, restrictComp))
+            {
+                if (exclude != null && ContainsEdgeByReference(exclude, visEdge))
+                    continue;
+                if (!TryBuildHoleSheetMarker(swApp, view, visEdge, out var vis))
+                    continue;
+                if (!TryMatchCirclesOnSheetRelaxed(target, vis, out var score))
+                    continue;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = visEdge;
+                }
+            }
+
+            return best;
+        }
+
+        static bool TryMatchCirclesOnSheetRelaxed(
+            HoleSheetMarker target,
+            HoleSheetMarker candidate,
+            out double score)
+        {
+            double dx = candidate.Sx - target.Sx;
+            double dy = candidate.Sy - target.Sy;
+            double dCtr = Math.Sqrt(dx * dx + dy * dy);
+            if (dCtr > CircleCenterSheetTolM)
+            {
+                score = double.MaxValue;
+                return false;
+            }
+
+            double radTol = Math.Max(CircleRadiusAbsTolM * 2.5, Math.Max(target.Sr, candidate.Sr) * 0.12);
+            if (Math.Abs(candidate.Sr - target.Sr) > radTol)
+            {
+                score = double.MaxValue;
+                return false;
+            }
+
+            score = dCtr + Math.Abs(candidate.Sr - target.Sr);
+            return true;
+        }
+
+        static void LogVisibleEdgeSheetMatch(
+            ISldWorks swApp,
+            View view,
+            Edge visEdge,
+            string? callout,
+            HoleSheetMarker expected)
+        {
+            try
+            {
+                if (!TryBuildHoleSheetMarker(swApp, view, visEdge, out var vis))
+                {
+                    Console.WriteLine($"[threadhol_dim] 展开图纸→可见边: {callout ?? "?"}");
+                    return;
+                }
+
+                double dMm = Math.Sqrt(
+                    Math.Pow((vis.Sx - expected.Sx) * 1000, 2)
+                    + Math.Pow((vis.Sy - expected.Sy) * 1000, 2));
+                Console.WriteLine(
+                    $"[threadhol_dim] 展开图纸→可见边: {callout ?? "?"} "
+                    + $"期望图纸({expected.Sx * 1000:F2},{expected.Sy * 1000:F2})mm "
+                    + $"可见图纸({vis.Sx * 1000:F2},{vis.Sy * 1000:F2})mm "
+                    + $"Δ={dMm:F2}mm R={vis.Sr * 1000:F2}mm");
+            }
+            catch
+            {
+                // ignored
+            }
+        }
+
+        static void LogNearestVisibleCirclesOnSheet(
+            ISldWorks swApp,
+            View view,
+            HoleSheetMarker target,
+            Component2? restrictComp,
+            int maxShow = 4)
+        {
+            var ranked = new List<(double DistMm, HoleSheetMarker Sheet)>();
+            foreach (Edge visEdge in EnumerateVisibleCircleEdges(view, restrictComp))
+            {
+                if (!TryBuildHoleSheetMarker(swApp, view, visEdge, out var vis))
+                    continue;
+                double dMm = Math.Sqrt(
+                    Math.Pow((vis.Sx - target.Sx) * 1000, 2)
+                    + Math.Pow((vis.Sy - target.Sy) * 1000, 2));
+                ranked.Add((dMm, vis));
+            }
+
+            if (ranked.Count == 0)
+            {
+                Console.WriteLine("[threadhol_dim] 附近无可见整圆边可对照");
+                return;
+            }
+
+            ranked.Sort((a, b) => a.DistMm.CompareTo(b.DistMm));
+            Console.WriteLine("[threadhol_dim] 距期望图纸位置最近的可见圆：");
+            for (int i = 0; i < ranked.Count && i < maxShow; i++)
+            {
+                var (dMm, vis) = ranked[i];
+                Console.WriteLine(
+                    $"  #{i + 1} 图纸({vis.Sx * 1000:F2},{vis.Sy * 1000:F2})mm "
+                    + $"R={vis.Sr * 1000:F2}mm Δ={dMm:F2}mm");
+            }
+        }
+
+        static Edge? FindBestVisibleCircleEdgeForExpectedHole(
+            ISldWorks swApp,
+            View view,
+            Edge expectedModelEdge,
+            Component2? restrictComp,
+            List<Edge> exclude)
+        {
+            if (!TryBuildHoleSheetMarker(swApp, view, expectedModelEdge, out var sheet))
+                return null;
+
+            return FindVisibleCircleEdgeNearSheetMarker(swApp, view, sheet, restrictComp, exclude);
+        }
+
+        static bool CirclesMatch3D(
+            double ax,
+            double ay,
+            double az,
+            double aR,
+            double bx,
+            double by,
+            double bz,
+            double bR,
+            out double score)
+        {
+            double radTol = Math.Max(CircleRadiusAbsTolM, Math.Max(aR, bR) * CircleRadiusRelTol);
+            if (Math.Abs(aR - bR) > radTol)
+            {
+                score = double.MaxValue;
+                return false;
+            }
+
+            double dx = ax - bx;
+            double dy = ay - by;
+            double dz = az - bz;
+            double dCtr = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+            if (dCtr > CircleCenterTolM)
+            {
+                score = double.MaxValue;
+                return false;
+            }
+
+            score = dCtr + Math.Abs(aR - bR);
+            return true;
+        }
+
+        static void LogVisibleEdgeExpectedMatch(
+            ISldWorks swApp,
+            View view,
+            Edge visEdge,
+            (Edge ModelEdge, string? ThreadCalloutDisplay) expected)
+        {
+            if (!TryBuildHoleSheetMarker(swApp, view, expected.ModelEdge, out var expSheet))
+            {
+                LogVisibleEdgeSheetMatch(swApp, view, visEdge, expected.ThreadCalloutDisplay, default);
+                return;
+            }
+
+            LogVisibleEdgeSheetMatch(swApp, view, visEdge, expected.ThreadCalloutDisplay, expSheet);
+        }
+
+        /// <summary>无期望模型圆边时的旧路径：扫描可见圆并按特征归属匹配（仍要求中心可核对）。</summary>
+        static List<(Edge ModelEdge, string? ThreadCalloutDisplay)> BuildThreadHoleDimTargetsFromVisibleEdgesLegacyScan(
             View view,
             ModelDoc2 partModel,
             List<Feature> candidates,
@@ -74,13 +419,7 @@ namespace tools
                         continue;
 
                     if (!TryResolveThreadHoleOwnerFromVisibleEdge(partModel, visEdge, candidates, out var owner))
-                    {
-                        if (!TryResolveThreadHoleOwnerByCalloutRadius(visEdge, candidates, out owner))
-                            continue;
-
-                        Console.WriteLine(
-                            $"[threadhol_dim] 可见圆半径匹配→{owner.GetTypeName2()}·{owner.Name}");
-                    }
+                        continue;
 
                     matched++;
                     seenEdges.Add(visEdge);
@@ -110,7 +449,7 @@ namespace tools
             }
 
             Console.WriteLine(
-                $"[threadhol_dim] 可见圆边扫描 {scanned} 条，匹配螺纹/孔特征 {matched} 条，去重后 {merged.Count} 条");
+                $"[threadhol_dim] 可见圆边扫描 {scanned} 条，特征归属匹配 {matched} 条，去重后 {merged.Count} 条");
             return merged;
         }
 
@@ -424,8 +763,16 @@ namespace tools
         }
 
         static bool TryGetCircleRadiusM(Edge edge, out double radiusM)
+            => TryGetCircleCenterRadiusM(edge, out _, out _, out _, out radiusM);
+
+        static bool TryGetCircleCenterRadiusM(
+            Edge edge,
+            out double cxM,
+            out double cyM,
+            out double czM,
+            out double radiusM)
         {
-            radiusM = 0;
+            cxM = cyM = czM = radiusM = 0;
             try
             {
                 var curve = (Curve)edge.GetCurve();
@@ -434,6 +781,9 @@ namespace tools
                 var cp = (double[])curve.CircleParams;
                 if (cp == null || cp.Length < 7)
                     return false;
+                cxM = cp[0];
+                cyM = cp[1];
+                czM = cp[2];
                 radiusM = cp[6];
                 return radiusM > 0;
             }
@@ -474,36 +824,6 @@ namespace tools
 
             radiusM = tapDrillDiaMm * 0.0005;
             return true;
-        }
-
-        static bool TryResolveThreadHoleOwnerByCalloutRadius(
-            Edge visEdge,
-            List<Feature> candidates,
-            out Feature owner)
-        {
-            owner = null!;
-            if (!TryGetCircleRadiusM(visEdge, out double rM))
-                return false;
-
-            double radTol = Math.Max(CircleRadiusAbsTolM, rM * CircleRadiusRelTol);
-            foreach (var feat in candidates)
-            {
-                if (!IsHoleLikeThreadSourceFeature(feat))
-                    continue;
-
-                string? callout = TryParseThreadCalloutFromHoleLikeFeature(feat);
-                if (string.IsNullOrWhiteSpace(callout))
-                    continue;
-                if (!TryGetTapDrillRadiusMFromCallout(callout, out double expectedR))
-                    continue;
-                if (Math.Abs(rM - expectedR) > radTol)
-                    continue;
-
-                owner = feat;
-                return true;
-            }
-
-            return false;
         }
 
         static IEnumerable<Edge> EnumerateVisibleCircleEdges(View view, Component2? restrictComp)
@@ -551,24 +871,33 @@ namespace tools
         }
 
         static Edge? FindVisibleCircleEdgeByThreadCallout(
+            ISldWorks swApp,
             View view,
             string threadCallout,
-            Component2? restrictComp)
+            Component2? restrictComp,
+            Edge? expectedModelEdge = null,
+            HoleSheetMarker? expectedSheet = null)
         {
             if (string.IsNullOrWhiteSpace(threadCallout))
                 return null;
-            if (!TryGetTapDrillRadiusMFromCallout(threadCallout.Trim(), out double expectedR))
-                return null;
 
-            double radTol = Math.Max(CircleRadiusAbsTolM, expectedR * CircleRadiusRelTol);
-            foreach (Edge visEdge in EnumerateVisibleCircleEdges(view, restrictComp))
+            if (expectedSheet.HasValue)
             {
-                if (!TryGetCircleRadiusM(visEdge, out double rM))
-                    continue;
-                if (Math.Abs(rM - expectedR) <= radTol)
-                    return visEdge;
+                Edge? vis = FindVisibleCircleEdgeNearSheetMarker(
+                    swApp, view, expectedSheet.Value, restrictComp);
+                if (vis != null)
+                    return vis;
             }
 
+            if (expectedModelEdge != null && TryBuildHoleSheetMarker(swApp, view, expectedModelEdge, out var sheet))
+            {
+                Edge? vis = FindVisibleCircleEdgeNearSheetMarker(swApp, view, sheet, restrictComp);
+                if (vis != null)
+                    return vis;
+            }
+
+            Console.WriteLine(
+                $"[threadhol_dim] 规格 {threadCallout} 未能在图纸坐标匹配到可见圆边（已禁用纯半径回退）");
             return null;
         }
     }

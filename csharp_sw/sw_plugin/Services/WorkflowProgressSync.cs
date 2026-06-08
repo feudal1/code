@@ -9,7 +9,7 @@ using tools;
 namespace SolidWorksAddinStudy.Services
 {
     /// <summary>
-    /// BOM 刷新后：根据钣金出图与管件 STEP 文件，同步 AppData 中 work_projects.xml 的流程字段。
+    /// BOM 刷新后：根据钣金/管件/机加出图与管件 STEP 文件，同步 AppData 中 work_projects.xml 的流程字段。
     /// </summary>
     public static class WorkflowProgressSync
     {
@@ -132,6 +132,15 @@ namespace SolidWorksAddinStudy.Services
                     item.PipeDrawingUpdatedAt = DateTime.Now;
                 }
 
+                var machiningRows = parts.Where(p => p != null && IsMachiningPartType(p.PartType)).ToList();
+                if (machiningRows.Count > 0)
+                {
+                    bool allDrawn = machiningRows.TrueForAll(p =>
+                        string.Equals((p.IsDrawn ?? "").Trim(), "已出图", StringComparison.Ordinal));
+                    item.MachiningDrawing = allDrawn ? "已出图" : "未齐";
+                    item.MachiningDrawingUpdatedAt = DateTime.Now;
+                }
+
                 var serializer = new XmlSerializer(typeof(WorkProjectStore));
                 using (var fs = new FileStream(xmlPath, FileMode.Create, FileAccess.Write, FileShare.Read))
                 {
@@ -146,7 +155,10 @@ namespace SolidWorksAddinStudy.Services
                 string pp = pipeRows.Count > 0
                     ? (item.PipeDrawing == "已出图" ? "管件完成" : "管件未齐")
                     : "";
-                string[] bits = new[] { sm, pp }.Where(s => !string.IsNullOrEmpty(s)).ToArray();
+                string mc = machiningRows.Count > 0
+                    ? (item.MachiningDrawing == "已出图" ? "机加已出图" : "机加未齐")
+                    : "";
+                string[] bits = new[] { sm, pp, mc }.Where(s => !string.IsNullOrEmpty(s)).ToArray();
                 return bits.Length > 0 ? string.Join("；", bits) : "流程已同步";
             }
             catch (Exception ex)
@@ -196,6 +208,11 @@ namespace SolidWorksAddinStudy.Services
         private static bool IsPipePartType(string? partType)
         {
             return string.Equals((partType ?? string.Empty).Trim(), "管件", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsMachiningPartType(string? partType)
+        {
+            return asm2bom.IsMachiningPartCategory(partType);
         }
 
     }

@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Windows.Forms;
 using tools;
 namespace SolidWorksAddinStudy
 {
@@ -501,7 +502,22 @@ namespace SolidWorksAddinStudy
 
       public string mark_square_tube()
       {
-          return ExecuteContextMenuCommand("mark_square_tube");
+          return MarkPartCategoryWithValue("方管");
+      }
+
+      public string mark_machining_part()
+      {
+          return MarkPartCategoryWithValue("机加件");
+      }
+
+      public string mark_part_category()
+      {
+          return ExecuteContextMenuCommand("mark_part_category");
+      }
+
+      public string delete_part_category_label()
+      {
+          return ExecuteContextMenuCommand("delete_part_category_label");
       }
 
       public string mark_part_for_deletion()
@@ -607,9 +623,34 @@ namespace SolidWorksAddinStudy
               labeledCount++;
           }
 
+          if (string.Equals(labelCategory, "零件类别", StringComparison.Ordinal))
+          {
+              asm2bom.TryWritePartDocumentCategoryCustomProperty(targetPart, labelValue);
+              TrySavePartDocumentSilent(targetPart);
+          }
+
           labeledPartFullPath = partPath;
           displayPartName = Path.GetFileNameWithoutExtension(partPath);
           return true;
+      }
+
+      private static void TrySavePartDocumentSilent(ModelDoc2 partDoc)
+      {
+          if (partDoc == null)
+          {
+              return;
+          }
+
+          try
+          {
+              int errors = 0;
+              int warnings = 0;
+              partDoc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"保存零件文档失败：{ex.Message}");
+          }
       }
 
       /// <summary>
@@ -1005,46 +1046,221 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2007, "标注为方管", "将当前选中对象对应零件标注为方管（用于拓扑识别）", "mark_square_tube", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
-      private string MarkSquareTubeCore()
+      [SolidWorksAddinStudy.Command(2007, "标注零件类别", "将当前选中零件标注为方管或机加件（写入拓扑库「零件类别」）", "mark_part_category", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string MarkPartCategoryCore()
       {
           try
           {
-              if (!TryAddTopologyUserLabelsForContextPart("零件类别", "方管", "右键手工标注", out int labeledCount, out string displayName, out string labeledFullPath, out string err))
+              if (!TryPromptPartCategoryLabelValue(out string labelValue))
+              {
+                  return "已取消";
+              }
+
+              return MarkPartCategoryWithValue(labelValue);
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"右键标注零件类别失败：{ex.Message}");
+              swApp?.SendMsgToUser($"右键标注零件类别失败：{ex.Message}");
+              return $"右键标注零件类别失败：{ex.Message}";
+          }
+      }
+
+      private string MarkPartCategoryWithValue(string labelValue)
+      {
+          if (string.IsNullOrWhiteSpace(labelValue))
+          {
+              return "未指定零件类别";
+          }
+
+          string normalized = labelValue.Trim();
+          if (!string.Equals(normalized, "方管", StringComparison.OrdinalIgnoreCase)
+              && !string.Equals(normalized, "机加件", StringComparison.OrdinalIgnoreCase))
+          {
+              string msg = $"不支持的零件类别: {normalized}（仅支持 方管 / 机加件）";
+              swApp?.SendMsgToUser(msg);
+              return msg;
+          }
+
+          if (!TryAddTopologyUserLabelsForContextPart("零件类别", normalized, "右键手工标注", out int labeledCount, out string displayName, out string labeledFullPath, out string err))
+          {
+              return err;
+          }
+
+          string result = $"已标注{normalized}: {displayName}，Body 数={labeledCount}";
+          Debug.WriteLine(result);
+
+          if (!string.IsNullOrWhiteSpace(labeledFullPath))
+          {
+              try
+              {
+                  swApp.CloseDoc(labeledFullPath);
+              }
+              catch (Exception closeEx)
+              {
+                  Debug.WriteLine($"标注{normalized}后关闭零件文档失败：{closeEx.Message}");
+              }
+          }
+
+          swApp?.SendMsgToUser(result);
+          return result;
+      }
+
+      private static bool TryPromptPartCategoryLabelValue(out string labelValue)
+      {
+          labelValue = string.Empty;
+          string? selected = null;
+
+          using var form = new Form
+          {
+              Text = "标注零件类别",
+              Width = 300,
+              Height = 150,
+              FormBorderStyle = FormBorderStyle.FixedDialog,
+              StartPosition = FormStartPosition.CenterScreen,
+              MaximizeBox = false,
+              MinimizeBox = false,
+          };
+
+          var label = new Label
+          {
+              Text = "请选择要写入拓扑库的「零件类别」：",
+              Left = 16,
+              Top = 16,
+              Width = 260,
+              Height = 24,
+          };
+
+          var btnTube = new Button
+          {
+              Text = "方管",
+              Left = 16,
+              Top = 52,
+              Width = 120,
+              Height = 32,
+          };
+          btnTube.Click += (_, __) =>
+          {
+              selected = "方管";
+              form.Close();
+          };
+
+          var btnMachining = new Button
+          {
+              Text = "机加件",
+              Left = 152,
+              Top = 52,
+              Width = 120,
+              Height = 32,
+          };
+          btnMachining.Click += (_, __) =>
+          {
+              selected = "机加件";
+              form.Close();
+          };
+
+          form.Controls.Add(label);
+          form.Controls.Add(btnTube);
+          form.Controls.Add(btnMachining);
+          form.ShowDialog();
+
+          if (string.IsNullOrWhiteSpace(selected))
+          {
+              return false;
+          }
+
+          labelValue = selected;
+          return true;
+      }
+
+      [SolidWorksAddinStudy.Command(2014, "删除零件类别标注", "清除拓扑库中当前零件的「零件类别」标注（方管/机加件）", "delete_part_category_label", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string DeletePartCategoryLabelCore()
+      {
+          try
+          {
+              if (!TryClearTopologyPartCategoryForContextPart(out string displayName, out int clearedCount, out string err))
               {
                   return err;
               }
 
-              string msg = $"已标注方管: {displayName}，Body 数={labeledCount}";
+              string msg = clearedCount > 0
+                  ? $"已删除零件类别标注: {displayName}（{clearedCount} 条）"
+                  : $"拓扑库中无零件类别标注: {displayName}";
               Debug.WriteLine(msg);
-
-              // 与「修改方程式」一致：在标注流程内已解析到的零件路径关闭文档，勿再次读选择集（BuildGraphs 等会清空选择）。
-              if (!string.IsNullOrWhiteSpace(labeledFullPath))
-              {
-                  try
-                  {
-                      swApp.CloseDoc(labeledFullPath);
-                  }
-                  catch (Exception closeEx)
-                  {
-                      Debug.WriteLine($"标注方管后关闭零件文档失败：{closeEx.Message}");
-                  }
-              }
-
+              swApp?.SendMsgToUser(msg);
               return msg;
           }
           catch (Exception ex)
           {
-              Debug.WriteLine($"右键标注方管失败：{ex.Message}");
-              swApp?.SendMsgToUser($"右键标注方管失败：{ex.Message}");
-              return $"右键标注方管失败：{ex.Message}";
+              Debug.WriteLine($"右键删除零件类别标注失败：{ex.Message}");
+              swApp?.SendMsgToUser($"右键删除零件类别标注失败：{ex.Message}");
+              return $"右键删除零件类别标注失败：{ex.Message}";
           }
+      }
+
+      private bool TryClearTopologyPartCategoryForContextPart(out string displayPartName, out int clearedCount, out string errorMessage)
+      {
+          clearedCount = 0;
+          displayPartName = null;
+          errorMessage = null;
+
+          if (swApp == null)
+          {
+              errorMessage = "SolidWorks 未初始化";
+              return false;
+          }
+
+          ModelDoc2 activeModel = (ModelDoc2)swApp.ActiveDoc;
+          if (activeModel == null)
+          {
+              swApp.SendMsgToUser("请先打开一个文档");
+              errorMessage = "没有打开的文档";
+              return false;
+          }
+
+          if (!TryGetTargetPartFromContextSelection(out var targetPart) || targetPart == null)
+          {
+              swApp.SendMsgToUser("请先选中一个对象（面/实体/组件）");
+              errorMessage = "未选中有效对象";
+              return false;
+          }
+
+          if (targetPart.GetType() != (int)swDocumentTypes_e.swDocPART)
+          {
+              swApp.SendMsgToUser("请选择零件对象");
+              errorMessage = "目标不是零件文档";
+              return false;
+          }
+
+          string partPath = targetPart.GetPathName();
+          if (string.IsNullOrWhiteSpace(partPath))
+          {
+              swApp.SendMsgToUser("选中的零件尚未保存，请先保存零件");
+              errorMessage = "零件未保存";
+              return false;
+          }
+
+          TopologyLabeler.Initialize();
+          TopologyDatabase? db = TopologyLabeler.GetDatabase();
+          if (db == null)
+          {
+              swApp.SendMsgToUser("拓扑数据库未初始化，删除失败");
+              errorMessage = "拓扑数据库未初始化";
+              return false;
+          }
+
+          string partName = targetPart.GetTitle();
+          clearedCount = db.ClearUserPartCategoryLabels(partName, partPath);
+          asm2bom.TryClearPartDocumentCategoryCustomProperties(targetPart);
+          TrySavePartDocumentSilent(targetPart);
+          displayPartName = Path.GetFileNameWithoutExtension(partPath);
+          return true;
       }
 
       /// <summary>
       /// 与 HTTP 桥 <c>QueryCurrentPartCategoryTypeBridge</c> 同源逻辑；注册后可通过 <c>list_commands</c> / <c>execute_command</c>（commandName=<c>query_current_part_category_type</c>）执行。返回与 BOM「类别」列一致的分类及可选拓扑库用户标注。
       /// </summary>
-      [SolidWorksAddinStudy.Command(2010, "查询零件类别", "与 BOM「类别」列一致（钣金件/管件/其他等）；并提示拓扑库用户标注。零件窗口用活动文档，装配体须选中零件上的对象", "query_current_part_category_type", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2010, "查询零件类别", "与 BOM「类别」列一致（钣金件/管件/机加件/其他等）；并提示拓扑库用户标注。零件窗口用活动文档，装配体须选中零件上的对象", "query_current_part_category_type", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string QueryCurrentPartCategoryTypeCommand()
       {
           try

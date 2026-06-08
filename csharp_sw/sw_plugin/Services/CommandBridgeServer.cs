@@ -130,7 +130,7 @@ namespace SolidWorksAddinStudy
         [JsonProperty("activeDocumentFileName", NullValueHandling = NullValueHandling.Ignore)]
         public string? ActiveDocumentFileName { get; set; }
 
-        /// <summary>与 BOM「类别」列一致：钣金件、钣金件展开错误、管件、组合件、其他（<c>query_current_part_category_type</c>）。</summary>
+        /// <summary>与 BOM「类别」列一致：钣金件、钣金件展开错误、管件、机加件、组合件、其他（<c>query_current_part_category_type</c>）。</summary>
         [JsonProperty("partCategoryType", NullValueHandling = NullValueHandling.Ignore)]
         public string? PartCategoryType { get; set; }
 
