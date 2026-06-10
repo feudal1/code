@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using SolidWorks.Interop.sldworks;
@@ -32,7 +34,7 @@ namespace tools
         }
     }
 
-    /// <summary>SolidWorks 切割清单项自定义属性名（中文/英文界面）；优先读 <c>GetAll3</c> 的 resolved 求值，失败时对已知中/英文属性名逐条 <c>Get2</c> 回退。</summary>
+    /// <summary>SolidWorks 切割清单项自定义属性名（中文/英文界面）；优先读 <c>GetAll3</c> 的 resolved 求值，失败时对<strong>实际属性名</strong>及已知中/英文别名逐条 <c>Get2</c> 回退。</summary>
     public static class CutListProperties
     {
         private static readonly string[] ThicknessPropertyNames =
@@ -62,6 +64,7 @@ namespace tools
             "Bounding Box Area-Blank",
             "Bounding Box Area - Blank",
         };
+
         /// <summary>属性名规范化：去空格/标点，小写，便于中英文别名匹配。</summary>
         public static string NormalizePropertyKey(string? propName)
         {
@@ -98,38 +101,87 @@ namespace tools
 
             return k.Contains("sheetmetalthickness")
                 || (k.Contains("thickness") && k.Contains("sheet"))
-                || string.Equals(k, "钣金厚度", StringComparison.Ordinal);
+                || k.Contains("钣金厚度");
         }
 
         public static bool IsBoundingBoxLength(string? propName)
         {
             string k = NormalizePropertyKey(propName);
-            return k.Contains("boundingboxlength")
-                || string.Equals(k, "边界框长度", StringComparison.Ordinal);
+            if (k.Length == 0)
+            {
+                return false;
+            }
+
+            if (k.Contains("boundingboxlength") || k.Contains("边界框长度"))
+            {
+                return true;
+            }
+
+            // 中文界面变体、或属性名带前缀（如 HTML/公式残留）；排除「切割长度」
+            if (k.Contains("边界框") && k.Contains("长度") && !k.Contains("切割"))
+            {
+                return true;
+            }
+
+            return k.Contains("bounding") && k.Contains("length") && !k.Contains("cutting");
         }
 
         public static bool IsBoundingBoxWidth(string? propName)
         {
             string k = NormalizePropertyKey(propName);
-            return k.Contains("boundingboxwidth")
-                || string.Equals(k, "边界框宽度", StringComparison.Ordinal);
-        }
-
-        /// <summary>表面积：SW 英文 <c>Bounding Box Area-Blank</c>，中文「边界框区域-空白」等；排除不含 blank 的 Bounding Box Area。</summary>
-        public static bool IsBlankBoundingBoxArea(string? propName)
-        {
-            string k = NormalizePropertyKey(propName);
-            if (k.Length == 0 || !k.Contains("blank"))
+            if (k.Length == 0)
             {
                 return false;
             }
 
-            if (k.Contains("boundingboxarea") || k.Contains("bboxarea"))
+            if (k.Contains("boundingboxwidth") || k.Contains("边界框宽度"))
+            {
+                return true;
+            }
+
+            if (k.Contains("边界框") && k.Contains("宽度"))
+            {
+                return true;
+            }
+
+            return k.Contains("bounding") && k.Contains("width");
+        }
+
+        /// <summary>表面积：SW 英文 <c>Bounding Box Area-Blank</c>，中文「边界框区域-空白」等；排除不含 blank/空白 的普通 Bounding Box Area。</summary>
+        public static bool IsBlankBoundingBoxArea(string? propName)
+        {
+            string k = NormalizePropertyKey(propName);
+            if (k.Length == 0)
+            {
+                return false;
+            }
+
+            if (k.Contains("blank") && (k.Contains("boundingboxarea") || k.Contains("bboxarea")))
             {
                 return true;
             }
 
             return k.Contains("边界框") && k.Contains("空白");
+        }
+
+        /// <summary>打开自动切割清单并 <see cref="IBodyFolder.UpdateCutList"/>，使 SW-链接公式在 API 批读前求值（与界面「评估的值」列一致）。</summary>
+        public static void PrepareCutListFolder(BodyFolder? bodyFolder)
+        {
+            if (bodyFolder == null)
+            {
+                return;
+            }
+
+            try
+            {
+                bodyFolder.SetAutomaticCutList(true);
+                bodyFolder.SetAutomaticUpdate(true);
+                bodyFolder.UpdateCutList();
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PrepareCutListFolder: {ex.Message}");
+            }
         }
 
         /// <summary>从切割清单 CustomPropertyManager 读取属性；公式项用 resolved 求值结果。</summary>
@@ -163,46 +215,98 @@ namespace tools
             bool hasBlank = false;
             bool isSheetMetal = false;
 
+            var lengthNames = new List<string>();
+            var widthNames = new List<string>();
+            var thicknessNames = new List<string>();
+            var blankAreaNames = new List<string>();
+
             for (int j = 0; j < propNames.Length; j++)
             {
+                string propName = propNames[j] ?? "";
+                if (string.IsNullOrWhiteSpace(propName))
+                {
+                    continue;
+                }
+
+                if (IsBoundingBoxLength(propName))
+                {
+                    AddUniqueName(lengthNames, propName);
+                }
+
+                if (IsBoundingBoxWidth(propName))
+                {
+                    AddUniqueName(widthNames, propName);
+                }
+
+                if (IsSheetMetalThickness(propName))
+                {
+                    AddUniqueName(thicknessNames, propName);
+                }
+
+                if (IsBlankBoundingBoxArea(propName))
+                {
+                    AddUniqueName(blankAreaNames, propName);
+                }
+
                 string raw = GetPropertyValueAt(rawValues, resolvedValues, j);
+                if (string.IsNullOrWhiteSpace(raw)
+                    && TryGetResolvedPropertyValue(manager, propName, out string fromGet2))
+                {
+                    raw = fromGet2;
+                }
+
                 if (string.IsNullOrWhiteSpace(raw))
                 {
                     continue;
                 }
 
-                if (IsBoundingBoxLength(propNames[j]) && TryParseNumeric(raw, out double lenVal))
+                if (IsBoundingBoxLength(propName) && TryParseNumeric(raw, out double lenVal) && lenVal > 0)
                 {
                     length = lenVal;
                 }
 
-                if (IsBoundingBoxWidth(propNames[j]) && TryParseNumeric(raw, out double widVal))
+                if (IsBoundingBoxWidth(propName) && TryParseNumeric(raw, out double widVal) && widVal > 0)
                 {
                     width = widVal;
                 }
 
-                if (IsBlankBoundingBoxArea(propNames[j]) && TryParseNumeric(raw, out double areaVal))
+                if (IsBlankBoundingBoxArea(propName) && TryParseNumeric(raw, out double areaVal) && areaVal > 0)
                 {
                     blankArea = areaVal;
                     hasBlank = true;
                 }
 
-                if (IsSheetMetalThickness(propNames[j]) && TryParseNumeric(raw, out double tVal) && tVal > 0.1)
+                if (IsSheetMetalThickness(propName) && TryParseNumeric(raw, out double tVal) && tVal > 0.1)
                 {
                     thickness = tVal;
                     isSheetMetal = true;
                 }
             }
 
-            ApplyMeasurementFallbacksFromGet2(manager, ref length, ref width, ref thickness, ref blankArea, ref hasBlank, ref isSheetMetal);
+            ApplyMeasurementFallbacksFromGet2(
+                manager,
+                lengthNames,
+                widthNames,
+                thicknessNames,
+                blankAreaNames,
+                ref length,
+                ref width,
+                ref thickness,
+                ref blankArea,
+                ref hasBlank,
+                ref isSheetMetal);
 
             measurements = new CutListItemMeasurements(length, width, thickness, blankArea, hasBlank, isSheetMetal);
             return isSheetMetal;
         }
 
-        /// <summary><c>GetAll3</c> 的 resolved 为空（公式未批量求值）时，对已知属性名逐条 <c>Get2</c> 读取求值结果。</summary>
+        /// <summary><c>GetAll3</c> 批量数组未求值时：先按切割清单里<strong>实际属性名</strong>，再按已知中/英文别名逐条 <c>Get2</c>。</summary>
         private static void ApplyMeasurementFallbacksFromGet2(
             CustomPropertyManager manager,
+            IReadOnlyList<string> discoveredLengthNames,
+            IReadOnlyList<string> discoveredWidthNames,
+            IReadOnlyList<string> discoveredThicknessNames,
+            IReadOnlyList<string> discoveredBlankAreaNames,
             ref double length,
             ref double width,
             ref double thickness,
@@ -212,61 +316,111 @@ namespace tools
         {
             if (!isSheetMetal)
             {
-                foreach (string name in ThicknessPropertyNames)
+                if (TryReadFirstNumeric(manager, discoveredThicknessNames, ThicknessPropertyNames, 0.1, out double tVal))
                 {
-                    if (TryGetResolvedPropertyValue(manager, name, out string tStr)
-                        && TryParseNumeric(tStr, out double tVal)
-                        && tVal > 0.1)
-                    {
-                        thickness = tVal;
-                        isSheetMetal = true;
-                        break;
-                    }
+                    thickness = tVal;
+                    isSheetMetal = true;
                 }
             }
 
             if (length <= 0)
             {
-                foreach (string name in BoundingBoxLengthPropertyNames)
-                {
-                    if (TryGetResolvedPropertyValue(manager, name, out string lenStr)
-                        && TryParseNumeric(lenStr, out double lenVal)
-                        && lenVal > 0)
-                    {
-                        length = lenVal;
-                        break;
-                    }
-                }
+                TryReadFirstNumeric(manager, discoveredLengthNames, BoundingBoxLengthPropertyNames, 0, out length);
             }
 
             if (width <= 0)
             {
-                foreach (string name in BoundingBoxWidthPropertyNames)
-                {
-                    if (TryGetResolvedPropertyValue(manager, name, out string widStr)
-                        && TryParseNumeric(widStr, out double widVal)
-                        && widVal > 0)
-                    {
-                        width = widVal;
-                        break;
-                    }
-                }
+                TryReadFirstNumeric(manager, discoveredWidthNames, BoundingBoxWidthPropertyNames, 0, out width);
             }
 
             if (!hasBlank)
             {
-                foreach (string name in BlankBoundingBoxAreaPropertyNames)
+                if (TryReadFirstNumeric(manager, discoveredBlankAreaNames, BlankBoundingBoxAreaPropertyNames, 0, out double areaVal))
                 {
-                    if (TryGetResolvedPropertyValue(manager, name, out string areaStr)
-                        && TryParseNumeric(areaStr, out double areaVal)
-                        && areaVal > 0)
-                    {
-                        blankArea = areaVal;
-                        hasBlank = true;
-                        break;
-                    }
+                    blankArea = areaVal;
+                    hasBlank = true;
                 }
             }
+        }
+
+        private static bool TryReadFirstNumeric(
+            CustomPropertyManager manager,
+            IReadOnlyList<string> discoveredNames,
+            IReadOnlyList<string> canonicalNames,
+            double minValue,
+            out double value)
+        {
+            value = 0;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (discoveredNames != null)
+            {
+                foreach (string name in discoveredNames)
+                {
+                    if (!TryReadNumericByName(manager, name, minValue, seen, out value))
+                    {
+                        continue;
+                    }
+
+                    return true;
+                }
+            }
+
+            foreach (string name in canonicalNames)
+            {
+                if (TryReadNumericByName(manager, name, minValue, seen, out value))
+                {
+                    return true;
+                }
+            }
+
+            value = 0;
+            return false;
+        }
+
+        private static bool TryReadNumericByName(
+            CustomPropertyManager manager,
+            string? propName,
+            double minValue,
+            HashSet<string> seen,
+            out double value)
+        {
+            value = 0;
+            if (string.IsNullOrWhiteSpace(propName) || !seen.Add(propName.Trim()))
+            {
+                return false;
+            }
+
+            if (!TryGetResolvedPropertyValue(manager, propName.Trim(), out string text))
+            {
+                return false;
+            }
+
+            if (!TryParseNumeric(text, out value))
+            {
+                return false;
+            }
+
+            return value > minValue;
+        }
+
+        private static void AddUniqueName(List<string> names, string propName)
+        {
+            string trimmed = propName.Trim();
+            if (trimmed.Length == 0)
+            {
+                return;
+            }
+
+            foreach (string existing in names)
+            {
+                if (string.Equals(existing, trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+            }
+
+            names.Add(trimmed);
         }
 
         private static bool TryGetResolvedPropertyValue(CustomPropertyManager manager, string propName, out string value)
@@ -279,18 +433,16 @@ namespace tools
 
             try
             {
-                manager.Get2(propName, out string fieldVal, out string resolvedVal);
-                string? resolvedText = resolvedVal?.Trim();
-                if (!string.IsNullOrEmpty(resolvedText) && !LooksLikeSwPropertyFormula(resolvedText))
+                // 装配体 BOM 批读时 Get2 常只返回 "SW-边界框长度@@@…" 公式串；Get6(useCached=false) 可拿到「评估的值」
+                manager.Get6(propName, false, out string val6, out string resolved6, out _, out _);
+                if (TryPickResolvedPropertyText(resolved6, out value) || TryPickResolvedPropertyText(val6, out value))
                 {
-                    value = resolvedText;
                     return true;
                 }
 
-                string? rawText = fieldVal?.Trim();
-                if (!string.IsNullOrEmpty(rawText) && !LooksLikeSwPropertyFormula(rawText))
+                manager.Get2(propName, out string fieldVal, out string resolvedVal);
+                if (TryPickResolvedPropertyText(resolvedVal, out value) || TryPickResolvedPropertyText(fieldVal, out value))
                 {
-                    value = rawText;
                     return true;
                 }
             }
@@ -300,6 +452,19 @@ namespace tools
             }
 
             return false;
+        }
+
+        private static bool TryPickResolvedPropertyText(string? candidate, out string value)
+        {
+            value = "";
+            string? text = candidate?.Trim();
+            if (string.IsNullOrEmpty(text) || LooksLikeSwPropertyFormula(text))
+            {
+                return false;
+            }
+
+            value = text;
+            return true;
         }
 
         /// <summary>优先 resolved（公式求值），否则 raw；跳过仍为 SW 公式串的值。</summary>

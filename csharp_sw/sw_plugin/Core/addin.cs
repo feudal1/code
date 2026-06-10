@@ -167,7 +167,7 @@ namespace SolidWorksAddinStudy
             // 初始化命令注册表
             InitializeCommandRegistry();
 
-            // 工具栏仍由 TS/Electron 经 HTTP 桥调用；实体右键菜单在 SW 图形区注册（AddMenuPopupItem2）。
+            // 工具栏仍由 TS/Electron 经 HTTP 桥调用；实体右键菜单在 SW 图形区注册（AddMenuPopupItem3，@ 子菜单折叠）。
             PopupMenuInitialize();
             ShowWelcomeImage();
             

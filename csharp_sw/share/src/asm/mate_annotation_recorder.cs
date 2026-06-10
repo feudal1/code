@@ -22,10 +22,21 @@ namespace tools
         public int FaceIndex { get; set; }
         public string FaceType { get; set; } = "";
         public string WlLabel { get; set; } = "";
+        /// <summary>标注时 WL 迭代轮次（用于重建时保持一致）。</summary>
+        public int WlIterations { get; set; } = 1;
         public double Area { get; set; }
 
-        /// <summary>装配坐标系下的点（毫米），每项为 [x,y,z]。</summary>
+        /// <summary>点云坐标（毫米），每项为 [x,y,z]。<c>part</c> 为零件坐标，<c>assembly</c> 为装配坐标（旧版）。</summary>
         public List<double[]> Points { get; set; } = new List<double[]>();
+        /// <summary><c>part</c>（默认）或 <c>assembly</c>（旧标注，随装配移动而失效）</summary>
+        public string PointCoordinateSpace { get; set; } = "part";
+
+        /// <summary>拓扑库「零件类别」绑定（如 直滚筒固定梁-短）。</summary>
+        public string PartCategoryType { get; set; } = "";
+        public bool TopologyRegistered { get; set; }
+        public double BboxLengthMm { get; set; }
+        public double BboxWidthMm { get; set; }
+        public double BboxHeightMm { get; set; }
     }
 
     public sealed class RegisteredMateRecord
@@ -41,19 +52,32 @@ namespace tools
 
     public sealed class AssemblyMateAnnotationSnapshot
     {
+        public string TemplateId { get; set; } = "";
+        public string TemplateName { get; set; } = "";
         public string AssemblyName { get; set; } = "";
         public string AssemblyPath { get; set; } = "";
         public long UpdatedAt { get; set; }
         public List<RegisteredMateRecord> Mates { get; set; } = new List<RegisteredMateRecord>();
     }
 
+    public sealed class MateAnnotationTemplateSummary
+    {
+        public string Id { get; set; } = "";
+        public string TemplateName { get; set; } = "";
+        public string AssemblyName { get; set; } = "";
+        public string AssemblyPath { get; set; } = "";
+        public long UpdatedAt { get; set; }
+        public int MateCount { get; set; }
+    }
+
     /// <summary>
-    /// 标注装配体配合：记录配合两侧物体与配合面（面→WL 拓扑，其它→点云）。
+    /// 从装配体采集配合方式模板：记录两侧物体与配合面（面→WL 拓扑，其它→点云），供其它装配体按相似点云重建。
     /// </summary>
     public static class MateAnnotationRecorder
     {
         private const int TopologyFaceCountThreshold = 64;
         private const int PointCloudGridSize = 4;
+        private const int MaxWlIterations = 3;
 
         public static AssemblyMateAnnotationSnapshot? RegisterSelectedMates(
             SldWorks swApp,
@@ -194,6 +218,7 @@ namespace tools
                 MateEntityGeometryRecord? geo = CaptureEntityGeometry(entity, mathUtil);
                 if (geo != null)
                 {
+                    MateAnnotationTopologyPart.EnrichEntityFromTopologyDb(geo);
                     record.Entities.Add(geo);
                 }
             }
@@ -279,7 +304,7 @@ namespace tools
             int faceCount = CountBodyFaces(body);
             bool useTopology = faceCount > 0 && faceCount <= TopologyFaceCountThreshold;
 
-            if (useTopology && TryCaptureFaceTopology(face, body, comp, out string bodyName, out int faceIndex, out string faceType, out string wlLabel, out double area))
+            if (useTopology && TryCaptureFaceTopology(face, body, comp, out string bodyName, out int faceIndex, out string faceType, out string wlLabel, out int wlIterations, out double area))
             {
                 return new MateEntityGeometryRecord
                 {
@@ -291,7 +316,10 @@ namespace tools
                     FaceIndex = faceIndex,
                     FaceType = faceType,
                     WlLabel = wlLabel,
-                    Area = area
+                    WlIterations = wlIterations,
+                    Area = area,
+                    PointCoordinateSpace = "part",
+                    Points = SampleFacePointCloud(face, comp, mathUtil)
                 };
             }
 
@@ -302,6 +330,7 @@ namespace tools
                 ComponentPath = compPath,
                 EntityType = entityType,
                 RecordMode = "pointcloud",
+                PointCoordinateSpace = "part",
                 BodyName = body?.Name ?? "",
                 FaceType = SafeFaceType(face),
                 Area = SafeFaceArea(face),
@@ -317,12 +346,14 @@ namespace tools
             out int faceIndex,
             out string faceType,
             out string wlLabel,
+            out int wlIterations,
             out double area)
         {
             bodyName = body?.Name ?? "";
             faceIndex = -1;
             faceType = SafeFaceType(face);
             wlLabel = faceType;
+            wlIterations = 1;
             area = SafeFaceArea(face);
 
             ModelDoc2? partDoc = comp != null ? SafeGetModelDoc(comp) : null;
@@ -334,40 +365,62 @@ namespace tools
             try
             {
                 List<BodyGraph> graphs = FaceGraphBuilder.BuildGraphs(partDoc);
+                BodyGraph? targetGraph = null;
                 foreach (BodyGraph graph in graphs)
                 {
-                    if (!string.Equals(graph.BodyName, body.Name, StringComparison.OrdinalIgnoreCase)
-                        && !string.Equals(graph.FullBodyName, body.Name, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(graph.BodyName, body.Name, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(graph.FullBodyName, body.Name, StringComparison.OrdinalIgnoreCase))
                     {
-                        continue;
-                    }
-
-                    WLGraphKernel.PerformWLIterations(graph, 1);
-                    int targetFaceId = -1;
-                    try { targetFaceId = face.GetFaceId(); } catch { targetFaceId = -1; }
-
-                    foreach (FaceNode node in graph.Nodes)
-                    {
-                        bool match = ReferenceEquals(node.FaceObject, face);
-                        if (!match && targetFaceId >= 0)
-                        {
-                            try { match = node.FaceObject.GetFaceId() == targetFaceId; }
-                            catch { match = false; }
-                        }
-
-                        if (!match)
-                        {
-                            continue;
-                        }
-
-                        faceIndex = node.Id;
-                        faceType = node.FaceType;
-                        wlLabel = string.IsNullOrWhiteSpace(node.CurrentLabel) ? node.FaceType : node.CurrentLabel;
-                        area = node.Area;
-                        bodyName = graph.BodyName;
-                        return true;
+                        targetGraph = graph;
+                        break;
                     }
                 }
+
+                if (targetGraph == null)
+                {
+                    return false;
+                }
+
+                FaceNode? targetNode = null;
+                for (int iter = 1; iter <= MaxWlIterations; iter++)
+                {
+                    WLGraphKernel.PerformWLIterations(targetGraph, iter);
+                    targetNode = null;
+                    foreach (FaceNode node in targetGraph.Nodes)
+                    {
+                        if (ReferenceEquals(node.FaceObject, face))
+                        {
+                            targetNode = node;
+                            break;
+                        }
+                    }
+
+                    if (targetNode == null)
+                    {
+                        return false;
+                    }
+
+                    wlIterations = iter;
+                    string currentLabel = string.IsNullOrWhiteSpace(targetNode.CurrentLabel) ? targetNode.FaceType : targetNode.CurrentLabel;
+                    wlLabel = currentLabel;
+                    int sameLabelCount = targetGraph.Nodes.Count(n =>
+                        string.Equals(n.CurrentLabel, currentLabel, StringComparison.OrdinalIgnoreCase));
+                    if (sameLabelCount == 1)
+                    {
+                        break;
+                    }
+                }
+
+                if (targetNode == null)
+                {
+                    return false;
+                }
+
+                faceIndex = targetNode.Id;
+                faceType = targetNode.FaceType;
+                area = targetNode.Area;
+                bodyName = targetGraph.BodyName;
+                return true;
             }
             catch (Exception ex)
             {
@@ -391,6 +444,7 @@ namespace tools
                 ComponentPath = compPath,
                 EntityType = entityType,
                 RecordMode = "pointcloud",
+                PointCoordinateSpace = "part",
                 Points = SampleEdgePointCloud(edge, comp, mathUtil)
             };
         }
@@ -416,6 +470,7 @@ namespace tools
                 ComponentPath = compPath,
                 EntityType = entityType,
                 RecordMode = "pointcloud",
+                PointCoordinateSpace = "part",
                 Points = points
             };
         }
@@ -452,6 +507,7 @@ namespace tools
                 ComponentPath = compPath,
                 EntityType = entityType,
                 RecordMode = "pointcloud",
+                PointCoordinateSpace = "part",
                 Points = points
             };
         }
@@ -491,11 +547,7 @@ namespace tools
                             continue;
                         }
 
-                        double[]? asmPt = TransformPartPointToAssembly(eval[0], eval[1], eval[2], comp, mathUtil);
-                        if (asmPt != null)
-                        {
-                            points.Add(asmPt);
-                        }
+                        points.Add(PartPointToMm(eval[0], eval[1], eval[2]));
                     }
                 }
             }
@@ -545,11 +597,7 @@ namespace tools
                         continue;
                     }
 
-                    double[]? asmPt = TransformPartPointToAssembly(eval[0], eval[1], eval[2], comp, mathUtil);
-                    if (asmPt != null)
-                    {
-                        points.Add(asmPt);
-                    }
+                    points.Add(PartPointToMm(eval[0], eval[1], eval[2]));
                 }
             }
             catch (Exception ex)
@@ -570,7 +618,7 @@ namespace tools
                     return null;
                 }
 
-                return TransformPartPointToAssembly(pt[0], pt[1], pt[2], comp, mathUtil);
+                return PartPointToMm(pt[0], pt[1], pt[2]);
             }
             catch
             {
@@ -578,47 +626,9 @@ namespace tools
             }
         }
 
-        private static double[]? TransformPartPointToAssembly(
-            double x,
-            double y,
-            double z,
-            Component2? comp,
-            MathUtility? mathUtil)
+        private static double[] PartPointToMm(double x, double y, double z)
         {
-            if (mathUtil == null)
-            {
-                return new[] { Math.Round(x * 1000, 3), Math.Round(y * 1000, 3), Math.Round(z * 1000, 3) };
-            }
-
-            try
-            {
-                MathPoint? mp = mathUtil.CreatePoint(new[] { x, y, z }) as MathPoint;
-                if (mp == null)
-                {
-                    return null;
-                }
-
-                if (comp != null)
-                {
-                    MathTransform? xform = comp.Transform2 as MathTransform;
-                    if (xform != null)
-                    {
-                        mp = mp.MultiplyTransform(xform) as MathPoint;
-                    }
-                }
-
-                double[] data = (double[])mp.ArrayData;
-                if (data == null || data.Length < 3)
-                {
-                    return null;
-                }
-
-                return new[] { Math.Round(data[0] * 1000, 3), Math.Round(data[1] * 1000, 3), Math.Round(data[2] * 1000, 3) };
-            }
-            catch
-            {
-                return new[] { Math.Round(x * 1000, 3), Math.Round(y * 1000, 3), Math.Round(z * 1000, 3) };
-            }
+            return new[] { Math.Round(x * 1000, 3), Math.Round(y * 1000, 3), Math.Round(z * 1000, 3) };
         }
 
         private static int CountBodyFaces(Body2? body)
@@ -715,8 +725,9 @@ namespace tools
         {
             var lines = new List<string>
             {
-                $"装配体：{snapshot.AssemblyName}",
-                $"本次标注配合：{snapshot.Mates.Count} 个"
+                $"模板：{snapshot.TemplateName}",
+                $"来源装配体：{snapshot.AssemblyName}",
+                $"本次采集配合：{snapshot.Mates.Count} 个"
             };
 
             foreach (RegisteredMateRecord mate in snapshot.Mates)

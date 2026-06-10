@@ -23,6 +23,7 @@ namespace tools
                     if (swFeature.GetTypeName2() == "SolidBodyFolder")
                     {
                         IBodyFolder swBodyFolder = (IBodyFolder)swFeature.GetSpecificFeature2();
+                        CutListProperties.PrepareCutListFolder((BodyFolder)swBodyFolder);
 
                         // 获取实体数量
                         int bodyCount = swBodyFolder.GetBodyCount();

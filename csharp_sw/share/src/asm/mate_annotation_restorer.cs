@@ -35,7 +35,7 @@ namespace tools
     }
 
     /// <summary>
-    /// 从配合标注 JSON 重建装配配合：零件路径/点云定位组件，WL 拓扑或点云定位面/边/点。
+    /// 从配合模板在当前装配体中重建配合：点云/WL 拓扑匹配相似零件与面（不要求与来源装配体同文档）。
     /// </summary>
     public static class MateAnnotationRestorer
     {
@@ -174,6 +174,180 @@ namespace tools
             return string.Join(System.Environment.NewLine, lines);
         }
 
+        /// <summary>
+        /// 收集配合模板在当前装配体中命中的零件（仅 Mate 记录匹配，不含「仅拓扑注册」）。
+        /// </summary>
+        public static void CollectMateTemplateMatchedComponentKeys(
+            SldWorks swApp,
+            ModelDoc2 assemblyDoc,
+            AssemblyMateAnnotationSnapshot snapshot,
+            out HashSet<string> paths,
+            out HashSet<string> names)
+        {
+            paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var matePaths = paths;
+            var mateNames = names;
+
+            if (swApp == null || assemblyDoc == null || snapshot?.Mates == null || snapshot.Mates.Count == 0)
+            {
+                return;
+            }
+
+            if (assemblyDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return;
+            }
+
+            AssemblyDoc asmDoc = (AssemblyDoc)assemblyDoc;
+            MathUtility? mathUtil = swApp.GetMathUtility() as MathUtility;
+            List<Component2> components = CollectLoadedComponents(asmDoc);
+            if (components.Count == 0)
+            {
+                return;
+            }
+
+            MateAnnotationTopologyPart.EnrichSnapshotFromTopologyDb(snapshot);
+
+            var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var allEntities = snapshot.Mates
+                .Where(m => m?.Entities != null)
+                .SelectMany(m => m.Entities!)
+                .ToList();
+
+            foreach (RegisteredMateRecord mate in snapshot.Mates)
+            {
+                if (mate?.Entities == null)
+                {
+                    continue;
+                }
+
+                foreach (MateEntityGeometryRecord ent in mate.Entities)
+                {
+                    MateEntityResolveResult resolve = ResolveEntity(components, ent, mathUtil);
+                    if (resolve.Component == null)
+                    {
+                        continue;
+                    }
+
+                    TryAddMatchedComponentKey(resolve.Component, matePaths, mateNames, seenKeys);
+                }
+            }
+
+            foreach (Component2 comp in components)
+            {
+                string compPath = SafeComponentPath(comp);
+                string compName = comp.Name2?.Trim() ?? "";
+                foreach (MateEntityGeometryRecord ent in allEntities)
+                {
+                    string templatePath = ent.ComponentPath?.Trim() ?? "";
+                    string templateName = ent.ComponentName?.Trim() ?? "";
+                    bool pathHit = !string.IsNullOrEmpty(templatePath)
+                        && MateAnnotationTopologyPart.PathsEquivalent(templatePath, compPath);
+                    bool nameHit = !string.IsNullOrEmpty(templateName)
+                        && !string.IsNullOrEmpty(compName)
+                        && string.Equals(templateName, compName, StringComparison.OrdinalIgnoreCase);
+                    if (pathHit || nameHit)
+                    {
+                        TryAddMatchedComponentKey(comp, matePaths, mateNames, seenKeys);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 在当前装配体中按与重建配合相同的逻辑解析模板实体，收集将命中的零件路径/名称（供点云预览高亮）。
+        /// </summary>
+        public static void CollectMatchedComponentKeys(
+            SldWorks swApp,
+            ModelDoc2 assemblyDoc,
+            AssemblyMateAnnotationSnapshot snapshot,
+            out HashSet<string> paths,
+            out HashSet<string> names)
+        {
+            paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var matchedPaths = paths;
+            var matchedNames = names;
+
+            if (swApp == null || assemblyDoc == null || snapshot?.Mates == null || snapshot.Mates.Count == 0)
+            {
+                return;
+            }
+
+            if (assemblyDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return;
+            }
+
+            AssemblyDoc asmDoc = (AssemblyDoc)assemblyDoc;
+            MathUtility? mathUtil = swApp.GetMathUtility() as MathUtility;
+            List<Component2> components = CollectLoadedComponents(asmDoc);
+            if (components.Count == 0)
+            {
+                return;
+            }
+
+            MateAnnotationTopologyPart.EnrichSnapshotFromTopologyDb(snapshot);
+
+            var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            var allEntities = snapshot.Mates
+                .Where(m => m?.Entities != null)
+                .SelectMany(m => m.Entities!)
+                .ToList();
+
+            MateAnnotationTopologyPart.CollectPreviewMatchedComponents(
+                components,
+                allEntities,
+                comp => TryAddMatchedComponentKey(comp, matchedPaths, matchedNames, seenKeys));
+
+            foreach (RegisteredMateRecord mate in snapshot.Mates)
+            {
+                if (mate?.Entities == null)
+                {
+                    continue;
+                }
+
+                foreach (MateEntityGeometryRecord ent in mate.Entities)
+                {
+                    MateEntityResolveResult resolve = ResolveEntity(components, ent, mathUtil);
+                    Component2? comp = resolve.Component;
+                    if (comp == null)
+                    {
+                        continue;
+                    }
+
+                    TryAddMatchedComponentKey(comp, matchedPaths, matchedNames, seenKeys);
+                }
+            }
+        }
+
+        private static void TryAddMatchedComponentKey(
+            Component2 comp,
+            HashSet<string> paths,
+            HashSet<string> names,
+            HashSet<string> seenKeys)
+        {
+            string path = SafeComponentPath(comp);
+            string name = comp.Name2?.Trim() ?? "";
+            string dedupeKey = !string.IsNullOrEmpty(path) ? path : name;
+            if (string.IsNullOrEmpty(dedupeKey) || !seenKeys.Add(dedupeKey))
+            {
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(path))
+            {
+                paths.Add(path);
+            }
+
+            if (!string.IsNullOrEmpty(name))
+            {
+                names.Add(name);
+            }
+        }
+
         private static List<Component2> CollectLoadedComponents(AssemblyDoc asmDoc)
         {
             var result = new List<Component2>();
@@ -243,10 +417,22 @@ namespace tools
             MathUtility? mathUtil)
         {
             Component2? comp = ResolveComponent(components, ent);
+            if (comp == null)
+            {
+                string category = MateAnnotationTopologyPart.ResolveTargetFunctionalType(ent);
+                string detail = string.IsNullOrWhiteSpace(category)
+                    ? "零件未注册或未绑定功能构件"
+                    : $"装配体中未找到已注册的功能构件「{category}」";
+                return new MateEntityResolveResult
+                {
+                    Method = "failed",
+                    Detail = detail
+                };
+            }
 
             if (comp != null && string.Equals(ent.RecordMode, "topology", StringComparison.OrdinalIgnoreCase))
             {
-                if (TryResolveTopologyFace(comp, ent, out Face2? face, out string detail))
+                if (TryResolveTopologyFace(comp, ent, mathUtil, out Face2? face, out string detail))
                 {
                     return new MateEntityResolveResult
                     {
@@ -258,6 +444,7 @@ namespace tools
                 }
             }
 
+            string pointCloudFailDetail = "";
             if (TryResolveByPointCloud(comp, components, ent, mathUtil, out Component2? bestComp, out object? bestEnt, out double score, out string pcDetail))
             {
                 return new MateEntityResolveResult
@@ -270,59 +457,55 @@ namespace tools
                 };
             }
 
+            pointCloudFailDetail = pcDetail;
+
+            Component2? topologyComp = bestComp ?? comp;
+            if (topologyComp != null
+                && HasFaceTopologyHints(ent)
+                && TryResolveTopologyFace(topologyComp, ent, mathUtil, out Face2? topoFace, out string topoDetail))
+            {
+                return new MateEntityResolveResult
+                {
+                    Component = topologyComp,
+                    PartEntity = topoFace,
+                    Method = "topology",
+                    Detail = $"点云回退拓扑 · {topoDetail}"
+                };
+            }
+
             if (comp != null && string.Equals(ent.RecordMode, "topology", StringComparison.OrdinalIgnoreCase))
             {
                 return new MateEntityResolveResult
                 {
                     Component = comp,
                     Method = "failed",
-                    Detail = "拓扑未命中且点云未匹配"
+                    Detail = string.IsNullOrWhiteSpace(pointCloudFailDetail)
+                        ? "拓扑未命中且点云未匹配"
+                        : $"拓扑未命中；点云：{pointCloudFailDetail}"
                 };
             }
 
             return new MateEntityResolveResult
             {
+                Component = comp,
                 Method = "failed",
-                Detail = comp == null ? "未匹配到组件（路径/名称/点云均失败）" : "点云未匹配到几何"
+                Detail = string.IsNullOrWhiteSpace(pointCloudFailDetail)
+                    ? "点云未匹配到几何"
+                    : $"点云未匹配到几何：{pointCloudFailDetail}"
             };
         }
 
         private static Component2? ResolveComponent(List<Component2> components, MateEntityGeometryRecord ent)
         {
-            string path = ent.ComponentPath?.Trim() ?? "";
-            if (!string.IsNullOrEmpty(path))
-            {
-                Component2? byPath = components.FirstOrDefault(c =>
-                    string.Equals(SafeComponentPath(c), path, StringComparison.OrdinalIgnoreCase));
-                if (byPath != null)
-                {
-                    return byPath;
-                }
+            return MateAnnotationTopologyPart.ResolveRegisteredComponent(components, ent, out _);
+        }
 
-                string fileName = Path.GetFileName(path);
-                if (!string.IsNullOrEmpty(fileName))
-                {
-                    Component2? byFile = components.FirstOrDefault(c =>
-                        string.Equals(Path.GetFileName(SafeComponentPath(c)), fileName, StringComparison.OrdinalIgnoreCase));
-                    if (byFile != null)
-                    {
-                        return byFile;
-                    }
-                }
-            }
-
-            string compName = ent.ComponentName?.Trim() ?? "";
-            if (!string.IsNullOrEmpty(compName))
-            {
-                Component2? byName = components.FirstOrDefault(c =>
-                    string.Equals(c.Name2?.Trim(), compName, StringComparison.OrdinalIgnoreCase));
-                if (byName != null)
-                {
-                    return byName;
-                }
-            }
-
-            return null;
+        private static bool HasFaceTopologyHints(MateEntityGeometryRecord ent)
+        {
+            return !string.IsNullOrWhiteSpace(ent.BodyName)
+                || ent.FaceIndex >= 0
+                || !string.IsNullOrWhiteSpace(ent.WlLabel)
+                || ent.Area > 0;
         }
 
         private static string SafeComponentPath(Component2 comp)
@@ -353,6 +536,7 @@ namespace tools
         private static bool TryResolveTopologyFace(
             Component2 comp,
             MateEntityGeometryRecord ent,
+            MathUtility? mathUtil,
             out Face2? face,
             out string detail)
         {
@@ -367,70 +551,124 @@ namespace tools
 
             string targetBody = ent.BodyName?.Trim() ?? "";
             string targetWl = ent.WlLabel?.Trim() ?? "";
-            int faceIndexHint = ent.FaceIndex;
             double areaHint = ent.Area;
+            int wlIterations = ent.WlIterations > 0 ? ent.WlIterations : 1;
+            List<double[]> storedPoints = ent.Points ?? new List<double[]>();
 
             try
             {
                 List<BodyGraph> graphs = FaceGraphBuilder.BuildGraphs(partDoc);
-                FaceNode? bestNode = null;
-                double bestAreaDiff = double.MaxValue;
-
-                foreach (BodyGraph graph in graphs)
+                var targetGraphs = graphs.Where(graph =>
                 {
-                    if (!string.IsNullOrEmpty(targetBody)
-                        && !string.Equals(graph.BodyName, targetBody, StringComparison.OrdinalIgnoreCase)
-                        && !string.Equals(graph.FullBodyName, targetBody, StringComparison.OrdinalIgnoreCase))
+                    if (string.IsNullOrEmpty(targetBody))
                     {
-                        continue;
+                        return true;
                     }
 
-                    WLGraphKernel.PerformWLIterations(graph, 1);
+                    return string.Equals(graph.BodyName, targetBody, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(graph.FullBodyName, targetBody, StringComparison.OrdinalIgnoreCase);
+                }).ToList();
 
+                if (targetGraphs.Count == 0)
+                {
+                    targetGraphs = graphs;
+                }
+
+                foreach (BodyGraph graph in targetGraphs)
+                {
+                    WLGraphKernel.PerformWLIterations(graph, wlIterations);
+                }
+
+                var topologyCandidates = new List<FaceNode>();
+                var areaCandidates = new List<FaceNode>();
+
+                foreach (BodyGraph graph in targetGraphs)
+                {
                     foreach (FaceNode node in graph.Nodes)
                     {
-                        if (faceIndexHint >= 0 && node.Id == faceIndexHint)
-                        {
-                            if (areaHint <= 0 || Math.Abs(node.Area - areaHint) <= AreaToleranceMm2)
-                            {
-                                face = node.FaceObject;
-                                detail = $"面#{node.Id} WL={node.CurrentLabel}";
-                                return true;
-                            }
-                        }
-
-                        bool wlMatch = !string.IsNullOrEmpty(targetWl)
-                            && (string.Equals(node.CurrentLabel, targetWl, StringComparison.OrdinalIgnoreCase)
-                                || string.Equals(node.FaceType, targetWl, StringComparison.OrdinalIgnoreCase));
-                        if (!wlMatch)
+                        if (areaHint > 0 && Math.Abs(node.Area - areaHint) > AreaToleranceMm2)
                         {
                             continue;
                         }
 
-                        double areaDiff = areaHint > 0 ? Math.Abs(node.Area - areaHint) : 0;
-                        if (areaDiff < bestAreaDiff)
+                        areaCandidates.Add(node);
+
+                        if (!string.IsNullOrEmpty(targetWl) && !WlLabelMatches(node, targetWl))
                         {
-                            bestAreaDiff = areaDiff;
-                            bestNode = node;
+                            continue;
                         }
+
+                        topologyCandidates.Add(node);
                     }
                 }
 
-                if (bestNode != null && (areaHint <= 0 || bestAreaDiff <= AreaToleranceMm2))
+                if (storedPoints.Count > 0)
                 {
+                    var searchPool = topologyCandidates.Count > 0
+                        ? topologyCandidates
+                        : areaCandidates;
+
+                    if (searchPool.Count == 0)
+                    {
+                        detail = $"点云搜索无候选面 WL={targetWl} 面积≈{areaHint:0.##}";
+                        return false;
+                    }
+
+                    FaceNode? bestNode = null;
+                    double bestPcScore = double.MaxValue;
+                    foreach (FaceNode node in searchPool)
+                    {
+                        List<double[]> cloud = SampleFacePointCloud(node.FaceObject, comp, mathUtil, partLocal: true);
+                        double pcScore = ScorePointCloud(storedPoints, cloud);
+                        if (pcScore < bestPcScore)
+                        {
+                            bestPcScore = pcScore;
+                            bestNode = node;
+                        }
+                    }
+
+                    if (bestNode == null || bestPcScore > PointCloudAcceptScoreMm2)
+                    {
+                        detail = bestNode == null
+                            ? "点云未匹配到候选面"
+                            : $"点云均方距过大 ({Math.Sqrt(bestPcScore):F1} mm)";
+                        return false;
+                    }
+
                     face = bestNode.FaceObject;
-                    detail = $"WL={bestNode.CurrentLabel} 面#{bestNode.Id}";
+                    string via = topologyCandidates.Count > 0 ? "拓扑+点云" : "面积+点云";
+                    detail = $"{via} WL={bestNode.CurrentLabel} 面#{bestNode.Id} 距={Math.Sqrt(bestPcScore):F2}mm";
                     return true;
                 }
+
+                if (topologyCandidates.Count == 1)
+                {
+                    FaceNode chosen = topologyCandidates[0];
+                    face = chosen.FaceObject;
+                    detail = $"WL={chosen.CurrentLabel} 面#{chosen.Id} 面积={chosen.Area:0.##}";
+                    return true;
+                }
+
+                if (topologyCandidates.Count == 0)
+                {
+                    detail = $"未找到 WL={targetWl} 面积≈{areaHint:0.##}（无点云无法消歧）";
+                    return false;
+                }
+
+                detail = $"WL={targetWl} 有 {topologyCandidates.Count} 个候选面歧义，请重新标注以带点云";
+                return false;
             }
             catch (Exception ex)
             {
                 detail = ex.Message;
                 return false;
             }
+        }
 
-            detail = $"未找到 WL={targetWl} 面#{faceIndexHint}";
-            return false;
+        private static bool WlLabelMatches(FaceNode node, string targetWl)
+        {
+            return string.Equals(node.CurrentLabel, targetWl, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(node.FaceType, targetWl, StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool TryResolveByPointCloud(
@@ -455,15 +693,32 @@ namespace tools
                 return false;
             }
 
-            IEnumerable<Component2> searchComps = preferredComp != null
-                ? new[] { preferredComp }.Concat(components.Where(c => c != preferredComp))
-                : components;
+            bool partLocal = !string.Equals(
+                string.IsNullOrWhiteSpace(ent.PointCoordinateSpace) ? "part" : ent.PointCoordinateSpace.Trim(),
+                "assembly",
+                StringComparison.OrdinalIgnoreCase);
+
+            string targetCategory = MateAnnotationTopologyPart.ResolveTargetFunctionalType(ent);
+            List<Component2> registeredPool = MateAnnotationTopologyPart.FilterByRegisteredFunctionalType(
+                components,
+                targetCategory);
+            if (registeredPool.Count == 0)
+            {
+                detail = string.IsNullOrWhiteSpace(targetCategory)
+                    ? "零件未注册或未绑定功能构件"
+                    : $"装配体中未找到已注册的功能构件「{targetCategory}」";
+                return false;
+            }
+
+            IEnumerable<Component2> searchComps = preferredComp != null && registeredPool.Contains(preferredComp)
+                ? new[] { preferredComp }
+                : registeredPool;
 
             string entityType = ent.EntityType?.Trim() ?? "";
 
             foreach (Component2 comp in searchComps)
             {
-                foreach ((object entity, List<double[]> cloud) in EnumerateEntityPointClouds(comp, entityType, mathUtil))
+                foreach ((object entity, List<double[]> cloud) in EnumerateEntityPointClouds(comp, ent, mathUtil, partLocal))
                 {
                     double score = ScorePointCloud(stored, cloud);
                     if (score < bestScore)
@@ -489,8 +744,9 @@ namespace tools
 
         private static IEnumerable<(object Entity, List<double[]> Cloud)> EnumerateEntityPointClouds(
             Component2 comp,
-            string entityTypeHint,
-            MathUtility? mathUtil)
+            MateEntityGeometryRecord ent,
+            MathUtility? mathUtil,
+            bool partLocal)
         {
             ModelDoc2? partDoc = SafeGetModelDoc(comp);
             if (partDoc == null)
@@ -498,12 +754,22 @@ namespace tools
                 yield break;
             }
 
+            string entityTypeHint = ent.EntityType?.Trim() ?? "";
+            int storedPointCount = ent.Points?.Count ?? 0;
+            bool hasFaceHints = !string.IsNullOrWhiteSpace(ent.BodyName)
+                || ent.Area > 0
+                || !string.IsNullOrWhiteSpace(ent.FaceType);
+
+            // SW 宽度/重合等配合的 ReferenceType 常为 swSelVERTICES，但标注点云实际来自面采样（多点网格）。
             bool wantFace = string.IsNullOrEmpty(entityTypeHint)
-                || entityTypeHint.IndexOf("FACE", StringComparison.OrdinalIgnoreCase) >= 0;
+                || entityTypeHint.IndexOf("FACE", StringComparison.OrdinalIgnoreCase) >= 0
+                || storedPointCount > 1
+                || hasFaceHints;
             bool wantEdge = string.IsNullOrEmpty(entityTypeHint)
                 || entityTypeHint.IndexOf("EDGE", StringComparison.OrdinalIgnoreCase) >= 0;
             bool wantVertex = string.IsNullOrEmpty(entityTypeHint)
-                || entityTypeHint.IndexOf("VERTEX", StringComparison.OrdinalIgnoreCase) >= 0;
+                || entityTypeHint.IndexOf("VERTEX", StringComparison.OrdinalIgnoreCase) >= 0
+                || storedPointCount <= 1;
 
             if (partDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
             {
@@ -530,7 +796,7 @@ namespace tools
                             {
                                 if (fObj is Face2 face)
                                 {
-                                    List<double[]> cloud = SampleFacePointCloud(face, comp, mathUtil);
+                                    List<double[]> cloud = SampleFacePointCloud(face, comp, mathUtil, partLocal);
                                     if (cloud.Count > 0)
                                     {
                                         yield return (face, cloud);
@@ -549,7 +815,7 @@ namespace tools
                             {
                                 if (eObj is Edge edge)
                                 {
-                                    List<double[]> cloud = SampleEdgePointCloud(edge, comp, mathUtil);
+                                    List<double[]> cloud = SampleEdgePointCloud(edge, comp, mathUtil, partLocal);
                                     if (cloud.Count > 0)
                                     {
                                         yield return (edge, cloud);
@@ -587,7 +853,7 @@ namespace tools
                             {
                                 if (vObj is Vertex vertex)
                                 {
-                                    double[]? pt = SafeVertexPoint(vertex, comp, mathUtil);
+                                    double[]? pt = SafeVertexPoint(vertex, comp, mathUtil, partLocal);
                                     if (pt != null)
                                     {
                                         yield return (vertex, new List<double[]> { pt });
@@ -758,9 +1024,9 @@ namespace tools
 
             asmModel.ClearSelection2(true);
 
-            if (mateFeat == null || mateErr != 0)
+            if (mateFeat == null)
             {
-                error = $"AddMate5 失败 ErrorStatus={mateErr}";
+                error = $"AddMate5 失败 ErrorStatus={mateErr} ({FormatAddMateError(mateErr)})";
                 return false;
             }
 
@@ -786,6 +1052,26 @@ namespace tools
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// SolidWorks AddMate5 的 ErrorStatus：1 = NoError（成功），0 = 未知错误，其余为具体失败原因。
+        /// </summary>
+        private static string FormatAddMateError(int mateErr)
+        {
+            try
+            {
+                if (Enum.IsDefined(typeof(swAddMateError_e), mateErr))
+                {
+                    return ((swAddMateError_e)mateErr).ToString();
+                }
+            }
+            catch
+            {
+                // ignore
+            }
+
+            return "未知";
         }
 
         private static bool TryParseMateType(string raw, out int mateType)
@@ -880,7 +1166,7 @@ namespace tools
             return null;
         }
 
-        private static List<double[]> SampleFacePointCloud(Face2 face, Component2? comp, MathUtility? mathUtil)
+        private static List<double[]> SampleFacePointCloud(Face2 face, Component2? comp, MathUtility? mathUtil, bool partLocal)
         {
             var points = new List<double[]>();
             try
@@ -910,10 +1196,10 @@ namespace tools
                             continue;
                         }
 
-                        double[]? asmPt = TransformPartPointToAssembly(eval[0], eval[1], eval[2], comp, mathUtil);
-                        if (asmPt != null)
+                        double[]? pt = ToStoredPoint(eval[0], eval[1], eval[2], comp, mathUtil, partLocal);
+                        if (pt != null)
                         {
-                            points.Add(asmPt);
+                            points.Add(pt);
                         }
                     }
                 }
@@ -926,7 +1212,7 @@ namespace tools
             return points;
         }
 
-        private static List<double[]> SampleEdgePointCloud(Edge edge, Component2? comp, MathUtility? mathUtil)
+        private static List<double[]> SampleEdgePointCloud(Edge edge, Component2? comp, MathUtility? mathUtil, bool partLocal)
         {
             var points = new List<double[]>();
             try
@@ -964,10 +1250,10 @@ namespace tools
                         continue;
                     }
 
-                    double[]? asmPt = TransformPartPointToAssembly(eval[0], eval[1], eval[2], comp, mathUtil);
-                    if (asmPt != null)
+                    double[]? pt = ToStoredPoint(eval[0], eval[1], eval[2], comp, mathUtil, partLocal);
+                    if (pt != null)
                     {
-                        points.Add(asmPt);
+                        points.Add(pt);
                     }
                 }
             }
@@ -979,7 +1265,7 @@ namespace tools
             return points;
         }
 
-        private static double[]? SafeVertexPoint(Vertex vertex, Component2? comp, MathUtility? mathUtil)
+        private static double[]? SafeVertexPoint(Vertex vertex, Component2? comp, MathUtility? mathUtil, bool partLocal)
         {
             try
             {
@@ -989,12 +1275,28 @@ namespace tools
                     return null;
                 }
 
-                return TransformPartPointToAssembly(pt[0], pt[1], pt[2], comp, mathUtil);
+                return ToStoredPoint(pt[0], pt[1], pt[2], comp, mathUtil, partLocal);
             }
             catch
             {
                 return null;
             }
+        }
+
+        private static double[]? ToStoredPoint(
+            double x,
+            double y,
+            double z,
+            Component2? comp,
+            MathUtility? mathUtil,
+            bool partLocal)
+        {
+            if (partLocal)
+            {
+                return new[] { Math.Round(x * 1000, 3), Math.Round(y * 1000, 3), Math.Round(z * 1000, 3) };
+            }
+
+            return TransformPartPointToAssembly(x, y, z, comp, mathUtil);
         }
 
         private static double[]? TransformPartPointToAssembly(
