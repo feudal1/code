@@ -700,7 +700,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1059, "标注配合", "特征树选中 Mate 配合：记录两侧物体与配合面（面→WL 拓扑，其它→装配坐标点云）并写入 AppData", "register_mate_annotation", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1059, "标注配合", "从当前装配体采集配合方式模板（面→WL 拓扑，其它→点云）；零件须已在拓扑库注册并绑定功能构件", "register_mate_annotation", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void RegisterMateAnnotationCommand()
     {
         try
@@ -729,7 +729,9 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            MateAnnotationPublisher.MergeAndWrite(snapshot);
+            MateAnnotationPublisher.MergeAndWrite(
+                snapshot,
+                MateAnnotationTemplateScope.CurrentTemplateId);
             string summary = MateAnnotationRecorder.FormatSummary(snapshot);
             string json = MateAnnotationRecorder.ToJson(snapshot);
             Debug.WriteLine(summary);
@@ -749,7 +751,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1062, "重建配合", "按 AppData 配合标注：点云/路径找零件、WL 拓扑找面，重新 AddMate（可先删配合、改零件名）", "restore_mate_annotations", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1062, "重建配合", "按 AppData 配合模板：在当前装配体中按拓扑库已注册功能构件匹配零件，再用 WL/点云定位面并 AddMate", "restore_mate_annotations", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void RestoreMateAnnotationsCommand()
     {
         try
@@ -775,9 +777,11 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            if (!MateAnnotationPublisher.TryReadForAssembly(asmPath, out AssemblyMateAnnotationSnapshot snapshot))
+            string? templateId = MateAnnotationTemplateScope.CurrentTemplateId;
+            if (!MateAnnotationPublisher.TryReadById(templateId, out AssemblyMateAnnotationSnapshot snapshot)
+                && !MateAnnotationPublisher.TryReadSelected(out snapshot))
             {
-                swApp.SendMsgToUser($"未找到本装配体的配合标注，请先执行「标注配合」：\n{asmPath}");
+                swApp.SendMsgToUser("未找到配合方式模板，请先在源装配体中执行「标注配合」或新建模板");
                 return;
             }
 
@@ -789,6 +793,21 @@ using SolidWorksAddinStudy.Services;
                 out string? restoreError);
 
             string text = MateAnnotationRestorer.FormatSummary(restoreSummary);
+            string sourcePath = snapshot.AssemblyPath?.Trim() ?? string.Empty;
+            if (!string.IsNullOrEmpty(sourcePath)
+                && !string.Equals(sourcePath, asmPath, StringComparison.OrdinalIgnoreCase))
+            {
+                string prefix =
+                    $"配合模板：{snapshot.TemplateName}\r\n" +
+                    $"模板来源：{snapshot.AssemblyName}\r\n" +
+                    $"当前目标装配：{System.IO.Path.GetFileNameWithoutExtension(asmPath)}\r\n\r\n";
+                text = prefix + text;
+            }
+            else if (!string.IsNullOrWhiteSpace(snapshot.TemplateName))
+            {
+                text = $"配合模板：{snapshot.TemplateName}\r\n\r\n" + text;
+            }
+
             Debug.WriteLine(text);
             Console.WriteLine(text);
 

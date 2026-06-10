@@ -10,6 +10,8 @@ using System.Linq;
 using System.Reflection;
 using System.Windows.Forms;
 using tools;
+using SolidWorksAddinStudy.Services;
+using SolidWorksAddinStudy.UI;
 namespace SolidWorksAddinStudy
 {
     /// <summary>
@@ -515,6 +517,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("mark_part_category");
       }
 
+      public string register_topology_part_menu()
+      {
+          return ExecuteContextMenuCommand("register_topology_part_menu");
+      }
+
       public string delete_part_category_label()
       {
           return ExecuteContextMenuCommand("delete_part_category_label");
@@ -619,11 +626,13 @@ namespace SolidWorksAddinStudy
           List<int> bodyIds = db.UpsertPartWithBodies(partName, partPath, graphs);
           foreach (int bodyId in bodyIds)
           {
-              db.AddLabel(bodyId, labelCategory, labelValue, 1.0, labelNote);
+              string normalized = TopologyPartTaxonomy.NormalizeBaseProfile(labelValue);
+              db.AddLabel(bodyId, TopologyPartTaxonomy.BaseProfileLabelKey, normalized, 1.0, labelNote);
+              db.AddLabel(bodyId, labelCategory, normalized, 1.0, labelNote);
               labeledCount++;
           }
 
-          if (string.Equals(labelCategory, "零件类别", StringComparison.Ordinal))
+          if (string.Equals(labelCategory, TopologyPartTaxonomy.LegacyPartCategoryLabelKey, StringComparison.Ordinal))
           {
               asm2bom.TryWritePartDocumentCategoryCustomProperty(targetPart, labelValue);
               TrySavePartDocumentSilent(targetPart);
@@ -1043,6 +1052,85 @@ namespace SolidWorksAddinStudy
               Debug.WriteLine($"右键删除喷漆件标注失败：{ex.Message}");
               swApp?.SendMsgToUser($"右键删除喷漆件标注失败：{ex.Message}");
               return ex.Message;
+          }
+      }
+
+      [SolidWorksAddinStudy.Command(2015, "注册拓扑零件", "将当前选中零件注册到拓扑库并绑定零件类型（可选已有类型或新建；保存缩略图）", "register_topology_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string RegisterTopologyPartFromContextMenu()
+      {
+          try
+          {
+              if (swApp == null)
+              {
+                  return "SolidWorks 未初始化";
+              }
+
+              ModelDoc2 activeModel = (ModelDoc2)swApp.ActiveDoc;
+              if (activeModel == null)
+              {
+                  swApp.SendMsgToUser("请先打开一个文档");
+                  return "没有打开的文档";
+              }
+
+              if (!TryGetTargetPartFromContextSelection(out var targetPart) || targetPart == null)
+              {
+                  swApp.SendMsgToUser("请先选中一个对象（面/实体/组件）");
+                  return "未选中有效对象";
+              }
+
+              if (targetPart.GetType() != (int)swDocumentTypes_e.swDocPART)
+              {
+                  swApp.SendMsgToUser("请选择零件对象");
+                  return "目标不是零件文档";
+              }
+
+              string partPath = targetPart.GetPathName();
+              if (string.IsNullOrWhiteSpace(partPath))
+              {
+                  swApp.SendMsgToUser("选中的零件尚未保存，请先保存零件");
+                  return "零件未保存";
+              }
+
+              string displayName = Path.GetFileNameWithoutExtension(partPath);
+              string? inferredBase = TopologyPartRegistrationService.TryInferBaseProfileFromPart(swApp, targetPart);
+              var categories = TopologyPartRegistrationService.ListPartCategorySummaries();
+
+              string? selectedFunctional;
+              string selectedBaseProfile;
+              using (var dialog = new TopologyPartPickerDialog(displayName, inferredBase, categories))
+              {
+                  if (dialog.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedFunctionalComponent))
+                  {
+                      return "已取消";
+                  }
+
+                  selectedFunctional = dialog.SelectedFunctionalComponent.Trim();
+                  selectedBaseProfile = dialog.SelectedBaseProfile;
+              }
+
+              if (!TopologyPartRegistrationService.TryRegisterContextPartWithCategory(
+                      swApp,
+                      targetPart,
+                      selectedFunctional,
+                      selectedBaseProfile,
+                      "右键注册拓扑零件",
+                      out PartTopologyRegistrationResult reg,
+                      out string? err))
+              {
+                  swApp.SendMsgToUser(err ?? "注册拓扑零件失败");
+                  return err ?? "注册拓扑零件失败";
+              }
+
+              string result = reg.Message;
+              Debug.WriteLine(result);
+              swApp.SendMsgToUser(result);
+              return result;
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"右键注册拓扑零件失败：{ex.Message}");
+              swApp?.SendMsgToUser($"右键注册拓扑零件失败：{ex.Message}");
+              return $"右键注册拓扑零件失败：{ex.Message}";
           }
       }
 
@@ -1554,6 +1642,61 @@ namespace SolidWorksAddinStudy
        }
 
         /// <summary>
+        /// 右键菜单分组与排序（LocalizedName → 子菜单名 / 组序 / 组内序）。
+        /// PopupItemName 用 <c>组名@显示名</c> 折叠为子菜单；组名为空则顶层显示。
+        /// </summary>
+        private static readonly Dictionary<string, (string Group, int GroupOrder, int ItemOrder)> ContextMenuPlacements =
+            new Dictionary<string, (string Group, int GroupOrder, int ItemOrder)>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["register_topology_part_menu"] = ("", 0, 0),
+
+                ["query_current_part_category_type"] = ("拓扑库", 1, 0),
+                ["mark_part_category"] = ("拓扑库", 1, 1),
+                ["delete_part_category_label"] = ("拓扑库", 1, 2),
+                ["mark_part_for_deletion"] = ("拓扑库", 1, 3),
+
+                ["mark_painted_part_menu"] = ("喷漆件", 2, 0),
+                ["delete_painted_part_menu"] = ("喷漆件", 2, 1),
+
+                ["new_drw_menu"] = ("工程图", 3, 0),
+                ["new_drw_cnc_menu"] = ("工程图", 3, 1),
+
+                ["export_selected_to_step"] = ("导出", 4, 0),
+                ["exportdwg_menu"] = ("导出", 4, 1),
+                ["copy_current_sldprt_menu"] = ("导出", 4, 2),
+
+                ["check_k_factor"] = ("钣金", 5, 0),
+                ["fix_bends_kcheck_menu"] = ("钣金", 5, 1),
+
+                ["modify_equations"] = ("编辑", 6, 0),
+
+                ["opendwg"] = ("工程图", 10, 0),
+                ["copyfile"] = ("工程图", 10, 1),
+                ["dimension_bends"] = ("标注", 11, 0),
+                ["dimension_selected_view_overall_size"] = ("标注", 11, 1),
+                ["check_selected_view_bend_line_endpoint"] = ("检查", 12, 0),
+                ["check_selected_view_arc_bend_clearance"] = ("检查", 12, 1),
+            };
+
+        private static int GetContextMenuSortOrder(string localizedName, int commandId)
+        {
+            if (ContextMenuPlacements.TryGetValue(localizedName, out var placement))
+                return placement.GroupOrder * 100 + placement.ItemOrder;
+            return 90000 + commandId;
+        }
+
+        private static string BuildContextMenuPopupText(string displayName, string localizedName)
+        {
+            if (!ContextMenuPlacements.TryGetValue(localizedName, out var placement)
+                || string.IsNullOrEmpty(placement.Group))
+            {
+                return displayName;
+            }
+
+            return $"{placement.Group}@{displayName}";
+        }
+
+        /// <summary>
         /// 注册所有 <see cref="CommandSource.ContextMenu"/> 命令到 SW 图形区右键菜单。
         /// </summary>
         public void PopupMenuInitialize()
@@ -1570,7 +1713,7 @@ namespace SolidWorksAddinStudy
                 var contextMenuMethods = _commandRegistry.Values
                     .Select(method => new { Method = method, Attr = method.GetCustomAttribute<CommandAttribute>() })
                     .Where(x => x.Attr != null && x.Attr.Source == CommandSource.ContextMenu)
-                    .OrderBy(x => x.Attr!.Id)
+                    .OrderBy(x => GetContextMenuSortOrder(x.Attr!.LocalizedName, x.Attr!.Id))
                     .ToList();
 
                 foreach (var entry in contextMenuMethods)
@@ -1584,18 +1727,19 @@ namespace SolidWorksAddinStudy
                         continue;
                     }
 
+                    string popupText = BuildContextMenuPopupText(attr.Name, attr.LocalizedName);
                     int[] docTypes = attr.DocumentTypes?.Where(t => t > 0).Distinct().ToArray() ?? Array.Empty<int>();
                     int[] partAsmDocTypes = docTypes
                         .Where(t => t != (int)swDocumentTypes_e.swDocDRAWING)
                         .ToArray();
                     if (partAsmDocTypes.Length > 0)
                     {
-                        RegisterContextMenuForCommonSelections(attr.Name, attr.LocalizedName, partAsmDocTypes);
+                        RegisterContextMenuForCommonSelections(popupText, attr.LocalizedName, partAsmDocTypes);
                     }
 
                     if (docTypes.Contains((int)swDocumentTypes_e.swDocDRAWING))
                     {
-                        RegisterDrawingContextMenu(attr.Name, attr.LocalizedName);
+                        RegisterDrawingContextMenu(popupText, attr.LocalizedName);
                     }
                 }
             }
@@ -1619,7 +1763,7 @@ namespace SolidWorksAddinStudy
 
             foreach (int selectType in selectTypes)
             {
-                swApp.AddMenuPopupItem2(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
+                swApp.AddMenuPopupItem3(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
             }
         }
 
@@ -1646,7 +1790,7 @@ namespace SolidWorksAddinStudy
             {
                 foreach (int selectType in selectTypes)
                 {
-                    swApp.AddMenuPopupItem2(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
+                    swApp.AddMenuPopupItem3(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
                 }
             }
         }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Data.SQLite;
 using System.IO;
 using System.Linq;
@@ -42,6 +43,25 @@ namespace tools
             Confidence = confidence;
             Notes = notes;
         }
+    }
+
+    /// <summary>拓扑库中功能构件类型汇总行（供选择弹窗展示；不含基础型材）。</summary>
+    public class TopologyPartCategorySummary
+    {
+        public string CategoryName { get; set; } = "";
+        public string SamplePartName { get; set; } = "";
+        /// <summary>该功能构件类型下代表零件的基础型材（如 钣金件）。</summary>
+        public string BaseProfile { get; set; } = "";
+        public byte[]? ThumbnailPng { get; set; }
+    }
+
+    /// <summary>拓扑库已注册零件一行（零件名 + 功能构件 + 基础型材）。</summary>
+    public class TopologyRegisteredPartSummary
+    {
+        public string PartName { get; set; } = "";
+        public string FilePath { get; set; } = "";
+        public string FunctionalComponentType { get; set; } = "";
+        public string BaseProfileType { get; set; } = "";
     }
 
     /// <summary>
@@ -297,6 +317,28 @@ namespace tools
                         }
                     }
                 }
+
+                EnsurePartsThumbnailColumn(connection);
+            }
+        }
+
+        private static void EnsurePartsThumbnailColumn(SQLiteConnection connection)
+        {
+            string checkColumn = @"
+                SELECT COUNT(*) FROM pragma_table_info('parts')
+                WHERE name = 'thumbnail_png'";
+            using (var cmd = new SQLiteCommand(checkColumn, connection))
+            {
+                if (Convert.ToInt32(cmd.ExecuteScalar()) > 0)
+                {
+                    return;
+                }
+            }
+
+            using (var alter = new SQLiteCommand("ALTER TABLE parts ADD COLUMN thumbnail_png BLOB", connection))
+            {
+                alter.ExecuteNonQuery();
+                Console.WriteLine("✓ parts 表已添加 thumbnail_png 列");
             }
         }
 
@@ -860,13 +902,16 @@ namespace tools
         }
 
         /// <summary>
-        /// 读取拓扑库中该零件用户标注的「零件类别」值（如 方管）。
-        /// 零件无记录、或无任何「零件类别」标注时返回 null。
+        /// 读取拓扑库中该零件指定 label_category 的值；无记录时返回 null。
         /// </summary>
-        public string? TryGetUserPartCategoryType(string partName, string filePath)
+        public string? TryGetUserLabelValue(string partName, string filePath, string labelCategory)
         {
-            const string categoryKey = "零件类别";
-            int? pid = TryGetPartIdByNameAndPath(partName, filePath);
+            int? pid = TryGetPartIdByPathFlexible(filePath);
+            if (pid == null)
+            {
+                pid = TryGetPartIdByNameAndPath(partName, filePath);
+            }
+
             if (pid == null)
             {
                 return null;
@@ -884,16 +929,67 @@ namespace tools
                 using (var cmd = new SQLiteCommand(q, connection))
                 {
                     cmd.Parameters.AddWithValue("@part_id", pid.Value);
-                    cmd.Parameters.AddWithValue("@category", categoryKey);
+                    cmd.Parameters.AddWithValue("@category", labelCategory);
                     object? o = cmd.ExecuteScalar();
                     if (o == null || o == DBNull.Value)
                     {
                         return null;
                     }
 
-                    return Convert.ToString(o);
+                    return Convert.ToString(o)?.Trim();
                 }
             }
+        }
+
+        /// <summary>读取功能构件类型（如 支撑板、直滚筒固定梁-短）。</summary>
+        public string? TryGetUserFunctionalComponentType(string partName, string filePath)
+        {
+            string? direct = TryGetUserLabelValue(partName, filePath, TopologyPartTaxonomy.FunctionalComponentLabelKey);
+            if (!string.IsNullOrWhiteSpace(direct))
+            {
+                return direct;
+            }
+
+            string? legacy = TryGetUserLabelValue(partName, filePath, TopologyPartTaxonomy.LegacyPartCategoryLabelKey);
+            if (!string.IsNullOrWhiteSpace(legacy) && !TopologyPartTaxonomy.IsBaseProfile(legacy))
+            {
+                return legacy.Trim();
+            }
+
+            return null;
+        }
+
+        /// <summary>读取基础型材（方管/钣金件/机加件）。</summary>
+        public string? TryGetUserBaseProfileType(string partName, string filePath)
+        {
+            string? direct = TryGetUserLabelValue(partName, filePath, TopologyPartTaxonomy.BaseProfileLabelKey);
+            if (!string.IsNullOrWhiteSpace(direct))
+            {
+                return TopologyPartTaxonomy.NormalizeBaseProfile(direct);
+            }
+
+            string? legacy = TryGetUserLabelValue(partName, filePath, TopologyPartTaxonomy.LegacyPartCategoryLabelKey);
+            if (!string.IsNullOrWhiteSpace(legacy) && TopologyPartTaxonomy.IsBaseProfile(legacy))
+            {
+                return TopologyPartTaxonomy.NormalizeBaseProfile(legacy);
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 读取拓扑库中该零件用户标注的「零件类别」值（如 方管）。
+        /// 优先返回基础型材；兼容旧数据时也可能返回功能构件名。
+        /// </summary>
+        public string? TryGetUserPartCategoryType(string partName, string filePath)
+        {
+            string? baseProfile = TryGetUserBaseProfileType(partName, filePath);
+            if (!string.IsNullOrWhiteSpace(baseProfile))
+            {
+                return baseProfile;
+            }
+
+            return TryGetUserFunctionalComponentType(partName, filePath);
         }
 
         /// <summary>
@@ -914,6 +1010,420 @@ namespace tools
                     return result != null ? Convert.ToInt32(result) : (int?)null;
                 }
             }
+        }
+
+        /// <summary>
+        /// 按零件路径查找拓扑库记录：精确路径 → 大小写不敏感路径 → 唯一 part_name → 唯一文件名。
+        /// </summary>
+        public int? TryGetPartIdByPathFlexible(string filePath)
+        {
+            string path = filePath?.Trim() ?? "";
+            if (string.IsNullOrEmpty(path))
+            {
+                return null;
+            }
+
+            string partName = Path.GetFileNameWithoutExtension(path);
+            int? id = TryGetPartIdByNameAndPath(partName, path);
+            if (id != null)
+            {
+                return id;
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+
+                using (var cmd = new SQLiteCommand(
+                    "SELECT id FROM parts WHERE LOWER(part_name) = LOWER(@part_name) AND LOWER(file_path) = LOWER(@file_path) LIMIT 2",
+                    connection))
+                {
+                    cmd.Parameters.AddWithValue("@part_name", partName);
+                    cmd.Parameters.AddWithValue("@file_path", path);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        if (reader.Read())
+                        {
+                            int found = reader.GetInt32(0);
+                            if (!reader.Read())
+                            {
+                                return found;
+                            }
+                        }
+                    }
+                }
+
+                var ids = QueryPartIds(connection, "SELECT id FROM parts WHERE LOWER(part_name) = LOWER(@part_name)", partName);
+                if (ids.Count == 1)
+                {
+                    return ids[0];
+                }
+
+                string fileName = Path.GetFileName(path);
+                if (!string.IsNullOrEmpty(fileName))
+                {
+                    ids = QueryPartIds(
+                        connection,
+                        "SELECT id FROM parts WHERE LOWER(file_path) LIKE '%' || LOWER(@file_name)",
+                        fileName);
+                    if (ids.Count == 1)
+                    {
+                        return ids[0];
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static List<int> QueryPartIds(SQLiteConnection connection, string sql, string parameterValue)
+        {
+            var ids = new List<int>();
+            using (var cmd = new SQLiteCommand(sql, connection))
+            {
+                cmd.Parameters.AddWithValue("@part_name", parameterValue);
+                cmd.Parameters.AddWithValue("@file_name", parameterValue);
+                using (var reader = cmd.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        ids.Add(reader.GetInt32(0));
+                    }
+                }
+            }
+
+            return ids;
+        }
+
+        public int TryCountBodiesForPart(int partId)
+        {
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                using (var cmd = new SQLiteCommand("SELECT COUNT(*) FROM bodies WHERE part_id = @part_id", connection))
+                {
+                    cmd.Parameters.AddWithValue("@part_id", partId);
+                    return Convert.ToInt32(cmd.ExecuteScalar());
+                }
+            }
+        }
+
+        /// <summary>拓扑库中已标注的功能构件类型去重列表。</summary>
+        public List<string> ListDistinctFunctionalComponentValues()
+        {
+            return ListDistinctLabelValues(TopologyPartTaxonomy.FunctionalComponentLabelKey, excludeBaseProfiles: true);
+        }
+
+        /// <summary>拓扑库中已标注的基础型材去重列表。</summary>
+        public List<string> ListDistinctBaseProfileValues()
+        {
+            var values = ListDistinctLabelValues(TopologyPartTaxonomy.BaseProfileLabelKey, excludeBaseProfiles: false);
+            foreach (string legacy in ListDistinctLabelValues(TopologyPartTaxonomy.LegacyPartCategoryLabelKey, excludeBaseProfiles: false))
+            {
+                if (TopologyPartTaxonomy.IsBaseProfile(legacy))
+                {
+                    string normalized = TopologyPartTaxonomy.NormalizeBaseProfile(legacy);
+                    if (!values.Contains(normalized, StringComparer.OrdinalIgnoreCase))
+                    {
+                        values.Add(normalized);
+                    }
+                }
+            }
+
+            return values.OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        /// <summary>拓扑库中已标注的「零件类别」去重列表（含历史混用数据）。</summary>
+        public List<string> ListDistinctPartCategoryValues()
+        {
+            return ListDistinctLabelValues(TopologyPartTaxonomy.LegacyPartCategoryLabelKey, excludeBaseProfiles: false);
+        }
+
+        private List<string> ListDistinctLabelValues(string labelCategory, bool excludeBaseProfiles)
+        {
+            var values = new List<string>();
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string q = @"
+                    SELECT DISTINCT label_value
+                    FROM user_labels
+                    WHERE label_category = @category
+                    ORDER BY label_value";
+                using (var cmd = new SQLiteCommand(q, connection))
+                {
+                    cmd.Parameters.AddWithValue("@category", labelCategory);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            string? v = reader.IsDBNull(0) ? null : reader.GetString(0);
+                            if (string.IsNullOrWhiteSpace(v))
+                            {
+                                continue;
+                            }
+
+                            string trimmed = v.Trim();
+                            if (excludeBaseProfiles && TopologyPartTaxonomy.IsBaseProfile(trimmed))
+                            {
+                                continue;
+                            }
+
+                            values.Add(trimmed);
+                        }
+                    }
+                }
+            }
+
+            return values;
+        }
+
+        /// <summary>保存零件缩略图 PNG 字节。</summary>
+        public void UpsertPartThumbnail(int partId, byte[]? pngBytes)
+        {
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string update = @"
+                    UPDATE parts
+                    SET thumbnail_png = @thumbnail, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = @part_id";
+                using (var cmd = new SQLiteCommand(update, connection))
+                {
+                    cmd.Parameters.AddWithValue("@part_id", partId);
+                    if (pngBytes == null || pngBytes.Length == 0)
+                    {
+                        cmd.Parameters.AddWithValue("@thumbnail", DBNull.Value);
+                    }
+                    else
+                    {
+                        cmd.Parameters.Add("@thumbnail", DbType.Binary).Value = pngBytes;
+                    }
+
+                    cmd.ExecuteNonQuery();
+                }
+            }
+        }
+
+        /// <summary>按零件主键读取缩略图 PNG。</summary>
+        public byte[]? TryGetPartThumbnail(int partId)
+        {
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                using (var cmd = new SQLiteCommand("SELECT thumbnail_png FROM parts WHERE id = @part_id", connection))
+                {
+                    cmd.Parameters.AddWithValue("@part_id", partId);
+                    object? o = cmd.ExecuteScalar();
+                    if (o == null || o == DBNull.Value)
+                    {
+                        return null;
+                    }
+
+                    return (byte[])o;
+                }
+            }
+        }
+
+        /// <summary>列出已标注功能构件的类型及代表缩略图（不含基础型材）。</summary>
+        public List<TopologyPartCategorySummary> ListPartCategorySummaries()
+        {
+            return ListFunctionalComponentSummaries();
+        }
+
+        /// <summary>列出功能构件类型汇总（优先有缩略图的零件；附带代表基础型材）。</summary>
+        public List<TopologyPartCategorySummary> ListFunctionalComponentSummaries()
+        {
+            var map = new Dictionary<string, TopologyPartCategorySummary>(StringComparer.OrdinalIgnoreCase);
+            CollectFunctionalSummariesFromLabelCategory(map, TopologyPartTaxonomy.FunctionalComponentLabelKey);
+            CollectFunctionalSummariesFromLegacyPartCategory(map);
+            return map.Values.OrderBy(v => v.CategoryName, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        private void CollectFunctionalSummariesFromLabelCategory(
+            Dictionary<string, TopologyPartCategorySummary> map,
+            string labelCategory)
+        {
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string q = @"
+                    SELECT ul.label_value, p.part_name, p.thumbnail_png, p.id
+                    FROM user_labels ul
+                    INNER JOIN bodies b ON b.id = ul.body_id
+                    INNER JOIN parts p ON p.id = b.part_id
+                    WHERE ul.label_category = @category
+                    ORDER BY ul.label_value, (CASE WHEN p.thumbnail_png IS NULL THEN 1 ELSE 0 END), p.updated_at DESC";
+                using (var cmd = new SQLiteCommand(q, connection))
+                {
+                    cmd.Parameters.AddWithValue("@category", labelCategory);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            AddFunctionalSummaryRow(map, reader);
+                        }
+                    }
+                }
+            }
+        }
+
+        private void CollectFunctionalSummariesFromLegacyPartCategory(Dictionary<string, TopologyPartCategorySummary> map)
+        {
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string q = @"
+                    SELECT ul.label_value, p.part_name, p.thumbnail_png, p.id
+                    FROM user_labels ul
+                    INNER JOIN bodies b ON b.id = ul.body_id
+                    INNER JOIN parts p ON p.id = b.part_id
+                    WHERE ul.label_category = @category
+                    ORDER BY ul.label_value, (CASE WHEN p.thumbnail_png IS NULL THEN 1 ELSE 0 END), p.updated_at DESC";
+                using (var cmd = new SQLiteCommand(q, connection))
+                {
+                    cmd.Parameters.AddWithValue("@category", TopologyPartTaxonomy.LegacyPartCategoryLabelKey);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            string category = reader.IsDBNull(0) ? "" : reader.GetString(0).Trim();
+                            if (TopologyPartTaxonomy.IsBaseProfile(category))
+                            {
+                                continue;
+                            }
+
+                            AddFunctionalSummaryRow(map, reader);
+                        }
+                    }
+                }
+            }
+        }
+
+        private void AddFunctionalSummaryRow(Dictionary<string, TopologyPartCategorySummary> map, System.Data.Common.DbDataReader reader)
+        {
+            string category = reader.IsDBNull(0) ? "" : reader.GetString(0).Trim();
+            if (string.IsNullOrWhiteSpace(category) || map.ContainsKey(category))
+            {
+                return;
+            }
+
+            byte[]? thumb = null;
+            if (!reader.IsDBNull(2))
+            {
+                thumb = (byte[])reader.GetValue(2);
+            }
+
+            int partId = reader.GetInt32(3);
+            string? baseProfile = TryGetBaseProfileForPartId(partId);
+
+            map[category] = new TopologyPartCategorySummary
+            {
+                CategoryName = category,
+                SamplePartName = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                BaseProfile = baseProfile ?? "",
+                ThumbnailPng = thumb
+            };
+        }
+
+        private string? TryGetBaseProfileForPartId(int partId)
+        {
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string q = @"
+                    SELECT ul.label_category, ul.label_value
+                    FROM user_labels ul
+                    INNER JOIN bodies b ON b.id = ul.body_id
+                    WHERE b.part_id = @part_id
+                      AND ul.label_category IN (@base_key, @legacy_key)";
+                using (var cmd = new SQLiteCommand(q, connection))
+                {
+                    cmd.Parameters.AddWithValue("@part_id", partId);
+                    cmd.Parameters.AddWithValue("@base_key", TopologyPartTaxonomy.BaseProfileLabelKey);
+                    cmd.Parameters.AddWithValue("@legacy_key", TopologyPartTaxonomy.LegacyPartCategoryLabelKey);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            string cat = reader.GetString(0);
+                            string val = reader.GetString(1).Trim();
+                            if (string.Equals(cat, TopologyPartTaxonomy.BaseProfileLabelKey, StringComparison.Ordinal))
+                            {
+                                return TopologyPartTaxonomy.NormalizeBaseProfile(val);
+                            }
+
+                            if (TopologyPartTaxonomy.IsBaseProfile(val))
+                            {
+                                return TopologyPartTaxonomy.NormalizeBaseProfile(val);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>导出带功能构件标注的零件 WL 特征，供 Python 训练。</summary>
+        public string ExportLabeledPartsTrainingJson()
+        {
+            var rows = new List<object>();
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string q = @"
+                    SELECT p.id, p.part_name, p.file_path, ul.label_value, b.id AS body_id, ul.label_category
+                    FROM parts p
+                    INNER JOIN bodies b ON b.part_id = p.id
+                    INNER JOIN user_labels ul ON ul.body_id = b.id
+                    WHERE ul.label_category IN (@functional, @legacy)
+                    ORDER BY p.part_name, b.id";
+                using (var cmd = new SQLiteCommand(q, connection))
+                {
+                    cmd.Parameters.AddWithValue("@functional", TopologyPartTaxonomy.FunctionalComponentLabelKey);
+                    cmd.Parameters.AddWithValue("@legacy", TopologyPartTaxonomy.LegacyPartCategoryLabelKey);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            int partId = reader.GetInt32(0);
+                            string partName = reader.GetString(1);
+                            string filePath = reader.GetString(2);
+                            string category = reader.GetString(3);
+                            int bodyId = reader.GetInt32(4);
+                            string labelCategory = reader.GetString(5);
+                            if (string.Equals(labelCategory, TopologyPartTaxonomy.LegacyPartCategoryLabelKey, StringComparison.Ordinal)
+                                && TopologyPartTaxonomy.IsBaseProfile(category))
+                            {
+                                continue;
+                            }
+
+                            string? baseProfile = TryGetUserBaseProfileType(partName, filePath);
+                            string wlJson = ExportWLResult(bodyId);
+                            rows.Add(new
+                            {
+                                partId,
+                                partName,
+                                filePath,
+                                partCategoryType = category,
+                                functionalComponentType = category,
+                                baseProfileType = baseProfile ?? "",
+                                bodyId,
+                                wlFrequenciesJson = wlJson
+                            });
+                        }
+                    }
+                }
+            }
+
+            return JsonConvert.SerializeObject(new
+            {
+                exportedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                dbPath = _dbPath,
+                rowCount = rows.Count,
+                rows
+            }, Formatting.Indented);
         }
 
         /// <summary>
@@ -1263,6 +1773,24 @@ namespace tools
             }
 
             return categories;
+        }
+
+        /// <summary>列出拓扑库中所有零件及其功能构件 / 基础型材标注。</summary>
+        public List<TopologyRegisteredPartSummary> ListRegisteredParts()
+        {
+            var result = new List<TopologyRegisteredPartSummary>();
+            foreach ((int _, string partName, string filePath) in GetAllParts())
+            {
+                result.Add(new TopologyRegisteredPartSummary
+                {
+                    PartName = partName ?? "",
+                    FilePath = filePath ?? "",
+                    FunctionalComponentType = TryGetUserFunctionalComponentType(partName, filePath) ?? "",
+                    BaseProfileType = TryGetUserBaseProfileType(partName, filePath) ?? ""
+                });
+            }
+
+            return result;
         }
 
         /// <summary>

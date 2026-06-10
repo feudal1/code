@@ -233,15 +233,7 @@ namespace tools
             }
 
             BodyFolder swBodyFolder = (BodyFolder)cutListFolder.GetSpecificFeature2();
-            try
-            {
-                swBodyFolder.SetAutomaticCutList(true);
-                swBodyFolder.SetAutomaticUpdate(true);
-            }
-            catch
-            {
-                // 忽略
-            }
+            CutListProperties.PrepareCutListFolder(swBodyFolder);
 
             Body2[]? allBodies = null;
             try
@@ -521,7 +513,8 @@ namespace tools
 
         /// <summary>
         /// 计算与 <see cref="run"/> 中 BOM 行更新一致的零件类别与规格尺寸字符串（不含写回数量等其它副作用）。
-        /// 类别：若零件自定义属性「文档类别」「零件类别」或「类别」有值且可映射为 BOM 标准类别，则覆盖切割清单/拓扑推断。
+        /// 类别：切割清单已识别钣金时优先判为钣金件；仅当标注/文档明确为「管件」「机加件」时才覆盖钣金推断。
+        /// 非钣金时仍可读拓扑库或「文档类别」等自定义属性补全类别。
         /// </summary>
         /// <param name="allowMaterialPropertyWrite">为 true 时，在识别到钣金厚度后可能写入「材料」自定义属性（与导出流程一致）。</param>
         /// <param name="logPartName">写入材料属性时的日志用零件名，可为 null 时用文档标题。</param>
@@ -573,8 +566,7 @@ namespace tools
             if (cutListFolder != null)
             {
                 BodyFolder swBodyFolder = (BodyFolder)cutListFolder.GetSpecificFeature2();
-                swBodyFolder.SetAutomaticCutList(true);
-                swBodyFolder.SetAutomaticUpdate(true);
+                CutListProperties.PrepareCutListFolder(swBodyFolder);
 
                 Feature subfeat = (Feature)cutListFolder.GetFirstSubFeature();
 
@@ -638,11 +630,17 @@ namespace tools
                 }
             }
 
+            TryBoostSheetMetalDetectionFromFeatureTree(part, ref isSheetMetal, ref thickness, ref boundingBoxLength, ref boundingBoxWidth);
+
             string dimensionStr = "";
             string categoryStr = "";
             double? nonSheetMinDim = null;
 
-            if (TryResolveForcedBomCategory(partDoc, out string forcedCategory))
+            bool hasForcedCategory = TryResolveForcedBomCategory(partDoc, out string forcedCategory);
+            bool forcedPipeOrMachining = hasForcedCategory
+                && (IsMachiningPartCategory(forcedCategory) || IsPipePartCategory(forcedCategory));
+
+            if (forcedPipeOrMachining)
             {
                 categoryStr = forcedCategory;
                 FillPartDimensionDisplayForCategory(
@@ -672,6 +670,20 @@ namespace tools
                 PartDimensionHelper.GetPartDimensions(part);
                 dimensionStr = "000";
                 categoryStr = "钣金件展开错误";
+            }
+            else if (hasForcedCategory)
+            {
+                categoryStr = forcedCategory;
+                FillPartDimensionDisplayForCategory(
+                    part,
+                    isSheetMetal,
+                    boundingBoxLength,
+                    boundingBoxWidth,
+                    thickness,
+                    forcedCategory,
+                    out dimensionStr,
+                    out nonSheetMinDim);
+                Console.WriteLine($"指定类别 '{partLogName}' -> {categoryStr}, 尺寸: {dimensionStr}");
             }
             else
             {
@@ -754,7 +766,118 @@ namespace tools
             return false;
         }
 
-        /// <summary>拓扑库用户「零件类别」或零件文件自定义属性；优先于切割清单钣金推断。</summary>
+        /// <summary>
+        /// 切割清单未识别钣金、但特征树含 SheetMetal 时补判为钣金（避免仅有折弯特征、清单属性未求值时被归为「其他」）。
+        /// </summary>
+        private static void TryBoostSheetMetalDetectionFromFeatureTree(
+            PartDoc part,
+            ref bool isSheetMetal,
+            ref double thickness,
+            ref double boundingBoxLength,
+            ref double boundingBoxWidth)
+        {
+            if (isSheetMetal || part == null)
+            {
+                return;
+            }
+
+            if (!PartHasSheetMetalFeatureInTree(part))
+            {
+                return;
+            }
+
+            Feature? cutListFolder = null;
+            Feature swFeature = (Feature)part.FirstFeature();
+            while (swFeature != null)
+            {
+                if (swFeature.GetTypeName2() == "SolidBodyFolder")
+                {
+                    cutListFolder = swFeature;
+                    break;
+                }
+
+                swFeature = (Feature)swFeature.GetNextFeature();
+            }
+
+            if (cutListFolder != null)
+            {
+                BodyFolder swBodyFolder = (BodyFolder)cutListFolder.GetSpecificFeature2();
+                CutListProperties.PrepareCutListFolder(swBodyFolder);
+
+                Feature subfeat = (Feature)cutListFolder.GetFirstSubFeature();
+                while (subfeat != null)
+                {
+                    if (CutListProperties.TryReadItemMeasurements(subfeat.CustomPropertyManager, out CutListItemMeasurements meas))
+                    {
+                        if (meas.SheetMetalThickness > 0.1)
+                        {
+                            thickness = meas.SheetMetalThickness;
+                        }
+
+                        if (meas.BoundingBoxLength > 0)
+                        {
+                            boundingBoxLength = meas.BoundingBoxLength;
+                        }
+
+                        if (meas.BoundingBoxWidth > 0)
+                        {
+                            boundingBoxWidth = meas.BoundingBoxWidth;
+                        }
+                    }
+
+                    subfeat = (Feature)subfeat.GetNextSubFeature();
+                }
+            }
+
+            if (thickness <= 0.1)
+            {
+                double t = get_thickness_from_solidfolder.run((ModelDoc2)part);
+                if (t > 0.1)
+                {
+                    thickness = t;
+                }
+            }
+
+            isSheetMetal = true;
+            Debug.WriteLine($"特征树补判钣金: {((ModelDoc2)part).GetTitle()}, 厚度={thickness:F2}, 展开框={boundingBoxLength:F1}x{boundingBoxWidth:F1}");
+        }
+
+        private static bool PartHasSheetMetalFeatureInTree(PartDoc part)
+        {
+            try
+            {
+                object[]? partBodies = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                if (partBodies != null)
+                {
+                    foreach (object bodyObject in partBodies)
+                    {
+                        if (bodyObject is Body2 body && BodyHasSheetMetalFeature(body))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartHasSheetMetalFeatureInTree GetBodies2: {ex.Message}");
+            }
+
+            Feature swFeature = (Feature)part.FirstFeature();
+            while (swFeature != null)
+            {
+                if (string.Equals(swFeature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                swFeature = (Feature)swFeature.GetNextFeature();
+            }
+
+            return false;
+        }
+
+        /// <summary>拓扑库用户「零件类别」或零件文件自定义属性；非钣金时用于补全类别，管件/机加件可覆盖切割清单。</summary>
         private static bool TryResolveForcedBomCategory(ModelDoc2 partDoc, out string bomCategory)
         {
             if (TryResolveBomCategoryFromUserTopologyLabel(partDoc, out bomCategory))
@@ -765,7 +888,7 @@ namespace tools
             return TryResolveBomCategoryFromPartDocumentCustomProperties(partDoc, out bomCategory);
         }
 
-        /// <summary>读取拓扑库 <c>user_labels</c> 中该零件的「零件类别」并映射为 BOM 标准类别。</summary>
+        /// <summary>读取拓扑库 <c>user_labels</c> 中该零件的「基础型材」并映射为 BOM 标准类别。</summary>
         private static bool TryResolveBomCategoryFromUserTopologyLabel(ModelDoc2 partDoc, out string bomCategory)
         {
             bomCategory = "";
@@ -784,7 +907,7 @@ namespace tools
 
                 string partTitle = partDoc.GetTitle() ?? string.Empty;
                 string partPath = partDoc.GetPathName() ?? string.Empty;
-                string? cat = db.TryGetUserPartCategoryType(partTitle, partPath);
+                string? cat = db.TryGetUserBaseProfileType(partTitle, partPath);
                 if (string.IsNullOrWhiteSpace(cat))
                 {
                     return false;
@@ -794,7 +917,7 @@ namespace tools
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"读取拓扑零件类别标注失败: {ex.Message}");
+                Debug.WriteLine($"读取拓扑基础型材标注失败: {ex.Message}");
                 return false;
             }
         }
@@ -1965,7 +2088,7 @@ namespace tools
                                 }
 
                                 targetComponent = foundComponent;
-                                if (filterSheetMetal || filterTube || filterMachining)
+                                if (filterSheetMetal || filterTube || filterMachining || filterPart)
                                 {
                                     TryResolveLightweightComponentForBomFilter(targetComponent);
                                 }
@@ -6861,6 +6984,59 @@ namespace tools
         }
 
         /// <summary>SaveBMP 优先，失败再用文档预览图；与 1011 / 1045 / 1048 统一。</summary>
+        public static bool TryExportPartThumbnailPngBytes(
+            SldWorks swApp,
+            string documentPath,
+            out byte[]? pngBytes,
+            string? referencedConfiguration = null,
+            string? entityName = null)
+        {
+            pngBytes = null;
+            if (swApp == null || string.IsNullOrWhiteSpace(documentPath))
+            {
+                return false;
+            }
+
+            var info = new BomPartExportInfo
+            {
+                PartPath = documentPath,
+                PartName = Path.GetFileNameWithoutExtension(documentPath),
+                ReferencedConfiguration = referencedConfiguration ?? "",
+                EntityName = entityName ?? ""
+            };
+
+            string tempPng = Path.Combine(Path.GetTempPath(), "sw_topo_thumb_" + Guid.NewGuid().ToString("N") + ".png");
+            try
+            {
+                if (!TryExportBomThumbnailToPng(swApp, info, documentPath, tempPng))
+                {
+                    return false;
+                }
+
+                pngBytes = File.ReadAllBytes(tempPng);
+                return pngBytes.Length > 0;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryExportPartThumbnailPngBytes: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPng))
+                    {
+                        File.Delete(tempPng);
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+        }
+
         private static bool TryExportBomThumbnailToPng(
             SldWorks swApp,
             BomPartExportInfo info,
@@ -7230,7 +7406,7 @@ namespace tools
 
                 string partTitle = partDoc.GetTitle() ?? string.Empty;
                 string partPath = partDoc.GetPathName() ?? string.Empty;
-                string? cat = db.TryGetUserPartCategoryType(partTitle, partPath);
+                string? cat = db.TryGetUserBaseProfileType(partTitle, partPath);
                 if (string.IsNullOrWhiteSpace(cat))
                 {
                     return false;
@@ -7294,7 +7470,7 @@ namespace tools
 
                 string partTitle = partDoc.GetTitle() ?? string.Empty;
                 string partPath = partDoc.GetPathName() ?? string.Empty;
-                string? cat = db.TryGetUserPartCategoryType(partTitle, partPath);
+                string? cat = db.TryGetUserBaseProfileType(partTitle, partPath);
                 if (string.IsNullOrWhiteSpace(cat))
                 {
                     return false;

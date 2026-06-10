@@ -61,6 +61,30 @@ namespace SolidWorksAddinStudy
         [JsonProperty("assemblyPath")]
         public string AssemblyPath { get; set; } = "";
 
+        /// <summary>删除配合标注（<c>delete_mate_annotations</c>）时要移除的配合名列表。</summary>
+        [JsonProperty("mateNames")]
+        public List<string> MateNames { get; set; } = new List<string>();
+
+        /// <summary>配合模板 id（选择/读取/标注/重建/删除）。</summary>
+        [JsonProperty("templateId")]
+        public string TemplateId { get; set; } = "";
+
+        /// <summary>配合模板显示名（新建/重命名）。</summary>
+        [JsonProperty("templateName")]
+        public string TemplateName { get; set; } = "";
+
+        /// <summary>拓扑库「功能构件」绑定名（如 直滚筒固定梁-短）。</summary>
+        [JsonProperty("partCategoryType")]
+        public string PartCategoryType { get; set; } = "";
+
+        /// <summary>基础型材：方管 / 钣金件 / 机加件。</summary>
+        [JsonProperty("baseProfileType")]
+        public string BaseProfileType { get; set; } = "";
+
+        /// <summary>拓扑注册/查询用零件完整路径。</summary>
+        [JsonProperty("partPath")]
+        public string PartPath { get; set; } = "";
+
         /// <summary>MCP 风格 <c>call_tool</c> 的工具名（与 <see cref="BridgeMcpToolInfo.Name"/> 一致）。</summary>
         [JsonProperty("toolName")]
         public string ToolName { get; set; } = "";
@@ -134,9 +158,17 @@ namespace SolidWorksAddinStudy
         [JsonProperty("partCategoryType", NullValueHandling = NullValueHandling.Ignore)]
         public string? PartCategoryType { get; set; }
 
-        /// <summary>拓扑库用户标注的「零件类别」（如方管）；无标注时省略。</summary>
+        /// <summary>拓扑库用户标注的「零件类别」（如方管）；无标注时省略。兼容：现为功能构件名。</summary>
         [JsonProperty("topologyAnnotatedPartCategory", NullValueHandling = NullValueHandling.Ignore)]
         public string? TopologyAnnotatedPartCategory { get; set; }
+
+        /// <summary>拓扑库「功能构件」标注（如 支撑板）。</summary>
+        [JsonProperty("topologyFunctionalComponentType", NullValueHandling = NullValueHandling.Ignore)]
+        public string? TopologyFunctionalComponentType { get; set; }
+
+        /// <summary>拓扑库「基础型材」标注（方管/钣金件/机加件）。</summary>
+        [JsonProperty("topologyBaseProfileType", NullValueHandling = NullValueHandling.Ignore)]
+        public string? TopologyBaseProfileType { get; set; }
 
         /// <summary>与 BOM「规格尺寸」列同源字符串（便于对照为何判为钣金/其他）。</summary>
         [JsonProperty("bomPartDimensionDisplay", NullValueHandling = NullValueHandling.Ignore)]
@@ -161,6 +193,37 @@ namespace SolidWorksAddinStudy
         /// <summary>配合标注 JSON 的 updatedAt（毫秒）。</summary>
         [JsonProperty("mateAnnotationSnapshotUpdatedAt", NullValueHandling = NullValueHandling.Ignore)]
         public long? MateAnnotationSnapshotUpdatedAt { get; set; }
+
+        /// <summary>当前选中的配合模板 id。</summary>
+        [JsonProperty("selectedTemplateId", NullValueHandling = NullValueHandling.Ignore)]
+        public string? SelectedTemplateId { get; set; }
+
+        /// <summary>配合模板列表摘要。</summary>
+        [JsonProperty("mateTemplateRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeMateTemplateRow>? MateTemplateRows { get; set; }
+
+        /// <summary>当前配合模板 id。</summary>
+        [JsonProperty("templateId", NullValueHandling = NullValueHandling.Ignore)]
+        public string? TemplateId { get; set; }
+
+        /// <summary>当前配合模板名称。</summary>
+        [JsonProperty("templateName", NullValueHandling = NullValueHandling.Ignore)]
+        public string? TemplateName { get; set; }
+
+        [JsonProperty("topologyPartCategoryTypes", NullValueHandling = NullValueHandling.Ignore)]
+        public List<string>? TopologyPartCategoryTypes { get; set; }
+
+        [JsonProperty("topologyPartCategorySummaries", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeTopologyPartCategoryRow>? TopologyPartCategorySummaries { get; set; }
+
+        [JsonProperty("topologyPartRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeTopologyPartRow>? TopologyPartRows { get; set; }
+
+        [JsonProperty("topologyRegisteredParts", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeTopologyRegisteredPartRow>? TopologyRegisteredParts { get; set; }
+
+        [JsonProperty("topologyTrainingExportPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? TopologyTrainingExportPath { get; set; }
 
         /// <summary>装配体各零件点云（<c>sample_assembly_mate_point_cloud_preview</c>）。</summary>
         [JsonProperty("assemblyComponentPointClouds", NullValueHandling = NullValueHandling.Ignore)]
@@ -280,6 +343,9 @@ namespace SolidWorksAddinStudy
         [JsonProperty("wlLabel")]
         public string WlLabel { get; set; } = "";
 
+        [JsonProperty("wlIterations")]
+        public int WlIterations { get; set; } = 1;
+
         [JsonProperty("area")]
         public double Area { get; set; }
 
@@ -288,6 +354,21 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("points")]
         public List<double[]> Points { get; set; } = new List<double[]>();
+
+        [JsonProperty("partCategoryType")]
+        public string PartCategoryType { get; set; } = "";
+
+        [JsonProperty("topologyRegistered")]
+        public bool TopologyRegistered { get; set; }
+
+        [JsonProperty("bboxLengthMm")]
+        public double BboxLengthMm { get; set; }
+
+        [JsonProperty("bboxWidthMm")]
+        public double BboxWidthMm { get; set; }
+
+        [JsonProperty("bboxHeightMm")]
+        public double BboxHeightMm { get; set; }
     }
 
     internal sealed class BridgeAssemblyComponentPointCloudRow
@@ -303,6 +384,12 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("isAnnotated")]
         public bool IsAnnotated { get; set; }
+
+        [JsonProperty("topologyRegistered")]
+        public bool TopologyRegistered { get; set; }
+
+        [JsonProperty("partCategoryType")]
+        public string PartCategoryType { get; set; } = "";
     }
 
     internal sealed class BridgeBomExportHistoryEntry
@@ -324,6 +411,87 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("success")]
         public bool Success { get; set; } = true;
+    }
+
+    internal sealed class BridgeTopologyPartCategoryRow
+    {
+        [JsonProperty("categoryName")]
+        public string CategoryName { get; set; } = "";
+
+        [JsonProperty("samplePartName")]
+        public string SamplePartName { get; set; } = "";
+
+        [JsonProperty("baseProfile")]
+        public string BaseProfile { get; set; } = "";
+
+        [JsonProperty("thumbnailBase64")]
+        public string? ThumbnailBase64 { get; set; }
+    }
+
+    internal sealed class BridgeTopologyRegisteredPartRow
+    {
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("filePath")]
+        public string FilePath { get; set; } = "";
+
+        [JsonProperty("functionalComponentType")]
+        public string FunctionalComponentType { get; set; } = "";
+
+        [JsonProperty("baseProfileType")]
+        public string BaseProfileType { get; set; } = "";
+    }
+
+    internal sealed class BridgeTopologyPartRow
+    {
+        [JsonProperty("componentName")]
+        public string ComponentName { get; set; } = "";
+
+        [JsonProperty("componentPath")]
+        public string ComponentPath { get; set; } = "";
+
+        [JsonProperty("partCategoryType")]
+        public string PartCategoryType { get; set; } = "";
+
+        [JsonProperty("baseProfileType")]
+        public string BaseProfileType { get; set; } = "";
+
+        [JsonProperty("topologyRegistered")]
+        public bool TopologyRegistered { get; set; }
+
+        [JsonProperty("topologyPartRegistered")]
+        public bool TopologyPartRegistered { get; set; }
+
+        [JsonProperty("bboxLengthMm")]
+        public double BboxLengthMm { get; set; }
+
+        [JsonProperty("bboxWidthMm")]
+        public double BboxWidthMm { get; set; }
+
+        [JsonProperty("bboxHeightMm")]
+        public double BboxHeightMm { get; set; }
+    }
+
+    internal sealed class BridgeMateTemplateRow
+    {
+        [JsonProperty("id")]
+        public string Id { get; set; } = "";
+
+        [JsonProperty("templateName")]
+        public string TemplateName { get; set; } = "";
+
+        [JsonProperty("assemblyPath")]
+        public string AssemblyPath { get; set; } = "";
+
+        [JsonProperty("assemblyName")]
+        public string AssemblyName { get; set; } = "";
+
+        [JsonProperty("updatedAt")]
+        public long UpdatedAt { get; set; }
+
+        [JsonProperty("mateCount")]
+        public int MateCount { get; set; }
     }
 
     internal sealed class BridgeRegisteredMateRow
@@ -425,12 +593,82 @@ namespace SolidWorksAddinStudy
 
             if (string.Equals(rawAction, "read_mate_annotations_latest", StringComparison.OrdinalIgnoreCase))
             {
-                return ReadMateAnnotationsLatestBridge();
+                return ReadMateAnnotationsLatestBridge(request);
+            }
+
+            if (string.Equals(rawAction, "list_mate_annotation_templates", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListMateAnnotationTemplatesBridge();
+            }
+
+            if (string.Equals(rawAction, "select_mate_annotation_template", StringComparison.OrdinalIgnoreCase))
+            {
+                return SelectMateAnnotationTemplateBridge(request);
+            }
+
+            if (string.Equals(rawAction, "rename_mate_annotation_template", StringComparison.OrdinalIgnoreCase))
+            {
+                return RenameMateAnnotationTemplateBridge(request);
+            }
+
+            if (string.Equals(rawAction, "create_mate_annotation_template", StringComparison.OrdinalIgnoreCase))
+            {
+                return CreateMateAnnotationTemplateBridge(request);
+            }
+
+            if (string.Equals(rawAction, "delete_mate_annotation_template", StringComparison.OrdinalIgnoreCase))
+            {
+                return DeleteMateAnnotationTemplateBridge(request);
+            }
+
+            if (string.Equals(rawAction, "list_topology_part_categories", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListTopologyPartCategoriesBridge();
+            }
+
+            if (string.Equals(rawAction, "list_topology_registered_parts", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListTopologyRegisteredPartsBridge();
+            }
+
+            if (string.Equals(rawAction, "list_mate_template_part_topology", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListMateTemplatePartTopologyBridge(request);
+            }
+
+            if (string.Equals(rawAction, "lookup_part_topology", StringComparison.OrdinalIgnoreCase))
+            {
+                return LookupPartTopologyBridge(request);
+            }
+
+            if (string.Equals(rawAction, "register_part_to_topology", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => RegisterPartToTopologyBridge(request));
+            }
+
+            if (string.Equals(rawAction, "bind_part_category", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => BindPartCategoryBridge(request));
+            }
+
+            if (string.Equals(rawAction, "register_mate_template_parts_to_topology", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => RegisterMateTemplatePartsToTopologyBridge(request));
+            }
+
+            if (string.Equals(rawAction, "export_topology_training_dataset", StringComparison.OrdinalIgnoreCase))
+            {
+                return ExportTopologyTrainingDatasetBridge();
+            }
+
+            if (string.Equals(rawAction, "delete_mate_annotations", StringComparison.OrdinalIgnoreCase))
+            {
+                return DeleteMateAnnotationsBridge(request);
             }
 
             if (string.Equals(rawAction, "sample_assembly_mate_point_cloud_preview", StringComparison.OrdinalIgnoreCase))
             {
-                return RunOnMainThread(() => SampleAssemblyMatePointCloudPreviewBridge());
+                return RunOnMainThread(() => SampleAssemblyMatePointCloudPreviewBridge(request));
             }
 
             if (string.Equals(rawAction, "read_bom_export_history_latest", StringComparison.OrdinalIgnoreCase))
@@ -478,17 +716,684 @@ namespace SolidWorksAddinStudy
         /// <summary>
         /// 仅读取 %AppData%\SolidWorksAddinStudy\assembly_mate_annotations.json，不访问 SolidWorks。
         /// </summary>
-        private static BridgeResponse ReadMateAnnotationsLatestBridge()
+        private static BridgeResponse ReadMateAnnotationsLatestBridge(BridgeRequest? request = null)
         {
-            if (!MateAnnotationPublisher.TryReadLatest(out AssemblyMateAnnotationSnapshot snapshot))
+            string? templateId = request?.TemplateId?.Trim();
+            AssemblyMateAnnotationSnapshot snapshot = new AssemblyMateAnnotationSnapshot();
+            bool ok = !string.IsNullOrWhiteSpace(templateId)
+                ? MateAnnotationPublisher.TryReadById(templateId, out snapshot)
+                : MateAnnotationPublisher.TryReadSelected(out snapshot);
+            if (!ok)
             {
-                return BridgeResponse.Fail("尚无配合标注缓存，请先在装配体特征树选中 Mate 并执行「标注配合」。");
+                return BridgeResponse.Fail("尚无配合模板，请先在源装配体特征树选中 Mate 并执行「标注配合」。");
             }
 
             return BuildMateAnnotationBridgeResponse(snapshot);
         }
 
-        private static BridgeResponse SampleAssemblyMatePointCloudPreviewBridge()
+        /// <summary>
+        /// 从 %AppData%\SolidWorksAddinStudy\assembly_mate_annotations.json 删除配合标注，不访问 SolidWorks。
+        /// </summary>
+        private static BridgeResponse DeleteMateAnnotationsBridge(BridgeRequest request)
+        {
+            List<string> mateNames = ResolveMateNamesFromRequest(request);
+            if (mateNames.Count == 0)
+            {
+                return BridgeResponse.Fail("mateNames 不能为空");
+            }
+
+            string? templateId = request?.TemplateId?.Trim();
+            if (string.IsNullOrWhiteSpace(templateId))
+            {
+                templateId = null;
+            }
+
+            if (!MateAnnotationPublisher.TryDeleteMates(templateId, mateNames, out int removed, out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "删除配合标注失败");
+            }
+
+            if (MateAnnotationPublisher.TryReadSelected(out AssemblyMateAnnotationSnapshot snapshot))
+            {
+                BridgeResponse response = BuildMateAnnotationBridgeResponse(snapshot);
+                response.Message = $"已删除 {removed} 个配合";
+                return response;
+            }
+
+            return BridgeResponse.Ok($"已删除 {removed} 个配合");
+        }
+
+        private static BridgeResponse ListMateAnnotationTemplatesBridge()
+        {
+            List<MateAnnotationTemplateSummary> templates = MateAnnotationPublisher.ListTemplateSummaries();
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = "ok",
+                SelectedTemplateId = MateAnnotationPublisher.GetSelectedTemplateId(),
+                MateTemplateRows = templates
+                    .Select(t => new BridgeMateTemplateRow
+                    {
+                        Id = t.Id ?? "",
+                        TemplateName = t.TemplateName ?? "",
+                        AssemblyPath = t.AssemblyPath ?? "",
+                        AssemblyName = t.AssemblyName ?? "",
+                        UpdatedAt = t.UpdatedAt,
+                        MateCount = t.MateCount
+                    })
+                    .ToList()
+            };
+        }
+
+        private static BridgeResponse SelectMateAnnotationTemplateBridge(BridgeRequest request)
+        {
+            string templateId = request?.TemplateId?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(templateId))
+            {
+                return BridgeResponse.Fail("templateId 不能为空");
+            }
+
+            if (!MateAnnotationPublisher.TrySelectTemplate(templateId, out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "选择模板失败");
+            }
+
+            if (!MateAnnotationPublisher.TryReadById(templateId, out AssemblyMateAnnotationSnapshot snapshot))
+            {
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "已选择模板",
+                    SelectedTemplateId = templateId
+                };
+            }
+
+            BridgeResponse response = BuildMateAnnotationBridgeResponse(snapshot);
+            response.Message = "已选择模板";
+            return response;
+        }
+
+        private static BridgeResponse RenameMateAnnotationTemplateBridge(BridgeRequest request)
+        {
+            string templateId = request?.TemplateId?.Trim() ?? "";
+            string templateName = request?.TemplateName?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(templateId))
+            {
+                return BridgeResponse.Fail("templateId 不能为空");
+            }
+
+            if (!MateAnnotationPublisher.TryRenameTemplate(templateId, templateName, out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "重命名模板失败");
+            }
+
+            if (MateAnnotationPublisher.TryReadById(templateId, out AssemblyMateAnnotationSnapshot snapshot))
+            {
+                BridgeResponse response = BuildMateAnnotationBridgeResponse(snapshot);
+                response.Message = "已重命名模板";
+                return response;
+            }
+
+            return BridgeResponse.Ok("已重命名模板");
+        }
+
+        private static BridgeResponse CreateMateAnnotationTemplateBridge(BridgeRequest request)
+        {
+            string templateName = request?.TemplateName?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(templateName))
+            {
+                return BridgeResponse.Fail("templateName 不能为空");
+            }
+
+            if (!MateAnnotationPublisher.TryCreateTemplate(templateName, out string templateId, out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "新建模板失败");
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = "已新建模板",
+                TemplateId = templateId,
+                TemplateName = templateName,
+                SelectedTemplateId = templateId,
+                MateTemplateRows = MateAnnotationPublisher.ListTemplateSummaries()
+                    .Select(t => new BridgeMateTemplateRow
+                    {
+                        Id = t.Id ?? "",
+                        TemplateName = t.TemplateName ?? "",
+                        AssemblyPath = t.AssemblyPath ?? "",
+                        AssemblyName = t.AssemblyName ?? "",
+                        UpdatedAt = t.UpdatedAt,
+                        MateCount = t.MateCount
+                    })
+                    .ToList()
+            };
+        }
+
+        private static BridgeResponse DeleteMateAnnotationTemplateBridge(BridgeRequest request)
+        {
+            string templateId = request?.TemplateId?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(templateId))
+            {
+                return BridgeResponse.Fail("templateId 不能为空");
+            }
+
+            if (!MateAnnotationPublisher.TryDeleteTemplate(templateId, out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "删除模板失败");
+            }
+
+            List<MateAnnotationTemplateSummary> templates = MateAnnotationPublisher.ListTemplateSummaries();
+            var response = new BridgeResponse
+            {
+                Success = true,
+                Message = "已删除模板",
+                SelectedTemplateId = MateAnnotationPublisher.GetSelectedTemplateId(),
+                MateTemplateRows = templates
+                    .Select(t => new BridgeMateTemplateRow
+                    {
+                        Id = t.Id ?? "",
+                        TemplateName = t.TemplateName ?? "",
+                        AssemblyPath = t.AssemblyPath ?? "",
+                        AssemblyName = t.AssemblyName ?? "",
+                        UpdatedAt = t.UpdatedAt,
+                        MateCount = t.MateCount
+                    })
+                    .ToList()
+            };
+
+            if (MateAnnotationPublisher.TryReadSelected(out AssemblyMateAnnotationSnapshot snapshot))
+            {
+                BridgeResponse detail = BuildMateAnnotationBridgeResponse(snapshot);
+                response.RegisteredMateRows = detail.RegisteredMateRows;
+                response.AssemblyPath = detail.AssemblyPath;
+                response.MateAnnotationSnapshotUpdatedAt = detail.MateAnnotationSnapshotUpdatedAt;
+                response.TemplateId = detail.TemplateId;
+                response.TemplateName = detail.TemplateName;
+            }
+
+            return response;
+        }
+
+        private static BridgeResponse ListTopologyPartCategoriesBridge()
+        {
+            List<TopologyPartCategorySummary> summaries = TopologyPartRegistrationService.ListPartCategorySummaries();
+            List<string> categories = summaries.Select(s => s.CategoryName).ToList();
+            var rows = summaries.Select(ToBridgeTopologyPartCategoryRow).ToList();
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = "ok",
+                TopologyPartCategoryTypes = categories,
+                TopologyPartCategorySummaries = rows
+            };
+        }
+
+        private static BridgeResponse ListTopologyRegisteredPartsBridge()
+        {
+            List<TopologyRegisteredPartSummary> parts = TopologyPartRegistrationService.ListRegisteredParts();
+            var rows = parts
+                .Select(p => new BridgeTopologyRegisteredPartRow
+                {
+                    PartName = p.PartName ?? "",
+                    FilePath = p.FilePath ?? "",
+                    FunctionalComponentType = p.FunctionalComponentType ?? "",
+                    BaseProfileType = p.BaseProfileType ?? ""
+                })
+                .ToList();
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = "ok",
+                TopologyRegisteredParts = rows
+            };
+        }
+
+        private static BridgeTopologyPartCategoryRow ToBridgeTopologyPartCategoryRow(TopologyPartCategorySummary summary)
+        {
+            string? base64 = null;
+            if (summary.ThumbnailPng != null && summary.ThumbnailPng.Length > 0)
+            {
+                base64 = Convert.ToBase64String(summary.ThumbnailPng);
+            }
+
+            return new BridgeTopologyPartCategoryRow
+            {
+                CategoryName = summary.CategoryName,
+                SamplePartName = summary.SamplePartName,
+                BaseProfile = summary.BaseProfile ?? "",
+                ThumbnailBase64 = base64
+            };
+        }
+
+        private static BridgeResponse ListMateTemplatePartTopologyBridge(BridgeRequest request)
+        {
+            string? templateId = request?.TemplateId?.Trim();
+            if (string.IsNullOrWhiteSpace(templateId))
+            {
+                templateId = MateAnnotationPublisher.GetSelectedTemplateId();
+            }
+
+            if (string.IsNullOrWhiteSpace(templateId))
+            {
+                return BridgeResponse.Fail("templateId 不能为空");
+            }
+
+            if (!MateAnnotationPublisher.TryReadById(templateId, out AssemblyMateAnnotationSnapshot snapshot))
+            {
+                return BridgeResponse.Fail("未找到配合模板");
+            }
+
+            List<BridgeTopologyPartRow> rows = BuildTemplatePartTopologyRows(snapshot);
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = "ok",
+                TemplateId = templateId,
+                TopologyPartRows = rows
+            };
+        }
+
+        private static BridgeResponse LookupPartTopologyBridge(BridgeRequest request)
+        {
+            string partPath = ResolvePartPathFromRequest(request);
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                return BridgeResponse.Fail("partPath 不能为空");
+            }
+
+            if (!TopologyPartRegistrationService.TryLookupPart(partPath, out PartTopologyRegistrationResult lookup))
+            {
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "未在拓扑库",
+                    TopologyPartRows = new List<BridgeTopologyPartRow>
+                    {
+                        new BridgeTopologyPartRow
+                        {
+                            ComponentPath = partPath,
+                            TopologyPartRegistered = false
+                        }
+                    }
+                };
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = "ok",
+                TopologyPartRows = new List<BridgeTopologyPartRow>
+                {
+                    new BridgeTopologyPartRow
+                    {
+                        ComponentPath = lookup.PartPath,
+                        ComponentName = lookup.PartName,
+                        PartCategoryType = lookup.PartCategoryType ?? "",
+                        TopologyPartRegistered = true,
+                        TopologyRegistered = true
+                    }
+                }
+            };
+        }
+
+        private BridgeResponse RegisterPartToTopologyBridge(BridgeRequest request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string partPath = ResolvePartPathFromRequest(request);
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                return BridgeResponse.Fail("partPath 不能为空");
+            }
+
+            string? category = request?.PartCategoryType?.Trim();
+            if (string.IsNullOrWhiteSpace(category))
+            {
+                category = null;
+            }
+
+            string? baseProfile = request?.BaseProfileType?.Trim();
+            if (string.IsNullOrWhiteSpace(baseProfile))
+            {
+                baseProfile = null;
+            }
+
+            if (!TopologyPartRegistrationService.TryRegisterPartByPath(
+                    app,
+                    partPath,
+                    category,
+                    baseProfile,
+                    "配合模板页注册",
+                    out PartTopologyRegistrationResult reg,
+                    out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "注册拓扑失败");
+            }
+
+            MaybeUpdateTemplateBinding(request, reg);
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = reg.Message,
+                TopologyPartRows = new List<BridgeTopologyPartRow>
+                {
+                    ToBridgeTopologyPartRow(reg)
+                }
+            };
+        }
+
+        private BridgeResponse BindPartCategoryBridge(BridgeRequest request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string partPath = ResolvePartPathFromRequest(request);
+            string category = request?.PartCategoryType?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                return BridgeResponse.Fail("partPath 不能为空");
+            }
+
+            if (string.IsNullOrWhiteSpace(category))
+            {
+                return BridgeResponse.Fail("partCategoryType 不能为空");
+            }
+
+            string? baseProfile = request?.BaseProfileType?.Trim();
+            if (string.IsNullOrWhiteSpace(baseProfile))
+            {
+                baseProfile = null;
+            }
+
+            if (!TopologyPartRegistrationService.TryRegisterPartByPath(
+                    app,
+                    partPath,
+                    category,
+                    baseProfile,
+                    "配合模板页绑定功能构件",
+                    out PartTopologyRegistrationResult reg,
+                    out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "绑定零件类别失败");
+            }
+
+            MaybeUpdateTemplateBinding(request, reg);
+
+            if (MateAnnotationPublisher.TryReadById(
+                    request?.TemplateId?.Trim() ?? MateAnnotationPublisher.GetSelectedTemplateId() ?? "",
+                    out AssemblyMateAnnotationSnapshot snapshot))
+            {
+                BridgeResponse detail = BuildMateAnnotationBridgeResponse(snapshot);
+                detail.Message = reg.Message;
+                detail.TopologyPartRows = new List<BridgeTopologyPartRow> { ToBridgeTopologyPartRow(reg) };
+                return detail;
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = reg.Message,
+                TopologyPartRows = new List<BridgeTopologyPartRow> { ToBridgeTopologyPartRow(reg) }
+            };
+        }
+
+        private BridgeResponse RegisterMateTemplatePartsToTopologyBridge(BridgeRequest request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string? templateId = request?.TemplateId?.Trim();
+            if (string.IsNullOrWhiteSpace(templateId))
+            {
+                templateId = MateAnnotationPublisher.GetSelectedTemplateId();
+            }
+
+            if (string.IsNullOrWhiteSpace(templateId))
+            {
+                return BridgeResponse.Fail("templateId 不能为空");
+            }
+
+            List<string> paths = MateAnnotationPublisher.CollectUniqueComponentPaths(templateId);
+            if (paths.Count == 0)
+            {
+                return BridgeResponse.Fail("当前模板没有可注册的零件路径");
+            }
+
+            var rows = new List<BridgeTopologyPartRow>();
+            int okCount = 0;
+            foreach (string path in paths)
+            {
+                if (!TopologyPartRegistrationService.TryRegisterPartByPath(
+                        app,
+                        path,
+                        null,
+                        "配合模板页批量注册",
+                        out PartTopologyRegistrationResult reg,
+                        out string? error))
+                {
+                    rows.Add(new BridgeTopologyPartRow
+                    {
+                        ComponentPath = path,
+                        PartCategoryType = "",
+                        TopologyPartRegistered = false
+                    });
+                    continue;
+                }
+
+                MateAnnotationPublisher.TryUpdateTemplatePartBinding(
+                    templateId,
+                    path,
+                    reg.PartCategoryType,
+                    true,
+                    reg.BboxLengthMm,
+                    reg.BboxWidthMm,
+                    reg.BboxHeightMm,
+                    out _,
+                    out _);
+                rows.Add(ToBridgeTopologyPartRow(reg));
+                okCount++;
+            }
+
+            BridgeResponse response = MateAnnotationPublisher.TryReadById(templateId, out AssemblyMateAnnotationSnapshot snapshot)
+                ? BuildMateAnnotationBridgeResponse(snapshot)
+                : new BridgeResponse { Success = true };
+            response.Message = $"已注册 {okCount}/{paths.Count} 个零件到拓扑库";
+            response.TopologyPartRows = rows;
+            return response;
+        }
+
+        private static BridgeResponse ExportTopologyTrainingDatasetBridge()
+        {
+            try
+            {
+                TopologyLabeler.Initialize();
+                TopologyDatabase? db = TopologyLabeler.GetDatabase();
+                if (db == null)
+                {
+                    return BridgeResponse.Fail("拓扑数据库未初始化");
+                }
+
+                string json = db.ExportLabeledPartsTrainingJson();
+                string exportDir = Path.Combine(
+                    System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData),
+                    "SolidWorksAddinStudy");
+                Directory.CreateDirectory(exportDir);
+                string exportPath = Path.Combine(exportDir, "topology_training_export.json");
+                File.WriteAllText(exportPath, json, Encoding.UTF8);
+
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = $"已导出 {exportPath}",
+                    TopologyTrainingExportPath = exportPath
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"导出训练集失败：{ex.Message}");
+            }
+        }
+
+        private static string ResolvePartPathFromRequest(BridgeRequest? request)
+        {
+            string partPath = request?.PartPath?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                partPath = request?.AssemblyPath?.Trim() ?? "";
+            }
+
+            return partPath;
+        }
+
+        private static void MaybeUpdateTemplateBinding(BridgeRequest? request, PartTopologyRegistrationResult reg)
+        {
+            string? templateId = request?.TemplateId?.Trim();
+            if (string.IsNullOrWhiteSpace(templateId))
+            {
+                templateId = MateAnnotationPublisher.GetSelectedTemplateId();
+            }
+
+            if (string.IsNullOrWhiteSpace(templateId) || string.IsNullOrWhiteSpace(reg.PartPath))
+            {
+                return;
+            }
+
+            MateAnnotationPublisher.TryUpdateTemplatePartBinding(
+                templateId,
+                reg.PartPath,
+                reg.PartCategoryType,
+                true,
+                reg.BboxLengthMm,
+                reg.BboxWidthMm,
+                reg.BboxHeightMm,
+                out _,
+                out _);
+        }
+
+        private static BridgeTopologyPartRow ToBridgeTopologyPartRow(PartTopologyRegistrationResult reg)
+        {
+            return new BridgeTopologyPartRow
+            {
+                ComponentPath = reg.PartPath,
+                ComponentName = reg.PartName,
+                PartCategoryType = reg.PartCategoryType ?? reg.FunctionalComponentType ?? "",
+                BaseProfileType = reg.BaseProfileType ?? "",
+                TopologyRegistered = true,
+                TopologyPartRegistered = true,
+                BboxLengthMm = reg.BboxLengthMm,
+                BboxWidthMm = reg.BboxWidthMm,
+                BboxHeightMm = reg.BboxHeightMm
+            };
+        }
+
+        private static List<BridgeTopologyPartRow> BuildTemplatePartTopologyRows(AssemblyMateAnnotationSnapshot snapshot)
+        {
+            var map = new Dictionary<string, BridgeTopologyPartRow>(StringComparer.OrdinalIgnoreCase);
+            foreach (RegisteredMateRecord mate in snapshot.Mates ?? new List<RegisteredMateRecord>())
+            {
+                foreach (MateEntityGeometryRecord ent in mate.Entities ?? new List<MateEntityGeometryRecord>())
+                {
+                    string path = ent.ComponentPath?.Trim() ?? "";
+                    if (string.IsNullOrWhiteSpace(path))
+                    {
+                        continue;
+                    }
+
+                    if (!map.TryGetValue(path, out BridgeTopologyPartRow? row))
+                    {
+                        row = new BridgeTopologyPartRow
+                        {
+                            ComponentPath = path,
+                            ComponentName = ent.ComponentName ?? Path.GetFileNameWithoutExtension(path)
+                        };
+                        map[path] = row;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(ent.PartCategoryType))
+                    {
+                        row.PartCategoryType = ent.PartCategoryType;
+                    }
+
+                    if (ent.TopologyRegistered)
+                    {
+                        row.TopologyRegistered = true;
+                    }
+
+                    if (ent.BboxLengthMm > 0)
+                    {
+                        row.BboxLengthMm = ent.BboxLengthMm;
+                        row.BboxWidthMm = ent.BboxWidthMm;
+                        row.BboxHeightMm = ent.BboxHeightMm;
+                    }
+                }
+            }
+
+            foreach (BridgeTopologyPartRow row in map.Values)
+            {
+                if (TopologyPartRegistrationService.TryLookupPart(row.ComponentPath, out PartTopologyRegistrationResult lookup))
+                {
+                    row.TopologyPartRegistered = true;
+                    if (string.IsNullOrWhiteSpace(row.PartCategoryType))
+                    {
+                        row.PartCategoryType = lookup.PartCategoryType ?? "";
+                    }
+
+                    if (string.IsNullOrWhiteSpace(row.BaseProfileType))
+                    {
+                        row.BaseProfileType = lookup.BaseProfileType ?? "";
+                    }
+                }
+            }
+
+            return map.Values.OrderBy(r => r.ComponentName).ToList();
+        }
+
+        private static List<string> ResolveMateNamesFromRequest(BridgeRequest request)
+        {
+            var names = new List<string>();
+            if (request.MateNames != null)
+            {
+                foreach (string name in request.MateNames)
+                {
+                    if (!string.IsNullOrWhiteSpace(name))
+                    {
+                        names.Add(name.Trim());
+                    }
+                }
+            }
+
+            if (names.Count == 0 && request.Arguments != null)
+            {
+                if (request.Arguments["mateNames"] is JArray arr)
+                {
+                    foreach (JToken token in arr)
+                    {
+                        string? s = token?.ToString()?.Trim();
+                        if (!string.IsNullOrEmpty(s))
+                        {
+                            names.Add(s);
+                        }
+                    }
+                }
+            }
+
+            return names;
+        }
+
+        private static BridgeResponse SampleAssemblyMatePointCloudPreviewBridge(BridgeRequest? request = null)
         {
             SldWorks? app = GetSwApp();
             if (app == null)
@@ -509,26 +1414,50 @@ namespace SolidWorksAddinStudy
 
             string asmPath = doc.GetPathName()?.Trim() ?? string.Empty;
             AssemblyMateAnnotationSnapshot snapshot = new AssemblyMateAnnotationSnapshot();
-            if (!string.IsNullOrEmpty(asmPath))
+            string? templateId = request?.TemplateId?.Trim();
+            if (!string.IsNullOrWhiteSpace(templateId))
+            {
+                MateAnnotationPublisher.TryReadById(templateId, out snapshot);
+            }
+            else if (!string.IsNullOrEmpty(asmPath))
             {
                 MateAnnotationPublisher.TryReadForAssembly(asmPath, out snapshot);
             }
 
             if (snapshot.Mates == null || snapshot.Mates.Count == 0)
             {
-                MateAnnotationPublisher.TryReadLatest(out snapshot);
+                MateAnnotationPublisher.TryReadSelected(out snapshot);
             }
+
+            MateAnnotationTopologyPart.EnrichSnapshotFromTopologyDb(snapshot);
 
             AssemblyPointCloudSampler.CollectAnnotatedComponentKeys(
                 snapshot,
-                out HashSet<string> annotatedPaths,
-                out HashSet<string> annotatedNames);
+                out HashSet<string> templatePaths,
+                out HashSet<string> templateNames);
+
+            MateAnnotationRestorer.CollectMateTemplateMatchedComponentKeys(
+                app,
+                doc,
+                snapshot,
+                out HashSet<string> mateMatchedPaths,
+                out HashSet<string> mateMatchedNames);
+
+            foreach (string p in templatePaths)
+            {
+                mateMatchedPaths.Add(p);
+            }
+
+            foreach (string n in templateNames)
+            {
+                mateMatchedNames.Add(n);
+            }
 
             List<AssemblyComponentPointCloud> clouds = AssemblyPointCloudSampler.SampleActiveAssembly(
                 app,
                 doc,
-                annotatedPaths,
-                annotatedNames,
+                mateMatchedPaths,
+                mateMatchedNames,
                 out string? sampleError);
 
             if (clouds.Count == 0)
@@ -542,7 +1471,9 @@ namespace SolidWorksAddinStudy
                     ComponentName = c.ComponentName ?? "",
                     ComponentPath = c.ComponentPath ?? "",
                     Points = c.Points ?? new List<double[]>(),
-                    IsAnnotated = c.IsAnnotated
+                    IsAnnotated = c.IsAnnotated,
+                    TopologyRegistered = c.TopologyRegistered,
+                    PartCategoryType = c.FunctionalComponentType ?? ""
                 })
                 .ToList();
 
@@ -607,9 +1538,15 @@ namespace SolidWorksAddinStudy
                         FaceIndex = e.FaceIndex,
                         FaceType = e.FaceType ?? "",
                         WlLabel = e.WlLabel ?? "",
+                        WlIterations = e.WlIterations > 0 ? e.WlIterations : 1,
                         Area = e.Area,
                         PointCount = e.Points?.Count ?? 0,
-                        Points = e.Points ?? new List<double[]>()
+                        Points = e.Points ?? new List<double[]>(),
+                        PartCategoryType = e.PartCategoryType ?? "",
+                        TopologyRegistered = e.TopologyRegistered,
+                        BboxLengthMm = e.BboxLengthMm,
+                        BboxWidthMm = e.BboxWidthMm,
+                        BboxHeightMm = e.BboxHeightMm
                     }).ToList() ?? new List<BridgeRegisteredMateEntityRow>()
                 })
                 .ToList();
@@ -619,8 +1556,11 @@ namespace SolidWorksAddinStudy
                 Success = true,
                 Message = "ok",
                 AssemblyPath = snapshot.AssemblyPath,
+                TemplateId = snapshot.TemplateId,
+                TemplateName = snapshot.TemplateName,
                 RegisteredMateRows = rows,
-                MateAnnotationSnapshotUpdatedAt = snapshot.UpdatedAt
+                MateAnnotationSnapshotUpdatedAt = snapshot.UpdatedAt,
+                SelectedTemplateId = MateAnnotationPublisher.GetSelectedTemplateId()
             };
         }
 
@@ -836,7 +1776,8 @@ namespace SolidWorksAddinStudy
                 TopologyDatabase? db = TopologyLabeler.GetDatabase();
 
                 bool registered = db != null && db.TryGetPartIdByNameAndPath(partTitle, partPath) != null;
-                string? topologyUserCategory = db?.TryGetUserPartCategoryType(partTitle, partPath);
+                string? functional = db?.TryGetUserFunctionalComponentType(partTitle, partPath);
+                string? baseProfile = db?.TryGetUserBaseProfileType(partTitle, partPath);
 
                 var resp = new BridgeResponse
                 {
@@ -848,9 +1789,15 @@ namespace SolidWorksAddinStudy
                     PartCategoryType = string.IsNullOrEmpty(bomCat.Category) ? null : bomCat.Category,
                     BomPartDimensionDisplay = string.IsNullOrEmpty(bomCat.DimensionDisplay) ? null : bomCat.DimensionDisplay,
                 };
-                if (!string.IsNullOrEmpty(topologyUserCategory))
+                if (!string.IsNullOrEmpty(functional))
                 {
-                    resp.TopologyAnnotatedPartCategory = topologyUserCategory;
+                    resp.TopologyFunctionalComponentType = functional;
+                    resp.TopologyAnnotatedPartCategory = functional;
+                }
+
+                if (!string.IsNullOrEmpty(baseProfile))
+                {
+                    resp.TopologyBaseProfileType = baseProfile;
                 }
 
                 // 与「标注为方管」一致：成功后关闭目标零件文档（已解析的完整路径），不关装配体。
@@ -914,15 +1861,29 @@ namespace SolidWorksAddinStudy
 
         private bool ExecuteCommandWithOptionalMotherAssemblyOutput(BridgeRequest request, string commandName)
         {
+            string? templateId = request?.TemplateId?.Trim();
+            if (string.IsNullOrWhiteSpace(templateId))
+            {
+                templateId = null;
+            }
+            else
+            {
+                MateAnnotationPublisher.TrySelectTemplate(templateId, out _);
+            }
+
             if (request.UseMotherAssemblyDwgOutput)
             {
                 using (PartDrawingExportOutputScope.Enter(TryGetActiveSavedAssemblyFullPath()))
+                using (MateAnnotationTemplateScope.Enter(templateId))
                 {
                     return ExecuteCommandByName(commandName);
                 }
             }
 
-            return ExecuteCommandByName(commandName);
+            using (MateAnnotationTemplateScope.Enter(templateId))
+            {
+                return ExecuteCommandByName(commandName);
+            }
         }
 
         private bool TryExecuteCommandByIdWithOptionalMotherAssemblyOutput(
@@ -930,15 +1891,29 @@ namespace SolidWorksAddinStudy
             int commandId,
             out string errorMessage)
         {
+            string? templateId = request?.TemplateId?.Trim();
+            if (string.IsNullOrWhiteSpace(templateId))
+            {
+                templateId = null;
+            }
+            else
+            {
+                MateAnnotationPublisher.TrySelectTemplate(templateId, out _);
+            }
+
             if (request.UseMotherAssemblyDwgOutput)
             {
                 using (PartDrawingExportOutputScope.Enter(TryGetActiveSavedAssemblyFullPath()))
+                using (MateAnnotationTemplateScope.Enter(templateId))
                 {
                     return TryExecuteCommandById(commandId, out errorMessage);
                 }
             }
 
-            return TryExecuteCommandById(commandId, out errorMessage);
+            using (MateAnnotationTemplateScope.Enter(templateId))
+            {
+                return TryExecuteCommandById(commandId, out errorMessage);
+            }
         }
 
         private BridgeResponse HandleBridgeRequestCore(BridgeRequest request)
@@ -1052,9 +2027,37 @@ namespace SolidWorksAddinStudy
                 case "read_part_drawing_status_latest":
                     return ReadPartDrawingStatusLatestBridge();
                 case "read_mate_annotations_latest":
-                    return ReadMateAnnotationsLatestBridge();
+                    return ReadMateAnnotationsLatestBridge(request);
+                case "list_mate_annotation_templates":
+                    return ListMateAnnotationTemplatesBridge();
+                case "select_mate_annotation_template":
+                    return SelectMateAnnotationTemplateBridge(request);
+                case "rename_mate_annotation_template":
+                    return RenameMateAnnotationTemplateBridge(request);
+                case "create_mate_annotation_template":
+                    return CreateMateAnnotationTemplateBridge(request);
+                case "delete_mate_annotation_template":
+                    return DeleteMateAnnotationTemplateBridge(request);
+                case "list_topology_part_categories":
+                    return ListTopologyPartCategoriesBridge();
+                case "list_topology_registered_parts":
+                    return ListTopologyRegisteredPartsBridge();
+                case "list_mate_template_part_topology":
+                    return ListMateTemplatePartTopologyBridge(request);
+                case "lookup_part_topology":
+                    return LookupPartTopologyBridge(request);
+                case "register_part_to_topology":
+                    return RunOnMainThread(() => RegisterPartToTopologyBridge(request));
+                case "bind_part_category":
+                    return RunOnMainThread(() => BindPartCategoryBridge(request));
+                case "register_mate_template_parts_to_topology":
+                    return RunOnMainThread(() => RegisterMateTemplatePartsToTopologyBridge(request));
+                case "export_topology_training_dataset":
+                    return ExportTopologyTrainingDatasetBridge();
+                case "delete_mate_annotations":
+                    return DeleteMateAnnotationsBridge(request);
                 case "sample_assembly_mate_point_cloud_preview":
-                    return SampleAssemblyMatePointCloudPreviewBridge();
+                    return SampleAssemblyMatePointCloudPreviewBridge(request);
                 case "read_bom_export_history_latest":
                     return ReadBomExportHistoryLatestBridge();
                 case "select_part_drawing_row":
@@ -1176,7 +2179,12 @@ namespace SolidWorksAddinStudy
 
             if (string.Equals(actionName, "read_mate_annotations_latest", StringComparison.OrdinalIgnoreCase))
             {
-                return ReadMateAnnotationsLatestBridge();
+                return ReadMateAnnotationsLatestBridge(request);
+            }
+
+            if (string.Equals(actionName, "list_mate_annotation_templates", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListMateAnnotationTemplatesBridge();
             }
 
             if (string.Equals(actionName, "read_bom_export_history_latest", StringComparison.OrdinalIgnoreCase))

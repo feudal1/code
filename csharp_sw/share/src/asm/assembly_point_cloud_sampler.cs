@@ -14,6 +14,10 @@ namespace tools
         public string ComponentPath { get; set; } = "";
         public List<double[]> Points { get; set; } = new List<double[]>();
         public bool IsAnnotated { get; set; }
+        /// <summary>已在拓扑库绑定功能构件类型（配合预览白点；不含仅有 WL 未绑类型的记录）。</summary>
+        public bool TopologyRegistered { get; set; }
+        /// <summary>拓扑库用户标注的功能构件类型（如 连接支架板）；同类型零件预览同色。</summary>
+        public string FunctionalComponentType { get; set; } = "";
     }
 
     /// <summary>为配合标注页预览：采样装配体各零件组件在装配坐标下的点云。</summary>
@@ -93,15 +97,24 @@ namespace tools
                     continue;
                 }
 
-                bool annotated = pathSet.Contains(NormalizePathKey(compPath))
-                    || (!string.IsNullOrEmpty(compName) && nameSet.Contains(compName));
+                bool mateMatched = IsComponentAnnotated(compPath, compName, pathSet, nameSet);
+                string functionalType = "";
+                bool topologyRegistered = MateAnnotationTopologyPart.TryGetFunctionallyRegisteredPartInfo(
+                    compPath,
+                    out RegisteredTopologyPartInfo topoInfo);
+                if (topologyRegistered)
+                {
+                    functionalType = topoInfo.FunctionalComponentType?.Trim() ?? "";
+                }
 
                 result.Add(new AssemblyComponentPointCloud
                 {
                     ComponentName = compName,
                     ComponentPath = compPath,
                     Points = points,
-                    IsAnnotated = annotated
+                    IsAnnotated = mateMatched,
+                    TopologyRegistered = topologyRegistered,
+                    FunctionalComponentType = functionalType
                 });
             }
 
@@ -138,7 +151,12 @@ namespace tools
                     string path = ent.ComponentPath?.Trim() ?? "";
                     if (!string.IsNullOrEmpty(path))
                     {
-                        paths.Add(NormalizePathKey(path));
+                        paths.Add(path);
+                        string normalized = MateAnnotationTopologyPart.NormalizePathKey(path);
+                        if (!string.IsNullOrEmpty(normalized))
+                        {
+                            paths.Add(normalized);
+                        }
                     }
 
                     string name = ent.ComponentName?.Trim() ?? "";
@@ -152,7 +170,67 @@ namespace tools
 
         private static string NormalizePathKey(string path)
         {
-            return path.Trim();
+            return MateAnnotationTopologyPart.NormalizePathKey(path);
+        }
+
+        private static bool IsComponentAnnotated(
+            string compPath,
+            string compName,
+            HashSet<string> pathSet,
+            HashSet<string> nameSet)
+        {
+            if (!string.IsNullOrEmpty(compPath))
+            {
+                string normalizedCompPath = NormalizePathKey(compPath);
+                foreach (string p in pathSet)
+                {
+                    if (MateAnnotationTopologyPart.PathsEquivalent(compPath, p))
+                    {
+                        return true;
+                    }
+
+                    if (!string.IsNullOrEmpty(normalizedCompPath)
+                        && string.Equals(normalizedCompPath, NormalizePathKey(p), StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(compPath))
+            {
+                string fileName = Path.GetFileName(compPath);
+                if (!string.IsNullOrEmpty(fileName))
+                {
+                    foreach (string p in pathSet)
+                    {
+                        if (string.Equals(Path.GetFileName(p), fileName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(compName) && nameSet.Contains(compName))
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrEmpty(compName))
+            {
+                foreach (string n in nameSet)
+                {
+                    int slash = n.LastIndexOf('/');
+                    string leaf = slash >= 0 ? n.Substring(slash + 1).Trim() : n;
+                    if (string.Equals(leaf, compName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
         }
 
         private static List<double[]> SampleComponentPointCloud(
