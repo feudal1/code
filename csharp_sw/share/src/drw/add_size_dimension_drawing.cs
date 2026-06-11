@@ -58,6 +58,63 @@ namespace tools
             }
         }
 
+        /// <summary>对指定视图标注水平/竖直总体尺寸（newdrw 等自动化出图调用，无需预先选中视图）。</summary>
+        public bool TryAutoAddSizeForView(View swView, out string message)
+        {
+            message = "";
+            try
+            {
+                var swDraw = swModel as DrawingDoc;
+                if (swDraw == null)
+                {
+                    message = "当前文档不是工程图。";
+                    return false;
+                }
+
+                if (swView == null)
+                {
+                    message = "视图为空。";
+                    return false;
+                }
+
+                ProcessView(swDraw, swView, true, true);
+                if (!string.IsNullOrEmpty(strError))
+                {
+                    message = strError;
+                    return false;
+                }
+
+                swModel.ClearSelection2(true);
+                swModel.GraphicsRedraw2();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                message = ex.Message;
+                return false;
+            }
+        }
+
+        /// <summary>对指定视图执行 1040 选中视图标总长宽（newdrw 自动化出图调用）。</summary>
+        public static void runForView(SldWorks swApp, ModelDoc2 drawingModel, View view)
+        {
+            if (swApp == null || drawingModel == null || view == null)
+            {
+                Console.WriteLine("[overall_size] 参数无效，跳过标注。");
+                return;
+            }
+
+            var adder = new AddSizeDimensionForDrawing(swApp, drawingModel);
+            if (!adder.TryAutoAddSizeForView(view, out string err))
+            {
+                Console.WriteLine(
+                    $"[overall_size] 视图[{view.Name}] 标注失败：{(string.IsNullOrEmpty(err) ? "未知原因" : err)}");
+                return;
+            }
+
+            Console.WriteLine($"[overall_size] 视图[{view.Name}] 已标注总长宽");
+        }
+
         /// <summary>仅处理「选中视图」：水平 + 竖直总体尺寸。</summary>
         public void AutoOverallDimensionsForSelectedView()
         {

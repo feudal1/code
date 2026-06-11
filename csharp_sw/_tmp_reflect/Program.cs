@@ -6,14 +6,13 @@ class P
 {
     static void Main()
     {
-        var asm = Assembly.LoadFrom(@"e:\cqh\code\code\csharp_sw\reference\SolidWorks.Interop.sldworks.dll");
-        var t = asm.GetType("SolidWorks.Interop.sldworks.IBody2");
-        foreach (var m in new[] { "HideBody", "Hide", "Display", "Display3" })
+        var asm = Assembly.LoadFrom(@"E:\code\code\csharp_sw\reference\SolidWorks.Interop.sldworks.dll");
+        var t = asm.GetType("SolidWorks.Interop.sldworks.IFeature");
+        foreach (var m in t.GetMethods().Select(x => x.Name).Distinct().OrderBy(x => x))
         {
-            Console.WriteLine("=== " + m + " ===");
-            foreach (var mi in t.GetMethods().Where(x => x.Name == m))
+            if (m.Contains("ID") || m.Contains("Compress") || m.Contains("Chamfer"))
             {
-                Console.WriteLine(mi);
+                Console.WriteLine(m);
             }
         }
     }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using View = SolidWorks.Interop.sldworks.View;
 
 namespace tools
 {
@@ -79,7 +80,7 @@ namespace tools
                 DrawingDoc drawingDoc = (DrawingDoc)drwModel;
                 drawingDoc.GenerateViewPaletteViews(asmPath);
 
-                View? mainView = CreateDimetricView(drawingDoc, asmPath, MainViewX, MainViewY);
+                View? mainView = asm_drawing_views.CreateDimetricView(drawingDoc, asmPath, MainViewX, MainViewY);
                 if (mainView == null)
                 {
                     Console.WriteLine("错误：无法创建总装配体斜二测视图");
@@ -101,7 +102,7 @@ namespace tools
                 {
                     SubAssemblyViewTarget target = subTargets[i];
                     double y = SubViewStartY - i * SubViewRowStepY;
-                    View? subView = CreateDimetricView(drawingDoc, target.ModelPath, SubViewX, y);
+                    View? subView = asm_drawing_views.CreateDimetricView(drawingDoc, target.ModelPath, SubViewX, y);
                     if (subView == null)
                     {
                         Console.WriteLine($"警告：子装配体视图创建失败：{target.ModelPath}");
@@ -146,30 +147,6 @@ namespace tools
             string baseName = Path.GetFileNameWithoutExtension(assemblyPath);
             string fileName = baseName + ".slddrw";
             return string.IsNullOrEmpty(dir) ? fileName : Path.Combine(dir, fileName);
-        }
-
-        /// <summary>斜二测（Dimetric）视角；依次尝试中文/英文模型视图名。</summary>
-        private static View? CreateDimetricView(DrawingDoc drawingDoc, string modelPath, double x, double y)
-        {
-            string[] viewNames =
-            {
-                "*斜二测",
-                "*斜二测视",
-                "*Dimetric",
-            };
-
-            foreach (string viewName in viewNames)
-            {
-                View? view = drawingDoc.CreateDrawViewFromModelView3(modelPath, viewName, x, y, 0);
-                if (view != null)
-                {
-                    Console.WriteLine($"已创建斜二测视图（{viewName}）");
-                    return view;
-                }
-            }
-
-            Console.WriteLine("警告：斜二测视图创建失败，已尝试：*斜二测 / *斜二测视 / *Dimetric");
-            return null;
         }
 
         private static void InsertTopLevelBomForView(
@@ -221,53 +198,7 @@ namespace tools
             }
 
             asm2bom.TryDeleteBomDescriptionColumn((TableAnnotation)bomTable, drwModel);
-            TryAutoBalloonFileName(drawingDoc, drwModel, view);
-        }
-
-        /// <summary>对当前视图执行自动球标，球标文字为零件/装配体文件名（无扩展名）。需已插入 BOM。</summary>
-        private static void TryAutoBalloonFileName(DrawingDoc drawingDoc, ModelDoc2 drwModel, View view)
-        {
-            try
-            {
-                drwModel.ClearSelection2(true);
-                drwModel.Extension.SelectByID2(view.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
-                drawingDoc.ActivateView(view.Name);
-
-                AutoBalloonOptions options = drawingDoc.CreateAutoBalloonOptions();
-                options.Layout = (int)swBalloonLayoutType_e.swDetailingBalloonLayout_Square;
-                options.ReverseDirection = false;
-                options.IgnoreMultiple = true;
-                options.InsertMagneticLine = true;
-                options.LeaderAttachmentToFaces = false;
-                options.Style = (int)swBalloonStyle_e.swBS_None;
-                options.Size = (int)swBalloonFit_e.swBF_Tightest;
-                options.UpperTextContent = (int)swBalloonTextContent_e.swBalloonTextFileName;
-                options.UpperText = string.Empty;
-                options.LowerTextContent = (int)swBalloonTextContent_e.swBalloonTextCustom;
-                options.LowerText = string.Empty;
-                options.Layername = "-None-";
-                options.ItemNumberStart = 1;
-                options.ItemNumberIncrement = 1;
-                options.ItemOrder = (int)swBalloonItemNumbersOrder_e.swBalloonItemNumbers_DoNotChangeItemNumbers;
-                options.EditBalloons = false;
-                options.EditBalloonOption = (int)swEditBalloonOption_e.swEditBalloonOption_Resequence;
-
-                object? notes = drawingDoc.AutoBalloon5(options);
-                int count = notes is object[] noteArr ? noteArr.Length : 0;
-                if (count > 0)
-                {
-                    Console.WriteLine($"视图 {view.Name}：已自动球标 {count} 个（FileName）");
-                }
-                else
-                {
-                    Console.WriteLine(
-                        $"视图 {view.Name}：未添加球标（可能已有球标、轻量零部件或未解析组件）");
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"警告：视图 {view.Name} 自动球标失败：{ex.Message}");
-            }
+            asm_auto_balloon.TryAutoBalloonFileName(drawingDoc, drwModel, view);
         }
 
         /// <summary>根装配体下仅第一级子装配体，按文件路径去重（多实例共用一个视图）。</summary>

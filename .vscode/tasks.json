@@ -1,0 +1,87 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "sw-plugin: build",
+            "type": "process",
+            "command": "dotnet",
+            "args": [
+                "build",
+                "${workspaceFolder}/csharp_sw/sw_plugin/sw_plugin.csproj",
+                "-c",
+                "Debug",
+                "/property:GenerateFullPaths=true",
+                "/consoleloggerparameters:NoSummary;ForceNoAlign"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": "$msCompile",
+            "presentation": {
+                "reveal": "silent",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "sw-plugin: launch SolidWorks",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/launch-solidworks.ps1"
+            ],
+            "options": {
+                "env": {
+                    "SOLIDWORKS_EXE": "${config:solidworks.exePath}"
+                }
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "sw-plugin: resolve pid",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/resolve-solidworks-pid.ps1"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "sw-plugin: build and launch",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "sw-plugin: build",
+                "sw-plugin: launch SolidWorks"
+            ],
+            "problemMatcher": []
+        },
+        {
+            "label": "sw-plugin: build and resolve pid",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "sw-plugin: build",
+                "sw-plugin: resolve pid"
+            ],
+            "problemMatcher": []
+        }
+    ]
+}

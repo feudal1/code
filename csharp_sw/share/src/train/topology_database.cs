@@ -1012,8 +1012,60 @@ namespace tools
             }
         }
 
+        /// <summary>规范化拓扑库零件路径（存在则 GetFullPath，便于跨引用/大小写匹配）。</summary>
+        public static string NormalizeTopologyFilePath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return "";
+            }
+
+            string trimmed = path.Trim();
+            try
+            {
+                if (File.Exists(trimmed))
+                {
+                    return Path.GetFullPath(trimmed);
+                }
+            }
+            catch
+            {
+                // ignore
+            }
+
+            return trimmed.Replace('/', '\\');
+        }
+
+        /// <summary>两路径是否指向同一拓扑库零件（全路径等价 → 文件名一致）。</summary>
+        public static bool TopologyPathsEquivalent(string? pathA, string? pathB)
+        {
+            string a = NormalizeTopologyFilePath(pathA ?? "").Trim();
+            string b = NormalizeTopologyFilePath(pathB ?? "").Trim();
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b))
+            {
+                return false;
+            }
+
+            if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            string normA = a.Replace('/', '\\').Trim().ToLowerInvariant();
+            string normB = b.Replace('/', '\\').Trim().ToLowerInvariant();
+            if (string.Equals(normA, normB, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            string fileA = Path.GetFileName(normA);
+            string fileB = Path.GetFileName(normB);
+            return !string.IsNullOrEmpty(fileA)
+                && string.Equals(fileA, fileB, StringComparison.OrdinalIgnoreCase);
+        }
+
         /// <summary>
-        /// 按零件路径查找拓扑库记录：精确路径 → 大小写不敏感路径 → 唯一 part_name → 唯一文件名。
+        /// 按零件路径查找拓扑库记录：精确路径 → 大小写不敏感路径 → 路径等价 → 唯一 part_name → 唯一文件名。
         /// </summary>
         public int? TryGetPartIdByPathFlexible(string filePath)
         {
@@ -1053,6 +1105,12 @@ namespace tools
                     }
                 }
 
+                int? equivalentId = TryGetPartIdByEquivalentStoredPath(connection, path, partName);
+                if (equivalentId != null)
+                {
+                    return equivalentId;
+                }
+
                 var ids = QueryPartIds(connection, "SELECT id FROM parts WHERE LOWER(part_name) = LOWER(@part_name)", partName);
                 if (ids.Count == 1)
                 {
@@ -1074,6 +1132,139 @@ namespace tools
             }
 
             return null;
+        }
+
+        /// <summary>列出拓扑库中绑定指定功能构件类型的零件（配合重建按类型匹配，不看零件文件名）。</summary>
+        public List<(string PartName, string FilePath)> ListPartFilesByFunctionalComponent(string functionalType)
+        {
+            var result = new List<(string PartName, string FilePath)>();
+            string target = functionalType?.Trim() ?? "";
+            if (string.IsNullOrEmpty(target))
+            {
+                return result;
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string sql = @"
+                    SELECT DISTINCT p.part_name, p.file_path
+                    FROM parts p
+                    INNER JOIN bodies b ON b.part_id = p.id
+                    INNER JOIN user_labels ul ON ul.body_id = b.id
+                    WHERE ul.label_category = @category
+                      AND LOWER(TRIM(ul.label_value)) = LOWER(@value)";
+                using (var cmd = new SQLiteCommand(sql, connection))
+                {
+                    cmd.Parameters.AddWithValue("@category", TopologyPartTaxonomy.FunctionalComponentLabelKey);
+                    cmd.Parameters.AddWithValue("@value", target);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            string name = reader.IsDBNull(0) ? "" : reader.GetString(0);
+                            string filePath = reader.IsDBNull(1) ? "" : reader.GetString(1);
+                            if (!string.IsNullOrWhiteSpace(filePath))
+                            {
+                                result.Add((name.Trim(), filePath.Trim()));
+                            }
+                        }
+                    }
+                }
+
+                if (result.Count > 0)
+                {
+                    return result;
+                }
+
+                string legacySql = @"
+                    SELECT DISTINCT p.part_name, p.file_path, ul.label_value
+                    FROM parts p
+                    INNER JOIN bodies b ON b.part_id = p.id
+                    INNER JOIN user_labels ul ON ul.body_id = b.id
+                    WHERE ul.label_category = @legacy_category
+                      AND LOWER(TRIM(ul.label_value)) = LOWER(@value)";
+                using (var cmd = new SQLiteCommand(legacySql, connection))
+                {
+                    cmd.Parameters.AddWithValue("@legacy_category", TopologyPartTaxonomy.LegacyPartCategoryLabelKey);
+                    cmd.Parameters.AddWithValue("@value", target);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            string label = reader.IsDBNull(2) ? "" : reader.GetString(2);
+                            if (TopologyPartTaxonomy.IsBaseProfile(label))
+                            {
+                                continue;
+                            }
+
+                            string name = reader.IsDBNull(0) ? "" : reader.GetString(0);
+                            string filePath = reader.IsDBNull(1) ? "" : reader.GetString(1);
+                            if (!string.IsNullOrWhiteSpace(filePath))
+                            {
+                                result.Add((name.Trim(), filePath.Trim()));
+                            }
+                        }
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        private static int? TryGetPartIdByEquivalentStoredPath(
+            SQLiteConnection connection,
+            string path,
+            string partName)
+        {
+            var sameNameRows = QueryPartIdPathRows(
+                connection,
+                "SELECT id, file_path FROM parts WHERE LOWER(part_name) = LOWER(@part_name)",
+                partName);
+            var sameNameMatches = sameNameRows
+                .Where(row => TopologyPathsEquivalent(path, row.FilePath))
+                .ToList();
+            if (sameNameMatches.Count == 1)
+            {
+                return sameNameMatches[0].Id;
+            }
+
+            string fileName = Path.GetFileName(path);
+            if (string.IsNullOrEmpty(fileName))
+            {
+                return null;
+            }
+
+            var fileRows = QueryPartIdPathRows(
+                connection,
+                "SELECT id, file_path FROM parts WHERE LOWER(file_path) LIKE '%' || LOWER(@file_name)",
+                fileName);
+            var fileMatches = fileRows
+                .Where(row => TopologyPathsEquivalent(path, row.FilePath))
+                .ToList();
+            return fileMatches.Count == 1 ? fileMatches[0].Id : (int?)null;
+        }
+
+        private static List<(int Id, string FilePath)> QueryPartIdPathRows(
+            SQLiteConnection connection,
+            string sql,
+            string parameterValue)
+        {
+            var rows = new List<(int Id, string FilePath)>();
+            using (var cmd = new SQLiteCommand(sql, connection))
+            {
+                cmd.Parameters.AddWithValue("@part_name", parameterValue);
+                cmd.Parameters.AddWithValue("@file_name", parameterValue);
+                using (var reader = cmd.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        rows.Add((reader.GetInt32(0), reader.IsDBNull(1) ? "" : reader.GetString(1)));
+                    }
+                }
+            }
+
+            return rows;
         }
 
         private static List<int> QueryPartIds(SQLiteConnection connection, string sql, string parameterValue)

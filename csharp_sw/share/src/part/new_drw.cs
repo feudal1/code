@@ -118,6 +118,14 @@ namespace tools
                   selected_view_note_text_size.runForView(swApp, swModel, view4);
               }
 
+              // 1040 选中视图标总长宽：对钣金视图（展开视图 + 平板型式）各执行一次
+              if (view2 != null)
+                  AddSizeDimensionForDrawing.runForView(swApp, swModel, view2);
+              if (view3 != null)
+                  AddSizeDimensionForDrawing.runForView(swApp, swModel, view3);
+              if (view4 != null)
+                  AddSizeDimensionForDrawing.runForView(swApp, swModel, view4);
+
               // 1060 折弯线端点检查：对全部平板型式视图各执行一次
               if (!selected_view_bend_line_endpoint_check.runForDrawingSheetMetalViews(
                       swApp, swModel, appendAbortHint: true))
