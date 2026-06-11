@@ -428,26 +428,34 @@ namespace tools
                 }
 
                 clear_thread_hole_near_countersink.Run(swModel, partname, "exportdwg2_body");
+                compress_chamfer_features.Run(swModel, partname, "exportdwg2_body");
 
                 // 每导出一个实体后模型会重建；勿复用首次 GetBodies2 的 Body2 引用，否则易出现 RPC_E_DISCONNECTED。
                 int bodyCount = bodysInitial.Length;
-                for (int bi = 0; bi < bodyCount; bi++)
+                try
                 {
-                    try
+                    for (int bi = 0; bi < bodyCount; bi++)
                     {
-                        var bodysFresh = partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
-                        if (bodysFresh == null || bi >= bodysFresh.Length)
+                        try
                         {
-                            Console.WriteLine($"exportdwg2_body: 重建后实体数量变化，已导出 {bi}/{bodyCount}，停止后续实体。");
-                            break;
-                        }
+                            var bodysFresh = partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                            if (bodysFresh == null || bi >= bodysFresh.Length)
+                            {
+                                Console.WriteLine($"exportdwg2_body: 重建后实体数量变化，已导出 {bi}/{bodyCount}，停止后续实体。");
+                                break;
+                            }
 
-                        exportfeature(bi, swModel);
+                            exportfeature(bi, swModel);
+                        }
+                        catch (Exception exBody)
+                        {
+                            Console.WriteLine($"exportdwg2_body: 第 {bi + 1}/{bodyCount} 个实体导出异常: {exBody.Message}");
+                        }
                     }
-                    catch (Exception exBody)
-                    {
-                        Console.WriteLine($"exportdwg2_body: 第 {bi + 1}/{bodyCount} 个实体导出异常: {exBody.Message}");
-                    }
+                }
+                finally
+                {
+                    compress_chamfer_features.Restore(swModel, "exportdwg2_body");
                 }
 
                 if (successcount == 0)

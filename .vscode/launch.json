@@ -2,6 +2,61 @@
     "version": "0.2.0",
     "configurations": [
         {
+            "name": "SW插件: 编译、启动 SolidWorks 并附加",
+            "type": "clr",
+            "request": "attach",
+            "processId": "${config:solidworks.debugProcessId}",
+            "preLaunchTask": "sw-plugin: build and launch",
+            "justMyCode": false,
+            "symbolOptions": {
+                "searchPaths": [
+                    "${workspaceFolder}/csharp_sw/sw_plugin/bin/Debug/net48"
+                ],
+                "searchMicrosoftSymbolServer": false
+            }
+        },
+        {
+            "name": "SW插件: 编译后附加（不启动 SW）",
+            "type": "clr",
+            "request": "attach",
+            "processId": "${config:solidworks.debugProcessId}",
+            "preLaunchTask": "sw-plugin: build and resolve pid",
+            "justMyCode": false,
+            "symbolOptions": {
+                "searchPaths": [
+                    "${workspaceFolder}/csharp_sw/sw_plugin/bin/Debug/net48"
+                ],
+                "searchMicrosoftSymbolServer": false
+            }
+        },
+        {
+            "name": "SW插件: 仅附加到 SolidWorks",
+            "type": "clr",
+            "request": "attach",
+            "processId": "${config:solidworks.debugProcessId}",
+            "preLaunchTask": "sw-plugin: resolve pid",
+            "justMyCode": false,
+            "symbolOptions": {
+                "searchPaths": [
+                    "${workspaceFolder}/csharp_sw/sw_plugin/bin/Debug/net48"
+                ],
+                "searchMicrosoftSymbolServer": false
+            }
+        },
+        {
+            "name": "SW插件: 选择进程附加",
+            "type": "clr",
+            "request": "attach",
+            "processId": "${command:pickProcess}",
+            "justMyCode": false,
+            "symbolOptions": {
+                "searchPaths": [
+                    "${workspaceFolder}/csharp_sw/sw_plugin/bin/Debug/net48"
+                ],
+                "searchMicrosoftSymbolServer": false
+            }
+        },
+        {
             "name": "ptools: blender delete-all",
             "type": "debugpy",
             "request": "launch",

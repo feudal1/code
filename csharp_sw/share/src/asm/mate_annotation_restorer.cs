@@ -215,6 +215,11 @@ namespace tools
                 .SelectMany(m => m.Entities!)
                 .ToList();
 
+            MateAnnotationTopologyPart.CollectPreviewMatchedComponents(
+                components,
+                allEntities,
+                comp => TryAddMatchedComponentKey(comp, matePaths, mateNames, seenKeys));
+
             foreach (RegisteredMateRecord mate in snapshot.Mates)
             {
                 if (mate?.Entities == null)
@@ -231,26 +236,6 @@ namespace tools
                     }
 
                     TryAddMatchedComponentKey(resolve.Component, matePaths, mateNames, seenKeys);
-                }
-            }
-
-            foreach (Component2 comp in components)
-            {
-                string compPath = SafeComponentPath(comp);
-                string compName = comp.Name2?.Trim() ?? "";
-                foreach (MateEntityGeometryRecord ent in allEntities)
-                {
-                    string templatePath = ent.ComponentPath?.Trim() ?? "";
-                    string templateName = ent.ComponentName?.Trim() ?? "";
-                    bool pathHit = !string.IsNullOrEmpty(templatePath)
-                        && MateAnnotationTopologyPart.PathsEquivalent(templatePath, compPath);
-                    bool nameHit = !string.IsNullOrEmpty(templateName)
-                        && !string.IsNullOrEmpty(compName)
-                        && string.Equals(templateName, compName, StringComparison.OrdinalIgnoreCase);
-                    if (pathHit || nameHit)
-                    {
-                        TryAddMatchedComponentKey(comp, matePaths, mateNames, seenKeys);
-                    }
                 }
             }
         }
@@ -420,9 +405,28 @@ namespace tools
             if (comp == null)
             {
                 string category = MateAnnotationTopologyPart.ResolveTargetFunctionalType(ent);
+                List<Component2> registeredPool = MateAnnotationTopologyPart.FilterByRegisteredFunctionalType(
+                    components,
+                    category);
+                if (registeredPool.Count > 0
+                    && (ent.Points?.Count ?? 0) > 0
+                    && TryResolveByPointCloud(null, components, ent, mathUtil, out Component2? pcComp, out object? pcEnt, out double pcScore, out string disambigDetail))
+                {
+                    return new MateEntityResolveResult
+                    {
+                        Component = pcComp,
+                        PartEntity = pcEnt,
+                        Method = "pointcloud",
+                        Score = pcScore,
+                        Detail = $"功能构件={category} · 点云消歧 · {disambigDetail}"
+                    };
+                }
+
                 string detail = string.IsNullOrWhiteSpace(category)
                     ? "零件未注册或未绑定功能构件"
-                    : $"装配体中未找到已注册的功能构件「{category}」";
+                    : registeredPool.Count > 0
+                        ? $"功能构件「{category}」有 {registeredPool.Count} 个候选，点云未能定位面"
+                        : $"装配体中未找到已注册的功能构件「{category}」";
                 return new MateEntityResolveResult
                 {
                     Method = "failed",
@@ -627,11 +631,9 @@ namespace tools
                         }
                     }
 
-                    if (bestNode == null || bestPcScore > PointCloudAcceptScoreMm2)
+                    if (bestNode == null)
                     {
-                        detail = bestNode == null
-                            ? "点云未匹配到候选面"
-                            : $"点云均方距过大 ({Math.Sqrt(bestPcScore):F1} mm)";
+                        detail = "点云未匹配到候选面";
                         return false;
                     }
 
@@ -730,11 +732,17 @@ namespace tools
                 }
             }
 
-            if (bestEntity == null || bestScore > PointCloudAcceptScoreMm2)
+            if (bestEntity == null)
             {
-                detail = bestEntity == null
-                    ? "未采样到候选几何"
-                    : $"最近距离过大 ({Math.Sqrt(bestScore):F1} mm)";
+                detail = "未采样到候选几何";
+                return false;
+            }
+
+            // 零件已唯一识别时，点云仅用于在候选面/几何中消歧，不再因空间偏移拒绝匹配。
+            bool partIdentified = preferredComp != null || registeredPool.Count == 1;
+            if (!partIdentified && bestScore > PointCloudAcceptScoreMm2)
+            {
+                detail = $"最近距离过大 ({Math.Sqrt(bestScore):F1} mm)";
                 return false;
             }
 

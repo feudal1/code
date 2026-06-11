@@ -15,45 +15,18 @@ namespace tools
     {
         public static string NormalizePathKey(string path)
         {
-            if (string.IsNullOrWhiteSpace(path))
+            string normalized = TopologyDatabase.NormalizeTopologyFilePath(path);
+            if (string.IsNullOrEmpty(normalized))
             {
                 return "";
             }
 
-            string trimmed = path.Trim();
-            try
-            {
-                if (File.Exists(trimmed))
-                {
-                    return Path.GetFullPath(trimmed).Trim().ToLowerInvariant();
-                }
-            }
-            catch
-            {
-                // ignore
-            }
-
-            return trimmed.Replace('/', '\\').Trim().ToLowerInvariant();
+            return normalized.Trim().ToLowerInvariant();
         }
 
         public static bool PathsEquivalent(string? pathA, string? pathB)
         {
-            string a = NormalizePathKey(pathA ?? "");
-            string b = NormalizePathKey(pathB ?? "");
-            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b))
-            {
-                return false;
-            }
-
-            if (string.Equals(a, b, StringComparison.Ordinal))
-            {
-                return true;
-            }
-
-            string fileA = Path.GetFileName(a);
-            string fileB = Path.GetFileName(b);
-            return !string.IsNullOrEmpty(fileA)
-                && string.Equals(fileA, fileB, StringComparison.OrdinalIgnoreCase);
+            return TopologyDatabase.TopologyPathsEquivalent(pathA, pathB);
         }
 
         public static void EnrichSnapshotFromTopologyDb(AssemblyMateAnnotationSnapshot? snapshot)
@@ -167,22 +140,6 @@ namespace tools
                 return candidates[0];
             }
 
-            string templatePath = ent.ComponentPath?.Trim() ?? "";
-            if (!string.IsNullOrEmpty(templatePath))
-            {
-                string templateFile = Path.GetFileName(templatePath);
-                if (!string.IsNullOrEmpty(templateFile))
-                {
-                    Component2? byFile = candidates.FirstOrDefault(c =>
-                        string.Equals(Path.GetFileName(SafeComponentPath(c)), templateFile, StringComparison.OrdinalIgnoreCase));
-                    if (byFile != null)
-                    {
-                        detail = $"功能构件={targetCategory} · 同名零件";
-                        return byFile;
-                    }
-                }
-            }
-
             if (ent.BboxLengthMm > 0)
             {
                 Component2? byBbox = PickByBbox(candidates, ent.BboxLengthMm, ent.BboxWidthMm, ent.BboxHeightMm);
@@ -193,19 +150,7 @@ namespace tools
                 }
             }
 
-            string compName = ent.ComponentName?.Trim() ?? "";
-            if (!string.IsNullOrEmpty(compName))
-            {
-                Component2? byName = candidates.FirstOrDefault(c =>
-                    string.Equals(c.Name2?.Trim(), compName, StringComparison.OrdinalIgnoreCase));
-                if (byName != null)
-                {
-                    detail = $"功能构件={targetCategory} · 组件名匹配";
-                    return byName;
-                }
-            }
-
-            detail = $"功能构件「{targetCategory}」在装配体中有 {candidates.Count} 个已注册实例，无法唯一确定";
+            detail = $"功能构件「{targetCategory}」在装配体中有 {candidates.Count} 个已注册实例，将用点云消歧";
             return null;
         }
 
@@ -220,6 +165,22 @@ namespace tools
             }
 
             string target = targetCategory.Trim();
+            var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void TryAdd(Component2 comp)
+            {
+                string compPath = SafeComponentPath(comp);
+                string key = !string.IsNullOrEmpty(compPath)
+                    ? compPath
+                    : comp.Name2?.Trim() ?? "";
+                if (string.IsNullOrEmpty(key) || !seenKeys.Add(key))
+                {
+                    return;
+                }
+
+                result.Add(comp);
+            }
+
             foreach (Component2 comp in components)
             {
                 string compPath = SafeComponentPath(comp);
@@ -236,14 +197,43 @@ namespace tools
                 string functional = info.FunctionalComponentType?.Trim() ?? "";
                 if (string.Equals(functional, target, StringComparison.OrdinalIgnoreCase))
                 {
-                    result.Add(comp);
+                    TryAdd(comp);
                 }
+            }
+
+            try
+            {
+                TopologyLabeler.Initialize();
+                TopologyDatabase? db = TopologyLabeler.GetDatabase();
+                if (db != null)
+                {
+                    foreach ((string _, string registeredPath) in db.ListPartFilesByFunctionalComponent(target))
+                    {
+                        foreach (Component2 comp in components)
+                        {
+                            string compPath = SafeComponentPath(comp);
+                            if (string.IsNullOrEmpty(compPath))
+                            {
+                                continue;
+                            }
+
+                            if (PathsEquivalent(compPath, registeredPath))
+                            {
+                                TryAdd(comp);
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"MateAnnotationTopologyPart.FilterByRegisteredFunctionalType: {ex.Message}");
             }
 
             return result;
         }
 
-        /// <summary>点云预览：收集模板在当前装配体中可能命中的已注册零件（按功能构件类型 + 路径/文件名）。</summary>
+        /// <summary>点云预览：按模板实体的功能构件类型，收集当前装配体中已注册的同类零件（不看源模板零件文件名）。</summary>
         public static void CollectPreviewMatchedComponents(
             List<Component2> components,
             IEnumerable<MateEntityGeometryRecord> entities,
@@ -264,40 +254,14 @@ namespace tools
                 EnrichEntityFromTopologyDb(ent);
 
                 string targetCategory = ResolveTargetFunctionalType(ent);
-                if (!string.IsNullOrWhiteSpace(targetCategory))
-                {
-                    foreach (Component2 comp in FilterByRegisteredFunctionalType(components, targetCategory))
-                    {
-                        onMatch(comp);
-                    }
-                }
-
-                string templatePath = ent.ComponentPath?.Trim() ?? "";
-                if (string.IsNullOrEmpty(templatePath))
+                if (string.IsNullOrWhiteSpace(targetCategory))
                 {
                     continue;
                 }
 
-                string templateFile = Path.GetFileName(templatePath);
-                foreach (Component2 comp in components)
+                foreach (Component2 comp in FilterByRegisteredFunctionalType(components, targetCategory))
                 {
-                    string compPath = SafeComponentPath(comp);
-                    if (string.IsNullOrEmpty(compPath))
-                    {
-                        continue;
-                    }
-
-                    if (!PathsEquivalent(templatePath, compPath)
-                        && (string.IsNullOrEmpty(templateFile)
-                            || !string.Equals(Path.GetFileName(compPath), templateFile, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        continue;
-                    }
-
-                    if (TryGetRegisteredPartInfo(compPath, out _))
-                    {
-                        onMatch(comp);
-                    }
+                    onMatch(comp);
                 }
             }
         }

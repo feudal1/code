@@ -366,7 +366,8 @@ namespace SolidWorksAddinStudy.Services
 
 
 
-            string path = partPath?.Trim() ?? partDoc.GetPathName()?.Trim() ?? "";
+            string path = TopologyDatabase.NormalizeTopologyFilePath(
+                partPath?.Trim() ?? partDoc.GetPathName()?.Trim() ?? "");
 
             if (string.IsNullOrWhiteSpace(path))
 
