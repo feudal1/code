@@ -109,6 +109,10 @@ namespace SolidWorksAddinStudy
         /// <summary>与 <see cref="Search"/> 同义，兼容旧客户端。</summary>
         [JsonProperty("query")]
         public string Query { get; set; } = "";
+
+        /// <summary><c>export_part_drawing_dimensions_bom_excel</c>：输出 .xlsx 完整路径。</summary>
+        [JsonProperty("excelPath")]
+        public string ExcelPath { get; set; } = "";
     }
 
     internal sealed class BridgeResponse
@@ -256,6 +260,10 @@ namespace SolidWorksAddinStudy
         /// <summary><c>read_part_drawing_dimensions</c>：数据库路径。</summary>
         [JsonProperty("partDrawingDimensionDbPath", NullValueHandling = NullValueHandling.Ignore)]
         public string? PartDrawingDimensionDbPath { get; set; }
+
+        /// <summary><c>export_part_drawing_dimensions_bom_excel</c>：已写入的 Excel 路径。</summary>
+        [JsonProperty("partDrawingDimensionExportPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PartDrawingDimensionExportPath { get; set; }
 
         [JsonProperty("tools", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeMcpToolInfo>? Tools { get; set; }
@@ -732,6 +740,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "read_part_drawing_dimensions", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadPartDrawingDimensionsBridge(request);
+            }
+
+            if (string.Equals(rawAction, "export_part_drawing_dimensions_bom_excel", StringComparison.OrdinalIgnoreCase))
+            {
+                return ExportPartDrawingDimensionsBomExcelBridge(request);
             }
 
             return RunOnMainThread(() => HandleBridgeRequestCore(request));
@@ -1613,6 +1626,45 @@ namespace SolidWorksAddinStudy
             };
         }
 
+        private static BridgeResponse ExportPartDrawingDimensionsBomExcelBridge(BridgeRequest? request)
+        {
+            string excelPath = (request?.ExcelPath ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(excelPath))
+            {
+                return BridgeResponse.Fail("excelPath 不能为空");
+            }
+
+            int limit = 5000;
+            if (request != null && request.Limit.HasValue)
+            {
+                limit = request.Limit.Value;
+            }
+
+            string search = (request?.Search ?? request?.Query ?? string.Empty).Trim();
+            if (!PartDrawingDimensionExcelExporter.TryExportBomExcel(
+                    excelPath,
+                    out string? failureReason,
+                    dbPath: null,
+                    search: search,
+                    limit: limit))
+            {
+                return BridgeResponse.Fail(failureReason ?? "导出 Excel 失败");
+            }
+
+            string normalized = Path.GetFullPath(
+                string.Equals(Path.GetExtension(excelPath), ".xlsx", StringComparison.OrdinalIgnoreCase)
+                    ? excelPath
+                    : Path.ChangeExtension(excelPath, ".xlsx"));
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已导出 BOM Excel：{normalized}",
+                PartDrawingDimensionExportPath = normalized,
+                PartDrawingDimensionDbPath = PartDrawingDimensionDatabase.DefaultDbPath,
+            };
+        }
+
         private static BridgeResponse BuildMateAnnotationBridgeResponse(AssemblyMateAnnotationSnapshot snapshot)
         {
             List<BridgeRegisteredMateRow> rows = snapshot.Mates
@@ -2158,6 +2210,8 @@ namespace SolidWorksAddinStudy
                     return ReadBomExportHistoryLatestBridge();
                 case "read_part_drawing_dimensions":
                     return ReadPartDrawingDimensionsBridge(request);
+                case "export_part_drawing_dimensions_bom_excel":
+                    return ExportPartDrawingDimensionsBomExcelBridge(request);
                 case "select_part_drawing_row":
                     return SelectPartDrawingRowBridge(request);
                 case "list_tools":
@@ -2293,6 +2347,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "read_part_drawing_dimensions", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadPartDrawingDimensionsBridge(request);
+            }
+
+            if (string.Equals(actionName, "export_part_drawing_dimensions_bom_excel", StringComparison.OrdinalIgnoreCase))
+            {
+                return ExportPartDrawingDimensionsBomExcelBridge(request);
             }
 
             if (string.Equals(actionName, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase))
