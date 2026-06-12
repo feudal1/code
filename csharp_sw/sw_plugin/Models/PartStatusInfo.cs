@@ -18,7 +18,7 @@ namespace SolidWorksAddinStudy
         public string PartType { get; set; }
         
         /// <summary>
-        /// 规格尺寸
+        /// 出图状态页尺寸列：钣金件为展开尺寸，其它类别为规格尺寸。
         /// </summary>
         public string Dimension { get; set; }
         

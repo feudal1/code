@@ -70,6 +70,40 @@ public class checkk_factor
         }
     }
 
+    private static bool IsNearIntegerThicknessMm(double thicknessMm)
+    {
+        double normalized = Math.Round(thicknessMm, 2);
+        double nearestInteger = Math.Round(normalized, 0);
+        return Math.Abs(normalized - nearestInteger) <= Type4BendTable.ThicknessOnTableTolMm;
+    }
+
+    private static bool TryGetNonStainlessPlateThicknessSuggestion(
+        double thicknessMm,
+        out double suggestedThicknessMm)
+    {
+        suggestedThicknessMm = 0;
+        if (!IsNearIntegerThicknessMm(thicknessMm))
+        {
+            return false;
+        }
+
+        double normalized = Math.Round(thicknessMm, 2);
+        double nearestInteger = Math.Round(normalized, 0);
+        if (Type4BendTable.TryGetSpccIntegerMappedTableThickness(normalized, out suggestedThicknessMm))
+        {
+            return suggestedThicknessMm > 0;
+        }
+
+        // 5mm 为非不锈钢现货整数板厚，不提示改 4.75。
+        if ((int)Math.Round(nearestInteger) == 5)
+        {
+            return false;
+        }
+
+        suggestedThicknessMm = Math.Round(nearestInteger - 0.25, 2);
+        return suggestedThicknessMm > 0;
+    }
+
     private static bool TryGetPoint75ThicknessSuggestion(
         double thicknessMm,
         ModelDoc2? modelForMaterial,
@@ -82,22 +116,97 @@ public class checkk_factor
             return false;
         }
 
-        // 按 0.01mm 精度处理，避免浮点误差导致的误报。
-        double normalized = Math.Round(thicknessMm, 2);
-        double nearestInteger = Math.Round(normalized, 0);
-        if (Math.Abs(normalized - nearestInteger) > 0.05)
+        return TryGetNonStainlessPlateThicknessSuggestion(thicknessMm, out suggestedThicknessMm);
+    }
+
+    /// <summary>非不锈钢钣金整数板厚（无对应现货规格）时返回 true，供 new_drw 弹窗。</summary>
+    public static bool TryGetNonStainlessIntegerPlateThicknessIssue(
+        ModelDoc2? swModel,
+        double thicknessMm,
+        out string alertMessage)
+    {
+        alertMessage = "";
+        if (swModel == null || thicknessMm <= 1e-9)
         {
             return false;
         }
 
-        // 按工艺约束：整数板厚提示改为对应规格（SPCC：2→1.8，3→2.75，4→3.75；其余整数→.75）。
-        if (Type4BendTable.TryGetSpccIntegerMappedTableThickness(normalized, out suggestedThicknessMm))
+        if (Type4BendTable.GetMaterialKcheckInfo(swModel).Kind == Type4BendTable.MaterialKcheckKind.Stainless)
         {
-            return suggestedThicknessMm > 0;
+            return false;
         }
 
-        suggestedThicknessMm = Math.Round(nearestInteger - 0.25, 2);
-        return suggestedThicknessMm > 0;
+        if (!TryGetNonStainlessPlateThicknessSuggestion(thicknessMm, out double suggestedThicknessMm))
+        {
+            return false;
+        }
+
+        double normalized = Math.Round(thicknessMm, 2);
+        alertMessage = $"没有这个板厚：当前 {normalized:F2}mm 为整数规格";
+        if (suggestedThicknessMm > 0)
+        {
+            alertMessage += $"，请改用 {suggestedThicknessMm:F2}mm";
+        }
+
+        alertMessage += "。";
+        return true;
+    }
+
+    /// <summary>new_drw 出图前：非不锈钢钣金遇整数板厚时弹窗提示。</summary>
+    public static void AlertNonStainlessIntegerPlateThicknessForNewDrw(SldWorks swApp, ModelDoc2 swModel)
+    {
+        if (swApp == null || swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+        {
+            return;
+        }
+
+        var alerts = new HashSet<string>(StringComparer.Ordinal);
+        var partdoc = (PartDoc)swModel;
+        object[]? bodyObjects = (object[]?)partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false);
+        if (bodyObjects != null)
+        {
+            foreach (object bodyObject in bodyObjects)
+            {
+                if (bodyObject is not Body2 body)
+                {
+                    continue;
+                }
+
+                if (!TryGetBodySheetMetalInfo(body, out double thicknessMm, out _))
+                {
+                    continue;
+                }
+
+                if (!TryGetNonStainlessIntegerPlateThicknessIssue(swModel, thicknessMm, out string alertMessage))
+                {
+                    continue;
+                }
+
+                string bodyName = body.Name ?? string.Empty;
+                alerts.Add(string.IsNullOrEmpty(bodyName) ? alertMessage : $"{bodyName}：{alertMessage}");
+            }
+        }
+
+        if (alerts.Count == 0)
+        {
+            double thicknessMm = get_thickness.run(swModel);
+            if (TryGetNonStainlessIntegerPlateThicknessIssue(swModel, thicknessMm, out string alertMessage))
+            {
+                alerts.Add(alertMessage);
+            }
+        }
+
+        if (alerts.Count == 0)
+        {
+            return;
+        }
+
+        string popupText = string.Join("\n", alerts);
+        Console.WriteLine("new_drw 板厚提醒：" + popupText);
+        swApp.SendMsgToUser2(
+            popupText,
+            (int)swMessageBoxIcon_e.swMbWarning,
+            (int)swMessageBoxBtn_e.swMbOk);
     }
 
 
@@ -564,44 +673,54 @@ internal static class Type4BendTable
 
     internal readonly struct MaterialKcheckInfo
     {
-        public MaterialKcheckInfo(
-            string customMaterialProp,
-            string swMaterialName,
-            MaterialKcheckKind kind)
+        public MaterialKcheckInfo(string swMaterialName, MaterialKcheckKind kind)
         {
-            CustomMaterialProp = customMaterialProp;
             SwMaterialName = swMaterialName;
             Kind = kind;
         }
 
-        public string CustomMaterialProp { get; }
         public string SwMaterialName { get; }
         public MaterialKcheckKind Kind { get; }
     }
 
-    /// <summary>读取 K 检查用的材料来源与判定（自定义属性「材料」优先，其次 SW 材料库）。</summary>
+    /// <summary>读取 K 检查用的材料判定（仅设计树材料库 GetMaterialPropertyName2，不读自定义属性）。</summary>
     public static MaterialKcheckInfo GetMaterialKcheckInfo(ModelDoc2? model)
     {
         if (model == null || model.GetType() != (int)swDocumentTypes_e.swDocPART)
         {
-            return new MaterialKcheckInfo(string.Empty, string.Empty, MaterialKcheckKind.Unknown);
+            return new MaterialKcheckInfo(string.Empty, MaterialKcheckKind.Unknown);
         }
 
-        var part = (PartDoc)model;
-        string materialProp = model.GetCustomInfoValue("", "材料")?.Trim() ?? string.Empty;
-        if (!string.IsNullOrEmpty(materialProp))
+        if (!TryGetDesignTreeMaterialText((PartDoc)model, out string swCombined, out string materialName, out string materialDb))
         {
-            if (MaterialTextIsStainless(materialProp))
-            {
-                return new MaterialKcheckInfo(materialProp, string.Empty, MaterialKcheckKind.Stainless);
-            }
-
-            if (MaterialTextIsSpccColdRolled(materialProp))
-            {
-                return new MaterialKcheckInfo(materialProp, string.Empty, MaterialKcheckKind.SpccColdRolled);
-            }
+            return new MaterialKcheckInfo(string.Empty, MaterialKcheckKind.Unknown);
         }
 
+        if (MaterialTextIsStainless($"{materialName} {materialDb}"))
+        {
+            return new MaterialKcheckInfo(swCombined, MaterialKcheckKind.Stainless);
+        }
+
+        if (MaterialTextIsSpccColdRolled($"{materialName} {materialDb}"))
+        {
+            return new MaterialKcheckInfo(swCombined, MaterialKcheckKind.SpccColdRolled);
+        }
+
+        return new MaterialKcheckInfo(swCombined, MaterialKcheckKind.Unknown);
+    }
+
+    /// <summary>设计树右键「编辑材料」对应的材料名称与库名。</summary>
+    private static bool TryGetDesignTreeMaterialText(
+        PartDoc part,
+        out string combinedText,
+        out string materialName,
+        out string materialDb)
+    {
+        combinedText = string.Empty;
+        materialName = string.Empty;
+        materialDb = string.Empty;
+
+        ModelDoc2 model = (ModelDoc2)part;
         string config = "Default";
         try
         {
@@ -612,42 +731,35 @@ internal static class Type4BendTable
             // 部分 COM 状态下 ActiveConfiguration 不可用，回退 Default。
         }
 
-        string materialDb = string.Empty;
-        string materialName = part.GetMaterialPropertyName2(config, out materialDb) ?? string.Empty;
+        materialName = part.GetMaterialPropertyName2(config, out materialDb) ?? string.Empty;
         if (string.IsNullOrWhiteSpace(materialName)
             && !string.Equals(config, "Default", StringComparison.OrdinalIgnoreCase))
         {
             materialName = part.GetMaterialPropertyName2("Default", out materialDb) ?? string.Empty;
         }
 
-        string swCombined = string.IsNullOrWhiteSpace(materialDb)
+        if (string.IsNullOrWhiteSpace(materialName))
+        {
+            return false;
+        }
+
+        combinedText = string.IsNullOrWhiteSpace(materialDb)
             ? materialName
             : $"{materialName} ({materialDb})";
-        if (MaterialTextIsStainless($"{materialName} {materialDb}"))
-        {
-            return new MaterialKcheckInfo(materialProp, swCombined, MaterialKcheckKind.Stainless);
-        }
-
-        if (MaterialTextIsSpccColdRolled($"{materialName} {materialDb}"))
-        {
-            return new MaterialKcheckInfo(materialProp, swCombined, MaterialKcheckKind.SpccColdRolled);
-        }
-
-        return new MaterialKcheckInfo(materialProp, swCombined, MaterialKcheckKind.Unknown);
+        return true;
     }
 
     public static string DescribeMaterialForKcheck(ModelDoc2? model)
     {
         MaterialKcheckInfo info = GetMaterialKcheckInfo(model);
-        string customText = string.IsNullOrEmpty(info.CustomMaterialProp) ? "(空)" : info.CustomMaterialProp;
-        string swText = string.IsNullOrEmpty(info.SwMaterialName) ? "(空)" : info.SwMaterialName;
+        string swText = string.IsNullOrEmpty(info.SwMaterialName) ? "(未指定)" : info.SwMaterialName;
         string kindText = info.Kind switch
         {
             MaterialKcheckKind.SpccColdRolled => "SPCC/冷轧铁",
             MaterialKcheckKind.Stainless => "不锈钢",
             _ => "未识别",
         };
-        return $"自定义属性「材料」={customText}，SW材料={swText}，判定={kindText}";
+        return $"设计树材料={swText}，判定={kindText}";
     }
 
     /// <summary>与表列板厚视为一致的最大偏差 (mm)。</summary>

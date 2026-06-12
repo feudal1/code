@@ -97,6 +97,18 @@ namespace SolidWorksAddinStudy
         /// </summary>
         [JsonProperty("useMotherAssemblyDwgOutput")]
         public bool UseMotherAssemblyDwgOutput { get; set; }
+
+        /// <summary><c>read_part_drawing_dimensions</c>：返回条数上限（默认 500，最大 5000）。</summary>
+        [JsonProperty("limit")]
+        public int? Limit { get; set; }
+
+        /// <summary><c>read_part_drawing_dimensions</c>：模糊搜索关键字。</summary>
+        [JsonProperty("search")]
+        public string Search { get; set; } = "";
+
+        /// <summary>与 <see cref="Search"/> 同义，兼容旧客户端。</summary>
+        [JsonProperty("query")]
+        public string Query { get; set; } = "";
     }
 
     internal sealed class BridgeResponse
@@ -170,7 +182,7 @@ namespace SolidWorksAddinStudy
         [JsonProperty("topologyBaseProfileType", NullValueHandling = NullValueHandling.Ignore)]
         public string? TopologyBaseProfileType { get; set; }
 
-        /// <summary>与 BOM「规格尺寸」列同源字符串（便于对照为何判为钣金/其他）。</summary>
+        /// <summary>UI 展示尺寸：钣金为展开尺寸，其它为规格尺寸。</summary>
         [JsonProperty("bomPartDimensionDisplay", NullValueHandling = NullValueHandling.Ignore)]
         public string? BomPartDimensionDisplay { get; set; }
 
@@ -236,6 +248,14 @@ namespace SolidWorksAddinStudy
         /// <summary>BOM 导出历史 JSON 的 updatedAt（毫秒）。</summary>
         [JsonProperty("bomExportHistoryUpdatedAt", NullValueHandling = NullValueHandling.Ignore)]
         public long? BomExportHistoryUpdatedAt { get; set; }
+
+        /// <summary>出图尺寸历史行（<c>read_part_drawing_dimensions</c>）。</summary>
+        [JsonProperty("partDrawingDimensionRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgePartDrawingDimensionRow>? PartDrawingDimensionRows { get; set; }
+
+        /// <summary><c>read_part_drawing_dimensions</c>：数据库路径。</summary>
+        [JsonProperty("partDrawingDimensionDbPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PartDrawingDimensionDbPath { get; set; }
 
         [JsonProperty("tools", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeMcpToolInfo>? Tools { get; set; }
@@ -411,6 +431,39 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("success")]
         public bool Success { get; set; } = true;
+    }
+
+    internal sealed class BridgePartDrawingDimensionRow
+    {
+        [JsonProperty("id")]
+        public long Id { get; set; }
+
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("filePath")]
+        public string FilePath { get; set; } = "";
+
+        [JsonProperty("drwPath")]
+        public string? DrwPath { get; set; }
+
+        [JsonProperty("category")]
+        public string Category { get; set; } = "";
+
+        [JsonProperty("specDimension")]
+        public string SpecDimension { get; set; } = "";
+
+        [JsonProperty("unfoldedDimension")]
+        public string UnfoldedDimension { get; set; } = "";
+
+        [JsonProperty("surfaceArea")]
+        public int? SurfaceArea { get; set; }
+
+        [JsonProperty("source")]
+        public string Source { get; set; } = "";
+
+        [JsonProperty("createdAt")]
+        public string CreatedAt { get; set; } = "";
     }
 
     internal sealed class BridgeTopologyPartCategoryRow
@@ -674,6 +727,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "read_bom_export_history_latest", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadBomExportHistoryLatestBridge();
+            }
+
+            if (string.Equals(rawAction, "read_part_drawing_dimensions", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadPartDrawingDimensionsBridge(request);
             }
 
             return RunOnMainThread(() => HandleBridgeRequestCore(request));
@@ -1517,6 +1575,44 @@ namespace SolidWorksAddinStudy
             };
         }
 
+        /// <summary>
+        /// 读取 <c>E:\my_data\part_drawing_dimensions.db</c> 出图尺寸历史，不访问 SolidWorks 文档。
+        /// </summary>
+        private static BridgeResponse ReadPartDrawingDimensionsBridge(BridgeRequest? request)
+        {
+            int limit = 500;
+            if (request != null && request.Limit.HasValue)
+            {
+                limit = request.Limit.Value;
+            }
+
+            string search = (request?.Search ?? request?.Query ?? string.Empty).Trim();
+            var db = new PartDrawingDimensionDatabase();
+            List<BridgePartDrawingDimensionRow> rows = db.QueryRecent(limit, search)
+                .Select(r => new BridgePartDrawingDimensionRow
+                {
+                    Id = r.Id,
+                    PartName = r.PartName ?? "",
+                    FilePath = r.FilePath ?? "",
+                    DrwPath = r.DrwPath,
+                    Category = r.Category ?? "",
+                    SpecDimension = r.SpecDimension ?? "",
+                    UnfoldedDimension = r.UnfoldedDimension ?? "",
+                    SurfaceArea = r.SurfaceArea,
+                    Source = r.Source ?? "",
+                    CreatedAt = r.CreatedAt ?? "",
+                })
+                .ToList();
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = rows.Count > 0 ? $"共 {rows.Count} 条" : "尚无出图尺寸记录",
+                PartDrawingDimensionRows = rows,
+                PartDrawingDimensionDbPath = PartDrawingDimensionDatabase.DefaultDbPath,
+            };
+        }
+
         private static BridgeResponse BuildMateAnnotationBridgeResponse(AssemblyMateAnnotationSnapshot snapshot)
         {
             List<BridgeRegisteredMateRow> rows = snapshot.Mates
@@ -1787,7 +1883,7 @@ namespace SolidWorksAddinStudy
                     ResolvedPartPath = partPath,
                     ResolvedPartName = Path.GetFileNameWithoutExtension(partPath),
                     PartCategoryType = string.IsNullOrEmpty(bomCat.Category) ? null : bomCat.Category,
-                    BomPartDimensionDisplay = string.IsNullOrEmpty(bomCat.DimensionDisplay) ? null : bomCat.DimensionDisplay,
+                    BomPartDimensionDisplay = asm2bom.ResolveBomPartDimensionForUiDisplayOrNull(bomCat),
                 };
                 if (!string.IsNullOrEmpty(functional))
                 {
@@ -2060,6 +2156,8 @@ namespace SolidWorksAddinStudy
                     return SampleAssemblyMatePointCloudPreviewBridge(request);
                 case "read_bom_export_history_latest":
                     return ReadBomExportHistoryLatestBridge();
+                case "read_part_drawing_dimensions":
+                    return ReadPartDrawingDimensionsBridge(request);
                 case "select_part_drawing_row":
                     return SelectPartDrawingRowBridge(request);
                 case "list_tools":
@@ -2190,6 +2288,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "read_bom_export_history_latest", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadBomExportHistoryLatestBridge();
+            }
+
+            if (string.Equals(actionName, "read_part_drawing_dimensions", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadPartDrawingDimensionsBridge(request);
             }
 
             if (string.Equals(actionName, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase))

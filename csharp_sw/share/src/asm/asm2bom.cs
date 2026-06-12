@@ -64,6 +64,8 @@ namespace tools
         {
             public string Category { get; }
             public string DimensionDisplay { get; }
+            /// <summary>钣金件切割清单展开包围盒尺寸（原 BOM「规格尺寸」逻辑）；非钣金为空。</summary>
+            public string UnfoldedDimensionDisplay { get; }
             public double CutListBlankAreaSum { get; }
             public bool HasCutListBlankAreaProp { get; }
             public int MaterialCustomPropertyWrites { get; }
@@ -73,6 +75,7 @@ namespace tools
             public BomPartCategoryResolution(
                 string category,
                 string dimensionDisplay,
+                string unfoldedDimensionDisplay,
                 double cutListBlankAreaSum,
                 bool hasCutListBlankAreaProp,
                 int materialCustomPropertyWrites,
@@ -80,6 +83,7 @@ namespace tools
             {
                 Category = category;
                 DimensionDisplay = dimensionDisplay;
+                UnfoldedDimensionDisplay = unfoldedDimensionDisplay ?? "";
                 CutListBlankAreaSum = cutListBlankAreaSum;
                 HasCutListBlankAreaProp = hasCutListBlankAreaProp;
                 MaterialCustomPropertyWrites = materialCustomPropertyWrites;
@@ -91,18 +95,23 @@ namespace tools
         private readonly struct SheetMetalBomEntityRow
         {
             public string EntityName { get; }
+            /// <summary>实体 <see cref="Body2.GetBodyBox"/> 规格尺寸。</summary>
             public string DimensionDisplay { get; }
+            /// <summary>切割清单展开包围盒尺寸。</summary>
+            public string UnfoldedDimensionDisplay { get; }
             public double CutListBlankArea { get; }
             public bool HasCutListBlankArea { get; }
 
             public SheetMetalBomEntityRow(
                 string entityName,
                 string dimensionDisplay,
+                string unfoldedDimensionDisplay,
                 double cutListBlankArea,
                 bool hasCutListBlankArea)
             {
                 EntityName = entityName ?? "";
                 DimensionDisplay = dimensionDisplay ?? "";
+                UnfoldedDimensionDisplay = unfoldedDimensionDisplay ?? "";
                 CutListBlankArea = cutListBlankArea;
                 HasCutListBlankArea = hasCutListBlankArea;
             }
@@ -124,6 +133,147 @@ namespace tools
             }
 
             return p + " " + e;
+        }
+
+        private static bool TryGetBodyBoxMm(
+            Body2 body,
+            out double xmin,
+            out double ymin,
+            out double zmin,
+            out double xmax,
+            out double ymax,
+            out double zmax)
+        {
+            xmin = ymin = zmin = xmax = ymax = zmax = 0;
+            if (body == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                double[]? bb = body.GetBodyBox() as double[];
+                if (bb == null || bb.Length < 6)
+                {
+                    return false;
+                }
+
+                xmin = bb[0] * 1000.0;
+                ymin = bb[1] * 1000.0;
+                zmin = bb[2] * 1000.0;
+                xmax = bb[3] * 1000.0;
+                ymax = bb[4] * 1000.0;
+                zmax = bb[5] * 1000.0;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetBodyBoxMm: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static bool TryGetBodiesUnionBoxMm(
+            IEnumerable<Body2> bodies,
+            out double xmin,
+            out double ymin,
+            out double zmin,
+            out double xmax,
+            out double ymax,
+            out double zmax)
+        {
+            xmin = ymin = zmin = xmax = ymax = zmax = 0;
+            double bxmin = double.PositiveInfinity;
+            double bymin = double.PositiveInfinity;
+            double bzmin = double.PositiveInfinity;
+            double bxmax = double.NegativeInfinity;
+            double bymax = double.NegativeInfinity;
+            double bzmax = double.NegativeInfinity;
+            bool any = false;
+
+            foreach (Body2 body in bodies)
+            {
+                if (!TryGetBodyBoxMm(body, out double uxmin, out double uymin, out double uzmin, out double uxmax, out double uymax, out double uzmax))
+                {
+                    continue;
+                }
+
+                bxmin = Math.Min(bxmin, uxmin);
+                bymin = Math.Min(bymin, uymin);
+                bzmin = Math.Min(bzmin, uzmin);
+                bxmax = Math.Max(bxmax, uxmax);
+                bymax = Math.Max(bymax, uymax);
+                bzmax = Math.Max(bzmax, uzmax);
+                any = true;
+            }
+
+            if (!any)
+            {
+                return false;
+            }
+
+            xmin = bxmin;
+            ymin = bymin;
+            zmin = bzmin;
+            xmax = bxmax;
+            ymax = bymax;
+            zmax = bzmax;
+            return true;
+        }
+
+        private static string FormatBoxDimensionDisplayFromMmExtents(
+            double xmin,
+            double ymin,
+            double zmin,
+            double xmax,
+            double ymax,
+            double zmax)
+        {
+            double length = Math.Abs(xmax - xmin);
+            double width = Math.Abs(ymax - ymin);
+            double height = Math.Abs(zmax - zmin);
+            double[] dims = { length, width, height };
+            Array.Sort(dims);
+            return $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
+        }
+
+        private static string TryFormatSheetMetalBodyBoxDisplay(Body2 body)
+        {
+            if (!TryGetBodyBoxMm(body, out double xmin, out double ymin, out double zmin, out double xmax, out double ymax, out double zmax))
+            {
+                return "";
+            }
+
+            return FormatBoxDimensionDisplayFromMmExtents(xmin, ymin, zmin, xmax, ymax, zmax);
+        }
+
+        private static string TryFormatSheetMetalBodiesUnionBoxDisplay(PartDoc part)
+        {
+            if (part == null)
+            {
+                return "";
+            }
+
+            var sheetMetalBodies = new List<Body2>();
+            object[]? bodiesObj = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+            if (bodiesObj != null)
+            {
+                foreach (object bodyObj in bodiesObj)
+                {
+                    if (bodyObj is Body2 body && BodyHasSheetMetalFeature(body))
+                    {
+                        sheetMetalBodies.Add(body);
+                    }
+                }
+            }
+
+            if (sheetMetalBodies.Count == 0
+                || !TryGetBodiesUnionBoxMm(sheetMetalBodies, out double xmin, out double ymin, out double zmin, out double xmax, out double ymax, out double zmax))
+            {
+                return "";
+            }
+
+            return FormatBoxDimensionDisplayFromMmExtents(xmin, ymin, zmin, xmax, ymax, zmax);
         }
 
         /// <summary>实体名与切割清单项名匹配：全等、后缀、或「零件名 实体名」中空格后的实体段。</summary>
@@ -426,17 +576,23 @@ namespace tools
                     continue;
                 }
 
-                string dimensionStr = "";
+                string unfoldedDimensionStr = "";
                 double blankAreaMm2 = 0;
                 bool hasBlankArea = false;
                 if (TryGetSheetMetalCutListPropsForBody(entityName, cutListByBodyName, out SheetMetalCutListProps cutProps))
                 {
-                    dimensionStr = cutProps.DimensionDisplay;
+                    unfoldedDimensionStr = cutProps.DimensionDisplay;
                     blankAreaMm2 = cutProps.BlankArea;
                     hasBlankArea = cutProps.HasBlankArea;
                 }
 
-                rows.Add(new SheetMetalBomEntityRow(entityName, dimensionStr, blankAreaMm2, hasBlankArea));
+                string bodyBoxDimensionStr = TryFormatSheetMetalBodyBoxDisplay(body);
+                if (string.IsNullOrEmpty(bodyBoxDimensionStr))
+                {
+                    bodyBoxDimensionStr = unfoldedDimensionStr;
+                }
+
+                rows.Add(new SheetMetalBomEntityRow(entityName, bodyBoxDimensionStr, unfoldedDimensionStr, blankAreaMm2, hasBlankArea));
             }
 
             return rows;
@@ -482,7 +638,7 @@ namespace tools
             return false;
         }
 
-        /// <summary>写 Excel 时按实体覆盖单元格：零件名、规格尺寸、表面积。</summary>
+        /// <summary>写 Excel 时按实体覆盖单元格：零件名、规格尺寸、展开尺寸、表面积。</summary>
         private static string GetBomCellTextForExcelExport(
             TableAnnotation table,
             int bomRow,
@@ -499,6 +655,11 @@ namespace tools
             if (bomCols.HasDimensionColumn && col == bomCols.Dimension)
             {
                 return entity.DimensionDisplay;
+            }
+
+            if (bomCols.HasUnfoldedDimensionColumn && col == bomCols.UnfoldedDimension)
+            {
+                return entity.UnfoldedDimensionDisplay;
             }
 
             if (bomCols.HasSurfaceAreaColumn && bomCols.SurfaceArea >= 0 && col == bomCols.SurfaceArea)
@@ -526,7 +687,7 @@ namespace tools
         {
             if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
             {
-                return new BomPartCategoryResolution("", "", 0, false, 0, null);
+                return new BomPartCategoryResolution("", "", "", 0, false, 0, null);
             }
 
             string partLogName = string.IsNullOrWhiteSpace(logPartName) ? (partDoc.GetTitle() ?? "") : logPartName;
@@ -633,6 +794,7 @@ namespace tools
             TryBoostSheetMetalDetectionFromFeatureTree(part, ref isSheetMetal, ref thickness, ref boundingBoxLength, ref boundingBoxWidth);
 
             string dimensionStr = "";
+            string unfoldedDimensionStr = "";
             string categoryStr = "";
             double? nonSheetMinDim = null;
 
@@ -660,10 +822,16 @@ namespace tools
                 double minLength = Math.Min(boundingBoxLength, boundingBoxWidth);
                 double[] dimensions = new double[] { maxLength, minLength, thickness };
                 Array.Sort(dimensions);
-                dimensionStr = $"{FormatDimension(dimensions[0])}x{FormatDimension(dimensions[1])}x{FormatDimension(dimensions[2])}";
+                unfoldedDimensionStr = $"{FormatDimension(dimensions[0])}x{FormatDimension(dimensions[1])}x{FormatDimension(dimensions[2])}";
+                dimensionStr = TryFormatSheetMetalBodiesUnionBoxDisplay(part);
+                if (string.IsNullOrEmpty(dimensionStr))
+                {
+                    dimensionStr = unfoldedDimensionStr;
+                }
+
                 categoryStr = "钣金件";
 
-                Debug.WriteLine($"钣金件 '{partLogName}' 下料尺寸: {dimensionStr}, 类别: {categoryStr}");
+                Debug.WriteLine($"钣金件 '{partLogName}' 规格尺寸(GetBodyBox): {dimensionStr}, 展开尺寸: {unfoldedDimensionStr}, 类别: {categoryStr}");
             }
             else if (isSheetMetal)
             {
@@ -724,6 +892,7 @@ namespace tools
             return new BomPartCategoryResolution(
                 categoryStr,
                 dimensionStr,
+                unfoldedDimensionStr,
                 cutListBlankAreaSum,
                 hasCutListBlankAreaProp,
                 materialWrites,
@@ -1098,6 +1267,25 @@ namespace tools
         public static bool IsSheetMetalBomCategory(string? category) =>
             IsSheetMetalExpandCategory(category) || IsSheetMetalExpandErrorCategory(category);
 
+        /// <summary>任务窗格 / 桥接 UI：钣金件展示展开尺寸，其它类别展示规格尺寸。</summary>
+        public static string ResolveBomPartDimensionForUiDisplay(BomPartCategoryResolution resolution)
+        {
+            if (IsSheetMetalBomCategory(resolution.Category)
+                && !string.IsNullOrEmpty(resolution.UnfoldedDimensionDisplay))
+            {
+                return resolution.UnfoldedDimensionDisplay;
+            }
+
+            return resolution.DimensionDisplay ?? "";
+        }
+
+        /// <summary>同 <see cref="ResolveBomPartDimensionForUiDisplay"/>，空串时返回 null（供 JSON 桥接）。</summary>
+        public static string? ResolveBomPartDimensionForUiDisplayOrNull(BomPartCategoryResolution resolution)
+        {
+            string display = ResolveBomPartDimensionForUiDisplay(resolution);
+            return string.IsNullOrEmpty(display) ? null : display;
+        }
+
         /// <summary>零件出图状态页「零件类型」展示：将「钣金件展开错误」并入「钣金件」（BOM「类别」列仍保留细分）。</summary>
         public static string NormalizePartDrawingDisplayType(string? partType)
         {
@@ -1232,7 +1420,7 @@ namespace tools
         private static string? _lastBomAssemblyFullPath;
 
         /// <summary>
-        /// 删「说明」等列后，在零件号后依次插入列（钣金件导出时为「规格尺寸、表面积、类别、总数」，否则为「规格尺寸、类别、总数」）；标准模板「数量」列保留在表最右侧。列索引由 <see cref="ResolveBomColumnIndicesFromTitles"/> 按标题解析。
+        /// 删「说明」等列后，在零件号后依次插入列（钣金件导出时为「规格尺寸、展开尺寸、表面积、类别、总数」，否则为「规格尺寸、类别、总数」）；标准模板「数量」列保留在表最右侧。列索引由 <see cref="ResolveBomColumnIndicesFromTitles"/> 按标题解析。
         /// </summary>
         private const int BomColPartName = 0;
         /// <summary>无「单套数量」列时，数量读写在标准「数量」列，删说明/项目号并插入自定义列后典型为索引 5。</summary>
@@ -1399,20 +1587,37 @@ namespace tools
             public readonly bool HasDrawnColumn;
             /// <summary>解析到「规格尺寸」列标题时为 true；未找到则不写入尺寸以免写到错误列。</summary>
             public readonly bool HasDimensionColumn;
+            /// <summary>「展开尺寸」列（仅钣金 BOM 插入）；未插入或未解析到标题时为 -1。</summary>
+            public readonly int UnfoldedDimension;
+            public readonly bool HasUnfoldedDimensionColumn;
             /// <summary>「表面积」列（仅钣金 BOM 插入）；未插入或未解析到标题时为 -1。</summary>
             public readonly int SurfaceArea;
             public readonly bool HasSurfaceAreaColumn;
 
-            public BomColumnIndices(int partName, int qty, int qtyFallbackRead, int dimension, int category, int drawn, bool hasDrawnColumn, bool hasDimensionColumn, int surfaceArea, bool hasSurfaceAreaColumn)
+            public BomColumnIndices(
+                int partName,
+                int qty,
+                int qtyFallbackRead,
+                int dimension,
+                int unfoldedDimension,
+                int category,
+                int drawn,
+                bool hasDrawnColumn,
+                bool hasDimensionColumn,
+                bool hasUnfoldedDimensionColumn,
+                int surfaceArea,
+                bool hasSurfaceAreaColumn)
             {
                 PartName = partName;
                 Qty = qty;
                 QtyFallbackRead = qtyFallbackRead;
                 Dimension = dimension;
+                UnfoldedDimension = unfoldedDimension;
                 Category = category;
                 Drawn = drawn;
                 HasDrawnColumn = hasDrawnColumn;
                 HasDimensionColumn = hasDimensionColumn;
+                HasUnfoldedDimensionColumn = hasUnfoldedDimensionColumn;
                 SurfaceArea = surfaceArea;
                 HasSurfaceAreaColumn = hasSurfaceAreaColumn;
             }
@@ -1475,6 +1680,7 @@ namespace tools
                     }
 
                     if (string.Equals(n, "规格尺寸", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "展开尺寸", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(n, "表面积", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(n, "类别", StringComparison.OrdinalIgnoreCase)
                         || IsBomDrawnStatusColumnTitle(n)
@@ -1544,6 +1750,7 @@ namespace tools
             int foundQtyPerSet = -1;
             int foundQuantity = -1;
             int foundDim = -1;
+            int foundUnfoldedDim = -1;
             int foundCat = -1;
             int foundDrawn = -1;
             int foundSurfaceArea = -1;
@@ -1582,6 +1789,11 @@ namespace tools
                     if (foundDim < 0 && string.Equals(n, "规格尺寸", StringComparison.OrdinalIgnoreCase))
                     {
                         foundDim = c;
+                    }
+
+                    if (foundUnfoldedDim < 0 && string.Equals(n, "展开尺寸", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundUnfoldedDim = c;
                     }
 
                     if (foundCat < 0 && string.Equals(n, "类别", StringComparison.OrdinalIgnoreCase))
@@ -1641,6 +1853,13 @@ namespace tools
                 dim = foundDim;
             }
 
+            int unfoldedDim = -1;
+            bool hasUnfoldedDim = foundUnfoldedDim >= 0;
+            if (hasUnfoldedDim)
+            {
+                unfoldedDim = foundUnfoldedDim;
+            }
+
             if (foundCat >= 0)
             {
                 cat = foundCat;
@@ -1655,8 +1874,8 @@ namespace tools
             int surfaceAreaCol = foundSurfaceArea >= 0 ? foundSurfaceArea : -1;
             bool hasSurfaceAreaCol = foundSurfaceArea >= 0;
 
-            Console.WriteLine($"BOM 列索引（0 起始，按列标题解析）: 零件号={part}, 数量列={qty}{(qtyFallbackRead >= 0 ? $", 数量读数回退列={qtyFallbackRead}" : "")}, 规格尺寸={(hasDim ? dim.ToString() : "未找到")}, 表面积={(hasSurfaceAreaCol ? surfaceAreaCol.ToString() : "未找到")}, 类别={cat}{(hasDrawnCol ? $", 出图状态列={drawn}" : "")}");
-            return new BomColumnIndices(part, qty, qtyFallbackRead, dim, cat, drawn, hasDrawnCol, hasDim, surfaceAreaCol, hasSurfaceAreaCol);
+            Console.WriteLine($"BOM 列索引（0 起始，按列标题解析）: 零件号={part}, 数量列={qty}{(qtyFallbackRead >= 0 ? $", 数量读数回退列={qtyFallbackRead}" : "")}, 规格尺寸={(hasDim ? dim.ToString() : "未找到")}, 展开尺寸={(hasUnfoldedDim ? unfoldedDim.ToString() : "未找到")}, 表面积={(hasSurfaceAreaCol ? surfaceAreaCol.ToString() : "未找到")}, 类别={cat}{(hasDrawnCol ? $", 出图状态列={drawn}" : "")}");
+            return new BomColumnIndices(part, qty, qtyFallbackRead, dim, unfoldedDim, cat, drawn, hasDrawnCol, hasDim, hasUnfoldedDim, surfaceAreaCol, hasSurfaceAreaCol);
         }
 
         public static bool HasGeneratedPartList()
@@ -1929,9 +2148,10 @@ namespace tools
                 swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart, "规格尺寸", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                 if (filterSheetMetal)
                 {
-                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 1, "表面积", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
-                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 2, "类别", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
-                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 3, "总数", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 1, "展开尺寸", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 2, "表面积", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 3, "类别", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 4, "总数", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                 }
                 else
                 {
@@ -2162,6 +2382,7 @@ namespace tools
                                         partname);
                                     materialPropWriteCount += catRes.MaterialCustomPropertyWrites;
                                     string dimensionStr = catRes.DimensionDisplay;
+                                    string unfoldedDimensionStr = catRes.UnfoldedDimensionDisplay;
                                     string categoryStr = catRes.Category;
                                     bool hasCutListBlankAreaProp = catRes.HasCutListBlankAreaProp;
                                     double cutListBlankAreaSum = catRes.CutListBlankAreaSum;
@@ -2260,7 +2481,23 @@ namespace tools
 
                                     if (bomCols.HasDimensionColumn)
                                     {
-                                        pendingUpdates.Add((i, bomCols.Dimension, dimensionStr));
+                                        string dimensionForDisplay = dimensionStr;
+                                        if (taskPaneCollectionMode
+                                            && categoryStr == "钣金件"
+                                            && !string.IsNullOrEmpty(unfoldedDimensionStr))
+                                        {
+                                            dimensionForDisplay = unfoldedDimensionStr;
+                                        }
+
+                                        pendingUpdates.Add((i, bomCols.Dimension, dimensionForDisplay));
+                                    }
+
+                                    if (filterSheetMetal
+                                        && bomCols.HasUnfoldedDimensionColumn
+                                        && bomCols.UnfoldedDimension >= 0
+                                        && categoryStr == "钣金件")
+                                    {
+                                        pendingUpdates.Add((i, bomCols.UnfoldedDimension, unfoldedDimensionStr));
                                     }
 
                                     if (filterSheetMetal && bomCols.HasSurfaceAreaColumn && bomCols.SurfaceArea >= 0 && categoryStr == "钣金件")
@@ -3286,7 +3523,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 从装配树递归收集喷漆件：零件/装配体在向量库中则入表；子装配体未标注则继续向下找。
+        /// 从装配树递归收集喷漆件：零件为钣金且材质非不锈钢时默认入表；装配体仅向量库标注时入表（不展开子项）；未标注子装配体继续向下找零件。
         /// </summary>
         private static List<TopLevelBomExportRow> BuildPaintedDescendantBomRowsFromTree(
             AssemblyDoc swAssembly,
@@ -3325,8 +3562,82 @@ namespace tools
                 result.Add(new TopLevelBomExportRow(name, qty, paintColor ?? ""));
             }
 
-            Console.WriteLine($"层级 BOM：递归喷漆件 {result.Count} 项（向量库 {paintedNameSet.Count} 个文档名）。");
+            Console.WriteLine(
+                $"层级 BOM：递归喷漆件 {result.Count} 项（向量库 {paintedNameSet.Count} 个文档名；钣金非不锈钢默认纳入）。");
             return result;
+        }
+
+        /// <summary>喷漆 BOM：钣金件且材质非不锈钢时默认视为喷漆件（无需向量库标注）。</summary>
+        private static bool IsDefaultPaintPartBySheetMetal(Component2 component)
+        {
+            if (component == null)
+            {
+                return false;
+            }
+
+            ModelDoc2? partDoc = component.GetModelDoc2() as ModelDoc2;
+            if (partDoc == null)
+            {
+                TryResolveLightweightComponentForBomFilter(component);
+                partDoc = component.GetModelDoc2() as ModelDoc2;
+            }
+
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return false;
+            }
+
+            BomPartCategoryResolution category = ComputeBomStylePartCategory(
+                partDoc,
+                component,
+                allowMaterialPropertyWrite: false);
+            if (!IsSheetMetalBomCategory(category.Category))
+            {
+                return false;
+            }
+
+            return !IsStainlessSheetMetalPart(partDoc, component);
+        }
+
+        private static bool IsStainlessSheetMetalPart(ModelDoc2 partDoc, Component2? component)
+        {
+            string materialConfig = component?.ReferencedConfiguration?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(materialConfig))
+            {
+                materialConfig = "Default";
+            }
+
+            var part = (PartDoc)partDoc;
+            string materialDataName = string.Empty;
+            string materialName = part.GetMaterialPropertyName2(materialConfig, out materialDataName) ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(materialName)
+                && !string.Equals(materialConfig, "Default", StringComparison.OrdinalIgnoreCase))
+            {
+                materialName = part.GetMaterialPropertyName2("Default", out materialDataName) ?? string.Empty;
+            }
+
+            if (IsStainlessMaterial(materialName) || IsStainlessMaterial(materialDataName))
+            {
+                return true;
+            }
+
+            string customMaterial = partDoc.GetCustomInfoValue("", "材料")?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(customMaterial))
+            {
+                customMaterial = partDoc.GetCustomInfoValue("Default", "材料")?.Trim() ?? string.Empty;
+            }
+
+            if (string.IsNullOrEmpty(customMaterial))
+            {
+                return false;
+            }
+
+            if (customMaterial.StartsWith("SUS", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return IsStainlessMaterial(customMaterial);
         }
 
         private static void CollectPaintedDescendantsFromComponent(
@@ -3381,6 +3692,11 @@ namespace tools
             }
 
             bool isPainted = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet);
+            if (!isPainted && isPart)
+            {
+                isPainted = IsDefaultPaintPartBySheetMetal(component);
+            }
+
             if (isPainted)
             {
                 string name = NormalizeComponentLeafNameForBomMatch(component.Name2);
@@ -3438,7 +3754,7 @@ namespace tools
             }
         }
 
-        /// <summary>1045 / 1048 共用：装配树递归收集喷漆件标注的子项（子装配体未标注则继续向下找）。</summary>
+        /// <summary>1045 / 1048 共用：装配树递归收集喷漆件（钣金非不锈钢默认；装配体仅向量库标注；未标注子装配体继续向下找）。</summary>
         private static bool TryCollectPaintedDescendantBomRows(
             ModelDoc2 asmModel,
             string fullPath,
@@ -3453,11 +3769,6 @@ namespace tools
 
             PaintedPartVectorStore.Initialize();
             HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
-            if (paintedNameSet.Count == 0)
-            {
-                Console.WriteLine("层级 BOM：喷漆件向量库为空，请先标注喷漆件。");
-                return false;
-            }
 
             rows = BuildPaintedDescendantBomRowsFromTree(
                 (AssemblyDoc)asmModel,
@@ -3615,7 +3926,7 @@ namespace tools
                     bomPartsForExport,
                     out List<TopLevelBomExportRow> topRows))
             {
-                string msg = "未找到喷漆件子项（请先在向量库标注喷漆件，并确认装配树中对应零件/子装配体已保存到磁盘）。";
+                string msg = "未找到喷漆件子项（钣金非不锈钢件会自动纳入；装配体需标注喷漆件；请确认零件/子装配体已保存到磁盘）。";
                 Console.WriteLine(msg);
                 swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
                 return -1;
@@ -5636,6 +5947,7 @@ namespace tools
             considerCol(bomCols.Qty);
             considerCol(bomCols.QtyFallbackRead);
             considerCol(bomCols.Dimension);
+            considerCol(bomCols.UnfoldedDimension);
             considerCol(bomCols.Category);
             if (bomCols.HasDrawnColumn)
             {
@@ -7882,9 +8194,16 @@ namespace tools
                     {
                         quantity = swTableAnnotation.get_Text(i, cols.QtyFallbackRead)?.Trim() ?? "";
                     }
-                    string dimension = cols.HasDimensionColumn
-                        ? (swTableAnnotation.get_Text(i, cols.Dimension)?.Trim() ?? "")
-                        : string.Empty;
+                    string dimension = string.Empty;
+                    if (cols.HasUnfoldedDimensionColumn && cols.UnfoldedDimension >= 0)
+                    {
+                        dimension = swTableAnnotation.get_Text(i, cols.UnfoldedDimension)?.Trim() ?? "";
+                    }
+
+                    if (string.IsNullOrEmpty(dimension) && cols.HasDimensionColumn)
+                    {
+                        dimension = swTableAnnotation.get_Text(i, cols.Dimension)?.Trim() ?? "";
+                    }
                     string partType = NormalizePartDrawingDisplayType(
                         swTableAnnotation.get_Text(i, cols.Category)?.Trim() ?? "");
                     string isDrawn = "未出图";

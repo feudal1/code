@@ -1,13 +1,22 @@
 using System;
-using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
+using System.Text;
 using System.Windows.Forms;
+using cad_tools;
+using Newtonsoft.Json.Linq;
 using SolidWorks.Interop.sldworks;
 
 namespace tools
 {
     public class opendwg
     {
+        private enum OpenTarget
+        {
+            Cad,
+            Caxa
+        }
+
         /// <param name="dwgOutputRootModelDirectoryOverride">与 <see cref="drw2dwg.run"/> 一致；主装配体目录时 DWG 落在装配体侧。</param>
         static public void run(ModelDoc2 swModel, SldWorks swApp, string? dwgOutputRootModelDirectoryOverride = null)
         {
@@ -20,34 +29,121 @@ namespace tools
                 return;
             }
 
-            const string autoCadPath = @"C:\Program Files\Autodesk\AutoCAD 2022\acad.exe";
-            const string caxaPath = @"C:\Program Files (x86)\CAXA\bin\Eb.exe";
-
-            string? selectedApp = SelectOpenApp(autoCadPath, caxaPath);
-            if (string.IsNullOrEmpty(selectedApp))
+            OpenTarget? selectedTarget = SelectOpenTarget();
+            if (selectedTarget == null)
             {
                 return;
             }
 
-            if (!File.Exists(selectedApp))
+            switch (selectedTarget.Value)
             {
-                MessageBox.Show($"未找到应用：{selectedApp}", "打开失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
+                case OpenTarget.Cad:
+                    OpenInRunningCad(dwgFileName);
+                    break;
+                case OpenTarget.Caxa:
+                    OpenInRunningCaxa(dwgFileName);
+                    break;
             }
-
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = selectedApp,
-                Arguments = $"\"{dwgFileName}\"",
-                UseShellExecute = true
-            });
-            
-
         }
 
-        private static string? SelectOpenApp(string autoCadPath, string caxaPath)
+        private static void OpenInRunningCad(string dwgFileName)
         {
-            string? selectedApp = null;
+            try
+            {
+                if (open_cad_doc_by_name.run(dwgFileName))
+                {
+                    return;
+                }
+
+                MessageBox.Show(
+                    "未找到运行中的 AutoCAD 实例，或打开图纸失败。\n\n请先手动启动 AutoCAD 后再试。",
+                    "打开失败",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    $"通过 AutoCAD 打开失败：{ex.Message}",
+                    "打开失败",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        }
+
+        private static void OpenInRunningCaxa(string dwgFileName)
+        {
+            if (!TryOpenViaCaxaBridge(dwgFileName, out string error))
+            {
+                string bridgeUrl = ResolveCaxaBridgeUrl();
+                MessageBox.Show(
+                    $"通过 CAXA 打开失败：{error}\n\n请确认 CAXA 已启动且已 CRXLOAD mycaxa.crx，命令桥地址：{bridgeUrl}",
+                    "打开失败",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        }
+
+        private static string ResolveCaxaBridgeUrl()
+        {
+            string raw = (System.Environment.GetEnvironmentVariable("CAXA_BRIDGE_URL") ?? "http://127.0.0.1:8791").Trim();
+            return raw.TrimEnd('/');
+        }
+
+        private static bool TryOpenViaCaxaBridge(string filePath, out string error)
+        {
+            error = string.Empty;
+            string url = ResolveCaxaBridgeUrl() + "/";
+
+            try
+            {
+                using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
+                var payload = new JObject
+                {
+                    ["action"] = "open_dwg",
+                    ["filePath"] = filePath
+                };
+                using var content = new StringContent(payload.ToString(), Encoding.UTF8, "application/json");
+                var response = client.PostAsync(url, content).GetAwaiter().GetResult();
+                string body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+
+                JObject? result = null;
+                try
+                {
+                    result = JObject.Parse(body);
+                }
+                catch
+                {
+                    error = string.IsNullOrWhiteSpace(body)
+                        ? $"CAXA 命令桥返回 HTTP {(int)response.StatusCode}"
+                        : body;
+                    return false;
+                }
+
+                bool success = result["success"]?.Value<bool>() ?? false;
+                error = result["message"]?.Value<string>() ?? string.Empty;
+                if (success)
+                {
+                    Console.WriteLine(string.IsNullOrWhiteSpace(error) ? $"已打开：{filePath}" : error);
+                    return true;
+                }
+
+                if (string.IsNullOrWhiteSpace(error))
+                {
+                    error = $"CAXA 命令桥返回 HTTP {(int)response.StatusCode}";
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static OpenTarget? SelectOpenTarget()
+        {
+            OpenTarget? selectedTarget = null;
 
             using (var form = new Form())
             using (var btnCad = new Button())
@@ -65,7 +161,7 @@ namespace tools
                 btnCad.SetBounds(15, 20, 75, 30);
                 btnCad.Click += (_, __) =>
                 {
-                    selectedApp = autoCadPath;
+                    selectedTarget = OpenTarget.Cad;
                     form.DialogResult = DialogResult.OK;
                     form.Close();
                 };
@@ -74,7 +170,7 @@ namespace tools
                 btnCaxa.SetBounds(102, 20, 75, 30);
                 btnCaxa.Click += (_, __) =>
                 {
-                    selectedApp = caxaPath;
+                    selectedTarget = OpenTarget.Caxa;
                     form.DialogResult = DialogResult.OK;
                     form.Close();
                 };
@@ -93,7 +189,7 @@ namespace tools
                 form.ShowDialog();
             }
 
-            return selectedApp;
+            return selectedTarget;
         }
     }
 }

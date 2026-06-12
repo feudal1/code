@@ -33,6 +33,7 @@ static const BridgeApiDef kApis[] = {
 	{ 1001, "cross_center", _T("圆心十字"), _T("为选中圆绘制中心线（同命令 CrossCenter）"), &CmdCrossCenter, true },
 	{ 1002, "cluster_obb", _T("线段聚类 OBB"), _T("线段聚类 OBB（同命令 ClusterObb）"), &CmdClusterObb, true },
 	{ 1003, "bridge_status", _T("桥状态"), _T("检查 HTTP 命令桥是否在监听"), &CmdBridgeStatus, false },
+	{ 1004, "open_dwg", _T("打开 DWG"), _T("在已运行的 CAXA 中打开指定图纸文件"), &CmdOpenDwg, false },
 };
 
 static const int kDefaultPort = 8791;
@@ -396,6 +397,7 @@ struct BridgeExecuteCtx
 };
 
 static BridgeExecuteCtx g_executeCtx = {};
+static std::wstring g_pendingOpenFilePath;
 
 static const TCHAR* BridgeApiCrxCommandName(const BridgeApiDef* api)
 {
@@ -568,6 +570,20 @@ static std::string ExecuteBridgeApi(const BridgeApiDef* api, const std::string& 
 
 	std::vector<std::wstring> objectIds;
 	ExtractJsonStringArray(json, "objectIds", objectIds);
+
+	std::string filePathUtf8 = ExtractJsonString(json, "filePath");
+	if (filePathUtf8.empty())
+		filePathUtf8 = ExtractJsonString(json, "path");
+	if (_stricmp(api->action, "open_dwg") == 0)
+	{
+		if (filePathUtf8.empty())
+			return "{\"success\":false,\"message\":\"filePath 不能为空\"}";
+		g_pendingOpenFilePath = Utf8ToWide(filePathUtf8);
+	}
+	else
+	{
+		g_pendingOpenFilePath.clear();
+	}
 
 	MyCaxaClearCommandOutput();
 	MyCaxaClearBridgeSelectionHandles();
@@ -930,6 +946,44 @@ static void PrintBridgeStatus(bool tryProbe)
 void CmdBridgeStatus()
 {
 	PrintBridgeStatus(!g_servingHttpRequest);
+}
+
+void CmdOpenDwg()
+{
+	if (g_pendingOpenFilePath.empty())
+	{
+		MyCaxaCmdMsg(_T("\n未指定文件路径。"));
+		return;
+	}
+
+	if (GetFileAttributesW(g_pendingOpenFilePath.c_str()) == INVALID_FILE_ATTRIBUTES)
+	{
+		MyCaxaCmdMsg(_T("\n文件不存在：%s"), g_pendingOpenFilePath.c_str());
+		return;
+	}
+
+	CRxApDocManager* dm = crxDocManagerPtr();
+	if (!dm)
+	{
+		MyCaxaCmdMsg(_T("\n无法访问 CAXA 文档管理器。"));
+		return;
+	}
+
+	const CDraft::ErrorStatus es = dm->appContextOpenDocument(g_pendingOpenFilePath.c_str());
+	if (es != CDraft::eOk)
+	{
+		MyCaxaCmdMsg(_T("\n打开失败：%s (错误码 %d)"), g_pendingOpenFilePath.c_str(), (int)es);
+		return;
+	}
+
+	HWND hwnd = crxMainWnd();
+	if (hwnd)
+	{
+		ShowWindow(hwnd, SW_RESTORE);
+		SetForegroundWindow(hwnd);
+	}
+
+	MyCaxaCmdMsg(_T("\n已打开：%s"), g_pendingOpenFilePath.c_str());
 }
 
 static DWORD WINAPI DelayedBridgeStartThread(LPVOID)
