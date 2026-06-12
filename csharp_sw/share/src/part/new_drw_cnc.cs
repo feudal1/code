@@ -43,7 +43,7 @@ namespace tools
                   swApp.OpenDoc(drwpath, (int)swDocumentTypes_e.swDocDRAWING);
                      if (bomCat != null)
                      {
-                         PartDrawingDimensionRecorder.Record(partdoc, bomCat.Value, drwpath, "new_drw_cnc");
+                         PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat.Value, drwpath, "new_drw_cnc");
                      }
                   return;
                  }
@@ -117,7 +117,7 @@ namespace tools
   Console.WriteLine($"成功，已创建工程图{drwpath}");
               if (bomCat != null)
               {
-                  PartDrawingDimensionRecorder.Record(partdoc, bomCat.Value, drwpath, "new_drw_cnc");
+                  PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat.Value, drwpath, "new_drw_cnc");
               }
 
                 }

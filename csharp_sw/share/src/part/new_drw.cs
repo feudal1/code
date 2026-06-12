@@ -49,7 +49,7 @@ namespace tools
                      }
 
                      ReportPanelBendDimCheck(swApp, existingDrawing);
-                     PartDrawingDimensionRecorder.Record(partdoc, bomCat, drwpath, "new_drw");
+                     PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw");
                      return;
                  }
                  
@@ -156,7 +156,7 @@ namespace tools
                swModel.EditRebuild3();
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");
-              PartDrawingDimensionRecorder.Record(partdoc, bomCat, drwpath, "new_drw");
+              PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw");
               ReportPanelBendDimCheck(swApp, swModel);
 
                 }
