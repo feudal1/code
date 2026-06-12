@@ -16,6 +16,13 @@ namespace tools
                 var partdoc = swModel;
                 string fullpath= swModel .GetPathName();
                 int docType = swModel.GetType();
+                asm2bom.BomPartCategoryResolution? bomCat = null;
+                if (docType == (int)swDocumentTypes_e.swDocPART)
+                {
+                    bomCat = asm2bom.ComputeBomStylePartCategory(
+                        partdoc, null, allowMaterialPropertyWrite: false,
+                        Path.GetFileNameWithoutExtension(fullpath));
+                }
                 
                 // 与零件/装配体同目录、同主文件名，扩展名为 .slddrw（勿用 Replace 改扩展名：装配体会变成 .drw，大小写路径会错）
                 string drwpath;
@@ -34,7 +41,10 @@ namespace tools
                  {
                      Console.WriteLine($"工程图已存在，直接打开：{drwpath}");
                   swApp.OpenDoc(drwpath, (int)swDocumentTypes_e.swDocDRAWING);
-                    
+                     if (bomCat != null)
+                     {
+                         PartDrawingDimensionRecorder.Record(partdoc, bomCat.Value, drwpath, "new_drw_cnc");
+                     }
                   return;
                  }
                                string? dllDir = Path.GetDirectoryName(typeof(New_drw).Assembly.Location);
@@ -105,7 +115,10 @@ namespace tools
 
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");
- 
+              if (bomCat != null)
+              {
+                  PartDrawingDimensionRecorder.Record(partdoc, bomCat.Value, drwpath, "new_drw_cnc");
+              }
 
                 }
             

@@ -1361,7 +1361,8 @@ namespace SolidWorksAddinStudy
               }
 
               string bomCat = string.IsNullOrEmpty(r.PartCategoryType) ? "(空)" : r.PartCategoryType!;
-              string dim = string.IsNullOrEmpty(r.BomPartDimensionDisplay) ? "" : $"规格: {r.BomPartDimensionDisplay}；";
+              string dimLabel = asm2bom.IsSheetMetalBomCategory(r.PartCategoryType) ? "展开" : "规格";
+              string dim = string.IsNullOrEmpty(r.BomPartDimensionDisplay) ? "" : $"{dimLabel}: {r.BomPartDimensionDisplay}；";
               string topo = string.IsNullOrEmpty(r.TopologyAnnotatedPartCategory)
                   ? ""
                   : $"拓扑库标注: {r.TopologyAnnotatedPartCategory}；";
@@ -1649,6 +1650,7 @@ namespace SolidWorksAddinStudy
             new Dictionary<string, (string Group, int GroupOrder, int ItemOrder)>(StringComparer.OrdinalIgnoreCase)
             {
                 ["register_topology_part_menu"] = ("", 0, 0),
+                ["new_drw_menu"] = ("", 0, 1),
 
                 ["query_current_part_category_type"] = ("拓扑库", 1, 0),
                 ["mark_part_category"] = ("拓扑库", 1, 1),
@@ -1658,8 +1660,7 @@ namespace SolidWorksAddinStudy
                 ["mark_painted_part_menu"] = ("喷漆件", 2, 0),
                 ["delete_painted_part_menu"] = ("喷漆件", 2, 1),
 
-                ["new_drw_menu"] = ("工程图", 3, 0),
-                ["new_drw_cnc_menu"] = ("工程图", 3, 1),
+                ["new_drw_cnc_menu"] = ("工程图", 3, 0),
 
                 ["export_selected_to_step"] = ("导出", 4, 0),
                 ["exportdwg_menu"] = ("导出", 4, 1),

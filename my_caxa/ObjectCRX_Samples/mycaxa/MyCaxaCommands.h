@@ -3,6 +3,7 @@
 void CmdCrossCenter();
 void CmdClusterObb();
 void CmdBridgeStatus();
+void CmdOpenDwg();
 
 void MyCaxaClearCommandOutput();
 void MyCaxaCmdMsg(const TCHAR* fmt, ...);

@@ -14,111 +14,129 @@ namespace cad_tools
         static private AcadApplication? _cachedAcadApp = null;
         
         /// <summary>
-        /// 获取或创建 AutoCAD 实例 (自动检测最佳版本)
+        /// 仅连接已运行的 AutoCAD 实例，不启动新进程。
         /// </summary>
-        static public AcadApplication? GetOrCreateInstance()
-        { 
-            // 如果已有缓存实例，先验证是否有效
+        static public AcadApplication? GetExistingInstance()
+        {
             if (_cachedAcadApp != null)
             {
                 try
                 {
-                    // 尝试访问一个简单的属性来验证连接是否有效
-                    var appName = _cachedAcadApp.Name;
+                    _ = _cachedAcadApp.Name;
                     return _cachedAcadApp;
                 }
                 catch
                 {
-                    // 连接已失效，清空缓存
                     _cachedAcadApp = null;
                 }
             }
-            // 尝试获取所有已安装的 AutoCAD 版本
+
             var installedVersions = GetInstalledAutoCADVersions();
-                    
             if (installedVersions.Count == 0)
             {
                 Console.WriteLine("错误：未检测到任何 AutoCAD 版本。");
                 return null;
             }
-                    
+
             Console.WriteLine($"[调试] 检测到 {installedVersions.Count} 个 AutoCAD 版本:");
             foreach (var version in installedVersions)
             {
                 Console.WriteLine($"  - {version.Key}: {version.Value}");
             }
-                    
-            // 优先尝试最新版本（倒序遍历）
+
             var versionKeys = installedVersions.Keys.ToList();
             versionKeys.Reverse();
-                    
+
             foreach (var progId in versionKeys)
             {
                 try
                 {
-                    Console.WriteLine($"\n[调试] 尝试连接：{progId}");
-                            
-                    // 尝试获取正在运行的实例
+                    Console.WriteLine($"\n[调试] 尝试连接运行中的实例：{progId}");
                     object comObject = ComHelper.GetActiveObject(progId);
                     Console.WriteLine($"✓ 成功连接到运行中的实例：{progId}");
-                    return (AcadApplication)comObject;
+                    _cachedAcadApp = (AcadApplication)comObject;
+                    return _cachedAcadApp;
                 }
                 catch (COMException comEx)
                 {
-                    Console.WriteLine($"  获取运行实例失败：{comEx.Message}");
-                            
-                    // 尝试创建新实例
-                    try
-                    {
-                        Console.WriteLine($"  尝试创建新实例...");
-                        Type? comType = Type.GetTypeFromProgID(progId);
-                        if (comType != null)
-                        {
-                            object? comObject = Activator.CreateInstance(comType);
-                            if (comObject != null)
-                            {
-                                 AcadApplication acadApp = (AcadApplication)comObject;
-                                
-                                // 关键修复：确保AutoCAD窗口可见
-                                acadApp.Visible = true;
-                                Console.WriteLine($"✓ 成功创建新实例：{progId}");
-                                return (AcadApplication)comObject;
-                            }
-                            else
-                            {
-                                Console.WriteLine($"  创建实例返回 null");
-                            }
-                        }
-                        else
-                        {
-                            Console.WriteLine($"  GetTypeFromProgID 返回 null - 可能未正确注册");
-                        }
-                    }
-                    catch (Exception createEx)
-                    {
-                        Console.WriteLine($"  创建实例异常：{createEx.GetType().Name} - {createEx.Message}");
-                        Console.WriteLine($"  StackTrace: {createEx.StackTrace}");
-                    }
+                    Console.WriteLine($"  未找到运行实例：{comEx.Message}");
                 }
                 catch (Exception ex)
                 {
                     Console.WriteLine($"  连接异常：{ex.GetType().Name} - {ex.Message}");
                 }
             }
-                    
-            // 如果所有特定版本都失败，尝试通用 ProgID
+
             Console.WriteLine("\n[调试] 尝试使用通用 ProgID: AutoCAD.Application");
             try
             {
                 object comObject = ComHelper.GetActiveObject("AutoCAD.Application");
-                Console.WriteLine($"✓ 成功通过通用 ProgID 连接到运行中的实例");
-                return (AcadApplication)comObject;
+                Console.WriteLine("✓ 成功通过通用 ProgID 连接到运行中的实例");
+                _cachedAcadApp = (AcadApplication)comObject;
+                return _cachedAcadApp;
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"  通用 ProgID 连接失败：{ex.Message}");
             }
-                    
+
+            Console.WriteLine("\n错误：未找到运行中的 AutoCAD 实例。");
+            Console.WriteLine("建议：请先手动启动 AutoCAD 后再试。");
+            return null;
+        }
+
+        /// <summary>
+        /// 获取或创建 AutoCAD 实例 (自动检测最佳版本)
+        /// </summary>
+        static public AcadApplication? GetOrCreateInstance()
+        { 
+            var existing = GetExistingInstance();
+            if (existing != null)
+            {
+                return existing;
+            }
+
+            var installedVersions = GetInstalledAutoCADVersions();
+            if (installedVersions.Count == 0)
+            {
+                Console.WriteLine("错误：未检测到任何 AutoCAD 版本。");
+                return null;
+            }
+
+            var versionKeys = installedVersions.Keys.ToList();
+            versionKeys.Reverse();
+
+            foreach (var progId in versionKeys)
+            {
+                try
+                {
+                    Console.WriteLine($"\n[调试] 尝试创建新实例：{progId}");
+                    Type? comType = Type.GetTypeFromProgID(progId);
+                    if (comType == null)
+                    {
+                        Console.WriteLine("  GetTypeFromProgID 返回 null - 可能未正确注册");
+                        continue;
+                    }
+
+                    object? comObject = Activator.CreateInstance(comType);
+                    if (comObject == null)
+                    {
+                        Console.WriteLine("  创建实例返回 null");
+                        continue;
+                    }
+
+                    AcadApplication acadApp = (AcadApplication)comObject;
+                    acadApp.Visible = true;
+                    Console.WriteLine($"✓ 成功创建新实例：{progId}");
+                    _cachedAcadApp = acadApp;
+                    return acadApp;
+                }
+                catch (Exception createEx)
+                {
+                    Console.WriteLine($"  创建实例异常：{createEx.GetType().Name} - {createEx.Message}");
+                }
+            }
+
             Console.WriteLine("\n错误：无法连接或创建任何 AutoCAD 实例。");
             Console.WriteLine("建议：请手动启动任意版本的 AutoCAD 后再试。");
             return null;
