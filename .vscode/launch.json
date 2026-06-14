@@ -84,6 +84,76 @@
             "program": "${file}",
             "python": "${workspaceFolder}/my_python/.venv/Scripts/python.exe",
             "console": "integratedTerminal"
+        },
+        {
+            "name": "LCA: Jupyter Notebook",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "notebook",
+            "cwd": "${workspaceFolder}/otherpeople_code/langchain-academy-main",
+            "python": "${workspaceFolder}/otherpeople_code/langchain-academy-main/lc-academy-env/Scripts/python.exe",
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "LCA: Python 当前文件",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${file}",
+            "cwd": "${workspaceFolder}/otherpeople_code/langchain-academy-main",
+            "python": "${workspaceFolder}/otherpeople_code/langchain-academy-main/lc-academy-env/Scripts/python.exe",
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "LCA: Module 1 Studio (langgraph dev)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/otherpeople_code/langchain-academy-main/lc-academy-env/Scripts/langgraph.exe",
+            "cwd": "${workspaceFolder}/otherpeople_code/langchain-academy-main/module-1/studio",
+            "args": ["dev"],
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "LCA: Module 2 Studio (langgraph dev)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/otherpeople_code/langchain-academy-main/lc-academy-env/Scripts/langgraph.exe",
+            "cwd": "${workspaceFolder}/otherpeople_code/langchain-academy-main/module-2/studio",
+            "args": ["dev"],
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "LCA: Module 3 Studio (langgraph dev)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/otherpeople_code/langchain-academy-main/lc-academy-env/Scripts/langgraph.exe",
+            "cwd": "${workspaceFolder}/otherpeople_code/langchain-academy-main/module-3/studio",
+            "args": ["dev"],
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "LCA: Module 4 Studio (langgraph dev)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/otherpeople_code/langchain-academy-main/lc-academy-env/Scripts/langgraph.exe",
+            "cwd": "${workspaceFolder}/otherpeople_code/langchain-academy-main/module-4/studio",
+            "args": ["dev"],
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "LCA: Module 5 Studio (langgraph dev)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/otherpeople_code/langchain-academy-main/lc-academy-env/Scripts/langgraph.exe",
+            "cwd": "${workspaceFolder}/otherpeople_code/langchain-academy-main/module-5/studio",
+            "args": ["dev"],
+            "console": "integratedTerminal",
+            "justMyCode": false
         }
     ]
 }
