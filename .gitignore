@@ -1,0 +1,10 @@
+# Visual Studio
+.vs/
+*.vsidx
+*.suo
+*.ipch
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store

@@ -1,7 +1,32 @@
-*bin*
+# Local config
 configs/Local.props
 **/mycaxa/mycaxa.vcxproj.user
-**/x64/Debug/
-**/Win32/Debug/
-**/x64/Release/
-**/Win32/Release/
+
+# Build outputs
+[Bb]in/
+[Oo]bj/
+[Dd]ebug*/
+[Rr]elease*/
+x64/
+x86/
+
+# MSVC / CRX artifacts
+*.crx
+*.obj
+*.pch
+*.pdb
+*.ilk
+*.exp
+*.tlog
+*.lastbuildstate
+*.Build.CppClean.log
+*.vcxproj.FileListAbsolute.txt
+*.crx.recipe
+
+# IDE
+.vs/
+.idea/
+*.suo
+*.user
+*.vsidx
+*.ipch
