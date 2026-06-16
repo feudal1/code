@@ -1,3 +1,4 @@
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -58,6 +59,7 @@ namespace tools
                 {
                     "缩略图",
                     "零件号",
+                    "数量",
                     "规格尺寸",
                     "展开尺寸",
                     "表面积",
@@ -70,12 +72,13 @@ namespace tools
                 ISheet sheet = wb.CreateSheet("出图尺寸BOM");
                 sheet.SetColumnWidth(0, 16 * 256);
                 sheet.SetColumnWidth(1, 36 * 256);
-                sheet.SetColumnWidth(2, 16 * 256);
+                sheet.SetColumnWidth(2, 8 * 256);
                 sheet.SetColumnWidth(3, 16 * 256);
-                sheet.SetColumnWidth(4, 10 * 256);
-                sheet.SetColumnWidth(5, 12 * 256);
-                sheet.SetColumnWidth(6, 20 * 256);
-                sheet.SetColumnWidth(7, 12 * 256);
+                sheet.SetColumnWidth(4, 16 * 256);
+                sheet.SetColumnWidth(5, 10 * 256);
+                sheet.SetColumnWidth(6, 12 * 256);
+                sheet.SetColumnWidth(7, 20 * 256);
+                sheet.SetColumnWidth(8, 12 * 256);
 
                 ICellStyle centered = wb.CreateCellStyle();
                 centered.Alignment = HorizontalAlignment.Center;
@@ -97,12 +100,13 @@ namespace tools
                 {
                     IRow dataRow = sheet.CreateRow(excelRow0);
                     SetCell(dataRow, 1, row.PartName, centered);
-                    SetCell(dataRow, 2, row.SpecDimension, centered);
-                    SetCell(dataRow, 3, row.UnfoldedDimension, centered);
-                    SetCell(dataRow, 4, row.SurfaceArea?.ToString() ?? "", centered);
-                    SetCell(dataRow, 5, row.Category, centered);
-                    SetCell(dataRow, 6, row.CreatedAt, centered);
-                    SetCell(dataRow, 7, row.Source, centered);
+                    SetCell(dataRow, 2, row.Quantity.ToString(CultureInfo.InvariantCulture), centered);
+                    SetCell(dataRow, 3, row.SpecDimension, centered);
+                    SetCell(dataRow, 4, row.UnfoldedDimension, centered);
+                    SetCell(dataRow, 5, row.SurfaceArea?.ToString() ?? "", centered);
+                    SetCell(dataRow, 6, row.Category, centered);
+                    SetCell(dataRow, 7, row.CreatedAt, centered);
+                    SetCell(dataRow, 8, row.Source, centered);
 
                     if (row.ThumbnailPng != null && row.ThumbnailPng.Length > 0
                         && TryEmbedPngBytes(wb, drawing, dataRow, thumbCol0: 0, excelRow0, row.ThumbnailPng))

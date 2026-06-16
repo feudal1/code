@@ -58,18 +58,18 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            bool useMotherOutput = PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot;
+            bool useAssemblyOutput = PartDrawingExportOutputScope.UseAssemblyOutputRoot;
             string? sharedOutputBase = null;
             string sharedOutputRootName = "钣金";
 
-            if (useMotherOutput)
+            if (useAssemblyOutput)
             {
                 // 零件出图状态页批量：落在当前执行命令的已保存装配体目录。
-                sharedOutputBase = TryGetMotherAssemblyFolderPath(swModel);
+                sharedOutputBase = TryGetAssemblyFolderPath(swModel);
                 if (string.IsNullOrEmpty(sharedOutputBase))
                 {
                     swApp.SendMsgToUser(
-                        "无法定位母装配体目录：请在已保存的装配体上执行批量导出展开。终止批量导出展开。");
+                        "无法定位装配体目录：请在已保存的装配体上执行批量导出展开。终止批量导出展开。");
                     return;
                 }
 
@@ -95,7 +95,7 @@ using SolidWorksAddinStudy.Services;
                     long fixMs = 0;
                     var dwgSw = Stopwatch.StartNew();
                     int exported;
-                    if (useMotherOutput)
+                    if (useAssemblyOutput)
                     {
                         exported = exportdwg2_body.run(model, sharedOutputRootName, sharedOutputBase);
                     }
@@ -185,13 +185,13 @@ using SolidWorksAddinStudy.Services;
             string partBaseName = Path.GetFileNameWithoutExtension(partPath);
             string? outputBaseOverride = Path.GetDirectoryName(asmPath);
             string baseDirForNaming = outputBaseOverride ?? string.Empty;
-            if (PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot)
+            if (PartDrawingExportOutputScope.UseAssemblyOutputRoot)
             {
-                string? motherAsmDir = TryGetMotherAssemblyFolderPath(asmModel);
-                if (!string.IsNullOrEmpty(motherAsmDir))
+                string? assemblyDir = TryGetAssemblyFolderPath(asmModel);
+                if (!string.IsNullOrEmpty(assemblyDir))
                 {
-                    baseDirForNaming = motherAsmDir;
-                    outputBaseOverride = motherAsmDir;
+                    baseDirForNaming = assemblyDir;
+                    outputBaseOverride = assemblyDir;
                 }
             }
 
@@ -295,13 +295,13 @@ using SolidWorksAddinStudy.Services;
             string modelDirectory = Path.GetDirectoryName(modelPath) ?? string.Empty;
             string baseDirForNaming = modelDirectory;
             string? outputBaseOverride = null;
-            if (PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot)
+            if (PartDrawingExportOutputScope.UseAssemblyOutputRoot)
             {
-                string? motherAsmDir = TryGetMotherAssemblyFolderPath(swModel);
-                if (!string.IsNullOrEmpty(motherAsmDir))
+                string? assemblyDir = TryGetAssemblyFolderPath(swModel);
+                if (!string.IsNullOrEmpty(assemblyDir))
                 {
-                    baseDirForNaming = motherAsmDir;
-                    outputBaseOverride = motherAsmDir;
+                    baseDirForNaming = assemblyDir;
+                    outputBaseOverride = assemblyDir;
                 }
             }
 
@@ -314,20 +314,20 @@ using SolidWorksAddinStudy.Services;
 
             if (exportedCount <= 0)
             {
-                if (PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot && outputBaseOverride == null)
+                if (PartDrawingExportOutputScope.UseAssemblyOutputRoot && outputBaseOverride == null)
                 {
                     swApp.SendMsgToUser(
-                        "未绑定母装配体。展开 DWG 的输出根为当前零件所在目录，但本次未成功导出任何实体（请查看输出窗口或确认钣金展开）。");
+                        "未绑定装配体。展开 DWG 的输出根为当前零件所在目录，但本次未成功导出任何实体（请查看输出窗口或确认钣金展开）。");
                 }
 
                 return;
             }
 
             string? motherAsmNote = null;
-            if (PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot && outputBaseOverride == null)
+            if (PartDrawingExportOutputScope.UseAssemblyOutputRoot && outputBaseOverride == null)
             {
                 motherAsmNote =
-                    $"未绑定母装配体（请在零件出图状态页对已保存装配体执行批量导出）。本次已导出到当前零件目录下的「{outputRootName}\\…」路径。";
+                    $"未绑定装配体（请在零件出图状态页对已保存装配体执行批量导出）。本次已导出到当前零件目录下的「{outputRootName}\\…」路径。";
             }
 
             if (!TryCopyFilePathsToClipboard(exportdwg2_body.LastExportedPaths, out string? clipboardError))
@@ -377,22 +377,22 @@ using SolidWorksAddinStudy.Services;
     }
 
     /// <summary>
-    /// 工程图转 DWG 的输出根：零件出图状态流程下优先母装配体目录；否则为引用模型（零件）已保存路径所在目录。
+    /// 工程图转 DWG 的输出根：零件出图状态流程下优先装配体目录；否则为引用模型（零件）已保存路径所在目录。
     /// 引用模型未保存时返回 null，沿用工程图文件所在目录。
     /// </summary>
-    /// <param name="noMotherAssembly">出图状态流程下未解析到母装配体时为 true，供 UI 提示用户。</param>
-    private static string? ResolveDrawingDwgOutputRootDirectoryOverride(ModelDoc2 drawingModel, out bool noMotherAssembly)
+    /// <param name="noScopedAssembly">出图状态流程下未解析到装配体时为 true，供 UI 提示用户。</param>
+    private static string? ResolveDrawingDwgOutputRootDirectoryOverride(ModelDoc2 drawingModel, out bool noScopedAssembly)
     {
-        noMotherAssembly = false;
-        if (PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot)
+        noScopedAssembly = false;
+        if (PartDrawingExportOutputScope.UseAssemblyOutputRoot)
         {
-            string? mother = TryGetMotherAssemblyFolderPath(drawingModel);
-            if (!string.IsNullOrEmpty(mother))
+            string? assemblyOutputDir = TryGetAssemblyFolderPath(drawingModel);
+            if (!string.IsNullOrEmpty(assemblyOutputDir))
             {
-                return mother;
+                return assemblyOutputDir;
             }
 
-            noMotherAssembly = true;
+            noScopedAssembly = true;
         }
 
         if (drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refDoc))
@@ -423,11 +423,11 @@ using SolidWorksAddinStudy.Services;
         return message + "\n\n" + reminder;
     }
 
-    /// <summary>母装配体所在目录：零件出图状态作用域内绑定的装配体 → 工作项目绑定 → <paramref name="activeDoc"/> 为已保存装配体。</summary>
-    private static string? TryGetMotherAssemblyFolderPath(ModelDoc2? activeDoc)
+    /// <summary>装配体所在目录：零件出图状态作用域内绑定的装配体 → 工作项目绑定 → <paramref name="activeDoc"/> 为已保存装配体。</summary>
+    private static string? TryGetAssemblyFolderPath(ModelDoc2? activeDoc)
     {
         var candidates = new List<string>();
-        MotherAssemblyContext.CollectMotherSideCandidateBaseDirectories(activeDoc, candidates);
+        AssemblyOutputContext.CollectAssemblySideCandidateBaseDirectories(activeDoc, candidates);
         foreach (string dir in candidates)
         {
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
@@ -472,16 +472,16 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
         
-            string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out bool noMotherAssembly);
+            string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out bool noScopedAssembly);
             string exportedDwgPath = drw2dwg.run(swModel, swApp, dwgRootOverride);
             if (!string.IsNullOrEmpty(exportedDwgPath) && File.Exists(exportedDwgPath))
             {
                 Console.WriteLine($"已导出 DWG:\n{exportedDwgPath}");
                 UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
-                if (PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot && noMotherAssembly)
+                if (PartDrawingExportOutputScope.UseAssemblyOutputRoot && noScopedAssembly)
                 {
                     swApp.SendMsgToUser(
-                        "未绑定母装配体（请在零件出图状态页对已保存装配体执行导出）。DWG 已导出到引用模型所在目录下的「钣金」相关子目录中。\n"
+                        "未绑定装配体（请在零件出图状态页对已保存装配体执行导出）。DWG 已导出到引用模型所在目录下的「钣金」相关子目录中。\n"
                         + exportedDwgPath);
                 }
             }
@@ -490,10 +490,10 @@ using SolidWorksAddinStudy.Services;
                      && File.Exists(existingDwgPath))
             {
                 UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
-                if (PartDrawingExportOutputScope.UseMotherAssemblyOutputRoot && noMotherAssembly)
+                if (PartDrawingExportOutputScope.UseAssemblyOutputRoot && noScopedAssembly)
                 {
                     swApp.SendMsgToUser(
-                        "未绑定母装配体。已使用引用模型所在目录下的已有 DWG。\n"
+                        "未绑定装配体。已使用引用模型所在目录下的已有 DWG。\n"
                         + existingDwgPath);
                 }
                 else
@@ -1090,6 +1090,104 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1065, "批量设材质SUS201", "将装配体 BOM 清单中全部子零件的材质设为 sus201", "asm_set_material_sus201", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void AsmSetAllPartMaterialSus201()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体");
+                return;
+            }
+
+            string assemblyPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
+            {
+                swApp.SendMsgToUser("请先保存装配体后再批量设置材质。");
+                return;
+            }
+
+            _cachedSus201MaterialDatabase = null;
+            int partsUpdated = 0;
+            int partsSkipped = 0;
+            int partsFailed = 0;
+
+            swApp.CommandInProgress = true;
+            try
+            {
+                Console.WriteLine("\n=== 装配体批量设材质 sus201（写回各零件）===");
+                asm2do.run(
+                    swApp,
+                    swModel,
+                    (model, app) =>
+                    {
+                        CommandCancelManager.ThrowIfCancellationRequested();
+                        if (IsPartMaterialAlreadySus201(model))
+                        {
+                            partsSkipped++;
+                            return 0;
+                        }
+
+                        if (!TrySetPartMaterialToSus201(app ?? swApp, model, out string? errorMessage))
+                        {
+                            partsFailed++;
+                            string partLabel = model.GetTitle() ?? Path.GetFileNameWithoutExtension(model.GetPathName() ?? "");
+                            Console.WriteLine($"设置材质失败: {partLabel} — {errorMessage ?? "未知错误"}");
+                            return 0;
+                        }
+
+                        int saveErrors = 0;
+                        int saveWarnings = 0;
+                        model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref saveErrors, ref saveWarnings);
+                        if (saveErrors != 0)
+                        {
+                            partsFailed++;
+                            string partLabel = model.GetTitle() ?? Path.GetFileNameWithoutExtension(model.GetPathName() ?? "");
+                            Console.WriteLine($"保存零件失败: {partLabel}，errors={saveErrors}, warnings={saveWarnings}");
+                            return 0;
+                        }
+
+                        partsUpdated++;
+                        return 1;
+                    },
+                    discardPartFileChangesOnClose: false);
+
+                swApp.SendMsgToUser(
+                    partsFailed > 0
+                        ? $"批量设材质完成：已更新 {partsUpdated} 个零件，跳过 {partsSkipped} 个（已是 sus201），{partsFailed} 个失败（见输出窗口）。"
+                        : $"批量设材质完成：已更新 {partsUpdated} 个零件，跳过 {partsSkipped} 个（已是 sus201）。");
+            }
+            finally
+            {
+                swApp.CommandInProgress = false;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"装配体批量设材质 sus201 失败：{ex.Message}");
+            swApp?.SendMsgToUser($"装配体批量设材质 sus201 失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1010, "检查K因子", "检查当前零件的K因子设置是否正确", "checkkfactor", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
     private void CheckKFactor()
     {
@@ -1291,7 +1389,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1033, "面上最短边线段", "选中面：取直线边≥20mm 中最短两边，沿边绘约10mm线段（边更短则全长）", "face_shortest_edge_rects", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1033, "面上最短边线段", "选中面：取直线边≥20mm 中最短两边，沿边绘约10mm线段（边更短则全长）", "face_shortest_edge_rects", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
     private void FaceShortestEdgeRectsOnSketch()
     {
         try
@@ -1525,7 +1623,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1045, "导出喷漆bom", "首行当前装配体名称；其下递归列出喷漆件：钣金非不锈钢默认纳入，装配体需向量库标注（标注后不展开子项）；未标注子装配体继续向下找；写表前自动在「(缩略图)」补充缺失PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1045, "导出喷漆bom", "首行当前装配体名称；其下递归列出喷漆件：钣金非不锈钢默认纳入，装配体需向量库标注（标注后不展开子项）；未标注子装配体继续向下找；输出「钣金\\装配体名_喷漆.xlsx」；写表前自动在「(缩略图)」补充缺失PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmHierarchicalBom()
     {
         try
@@ -1575,7 +1673,57 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1048, "导出BOM（多装配体层级合并）", "选中多个装配体：每段首行为该装配体名称，其下递归列出喷漆件（同1045：钣金非不锈钢默认纳入，装配体需标注且不展开子项，未标注子装配体向下找），合并为「母装配体名_层级合并.xlsx」", "export_bom_assembly_hierarchical_merged", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1063, "导出零件BOM（喷漆单位）", "与喷漆 BOM 同源逐项输出：喷漆装配体只出装配体一行（缩略图），不展开子零件；独立喷漆零件出该零件一行；尺寸为实体包围盒；钣金件（含不锈钢）、机加件、外购件默认纳入；输出「钣金\\装配体名_零件BOM.xlsx」", "export_bom_paint_unit_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void PaintUnitPartBom()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体，无法导出零件 BOM");
+                return;
+            }
+
+            if (string.IsNullOrEmpty(swModel.GetPathName()))
+            {
+                swApp.SendMsgToUser("装配体尚未保存，请先保存后再导出零件 BOM");
+                return;
+            }
+
+            Console.WriteLine("=== 开始导出零件 BOM（喷漆单位，1063）===");
+            int rc = asm2bom.run(swApp, swModel, "喷漆单位零件BOM").GetAwaiter().GetResult();
+            if (rc != 0)
+            {
+                swApp.SendMsgToUser("零件 BOM 导出未完成，请查看插件输出窗口中的错误信息");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"零件 BOM（喷漆单位）导出失败：{ex.Message}");
+            swApp?.SendMsgToUser($"零件 BOM 导出失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1048, "导出BOM（多装配体层级合并）", "选中多个装配体：每段首行为该装配体名称，其下递归列出喷漆件（同1045：钣金非不锈钢默认纳入，装配体需标注且不展开子项，未标注子装配体向下找），合并为「钣金\\装配体名_层级合并.xlsx」", "export_bom_assembly_hierarchical_merged", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmHierarchicalBomMerged()
     {
         try
@@ -1602,7 +1750,7 @@ using SolidWorksAddinStudy.Services;
 
             if (string.IsNullOrEmpty(swModel.GetPathName()))
             {
-                swApp.SendMsgToUser("母装配体尚未保存，请先保存后再导出");
+                swApp.SendMsgToUser("装配体尚未保存，请先保存后再导出");
                 return;
             }
 
@@ -1789,7 +1937,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "仅导出装配体 BOM 类别为「管件」的零件为 STEP（与管件 BOM 一致）", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "各管件导出单个 STEP，并生成 #BatchImportNestPart 导入 BOM（数量在 Excel C 列）", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmSquareTubeStep()
     {
        
@@ -1811,13 +1959,16 @@ using SolidWorksAddinStudy.Services;
                 swApp.SendMsgToUser("请先打开一个装配体文档");
                 return;
             }
-           
-            string? asmParentDir = Path.GetDirectoryName(swModel.GetPathName());
-            asm2do.run(swApp, swModel, (model, app) =>
+
+            PipeStepExportService.ExportOutcome outcome = PipeStepExportService.ExportFromAssembly(swApp, swModel);
+            if (!string.IsNullOrWhiteSpace(outcome.ImportBomExcelPath))
             {
-                CommandCancelManager.ThrowIfCancellationRequested();
-                return one2step.run(model, null, asmParentDir, app);
-            }, pipePartsOnly: true);
+                Debug.WriteLine($"管件导入 BOM：{outcome.ImportBomExcelPath}");
+            }
+            else if (!string.IsNullOrWhiteSpace(outcome.ImportBomError))
+            {
+                Debug.WriteLine($"管件导入 BOM 未生成：{outcome.ImportBomError}");
+            }
             
             Debug.WriteLine("方管件 STEP 导出完成");
         }
@@ -1831,6 +1982,58 @@ using SolidWorksAddinStudy.Services;
             swApp?.SendMsgToUser($"方管 STEP 导出失败：{ex.Message}");
         }
        
+    }
+
+    [SolidWorksAddinStudy.Command(1064, "导出管件装配体STEP", "隐藏装配体中非管件零件，将整个装配体导出为单个 STEP（输出在「方管」目录）", "export_pipe_assembly_step", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void ExportPipeAssemblyStep()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体");
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(swModel.GetPathName()))
+            {
+                swApp.SendMsgToUser("当前装配体尚未保存，请先保存装配体");
+                return;
+            }
+
+            int result = asm_pipe_assembly_step.run(swApp, swModel);
+            if (result == 0)
+            {
+                swApp.SendMsgToUser("管件装配体 STEP 导出失败，请查看插件输出窗口。");
+                return;
+            }
+
+            Debug.WriteLine("管件装配体 STEP 导出完成");
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"管件装配体 STEP 导出失败：{ex.Message}");
+            swApp?.SendMsgToUser($"管件装配体 STEP 导出失败：{ex.Message}");
+        }
     }
 
     [SolidWorksAddinStudy.Command(1052, "导出STEP（所选SLDPRT）", "选择多个 .sldprt 批量导出 STEP，输出到各零件所在目录下「{文件夹名}step」子文件夹", "export_step_selected_sldprt", 0, ShowOutputWindow = true)]
@@ -2110,7 +2313,7 @@ using SolidWorksAddinStudy.Services;
     }
 
     /// <summary>
-    /// 与 <see cref="AsmAllDrw2Dwg"/> 同源：按 BOM 零件路径打开同名 SLDDRW 并 <c>drw2dwg.run</c>；是否在母装配体侧落盘由是否处于 <see cref="PartDrawingExportOutputScope"/> 决定。
+    /// 与 <see cref="AsmAllDrw2Dwg"/> 同源：按 BOM 零件路径打开同名 SLDDRW 并 <c>drw2dwg.run</c>；是否在装配体侧落盘由是否处于 <see cref="PartDrawingExportOutputScope"/> 决定。
     /// </summary>
     private void RunAssemblyBomAllDrwToDwgCore(ModelDoc2 swModel)
     {
@@ -2188,7 +2391,7 @@ using SolidWorksAddinStudy.Services;
 
                 try
                 {
-                    // 与单文档「drw2dwg」一致：优先母装配体目录，否则引用模型（零件）已保存路径所在目录；勿固定用当前装配体文件夹，否则会与在零件侧导出路径不一致。
+                    // 与单文档「drw2dwg」一致：优先装配体目录，否则引用模型（零件）已保存路径所在目录；勿固定用当前装配体文件夹，否则会与在零件侧导出路径不一致。
                     string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(drwModel, out _);
                     drw2dwg.run(drwModel, swApp, dwgRootOverride);
                     successCount++;
@@ -2277,9 +2480,9 @@ using SolidWorksAddinStudy.Services;
     }
 
     /// <summary>
-    /// 零件出图状态流程：与 <see cref="AsmAllDrw2Dwg"/> 相同批量逻辑，且固定将 DWG 归集到母装配体侧（与 Electron「一键导出全部工程图」一致）。
+    /// 零件出图状态流程：与 <see cref="AsmAllDrw2Dwg"/> 相同批量逻辑，且固定将 DWG 归集到装配体侧（与 Electron「一键导出全部工程图」一致）。
     /// </summary>
-    [SolidWorksAddinStudy.Command(1043, "一键导出全部工程图（出图状态）", "按 BOM 批量打开同名 SLDDRW 转 DWG，输出落在母装配体侧钣金目录（与零件出图状态页一致）", "part_drawing_bulk_drw2dwg", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1043, "一键导出全部工程图（出图状态）", "按 BOM 批量打开同名 SLDDRW 转 DWG，输出落在装配体侧钣金目录（与零件出图状态页一致）", "part_drawing_bulk_drw2dwg", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void PartDrawingBulkDrw2Dwg()
     {
         try
@@ -3048,7 +3251,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1042, "BOM子装配体导出为SLDPRT", "与「导出BOM（装配体）」同源刷新清单（不写 Excel），将 BOM 中全部子装配体另存为零件到母装配体目录下「模型」文件夹", "export_bom_subassemblies_sldprt", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1042, "BOM子装配体导出为SLDPRT", "与「导出BOM（装配体）」同源刷新清单（不写 Excel），将 BOM 中全部子装配体另存为零件到装配体目录下「模型」文件夹", "export_bom_subassemblies_sldprt", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void ExportBomSubAssembliesToSldprtInModelsFolder()
     {
         try
@@ -3100,7 +3303,7 @@ using SolidWorksAddinStudy.Services;
             string? motherDir = Path.GetDirectoryName(motherAsmPath);
             if (string.IsNullOrEmpty(motherDir))
             {
-                swApp.SendMsgToUser("无法解析母装配体所在目录。");
+                swApp.SendMsgToUser("无法解析装配体所在目录。");
                 return;
             }
 
@@ -3259,7 +3462,7 @@ using SolidWorksAddinStudy.Services;
     /// <summary>
     /// 装配体出图流程：与 HTTP 桥 <c>refresh_part_drawing_status</c> 同源（<see cref="PartDrawingStatusService"/>），不依赖任务窗格。
     /// </summary>
-    [SolidWorksAddinStudy.Command(1028, "刷新模型", "刷新 BOM 出图状态、方管 STEP 判定并同步 AppData 流程 XML", "refresh_model_and_workflow", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false)]
+    [SolidWorksAddinStudy.Command(1028, "刷新模型", "刷新 BOM 出图状态、导出管件 STEP 与导入 BOM，并同步 AppData 流程 XML", "refresh_model_and_workflow", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false)]
     private void ToolbarRefreshPartDrawingStatus()
     {
         try
@@ -3612,8 +3815,8 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    /// <summary>在资源管理器中打开母装配体所在目录（原命令 1038；可由后续桥接等调用）。</summary>
-    public static void OpenMotherAssemblyFolderFromUi(SldWorks? swApp)
+    /// <summary>在资源管理器中打开装配体所在目录（原命令 1038；可由后续桥接等调用）。</summary>
+    public static void OpenAssemblyFolderFromUi(SldWorks? swApp)
     {
         try
         {
@@ -3624,11 +3827,11 @@ using SolidWorksAddinStudy.Services;
             }
 
             ModelDoc2? active = swApp.ActiveDoc as ModelDoc2;
-            string? folder = TryGetMotherAssemblyFolderPath(active);
+            string? folder = TryGetAssemblyFolderPath(active);
             if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
             {
                 swApp.SendMsgToUser(
-                    "无法定位母装配体文件夹：请打开已保存的装配体，或在零件出图状态页执行相关命令后再试。");
+                    "无法定位装配体文件夹：请打开已保存的装配体，或在零件出图状态页执行相关命令后再试。");
                 return;
             }
 
@@ -3637,11 +3840,11 @@ using SolidWorksAddinStudy.Services;
                 FileName = folder,
                 UseShellExecute = true
             });
-            Debug.WriteLine($"已打开母装配体文件夹: {folder}");
+            Debug.WriteLine($"已打开装配体文件夹: {folder}");
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"打开母装配体文件夹失败: {ex.Message}");
+            Debug.WriteLine($"打开装配体文件夹失败: {ex.Message}");
             swApp?.SendMsgToUser($"打开文件夹失败: {ex.Message}");
         }
     }
@@ -4140,6 +4343,167 @@ using SolidWorksAddinStudy.Services;
         }
 
         return true;
+    }
+
+    private const string Sus201MaterialName = "sus201";
+
+    private static readonly string[] Sus201MaterialNameCandidates =
+    {
+        Sus201MaterialName,
+        "SUS201",
+        "SUS 201",
+    };
+
+    private static string? _cachedSus201MaterialDatabase;
+
+    private static bool IsPartMaterialAlreadySus201(ModelDoc2 partDoc)
+    {
+        if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+        {
+            return false;
+        }
+
+        var part = (PartDoc)partDoc;
+        foreach (string configName in GetPartConfigurationNames(partDoc))
+        {
+            string materialName = part.GetMaterialPropertyName2(configName, out _) ?? string.Empty;
+            if (!IsSus201MaterialName(materialName))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsSus201MaterialName(string materialName)
+    {
+        if (string.IsNullOrWhiteSpace(materialName))
+        {
+            return false;
+        }
+
+        string normalized = materialName.Trim().Replace(" ", string.Empty);
+        return normalized.Equals("sus201", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TrySetPartMaterialToSus201(SldWorks swApp, ModelDoc2 partDoc, out string? errorMessage)
+    {
+        errorMessage = null;
+        if (swApp == null)
+        {
+            errorMessage = "SolidWorks 未初始化";
+            return false;
+        }
+
+        if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+        {
+            errorMessage = "不是零件文档";
+            return false;
+        }
+
+        var part = (PartDoc)partDoc;
+        string[] configNames = GetPartConfigurationNames(partDoc);
+        foreach (string configName in configNames)
+        {
+            if (!TryApplySus201Material(swApp, part, configName, out string? configError))
+            {
+                errorMessage = $"配置「{configName}」: {configError ?? "无法应用 sus201"}";
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string[] GetPartConfigurationNames(ModelDoc2 partDoc)
+    {
+        object[]? namesObj = partDoc.GetConfigurationNames() as object[];
+        if (namesObj == null || namesObj.Length == 0)
+        {
+            return new[] { "Default" };
+        }
+
+        return namesObj
+            .Select(static o => o?.ToString()?.Trim() ?? string.Empty)
+            .Where(static n => n.Length > 0)
+            .ToArray();
+    }
+
+    private static bool TryApplySus201Material(
+        SldWorks swApp,
+        PartDoc part,
+        string configName,
+        out string? errorMessage)
+    {
+        errorMessage = null;
+        var databasesToTry = BuildSus201MaterialDatabaseCandidates(swApp, part);
+
+        foreach (string materialName in Sus201MaterialNameCandidates)
+        {
+            foreach (string database in databasesToTry)
+            {
+                try
+                {
+                    part.SetMaterialPropertyName2(configName, database, materialName);
+                    string appliedName = part.GetMaterialPropertyName2(configName, out string appliedDb) ?? string.Empty;
+                    if (IsSus201MaterialName(appliedName))
+                    {
+                        if (!string.IsNullOrWhiteSpace(appliedDb))
+                        {
+                            _cachedSus201MaterialDatabase = appliedDb.Trim();
+                        }
+                        else if (!string.IsNullOrWhiteSpace(database))
+                        {
+                            _cachedSus201MaterialDatabase = database.Trim();
+                        }
+
+                        return true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine(
+                        $"SetMaterialPropertyName2 失败 config={configName} db={database} mat={materialName}: {ex.Message}");
+                }
+            }
+        }
+
+        errorMessage = "未在已注册材质库中找到 sus201，请确认材质库路径与材质名称。";
+        return false;
+    }
+
+    private static List<string> BuildSus201MaterialDatabaseCandidates(SldWorks swApp, PartDoc part)
+    {
+        var databases = new List<string>();
+
+        void AddDatabase(string? database)
+        {
+            string trimmed = database?.Trim() ?? string.Empty;
+            if (databases.Exists(d => string.Equals(d, trimmed, StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+
+            databases.Add(trimmed);
+        }
+
+        AddDatabase(_cachedSus201MaterialDatabase);
+        part.GetMaterialPropertyName2("Default", out string existingDb);
+        AddDatabase(existingDb);
+
+        object[]? registeredDbs = swApp.GetMaterialDatabases() as object[];
+        if (registeredDbs != null)
+        {
+            foreach (object dbObj in registeredDbs)
+            {
+                AddDatabase(dbObj?.ToString());
+            }
+        }
+
+        AddDatabase("solidworks materials.sldmat");
+        AddDatabase(string.Empty);
+        return databases;
     }
 
 

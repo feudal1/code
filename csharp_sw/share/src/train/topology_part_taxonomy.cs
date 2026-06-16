@@ -3,7 +3,7 @@ using System;
 namespace tools
 {
     /// <summary>
-    /// 拓扑零件两级分类：基础型材（方管/钣金件/机加件）与功能构件（支撑板/固定梁等）互不混用。
+    /// 拓扑零件两级分类：基础型材（方管/钣金件/机加件/其他/外购件）与功能构件（支撑板/固定梁等）互不混用。
     /// </summary>
     public static class TopologyPartTaxonomy
     {
@@ -12,7 +12,7 @@ namespace tools
         /// <summary>历史字段，读取时按值分流到基础型材或功能构件。</summary>
         public const string LegacyPartCategoryLabelKey = "零件类别";
 
-        public static readonly string[] StandardBaseProfiles = { "方管", "钣金件", "机加件" };
+        public static readonly string[] StandardBaseProfiles = { "方管", "钣金件", "机加件", "其他", "外购件" };
 
         public static bool IsBaseProfile(string? value)
         {
@@ -39,6 +39,17 @@ namespace tools
                 return true;
             }
 
+            if (string.Equals(v, "其他", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "其它", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (string.Equals(v, "外购件", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
             return false;
         }
 
@@ -55,9 +66,16 @@ namespace tools
                 return "钣金件";
             }
 
+            if (string.Equals(v, "其它", StringComparison.OrdinalIgnoreCase))
+            {
+                return "其他";
+            }
+
             if (string.Equals(v, "方管", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(v, "钣金件", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(v, "机加件", StringComparison.OrdinalIgnoreCase))
+                || string.Equals(v, "机加件", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "其他", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(v, "外购件", StringComparison.OrdinalIgnoreCase))
             {
                 return v;
             }
@@ -87,6 +105,18 @@ namespace tools
             if (c.Contains("机加"))
             {
                 return "机加件";
+            }
+
+            if (string.Equals(c, "其他", StringComparison.OrdinalIgnoreCase)
+                || c.Contains("其它"))
+            {
+                return "其他";
+            }
+
+            if (string.Equals(c, "外购件", StringComparison.OrdinalIgnoreCase)
+                || c.Contains("外购"))
+            {
+                return "外购件";
             }
 
             return null;

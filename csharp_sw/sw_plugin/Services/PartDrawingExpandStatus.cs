@@ -9,19 +9,19 @@ namespace SolidWorksAddinStudy.Services
 {
     /// <summary>
     /// 零件「展开」列：按与 <c>exportdwg</c> 相同的「钣金\{下料}」子目录检测是否已有展开 DWG（兼容旧「展开\{下料}」），
-    /// 并额外扫描 <see cref="MotherAssemblyContext.CollectMotherSideCandidateBaseDirectories"/> 所给出的母装配体侧目录（作用域绑定 / 工作项目 / 当前装配体提示）。
+    /// 并额外扫描 <see cref="AssemblyOutputContext.CollectAssemblySideCandidateBaseDirectories"/> 所给出的装配体侧目录（作用域绑定 / 工作项目 / 当前装配体提示）。
     /// </summary>
     public static class PartDrawingExpandStatus
     {
         /// <summary>
         /// 根据零件路径扫描磁盘，将 <see cref="PartStatusInfo.Expanded"/> 设为「已展开」或「未展开」。
         /// </summary>
-        /// <param name="assemblyParentDirectory">当前 BOM 所属装配体所在目录；与导出落在母装配体侧时一致，用于检测「{文件夹}钣金\下料」。</param>
-        /// <param name="assemblyHintForMotherCandidates">用于解析作用域母装配体 / 工作项目绑定等候选根目录；通常与当前 BOM 装配体相同。</param>
+        /// <param name="assemblyParentDirectory">当前 BOM 所属装配体所在目录；与导出落在装配体侧时一致，用于检测「{文件夹}钣金\下料」。</param>
+        /// <param name="assemblyHintForOutputCandidates">用于解析作用域装配体 / 工作项目绑定等候选根目录；通常与当前 BOM 装配体相同。</param>
         public static void ApplyFromFlattenDwgDisk(
             IReadOnlyList<PartStatusInfo> parts,
             string? assemblyParentDirectory = null,
-            ModelDoc2? assemblyHintForMotherCandidates = null)
+            ModelDoc2? assemblyHintForOutputCandidates = null)
         {
             if (parts == null || parts.Count == 0)
             {
@@ -41,11 +41,11 @@ namespace SolidWorksAddinStudy.Services
                     continue;
                 }
 
-                p.Expanded = DetectExpanded(p.PartPath, asmDir, assemblyHintForMotherCandidates) ? "已展开" : "未展开";
+                p.Expanded = DetectExpanded(p.PartPath, asmDir, assemblyHintForOutputCandidates) ? "已展开" : "未展开";
             }
         }
 
-        private static bool DetectExpanded(string partFullPath, string? assemblyParentDirectory, ModelDoc2? assemblyHintForMotherCandidates)
+        private static bool DetectExpanded(string partFullPath, string? assemblyParentDirectory, ModelDoc2? assemblyHintForOutputCandidates)
         {
             string path = (partFullPath ?? string.Empty).Trim();
             if (path.Length == 0)
@@ -68,7 +68,7 @@ namespace SolidWorksAddinStudy.Services
             var baseDirs = new List<string>();
             TryAddDistinctBaseDir(baseDirs, partDir);
             TryAddDistinctBaseDir(baseDirs, assemblyParentDirectory);
-            MotherAssemblyContext.CollectMotherSideCandidateBaseDirectories(assemblyHintForMotherCandidates, baseDirs);
+            AssemblyOutputContext.CollectAssemblySideCandidateBaseDirectories(assemblyHintForOutputCandidates, baseDirs);
 
             foreach (string d in baseDirs)
             {

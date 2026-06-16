@@ -111,7 +111,10 @@ namespace tools
                 string materialDb = string.Empty;
                 string materialName = partDoc.GetMaterialPropertyName(out materialDb) ?? string.Empty;
                 string normalized = materialName.ToLowerInvariant();
-                if (normalized.Contains("sus") || materialName.Contains("不锈钢"))
+                if (normalized.Contains("sus")
+                    || normalized.Contains("stainless")
+                    || normalized.Contains("aisi")
+                    || materialName.Contains("不锈钢"))
                 {
                     return (settings.SusThicknessPrefix ?? "sus") + thickness;
                 }

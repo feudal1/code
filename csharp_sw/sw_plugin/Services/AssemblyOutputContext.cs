@@ -8,10 +8,10 @@ using SolidWorks.Interop.swconst;
 namespace SolidWorksAddinStudy.Services
 {
     /// <summary>
-    /// 零件出图状态流程下的一次性「母装配体」：由 <see cref="PartDrawingExportOutputScope"/> 进入时绑定，
+    /// 零件出图状态流程下的一次性装配体绑定：由 <see cref="PartDrawingExportOutputScope"/> 进入时绑定，
     /// 离开作用域即清除；不再经 <c>asm2bom.run</c> 写入会话缓存。
     /// </summary>
-    public static class MotherAssemblyContext
+    public static class AssemblyOutputContext
     {
         private static readonly object Sync = new object();
 
@@ -19,15 +19,15 @@ namespace SolidWorksAddinStudy.Services
         private static int _scopeNestDepth;
 
         [ThreadStatic]
-        private static string? _scopedMotherAssemblyFullPath;
+        private static string? _scopedAssemblyFullPath;
 
         /// <summary>当前作用域内绑定的已保存装配体完整路径；无作用域时为空。</summary>
-        public static string ScopedMotherAssemblyFullPath
+        public static string ScopedAssemblyFullPath
         {
-            get => _scopedMotherAssemblyFullPath?.Trim() ?? string.Empty;
+            get => _scopedAssemblyFullPath?.Trim() ?? string.Empty;
         }
 
-        /// <summary>进入母装配体作用域；<paramref name="assemblyFullPath"/> 为已保存 .sldasm 时写入，嵌套调用仅在尚未绑定时写入。</summary>
+        /// <summary>进入装配体作用域；<paramref name="assemblyFullPath"/> 为已保存 .sldasm 时写入，嵌套调用仅在尚未绑定时写入。</summary>
         public static IDisposable EnterScope(string? assemblyFullPath)
         {
             _scopeNestDepth++;
@@ -35,7 +35,7 @@ namespace SolidWorksAddinStudy.Services
             return new ScopeDisposable();
         }
 
-        /// <summary>从已保存装配体模型绑定母装配体路径。</summary>
+        /// <summary>从已保存装配体模型绑定装配体路径。</summary>
         public static IDisposable EnterScope(ModelDoc2? assemblyModel)
         {
             if (assemblyModel != null && assemblyModel.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
@@ -47,9 +47,9 @@ namespace SolidWorksAddinStudy.Services
         }
 
         /// <summary>若存在有效的作用域记录则返回其所在目录，否则返回 null。</summary>
-        public static string? TryGetScopedMotherAssemblyDirectory()
+        public static string? TryGetScopedAssemblyDirectory()
         {
-            string p = ScopedMotherAssemblyFullPath;
+            string p = ScopedAssemblyFullPath;
             if (string.IsNullOrEmpty(p) || !File.Exists(p))
             {
                 return null;
@@ -60,10 +60,10 @@ namespace SolidWorksAddinStudy.Services
         }
 
         /// <summary>
-        /// 追加可能存放「母装配体侧」产出（如展开 DWG）的基目录：
-        /// 作用域内母装配体 → 工作项目绑定装配体 → <paramref name="hintAssembly"/> 为已保存装配体则取其目录。
+        /// 追加可能存放装配体侧产出（如展开 DWG）的基目录：
+        /// 作用域内装配体 → 工作项目绑定装配体 → <paramref name="hintAssembly"/> 为已保存装配体则取其目录。
         /// </summary>
-        public static void CollectMotherSideCandidateBaseDirectories(ModelDoc2? hintAssembly, IList<string> destination)
+        public static void CollectAssemblySideCandidateBaseDirectories(ModelDoc2? hintAssembly, IList<string> destination)
         {
             if (destination == null)
             {
@@ -89,7 +89,7 @@ namespace SolidWorksAddinStudy.Services
                 destination.Add(t);
             }
 
-            tryAdd(TryGetScopedMotherAssemblyDirectory());
+            tryAdd(TryGetScopedAssemblyDirectory());
 
             string bound = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? string.Empty;
             if (!string.IsNullOrEmpty(bound)
@@ -111,7 +111,7 @@ namespace SolidWorksAddinStudy.Services
 
         private static void TryBindScopedAssemblyPath(string? path)
         {
-            if (!string.IsNullOrEmpty(_scopedMotherAssemblyFullPath))
+            if (!string.IsNullOrEmpty(_scopedAssemblyFullPath))
             {
                 return;
             }
@@ -126,10 +126,10 @@ namespace SolidWorksAddinStudy.Services
 
             lock (Sync)
             {
-                if (string.IsNullOrEmpty(_scopedMotherAssemblyFullPath))
+                if (string.IsNullOrEmpty(_scopedAssemblyFullPath))
                 {
-                    _scopedMotherAssemblyFullPath = p;
-                    Debug.WriteLine($"[MotherAssembly] 作用域已绑定: {p}");
+                    _scopedAssemblyFullPath = p;
+                    Debug.WriteLine($"[AssemblyOutput] 作用域已绑定: {p}");
                 }
             }
         }
@@ -145,7 +145,7 @@ namespace SolidWorksAddinStudy.Services
 
                 if (_scopeNestDepth == 0)
                 {
-                    _scopedMotherAssemblyFullPath = null;
+                    _scopedAssemblyFullPath = null;
                 }
             }
         }

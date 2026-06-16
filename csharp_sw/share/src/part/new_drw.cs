@@ -48,6 +48,7 @@ namespace tools
                              swApp, existingDrawing, appendAbortHint: false);
                      }
 
+                     FixPanelBendDimIfNeeded(swApp, existingDrawing);
                      ReportPanelBendDimCheck(swApp, existingDrawing);
                      PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw");
                      return;
@@ -153,6 +154,7 @@ namespace tools
                     0, false);
            swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
               Console.WriteLine("swDxfVersion:R2000");
+              FixPanelBendDimIfNeeded(swApp, swModel);
                swModel.EditRebuild3();
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");
@@ -167,6 +169,20 @@ namespace tools
             {
                 Console.WriteLine($"发生错误：{ex.Message}");
                 Console.WriteLine("提示：请确保 SolidWorks 正在运行。");
+            }
+        }
+
+        static void FixPanelBendDimIfNeeded(SldWorks swApp, ModelDoc2? drawingModel)
+        {
+            if (drawingModel == null)
+            {
+                return;
+            }
+
+            int flipped = panel_bend_dim_check.TryFixPanelBendShangByFlippingViews(swApp, drawingModel);
+            if (flipped > 0)
+            {
+                Console.WriteLine($"面板折弯含「上」：已自动翻转 {flipped} 个工程图视图");
             }
         }
 

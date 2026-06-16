@@ -210,12 +210,13 @@ public class one2step
         SaveStepFile(swModel, outputPath, swApp);
 
     /// <summary>
-    /// 导出前将系统选项 STEP 版本设为 AP214（swStepAP）、启用导出外观（swStepExportAppearances），导出后恢复原值。
+    /// 导出前将系统选项 STEP 版本设为 AP214（swStepAP）、启用导出外观（swStepExportAppearances）、关闭配置数据导出（避免配置名拼入 STEP 节点名），导出后恢复原值。
     /// </summary>
     private static int SaveStepFile(ModelDoc2 swModel, string outputPath, SldWorks? swApp)
     {
         bool stepApApplied = TryApplyStepAp214ExportPreference(swApp, out int previousStepAp);
         bool appearancesApplied = TryApplyStepExportAppearancesPreference(swApp, out bool previousExportAppearances);
+        bool configurationDataApplied = TryApplyStepExportConfigurationDataPreference(swApp, out bool previousExportConfigurationData);
         try
         {
             return swModel.SaveAs3(outputPath, 0, 2);
@@ -224,6 +225,7 @@ public class one2step
         {
             TryRestoreStepApPreference(swApp, previousStepAp, stepApApplied);
             TryRestoreStepExportAppearancesPreference(swApp, previousExportAppearances, appearancesApplied);
+            TryRestoreStepExportConfigurationDataPreference(swApp, previousExportConfigurationData, configurationDataApplied);
         }
     }
 
@@ -300,6 +302,44 @@ public class one2step
         catch (Exception ex)
         {
             Console.WriteLine($"恢复 STEP 导出外观选项失败：{ex.Message}");
+        }
+    }
+
+    private static bool TryApplyStepExportConfigurationDataPreference(SldWorks? swApp, out bool previousExportConfigurationData)
+    {
+        previousExportConfigurationData = false;
+        if (swApp == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            previousExportConfigurationData = swApp.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swStepExportConfigurationData);
+            swApp.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swStepExportConfigurationData, false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"设置 STEP 不导出配置数据选项失败：{ex.Message}");
+            return false;
+        }
+    }
+
+    private static void TryRestoreStepExportConfigurationDataPreference(SldWorks? swApp, bool previousExportConfigurationData, bool wasApplied)
+    {
+        if (!wasApplied || swApp == null)
+        {
+            return;
+        }
+
+        try
+        {
+            swApp.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swStepExportConfigurationData, previousExportConfigurationData);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"恢复 STEP 配置数据导出选项失败：{ex.Message}");
         }
     }
 
