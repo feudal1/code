@@ -77,6 +77,18 @@ namespace SolidWorksAddinStudy.Services
                     return outcome;
                 }
 
+                var pipeStepSw = Stopwatch.StartNew();
+                PipeStepExportService.ExportOutcome pipeStepOutcome =
+                    PipeStepExportService.ExportFromAssembly(swApp, assemblyModel);
+                pipeStepSw.Stop();
+                PerfTimingLog.WriteRow(
+                    "refresh_pipe_step_export",
+                    totalMs: pipeStepSw.ElapsedMilliseconds,
+                    exported: pipeStepOutcome.StepPartCount,
+                    note: string.IsNullOrWhiteSpace(pipeStepOutcome.ImportBomExcelPath)
+                        ? "PipeStepExportService"
+                        : $"PipeStepExportService excel={pipeStepOutcome.ImportBomExcelPath}");
+
                 var partInfoList = new List<PartStatusInfo>(rows.Count);
 
                 foreach (TaskPaneBomPartRow r in rows)
@@ -127,6 +139,7 @@ namespace SolidWorksAddinStudy.Services
 
                 PartStatusProjectStore.SaveSnapshot(assemblyPath, partInfoList);
                 PartDrawingStatusPublisher.WriteLatest(assemblyPath, partInfoList);
+                AssemblyRefreshRecordRecorder.TryRecordFirstRefresh(swApp, assemblyModel, assemblyPath);
 
                 outcome.Ok = true;
                 outcome.AssemblyPath = assemblyPath;

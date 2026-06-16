@@ -93,10 +93,10 @@ namespace SolidWorksAddinStudy
         public JObject? Arguments { get; set; }
 
         /// <summary>
-        /// 为 true 时 <c>exportdwg</c> / <c>drw2dwg</c> / <c>asm2export</c> / <c>asm_all_drw2dwg</c> / <c>part_drawing_bulk_drw2dwg</c> 等将 DWG 落在母装配体侧（零件出图状态页批量操作；<c>part_drawing_bulk_drw2dwg</c> 命令本身已内置母装配体侧输出）。
+        /// 为 true 时 <c>exportdwg</c> / <c>drw2dwg</c> / <c>asm2export</c> / <c>asm_all_drw2dwg</c> / <c>part_drawing_bulk_drw2dwg</c> 等将 DWG 落在装配体侧（零件出图状态页批量操作；<c>part_drawing_bulk_drw2dwg</c> 命令本身已内置装配体侧输出）。
         /// </summary>
-        [JsonProperty("useMotherAssemblyDwgOutput")]
-        public bool UseMotherAssemblyDwgOutput { get; set; }
+        [JsonProperty("useAssemblyDwgOutput")]
+        public bool UseAssemblyDwgOutput { get; set; }
 
         /// <summary><c>read_part_drawing_dimensions</c>：返回条数上限（默认 500，最大 5000）。</summary>
         [JsonProperty("limit")]
@@ -113,6 +113,18 @@ namespace SolidWorksAddinStudy
         /// <summary><c>export_part_drawing_dimensions_bom_excel</c>：输出 .xlsx 完整路径。</summary>
         [JsonProperty("excelPath")]
         public string ExcelPath { get; set; } = "";
+
+        /// <summary><c>export_assembly_refresh_records_excel</c>：输出 .xlsx 完整路径（与 excelPath 同义）。</summary>
+        [JsonProperty("assemblyRefreshRecordExcelPath")]
+        public string AssemblyRefreshRecordExcelPath { get; set; } = "";
+
+        /// <summary><c>update_part_drawing_dimension_quantity</c>：出图尺寸记录 id。</summary>
+        [JsonProperty("recordId")]
+        public long? RecordId { get; set; }
+
+        /// <summary><c>update_part_drawing_dimension_quantity</c>：数量（至少 1）。</summary>
+        [JsonProperty("quantity")]
+        public int? Quantity { get; set; }
     }
 
     internal sealed class BridgeResponse
@@ -264,6 +276,14 @@ namespace SolidWorksAddinStudy
         /// <summary><c>export_part_drawing_dimensions_bom_excel</c>：已写入的 Excel 路径。</summary>
         [JsonProperty("partDrawingDimensionExportPath", NullValueHandling = NullValueHandling.Ignore)]
         public string? PartDrawingDimensionExportPath { get; set; }
+
+        /// <summary><c>export_assembly_refresh_records_excel</c>：已写入的 Excel 路径。</summary>
+        [JsonProperty("assemblyRefreshRecordExportPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? AssemblyRefreshRecordExportPath { get; set; }
+
+        /// <summary><c>read/export_assembly_refresh_records</c>：SQLite 路径。</summary>
+        [JsonProperty("assemblyRefreshRecordDbPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? AssemblyRefreshRecordDbPath { get; set; }
 
         [JsonProperty("tools", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeMcpToolInfo>? Tools { get; set; }
@@ -472,6 +492,9 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("createdAt")]
         public string CreatedAt { get; set; } = "";
+
+        [JsonProperty("quantity")]
+        public int Quantity { get; set; } = 1;
     }
 
     internal sealed class BridgeTopologyPartCategoryRow
@@ -745,6 +768,16 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "export_part_drawing_dimensions_bom_excel", StringComparison.OrdinalIgnoreCase))
             {
                 return ExportPartDrawingDimensionsBomExcelBridge(request);
+            }
+
+            if (string.Equals(rawAction, "update_part_drawing_dimension_quantity", StringComparison.OrdinalIgnoreCase))
+            {
+                return UpdatePartDrawingDimensionQuantityBridge(request);
+            }
+
+            if (string.Equals(rawAction, "export_assembly_refresh_records_excel", StringComparison.OrdinalIgnoreCase))
+            {
+                return ExportAssemblyRefreshRecordsExcelBridge(request);
             }
 
             return RunOnMainThread(() => HandleBridgeRequestCore(request));
@@ -1614,6 +1647,7 @@ namespace SolidWorksAddinStudy
                     SurfaceArea = r.SurfaceArea,
                     Source = r.Source ?? "",
                     CreatedAt = r.CreatedAt ?? "",
+                    Quantity = r.Quantity < 1 ? 1 : r.Quantity,
                 })
                 .ToList();
 
@@ -1622,6 +1656,30 @@ namespace SolidWorksAddinStudy
                 Success = true,
                 Message = rows.Count > 0 ? $"共 {rows.Count} 条" : "尚无出图尺寸记录",
                 PartDrawingDimensionRows = rows,
+                PartDrawingDimensionDbPath = PartDrawingDimensionDatabase.DefaultDbPath,
+            };
+        }
+
+        private static BridgeResponse UpdatePartDrawingDimensionQuantityBridge(BridgeRequest? request)
+        {
+            long id = request?.RecordId ?? 0;
+            if (id <= 0)
+            {
+                return BridgeResponse.Fail("recordId 无效");
+            }
+
+            int quantity = request?.Quantity ?? 1;
+            var db = new PartDrawingDimensionDatabase();
+            if (!db.UpdateQuantity(id, quantity))
+            {
+                return BridgeResponse.Fail($"未找到 id={id} 的出图尺寸记录");
+            }
+
+            int safeQty = quantity < 1 ? 1 : quantity;
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已更新 #{id} 数量为 {safeQty}",
                 PartDrawingDimensionDbPath = PartDrawingDimensionDatabase.DefaultDbPath,
             };
         }
@@ -1662,6 +1720,45 @@ namespace SolidWorksAddinStudy
                 Message = $"已导出 BOM Excel：{normalized}",
                 PartDrawingDimensionExportPath = normalized,
                 PartDrawingDimensionDbPath = PartDrawingDimensionDatabase.DefaultDbPath,
+            };
+        }
+
+        private static BridgeResponse ExportAssemblyRefreshRecordsExcelBridge(BridgeRequest? request)
+        {
+            string excelPath = (request?.ExcelPath ?? request?.AssemblyRefreshRecordExcelPath ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(excelPath))
+            {
+                return BridgeResponse.Fail("excelPath 不能为空");
+            }
+
+            int limit = 5000;
+            if (request != null && request.Limit.HasValue)
+            {
+                limit = request.Limit.Value;
+            }
+
+            string search = (request?.Search ?? request?.Query ?? string.Empty).Trim();
+            if (!AssemblyRefreshRecordExcelExporter.TryExportExcel(
+                    excelPath,
+                    out string? failureReason,
+                    dbPath: null,
+                    search: search,
+                    limit: limit))
+            {
+                return BridgeResponse.Fail(failureReason ?? "导出 Excel 失败");
+            }
+
+            string normalized = Path.GetFullPath(
+                string.Equals(Path.GetExtension(excelPath), ".xlsx", StringComparison.OrdinalIgnoreCase)
+                    ? excelPath
+                    : Path.ChangeExtension(excelPath, ".xlsx"));
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已导出装配体刷新记录 Excel：{normalized}",
+                AssemblyRefreshRecordExportPath = normalized,
+                AssemblyRefreshRecordDbPath = AssemblyRefreshRecordDatabase.DefaultDbPath,
             };
         }
 
@@ -2007,7 +2104,7 @@ namespace SolidWorksAddinStudy
             return string.IsNullOrEmpty(path) || !File.Exists(path) ? null : path;
         }
 
-        private bool ExecuteCommandWithOptionalMotherAssemblyOutput(BridgeRequest request, string commandName)
+        private bool ExecuteCommandWithOptionalAssemblyOutput(BridgeRequest request, string commandName)
         {
             string? templateId = request?.TemplateId?.Trim();
             if (string.IsNullOrWhiteSpace(templateId))
@@ -2019,7 +2116,7 @@ namespace SolidWorksAddinStudy
                 MateAnnotationPublisher.TrySelectTemplate(templateId, out _);
             }
 
-            if (request.UseMotherAssemblyDwgOutput)
+            if (request.UseAssemblyDwgOutput)
             {
                 using (PartDrawingExportOutputScope.Enter(TryGetActiveSavedAssemblyFullPath()))
                 using (MateAnnotationTemplateScope.Enter(templateId))
@@ -2034,7 +2131,7 @@ namespace SolidWorksAddinStudy
             }
         }
 
-        private bool TryExecuteCommandByIdWithOptionalMotherAssemblyOutput(
+        private bool TryExecuteCommandByIdWithOptionalAssemblyOutput(
             BridgeRequest request,
             int commandId,
             out string errorMessage)
@@ -2049,7 +2146,7 @@ namespace SolidWorksAddinStudy
                 MateAnnotationPublisher.TrySelectTemplate(templateId, out _);
             }
 
-            if (request.UseMotherAssemblyDwgOutput)
+            if (request.UseAssemblyDwgOutput)
             {
                 using (PartDrawingExportOutputScope.Enter(TryGetActiveSavedAssemblyFullPath()))
                 using (MateAnnotationTemplateScope.Enter(templateId))
@@ -2102,7 +2199,7 @@ namespace SolidWorksAddinStudy
                         PartDrawingStatusPublisher.ConsumePendingDwgExportPartNameHints();
                     }
 
-                    bool ok = ExecuteCommandWithOptionalMotherAssemblyOutput(request, cmdLine);
+                    bool ok = ExecuteCommandWithOptionalAssemblyOutput(request, cmdLine);
                     if (!ok)
                     {
                         return BridgeResponse.Fail($"未找到命令: {request.CommandName}");
@@ -2212,6 +2309,10 @@ namespace SolidWorksAddinStudy
                     return ReadPartDrawingDimensionsBridge(request);
                 case "export_part_drawing_dimensions_bom_excel":
                     return ExportPartDrawingDimensionsBomExcelBridge(request);
+                case "update_part_drawing_dimension_quantity":
+                    return UpdatePartDrawingDimensionQuantityBridge(request);
+                case "export_assembly_refresh_records_excel":
+                    return ExportAssemblyRefreshRecordsExcelBridge(request);
                 case "select_part_drawing_row":
                     return SelectPartDrawingRowBridge(request);
                 case "list_tools":
@@ -2354,6 +2455,16 @@ namespace SolidWorksAddinStudy
                 return ExportPartDrawingDimensionsBomExcelBridge(request);
             }
 
+            if (string.Equals(actionName, "update_part_drawing_dimension_quantity", StringComparison.OrdinalIgnoreCase))
+            {
+                return UpdatePartDrawingDimensionQuantityBridge(request);
+            }
+
+            if (string.Equals(actionName, "export_assembly_refresh_records_excel", StringComparison.OrdinalIgnoreCase))
+            {
+                return ExportAssemblyRefreshRecordsExcelBridge(request);
+            }
+
             if (string.Equals(actionName, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase))
             {
                 string pn = (request.Argument ?? request.PartName ?? string.Empty).Trim();
@@ -2382,7 +2493,7 @@ namespace SolidWorksAddinStudy
                 PartDrawingStatusPublisher.ConsumePendingDwgExportPartNameHints();
             }
 
-            bool commandOk = ExecuteCommandWithOptionalMotherAssemblyOutput(request, actionName);
+            bool commandOk = ExecuteCommandWithOptionalAssemblyOutput(request, actionName);
             if (commandOk)
             {
                 BridgeResponse okResp = BridgeResponse.Ok($"已执行命令: {actionName}");
@@ -2485,12 +2596,12 @@ namespace SolidWorksAddinStudy
                 new BridgeActionInfo
                 {
                     Name = "refresh_part_drawing_status",
-                    Description = "从当前装配体 BOM 刷新零件出图状态，并同步钣金/管件流程（方管按 STEP）"
+                    Description = "从当前装配体 BOM 刷新零件出图状态，自动导出管件 STEP（按 BOM 数量），并同步钣金/管件流程"
                 },
                 new BridgeActionInfo
                 {
                     Name = "refresh_model_and_workflow",
-                    Description = "与 refresh_part_drawing_status 相同：刷新出图状态并写流程 work_projects.xml"
+                    Description = "与 refresh_part_drawing_status 相同：刷新出图、导出管件 STEP 并写流程 work_projects.xml"
                 },
                 new BridgeActionInfo
                 {
@@ -2746,14 +2857,14 @@ namespace SolidWorksAddinStudy
                 new BridgeMcpToolInfo
                 {
                     Name = "refresh_part_drawing_status",
-                    Description = "从当前装配体 BOM 刷新零件出图状态，并同步钣金/管件流程（方管按 STEP 文件）",
+                    Description = "从当前装配体 BOM 刷新零件出图状态，自动导出管件 STEP（按 BOM 数量），并同步钣金/管件流程",
                     InputSchema = McpNoArgsSchema("")
                 });
             tools.Add(
                 new BridgeMcpToolInfo
                 {
                     Name = "refresh_model_and_workflow",
-                    Description = "与 refresh_part_drawing_status 相同：刷新出图并更新 AppData 中 work_projects.xml",
+                    Description = "与 refresh_part_drawing_status 相同：刷新出图、导出管件 STEP 并更新 AppData 中 work_projects.xml",
                     InputSchema = McpNoArgsSchema("")
                 });
             tools.Add(
@@ -2809,7 +2920,7 @@ namespace SolidWorksAddinStudy
                     PartDrawingStatusPublisher.ConsumePendingDwgExportPartNameHints();
                 }
 
-                if (!TryExecuteCommandByIdWithOptionalMotherAssemblyOutput(request, cmdId, out string err))
+                if (!TryExecuteCommandByIdWithOptionalAssemblyOutput(request, cmdId, out string err))
                 {
                     return BridgeResponse.Fail(err);
                 }
@@ -2948,7 +3059,7 @@ namespace SolidWorksAddinStudy
                     return WithSwChatToolLog(name, QueryCurrentPartCategoryTypeBridge());
             }
 
-            if (ExecuteCommandWithOptionalMotherAssemblyOutput(request, name))
+            if (ExecuteCommandWithOptionalAssemblyOutput(request, name))
             {
                 return BridgeResponse.Ok($"已执行命令: {name}");
             }

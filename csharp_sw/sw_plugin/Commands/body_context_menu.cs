@@ -56,16 +56,52 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("new_drw_cnc_menu");
       }
 
+      public string asmnewdrw_menu()
+      {
+          return ExecuteContextMenuCommand("asmnewdrw_menu");
+      }
+
       [SolidWorksAddinStudy.Command(2001, "实体新建工程图", "从装配体选中组件打开零件并创建工程图（钣金流程；右键与工具栏 newdrw 区分键名）", "new_drw_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private void NewDrwFromContextMenu()
       {
           CreateDrawingFromSelectedPartWithLegacyFlow();
       }
 
-      [SolidWorksAddinStudy.Command(2006, "新建工程图(新流程)", "为当前零件/装配体创建工程图并添加视图", "new_drw_cnc_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2006, "新建cnc图纸", "为当前零件/装配体创建工程图并添加视图", "new_drw_cnc_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, Source = CommandSource.ContextMenu)]
       private void NewDrwCncFromContextMenu()
       {
           CreateDrawingFromSelectedPartWithNewFlow();
+      }
+
+      [SolidWorksAddinStudy.Command(2019, "新建装配体工程图", "为当前装配体创建工程图并添加视图和 BOM 表（同工具栏命令 1008）", "asmnewdrw_menu", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string AsmNewDrwFromContextMenu()
+      {
+          if (swApp == null)
+          {
+              return "SolidWorks 未初始化";
+          }
+
+          var activeModel = (ModelDoc2)swApp.ActiveDoc;
+          if (activeModel == null)
+          {
+              swApp.SendMsgToUser("请先打开一个装配体文档");
+              return "没有打开的文档";
+          }
+
+          if (activeModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+          {
+              swApp.SendMsgToUser("请在装配体文档中使用「新建装配体工程图」");
+              return "文档类型不支持";
+          }
+
+          if (!TryExecuteCommandById(1008, out string errorMessage))
+          {
+              Debug.WriteLine($"新建装配体工程图失败：{errorMessage}");
+              swApp.SendMsgToUser($"新建装配体工程图失败：{errorMessage}");
+              return errorMessage;
+          }
+
+          return "ok";
       }
 
       /// <summary>
@@ -502,6 +538,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("modify_equations");
       }
 
+      public string face_shortest_edge_rects()
+      {
+          return ExecuteContextMenuCommand("face_shortest_edge_rects");
+      }
+
       public string mark_square_tube()
       {
           return MarkPartCategoryWithValue("方管");
@@ -510,6 +551,16 @@ namespace SolidWorksAddinStudy
       public string mark_machining_part()
       {
           return MarkPartCategoryWithValue("机加件");
+      }
+
+      public string mark_other_part()
+      {
+          return MarkPartCategoryWithValue("其他");
+      }
+
+      public string mark_purchased_part()
+      {
+          return MarkPartCategoryWithValue("外购件");
       }
 
       public string mark_part_category()
@@ -627,7 +678,11 @@ namespace SolidWorksAddinStudy
           foreach (int bodyId in bodyIds)
           {
               string normalized = TopologyPartTaxonomy.NormalizeBaseProfile(labelValue);
-              db.AddLabel(bodyId, TopologyPartTaxonomy.BaseProfileLabelKey, normalized, 1.0, labelNote);
+              if (TopologyPartTaxonomy.IsBaseProfile(normalized))
+              {
+                  db.AddLabel(bodyId, TopologyPartTaxonomy.BaseProfileLabelKey, normalized, 1.0, labelNote);
+              }
+
               db.AddLabel(bodyId, labelCategory, normalized, 1.0, labelNote);
               labeledCount++;
           }
@@ -1134,7 +1189,7 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2007, "标注零件类别", "将当前选中零件标注为方管或机加件（写入拓扑库「零件类别」）", "mark_part_category", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2007, "标注零件类别", "将当前选中零件标注为方管/机加件/其他/外购件（写入拓扑库「零件类别」）", "mark_part_category", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string MarkPartCategoryCore()
       {
           try
@@ -1154,6 +1209,38 @@ namespace SolidWorksAddinStudy
           }
       }
 
+      [SolidWorksAddinStudy.Command(2016, "标注为其他", "将当前选中零件标注为其他（写入拓扑库「零件类别」与 BOM 文档属性）", "mark_other_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string MarkOtherPartFromContextMenu()
+      {
+          return MarkPartCategoryWithValue("其他");
+      }
+
+      [SolidWorksAddinStudy.Command(2017, "标注为外购件", "将当前选中零件标注为外购件（写入拓扑库「零件类别」与 BOM 文档属性）", "mark_purchased_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string MarkPurchasedPartFromContextMenu()
+      {
+          return MarkPartCategoryWithValue("外购件");
+      }
+
+      [SolidWorksAddinStudy.Command(2018, "标注为方管", "将当前选中零件标注为方管（写入拓扑库「零件类别」与 BOM 文档属性）", "mark_square_tube", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string MarkSquareTubeFromContextMenu()
+      {
+          return MarkPartCategoryWithValue("方管");
+      }
+
+      private static readonly string[] MarkPartCategoryAllowedValues = { "方管", "机加件", "其他", "外购件" };
+
+      private static bool IsAllowedMarkPartCategory(string? value)
+      {
+          if (string.IsNullOrWhiteSpace(value))
+          {
+              return false;
+          }
+
+          string trimmed = value.Trim();
+          return MarkPartCategoryAllowedValues.Any(
+              allowed => string.Equals(trimmed, allowed, StringComparison.OrdinalIgnoreCase));
+      }
+
       private string MarkPartCategoryWithValue(string labelValue)
       {
           if (string.IsNullOrWhiteSpace(labelValue))
@@ -1162,10 +1249,14 @@ namespace SolidWorksAddinStudy
           }
 
           string normalized = labelValue.Trim();
-          if (!string.Equals(normalized, "方管", StringComparison.OrdinalIgnoreCase)
-              && !string.Equals(normalized, "机加件", StringComparison.OrdinalIgnoreCase))
+          if (string.Equals(normalized, "其它", StringComparison.OrdinalIgnoreCase))
           {
-              string msg = $"不支持的零件类别: {normalized}（仅支持 方管 / 机加件）";
+              normalized = "其他";
+          }
+
+          if (!IsAllowedMarkPartCategory(normalized))
+          {
+              string msg = $"不支持的零件类别: {normalized}（仅支持 {string.Join(" / ", MarkPartCategoryAllowedValues)}）";
               swApp?.SendMsgToUser(msg);
               return msg;
           }
@@ -1203,7 +1294,7 @@ namespace SolidWorksAddinStudy
           {
               Text = "标注零件类别",
               Width = 300,
-              Height = 150,
+              Height = 190,
               FormBorderStyle = FormBorderStyle.FixedDialog,
               StartPosition = FormStartPosition.CenterScreen,
               MaximizeBox = false,
@@ -1219,37 +1310,34 @@ namespace SolidWorksAddinStudy
               Height = 24,
           };
 
-          var btnTube = new Button
-          {
-              Text = "方管",
-              Left = 16,
-              Top = 52,
-              Width = 120,
-              Height = 32,
-          };
-          btnTube.Click += (_, __) =>
-          {
-              selected = "方管";
-              form.Close();
-          };
+          string[] options = MarkPartCategoryAllowedValues;
+          int buttonWidth = 120;
+          int buttonHeight = 32;
+          int leftCol = 16;
+          int rightCol = 152;
+          int topRow = 52;
+          int bottomRow = 92;
 
-          var btnMachining = new Button
+          for (int i = 0; i < options.Length; i++)
           {
-              Text = "机加件",
-              Left = 152,
-              Top = 52,
-              Width = 120,
-              Height = 32,
-          };
-          btnMachining.Click += (_, __) =>
-          {
-              selected = "机加件";
-              form.Close();
-          };
+              string option = options[i];
+              var btn = new Button
+              {
+                  Text = option,
+                  Left = (i % 2 == 0) ? leftCol : rightCol,
+                  Top = (i < 2) ? topRow : bottomRow,
+                  Width = buttonWidth,
+                  Height = buttonHeight,
+              };
+              btn.Click += (_, __) =>
+              {
+                  selected = option;
+                  form.Close();
+              };
+              form.Controls.Add(btn);
+          }
 
           form.Controls.Add(label);
-          form.Controls.Add(btnTube);
-          form.Controls.Add(btnMachining);
           form.ShowDialog();
 
           if (string.IsNullOrWhiteSpace(selected))
@@ -1261,7 +1349,7 @@ namespace SolidWorksAddinStudy
           return true;
       }
 
-      [SolidWorksAddinStudy.Command(2014, "删除零件类别标注", "清除拓扑库中当前零件的「零件类别」标注（方管/机加件）", "delete_part_category_label", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2014, "删除零件类别标注", "清除拓扑库中当前零件的「零件类别」标注（方管/机加件/其他/外购件）", "delete_part_category_label", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string DeletePartCategoryLabelCore()
       {
           try
@@ -1654,13 +1742,17 @@ namespace SolidWorksAddinStudy
 
                 ["query_current_part_category_type"] = ("拓扑库", 1, 0),
                 ["mark_part_category"] = ("拓扑库", 1, 1),
-                ["delete_part_category_label"] = ("拓扑库", 1, 2),
-                ["mark_part_for_deletion"] = ("拓扑库", 1, 3),
+                ["mark_square_tube"] = ("拓扑库", 1, 2),
+                ["delete_part_category_label"] = ("拓扑库", 1, 3),
+                ["mark_other_part"] = ("拓扑库", 1, 4),
+                ["mark_purchased_part"] = ("拓扑库", 1, 5),
+                ["mark_part_for_deletion"] = ("拓扑库", 1, 6),
 
                 ["mark_painted_part_menu"] = ("喷漆件", 2, 0),
                 ["delete_painted_part_menu"] = ("喷漆件", 2, 1),
 
                 ["new_drw_cnc_menu"] = ("工程图", 3, 0),
+                ["asmnewdrw_menu"] = ("工程图", 3, 1),
 
                 ["export_selected_to_step"] = ("导出", 4, 0),
                 ["exportdwg_menu"] = ("导出", 4, 1),
@@ -1670,6 +1762,7 @@ namespace SolidWorksAddinStudy
                 ["fix_bends_kcheck_menu"] = ("钣金", 5, 1),
 
                 ["modify_equations"] = ("编辑", 6, 0),
+                ["face_shortest_edge_rects"] = ("编辑", 6, 1),
 
                 ["opendwg"] = ("工程图", 10, 0),
                 ["copyfile"] = ("工程图", 10, 1),

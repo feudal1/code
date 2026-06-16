@@ -20,6 +20,8 @@ namespace tools
         public byte[]? ThumbnailPng { get; set; }
         public string Source { get; set; } = "";
         public string CreatedAt { get; set; } = "";
+        /// <summary>BOM/零件自定义属性「数量」；缺省为 1。</summary>
+        public int Quantity { get; set; } = 1;
     }
 
     /// <summary>
@@ -61,6 +63,7 @@ namespace tools
                     unfolded_dimension TEXT,
                     surface_area INTEGER,
                     thumbnail_png BLOB,
+                    quantity INTEGER NOT NULL DEFAULT 1,
                     source TEXT,
                     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
                 );
@@ -72,12 +75,10 @@ namespace tools
             cmd.ExecuteNonQuery();
         }
 
-        private void UpgradeDatabase()
+        private static void EnsureColumnExists(SQLiteConnection connection, string columnName, string alterSql)
         {
-            using var connection = new SQLiteConnection(_connectionString);
-            connection.Open();
             using var check = new SQLiteCommand(
-                "SELECT COUNT(*) FROM pragma_table_info('part_drawing_dimensions') WHERE name = 'thumbnail_png'",
+                $"SELECT COUNT(*) FROM pragma_table_info('part_drawing_dimensions') WHERE name = '{columnName}'",
                 connection);
             object? count = check.ExecuteScalar();
             if (count == null || Convert.ToInt32(count) > 0)
@@ -85,10 +86,22 @@ namespace tools
                 return;
             }
 
-            using var alter = new SQLiteCommand(
-                "ALTER TABLE part_drawing_dimensions ADD COLUMN thumbnail_png BLOB",
-                connection);
+            using var alter = new SQLiteCommand(alterSql, connection);
             alter.ExecuteNonQuery();
+        }
+
+        private void UpgradeDatabase()
+        {
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            EnsureColumnExists(
+                connection,
+                "thumbnail_png",
+                "ALTER TABLE part_drawing_dimensions ADD COLUMN thumbnail_png BLOB");
+            EnsureColumnExists(
+                connection,
+                "quantity",
+                "ALTER TABLE part_drawing_dimensions ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1");
         }
 
         public long Insert(PartDrawingDimensionRecord record)
@@ -97,9 +110,9 @@ namespace tools
             connection.Open();
             string sql = @"
                 INSERT INTO part_drawing_dimensions
-                    (part_name, file_path, drw_path, category, spec_dimension, unfolded_dimension, surface_area, thumbnail_png, source, created_at)
+                    (part_name, file_path, drw_path, category, spec_dimension, unfolded_dimension, surface_area, thumbnail_png, quantity, source, created_at)
                 VALUES
-                    (@part_name, @file_path, @drw_path, @category, @spec_dimension, @unfolded_dimension, @surface_area, @thumbnail_png, @source, @created_at);
+                    (@part_name, @file_path, @drw_path, @category, @spec_dimension, @unfolded_dimension, @surface_area, @thumbnail_png, @quantity, @source, @created_at);
                 SELECT last_insert_rowid();";
             using var cmd = new SQLiteCommand(sql, connection);
             cmd.Parameters.AddWithValue("@part_name", record.PartName ?? "");
@@ -117,6 +130,8 @@ namespace tools
             {
                 cmd.Parameters.AddWithValue("@thumbnail_png", DBNull.Value);
             }
+            int quantity = record.Quantity < 1 ? 1 : record.Quantity;
+            cmd.Parameters.AddWithValue("@quantity", quantity);
             cmd.Parameters.AddWithValue("@source", record.Source ?? "");
             cmd.Parameters.AddWithValue("@created_at", string.IsNullOrWhiteSpace(record.CreatedAt)
                 ? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
@@ -134,7 +149,7 @@ namespace tools
 
             string sql = @"
                 SELECT id, part_name, file_path, drw_path, category, spec_dimension,
-                       unfolded_dimension, surface_area, source, created_at
+                       unfolded_dimension, surface_area, source, created_at, quantity
                 FROM part_drawing_dimensions";
             using var cmd = new SQLiteCommand(connection);
             string q = (search ?? "").Trim();
@@ -170,10 +185,62 @@ namespace tools
                     SurfaceArea = reader.IsDBNull(7) ? null : reader.GetInt32(7),
                     Source = reader.IsDBNull(8) ? "" : reader.GetString(8),
                     CreatedAt = reader.IsDBNull(9) ? "" : reader.GetString(9),
+                    Quantity = reader.FieldCount > 10 && !reader.IsDBNull(10)
+                        ? Math.Max(1, reader.GetInt32(10))
+                        : 1,
                 });
             }
 
             return rows;
+        }
+
+        /// <summary>更新单条记录数量（供 TS 页面编辑）。</summary>
+        public bool UpdateQuantity(long id, int quantity)
+        {
+            if (id <= 0)
+            {
+                return false;
+            }
+
+            int safeQty = quantity < 1 ? 1 : quantity;
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            using var cmd = new SQLiteCommand(
+                "UPDATE part_drawing_dimensions SET quantity = @quantity WHERE id = @id",
+                connection);
+            cmd.Parameters.AddWithValue("@quantity", safeQty);
+            cmd.Parameters.AddWithValue("@id", id);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+
+        /// <summary>按零件路径取最近一条非空缩略图（new_drw 等复用，避免重复 SaveBMP）。</summary>
+        public byte[]? TryGetLatestThumbnailByFilePath(string filePath)
+        {
+            string normalized = (filePath ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(normalized))
+            {
+                return null;
+            }
+
+            normalized = Path.GetFullPath(normalized);
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            using var cmd = new SQLiteCommand(@"
+                SELECT thumbnail_png
+                FROM part_drawing_dimensions
+                WHERE file_path = @file_path
+                  AND thumbnail_png IS NOT NULL
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1", connection);
+            cmd.Parameters.AddWithValue("@file_path", normalized);
+            object? value = cmd.ExecuteScalar();
+            if (value == null || value == DBNull.Value)
+            {
+                return null;
+            }
+
+            byte[] bytes = (byte[])value;
+            return bytes.Length > 0 ? bytes : null;
         }
 
         /// <summary>导出 Excel 用：含缩略图 BLOB。</summary>
@@ -185,7 +252,7 @@ namespace tools
 
             string sql = @"
                 SELECT id, part_name, file_path, drw_path, category, spec_dimension,
-                       unfolded_dimension, surface_area, source, created_at, thumbnail_png
+                       unfolded_dimension, surface_area, source, created_at, thumbnail_png, quantity
                 FROM part_drawing_dimensions";
             using var cmd = new SQLiteCommand(connection);
             string q = (search ?? "").Trim();
@@ -228,6 +295,9 @@ namespace tools
                     Source = reader.IsDBNull(8) ? "" : reader.GetString(8),
                     CreatedAt = reader.IsDBNull(9) ? "" : reader.GetString(9),
                     ThumbnailPng = thumb,
+                    Quantity = reader.FieldCount > 11 && !reader.IsDBNull(11)
+                        ? Math.Max(1, reader.GetInt32(11))
+                        : 1,
                 });
             }
 
@@ -240,6 +310,28 @@ namespace tools
         private static PartDrawingDimensionDatabase? _db;
 
         private static PartDrawingDimensionDatabase Db => _db ??= new PartDrawingDimensionDatabase();
+
+        private static int ResolvePartQuantity(ModelDoc2 partDoc)
+        {
+            string[] scopes = { "", "Default" };
+            foreach (string scope in scopes)
+            {
+                try
+                {
+                    string raw = partDoc.GetCustomInfoValue(scope, "数量")?.Trim() ?? "";
+                    if (int.TryParse(raw, out int qty) && qty > 0)
+                    {
+                        return qty;
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+
+            return 1;
+        }
 
         public static void Record(
             SldWorks? swApp,
@@ -275,13 +367,16 @@ namespace tools
                         : drwPath.Trim();
                 }
 
-                byte[]? thumbnailPng = null;
-                if (swApp != null
+                byte[]? thumbnailPng = Db.TryGetLatestThumbnailByFilePath(filePath);
+                string thumbnailSource = thumbnailPng != null ? "沿用已有" : "无";
+                if (thumbnailPng == null
+                    && swApp != null
                     && asm2bom.TryExportPartThumbnailPngBytes(swApp, filePath, out byte[]? pngBytes)
                     && pngBytes != null
                     && pngBytes.Length > 0)
                 {
                     thumbnailPng = pngBytes;
+                    thumbnailSource = "新生成";
                 }
 
                 var row = new PartDrawingDimensionRecord
@@ -294,13 +389,14 @@ namespace tools
                     UnfoldedDimension = resolution.UnfoldedDimensionDisplay ?? "",
                     SurfaceArea = surfaceArea,
                     ThumbnailPng = thumbnailPng,
+                    Quantity = ResolvePartQuantity(partDoc),
                     Source = source ?? "",
                     CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                 };
 
                 long id = Db.Insert(row);
                 Console.WriteLine(
-                    $"[part_drawing_dimensions] 已记录 #{id} @ {row.CreatedAt}: {partName} | 规格={row.SpecDimension} | 展开={row.UnfoldedDimension} | 表面积={surfaceArea?.ToString() ?? "—"} | 缩略图={(thumbnailPng != null ? $"{thumbnailPng.Length}B" : "无")} | 来源={source}");
+                    $"[part_drawing_dimensions] 已记录 #{id} @ {row.CreatedAt}: {partName} | 数量={row.Quantity} | 规格={row.SpecDimension} | 展开={row.UnfoldedDimension} | 表面积={surfaceArea?.ToString() ?? "—"} | 缩略图={(thumbnailPng != null ? $"{thumbnailPng.Length}B({thumbnailSource})" : "无")} | 来源={source}");
             }
             catch (Exception ex)
             {

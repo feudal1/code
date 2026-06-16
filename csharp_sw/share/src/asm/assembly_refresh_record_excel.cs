@@ -1,0 +1,177 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using NPOI.SS.UserModel;
+using NPOI.SS.Util;
+using NPOI.XSSF.UserModel;
+
+namespace tools
+{
+    /// <summary>
+    /// 将 <see cref="AssemblyRefreshRecordDatabase"/> 记录导出为带缩略图列的 Excel。
+    /// </summary>
+    public static class AssemblyRefreshRecordExcelExporter
+    {
+        private const int ThumbMaxWidthPx = 120;
+        private const int ThumbMaxHeightPx = 90;
+        private const double RowMinHeightPoints = 18;
+        private const double RowMaxHeightPoints = 72;
+
+        public static bool TryExportExcel(
+            string excelPath,
+            out string? failureReason,
+            string? dbPath = null,
+            string? search = null,
+            int limit = 5000)
+        {
+            failureReason = null;
+            if (string.IsNullOrWhiteSpace(excelPath))
+            {
+                failureReason = "Excel 路径无效。";
+                return false;
+            }
+
+            if (!string.Equals(Path.GetExtension(excelPath), ".xlsx", StringComparison.OrdinalIgnoreCase))
+            {
+                excelPath = Path.ChangeExtension(excelPath, ".xlsx");
+            }
+
+            try
+            {
+                asm2bom.EnsureNpoiRuntimeDependenciesForSolidWorksHost();
+                var db = new AssemblyRefreshRecordDatabase(dbPath);
+                List<AssemblyRefreshRecord> rows = db.QueryAllWithThumbnails(limit, search);
+                if (rows.Count == 0)
+                {
+                    failureReason = "没有可导出的装配体刷新记录。";
+                    return false;
+                }
+
+                string? dir = Path.GetDirectoryName(excelPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                string[] headers =
+                {
+                    "缩略图",
+                    "装配体名称",
+                    "装配体路径",
+                    "首次刷新时间",
+                };
+
+                var wb = new XSSFWorkbook();
+                ISheet sheet = wb.CreateSheet("装配体刷新记录");
+                sheet.SetColumnWidth(0, 16 * 256);
+                sheet.SetColumnWidth(1, 28 * 256);
+                sheet.SetColumnWidth(2, 56 * 256);
+                sheet.SetColumnWidth(3, 20 * 256);
+
+                ICellStyle centered = wb.CreateCellStyle();
+                centered.Alignment = HorizontalAlignment.Center;
+                centered.VerticalAlignment = VerticalAlignment.Center;
+
+                IRow headerRow = sheet.CreateRow(0);
+                for (int c = 0; c < headers.Length; c++)
+                {
+                    ICell cell = headerRow.CreateCell(c);
+                    cell.SetCellValue(headers[c]);
+                    cell.CellStyle = centered;
+                }
+
+                IDrawing drawing = sheet.CreateDrawingPatriarch();
+                int excelRow0 = 1;
+                int embedded = 0;
+
+                foreach (AssemblyRefreshRecord row in rows)
+                {
+                    IRow dataRow = sheet.CreateRow(excelRow0);
+                    SetCell(dataRow, 1, row.AssemblyName, centered);
+                    SetCell(dataRow, 2, row.AssemblyPath, centered);
+                    SetCell(dataRow, 3, row.FirstRefreshedAt, centered);
+
+                    if (row.ThumbnailPng != null && row.ThumbnailPng.Length > 0
+                        && TryEmbedPngBytes(wb, drawing, dataRow, thumbCol0: 0, excelRow0, row.ThumbnailPng))
+                    {
+                        embedded++;
+                    }
+
+                    excelRow0++;
+                }
+
+                using (var fs = new FileStream(excelPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    wb.Write(fs);
+                }
+
+                Console.WriteLine(
+                    $"[assembly_refresh_records] 已导出 Excel：{excelPath}（{rows.Count} 行，{embedded} 张缩略图）");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failureReason = ex.Message;
+                Debug.WriteLine($"AssemblyRefreshRecordExcelExporter: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static void SetCell(IRow row, int col, string? text, ICellStyle style)
+        {
+            ICell cell = row.CreateCell(col);
+            cell.SetCellValue(text ?? "");
+            cell.CellStyle = style;
+        }
+
+        private static bool TryEmbedPngBytes(
+            XSSFWorkbook wb,
+            IDrawing drawing,
+            IRow row,
+            int thumbCol0,
+            int excelRow0,
+            byte[] pngBytes)
+        {
+            try
+            {
+                GetScaledPngPixelSize(pngBytes, ThumbMaxWidthPx, ThumbMaxHeightPx, out _, out int ph);
+                int picIdx = wb.AddPicture(pngBytes, PictureType.PNG);
+                var anchor = new XSSFClientAnchor(0, 0, 0, 0, thumbCol0, excelRow0, thumbCol0 + 1, excelRow0 + 1);
+                anchor.AnchorType = AnchorType.MoveAndResize;
+                if (drawing.CreatePicture(anchor, picIdx) is XSSFPicture picture)
+                {
+                    picture.Resize(1.0);
+                }
+
+                row.HeightInPoints = (float)Math.Min(
+                    RowMaxHeightPoints,
+                    Math.Max(RowMinHeightPoints, ph * 72.0 / 96.0));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"嵌入缩略图失败 row={excelRow0}: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static void GetScaledPngPixelSize(byte[] pngBytes, int maxW, int maxH, out int w, out int h)
+        {
+            w = maxW;
+            h = maxH;
+            try
+            {
+                using var ms = new MemoryStream(pngBytes);
+                using var img = System.Drawing.Image.FromStream(ms);
+                double scale = Math.Min(Math.Min(maxW / (double)img.Width, maxH / (double)img.Height), 1.0);
+                w = Math.Max(1, (int)Math.Round(img.Width * scale));
+                h = Math.Max(1, (int)Math.Round(img.Height * scale));
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+    }
+}

@@ -103,6 +103,58 @@ namespace tools
         }
 
         /// <summary>
+        /// 面板钣金件：折弯标注含「上」时翻转对应工程图视图（平板型式用 <see cref="View.FlipView"/>，其余水平镜像）。
+        /// </summary>
+        /// <returns>成功翻转的视图数量。</returns>
+        public static int TryFixPanelBendShangByFlippingViews(SldWorks swApp, ModelDoc2 drawingModel)
+        {
+            _ = swApp;
+            if (drawingModel == null || drawingModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return 0;
+            }
+
+            if (!drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refPart)
+                || refPart.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return 0;
+            }
+
+            if (!PartIsSheetMetal(refPart) || !PartNameContainsPanel(refPart))
+            {
+                return 0;
+            }
+
+            var drawingDoc = (DrawingDoc)drawingModel;
+            var viewsToFlip = CollectViewsWithShangText(drawingModel);
+            if (viewsToFlip.Count == 0)
+            {
+                return 0;
+            }
+
+            Console.WriteLine(
+                $"[panel_bend_dim_check] 面板件折弯标注含「{ForbiddenCalloutChar}」：准备翻转 {viewsToFlip.Count} 个视图");
+            int flipped = 0;
+            foreach ((string sheetName, View view) in viewsToFlip)
+            {
+                drawingDoc.ActivateSheet(sheetName);
+                if (TryFlipDrawingView(drawingDoc, drawingModel, view))
+                {
+                    flipped++;
+                    Console.WriteLine(
+                        $"[panel_bend_dim_check] 已翻转 {FormatViewTag(sheetName, view)}");
+                }
+            }
+
+            if (flipped > 0)
+            {
+                drawingModel.EditRebuild3();
+            }
+
+            return flipped;
+        }
+
+        /// <summary>
         /// 钣金零件工程图：名称含 Drawing View / 工程图视图，且为平板型式视图（<see cref="View.IsFlatPatternView"/> 为 true）。
         /// </summary>
         public static bool TryGetSheetMetalViewCountMismatchError(ModelDoc2 drawingModel, out string errorMessage)
@@ -437,6 +489,65 @@ namespace tools
             }
 
             return false;
+        }
+
+        static List<(string SheetName, View View)> CollectViewsWithShangText(ModelDoc2 drawingModel)
+        {
+            var viewsWithShang = new List<(string SheetName, View View)>();
+            foreach ((string sheetName, View view) in CollectPanelBendTextCheckViews(drawingModel))
+            {
+                if (ViewHasShangText(view))
+                {
+                    viewsWithShang.Add((sheetName, view));
+                }
+            }
+
+            return viewsWithShang;
+        }
+
+        static bool ViewHasShangText(View view)
+        {
+            var offenders = new List<string>();
+            CollectOffendersInView(string.Empty, view, offenders);
+            return offenders.Count > 0;
+        }
+
+        static bool TryFlipDrawingView(DrawingDoc drawingDoc, ModelDoc2 drawingModel, View view)
+        {
+            try
+            {
+                drawingDoc.ActivateView(view.Name);
+                drawingModel.ClearSelection2(true);
+
+                if (TryIsFlatPatternDrawingView(view))
+                {
+                    bool wasFlipped = false;
+                    try
+                    {
+                        wasFlipped = view.FlipView;
+                    }
+                    catch
+                    {
+                        wasFlipped = false;
+                    }
+
+                    view.FlipView = !wasFlipped;
+                    Console.WriteLine(
+                        $"[panel_bend_dim_check] 平板型式 FlipView：{wasFlipped} -> {view.FlipView}");
+                    return true;
+                }
+
+                view.SetMirrorViewOrientation(
+                    true,
+                    (int)swMirrorViewPositions_e.swMirrorViewPosition_Horizontal);
+                Console.WriteLine("[panel_bend_dim_check] 非平板视图 SetMirrorViewOrientation(Horizontal)");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[panel_bend_dim_check] 翻转视图「{view.Name}」失败：{ex.Message}");
+                return false;
+            }
         }
 
         static List<string> CollectDimensionsWithShangText(ModelDoc2 drawingModel)

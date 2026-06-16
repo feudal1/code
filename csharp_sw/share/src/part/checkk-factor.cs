@@ -94,8 +94,9 @@ public class checkk_factor
             return suggestedThicknessMm > 0;
         }
 
-        // 5mm 为非不锈钢现货整数板厚，不提示改 4.75。
-        if ((int)Math.Round(nearestInteger) == 5)
+        // 1mm、5mm 为非不锈钢现货整数板厚，不提示改 .75 / 4.75 规格。
+        int integerMm = (int)Math.Round(nearestInteger);
+        if (integerMm == 1 || integerMm == 5)
         {
             return false;
         }
@@ -875,7 +876,8 @@ internal static class Type4BendTable
         string normalized = text.Trim().ToLowerInvariant();
         return normalized.Contains("不锈钢")
             || normalized.Contains("sus")
-            || normalized.Contains("stainless");
+            || normalized.Contains("stainless")
+            || normalized.Contains("aisi");
     }
 
     private static bool TryGetDeductionForTableThickness(double tableThicknessMm, out double deductionMm)

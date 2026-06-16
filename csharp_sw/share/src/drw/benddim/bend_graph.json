@@ -1,25 +1,85 @@
 {
-  "CreatedAt": "2026-06-12T17:45:01.4072539+08:00",
-  "NodeCount": 1,
-  "EdgeCount": 0,
+  "CreatedAt": "2026-06-16T17:27:59.2288844+08:00",
+  "NodeCount": 3,
+  "EdgeCount": 2,
   "Nodes": [
     {
       "index": 0,
-      "featureName": "草图折弯1",
-      "mainCylinderAreaMm2": 42.280601129554007,
+      "featureName": "边线折弯1",
+      "mainCylinderAreaMm2": 5341.9641481640729,
       "innerRadiusMm": 0.5,
-      "outerRadiusMm": 1.9,
+      "outerRadiusMm": 3.25,
       "firstLevelFaceAreasMm2": [
-        1262.268,
-        32197.253,
-        1262.268,
-        32197.253
+        149986.463,
+        27639.584,
+        149986.463,
+        27639.584
       ],
       "outerPlaneSecondaryFaceAreasMm2": [
-        113.4,
-        14.28
+        17527.2,
+        2877.6,
+        55.0,
+        41.25,
+        27.5,
+        8.25
+      ]
+    },
+    {
+      "index": 1,
+      "featureName": "边线折弯3",
+      "mainCylinderAreaMm2": 5341.9641481640892,
+      "innerRadiusMm": 0.5,
+      "outerRadiusMm": 3.25,
+      "firstLevelFaceAreasMm2": [
+        149986.463,
+        17527.2,
+        149986.463,
+        17527.2
+      ],
+      "outerPlaneSecondaryFaceAreasMm2": [
+        27639.584,
+        17465.073,
+        55.0,
+        41.25,
+        27.5
+      ]
+    },
+    {
+      "index": 2,
+      "featureName": "边线折弯4",
+      "mainCylinderAreaMm2": 5341.9641481640783,
+      "innerRadiusMm": 0.5,
+      "outerRadiusMm": 3.25,
+      "firstLevelFaceAreasMm2": [
+        17527.2,
+        17465.073,
+        17527.2,
+        17465.073
+      ],
+      "outerPlaneSecondaryFaceAreasMm2": [
+        149986.463,
+        2064.977,
+        539.004,
+        224.127
       ]
     }
   ],
-  "Edges": []
+  "Edges": [
+    {
+      "nodeA": 0,
+      "nodeB": 1,
+      "featureNameA": "边线折弯1",
+      "featureNameB": "边线折弯3",
+      "connectedFaceAAreaMm2": 149986.463,
+      "connectedFaceBAreaMm2": 149986.463
+    },
+    {
+      "nodeA": 1,
+      "nodeB": 2,
+      "featureNameA": "边线折弯3",
+      "featureNameB": "边线折弯4",
+      "connectedFaceAAreaMm2": 17527.2,
+      "connectedFaceBAreaMm2": 17527.2
+    }
+  ]
 }

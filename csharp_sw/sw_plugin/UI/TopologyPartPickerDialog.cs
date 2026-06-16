@@ -134,7 +134,7 @@ namespace SolidWorksAddinStudy.UI
 
             {
 
-                Text = "基础型材（方管 / 钣金件 / 机加件）：",
+                Text = "基础型材（方管 / 钣金件 / 机加件 / 其他 / 外购件）：",
 
                 Left = 0,
 
@@ -752,7 +752,7 @@ namespace SolidWorksAddinStudy.UI
 
             {
 
-                MessageBox.Show(this, "「方管 / 钣金件 / 机加件」属于基础型材，请在上方选择，不要作为功能构件名称。", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "「方管 / 钣金件 / 机加件 / 其他 / 外购件」属于基础型材，请在上方选择，不要作为功能构件名称。", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
                 return;
 
