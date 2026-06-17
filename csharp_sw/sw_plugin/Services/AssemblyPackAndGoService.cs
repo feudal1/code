@@ -93,7 +93,7 @@ namespace SolidWorksAddinStudy.Services
                     }
 
                     packAndGo.IncludeDrawings = true;
-                    packAndGo.FlattenToSingleFolder = false;
+                    packAndGo.FlattenToSingleFolder = true;
                     packAndGo.IncludeToolboxComponents = false;
                     packAndGo.IncludeSuppressed = false;
                     packAndGo.IncludeSimulationResults = false;
