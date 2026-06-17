@@ -1,66 +1,110 @@
 {
-  "CreatedAt": "2026-06-16T17:27:59.2288844+08:00",
-  "NodeCount": 3,
-  "EdgeCount": 2,
+  "CreatedAt": "2026-06-16T17:46:54.2392648+08:00",
+  "NodeCount": 6,
+  "EdgeCount": 3,
   "Nodes": [
     {
       "index": 0,
-      "featureName": "边线折弯1",
-      "mainCylinderAreaMm2": 5341.9641481640729,
-      "innerRadiusMm": 0.5,
-      "outerRadiusMm": 3.25,
+      "featureName": "基体折弯1",
+      "mainCylinderAreaMm2": 42.385872115793568,
+      "innerRadiusMm": 0.1,
+      "outerRadiusMm": 1.9,
       "firstLevelFaceAreasMm2": [
-        149986.463,
-        27639.584,
-        149986.463,
-        27639.584
+        2339.965,
+        2196.923,
+        2196.923,
+        2339.965
       ],
       "outerPlaneSecondaryFaceAreasMm2": [
-        17527.2,
-        2877.6,
-        55.0,
-        41.25,
-        27.5,
-        8.25
+        5321.927,
+        66.6
       ]
     },
     {
       "index": 1,
-      "featureName": "边线折弯3",
-      "mainCylinderAreaMm2": 5341.9641481640892,
-      "innerRadiusMm": 0.5,
-      "outerRadiusMm": 3.25,
+      "featureName": "基体折弯2",
+      "mainCylinderAreaMm2": 76.994648720634828,
+      "innerRadiusMm": 0.1,
+      "outerRadiusMm": 1.9,
       "firstLevelFaceAreasMm2": [
-        149986.463,
-        17527.2,
-        149986.463,
-        17527.2
+        5321.927,
+        2339.965,
+        2339.965,
+        5321.927
       ],
       "outerPlaneSecondaryFaceAreasMm2": [
-        27639.584,
-        17465.073,
-        55.0,
-        41.25,
-        27.5
+        2339.965,
+        2196.923
       ]
     },
     {
       "index": 2,
-      "featureName": "边线折弯4",
-      "mainCylinderAreaMm2": 5341.9641481640783,
-      "innerRadiusMm": 0.5,
-      "outerRadiusMm": 3.25,
+      "featureName": "基体折弯3",
+      "mainCylinderAreaMm2": 76.994648720633037,
+      "innerRadiusMm": 0.1,
+      "outerRadiusMm": 1.9,
       "firstLevelFaceAreasMm2": [
-        17527.2,
-        17465.073,
-        17527.2,
-        17465.073
+        2339.965,
+        5321.927,
+        5321.927,
+        2339.965
       ],
       "outerPlaneSecondaryFaceAreasMm2": [
-        149986.463,
-        2064.977,
-        539.004,
-        224.127
+        2339.965,
+        2196.923
+      ]
+    },
+    {
+      "index": 3,
+      "featureName": "基体折弯4",
+      "mainCylinderAreaMm2": 42.385872115788338,
+      "innerRadiusMm": 0.1,
+      "outerRadiusMm": 1.9,
+      "firstLevelFaceAreasMm2": [
+        2196.923,
+        2339.965,
+        2339.965,
+        2196.923
+      ],
+      "outerPlaneSecondaryFaceAreasMm2": [
+        5321.927,
+        66.6
+      ]
+    },
+    {
+      "index": 4,
+      "featureName": "边线折弯1",
+      "mainCylinderAreaMm2": 89.535390627309042,
+      "innerRadiusMm": 0.1,
+      "outerRadiusMm": 1.9,
+      "firstLevelFaceAreasMm2": [
+        2196.923,
+        683.996,
+        2196.923,
+        683.996
+      ],
+      "outerPlaneSecondaryFaceAreasMm2": [
+        93.548,
+        44.948,
+        36.0
+      ]
+    },
+    {
+      "index": 5,
+      "featureName": "边线折弯2",
+      "mainCylinderAreaMm2": 89.53539062730917,
+      "innerRadiusMm": 0.1,
+      "outerRadiusMm": 1.9,
+      "firstLevelFaceAreasMm2": [
+        2196.923,
+        683.996,
+        2196.923,
+        683.996
+      ],
+      "outerPlaneSecondaryFaceAreasMm2": [
+        93.548,
+        44.948,
+        36.0
       ]
     }
   ],
@@ -68,18 +112,26 @@
     {
       "nodeA": 0,
       "nodeB": 1,
-      "featureNameA": "边线折弯1",
-      "featureNameB": "边线折弯3",
-      "connectedFaceAAreaMm2": 149986.463,
-      "connectedFaceBAreaMm2": 149986.463
+      "featureNameA": "基体折弯1",
+      "featureNameB": "基体折弯2",
+      "connectedFaceAAreaMm2": 2339.965,
+      "connectedFaceBAreaMm2": 2339.965
     },
     {
       "nodeA": 1,
       "nodeB": 2,
-      "featureNameA": "边线折弯3",
-      "featureNameB": "边线折弯4",
-      "connectedFaceAAreaMm2": 17527.2,
-      "connectedFaceBAreaMm2": 17527.2
+      "featureNameA": "基体折弯2",
+      "featureNameB": "基体折弯3",
+      "connectedFaceAAreaMm2": 5321.927,
+      "connectedFaceBAreaMm2": 5321.927
+    },
+    {
+      "nodeA": 2,
+      "nodeB": 3,
+      "featureNameA": "基体折弯3",
+      "featureNameB": "基体折弯4",
+      "connectedFaceAAreaMm2": 2339.965,
+      "connectedFaceBAreaMm2": 2339.965
     }
   ]
 }
