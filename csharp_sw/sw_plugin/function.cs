@@ -1204,6 +1204,84 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1066, "打包装配体", "Pack and Go：包括工程图，展平到最少文件夹", "asm_pack_and_go", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void AsmPackAndGo()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体");
+                return;
+            }
+
+            string assemblyPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
+            {
+                swApp.SendMsgToUser("请先保存装配体后再打包。");
+                return;
+            }
+
+            string defaultFolder = Path.GetDirectoryName(assemblyPath) ?? string.Empty;
+            string selectedFolder = defaultFolder;
+            using (var dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "选择 Pack and Go 目标文件夹";
+                dialog.ShowNewFolderButton = true;
+                if (!string.IsNullOrWhiteSpace(defaultFolder) && Directory.Exists(defaultFolder))
+                {
+                    dialog.SelectedPath = defaultFolder;
+                }
+
+                if (dialog.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+                {
+                    return;
+                }
+
+                selectedFolder = dialog.SelectedPath;
+            }
+
+            if (!AssemblyPackAndGoService.TryPack(
+                    swApp,
+                    swModel,
+                    selectedFolder,
+                    out int fileCount,
+                    out string resolvedDestination,
+                    out string packErr))
+            {
+                swApp.SendMsgToUser($"打包装配体失败：{packErr}");
+                return;
+            }
+
+            string msg = $"已打包 {fileCount} 个文件到：{resolvedDestination}";
+            Console.WriteLine(msg);
+            swApp.SendMsgToUser(msg);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"打包装配体失败：{ex.Message}");
+            swApp?.SendMsgToUser($"打包装配体失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1010, "检查K因子", "检查当前零件的K因子设置是否正确", "checkkfactor", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
     private void CheckKFactor()
     {

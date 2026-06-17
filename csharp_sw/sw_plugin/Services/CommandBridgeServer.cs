@@ -85,6 +85,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("partPath")]
         public string PartPath { get; set; } = "";
 
+        /// <summary><c>insert_assembly_component</c>：待插入的 .sldprt / .sldasm 完整路径（与 partPath、argument 同义）。</summary>
+        [JsonProperty("componentPath")]
+        public string ComponentPath { get; set; } = "";
+
         /// <summary>MCP 风格 <c>call_tool</c> 的工具名（与 <see cref="BridgeMcpToolInfo.Name"/> 一致）。</summary>
         [JsonProperty("toolName")]
         public string ToolName { get; set; } = "";
@@ -125,6 +129,10 @@ namespace SolidWorksAddinStudy
         /// <summary><c>update_part_drawing_dimension_quantity</c>：数量（至少 1）。</summary>
         [JsonProperty("quantity")]
         public int? Quantity { get; set; }
+
+        /// <summary><c>pack_assembly</c>：Pack and Go 目标文件夹完整路径。</summary>
+        [JsonProperty("destinationPath")]
+        public string DestinationPath { get; set; } = "";
     }
 
     internal sealed class BridgeResponse
@@ -161,6 +169,10 @@ namespace SolidWorksAddinStudy
         /// <summary>零件出图状态行（<c>refresh_part_drawing_status</c>）。</summary>
         [JsonProperty("partDrawingRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgePartDrawingRow>? PartDrawingRows { get; set; }
+
+        /// <summary><c>list_assembly_part_file_paths</c>：装配体 BOM 各零件的 SLDPRT/SLDASM 与同级 SLDDRW 磁盘路径。</summary>
+        [JsonProperty("assemblyPartFileRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeAssemblyPartFileRow>? AssemblyPartFileRows { get; set; }
 
         /// <summary>仅读缓存 <c>part_drawing_status_latest.json</c> 时的更新时间（毫秒时间戳）。</summary>
         [JsonProperty("partDrawingSnapshotUpdatedAt", NullValueHandling = NullValueHandling.Ignore)]
@@ -213,6 +225,22 @@ namespace SolidWorksAddinStudy
         /// <summary>解析到的零件文件名（无扩展名）。</summary>
         [JsonProperty("resolvedPartName", NullValueHandling = NullValueHandling.Ignore)]
         public string? ResolvedPartName { get; set; }
+
+        /// <summary><c>insert_assembly_component</c>：插入后特征树中的组件实例名。</summary>
+        [JsonProperty("insertedComponentName", NullValueHandling = NullValueHandling.Ignore)]
+        public string? InsertedComponentName { get; set; }
+
+        /// <summary><c>insert_assembly_component</c>：已插入的零件/子装配体磁盘路径。</summary>
+        [JsonProperty("insertedComponentPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? InsertedComponentPath { get; set; }
+
+        /// <summary><c>pack_assembly</c>：实际写入的 Pack and Go 目标文件夹。</summary>
+        [JsonProperty("packAndGoDestinationPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PackAndGoDestinationPath { get; set; }
+
+        /// <summary><c>pack_assembly</c>：打包文件数量。</summary>
+        [JsonProperty("packAndGoFileCount", NullValueHandling = NullValueHandling.Ignore)]
+        public int? PackAndGoFileCount { get; set; }
 
         /// <summary>已注册配合行（<c>read_mate_annotations_latest</c>）。</summary>
         [JsonProperty("registeredMateRows", NullValueHandling = NullValueHandling.Ignore)]
@@ -363,6 +391,33 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("checkError", NullValueHandling = NullValueHandling.Ignore)]
         public string CheckError { get; set; } = "";
+
+        [JsonProperty("partPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string PartPath { get; set; } = "";
+
+        [JsonProperty("drawingPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string DrawingPath { get; set; } = "";
+    }
+
+    internal sealed class BridgeAssemblyPartFileRow
+    {
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("partType")]
+        public string PartType { get; set; } = "";
+
+        [JsonProperty("quantity")]
+        public string Quantity { get; set; } = "";
+
+        [JsonProperty("partPath")]
+        public string PartPath { get; set; } = "";
+
+        [JsonProperty("drawingPath")]
+        public string DrawingPath { get; set; } = "";
+
+        [JsonProperty("hasDrawing")]
+        public bool HasDrawing { get; set; }
     }
 
     internal sealed class BridgeRegisteredMateEntityRow
@@ -675,6 +730,21 @@ namespace SolidWorksAddinStudy
                 return ReadPartDrawingStatusLatestBridge();
             }
 
+            if (string.Equals(rawAction, "list_assembly_part_file_paths", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
+            }
+
+            if (string.Equals(rawAction, "insert_assembly_component", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => InsertAssemblyComponentBridge(request));
+            }
+
+            if (string.Equals(rawAction, "pack_assembly", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => PackAssemblyBridge(request));
+            }
+
             if (string.Equals(rawAction, "read_mate_annotations_latest", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadMateAnnotationsLatestBridge(request);
@@ -803,7 +873,9 @@ namespace SolidWorksAddinStudy
                     HasSlddrw = p.HasSlddrw ?? "无SLDDRW",
                     Expanded = p.Expanded ?? "",
                     Quantity = p.Quantity ?? "",
-                    CheckError = p.CheckError ?? ""
+                    CheckError = p.CheckError ?? "",
+                    PartPath = p.PartPath ?? "",
+                    DrawingPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(p.PartPath)
                 })
                 .ToList();
 
@@ -814,6 +886,72 @@ namespace SolidWorksAddinStudy
                 AssemblyPath = asm,
                 PartDrawingRows = bridgeRows,
                 PartDrawingSnapshotUpdatedAt = updatedAt
+            };
+        }
+
+        /// <summary>
+        /// 从已打开装配体 BOM 列出各零件 <c>.sldprt</c>/<c>.sldasm</c> 与同级 <c>.slddrw</c> 完整路径（供 Cursor / AI 复制或归档）。
+        /// </summary>
+        private BridgeResponse ListAssemblyPartFilePathsBridge(BridgeRequest request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            string keyword = (
+                request?.Keyword
+                ?? request?.Search
+                ?? request?.Query
+                ?? string.Empty).Trim();
+
+            ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            if (assemblyModel == null)
+            {
+                return BridgeResponse.Fail(resolveErr);
+            }
+
+            if (!AssemblyPartPathService.TryCollectFromAssembly(
+                    app,
+                    assemblyModel,
+                    string.IsNullOrEmpty(keyword) ? null : keyword,
+                    out string assemblyPath,
+                    out List<AssemblyPartFileInfo> rows,
+                    out string collectErr))
+            {
+                return BridgeResponse.Fail(collectErr);
+            }
+
+            var bridgeRows = rows
+                .Select(r => new BridgeAssemblyPartFileRow
+                {
+                    PartName = r.PartName ?? "",
+                    PartType = r.PartType ?? "",
+                    Quantity = r.Quantity ?? "",
+                    PartPath = r.PartPath ?? "",
+                    DrawingPath = r.DrawingPath ?? "",
+                    HasDrawing = r.HasDrawing
+                })
+                .ToList();
+
+            string msg = string.IsNullOrEmpty(keyword)
+                ? $"已列出 {bridgeRows.Count} 个零件文件路径"
+                : $"已列出 {bridgeRows.Count} 个匹配「{keyword}」的零件文件路径";
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = msg,
+                AssemblyPath = assemblyPath,
+                AssemblyPartFileRows = bridgeRows
             };
         }
 
@@ -1876,7 +2014,9 @@ namespace SolidWorksAddinStudy
                     HasSlddrw = p.HasSlddrw ?? "无SLDDRW",
                     Expanded = p.Expanded ?? "",
                     Quantity = p.Quantity ?? "",
-                    CheckError = p.CheckError ?? ""
+                    CheckError = p.CheckError ?? "",
+                    PartPath = p.PartPath ?? "",
+                    DrawingPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(p.PartPath)
                 })
                 .ToList();
 
@@ -1918,6 +2058,113 @@ namespace SolidWorksAddinStudy
             }
 
             return BridgeResponse.Fail(message);
+        }
+
+        /// <summary>向已打开装配体插入 .sldprt 或 .sldasm（默认插入到原点）。</summary>
+        private BridgeResponse InsertAssemblyComponentBridge(BridgeRequest request)
+        {
+            string componentPath = (
+                request?.ComponentPath
+                ?? request?.PartPath
+                ?? request?.Argument
+                ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(componentPath))
+            {
+                return BridgeResponse.Fail("componentPath 不能为空（可用字段 componentPath、partPath 或 argument）");
+            }
+
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            if (assemblyModel == null)
+            {
+                return BridgeResponse.Fail(resolveErr);
+            }
+
+            if (!AssemblyInsertComponentService.TryInsert(
+                    app,
+                    assemblyModel,
+                    componentPath,
+                    0,
+                    0,
+                    0,
+                    out string insertedName,
+                    out string insertedPath,
+                    out string insertErr))
+            {
+                return BridgeResponse.Fail(insertErr);
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已插入：{insertedName}",
+                AssemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty,
+                InsertedComponentName = insertedName,
+                InsertedComponentPath = insertedPath
+            };
+        }
+
+        private BridgeResponse PackAssemblyBridge(BridgeRequest? request)
+        {
+            string destinationPath = (
+                request?.DestinationPath
+                ?? request?.Argument
+                ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(destinationPath))
+            {
+                return BridgeResponse.Fail("destinationPath 不能为空（可用字段 destinationPath 或 argument）");
+            }
+
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            if (assemblyModel == null)
+            {
+                return BridgeResponse.Fail(resolveErr);
+            }
+
+            if (!AssemblyPackAndGoService.TryPack(
+                    app,
+                    assemblyModel,
+                    destinationPath,
+                    out int fileCount,
+                    out string resolvedDestination,
+                    out string packErr))
+            {
+                return BridgeResponse.Fail(packErr);
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已打包 {fileCount} 个文件到 {resolvedDestination}",
+                AssemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty,
+                PackAndGoDestinationPath = resolvedDestination,
+                PackAndGoFileCount = fileCount
+            };
         }
 
         /// <summary>当前 SolidWorks 活动文档若为已保存装配体，返回其完整路径（响应 assemblyPath）。</summary>
@@ -2315,6 +2562,10 @@ namespace SolidWorksAddinStudy
                     return ExportAssemblyRefreshRecordsExcelBridge(request);
                 case "select_part_drawing_row":
                     return SelectPartDrawingRowBridge(request);
+                case "insert_assembly_component":
+                    return InsertAssemblyComponentBridge(request);
+                case "pack_assembly":
+                    return RunOnMainThread(() => PackAssemblyBridge(request));
                 case "list_tools":
                     return new BridgeResponse
                     {
@@ -2428,6 +2679,21 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "read_part_drawing_status_latest", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadPartDrawingStatusLatestBridge();
+            }
+
+            if (string.Equals(actionName, "list_assembly_part_file_paths", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
+            }
+
+            if (string.Equals(actionName, "insert_assembly_component", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => InsertAssemblyComponentBridge(request));
+            }
+
+            if (string.Equals(actionName, "pack_assembly", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => PackAssemblyBridge(request));
             }
 
             if (string.Equals(actionName, "read_mate_annotations_latest", StringComparison.OrdinalIgnoreCase))
@@ -2610,8 +2876,23 @@ namespace SolidWorksAddinStudy
                 },
                 new BridgeActionInfo
                 {
+                    Name = "list_assembly_part_file_paths",
+                    Description = "从已打开装配体 BOM 列出各零件 SLDPRT/SLDASM 与同级 SLDDRW 完整路径（可选 assemblyPath、keyword 过滤零件名）"
+                },
+                new BridgeActionInfo
+                {
                     Name = "select_part_drawing_row",
                     Description = "在装配体中选中 BOM 行对应零件（参数: partName；可选 assemblyPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "insert_assembly_component",
+                    Description = "向已打开装配体插入零件或子装配体（参数: componentPath；可选 assemblyPath；默认插入到原点）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "pack_assembly",
+                    Description = "Pack and Go 打包当前装配体（包括工程图、展平到最少文件夹；参数: destinationPath；可选 assemblyPath）"
                 },
                 new BridgeActionInfo
                 {
@@ -2877,12 +3158,42 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "list_assembly_part_file_paths",
+                    Description = "列出装配体 BOM 各零件的 SLDPRT/SLDASM 与同级 SLDDRW 磁盘完整路径",
+                    InputSchema = McpObjectSchema(
+                        "arguments.assemblyPath / keyword 可选",
+                        ("assemblyPath", "string", "已保存且已在 SW 中打开的装配体完整路径"),
+                        ("keyword", "string", "零件名过滤子串，如 链条护板"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "select_part_drawing_row",
                     Description = "在已打开装配体中选中与 BOM 名称匹配的零件实例（Electron 零件出图表联动）",
                     InputSchema = McpObjectSchema(
                         "arguments.partName 必填；assemblyPath 可选（与刷新快照一致）",
                         ("partName", "string", "BOM 零件名称列文本"),
                         ("assemblyPath", "string", "已保存装配体完整路径（若当前活动文档不是该装配体则用于切换）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "insert_assembly_component",
+                    Description = "向已打开装配体插入 .sldprt 或 .sldasm（默认原点；插入后自动保存装配体）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.componentPath 必填；assemblyPath 可选",
+                        ("componentPath", "string", "待插入零件或子装配体完整路径"),
+                        ("assemblyPath", "string", "目标装配体完整路径（缺省为当前活动装配体）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "pack_assembly",
+                    Description = "Pack and Go 打包装配体（包括工程图、展平到最少文件夹）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.destinationPath 必填；assemblyPath 可选",
+                        ("destinationPath", "string", "目标文件夹完整路径"),
+                        ("assemblyPath", "string", "已打开装配体完整路径（缺省为当前活动装配体）"))
                 });
             return tools;
         }
@@ -3041,6 +3352,27 @@ namespace SolidWorksAddinStudy
                     return WithSwChatToolLog(name, RefreshPartDrawingStatusBridge());
                 case "read_part_drawing_status_latest":
                     return WithSwChatToolLog(name, ReadPartDrawingStatusLatestBridge());
+                case "list_assembly_part_file_paths":
+                {
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string kw = (
+                        request.Keyword
+                        ?? request.Search
+                        ?? request.Query
+                        ?? args?["keyword"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest
+                    {
+                        AssemblyPath = ap,
+                        Keyword = kw,
+                        Search = kw,
+                        Query = kw
+                    };
+                    return WithSwChatToolLog(name, ListAssemblyPartFilePathsBridge(sub));
+                }
                 case "select_part_drawing_row":
                 {
                     string pn = (
@@ -3054,6 +3386,37 @@ namespace SolidWorksAddinStudy
                         ?? string.Empty).Trim();
                     var sub = new BridgeRequest { PartName = pn, AssemblyPath = ap };
                     return WithSwChatToolLog(name, SelectPartDrawingRowBridge(sub));
+                }
+                case "insert_assembly_component":
+                {
+                    string cp = (
+                        request.ComponentPath
+                        ?? request.PartPath
+                        ?? args?["componentPath"]?.ToString()
+                        ?? args?["partPath"]?.ToString()
+                        ?? args?["path"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { ComponentPath = cp, AssemblyPath = ap };
+                    return WithSwChatToolLog(name, InsertAssemblyComponentBridge(sub));
+                }
+                case "pack_assembly":
+                {
+                    string dp = (
+                        request.DestinationPath
+                        ?? args?["destinationPath"]?.ToString()
+                        ?? args?["outputPath"]?.ToString()
+                        ?? args?["path"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { DestinationPath = dp, AssemblyPath = ap };
+                    return WithSwChatToolLog(name, PackAssemblyBridge(sub));
                 }
                 case "query_current_part_category_type":
                     return WithSwChatToolLog(name, QueryCurrentPartCategoryTypeBridge());

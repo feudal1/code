@@ -30,10 +30,16 @@ namespace SolidWorksAddinStudy.Services
 
         internal static bool DetectSiblingSlddrw(string? partFullPath)
         {
+            return !string.IsNullOrEmpty(GetSiblingSlddrwPath(partFullPath));
+        }
+
+        /// <summary>与零件同目录、同主文件名的 <c>.slddrw</c> 完整路径；不存在时返回空字符串。</summary>
+        public static string GetSiblingSlddrwPath(string? partFullPath)
+        {
             string path = (partFullPath ?? string.Empty).Trim();
             if (path.Length == 0)
             {
-                return false;
+                return string.Empty;
             }
 
             try
@@ -42,15 +48,15 @@ namespace SolidWorksAddinStudy.Services
                 string baseName = Path.GetFileNameWithoutExtension(path);
                 if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(baseName))
                 {
-                    return false;
+                    return string.Empty;
                 }
 
                 string drwPath = Path.Combine(dir, baseName + ".slddrw");
-                return File.Exists(drwPath);
+                return File.Exists(drwPath) ? drwPath : string.Empty;
             }
             catch
             {
-                return false;
+                return string.Empty;
             }
         }
     }

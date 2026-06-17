@@ -57,6 +57,19 @@
             }
         },
         {
+            "name": "Git: commit a",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "powershell",
+            "runtimeArgs": [
+                "-NoProfile",
+                "-Command",
+                "git add -A; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git commit -m a"
+            ],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
             "name": "ptools: blender delete-all",
             "type": "debugpy",
             "request": "launch",
