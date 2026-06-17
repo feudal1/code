@@ -1,26 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1032" height="320" viewBox="0 0 1032 320">
+<svg xmlns="http://www.w3.org/2000/svg" width="1032" height="500" viewBox="0 0 1032 500">
 <rect width="100%" height="100%" fill="#fafcff"/>
-<text x="516" y="24" text-anchor="middle" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="14" fill="#1a202c">benddim 折弯图 · 节点=3 · 边=2</text>
+<text x="516" y="24" text-anchor="middle" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="14" fill="#1a202c">benddim 折弯图 · 节点=6 · 边=3</text>
 <line x1="196.0" y1="133.0" x2="516.0" y2="133.0" stroke="#c05621" stroke-width="2"/>
-<text x="356.0" y="133.0" text-anchor="middle" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="11" fill="#78350f">共用一级 149986.46 mm²</text>
+<text x="356.0" y="133.0" text-anchor="middle" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="11" fill="#78350f">共用一级 2339.97 mm²</text>
 <line x1="516.0" y1="133.0" x2="836.0" y2="133.0" stroke="#c05621" stroke-width="2"/>
-<text x="676.0" y="133.0" text-anchor="middle" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="11" fill="#78350f">共用一级 17527.20 mm²</text>
+<text x="676.0" y="133.0" text-anchor="middle" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="11" fill="#78350f">共用一级 5321.93 mm²</text>
+<line x1="836.0" y1="133.0" x2="196.0" y2="327.0" stroke="#c05621" stroke-width="2"/>
+<text x="516.0" y="230.0" text-anchor="middle" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="11" fill="#78350f">共用一级 2339.97 mm²</text>
 <rect x="76.0" y="76.0" width="240" height="114" rx="8" fill="#e8f4fc" stroke="#2b6cb0" stroke-width="2"/>
-<text x="88.0" y="100.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#1a365d">#0 边线折弯1</text>
-<text x="88.0" y="118.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">折弯角 90.0°</text>
-<text x="88.0" y="136.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">R内=0.50 R外=3.25 mm</text>
-<text x="88.0" y="154.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外一级 mm²: 149986.46, 27639.58</text>
-<text x="88.0" y="172.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外二级(平面) 18 个: 17527.20, 2877.60, 55.00, 55.00, 41.25, 27.50, 8.25, 8.25 mm²</text>
+<text x="88.0" y="100.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#1a365d">#0 基体折弯1</text>
+<text x="88.0" y="118.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">折弯角 32.0°</text>
+<text x="88.0" y="136.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">R内=0.10 R外=1.90 mm</text>
+<text x="88.0" y="154.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外一级 mm²: 2339.97, 2196.92</text>
+<text x="88.0" y="172.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外二级(平面) 2 个: 5321.93, 66.60 mm²</text>
 <rect x="396.0" y="76.0" width="240" height="114" rx="8" fill="#e8f4fc" stroke="#2b6cb0" stroke-width="2"/>
-<text x="408.0" y="100.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#1a365d">#1 边线折弯3</text>
-<text x="408.0" y="118.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">折弯角 90.0°</text>
-<text x="408.0" y="136.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">R内=0.50 R外=3.25 mm</text>
-<text x="408.0" y="154.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外一级 mm²: 149986.46, 17527.20</text>
-<text x="408.0" y="172.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外二级(平面) 14 个: 27639.58, 17465.07, 55.00, 55.00, 41.25, 27.50 mm²</text>
+<text x="408.0" y="100.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#1a365d">#1 基体折弯2</text>
+<text x="408.0" y="118.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">折弯角 58.0°</text>
+<text x="408.0" y="136.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">R内=0.10 R外=1.90 mm</text>
+<text x="408.0" y="154.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外一级 mm²: 5321.93, 2339.97</text>
+<text x="408.0" y="172.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外二级(平面) 2 个: 2339.97, 2196.92 mm²</text>
 <rect x="716.0" y="76.0" width="240" height="114" rx="8" fill="#e8f4fc" stroke="#2b6cb0" stroke-width="2"/>
-<text x="728.0" y="100.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#1a365d">#2 边线折弯4</text>
-<text x="728.0" y="118.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">折弯角 90.0°</text>
-<text x="728.0" y="136.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">R内=0.50 R外=3.25 mm</text>
-<text x="728.0" y="154.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外一级 mm²: 17527.20, 17465.07</text>
-<text x="728.0" y="172.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外二级(平面) 4 个: 149986.46, 2064.98, 539.00, 224.13 mm²</text>
+<text x="728.0" y="100.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#1a365d">#2 基体折弯3</text>
+<text x="728.0" y="118.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">折弯角 58.0°</text>
+<text x="728.0" y="136.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">R内=0.10 R外=1.90 mm</text>
+<text x="728.0" y="154.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外一级 mm²: 5321.93, 2339.97</text>
+<text x="728.0" y="172.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外二级(平面) 2 个: 2339.97, 2196.92 mm²</text>
+<rect x="76.0" y="270.0" width="240" height="114" rx="8" fill="#e8f4fc" stroke="#2b6cb0" stroke-width="2"/>
+<text x="88.0" y="294.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#1a365d">#3 基体折弯4</text>
+<text x="88.0" y="312.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">折弯角 32.0°</text>
+<text x="88.0" y="330.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">R内=0.10 R外=1.90 mm</text>
+<text x="88.0" y="348.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外一级 mm²: 2339.97, 2196.92</text>
+<text x="88.0" y="366.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外二级(平面) 2 个: 5321.93, 66.60 mm²</text>
+<rect x="396.0" y="270.0" width="240" height="114" rx="8" fill="#e8f4fc" stroke="#2b6cb0" stroke-width="2"/>
+<text x="408.0" y="294.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#1a365d">#4 边线折弯1</text>
+<text x="408.0" y="312.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">折弯角 90.0°</text>
+<text x="408.0" y="330.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">R内=0.10 R外=1.90 mm</text>
+<text x="408.0" y="348.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外一级 mm²: 2196.92, 684.00</text>
+<text x="408.0" y="366.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外二级(平面) 3 个: 93.55, 44.95, 36.00 mm²</text>
+<rect x="716.0" y="270.0" width="240" height="114" rx="8" fill="#e8f4fc" stroke="#2b6cb0" stroke-width="2"/>
+<text x="728.0" y="294.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#1a365d">#5 边线折弯2</text>
+<text x="728.0" y="312.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">折弯角 90.0°</text>
+<text x="728.0" y="330.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">R内=0.10 R外=1.90 mm</text>
+<text x="728.0" y="348.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外一级 mm²: 2196.92, 684.00</text>
+<text x="728.0" y="366.0" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="12" font-weight="400" fill="#2d3748">外二级(平面) 3 个: 93.55, 44.95, 36.00 mm²</text>
 </svg>

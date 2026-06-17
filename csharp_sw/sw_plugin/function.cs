@@ -1004,6 +1004,51 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    private sealed class AssemblyFixBendsResult
+    {
+        public int PartsTouched { get; set; }
+        public int SheetMetalUpdated { get; set; }
+        public int BendsUpdated { get; set; }
+        public int ErrorParts { get; set; }
+    }
+
+    /// <summary>装配体钣金件批量修正折弯 K（与 <see cref="Asm2FixBends"/> / asm2fix_bends 同源）。</summary>
+    private AssemblyFixBendsResult RunAssemblyFixBendsCore(ModelDoc2 swModel)
+    {
+        var result = new AssemblyFixBendsResult();
+        if (swApp == null)
+        {
+            return result;
+        }
+
+        Console.WriteLine("\n=== 装配体批量修正折弯K（按 body 板厚，写回各零件）===");
+        asm2do.run(
+            swApp,
+            swModel,
+            (model, app) =>
+            {
+                CommandCancelManager.ThrowIfCancellationRequested();
+                fix_bends_kcheck.FixStats stats = fix_bends_kcheck.Run(app, model);
+                if (stats.SheetMetalFeaturesUpdated > 0 || stats.BendsUpdated > 0)
+                {
+                    result.PartsTouched++;
+                }
+
+                if (stats.Errors > 0)
+                {
+                    result.ErrorParts++;
+                }
+
+                result.SheetMetalUpdated += stats.SheetMetalFeaturesUpdated;
+                result.BendsUpdated += stats.BendsUpdated;
+                return stats.SheetMetalFeaturesUpdated + stats.BendsUpdated;
+            },
+            sheetMetalPartsOnly: true,
+            discardPartFileChangesOnClose: false);
+
+        return result;
+    }
+
     [SolidWorksAddinStudy.Command(1046, "装配体批量修正折弯K", "与零件「修正折弯K」同源：按 body 板厚修正钣金默认与各折弯，写回各零件", "asm2fix_bends", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void Asm2FixBends()
     {
@@ -1036,43 +1081,14 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            int partsTouched = 0;
-            int sheetMetalUpdated = 0;
-            int bendsUpdated = 0;
-            int errorParts = 0;
-
             swApp.CommandInProgress = true;
             try
             {
-                Console.WriteLine("\n=== 装配体批量修正折弯K（按 body 板厚，写回各零件）===");
-                asm2do.run(
-                    swApp,
-                    swModel,
-                    (model, app) =>
-                    {
-                        CommandCancelManager.ThrowIfCancellationRequested();
-                        fix_bends_kcheck.FixStats stats = fix_bends_kcheck.Run(app, model);
-                        if (stats.SheetMetalFeaturesUpdated > 0 || stats.BendsUpdated > 0)
-                        {
-                            partsTouched++;
-                        }
-
-                        if (stats.Errors > 0)
-                        {
-                            errorParts++;
-                        }
-
-                        sheetMetalUpdated += stats.SheetMetalFeaturesUpdated;
-                        bendsUpdated += stats.BendsUpdated;
-                        return stats.SheetMetalFeaturesUpdated + stats.BendsUpdated;
-                    },
-                    sheetMetalPartsOnly: true,
-                    discardPartFileChangesOnClose: false);
-
+                AssemblyFixBendsResult fixResult = RunAssemblyFixBendsCore(swModel);
                 swApp.SendMsgToUser(
-                    errorParts > 0
-                        ? $"批量修正完成：处理 {partsTouched} 个零件，钣金默认 {sheetMetalUpdated}、折弯 {bendsUpdated}；{errorParts} 个零件存在失败项（见输出窗口）。"
-                        : $"批量修正完成：处理 {partsTouched} 个零件，钣金默认 {sheetMetalUpdated}、折弯 {bendsUpdated}。");
+                    fixResult.ErrorParts > 0
+                        ? $"批量修正完成：处理 {fixResult.PartsTouched} 个零件，钣金默认 {fixResult.SheetMetalUpdated}、折弯 {fixResult.BendsUpdated}；{fixResult.ErrorParts} 个零件存在失败项（见输出窗口）。"
+                        : $"批量修正完成：处理 {fixResult.PartsTouched} 个零件，钣金默认 {fixResult.SheetMetalUpdated}、折弯 {fixResult.BendsUpdated}。");
             }
             finally
             {
@@ -2480,9 +2496,9 @@ using SolidWorksAddinStudy.Services;
     }
 
     /// <summary>
-    /// 零件出图状态流程：与 <see cref="AsmAllDrw2Dwg"/> 相同批量逻辑，且固定将 DWG 归集到装配体侧（与 Electron「一键导出全部工程图」一致）。
+    /// 零件出图状态流程：导出前先执行一次装配体批量修正折弯 K，再与 <see cref="AsmAllDrw2Dwg"/> 相同批量转 DWG，且固定将 DWG 归集到装配体侧（与 Electron「一键导出全部工程图」一致）。
     /// </summary>
-    [SolidWorksAddinStudy.Command(1043, "一键导出全部工程图（出图状态）", "按 BOM 批量打开同名 SLDDRW 转 DWG，输出落在装配体侧钣金目录（与零件出图状态页一致）", "part_drawing_bulk_drw2dwg", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1043, "一键导出全部工程图（出图状态）", "先批量修正折弯K（asm2fix_bends 同源），再按 BOM 打开同名 SLDDRW 转 DWG，输出落在装配体侧钣金目录", "part_drawing_bulk_drw2dwg", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void PartDrawingBulkDrw2Dwg()
     {
         try
@@ -2515,9 +2531,21 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            using (PartDrawingExportOutputScope.Enter(assemblyPath))
+            swApp.CommandInProgress = true;
+            try
             {
-                RunAssemblyBomAllDrwToDwgCore(swModel);
+                AssemblyFixBendsResult fixResult = RunAssemblyFixBendsCore(swModel);
+                Debug.WriteLine(
+                    $"工程图导出前批量修正折弯K：处理 {fixResult.PartsTouched} 个零件，钣金默认 {fixResult.SheetMetalUpdated}、折弯 {fixResult.BendsUpdated}，失败零件 {fixResult.ErrorParts}。");
+
+                using (PartDrawingExportOutputScope.Enter(assemblyPath))
+                {
+                    RunAssemblyBomAllDrwToDwgCore(swModel);
+                }
+            }
+            finally
+            {
+                swApp.CommandInProgress = false;
             }
         }
         catch (OperationCanceledException)
