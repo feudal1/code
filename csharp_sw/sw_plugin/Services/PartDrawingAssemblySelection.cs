@@ -83,6 +83,17 @@ namespace SolidWorksAddinStudy.Services
             }
         }
 
+        /// <summary>
+        /// 解析已打开的装配体：优先 <paramref name="preferredAssemblyFullPath"/>，否则当前活动装配体。
+        /// </summary>
+        public static ModelDoc2? TryResolveOpenAssembly(
+            SldWorks app,
+            string? preferredAssemblyFullPath,
+            out string error)
+        {
+            return TryResolveAssemblyModel(app, preferredAssemblyFullPath, out error);
+        }
+
         private static ModelDoc2? TryResolveAssemblyModel(SldWorks app, string? preferredAssemblyFullPath, out string error)
         {
             error = "";

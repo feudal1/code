@@ -1,0 +1,74 @@
+---
+description: SolidWorks 插件 HTTP 桥接——渐进式查阅命令与调用方式（勿在规则内罗列全部命令）
+alwaysApply: true
+---
+
+# SolidWorks 插件桥（Cursor ↔ SW）
+
+## 前提
+
+- Windows + SolidWorks 已打开，`csharp_sw/sw_plugin` 已加载
+- 本机 HTTP 桥：`http://127.0.0.1:8789`（先 `{"action":"ping"}` 探活）
+- 多数操作要求**对应文档已在 SW 中打开且已保存**（装配体/零件/工程图）
+
+## 渐进式披露（按需求往下读，不要一次背全表）
+
+| 你想做什么 | 第一步 | 需要更多细节时再读 |
+|------------|--------|-------------------|
+| 连桥、结构化动作、诚实准则 | 读本规则即可 | `my_typescript/scripts/sw-ai/swBridgeSkill.md`（`<!-- SW_AI_LLM_BEGIN -->` 段为精简版） |
+| 查**全部工具栏命令** ID / 机器名 / 文档类型 | `POST 8789` → `{"action":"list_tools"}` 或 `list_commands` | `my_typescript/src/swCommandSkills.ts` 中 `SW_COMMAND_SKILLS`（与 C# `[Command]` 同步） |
+| 查**内置流程动作**（机型、出图状态、零件路径等） | `{"action":"list_actions"}` | `swBridgeSkill.md` 的 action 表 + `CommandBridgeServer.cs` 的 `GetBridgeActionsSnapshot` |
+| 查装配体**零件/工程图磁盘路径** | `list_assembly_part_file_paths`（可选 `keyword`、`assemblyPath`） | 响应字段 `assemblyPartFileRows` |
+| 刷新 BOM / 出图状态（较重） | `refresh_part_drawing_status` | 只读缓存用 `read_part_drawing_status_latest` |
+| 执行某条具体命令 | `call_tool` + `sw_cmd_<ID>`，或 `execute_command` + `localizedName` | 在 `swCommandSkills.ts` 搜命令名；耗时批量命令前端可能需用户确认 |
+
+**原则**：规则里不维护几十条命令副本；**运行时 `list_tools` / `list_actions` 为权威列表**，静态文档用于离线对照与搜关键字。
+
+## 调用方式（Agent 用终端即可）
+
+```json
+{ "action": "list_assembly_part_file_paths", "keyword": "链条护板" }
+```
+
+```json
+{ "action": "call_tool", "toolName": "list_assembly_part_file_paths", "arguments": { "keyword": "链条护板" } }
+```
+
+### PowerShell 中文编码（必读）
+
+桥响应含中文路径/零件名。在 Windows 终端里**只设请求体 UTF-8 不够**——`Invoke-RestMethod` 默认仍按系统代码页输出，`ConvertTo-Json` 后中文会乱码。
+
+**优先**用仓库脚本（已处理请求体 + 控制台 UTF-8）：
+
+```powershell
+& "e:\code\code\.vscode\scripts\sw-bridge-request.ps1" '{"action":"ping"}'
+& "e:\code\code\.vscode\scripts\sw-bridge-request.ps1" '{"action":"list_assembly_part_file_paths","keyword":"链条护板"}'
+```
+
+备选 `curl.exe`（响应多为 UTF-8，一般无乱码）：
+
+```powershell
+curl.exe -s -X POST http://127.0.0.1:8789 -H "Content-Type: application/json; charset=utf-8" -d "{\"action\":\"ping\"}"
+```
+
+若手写 `Invoke-RestMethod`，**打印 JSON 前**须设输出编码，例如：
+
+```powershell
+chcp 65001 | Out-Null
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$json = '{"action":"list_assembly_part_file_paths"}'
+Invoke-RestMethod -Uri http://127.0.0.1:8789 -Method POST -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($json)) | ConvertTo-Json -Depth 30
+```
+
+TS/Electron 侧封装见 `my_typescript/src/swMcpClient.ts`（`swBridgeRequest` / `swCallTool`）。
+
+## 用户怎么说（示例）
+
+- 「用插件桥列出当前装配体所有零件和工程图路径」
+- 「`list_assembly_part_file_paths`，keyword 链条护板」
+- 「先 `list_tools` 看有哪些 SW 命令，再执行导出 BOM」
+- 「读 `swCommandSkills.ts` 里和工程图相关的命令」
+
+## 常见结构化动作（仅索引，完整列表以 `list_actions` 为准）
+
+`get_active_assembly_path` · `set_bound_assembly` · `refresh_part_drawing_status` · `read_part_drawing_status_latest` · **`list_assembly_part_file_paths`** · `select_part_drawing_row` · `create_variant` · `capture_assembly_equations`

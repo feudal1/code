@@ -111,7 +111,7 @@ namespace SolidWorksAddinStudy.Services
                                 row.Dimension ?? string.Empty,
                                 EffectiveEngineeringDrawing(row),
                                 row.Quantity ?? string.Empty,
-                                string.Empty,
+                                row.PartPath ?? string.Empty,
                                 EffectiveExpanded(row),
                                 row.CheckError ?? string.Empty,
                                 EffectiveHasSlddrw(row)));
@@ -153,7 +153,9 @@ namespace SolidWorksAddinStudy.Services
                             Expanded = p.Expanded ?? "未展开",
                             IsDrawnLegacy = null,
                             Quantity = p.Quantity ?? "",
-                            CheckError = p.CheckError ?? ""
+                            CheckError = p.CheckError ?? "",
+                            PartPath = p.PartPath ?? "",
+                            DrawingPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(p.PartPath)
                         }).ToList()
                 };
 
@@ -618,6 +620,12 @@ namespace SolidWorksAddinStudy.Services
             /// <summary>K 因子展开检查错误摘要（与零件出图状态「错误」列同源）。</summary>
             [JsonProperty("checkError")]
             public string CheckError { get; set; } = "";
+
+            [JsonProperty("partPath")]
+            public string PartPath { get; set; } = "";
+
+            [JsonProperty("drawingPath")]
+            public string DrawingPath { get; set; } = "";
         }
     }
 }
