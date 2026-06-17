@@ -57,14 +57,14 @@
             }
         },
         {
-            "name": "Git: commit a",
+            "name": "Git: commit a & push",
             "type": "node",
             "request": "launch",
             "runtimeExecutable": "powershell",
             "runtimeArgs": [
                 "-NoProfile",
                 "-Command",
-                "git add -A; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git commit -m a"
+                "git add -A; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git commit -m a; git push; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
             ],
             "cwd": "${workspaceFolder}",
             "console": "integratedTerminal"
