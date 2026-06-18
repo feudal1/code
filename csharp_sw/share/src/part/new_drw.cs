@@ -41,6 +41,7 @@ namespace tools
                      Console.WriteLine($"工程图已存在，直接打开：{drwpath}");
                      swApp.OpenDoc(drwpath, (int)swDocumentTypes_e.swDocDRAWING);
                      var existingDrawing = (ModelDoc2)swApp.ActiveDoc;
+                     FixPanelBendDimIfNeeded(swApp, existingDrawing);
                      // 1060 折弯线端点检查：对已有工程图内全部平板型式视图各执行一次
                      if (existingDrawing != null)
                      {
@@ -48,7 +49,6 @@ namespace tools
                              swApp, existingDrawing, appendAbortHint: false);
                      }
 
-                     FixPanelBendDimIfNeeded(swApp, existingDrawing);
                      ReportPanelBendDimCheck(swApp, existingDrawing);
                      PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw", assemblyPath);
                      return;
@@ -123,6 +123,8 @@ namespace tools
                   ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view4, "平板型式");
                   drawingDoc.ActivateView(view4.Name);
                   swModel.ClearSelection2(true);
+                  // 须在改折弯注释字号前 FlipView，否则 useDoc=false 会锁住「上」不随翻转更新
+                  FixPanelBendDimIfNeeded(swApp, swModel);
                   threadhol_dim.OnlyPrintFeatureTypeNames = false;
                   threadhol_dim.DimensionThreadHolesForDrawingView(swApp, view4);
                   selected_view_note_text_size.runForView(swApp, swModel, view4);
@@ -161,7 +163,6 @@ namespace tools
                     0, false);
            swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
               Console.WriteLine("swDxfVersion:R2000");
-              FixPanelBendDimIfNeeded(swApp, swModel);
                swModel.EditRebuild3();
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");

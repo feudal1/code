@@ -240,28 +240,55 @@ namespace tools
             referencedDocument = null;
             try
             {
-                string path = drawingModel?.GetPathName() ?? string.Empty;
-                if (!path.EndsWith(".slddrw", StringComparison.OrdinalIgnoreCase))
+                if (drawingModel == null
+                    || drawingModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
                 {
                     return false;
                 }
 
                 var drawingDoc = (DrawingDoc)drawingModel;
-                Sheet swSheet = drawingDoc.IGetCurrentSheet() as Sheet;
-                if (swSheet == null)
+                object[]? sheets = drawingDoc.GetSheetNames() as object[];
+                if (sheets == null)
                 {
                     return false;
                 }
 
-                object[] swViews = swSheet.GetViews() as object[];
-                if (swViews == null || swViews.Length < 2)
+                foreach (object sheetObj in sheets)
                 {
-                    return false;
+                    string sheetName = sheetObj?.ToString()?.Trim() ?? string.Empty;
+                    if (string.IsNullOrEmpty(sheetName))
+                    {
+                        continue;
+                    }
+
+                    drawingDoc.ActivateSheet(sheetName);
+                    if (drawingDoc.IGetCurrentSheet() is not Sheet sheet)
+                    {
+                        continue;
+                    }
+
+                    object[]? views = sheet.GetViews() as object[];
+                    if (views == null || views.Length < 2)
+                    {
+                        continue;
+                    }
+
+                    for (int viewIndex = 1; viewIndex < views.Length; viewIndex++)
+                    {
+                        if (views[viewIndex] is not SolidWorks.Interop.sldworks.View view)
+                        {
+                            continue;
+                        }
+
+                        if (view.ReferencedDocument is ModelDoc2 refDoc)
+                        {
+                            referencedDocument = refDoc;
+                            return true;
+                        }
+                    }
                 }
 
-                View baseView = swViews[1] as View;
-                referencedDocument = baseView?.ReferencedDocument as ModelDoc2;
-                return referencedDocument != null;
+                return false;
             }
             catch (Exception ex)
             {
