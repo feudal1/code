@@ -21,6 +21,7 @@ alwaysApply: true
 | 查装配体**零件/工程图磁盘路径** | `list_assembly_part_file_paths`（可选 `keyword`、`assemblyPath`） | 响应字段 `assemblyPartFileRows` |
 | 刷新 BOM / 出图状态（较重） | `refresh_part_drawing_status` | 只读缓存用 `read_part_drawing_status_latest` |
 | 执行某条具体命令 | `call_tool` + `sw_cmd_<ID>`，或 `execute_command` + `localizedName` | 在 `swCommandSkills.ts` 搜命令名；耗时批量命令前端可能需用户确认 |
+| 解析口语文件夹名到磁盘路径（如「链条护板文件夹」） | 读 `.cursor/rules/project-path-aliases.mdc` | `.cursor/project-path-aliases.json` |
 
 **原则**：规则里不维护几十条命令副本；**运行时 `list_tools` / `list_actions` 为权威列表**，静态文档用于离线对照与搜关键字。
 

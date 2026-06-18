@@ -1,0 +1,32 @@
+---
+description: 项目磁盘路径别名（链条护板文件夹、设计模型库、cqh-图纸 等）。用户提到保存/导出/复制到某文件夹或口语路径别名时使用。
+alwaysApply: false
+---
+
+# 项目路径别名
+
+用户口语中的文件夹名 → 磁盘绝对路径。**权威数据**：`.cursor/project-path-aliases.json`（本规则不复制路径表）。
+
+## 何时读本规则
+
+- 「保存到 XXX 文件夹」「导出到 XXX」「复制到 XXX 目录」
+- 提到设计模型库、`cqh-图纸`、链条护板等别名
+
+## 用法
+
+1. 读 `.cursor/project-path-aliases.json`
+2. 用用户说法匹配 `aliases` 的 key 或条目的 `keywords`
+3. 取 `path` 为目标目录；执行前可用 `Test-Path` 确认存在
+4. 与 SW 桥配合：源文件用 `list_assembly_part_file_paths`（可带 `keyword`），再保存/复制到解析出的路径
+
+## 示例
+
+用户：「把当前装配体的链条护板保存到链条护板文件夹」
+
+→ 匹配 `链条护板文件夹` → 读 JSON 得目标路径  
+→ `list_assembly_part_file_paths` + `keyword: 链条护板` 找装配体中的零件/工程图  
+→ 复制或 Pack and Go 到目标目录
+
+## 扩展
+
+新增别名只改 `.cursor/project-path-aliases.json`，不必改本规则正文。
