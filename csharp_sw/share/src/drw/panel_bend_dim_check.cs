@@ -103,7 +103,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 面板钣金件：折弯标注含「上」时翻转对应工程图视图（平板型式用 <see cref="View.FlipView"/>，其余水平镜像）。
+        /// 面板钣金件：平板型式视图中折弯注释全部为「上」时，用 <see cref="View.FlipView"/> 翻转视图（仅 flat-pattern 有效）。
         /// </summary>
         /// <returns>成功翻转的视图数量。</returns>
         public static int TryFixPanelBendShangByFlippingViews(SldWorks swApp, ModelDoc2 drawingModel)
@@ -117,6 +117,8 @@ namespace tools
             if (!drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refPart)
                 || refPart.GetType() != (int)swDocumentTypes_e.swDocPART)
             {
+                Console.WriteLine(
+                    "[panel_bend_dim_check] 无法从工程图读取引用零件（未保存工程图也可，请检查视图是否已插入），跳过 FlipView");
                 return 0;
             }
 
@@ -126,32 +128,126 @@ namespace tools
             }
 
             var drawingDoc = (DrawingDoc)drawingModel;
-            var viewsToFlip = CollectViewsWithShangText(drawingModel);
+            var flatPatternViews = CollectFlatPatternDrawingViews(drawingModel);
+            var viewsToFlip = CollectFlatPatternViewsToFlip(drawingModel);
             if (viewsToFlip.Count == 0)
             {
+                Console.WriteLine(
+                    $"[panel_bend_dim_check] 零件「{GetPartDisplayName(refPart)}」：平板型式视图 {flatPatternViews.Count} 个，"
+                    + "无「折弯注释全为上」需翻转的视图，跳过 FlipView");
                 return 0;
             }
 
             Console.WriteLine(
-                $"[panel_bend_dim_check] 面板件折弯标注含「{ForbiddenCalloutChar}」：准备翻转 {viewsToFlip.Count} 个视图");
+                $"[panel_bend_dim_check] 面板件平板型式折弯注释全为「{ForbiddenCalloutChar}」：准备 FlipView 翻转 {viewsToFlip.Count} 个视图");
             int flipped = 0;
             foreach ((string sheetName, View view) in viewsToFlip)
             {
                 drawingDoc.ActivateSheet(sheetName);
-                if (TryFlipDrawingView(drawingDoc, drawingModel, view))
+                if (TryFlipFlatPatternDrawingView(drawingDoc, drawingModel, view))
                 {
                     flipped++;
                     Console.WriteLine(
-                        $"[panel_bend_dim_check] 已翻转 {FormatViewTag(sheetName, view)}");
+                        $"[panel_bend_dim_check] 已处理 FlipView {FormatViewTag(sheetName, view)}");
                 }
             }
 
             if (flipped > 0)
             {
                 drawingModel.EditRebuild3();
+                foreach ((string sheetName, View view) in viewsToFlip)
+                {
+                    drawingDoc.ActivateSheet(sheetName);
+                    int synced = TrySyncBendCalloutShangToXiaInView(view);
+                    if (synced > 0)
+                    {
+                        Console.WriteLine(
+                            $"[panel_bend_dim_check] 翻转后同步折弯注释「上」→「下」：{FormatViewTag(sheetName, view)} {synced} 处");
+                    }
+                }
+
+                drawingModel.EditRebuild3();
             }
 
             return flipped;
+        }
+
+        /// <summary>FlipView 后 SW 未必刷新已存在的折弯 Note 文字，将折弯注释中的「上」改为「下」。</summary>
+        static int TrySyncBendCalloutShangToXiaInView(View view)
+        {
+            object[]? annotations = view.GetAnnotations() as object[];
+            if (annotations == null)
+            {
+                return 0;
+            }
+
+            int synced = 0;
+            foreach (object annObj in annotations)
+            {
+                if (annObj is not Annotation annotation)
+                {
+                    continue;
+                }
+
+                if (annotation.GetType() != (int)swAnnotationType_e.swNote)
+                {
+                    continue;
+                }
+
+                if (annotation.GetSpecificAnnotation() is not Note note)
+                {
+                    continue;
+                }
+
+                if (!TryIsBendCalloutNote(note))
+                {
+                    continue;
+                }
+
+                string noteText = note.GetText() ?? string.Empty;
+                if (!TextContainsForbiddenChar(noteText))
+                {
+                    continue;
+                }
+
+                string updated = ReplaceBendDirectionShangWithXia(noteText);
+                if (updated.Equals(noteText, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (note.SetText(updated))
+                    {
+                        synced++;
+                        Console.WriteLine(
+                            $"[panel_bend_dim_check]   折弯注释：「{FormatLogText(noteText)}」→「{FormatLogText(updated)}」");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[panel_bend_dim_check] 折弯注释 SetText 失败：{ex.Message}");
+                }
+            }
+
+            return synced;
+        }
+
+        static string ReplaceBendDirectionShangWithXia(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return text;
+            }
+
+            int idx = text.IndexOf(ForbiddenCalloutChar, StringComparison.Ordinal);
+            if (idx < 0)
+            {
+                return text;
+            }
+
+            return text.Substring(0, idx) + "下" + text.Substring(idx + ForbiddenCalloutChar.Length);
         }
 
         /// <summary>
@@ -491,18 +587,109 @@ namespace tools
             return false;
         }
 
-        static List<(string SheetName, View View)> CollectViewsWithShangText(ModelDoc2 drawingModel)
+        static List<(string SheetName, View View)> CollectFlatPatternViewsToFlip(ModelDoc2 drawingModel)
         {
-            var viewsWithShang = new List<(string SheetName, View View)>();
-            foreach ((string sheetName, View view) in CollectPanelBendTextCheckViews(drawingModel))
+            var viewsToFlip = new List<(string SheetName, View View)>();
+            foreach ((string sheetName, View view) in CollectFlatPatternDrawingViews(drawingModel))
             {
-                if (ViewHasShangText(view))
+                if (FlatPatternViewShouldFlipForAllShangBendNotes(view))
                 {
-                    viewsWithShang.Add((sheetName, view));
+                    viewsToFlip.Add((sheetName, view));
                 }
             }
 
-            return viewsWithShang;
+            return viewsToFlip;
+        }
+
+        /// <summary>折弯注释（<see cref="Note.IsBendLineNote"/>）全部含「上」且不含「下」时返回 true。</summary>
+        static bool FlatPatternViewShouldFlipForAllShangBendNotes(View view)
+        {
+            List<string> bendNoteTexts = CollectBendLineNoteTexts(view);
+            if (bendNoteTexts.Count > 0)
+            {
+                foreach (string text in bendNoteTexts)
+                {
+                    if (!TextContainsForbiddenChar(text))
+                    {
+                        return false;
+                    }
+
+                    if (text.IndexOf("下", StringComparison.Ordinal) >= 0)
+                    {
+                        return false;
+                    }
+                }
+
+                Console.WriteLine(
+                    $"[panel_bend_dim_check] 平板型式「{view.Name}」折弯注释 {bendNoteTexts.Count} 条均为「{ForbiddenCalloutChar}」");
+                return true;
+            }
+
+            if (!ViewHasShangText(view))
+            {
+                return false;
+            }
+
+            Console.WriteLine(
+                $"[panel_bend_dim_check] 平板型式「{view.Name}」无 IsBendLineNote，回退为标注含「{ForbiddenCalloutChar}」");
+            return true;
+        }
+
+        static List<string> CollectBendLineNoteTexts(View view)
+        {
+            var texts = new List<string>();
+            object[]? annotations = view.GetAnnotations() as object[];
+            if (annotations == null)
+            {
+                return texts;
+            }
+
+            foreach (object annObj in annotations)
+            {
+                if (annObj is not Annotation annotation)
+                {
+                    continue;
+                }
+
+                if (annotation.GetType() != (int)swAnnotationType_e.swNote)
+                {
+                    continue;
+                }
+
+                if (annotation.GetSpecificAnnotation() is not Note note)
+                {
+                    continue;
+                }
+
+                if (!TryIsBendCalloutNote(note))
+                {
+                    continue;
+                }
+
+                texts.Add(note.GetText() ?? string.Empty);
+            }
+
+            return texts;
+        }
+
+        /// <summary>与 <see cref="selected_view_note_text_size"/> 一致：IsBendLineNote 或文本含上/下。</summary>
+        static bool TryIsBendCalloutNote(Note note)
+        {
+            try
+            {
+                if (note.IsBendLineNote)
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            string text = note.GetText() ?? string.Empty;
+            return text.IndexOf(ForbiddenCalloutChar, StringComparison.Ordinal) >= 0
+                   || text.IndexOf("下", StringComparison.Ordinal) >= 0;
         }
 
         static bool ViewHasShangText(View view)
@@ -512,35 +699,61 @@ namespace tools
             return offenders.Count > 0;
         }
 
-        static bool TryFlipDrawingView(DrawingDoc drawingDoc, ModelDoc2 drawingModel, View view)
+        static bool TryFlipFlatPatternDrawingView(DrawingDoc drawingDoc, ModelDoc2 drawingModel, View view)
         {
+            if (!TryIsFlatPatternDrawingView(view))
+            {
+                Console.WriteLine($"[panel_bend_dim_check] 跳过非平板型式视图「{view.Name}」，FlipView 仅对 flat-pattern 有效");
+                return false;
+            }
+
             try
             {
                 drawingDoc.ActivateView(view.Name);
                 drawingModel.ClearSelection2(true);
+                bool selected = drawingModel.Extension.SelectByID2(
+                    view.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
 
-                if (TryIsFlatPatternDrawingView(view))
+                bool wasFlipped;
+                try
                 {
-                    bool wasFlipped = false;
-                    try
-                    {
-                        wasFlipped = view.FlipView;
-                    }
-                    catch
-                    {
-                        wasFlipped = false;
-                    }
-
-                    view.FlipView = !wasFlipped;
-                    Console.WriteLine(
-                        $"[panel_bend_dim_check] 平板型式 FlipView：{wasFlipped} -> {view.FlipView}");
-                    return true;
+                    wasFlipped = view.FlipView;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[panel_bend_dim_check] 读取 FlipView 失败：{ex.Message}");
+                    return false;
                 }
 
-                view.SetMirrorViewOrientation(
-                    true,
-                    (int)swMirrorViewPositions_e.swMirrorViewPosition_Horizontal);
-                Console.WriteLine("[panel_bend_dim_check] 非平板视图 SetMirrorViewOrientation(Horizontal)");
+                if (!wasFlipped)
+                {
+                    view.FlipView = true;
+
+                    bool nowFlipped;
+                    try
+                    {
+                        nowFlipped = view.FlipView;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[panel_bend_dim_check] 写入后读取 FlipView 失败：{ex.Message}");
+                        return false;
+                    }
+
+                    if (!nowFlipped)
+                    {
+                        Console.WriteLine(
+                            $"[panel_bend_dim_check] FlipView 未生效（期望 True，实际 {nowFlipped}，已选视图={selected}）");
+                        return false;
+                    }
+
+                    Console.WriteLine($"[panel_bend_dim_check] 平板型式 FlipView：{wasFlipped} -> {nowFlipped}");
+                }
+                else
+                {
+                    Console.WriteLine($"[panel_bend_dim_check] 平板型式 FlipView 已为 True，跳过再次翻转");
+                }
+
                 return true;
             }
             catch (Exception ex)
