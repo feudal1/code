@@ -304,15 +304,47 @@ namespace SolidWorksAddinStudy
           return partDoc.Visible ? partDoc : null;
       }
 
+      private string? TryGetActiveAssemblyPathForRecording()
+      {
+          if (swApp == null)
+          {
+              return null;
+          }
+
+          var activeModel = (ModelDoc2)swApp.ActiveDoc;
+          if (activeModel == null || activeModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+          {
+              return null;
+          }
+
+          string path = activeModel.GetPathName()?.Trim() ?? "";
+          if (string.IsNullOrWhiteSpace(path))
+          {
+              return null;
+          }
+
+          try
+          {
+              return File.Exists(path) ? Path.GetFullPath(path) : path;
+          }
+          catch
+          {
+              return path;
+          }
+      }
+
       private void CreateDrawingFromSelectedPartWithLegacyFlow()
       {
           try
           {
+              // 须在打开/激活零件文档之前读取，否则 ActiveDoc 已变为零件
+              string? assemblyPath = TryGetActiveAssemblyPathForRecording();
+
               if (!TryGetTargetPartFromContextSelection(out var targetPart))
                   return;
 
               add_name2info.run(targetPart);
-              New_drw.run(swApp, targetPart);
+              New_drw.run(swApp, targetPart, assemblyPath);
           }
           catch (Exception ex)
           {
@@ -325,10 +357,12 @@ namespace SolidWorksAddinStudy
       {
           try
           {
+              string? assemblyPath = TryGetActiveAssemblyPathForRecording();
+
               if (!TryGetTargetPartFromContextSelection(out var targetPart))
                   return;
 
-              New_drw_cnc.run(swApp, targetPart);
+              New_drw_cnc.run(swApp, targetPart, assemblyPath);
           }
           catch (Exception ex)
           {

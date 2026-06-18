@@ -22,6 +22,8 @@ namespace tools
         public string CreatedAt { get; set; } = "";
         /// <summary>BOM/零件自定义属性「数量」；缺省为 1。</summary>
         public int Quantity { get; set; } = 1;
+        /// <summary>调用 newdrw 时所在的装配体完整路径（右键从装配体出图时有值）。</summary>
+        public string? AssemblyPath { get; set; }
     }
 
     /// <summary>
@@ -64,6 +66,7 @@ namespace tools
                     surface_area INTEGER,
                     thumbnail_png BLOB,
                     quantity INTEGER NOT NULL DEFAULT 1,
+                    assembly_path TEXT,
                     source TEXT,
                     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
                 );
@@ -75,25 +78,54 @@ namespace tools
             cmd.ExecuteNonQuery();
         }
 
-        private static void EnsureColumnExists(SQLiteConnection connection, string columnName, string alterSql)
+        private static bool ColumnExists(SQLiteConnection connection, string columnName)
         {
             using var check = new SQLiteCommand(
-                $"SELECT COUNT(*) FROM pragma_table_info('part_drawing_dimensions') WHERE name = '{columnName}'",
+                "SELECT COUNT(*) FROM pragma_table_info('part_drawing_dimensions') WHERE name = @name",
                 connection);
+            check.Parameters.AddWithValue("@name", columnName);
             object? count = check.ExecuteScalar();
-            if (count == null || Convert.ToInt32(count) > 0)
+            return count != null && Convert.ToInt32(count) > 0;
+        }
+
+        private static void EnsureColumnExists(SQLiteConnection connection, string columnName, string alterSql)
+        {
+            if (ColumnExists(connection, columnName))
             {
                 return;
             }
 
-            using var alter = new SQLiteCommand(alterSql, connection);
-            alter.ExecuteNonQuery();
+            try
+            {
+                using var alter = new SQLiteCommand(alterSql, connection);
+                alter.ExecuteNonQuery();
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"EnsureColumnExists({columnName}) 失败: {ex.Message}");
+                Console.WriteLine($"[part_drawing_dimensions] 补列 {columnName} 失败: {ex.Message}");
+            }
         }
 
-        private void UpgradeDatabase()
+        private static void EnsureIndexExists(SQLiteConnection connection, string indexName, string createIndexSql)
         {
-            using var connection = new SQLiteConnection(_connectionString);
-            connection.Open();
+            using var check = new SQLiteCommand(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = @name",
+                connection);
+            check.Parameters.AddWithValue("@name", indexName);
+            object? count = check.ExecuteScalar();
+            if (count != null && Convert.ToInt32(count) > 0)
+            {
+                return;
+            }
+
+            using var create = new SQLiteCommand(createIndexSql, connection);
+            create.ExecuteNonQuery();
+        }
+
+        /// <summary>旧库补列/补索引；须在写入前调用（旧库上 Init 不能对尚不存在的列建索引）。</summary>
+        private static void EnsureSchema(SQLiteConnection connection)
+        {
             EnsureColumnExists(
                 connection,
                 "thumbnail_png",
@@ -102,17 +134,47 @@ namespace tools
                 connection,
                 "quantity",
                 "ALTER TABLE part_drawing_dimensions ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1");
+            EnsureColumnExists(
+                connection,
+                "assembly_path",
+                "ALTER TABLE part_drawing_dimensions ADD COLUMN assembly_path TEXT");
+
+            if (ColumnExists(connection, "assembly_path"))
+            {
+                EnsureIndexExists(
+                    connection,
+                    "idx_pdd_assembly_path",
+                    "CREATE INDEX IF NOT EXISTS idx_pdd_assembly_path ON part_drawing_dimensions(assembly_path)");
+            }
+        }
+
+        private void UpgradeDatabase()
+        {
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            EnsureSchema(connection);
         }
 
         public long Insert(PartDrawingDimensionRecord record)
         {
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
-            string sql = @"
+            EnsureSchema(connection);
+            bool hasAssemblyPath = ColumnExists(connection, "assembly_path");
+
+            string insertCols = "part_name, file_path, drw_path, category, spec_dimension, unfolded_dimension, surface_area, thumbnail_png, quantity, source, created_at";
+            string insertVals = "@part_name, @file_path, @drw_path, @category, @spec_dimension, @unfolded_dimension, @surface_area, @thumbnail_png, @quantity, @source, @created_at";
+            if (hasAssemblyPath)
+            {
+                insertCols = "part_name, file_path, drw_path, category, spec_dimension, unfolded_dimension, surface_area, thumbnail_png, quantity, assembly_path, source, created_at";
+                insertVals = "@part_name, @file_path, @drw_path, @category, @spec_dimension, @unfolded_dimension, @surface_area, @thumbnail_png, @quantity, @assembly_path, @source, @created_at";
+            }
+
+            string sql = $@"
                 INSERT INTO part_drawing_dimensions
-                    (part_name, file_path, drw_path, category, spec_dimension, unfolded_dimension, surface_area, thumbnail_png, quantity, source, created_at)
+                    ({insertCols})
                 VALUES
-                    (@part_name, @file_path, @drw_path, @category, @spec_dimension, @unfolded_dimension, @surface_area, @thumbnail_png, @quantity, @source, @created_at);
+                    ({insertVals});
                 SELECT last_insert_rowid();";
             using var cmd = new SQLiteCommand(sql, connection);
             cmd.Parameters.AddWithValue("@part_name", record.PartName ?? "");
@@ -132,6 +194,10 @@ namespace tools
             }
             int quantity = record.Quantity < 1 ? 1 : record.Quantity;
             cmd.Parameters.AddWithValue("@quantity", quantity);
+            if (hasAssemblyPath)
+            {
+                cmd.Parameters.AddWithValue("@assembly_path", (object?)record.AssemblyPath ?? DBNull.Value);
+            }
             cmd.Parameters.AddWithValue("@source", record.Source ?? "");
             cmd.Parameters.AddWithValue("@created_at", string.IsNullOrWhiteSpace(record.CreatedAt)
                 ? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
@@ -140,28 +206,90 @@ namespace tools
             return rowId == null || rowId == DBNull.Value ? 0 : Convert.ToInt64(rowId);
         }
 
-        /// <summary>按出图时间倒序查询历史记录（供 TS 页面 / 命令桥）。</summary>
-        public List<PartDrawingDimensionRecord> QueryRecent(int limit = 500, string? search = null)
+        private static PartDrawingDimensionRecord ReadRecentRow(SQLiteDataReader reader, bool hasAssemblyPath)
         {
-            int safeLimit = Math.Max(1, Math.Min(limit, 5000));
-            using var connection = new SQLiteConnection(_connectionString);
-            connection.Open();
+            static string Str(SQLiteDataReader r, string col) =>
+                r.IsDBNull(r.GetOrdinal(col)) ? "" : r.GetString(r.GetOrdinal(col));
 
-            string sql = @"
-                SELECT id, part_name, file_path, drw_path, category, spec_dimension,
-                       unfolded_dimension, surface_area, source, created_at, quantity
-                FROM part_drawing_dimensions";
-            using var cmd = new SQLiteCommand(connection);
-            string q = (search ?? "").Trim();
-            if (!string.IsNullOrEmpty(q))
+            static string? OptStr(SQLiteDataReader r, string col) =>
+                r.IsDBNull(r.GetOrdinal(col)) ? null : r.GetString(r.GetOrdinal(col));
+
+            int? surfaceArea = null;
+            int saOrd = reader.GetOrdinal("surface_area");
+            if (!reader.IsDBNull(saOrd))
             {
-                sql += @"
+                surfaceArea = reader.GetInt32(saOrd);
+            }
+
+            int quantity = 1;
+            int qtyOrd = reader.GetOrdinal("quantity");
+            if (!reader.IsDBNull(qtyOrd))
+            {
+                quantity = Math.Max(1, reader.GetInt32(qtyOrd));
+            }
+
+            return new PartDrawingDimensionRecord
+            {
+                Id = reader.GetInt64(reader.GetOrdinal("id")),
+                PartName = Str(reader, "part_name"),
+                FilePath = Str(reader, "file_path"),
+                DrwPath = OptStr(reader, "drw_path"),
+                Category = Str(reader, "category"),
+                SpecDimension = Str(reader, "spec_dimension"),
+                UnfoldedDimension = Str(reader, "unfolded_dimension"),
+                SurfaceArea = surfaceArea,
+                Source = Str(reader, "source"),
+                CreatedAt = Str(reader, "created_at"),
+                Quantity = quantity,
+                AssemblyPath = hasAssemblyPath && !reader.IsDBNull(reader.GetOrdinal("assembly_path"))
+                    ? reader.GetString(reader.GetOrdinal("assembly_path"))
+                    : null,
+            };
+        }
+
+        private static string BuildRecentSearchClause(bool hasAssemblyPath)
+        {
+            string clause = @"
                 WHERE part_name LIKE @q COLLATE NOCASE
                    OR file_path LIKE @q COLLATE NOCASE
                    OR category LIKE @q COLLATE NOCASE
                    OR spec_dimension LIKE @q COLLATE NOCASE
                    OR unfolded_dimension LIKE @q COLLATE NOCASE
                    OR source LIKE @q COLLATE NOCASE";
+            if (hasAssemblyPath)
+            {
+                clause += @"
+                   OR assembly_path LIKE @q COLLATE NOCASE";
+            }
+
+            return clause;
+        }
+
+        /// <summary>按出图时间倒序查询历史记录（供 TS 页面 / 命令桥）。</summary>
+        public List<PartDrawingDimensionRecord> QueryRecent(int limit = 500, string? search = null)
+        {
+            int safeLimit = Math.Max(1, Math.Min(limit, 5000));
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            EnsureSchema(connection);
+            bool hasAssemblyPath = ColumnExists(connection, "assembly_path");
+
+            string selectCols = @"
+                id, part_name, file_path, drw_path, category, spec_dimension,
+                unfolded_dimension, surface_area, source, created_at, quantity";
+            if (hasAssemblyPath)
+            {
+                selectCols += ", assembly_path";
+            }
+
+            string sql = $@"
+                SELECT {selectCols}
+                FROM part_drawing_dimensions";
+            using var cmd = new SQLiteCommand(connection);
+            string q = (search ?? "").Trim();
+            if (!string.IsNullOrEmpty(q))
+            {
+                sql += BuildRecentSearchClause(hasAssemblyPath);
                 cmd.Parameters.AddWithValue("@q", $"%{q}%");
             }
 
@@ -173,22 +301,7 @@ namespace tools
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
-                rows.Add(new PartDrawingDimensionRecord
-                {
-                    Id = reader.GetInt64(0),
-                    PartName = reader.IsDBNull(1) ? "" : reader.GetString(1),
-                    FilePath = reader.IsDBNull(2) ? "" : reader.GetString(2),
-                    DrwPath = reader.IsDBNull(3) ? null : reader.GetString(3),
-                    Category = reader.IsDBNull(4) ? "" : reader.GetString(4),
-                    SpecDimension = reader.IsDBNull(5) ? "" : reader.GetString(5),
-                    UnfoldedDimension = reader.IsDBNull(6) ? "" : reader.GetString(6),
-                    SurfaceArea = reader.IsDBNull(7) ? null : reader.GetInt32(7),
-                    Source = reader.IsDBNull(8) ? "" : reader.GetString(8),
-                    CreatedAt = reader.IsDBNull(9) ? "" : reader.GetString(9),
-                    Quantity = reader.FieldCount > 10 && !reader.IsDBNull(10)
-                        ? Math.Max(1, reader.GetInt32(10))
-                        : 1,
-                });
+                rows.Add(ReadRecentRow(reader, hasAssemblyPath));
             }
 
             return rows;
@@ -249,22 +362,25 @@ namespace tools
             int safeLimit = Math.Max(1, Math.Min(limit, 5000));
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
+            EnsureSchema(connection);
+            bool hasAssemblyPath = ColumnExists(connection, "assembly_path");
 
-            string sql = @"
-                SELECT id, part_name, file_path, drw_path, category, spec_dimension,
-                       unfolded_dimension, surface_area, source, created_at, thumbnail_png, quantity
+            string selectCols = @"
+                id, part_name, file_path, drw_path, category, spec_dimension,
+                unfolded_dimension, surface_area, source, created_at, thumbnail_png, quantity";
+            if (hasAssemblyPath)
+            {
+                selectCols += ", assembly_path";
+            }
+
+            string sql = $@"
+                SELECT {selectCols}
                 FROM part_drawing_dimensions";
             using var cmd = new SQLiteCommand(connection);
             string q = (search ?? "").Trim();
             if (!string.IsNullOrEmpty(q))
             {
-                sql += @"
-                WHERE part_name LIKE @q COLLATE NOCASE
-                   OR file_path LIKE @q COLLATE NOCASE
-                   OR category LIKE @q COLLATE NOCASE
-                   OR spec_dimension LIKE @q COLLATE NOCASE
-                   OR unfolded_dimension LIKE @q COLLATE NOCASE
-                   OR source LIKE @q COLLATE NOCASE";
+                sql += BuildRecentSearchClause(hasAssemblyPath);
                 cmd.Parameters.AddWithValue("@q", $"%{q}%");
             }
 
@@ -277,28 +393,15 @@ namespace tools
             while (reader.Read())
             {
                 byte[]? thumb = null;
-                if (!reader.IsDBNull(10))
+                int thumbOrd = reader.GetOrdinal("thumbnail_png");
+                if (!reader.IsDBNull(thumbOrd))
                 {
-                    thumb = (byte[])reader.GetValue(10);
+                    thumb = (byte[])reader.GetValue(thumbOrd);
                 }
 
-                rows.Add(new PartDrawingDimensionRecord
-                {
-                    Id = reader.GetInt64(0),
-                    PartName = reader.IsDBNull(1) ? "" : reader.GetString(1),
-                    FilePath = reader.IsDBNull(2) ? "" : reader.GetString(2),
-                    DrwPath = reader.IsDBNull(3) ? null : reader.GetString(3),
-                    Category = reader.IsDBNull(4) ? "" : reader.GetString(4),
-                    SpecDimension = reader.IsDBNull(5) ? "" : reader.GetString(5),
-                    UnfoldedDimension = reader.IsDBNull(6) ? "" : reader.GetString(6),
-                    SurfaceArea = reader.IsDBNull(7) ? null : reader.GetInt32(7),
-                    Source = reader.IsDBNull(8) ? "" : reader.GetString(8),
-                    CreatedAt = reader.IsDBNull(9) ? "" : reader.GetString(9),
-                    ThumbnailPng = thumb,
-                    Quantity = reader.FieldCount > 11 && !reader.IsDBNull(11)
-                        ? Math.Max(1, reader.GetInt32(11))
-                        : 1,
-                });
+                var row = ReadRecentRow(reader, hasAssemblyPath);
+                row.ThumbnailPng = thumb;
+                rows.Add(row);
             }
 
             return rows;
@@ -333,12 +436,84 @@ namespace tools
             return 1;
         }
 
+        private static string? NormalizeAssemblyPath(string? assemblyPath)
+        {
+            string trimmed = (assemblyPath ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(trimmed))
+            {
+                return null;
+            }
+
+            try
+            {
+                return File.Exists(trimmed) ? Path.GetFullPath(trimmed) : trimmed;
+            }
+            catch
+            {
+                return trimmed;
+            }
+        }
+
+        /// <summary>
+        /// 活动文档为装配体时用其路径；否则 SW 中仅有一个已保存装配体仍打开时用该路径。
+        /// </summary>
+        public static string? TryResolveOpenAssemblyPath(SldWorks? swApp)
+        {
+            if (swApp == null)
+            {
+                return null;
+            }
+
+            var active = (ModelDoc2)swApp.ActiveDoc;
+            if (active != null && active.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return NormalizeAssemblyPath(active.GetPathName());
+            }
+
+            object? docsRaw = swApp.GetDocuments();
+            if (docsRaw is not object[] docs)
+            {
+                return null;
+            }
+
+            string? candidate = null;
+            foreach (object item in docs)
+            {
+                if (item is not ModelDoc2 doc)
+                {
+                    continue;
+                }
+
+                if (doc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    continue;
+                }
+
+                string? path = NormalizeAssemblyPath(doc.GetPathName());
+                if (path == null)
+                {
+                    continue;
+                }
+
+                if (candidate != null
+                    && !string.Equals(candidate, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+
+                candidate = path;
+            }
+
+            return candidate;
+        }
+
         public static void Record(
             SldWorks? swApp,
             ModelDoc2 partDoc,
             asm2bom.BomPartCategoryResolution resolution,
             string? drwPath,
-            string source)
+            string source,
+            string? assemblyPath = null)
         {
             if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
             {
@@ -390,13 +565,14 @@ namespace tools
                     SurfaceArea = surfaceArea,
                     ThumbnailPng = thumbnailPng,
                     Quantity = ResolvePartQuantity(partDoc),
+                    AssemblyPath = NormalizeAssemblyPath(assemblyPath) ?? TryResolveOpenAssemblyPath(swApp),
                     Source = source ?? "",
                     CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                 };
 
                 long id = Db.Insert(row);
                 Console.WriteLine(
-                    $"[part_drawing_dimensions] 已记录 #{id} @ {row.CreatedAt}: {partName} | 数量={row.Quantity} | 规格={row.SpecDimension} | 展开={row.UnfoldedDimension} | 表面积={surfaceArea?.ToString() ?? "—"} | 缩略图={(thumbnailPng != null ? $"{thumbnailPng.Length}B({thumbnailSource})" : "无")} | 来源={source}");
+                    $"[part_drawing_dimensions] 已记录 #{id} @ {row.CreatedAt}: {partName} | 数量={row.Quantity} | 规格={row.SpecDimension} | 展开={row.UnfoldedDimension} | 表面积={surfaceArea?.ToString() ?? "—"} | 装配体={(string.IsNullOrWhiteSpace(row.AssemblyPath) ? "—" : row.AssemblyPath)} | 缩略图={(thumbnailPng != null ? $"{thumbnailPng.Length}B({thumbnailSource})" : "无")} | 来源={source}");
             }
             catch (Exception ex)
             {
@@ -410,14 +586,15 @@ namespace tools
             ModelDoc2 partDoc,
             string? drwPath,
             string source,
-            bool allowMaterialPropertyWrite = false)
+            bool allowMaterialPropertyWrite = false,
+            string? assemblyPath = null)
         {
             var resolution = asm2bom.ComputeBomStylePartCategory(
                 partDoc,
                 null,
                 allowMaterialPropertyWrite,
                 Path.GetFileNameWithoutExtension(partDoc.GetPathName() ?? ""));
-            Record(swApp, partDoc, resolution, drwPath, source);
+            Record(swApp, partDoc, resolution, drwPath, source, assemblyPath);
             return resolution;
         }
     }

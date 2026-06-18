@@ -125,11 +125,9 @@ namespace tools
                 bendLines = CollectBendLineSegmentsFromFlatPattern(swApp, partModel, view);
                 if (bendLines.Count == 0)
                 {
-                    NotifyFail(
-                        swApp,
-                        "零件平板型式特征中未读取到折弯线：请确认零件含 FlatPattern 且视图引用展开配置。",
-                        appendAbortHint);
-                    return false;
+                    Console.WriteLine(
+                        "[bend_line_endpoint] 跳过：平板型式未读到折弯线（无折弯零件，无需检查端点）");
+                    return true;
                 }
 
                 visibleLinesSheet2D = CollectVisibleStraightSegmentsSheet2D(swApp, view);

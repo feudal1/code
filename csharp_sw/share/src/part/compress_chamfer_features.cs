@@ -6,12 +6,10 @@ using SolidWorks.Interop.swconst;
 
 namespace tools
 {
-    /// <summary>导出展开前抑制（压缩）倒角特征，避免展开/ExportToDWG 失败；导出结束后可恢复。</summary>
+    /// <summary>导出展开前抑制（压缩）倒角特征，避免展开/ExportToDWG 失败（抑制后保持，不恢复）。</summary>
     public static class compress_chamfer_features
     {
         private const int MaxFeatureWalkSteps = 50_000;
-
-        private static readonly List<int> SuppressedFeatureIds = new List<int>();
 
         /// <summary>
         /// 遍历零件特征树与实体特征，抑制未抑制的倒角特征。
@@ -20,7 +18,6 @@ namespace tools
         /// <returns>本次新抑制的倒角特征数量。</returns>
         public static int Run(ModelDoc2 swModel, string? logLabel = null, string? logPrefix = null)
         {
-            SuppressedFeatureIds.Clear();
             if (swModel == null)
             {
                 return 0;
@@ -56,30 +53,6 @@ namespace tools
             }
 
             return suppressed;
-        }
-
-        /// <summary>恢复由 <see cref="Run"/> 抑制的倒角特征。</summary>
-        public static int Restore(ModelDoc2 swModel, string? logPrefix = null)
-        {
-            if (swModel == null || SuppressedFeatureIds.Count == 0)
-            {
-                SuppressedFeatureIds.Clear();
-                return 0;
-            }
-
-            string prefix = string.IsNullOrWhiteSpace(logPrefix) ? "compress_chamfer_features" : logPrefix.Trim();
-            var idSet = new HashSet<int>(SuppressedFeatureIds);
-            int restored = 0;
-            WalkPartFeatures(swModel, feat => restored += TryRestoreTrackedFeature(feat, idSet));
-            WalkBodyFeatures(swModel, feat => restored += TryRestoreTrackedFeature(feat, idSet));
-
-            if (restored > 0)
-            {
-                Console.WriteLine($"{prefix}: 已恢复 {restored} 个倒角特征抑制状态");
-            }
-
-            SuppressedFeatureIds.Clear();
-            return restored;
         }
 
         private static string ResolveLogLabel(ModelDoc2 swModel, string? logLabel)
@@ -132,20 +105,9 @@ namespace tools
             {
             }
 
-            int featureId;
-            try
-            {
-                featureId = feat.GetID();
-            }
-            catch
-            {
-                return false;
-            }
-
             try
             {
                 feat.SetSuppression((int)swFeatureSuppressionAction_e.swSuppressFeature);
-                SuppressedFeatureIds.Add(featureId);
                 return true;
             }
             catch (Exception ex)
@@ -153,41 +115,6 @@ namespace tools
                 Console.WriteLine(
                     $"compress_chamfer_features: 倒角特征「{feat.Name}」抑制失败: {ex.Message}");
                 return false;
-            }
-        }
-
-        private static int TryRestoreTrackedFeature(Feature feat, HashSet<int> idSet)
-        {
-            int featureId;
-            try
-            {
-                featureId = feat.GetID();
-            }
-            catch
-            {
-                return 0;
-            }
-
-            if (!idSet.Contains(featureId))
-            {
-                return 0;
-            }
-
-            try
-            {
-                if (!feat.IsSuppressed())
-                {
-                    return 0;
-                }
-
-                feat.SetSuppression((int)swFeatureSuppressionAction_e.swUnSuppressFeature);
-                return 1;
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine(
-                    $"compress_chamfer_features: 倒角特征「{feat.Name}」恢复失败: {ex.Message}");
-                return 0;
             }
         }
 

@@ -66,6 +66,7 @@ namespace tools
                     "类别",
                     "出图时间",
                     "来源",
+                    "装配体",
                 };
 
                 var wb = new XSSFWorkbook();
@@ -79,6 +80,7 @@ namespace tools
                 sheet.SetColumnWidth(6, 12 * 256);
                 sheet.SetColumnWidth(7, 20 * 256);
                 sheet.SetColumnWidth(8, 12 * 256);
+                sheet.SetColumnWidth(9, 48 * 256);
 
                 ICellStyle centered = wb.CreateCellStyle();
                 centered.Alignment = HorizontalAlignment.Center;
@@ -107,6 +109,7 @@ namespace tools
                     SetCell(dataRow, 6, row.Category, centered);
                     SetCell(dataRow, 7, row.CreatedAt, centered);
                     SetCell(dataRow, 8, row.Source, centered);
+                    SetCell(dataRow, 9, row.AssemblyPath, centered);
 
                     if (row.ThumbnailPng != null && row.ThumbnailPng.Length > 0
                         && TryEmbedPngBytes(wb, drawing, dataRow, thumbCol0: 0, excelRow0, row.ThumbnailPng))
