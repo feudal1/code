@@ -550,6 +550,9 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("quantity")]
         public int Quantity { get; set; } = 1;
+
+        [JsonProperty("assemblyPath")]
+        public string? AssemblyPath { get; set; }
     }
 
     internal sealed class BridgeTopologyPartCategoryRow
@@ -1764,38 +1767,46 @@ namespace SolidWorksAddinStudy
         /// </summary>
         private static BridgeResponse ReadPartDrawingDimensionsBridge(BridgeRequest? request)
         {
-            int limit = 500;
-            if (request != null && request.Limit.HasValue)
+            try
             {
-                limit = request.Limit.Value;
-            }
-
-            string search = (request?.Search ?? request?.Query ?? string.Empty).Trim();
-            var db = new PartDrawingDimensionDatabase();
-            List<BridgePartDrawingDimensionRow> rows = db.QueryRecent(limit, search)
-                .Select(r => new BridgePartDrawingDimensionRow
+                int limit = 500;
+                if (request != null && request.Limit.HasValue)
                 {
-                    Id = r.Id,
-                    PartName = r.PartName ?? "",
-                    FilePath = r.FilePath ?? "",
-                    DrwPath = r.DrwPath,
-                    Category = r.Category ?? "",
-                    SpecDimension = r.SpecDimension ?? "",
-                    UnfoldedDimension = r.UnfoldedDimension ?? "",
-                    SurfaceArea = r.SurfaceArea,
-                    Source = r.Source ?? "",
-                    CreatedAt = r.CreatedAt ?? "",
-                    Quantity = r.Quantity < 1 ? 1 : r.Quantity,
-                })
-                .ToList();
+                    limit = request.Limit.Value;
+                }
 
-            return new BridgeResponse
+                string search = (request?.Search ?? request?.Query ?? string.Empty).Trim();
+                var db = new PartDrawingDimensionDatabase();
+                List<BridgePartDrawingDimensionRow> rows = db.QueryRecent(limit, search)
+                    .Select(r => new BridgePartDrawingDimensionRow
+                    {
+                        Id = r.Id,
+                        PartName = r.PartName ?? "",
+                        FilePath = r.FilePath ?? "",
+                        DrwPath = r.DrwPath,
+                        Category = r.Category ?? "",
+                        SpecDimension = r.SpecDimension ?? "",
+                        UnfoldedDimension = r.UnfoldedDimension ?? "",
+                        SurfaceArea = r.SurfaceArea,
+                        Source = r.Source ?? "",
+                        CreatedAt = r.CreatedAt ?? "",
+                        Quantity = r.Quantity < 1 ? 1 : r.Quantity,
+                        AssemblyPath = r.AssemblyPath,
+                    })
+                    .ToList();
+
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = rows.Count > 0 ? $"共 {rows.Count} 条" : "尚无出图尺寸记录",
+                    PartDrawingDimensionRows = rows,
+                    PartDrawingDimensionDbPath = PartDrawingDimensionDatabase.DefaultDbPath,
+                };
+            }
+            catch (Exception ex)
             {
-                Success = true,
-                Message = rows.Count > 0 ? $"共 {rows.Count} 条" : "尚无出图尺寸记录",
-                PartDrawingDimensionRows = rows,
-                PartDrawingDimensionDbPath = PartDrawingDimensionDatabase.DefaultDbPath,
-            };
+                return BridgeResponse.Fail($"读取出图尺寸记录失败: {ex.Message}");
+            }
         }
 
         private static BridgeResponse UpdatePartDrawingDimensionQuantityBridge(BridgeRequest? request)

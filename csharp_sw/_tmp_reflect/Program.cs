@@ -7,12 +7,24 @@ class P
     static void Main()
     {
         var asm = Assembly.LoadFrom(@"E:\code\code\csharp_sw\reference\SolidWorks.Interop.sldworks.dll");
-        var t = asm.GetType("SolidWorks.Interop.sldworks.IFeature");
-        foreach (var m in t.GetMethods().Select(x => x.Name).Distinct().OrderBy(x => x))
+        foreach (var tn in new[]
         {
-            if (m.Contains("ID") || m.Contains("Compress") || m.Contains("Chamfer"))
+            "SolidWorks.Interop.sldworks.IModelDoc2",
+            "SolidWorks.Interop.sldworks.IModelDocExtension",
+            "SolidWorks.Interop.sldworks.IFeature",
+        })
+        {
+            var t = asm.GetType(tn);
+            Console.WriteLine("=== " + tn + " ===");
+            foreach (var m in t.GetMethods().Select(x => x.Name).Distinct().OrderBy(x => x))
             {
-                Console.WriteLine(m);
+                if (m.Contains("Visib") || m.Contains("Hide") || m.Contains("Show") || m.Contains("Blank") || m.Contains("Sketch"))
+                    Console.WriteLine(m);
+            }
+            foreach (var p in t.GetProperties())
+            {
+                if (p.Name.Contains("Visib") || p.Name.Contains("Hide") || p.Name.Contains("Show") || p.Name.Contains("Blank"))
+                    Console.WriteLine("PROP " + p.Name + " write=" + p.CanWrite);
             }
         }
     }

@@ -1267,6 +1267,7 @@ namespace tools
         /// <summary>
         /// 改方程式后同步装配体组件名：优先用「修改前方程右侧值」匹配组件名中的独立数字并替换为新值；
         /// 支持数值容差（597.5 与 597.50）；若组件名首位数字与 .sldprt 文件名首位数字一致，亦用新方程值替换（数对得上即改）。
+        /// 零件改名成功后，若直接所属装配体名为「{零件名}装配」，则同步改为「{新零件名}装配」。
         /// 在<strong>已打开的装配体</strong>中通过 <see cref="ModelDocExtension.RenameDocument"/> 重命名。
         /// </summary>
         private static void TryRenamePartStemViaRenameDocument(
@@ -1332,64 +1333,387 @@ namespace tools
                     return;
                 }
 
-                ModelDoc2 activeBefore = swApp.ActiveDoc as ModelDoc2;
-                int activateErrors = 0;
-                try
+                if (TryRenameComponentInAssembly(swApp, owningAssemblyDoc, comp, renameTarget, "零件"))
                 {
-                    swApp.ActivateDoc3(
-                        owningAssemblyDoc.GetTitle() ?? "",
-                        true,
-                        (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
-                        ref activateErrors);
-
-                    owningAssemblyDoc.ClearSelection2(true);
-                    if (!comp.Select4(false, null, false))
-                    {
-                        Debug.WriteLine("同步零件名跳过：组件选择失败");
-                        return;
-                    }
-
-                    ModelDocExtension modelExt = owningAssemblyDoc.Extension;
-                    if (modelExt == null)
-                    {
-                        Debug.WriteLine("同步零件名跳过：装配体 Extension 为空");
-                        return;
-                    }
-
-                    int renameError = modelExt.RenameDocument(renameTarget);
-                    if (renameError == (int)swRenameDocumentError_e.swRenameDocumentError_None)
-                    {
-                        Debug.WriteLine($"方程式驱动 RenameDocument: {oldLeaf} -> {renameTarget}");
-                    }
-                    else
-                    {
-                        Debug.WriteLine($"同步零件名 RenameDocument 失败: error={renameError}, 目标={renameTarget}");
-                    }
-                }
-                finally
-                {
-                    if (activeBefore != null)
-                    {
-                        try
-                        {
-                            int restoreErr = 0;
-                            swApp.ActivateDoc3(
-                                activeBefore.GetTitle() ?? "",
-                                true,
-                                (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
-                                ref restoreErr);
-                        }
-                        catch (Exception exRestore)
-                        {
-                            Debug.WriteLine($"恢复活动文档失败: {exRestore.Message}");
-                        }
-                    }
+                    TryRenameOwningAssemblyAfterPartRename(
+                        swApp,
+                        owningAssemblyDoc,
+                        oldLeaf,
+                        renameTarget,
+                        previousRhsNormalized,
+                        newRhsNormalized);
                 }
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"同步零件名 RenameDocument 异常: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// 零件改名后同步其直接所属装配体：若装配体名为「{零件名}装配」，则改为「{新零件名}装配」；
+        /// 装配体若作为子装配体出现在 上级装配体 中则在上级 RenameDocument，否则重命名装配体文档本身。
+        /// </summary>
+        private static void TryRenameOwningAssemblyAfterPartRename(
+            SldWorks swApp,
+            ModelDoc2 owningAssemblyDoc,
+            string oldPartLeaf,
+            string newPartRenameTarget,
+            string previousRhsNormalized,
+            string newRhsNormalized)
+        {
+            if (swApp == null || owningAssemblyDoc == null)
+            {
+                return;
+            }
+
+            try
+            {
+                string assemblyPath = owningAssemblyDoc.GetPathName() ?? "";
+                if (string.IsNullOrWhiteSpace(assemblyPath)
+                    || !assemblyPath.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase))
+                {
+                    Debug.WriteLine("同步装配体名跳过：所属装配体未保存为 .sldasm 路径");
+                    return;
+                }
+
+                string assemblyStem = GetDocumentStemWithoutInstanceSuffix(owningAssemblyDoc);
+                string? newAssemblyName = TryBuildAssemblyRenameTarget(
+                    assemblyStem,
+                    oldPartLeaf,
+                    newPartRenameTarget,
+                    assemblyPath,
+                    previousRhsNormalized,
+                    newRhsNormalized);
+                if (string.IsNullOrWhiteSpace(newAssemblyName)
+                    || string.Equals(newAssemblyName, assemblyStem, StringComparison.Ordinal))
+                {
+                    Debug.WriteLine(
+                        $"同步装配体名跳过：装配体名与零件名无「零件名+装配」对应关系（装配体={assemblyStem}，零件={oldPartLeaf}）");
+                    return;
+                }
+
+                if (TryFindAssemblyComponentInOpenAssemblies(
+                        swApp,
+                        assemblyPath,
+                        owningAssemblyDoc,
+                        out Component2 asmComp,
+                        out ModelDoc2 parentAssemblyDoc)
+                    && asmComp != null
+                    && parentAssemblyDoc != null)
+                {
+                    TryRenameComponentInAssembly(swApp, parentAssemblyDoc, asmComp, newAssemblyName, "装配体");
+                    return;
+                }
+
+                TryRenameAssemblyDocumentDirectly(swApp, owningAssemblyDoc, newAssemblyName);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"同步装配体名异常: {ex.Message}");
+            }
+        }
+
+        private static string? TryBuildAssemblyRenameTarget(
+            string assemblyStem,
+            string oldPartLeaf,
+            string newPartRenameTarget,
+            string assemblyPath,
+            string previousRhsNormalized,
+            string newRhsNormalized)
+        {
+            if (string.IsNullOrWhiteSpace(assemblyStem))
+            {
+                return null;
+            }
+
+            string oldPartStem = oldPartLeaf;
+            if (TryStripComponentInstanceSuffix(oldPartLeaf, out string oldPartStripped))
+            {
+                oldPartStem = oldPartStripped;
+            }
+
+            string asmStem = assemblyStem;
+            if (TryStripComponentInstanceSuffix(assemblyStem, out string asmStripped))
+            {
+                asmStem = asmStripped;
+            }
+
+            const string AssemblySuffix = "装配";
+            if (asmStem.EndsWith(AssemblySuffix, StringComparison.Ordinal)
+                && asmStem.Length > AssemblySuffix.Length
+                && string.Equals(
+                    asmStem.Substring(0, asmStem.Length - AssemblySuffix.Length),
+                    oldPartStem,
+                    StringComparison.Ordinal))
+            {
+                return newPartRenameTarget + AssemblySuffix;
+            }
+
+            string newLeaf = TryBuildRenamedComponentLeaf(
+                assemblyStem,
+                assemblyPath,
+                previousRhsNormalized,
+                newRhsNormalized);
+            if (string.Equals(newLeaf, assemblyStem, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            if (TryStripComponentInstanceSuffix(newLeaf, out string strippedNew))
+            {
+                return strippedNew;
+            }
+
+            return newLeaf;
+        }
+
+        private static string GetDocumentStemWithoutInstanceSuffix(ModelDoc2 doc)
+        {
+            string path = doc?.GetPathName() ?? "";
+            string stem = !string.IsNullOrWhiteSpace(path)
+                ? Path.GetFileNameWithoutExtension(path)
+                : (doc?.GetTitle() ?? "");
+            if (TryStripComponentInstanceSuffix(stem, out string stripped))
+            {
+                return stripped;
+            }
+
+            return stem;
+        }
+
+        private static bool TryRenameComponentInAssembly(
+            SldWorks swApp,
+            ModelDoc2 assemblyDoc,
+            Component2 comp,
+            string renameTarget,
+            string logLabel)
+        {
+            if (swApp == null || assemblyDoc == null || comp == null || string.IsNullOrWhiteSpace(renameTarget))
+            {
+                return false;
+            }
+
+            ModelDoc2 activeBefore = swApp.ActiveDoc as ModelDoc2;
+            int activateErrors = 0;
+            try
+            {
+                swApp.ActivateDoc3(
+                    assemblyDoc.GetTitle() ?? "",
+                    true,
+                    (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                    ref activateErrors);
+
+                assemblyDoc.ClearSelection2(true);
+                if (!comp.Select4(false, null, false))
+                {
+                    Debug.WriteLine($"同步{logLabel}名跳过：组件选择失败");
+                    return false;
+                }
+
+                ModelDocExtension modelExt = assemblyDoc.Extension;
+                if (modelExt == null)
+                {
+                    Debug.WriteLine($"同步{logLabel}名跳过：装配体 Extension 为空");
+                    return false;
+                }
+
+                int renameError = modelExt.RenameDocument(renameTarget);
+                if (renameError == (int)swRenameDocumentError_e.swRenameDocumentError_None)
+                {
+                    Debug.WriteLine($"方程式驱动 RenameDocument（{logLabel}）: -> {renameTarget}");
+                    return true;
+                }
+
+                Debug.WriteLine($"同步{logLabel}名 RenameDocument 失败: error={renameError}, 目标={renameTarget}");
+                return false;
+            }
+            finally
+            {
+                RestoreActiveDocument(swApp, activeBefore);
+            }
+        }
+
+        private static bool TryRenameAssemblyDocumentDirectly(
+            SldWorks swApp,
+            ModelDoc2 assemblyDoc,
+            string renameTarget)
+        {
+            if (swApp == null || assemblyDoc == null || string.IsNullOrWhiteSpace(renameTarget))
+            {
+                return false;
+            }
+
+            ModelDoc2 activeBefore = swApp.ActiveDoc as ModelDoc2;
+            int activateErrors = 0;
+            try
+            {
+                swApp.ActivateDoc3(
+                    assemblyDoc.GetTitle() ?? "",
+                    true,
+                    (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                    ref activateErrors);
+
+                assemblyDoc.ClearSelection2(true);
+                ModelDocExtension modelExt = assemblyDoc.Extension;
+                if (modelExt == null)
+                {
+                    Debug.WriteLine("同步装配体名跳过：装配体 Extension 为空");
+                    return false;
+                }
+
+                int renameError = modelExt.RenameDocument(renameTarget);
+                if (renameError == (int)swRenameDocumentError_e.swRenameDocumentError_None)
+                {
+                    Debug.WriteLine($"方程式驱动 RenameDocument（装配体文档）: -> {renameTarget}");
+                    return true;
+                }
+
+                Debug.WriteLine($"同步装配体文档名 RenameDocument 失败: error={renameError}, 目标={renameTarget}");
+                return false;
+            }
+            finally
+            {
+                RestoreActiveDocument(swApp, activeBefore);
+            }
+        }
+
+        private static void RestoreActiveDocument(SldWorks swApp, ModelDoc2? activeBefore)
+        {
+            if (activeBefore == null || swApp == null)
+            {
+                return;
+            }
+
+            try
+            {
+                int restoreErr = 0;
+                swApp.ActivateDoc3(
+                    activeBefore.GetTitle() ?? "",
+                    true,
+                    (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                    ref restoreErr);
+            }
+            catch (Exception exRestore)
+            {
+                Debug.WriteLine($"恢复活动文档失败: {exRestore.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 在已打开的装配体中递归查找路径匹配的装配体组件，并返回其<strong>直接所属</strong>上级装配体文档。
+        /// </summary>
+        private static bool TryFindAssemblyComponentInOpenAssemblies(
+            SldWorks swApp,
+            string assemblyPath,
+            ModelDoc2 excludeAssemblyDoc,
+            out Component2 foundComp,
+            out ModelDoc2 parentAssemblyDoc)
+        {
+            foundComp = null;
+            parentAssemblyDoc = null;
+            if (swApp == null || string.IsNullOrWhiteSpace(assemblyPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                object[] docs = (object[])swApp.GetDocuments();
+                if (docs == null)
+                {
+                    return false;
+                }
+
+                foreach (object o in docs)
+                {
+                    var md = o as ModelDoc2;
+                    if (md == null || md.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        continue;
+                    }
+
+                    if (excludeAssemblyDoc != null
+                        && string.Equals(
+                            md.GetPathName() ?? "",
+                            excludeAssemblyDoc.GetPathName() ?? "",
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (TryFindAssemblyComponentRecursive(md, assemblyPath, out foundComp, out parentAssemblyDoc))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"查找上级装配体中的子装配体组件失败: {ex.Message}");
+            }
+
+            return false;
+        }
+
+        private static bool TryFindAssemblyComponentRecursive(
+            ModelDoc2 assemblyDoc,
+            string assemblyPath,
+            out Component2 foundComp,
+            out ModelDoc2 parentAssemblyDoc)
+        {
+            foundComp = null;
+            parentAssemblyDoc = null;
+            try
+            {
+                object[] comps = (object[])((AssemblyDoc)assemblyDoc).GetComponents(true);
+                if (comps == null)
+                {
+                    return false;
+                }
+
+                foreach (object obj in comps)
+                {
+                    var comp = obj as Component2;
+                    if (comp == null)
+                    {
+                        continue;
+                    }
+
+                    string p = comp.GetPathName() ?? "";
+                    if (p.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(p, assemblyPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundComp = comp;
+                        parentAssemblyDoc = assemblyDoc;
+                        return true;
+                    }
+
+                    ModelDoc2 refDoc = null;
+                    try
+                    {
+                        refDoc = comp.GetModelDoc2() as ModelDoc2;
+                    }
+                    catch
+                    {
+                        refDoc = null;
+                    }
+
+                    if (refDoc != null && refDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        if (TryFindAssemblyComponentRecursive(refDoc, assemblyPath, out foundComp, out parentAssemblyDoc))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"遍历装配体查找子装配体失败: {ex.Message}");
+            }
+
+            return false;
         }
 
         /// <summary>

@@ -14,7 +14,7 @@ namespace tools
     {
         private const string BendNoteFontName = "宋体";
 
-        static public void run(SldWorks swApp, ModelDoc2 swModel)
+        static public void run(SldWorks swApp, ModelDoc2 swModel, string? assemblyPath = null)
         {
             try
             {
@@ -50,7 +50,7 @@ namespace tools
 
                      FixPanelBendDimIfNeeded(swApp, existingDrawing);
                      ReportPanelBendDimCheck(swApp, existingDrawing);
-                     PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw");
+                     PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw", assemblyPath);
                      return;
                  }
                  
@@ -77,7 +77,14 @@ namespace tools
                 else
                 {
                     ApplyDrawingDocumentFont(swModel, BendNoteFontName);
-                    EnableDrawingDocumentShowSketches(swModel);
+                    if (flat_pattern_export_sketch_filter.HasMarkingSketch(partdoc))
+                    {
+                        EnableDrawingDocumentShowSketches(swModel);
+                    }
+                    else
+                    {
+                        Console.WriteLine("零件无「打标」草图特征，跳过工程图显示草图设置");
+                    }
          
                     
                         DrawingDoc drawingDoc = (DrawingDoc)swModel;
@@ -158,7 +165,7 @@ namespace tools
                swModel.EditRebuild3();
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");
-              PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw");
+              PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw", assemblyPath);
               ReportPanelBendDimCheck(swApp, swModel);
 
                 }

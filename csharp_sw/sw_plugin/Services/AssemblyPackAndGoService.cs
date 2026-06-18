@@ -11,6 +11,90 @@ namespace SolidWorksAddinStudy.Services
     /// </summary>
     public static class AssemblyPackAndGoService
     {
+        /// <summary>
+        /// 与 SW 界面「展平到最少文件夹」一致：装配体目录内保留相对子目录；
+        /// 装配体目录外的引用仅保留源路径最后一级文件夹名。
+        /// </summary>
+        private static string ResolveMinimalFolderSavePath(
+            string sourceFullPath,
+            string assemblyDirectory,
+            string destinationRoot)
+        {
+            string fileName = Path.GetFileName(sourceFullPath);
+            if (string.IsNullOrEmpty(fileName))
+            {
+                return Path.Combine(destinationRoot, sourceFullPath);
+            }
+
+            string? sourceDir = Path.GetDirectoryName(sourceFullPath);
+            if (string.IsNullOrEmpty(sourceDir))
+            {
+                return Path.Combine(destinationRoot, fileName);
+            }
+
+            sourceDir = Path.GetFullPath(sourceDir);
+            string relativePart;
+            if (sourceDir.StartsWith(assemblyDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(sourceDir, assemblyDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                relativePart = string.Equals(sourceDir, assemblyDirectory, StringComparison.OrdinalIgnoreCase)
+                    ? string.Empty
+                    : sourceDir.Substring(assemblyDirectory.Length + 1);
+            }
+            else
+            {
+                relativePart = Path.GetFileName(sourceDir) ?? string.Empty;
+            }
+
+            return string.IsNullOrEmpty(relativePart)
+                ? Path.Combine(destinationRoot, fileName)
+                : Path.Combine(destinationRoot, relativePart, fileName);
+        }
+
+        private static bool TryApplyMinimalFolderSavePaths(
+            PackAndGo packAndGo,
+            string assemblyPath,
+            string destinationRoot,
+            out string errorMessage)
+        {
+            errorMessage = string.Empty;
+
+            if (!packAndGo.GetDocumentNames(out object sourceNamesObj) || sourceNamesObj == null)
+            {
+                errorMessage = "GetDocumentNames 失败";
+                return false;
+            }
+
+            if (sourceNamesObj is not string[] sourceNames || sourceNames.Length == 0)
+            {
+                errorMessage = "Pack and Go 文件列表为空";
+                return false;
+            }
+
+            string asmDir = Path.GetFullPath(Path.GetDirectoryName(assemblyPath) ?? string.Empty)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string destRoot = destinationRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+            var saveToNames = new string[sourceNames.Length];
+            for (int i = 0; i < sourceNames.Length; i++)
+            {
+                saveToNames[i] = ResolveMinimalFolderSavePath(sourceNames[i], asmDir, destRoot);
+                string? dir = Path.GetDirectoryName(saveToNames[i]);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+            }
+
+            if (!packAndGo.SetDocumentSaveToNames(saveToNames))
+            {
+                errorMessage = "SetDocumentSaveToNames 失败";
+                return false;
+            }
+
+            return true;
+        }
+
         public static bool TryPack(
             SldWorks swApp,
             ModelDoc2 assemblyModel,
@@ -93,16 +177,26 @@ namespace SolidWorksAddinStudy.Services
                     }
 
                     packAndGo.IncludeDrawings = true;
-                    packAndGo.FlattenToSingleFolder = true;
+                    packAndGo.FlattenToSingleFolder = false;
                     packAndGo.IncludeToolboxComponents = false;
                     packAndGo.IncludeSuppressed = false;
                     packAndGo.IncludeSimulationResults = false;
 
                     fileCount = packAndGo.GetDocumentNamesCount();
+                    if (fileCount <= 0)
+                    {
+                        errorMessage = "Pack and Go 没有可打包的文件";
+                        return false;
+                    }
 
                     if (!packAndGo.SetSaveToName(true, resolvedDestination))
                     {
                         errorMessage = "SetSaveToName 失败";
+                        return false;
+                    }
+
+                    if (!TryApplyMinimalFolderSavePaths(packAndGo, asmPath, resolvedDestination, out errorMessage))
+                    {
                         return false;
                     }
 

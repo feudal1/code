@@ -20,6 +20,8 @@ namespace tools
         private  static string fullPath = "";
         private static string partname = "";
         private  static double[] dataAlignment=new double[12];
+        /// <summary>钣金展开 ExportToDWG 选项：几何体(1) + 草图(8)。</summary>
+        private const int SheetMetalExportOptions = 1 + 8;
         private  static int options;
         private static int successcount = 0;
         private static readonly List<string> _lastExportedPaths = new List<string>();
@@ -190,14 +192,6 @@ namespace tools
                             return;
                         }
 
-                        var swFlatPatt = (FlatPatternFeatureData)flatPatternFeature.GetDefinition();
-                        Face2? fixfaceObj = swFlatPatt?.FixedFace2 as Face2;
-                        if (fixfaceObj == null)
-                        {
-                            Console.WriteLine($"exportdwg2_body: 「{partname}_{nameSuffix}」展开特征无固定面，跳过。");
-                            return;
-                        }
-
                         ModelDocExtension swModelDocExt = (ModelDocExtension)swModel.Extension;
                         int nbrWhatsWrong = swModelDocExt.GetWhatsWrongCount();
                         if (nbrWhatsWrong > 0)
@@ -213,46 +207,19 @@ namespace tools
                             }
                         }
 
-                        Face2 fixface = fixfaceObj;
-                        var fixface_area = Math.Round(fixface.GetArea() * 1000000, 2);
-
-                        var subfeat = (Feature)flatPatternFeature.GetFirstSubFeature();
-                        bool hasbend = false;
-                        while (subfeat != null)
+                        swModel.ClearSelection2(true);
+                        if (!flatPatternFeature.Select2(false, -1))
                         {
-                            if (string.Equals(subfeat.GetTypeName2(), "UiBend", StringComparison.OrdinalIgnoreCase)
-                                || string.Equals(subfeat.GetTypeName(), "UiBend", StringComparison.OrdinalIgnoreCase))
-                            {
-                                hasbend = true;
-                            }
-
-                            subfeat = (Feature)subfeat.GetNextSubFeature();
+                            Console.WriteLine(
+                                $"exportdwg2_body: 「{partname}_{nameSuffix}」无法选中平板型式「{flatPatternFeatureName}」，跳过。");
+                            return;
                         }
-
-                        Face2 bigger_face = fixface;
-                        if (!hasbend)
-                        {
-                            var edgeobjs = (object[])fixface.GetEdges();
-                            foreach (var edgeobj in edgeobjs)
-                            {
-                                var edge = (Edge)edgeobj;
-                                var twoface = (object[])edge.GetTwoAdjacentFaces();
-                                var other_face = ((Face2)twoface[0]).IsSame(fixface)
-                                    ? (Face2)twoface[1]
-                                    : (Face2)twoface[0];
-                                var other_face_area = Math.Round(other_face.GetArea() * 1000000, 2);
-                                bigger_face = other_face_area > fixface_area ? other_face : fixface;
-                            }
-                        }
-
-                        var bigger_face_ent = (Entity)bigger_face;
-                        bigger_face_ent.Select4(true, null);
 
                         var partForExport = (PartDoc)swModel;
                         bool success = partForExport.ExportToDWG(
                             dwgFileName,
                             fullPath,
-                            (int)swExportToDWG_e.swExportToDWG_ExportSelectedFacesOrLoops,
+                            (int)swExportToDWG_e.swExportToDWG_ExportSheetMetal,
                             true,
                             dataAlignment,
                             false,
@@ -393,9 +360,7 @@ namespace tools
                 dataAlignment[9] = 1.0;
                 dataAlignment[10] = 0.0;
                 dataAlignment[11] = 0.0;
-                 options = 97;
-
-               
+                 options = SheetMetalExportOptions;
 
                 var partdoc = (PartDoc)swModel;
                 var bodysInitial = partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
@@ -429,33 +394,27 @@ namespace tools
 
                 clear_thread_hole_near_countersink.Run(swModel, partname, "exportdwg2_body");
                 compress_chamfer_features.Run(swModel, partname, "exportdwg2_body");
+                flat_pattern_export_sketch_filter.Run(swModel, partname, "exportdwg2_body");
 
                 // 每导出一个实体后模型会重建；勿复用首次 GetBodies2 的 Body2 引用，否则易出现 RPC_E_DISCONNECTED。
                 int bodyCount = bodysInitial.Length;
-                try
+                for (int bi = 0; bi < bodyCount; bi++)
                 {
-                    for (int bi = 0; bi < bodyCount; bi++)
+                    try
                     {
-                        try
+                        var bodysFresh = partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                        if (bodysFresh == null || bi >= bodysFresh.Length)
                         {
-                            var bodysFresh = partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
-                            if (bodysFresh == null || bi >= bodysFresh.Length)
-                            {
-                                Console.WriteLine($"exportdwg2_body: 重建后实体数量变化，已导出 {bi}/{bodyCount}，停止后续实体。");
-                                break;
-                            }
+                            Console.WriteLine($"exportdwg2_body: 重建后实体数量变化，已导出 {bi}/{bodyCount}，停止后续实体。");
+                            break;
+                        }
 
-                            exportfeature(bi, swModel);
-                        }
-                        catch (Exception exBody)
-                        {
-                            Console.WriteLine($"exportdwg2_body: 第 {bi + 1}/{bodyCount} 个实体导出异常: {exBody.Message}");
-                        }
+                        exportfeature(bi, swModel);
                     }
-                }
-                finally
-                {
-                    compress_chamfer_features.Restore(swModel, "exportdwg2_body");
+                    catch (Exception exBody)
+                    {
+                        Console.WriteLine($"exportdwg2_body: 第 {bi + 1}/{bodyCount} 个实体导出异常: {exBody.Message}");
+                    }
                 }
 
                 if (successcount == 0)
