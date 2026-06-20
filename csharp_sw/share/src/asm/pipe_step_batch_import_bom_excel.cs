@@ -57,13 +57,24 @@ public static class pipe_step_batch_import_bom_excel
             sheet.SetColumnWidth(1, 24 * 256);
             sheet.SetColumnWidth(2, 10 * 256);
 
+            ICellStyle bordered = wb.CreateCellStyle();
+            bordered.Alignment = HorizontalAlignment.Center;
+            bordered.VerticalAlignment = VerticalAlignment.Center;
+            asm2bom.ApplyBomExcelAllBorders(bordered);
+
             IRow row0 = sheet.CreateRow(0);
             row0.CreateCell(0).SetCellValue("#BatchImportNestPart");
+            row0.CreateCell(1).CellStyle = bordered;
+            row0.CreateCell(2).CellStyle = bordered;
+            row0.GetCell(0)!.CellStyle = bordered;
 
             IRow row1 = sheet.CreateRow(1);
             row1.CreateCell(0).SetCellValue("文件名称");
             row1.CreateCell(1).SetCellValue("零件名称");
             row1.CreateCell(2).SetCellValue("数量");
+            row1.GetCell(0)!.CellStyle = bordered;
+            row1.GetCell(1)!.CellStyle = bordered;
+            row1.GetCell(2)!.CellStyle = bordered;
 
             int excelRow = 2;
             foreach (Row item in rows)
@@ -80,9 +91,16 @@ public static class pipe_step_batch_import_bom_excel
                 {
                     dataRow.CreateCell(1).SetCellValue(partName);
                 }
+                else
+                {
+                    dataRow.CreateCell(1);
+                }
 
                 int qty = item.Quantity > 0 ? item.Quantity : 1;
                 dataRow.CreateCell(2).SetCellValue(qty);
+                dataRow.GetCell(0)!.CellStyle = bordered;
+                dataRow.GetCell(1)!.CellStyle = bordered;
+                dataRow.GetCell(2)!.CellStyle = bordered;
             }
 
             if (excelRow <= 2)

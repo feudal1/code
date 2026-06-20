@@ -2266,7 +2266,7 @@ namespace tools
                         stopwatch);
                 }
 
-                // 喷漆单位零件 BOM：以喷漆 BOM 每行为单位展开子件，区分喷漆/非喷漆与钣金/方管/机加。
+                // 喷漆单位零件 BOM：全部零件纳入；喷漆装配体不展开子件；区分喷漆/非喷漆与钣金/方管/机加。
                 if (isPaintUnitPartBom)
                 {
                     return RunPaintUnitPartBomDirectExcel(
@@ -2949,6 +2949,13 @@ namespace tools
                 if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
                 {
                     BomExportHistoryPublisher.RecordExport(fullPath, exportType, excelpath);
+                    string displayName = GetAssemblyDisplayName(swModel, fullPath);
+                    TryRecordBomWorkflowStandardExport(
+                        fullPath,
+                        exportType,
+                        excelpath,
+                        displayName,
+                        bomPartsForExport.Values);
                     ProcessStartInfo startInfo = new ProcessStartInfo(excelpath)
                     {
                         UseShellExecute = true
@@ -3051,6 +3058,49 @@ namespace tools
                 _npoiRuntimeDependenciesEnsured = false;
                 Console.WriteLine(
                     $"预加载 NPOI 依赖失败（写 Excel 可能报 System.MemoryExtensions 异常，请确认插件目录含 System.Memory.dll）：{ex.Message}");
+            }
+        }
+
+        /// <summary>为 BOM Excel 单元格样式加上四边细框线（等同 Excel「所有框线」）。</summary>
+        public static void ApplyBomExcelAllBorders(ICellStyle style)
+        {
+            style.BorderTop = NPOI.SS.UserModel.BorderStyle.Thin;
+            style.BorderBottom = NPOI.SS.UserModel.BorderStyle.Thin;
+            style.BorderLeft = NPOI.SS.UserModel.BorderStyle.Thin;
+            style.BorderRight = NPOI.SS.UserModel.BorderStyle.Thin;
+        }
+
+        private static ICellStyle CreateBomExcelCenteredStyle(IWorkbook wb)
+        {
+            ICellStyle style = wb.CreateCellStyle();
+            style.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
+            style.VerticalAlignment = VerticalAlignment.Center;
+            ApplyBomExcelAllBorders(style);
+            return style;
+        }
+
+        private static ICellStyle CreateBomExcelBoldCenteredStyle(IWorkbook wb, ICellStyle baseStyle)
+        {
+            ICellStyle style = wb.CreateCellStyle();
+            style.CloneStyleFrom(baseStyle);
+            IFont font = wb.CreateFont();
+            font.IsBold = true;
+            style.SetFont(font);
+            return style;
+        }
+
+        /// <summary>确保行内指定列范围的每个单元格都有样式（含缩略图列等未单独赋值的格）。</summary>
+        private static void EnsureBomExcelRowCellStyles(IRow row, int firstCol0, int lastCol0, ICellStyle style)
+        {
+            for (int c = firstCol0; c <= lastCol0; c++)
+            {
+                ICell cell = row.GetCell(c);
+                if (cell == null)
+                {
+                    cell = row.CreateCell(c);
+                }
+
+                cell.CellStyle = style;
             }
         }
 
@@ -3519,6 +3569,169 @@ namespace tools
 
             Console.WriteLine($"层级 BOM：已从 SW BOM 读取 {tableRows.Count} 行 → {groups.Count} 组（模板 {template}）");
             return true;
+        }
+
+        private static void TryRecordBomWorkflowPaintExport(
+            string assemblyPath,
+            string excelPath,
+            string assemblyDisplayName,
+            IReadOnlyList<TopLevelBomExportRow> topRows)
+        {
+            try
+            {
+                var items = topRows
+                    .Where(r => !string.IsNullOrWhiteSpace(r.DisplayName))
+                    .Select((r, i) => new BomWorkflowItemRecord
+                    {
+                        RowIndex = i,
+                        PartName = r.DisplayName,
+                        Quantity = r.Quantity > 0 ? r.Quantity : 1,
+                        CategoryGroup = "喷漆",
+                        PaintColor = r.PaintColor ?? "",
+                        PaintStatus = "喷漆",
+                    })
+                    .ToList();
+                new BomWorkflowDatabase().UpsertExportWithItems(
+                    assemblyPath,
+                    "喷漆",
+                    excelPath,
+                    assemblyDisplayName,
+                    items);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryRecordBomWorkflowPaintExport: {ex.Message}");
+            }
+        }
+
+        private static void TryRecordBomWorkflowPaintUnitExport(
+            string assemblyPath,
+            string excelPath,
+            string assemblyDisplayName,
+            IReadOnlyList<PaintUnitPartBomRow> rows)
+        {
+            try
+            {
+                var items = rows
+                    .Where(r => !string.IsNullOrWhiteSpace(r.PartName))
+                    .Select(r => new BomWorkflowItemRecord
+                    {
+                        PartName = r.PartName,
+                        Quantity = r.Quantity > 0 ? r.Quantity : 1,
+                        Dimension = r.Dimension ?? "",
+                        CategoryGroup = r.CategoryGroup ?? "",
+                        PaintStatus = r.PaintStatus ?? "",
+                        PaintColor = r.PaintColor ?? "",
+                    })
+                    .ToList();
+                items.Sort(BomWorkflowDatabase.CompareItemsByCategoryThenName);
+                for (int i = 0; i < items.Count; i++)
+                {
+                    items[i].RowIndex = i;
+                }
+
+                new BomWorkflowDatabase().UpsertExportWithItems(
+                    assemblyPath,
+                    "喷漆单位零件BOM",
+                    excelPath,
+                    assemblyDisplayName,
+                    items);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryRecordBomWorkflowPaintUnitExport: {ex.Message}");
+            }
+        }
+
+        private static bool BomPartIncludedInExportType(BomPartExportInfo part, string exportType)
+        {
+            bool filterSheetMetalBlanking = string.Equals(exportType, "钣金件下料", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(exportType, "钣金件", StringComparison.OrdinalIgnoreCase);
+            bool filterSheetMetalDrawing = string.Equals(exportType, "钣金件工程图", StringComparison.OrdinalIgnoreCase);
+            bool filterSheetMetal = filterSheetMetalBlanking || filterSheetMetalDrawing;
+            bool filterTube = string.Equals(exportType, "管件", StringComparison.OrdinalIgnoreCase);
+            bool filterMachining = string.Equals(exportType, "机加件", StringComparison.OrdinalIgnoreCase);
+            bool filterPart = string.Equals(exportType, "零件", StringComparison.OrdinalIgnoreCase);
+            bool isAssemblyMode = string.Equals(exportType, "装配体", StringComparison.OrdinalIgnoreCase);
+
+            string cat = part.Category ?? "";
+            if (filterSheetMetal)
+            {
+                return IsSheetMetalBomCategory(cat);
+            }
+
+            if (filterTube)
+            {
+                return IsPipePartCategory(cat);
+            }
+
+            if (filterMachining)
+            {
+                return IsMachiningPartCategory(cat);
+            }
+
+            if (filterPart)
+            {
+                return true;
+            }
+
+            if (isAssemblyMode)
+            {
+                return string.Equals(cat, "组合件", StringComparison.OrdinalIgnoreCase)
+                    || cat.IndexOf("装配", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+
+            return true;
+        }
+
+        private static void TryRecordBomWorkflowStandardExport(
+            string assemblyPath,
+            string exportType,
+            string excelPath,
+            string assemblyDisplayName,
+            IEnumerable<BomPartExportInfo> bomParts)
+        {
+            try
+            {
+                var items = new List<BomWorkflowItemRecord>();
+                foreach (BomPartExportInfo part in bomParts ?? Array.Empty<BomPartExportInfo>())
+                {
+                    if (!BomPartIncludedInExportType(part, exportType))
+                    {
+                        continue;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(part.PartName))
+                    {
+                        continue;
+                    }
+
+                    items.Add(new BomWorkflowItemRecord
+                    {
+                        RowIndex = items.Count,
+                        PartName = part.PartName,
+                        Quantity = part.Quantity > 0 ? part.Quantity : 1,
+                        CategoryGroup = BomWorkflowDatabase.MapBomCategoryToGroup(part.Category),
+                    });
+                }
+
+                items.Sort(BomWorkflowDatabase.CompareItemsByCategoryThenName);
+                for (int i = 0; i < items.Count; i++)
+                {
+                    items[i].RowIndex = i;
+                }
+
+                new BomWorkflowDatabase().UpsertExportWithItems(
+                    assemblyPath,
+                    exportType,
+                    excelPath,
+                    assemblyDisplayName,
+                    items);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryRecordBomWorkflowStandardExport: {ex.Message}");
+            }
         }
 
         /// <summary>顶层 BOM 行（当前装配体第一级：零件 + 子装配体实例）。</summary>
@@ -4082,6 +4295,72 @@ namespace tools
             return kind;
         }
 
+        private static bool TryResolveBomComponentDiskPath(Component2 component, out string partPath)
+        {
+            partPath = component.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(partPath))
+            {
+                TryResolveLightweightComponentForBomFilter(component);
+                partPath = (component.GetModelDoc2() as ModelDoc2)?.GetPathName()?.Trim() ?? string.Empty;
+            }
+
+            return !string.IsNullOrEmpty(partPath);
+        }
+
+        private static bool ShouldSkipBomComponentBecauseMainAssembly(string partPath, string mainAssemblyFullPath)
+        {
+            if (string.IsNullOrWhiteSpace(mainAssemblyFullPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                return string.Equals(
+                    Path.GetFullPath(partPath),
+                    Path.GetFullPath(mainAssemblyFullPath),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void RegisterTopLevelBomRowFromComponent(
+            Component2 component,
+            string mainAssemblyFullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            List<string> nameOrder,
+            Dictionary<string, int> qtyByName,
+            Dictionary<string, string> paintColorByName)
+        {
+            string name = NormalizeComponentLeafNameForBomMatch(component.Name2);
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return;
+            }
+
+            TryRegisterHierarchicalComponentForThumbnail(
+                component,
+                name,
+                bomPartsForExport,
+                mainAssemblyFullPath);
+
+            if (!qtyByName.ContainsKey(name))
+            {
+                nameOrder.Add(name);
+                string paintColor = TryGetPaintColorFromComponent(component);
+                if (!string.IsNullOrEmpty(paintColor))
+                {
+                    paintColorByName[name] = paintColor;
+                }
+            }
+
+            qtyByName.TryGetValue(name, out int existingQty);
+            qtyByName[name] = existingQty + 1;
+        }
+
         private static void CollectPaintedDescendantsFromComponent(
             Component2 component,
             string mainAssemblyFullPath,
@@ -4097,34 +4376,14 @@ namespace tools
                 return;
             }
 
-            string partPath = component.GetPathName()?.Trim() ?? string.Empty;
-            if (string.IsNullOrEmpty(partPath))
-            {
-                TryResolveLightweightComponentForBomFilter(component);
-                partPath = (component.GetModelDoc2() as ModelDoc2)?.GetPathName()?.Trim() ?? string.Empty;
-            }
-
-            if (string.IsNullOrEmpty(partPath))
+            if (!TryResolveBomComponentDiskPath(component, out string partPath))
             {
                 return;
             }
 
-            if (!string.IsNullOrWhiteSpace(mainAssemblyFullPath))
+            if (ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
             {
-                try
-                {
-                    if (string.Equals(
-                            Path.GetFullPath(partPath),
-                            Path.GetFullPath(mainAssemblyFullPath),
-                            StringComparison.OrdinalIgnoreCase))
-                    {
-                        return;
-                    }
-                }
-                catch
-                {
-                    // 忽略
-                }
+                return;
             }
 
             bool isPart = partPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
@@ -4143,30 +4402,13 @@ namespace tools
 
             if (isPainted)
             {
-                string name = NormalizeComponentLeafNameForBomMatch(component.Name2);
-                if (string.IsNullOrWhiteSpace(name))
-                {
-                    return;
-                }
-
-                TryRegisterHierarchicalComponentForThumbnail(
+                RegisterTopLevelBomRowFromComponent(
                     component,
-                    name,
+                    mainAssemblyFullPath,
                     bomPartsForExport,
-                    mainAssemblyFullPath);
-
-                if (!qtyByName.ContainsKey(name))
-                {
-                    nameOrder.Add(name);
-                    string paintColor = TryGetPaintColorFromComponent(component);
-                    if (!string.IsNullOrEmpty(paintColor))
-                    {
-                        paintColorByName[name] = paintColor;
-                    }
-                }
-
-                qtyByName.TryGetValue(name, out int existingQty);
-                qtyByName[name] = existingQty + 1;
+                    nameOrder,
+                    qtyByName,
+                    paintColorByName);
                 return;
             }
 
@@ -4197,6 +4439,160 @@ namespace tools
                         includeStainlessSheetMetal);
                 }
             }
+        }
+
+        /// <summary>
+        /// 零件 BOM（1063）：全部 .sldprt 纳入；向量库标注的喷漆装配体只出一行、不展开子零件；未标注子装配体继续向下找。
+        /// </summary>
+        private static List<TopLevelBomExportRow> BuildPartBomDescendantRowsFromTree(
+            AssemblyDoc swAssembly,
+            string mainAssemblyFullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            HashSet<string> paintedNameSet)
+        {
+            var nameOrder = new List<string>();
+            var qtyByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var paintColorByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            object[]? topComponents = swAssembly.GetComponents(true) as object[];
+            if (topComponents != null)
+            {
+                foreach (object compObj in topComponents)
+                {
+                    if (compObj is Component2 topComp)
+                    {
+                        CollectPartBomDescendantsFromComponent(
+                            topComp,
+                            mainAssemblyFullPath,
+                            bomPartsForExport,
+                            paintedNameSet,
+                            nameOrder,
+                            qtyByName,
+                            paintColorByName);
+                    }
+                }
+            }
+
+            var result = new List<TopLevelBomExportRow>();
+            foreach (string name in nameOrder)
+            {
+                qtyByName.TryGetValue(name, out int qty);
+                paintColorByName.TryGetValue(name, out string? paintColor);
+                result.Add(new TopLevelBomExportRow(name, qty, paintColor ?? ""));
+            }
+
+            Console.WriteLine(
+                $"零件 BOM：递归收集 {result.Count} 项（全部零件纳入；喷漆装配体不展开子件；向量库 {paintedNameSet.Count} 个文档名）。");
+            return result;
+        }
+
+        private static void CollectPartBomDescendantsFromComponent(
+            Component2 component,
+            string mainAssemblyFullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            HashSet<string> paintedNameSet,
+            List<string> nameOrder,
+            Dictionary<string, int> qtyByName,
+            Dictionary<string, string> paintColorByName)
+        {
+            if (component == null)
+            {
+                return;
+            }
+
+            if (!TryResolveBomComponentDiskPath(component, out string partPath))
+            {
+                return;
+            }
+
+            if (ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
+            {
+                return;
+            }
+
+            bool isPart = partPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+            bool isAsm = partPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+            if (!isPart && !isAsm)
+            {
+                return;
+            }
+
+            if (isPart)
+            {
+                RegisterTopLevelBomRowFromComponent(
+                    component,
+                    mainAssemblyFullPath,
+                    bomPartsForExport,
+                    nameOrder,
+                    qtyByName,
+                    paintColorByName);
+                return;
+            }
+
+            if (PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet))
+            {
+                RegisterTopLevelBomRowFromComponent(
+                    component,
+                    mainAssemblyFullPath,
+                    bomPartsForExport,
+                    nameOrder,
+                    qtyByName,
+                    paintColorByName);
+                return;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            object[]? children = component.GetChildren() as object[];
+            if (children == null)
+            {
+                return;
+            }
+
+            foreach (object childObj in children)
+            {
+                if (childObj is Component2 childComp)
+                {
+                    CollectPartBomDescendantsFromComponent(
+                        childComp,
+                        mainAssemblyFullPath,
+                        bomPartsForExport,
+                        paintedNameSet,
+                        nameOrder,
+                        qtyByName,
+                        paintColorByName);
+                }
+            }
+        }
+
+        /// <summary>1063 专用：装配树递归收集零件 BOM 行（含未标注零件；喷漆装配体不展开子件）。</summary>
+        private static bool TryCollectPartBomDescendantRows(
+            ModelDoc2 asmModel,
+            string fullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            out List<TopLevelBomExportRow> rows)
+        {
+            rows = new List<TopLevelBomExportRow>();
+            if (asmModel == null || asmModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return false;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
+
+            rows = BuildPartBomDescendantRowsFromTree(
+                (AssemblyDoc)asmModel,
+                fullPath,
+                bomPartsForExport,
+                paintedNameSet);
+            if (rows.Count > 0)
+            {
+                Console.WriteLine("=== 零件 BOM：数据源 = 装配树（全部零件；喷漆装配体不展开子件）===");
+                return true;
+            }
+
+            rows = new List<TopLevelBomExportRow>();
+            return false;
         }
 
         /// <summary>1045 / 1048 共用：装配树递归收集喷漆件（钣金非不锈钢默认；装配体仅向量库标注；未标注子装配体继续向下找）。</summary>
@@ -4426,10 +4822,7 @@ namespace tools
                 }
                 else
                 {
-                    swApp.SendMsgToUser2(
-                        $"装配体层级 BOM 已导出：{excelpath}",
-                        (int)swMessageBoxIcon_e.swMbInformation,
-                        (int)swMessageBoxBtn_e.swMbOk);
+                    Console.WriteLine($"装配体层级 BOM 已导出：{excelpath}");
                 }
             }
 
@@ -4442,6 +4835,7 @@ namespace tools
             if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
             {
                 BomExportHistoryPublisher.RecordExport(fullPath, "喷漆", excelpath);
+                TryRecordBomWorkflowPaintExport(fullPath, excelpath, containerName, topRows);
                 Process.Start(new ProcessStartInfo(excelpath) { UseShellExecute = true });
             }
 
@@ -4628,7 +5022,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 以喷漆 BOM 行为基本单位导出零件 BOM（喷漆装配体不展开子件）；输出「钣金\装配体名_零件BOM.xlsx」。
+        /// 导出零件 BOM：全部零件纳入（含未标注）；向量库标注的喷漆装配体只出一行、不展开子件；输出「钣金\装配体名_零件BOM.xlsx」。
         /// </summary>
         private static int RunPaintUnitPartBomDirectExcel(
             SldWorks swApp,
@@ -4646,14 +5040,13 @@ namespace tools
                 ResetPartListCache();
             }
 
-            if (!TryCollectPaintedDescendantBomRows(
+            if (!TryCollectPartBomDescendantRows(
                     swModel,
                     fullPath,
                     bomPartsForExport,
-                    out List<TopLevelBomExportRow> paintUnits,
-                    includeStainlessSheetMetal: true))
+                    out List<TopLevelBomExportRow> paintUnits))
             {
-                string msg = "未找到可导出的零件 BOM 项（钣金件、机加件、外购件会自动纳入；其余零件/装配体需向量库喷漆标注）。";
+                string msg = "未找到可导出的零件 BOM 项（装配体下无有效零件；喷漆装配体不展开子件）。";
                 Console.WriteLine(msg);
                 swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
                 return -1;
@@ -4667,6 +5060,9 @@ namespace tools
                 paintUnits,
                 bomPartsForExport,
                 paintedNameSet);
+            partRows.Sort((a, b) => BomWorkflowDatabase.CompareItemsByCategoryThenName(
+                new BomWorkflowItemRecord { CategoryGroup = a.CategoryGroup, PartName = a.PartName, ProductionStatus = BomProductionStatus.DefaultStatus },
+                new BomWorkflowItemRecord { CategoryGroup = b.CategoryGroup, PartName = b.PartName, ProductionStatus = BomProductionStatus.DefaultStatus }));
 
             if (partRows.Count == 0)
             {
@@ -4719,10 +5115,7 @@ namespace tools
                 }
                 else
                 {
-                    swApp.SendMsgToUser2(
-                        $"零件 BOM 已导出：{excelpath}",
-                        (int)swMessageBoxIcon_e.swMbInformation,
-                        (int)swMessageBoxBtn_e.swMbOk);
+                    Console.WriteLine($"零件 BOM 已导出：{excelpath}");
                 }
             }
 
@@ -4735,6 +5128,7 @@ namespace tools
             if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
             {
                 BomExportHistoryPublisher.RecordExport(fullPath, "喷漆单位零件BOM", excelpath);
+                TryRecordBomWorkflowPaintUnitExport(fullPath, excelpath, containerName, partRows);
                 Process.Start(new ProcessStartInfo(excelpath) { UseShellExecute = true });
             }
 
@@ -4781,15 +5175,8 @@ namespace tools
                 sheet.SetColumnWidth(5, 10 * 256);
                 sheet.SetColumnWidth(6, 16 * 256);
 
-                ICellStyle centered = wb.CreateCellStyle();
-                centered.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
-                centered.VerticalAlignment = NPOI.SS.UserModel.VerticalAlignment.Center;
-
-                ICellStyle titleMerged = wb.CreateCellStyle();
-                titleMerged.CloneStyleFrom(centered);
-                IFont titleFont = wb.CreateFont();
-                titleFont.IsBold = true;
-                titleMerged.SetFont(titleFont);
+                ICellStyle centered = CreateBomExcelCenteredStyle(wb);
+                ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
 
                 string[] headers = { "缩略图", "零件号", "数量", "尺寸", "喷漆/非喷漆", "类别", "喷漆颜色" };
                 const int lastCol = 6;
@@ -4853,6 +5240,8 @@ namespace tools
                         row.PartName,
                         thumbnailDirectory,
                         thumbnailExportFallback);
+
+                    EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
                 }
 
                 using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
@@ -5118,10 +5507,8 @@ namespace tools
                 else
                 {
                     int rowCount = CountHierarchicalBomTopRows(topLevelSections);
-                    swApp.SendMsgToUser2(
-                        $"已合并导出 {topLevelSections.Count} 个装配体段、{rowCount} 个喷漆件子项：{excelPath}",
-                        (int)swMessageBoxIcon_e.swMbInformation,
-                        (int)swMessageBoxBtn_e.swMbOk);
+                    Console.WriteLine(
+                        $"已合并导出 {topLevelSections.Count} 个装配体段、{rowCount} 个喷漆件子项：{excelPath}");
                 }
 
                 SetLastBomParts(new List<BomPartExportInfo>(bomPartsForExport.Values), parentPath);
@@ -5217,19 +5604,13 @@ namespace tools
                 sheet.SetColumnWidth(2, 10 * 256);
                 sheet.SetColumnWidth(3, 16 * 256);
 
-                ICellStyle centered = wb.CreateCellStyle();
-                centered.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
-                centered.VerticalAlignment = NPOI.SS.UserModel.VerticalAlignment.Center;
-
-                ICellStyle titleMerged = wb.CreateCellStyle();
-                titleMerged.CloneStyleFrom(centered);
-                IFont titleFont = wb.CreateFont();
-                titleFont.IsBold = true;
-                titleMerged.SetFont(titleFont);
+                ICellStyle centered = CreateBomExcelCenteredStyle(wb);
+                ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
 
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
                 int excelRow0 = -1;
                 string[] headers = { "缩略图", "零件号", "数量", "喷漆颜色" };
+                const int lastCol = 3;
 
                 var mergedThumbnailDirectories = new List<string>();
                 foreach (TopLevelAssemblyBomSection section in sections)
@@ -5320,6 +5701,8 @@ namespace tools
                             section.ThumbnailDirectory,
                             section.ThumbnailExportFallback,
                             otherThumbDirs);
+
+                        EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
                     }
                 }
 
@@ -5388,18 +5771,12 @@ namespace tools
                 sheet.SetColumnWidth(2, 10 * 256);
                 sheet.SetColumnWidth(3, 16 * 256);
 
-                ICellStyle centered = wb.CreateCellStyle();
-                centered.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
-                centered.VerticalAlignment = NPOI.SS.UserModel.VerticalAlignment.Center;
-
-                ICellStyle titleMerged = wb.CreateCellStyle();
-                titleMerged.CloneStyleFrom(centered);
-                IFont titleFont = wb.CreateFont();
-                titleFont.IsBold = true;
-                titleMerged.SetFont(titleFont);
+                ICellStyle centered = CreateBomExcelCenteredStyle(wb);
+                ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
 
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
                 int excelRow0 = 0;
+                const int lastCol = 3;
 
                 IRow rootTitleRow = sheet.CreateRow(excelRow0);
                 ICell asmTitleCell = rootTitleRow.CreateCell(0);
@@ -5447,6 +5824,8 @@ namespace tools
                         row.DisplayName,
                         thumbnailDirectory,
                         thumbnailExportFallback);
+
+                    EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
                 }
 
                 using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
@@ -6486,25 +6865,14 @@ namespace tools
                 sheet.SetColumnWidth(1, 42 * 256);
                 sheet.SetColumnWidth(2, 10 * 256);
 
-                ICellStyle centered = wb.CreateCellStyle();
-                centered.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
-                centered.VerticalAlignment = NPOI.SS.UserModel.VerticalAlignment.Center;
-
-                ICellStyle headerMerged = wb.CreateCellStyle();
-                headerMerged.CloneStyleFrom(centered);
-                IFont headerFont = wb.CreateFont();
-                headerFont.IsBold = true;
-                headerMerged.SetFont(headerFont);
-
-                ICellStyle containerTitleMerged = wb.CreateCellStyle();
-                containerTitleMerged.CloneStyleFrom(centered);
-                IFont containerFont = wb.CreateFont();
-                containerFont.IsBold = true;
-                containerTitleMerged.SetFont(containerFont);
+                ICellStyle centered = CreateBomExcelCenteredStyle(wb);
+                ICellStyle headerMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
+                ICellStyle containerTitleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
 
                 string[] headers = { "缩略图", "零件号", "数量" };
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
                 int excelRow0 = -1;
+                const int lastCol = 2;
 
                 foreach (HierarchicalBomExcelSection section in sections)
                 {
@@ -6556,6 +6924,7 @@ namespace tools
                     titleCell.CellStyle = headerMerged;
                     asmHeaderRow.CreateCell(2).CellStyle = headerMerged;
                     sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 1, 2));
+                    EnsureBomExcelRowCellStyles(asmHeaderRow, 0, lastCol, headerMerged);
 
                     foreach (HierarchicalBomTableRow child in group.ChildParts)
                     {
@@ -6594,6 +6963,8 @@ namespace tools
                             thumbnailExportFallback,
                             additionalThumbnailDirectories,
                             regenerateThumbnailsOnEmbed);
+
+                        EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
                     }
                     }
                 }
@@ -6662,15 +7033,8 @@ namespace tools
                 INpoiSheet sheet = wb.CreateSheet("BOM");
                 sheet.SetColumnWidth(0, 16 * 256);
 
-                ICellStyle centered = wb.CreateCellStyle();
-                centered.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
-                centered.VerticalAlignment = NPOI.SS.UserModel.VerticalAlignment.Center;
-
-                ICellStyle titleMerged = wb.CreateCellStyle();
-                titleMerged.CloneStyleFrom(centered);
-                IFont titleFont = wb.CreateFont();
-                titleFont.IsBold = true;
-                titleMerged.SetFont(titleFont);
+                ICellStyle centered = CreateBomExcelCenteredStyle(wb);
+                ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
 
                 int excelRowIndex = 0;
                 bool hasAssemblyTitleRow = !string.IsNullOrWhiteSpace(assemblyDisplayName);
@@ -6746,33 +7110,31 @@ namespace tools
                             dc.CellStyle = centered;
                         }
 
-                        if (string.IsNullOrWhiteSpace(thumbnailDirectory) || !Directory.Exists(thumbnailDirectory))
+                        if (!string.IsNullOrWhiteSpace(thumbnailDirectory) && Directory.Exists(thumbnailDirectory))
                         {
-                            continue;
+                            string? imgPath = TryPickThumbnailPathForBomRow(
+                                thumbnailDirectory,
+                                table,
+                                bomRow,
+                                bomCols,
+                                colCount,
+                                partNameForThumb,
+                                thumbNormKeyToPath,
+                                thumbnailExportFallback);
+                            if (!string.IsNullOrEmpty(imgPath))
+                            {
+                                TryEmbedBomThumbnailInExcelCell(
+                                    wb,
+                                    drawingPatriarch,
+                                    dataRow,
+                                    thumbCol0: 0,
+                                    excelRow0,
+                                    imgPath!,
+                                    $"嵌入 BOM 行{bomRow} 缩略图失败");
+                            }
                         }
 
-                        string? imgPath = TryPickThumbnailPathForBomRow(
-                            thumbnailDirectory,
-                            table,
-                            bomRow,
-                            bomCols,
-                            colCount,
-                            partNameForThumb,
-                            thumbNormKeyToPath,
-                            thumbnailExportFallback);
-                        if (string.IsNullOrEmpty(imgPath))
-                        {
-                            continue;
-                        }
-
-                        TryEmbedBomThumbnailInExcelCell(
-                            wb,
-                            drawingPatriarch,
-                            dataRow,
-                            thumbCol0: 0,
-                            excelRow0,
-                            imgPath!,
-                            $"嵌入 BOM 行{bomRow} 缩略图失败");
+                        EnsureBomExcelRowCellStyles(dataRow, 0, lastExcelCol0, centered);
                     }
                 }
 
@@ -8584,6 +8946,16 @@ namespace tools
             }
 
             return Math.Round(totalWeightKg, 2).ToString("F2", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>总重量（kg）= 数量 × 板厚(mm) × 表面积(mm²) × 材质密度（铁 7.85 / 不锈钢 7.93 g/cm³）。</summary>
+        public static string FormatSheetMetalTotalWeightKgDisplay(
+            int quantity,
+            double thicknessMm,
+            double surfaceAreaMm2,
+            bool isStainlessSheetMetal)
+        {
+            return FormatTotalWeightDisplay(quantity, thicknessMm, surfaceAreaMm2, isStainlessSheetMetal);
         }
 
         /// <summary>总喷涂面积（m²）= 数量 × 表面积(mm²) ÷ 10⁶ × 2（双面）。</summary>

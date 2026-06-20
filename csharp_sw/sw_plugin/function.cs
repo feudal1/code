@@ -1767,7 +1767,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1063, "导出零件BOM（喷漆单位）", "与喷漆 BOM 同源逐项输出：喷漆装配体只出装配体一行（缩略图），不展开子零件；独立喷漆零件出该零件一行；尺寸为实体包围盒；钣金件（含不锈钢）、机加件、外购件默认纳入；输出「钣金\\装配体名_零件BOM.xlsx」", "export_bom_paint_unit_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1063, "导出零件BOM（喷漆单位）", "全部零件纳入（含未标注喷漆件）；向量库标注的喷漆装配体只出装配体一行（缩略图），不展开子零件；尺寸为实体包围盒；输出「钣金\\装配体名_零件BOM.xlsx」", "export_bom_paint_unit_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void PaintUnitPartBom()
     {
         try

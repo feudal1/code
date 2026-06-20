@@ -60,7 +60,7 @@ namespace tools
                     "缩略图",
                     "零件号",
                     "数量",
-                    "规格尺寸",
+                    "质量(kg)",
                     "展开尺寸",
                     "表面积",
                     "类别",
@@ -83,15 +83,22 @@ namespace tools
                 sheet.SetColumnWidth(9, 48 * 256);
 
                 ICellStyle centered = wb.CreateCellStyle();
-                centered.Alignment = HorizontalAlignment.Center;
+                centered.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
                 centered.VerticalAlignment = VerticalAlignment.Center;
+                asm2bom.ApplyBomExcelAllBorders(centered);
+
+                ICellStyle headerStyle = wb.CreateCellStyle();
+                headerStyle.CloneStyleFrom(centered);
+                IFont headerFont = wb.CreateFont();
+                headerFont.IsBold = true;
+                headerStyle.SetFont(headerFont);
 
                 IRow headerRow = sheet.CreateRow(0);
                 for (int c = 0; c < headers.Length; c++)
                 {
                     ICell cell = headerRow.CreateCell(c);
                     cell.SetCellValue(headers[c]);
-                    cell.CellStyle = centered;
+                    cell.CellStyle = headerStyle;
                 }
 
                 IDrawing drawing = sheet.CreateDrawingPatriarch();
@@ -103,7 +110,7 @@ namespace tools
                     IRow dataRow = sheet.CreateRow(excelRow0);
                     SetCell(dataRow, 1, row.PartName, centered);
                     SetCell(dataRow, 2, row.Quantity.ToString(CultureInfo.InvariantCulture), centered);
-                    SetCell(dataRow, 3, row.SpecDimension, centered);
+                    SetCell(dataRow, 3, PartDrawingDimensionDatabase.FormatMassDisplay(row), centered);
                     SetCell(dataRow, 4, row.UnfoldedDimension, centered);
                     SetCell(dataRow, 5, row.SurfaceArea?.ToString() ?? "", centered);
                     SetCell(dataRow, 6, row.Category, centered);
@@ -116,6 +123,8 @@ namespace tools
                     {
                         embedded++;
                     }
+
+                    dataRow.CreateCell(0).CellStyle = centered;
 
                     excelRow0++;
                 }

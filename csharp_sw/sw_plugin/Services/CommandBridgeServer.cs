@@ -542,6 +542,15 @@ namespace SolidWorksAddinStudy
         [JsonProperty("surfaceArea")]
         public int? SurfaceArea { get; set; }
 
+        [JsonProperty("thicknessMm")]
+        public double? ThicknessMm { get; set; }
+
+        [JsonProperty("isStainless")]
+        public bool IsStainless { get; set; }
+
+        [JsonProperty("massKg")]
+        public string MassKg { get; set; } = "";
+
         [JsonProperty("source")]
         public string Source { get; set; } = "";
 
@@ -1788,6 +1797,9 @@ namespace SolidWorksAddinStudy
                         SpecDimension = r.SpecDimension ?? "",
                         UnfoldedDimension = r.UnfoldedDimension ?? "",
                         SurfaceArea = r.SurfaceArea,
+                        ThicknessMm = r.ThicknessMm,
+                        IsStainless = r.IsStainless,
+                        MassKg = PartDrawingDimensionDatabase.FormatMassDisplay(r),
                         Source = r.Source ?? "",
                         CreatedAt = r.CreatedAt ?? "",
                         Quantity = r.Quantity < 1 ? 1 : r.Quantity,
