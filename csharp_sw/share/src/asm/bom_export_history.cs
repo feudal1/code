@@ -60,6 +60,10 @@ namespace tools
                         dto.Entries = new List<BomExportHistoryEntryDto>();
                     }
 
+                    dto.Entries.RemoveAll(e =>
+                        string.Equals((e.AssemblyPath ?? string.Empty).Trim(), asm, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.ExportType ?? string.Empty).Trim(), type, StringComparison.OrdinalIgnoreCase));
+
                     dto.Entries.Insert(0, entry);
                     if (dto.Entries.Count > MaxEntries)
                     {

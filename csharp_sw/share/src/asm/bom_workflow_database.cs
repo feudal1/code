@@ -1,0 +1,679 @@
+using System;
+using System.Collections.Generic;
+using System.Data.SQLite;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+
+namespace tools
+{
+    public static class BomProductionStatus
+    {
+        public const string DefaultStatus = "未提交";
+
+        public static readonly string[] SheetMetalStatuses = { "未提交", "已下料折弯", "已喷漆入库" };
+        public static readonly string[] PurchasedStatuses = { "未提交", "已提交", "已入库" };
+        public static readonly string[] PipeStatuses = { "未提交", "已提交", "已焊接", "已喷漆入库" };
+
+        public static IReadOnlyList<string> OptionsForCategory(string categoryGroup)
+        {
+            string c = (categoryGroup ?? "").Trim();
+            if (c == "钣金")
+            {
+                return SheetMetalStatuses;
+            }
+
+            if (c == "方管")
+            {
+                return PipeStatuses;
+            }
+
+            if (c == "外购")
+            {
+                return PurchasedStatuses;
+            }
+
+            return PurchasedStatuses;
+        }
+
+        public static string FinalStatusForCategory(string categoryGroup)
+        {
+            string c = (categoryGroup ?? "").Trim();
+            if (c == "钣金" || c == "方管")
+            {
+                return "已喷漆入库";
+            }
+
+            if (c == "外购")
+            {
+                return "已入库";
+            }
+
+            return "已入库";
+        }
+
+        public static string Coerce(string categoryGroup, string raw)
+        {
+            string text = (raw ?? "").Trim();
+            foreach (string option in OptionsForCategory(categoryGroup))
+            {
+                if (string.Equals(option, text, StringComparison.Ordinal))
+                {
+                    return option;
+                }
+            }
+
+            return DefaultStatus;
+        }
+
+        public static int Rank(string categoryGroup, string status)
+        {
+            string coerced = Coerce(categoryGroup, status);
+            IReadOnlyList<string> options = OptionsForCategory(categoryGroup);
+            for (int i = 0; i < options.Count; i++)
+            {
+                if (string.Equals(options[i], coerced, StringComparison.Ordinal))
+                {
+                    return i;
+                }
+            }
+
+            return options.Count;
+        }
+
+        public static string FromLegacyIsProduced(string categoryGroup, bool isProduced)
+        {
+            return isProduced ? FinalStatusForCategory(categoryGroup) : DefaultStatus;
+        }
+    }
+
+    public sealed class BomWorkflowExportRecord
+    {
+        public long Id { get; set; }
+        public string AssemblyPath { get; set; } = "";
+        public string ExportType { get; set; } = "";
+        public string ExcelPath { get; set; } = "";
+        public string AssemblyDisplayName { get; set; } = "";
+        public string ExportedAt { get; set; } = "";
+    }
+
+    public sealed class BomWorkflowStatusLogRecord
+    {
+        public long Id { get; set; }
+        public string ProductionStatus { get; set; } = "";
+        public string ChangedAt { get; set; } = "";
+    }
+
+    public sealed class BomWorkflowItemRecord
+    {
+        public long Id { get; set; }
+        public long ExportId { get; set; }
+        public int RowIndex { get; set; }
+        public string PartName { get; set; } = "";
+        public int Quantity { get; set; } = 1;
+        public string Dimension { get; set; } = "";
+        public string CategoryGroup { get; set; } = "";
+        public string PaintStatus { get; set; } = "";
+        public string PaintColor { get; set; } = "";
+        public string ProductionStatus { get; set; } = BomProductionStatus.DefaultStatus;
+    }
+
+    /// <summary>
+    /// 流程大厅 BOM 明细与生产状态。默认库：<c>E:\my_data\bom_workflow.db</c>。
+    /// </summary>
+    public sealed class BomWorkflowDatabase
+    {
+        public static readonly string DefaultDbPath = @"E:\my_data\bom_workflow.db";
+
+        private static readonly string[] CategorySortOrder =
+        {
+            "钣金", "方管", "机加", "外购", "喷漆", "装配体", "组合件", "其他", "",
+        };
+
+        private readonly string _connectionString;
+
+        public BomWorkflowDatabase(string? dbPath = null)
+        {
+            string path = dbPath ?? DefaultDbPath;
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            _connectionString = $"Data Source={path};Version=3;";
+            InitializeDatabase();
+        }
+
+        private void InitializeDatabase()
+        {
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            string sql = @"
+                CREATE TABLE IF NOT EXISTS bom_exports (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    assembly_path TEXT NOT NULL,
+                    export_type TEXT NOT NULL,
+                    excel_path TEXT NOT NULL,
+                    assembly_display_name TEXT,
+                    exported_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                    UNIQUE(assembly_path, export_type)
+                );
+                CREATE INDEX IF NOT EXISTS idx_be_excel_path ON bom_exports(excel_path);
+                CREATE TABLE IF NOT EXISTS bom_export_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    export_id INTEGER NOT NULL,
+                    row_index INTEGER NOT NULL,
+                    part_name TEXT NOT NULL,
+                    quantity INTEGER NOT NULL DEFAULT 1,
+                    dimension TEXT,
+                    category_group TEXT NOT NULL DEFAULT '',
+                    paint_status TEXT,
+                    paint_color TEXT,
+                    production_status TEXT NOT NULL DEFAULT '未提交',
+                    UNIQUE(export_id, row_index),
+                    FOREIGN KEY(export_id) REFERENCES bom_exports(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_bei_export_id ON bom_export_items(export_id);
+                CREATE INDEX IF NOT EXISTS idx_bei_category ON bom_export_items(category_group);
+                CREATE TABLE IF NOT EXISTS bom_export_item_status_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    export_id INTEGER NOT NULL,
+                    part_name TEXT NOT NULL,
+                    category_group TEXT NOT NULL,
+                    production_status TEXT NOT NULL,
+                    changed_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+                );
+                CREATE INDEX IF NOT EXISTS idx_beisl_export_part ON bom_export_item_status_log(export_id, part_name, category_group);
+            ";
+            using var cmd = new SQLiteCommand(sql, connection);
+            cmd.ExecuteNonQuery();
+            EnsureProductionStatusColumn(connection);
+        }
+
+        private static void EnsureProductionStatusColumn(SQLiteConnection connection)
+        {
+            if (!ColumnExists(connection, "production_status"))
+            {
+                using var alter = new SQLiteCommand(
+                    "ALTER TABLE bom_export_items ADD COLUMN production_status TEXT NOT NULL DEFAULT '未提交'",
+                    connection);
+                alter.ExecuteNonQuery();
+            }
+
+            if (!ColumnExists(connection, "is_produced"))
+            {
+                return;
+            }
+
+            using var select = new SQLiteCommand(@"
+                SELECT id, category_group, is_produced, production_status
+                FROM bom_export_items", connection);
+            using var reader = select.ExecuteReader();
+            var updates = new List<(long Id, string Status)>();
+            while (reader.Read())
+            {
+                long id = reader.GetInt64(0);
+                string category = reader.IsDBNull(1) ? "" : reader.GetString(1);
+                bool isProduced = !reader.IsDBNull(2) && reader.GetInt32(2) != 0;
+                string current = reader.IsDBNull(3) ? "" : reader.GetString(3);
+                if (!string.IsNullOrWhiteSpace(current)
+                    && !string.Equals(current.Trim(), BomProductionStatus.DefaultStatus, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                updates.Add((id, BomProductionStatus.FromLegacyIsProduced(category, isProduced)));
+            }
+
+            foreach ((long id, string status) in updates)
+            {
+                using var update = new SQLiteCommand(
+                    "UPDATE bom_export_items SET production_status = @production_status WHERE id = @id",
+                    connection);
+                update.Parameters.AddWithValue("@production_status", status);
+                update.Parameters.AddWithValue("@id", id);
+                update.ExecuteNonQuery();
+            }
+        }
+
+        private static bool ColumnExists(SQLiteConnection connection, string columnName)
+        {
+            using var cmd = new SQLiteCommand(
+                "SELECT COUNT(*) FROM pragma_table_info('bom_export_items') WHERE name = @name",
+                connection);
+            cmd.Parameters.AddWithValue("@name", columnName);
+            object? value = cmd.ExecuteScalar();
+            return value != null && value != DBNull.Value && Convert.ToInt32(value) > 0;
+        }
+
+        public long UpsertExportWithItems(
+            string assemblyPath,
+            string exportType,
+            string excelPath,
+            string assemblyDisplayName,
+            IReadOnlyList<BomWorkflowItemRecord> items)
+        {
+            string asm = NormalizePath(assemblyPath);
+            string type = (exportType ?? "").Trim();
+            string excel = NormalizePath(excelPath);
+            if (string.IsNullOrEmpty(excel))
+            {
+                return 0;
+            }
+
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            using var tx = connection.BeginTransaction();
+
+            long exportId = UpsertExportHeader(connection, tx, asm, type, excel, assemblyDisplayName);
+            if (exportId <= 0)
+            {
+                tx.Rollback();
+                return 0;
+            }
+
+            var preserved = LoadProductionStatuses(connection, tx, exportId);
+            DeleteItems(connection, tx, exportId);
+
+            int rowIndex = 0;
+            foreach (BomWorkflowItemRecord item in items ?? Array.Empty<BomWorkflowItemRecord>())
+            {
+                if (string.IsNullOrWhiteSpace(item.PartName))
+                {
+                    continue;
+                }
+
+                string cat = (item.CategoryGroup ?? "").Trim();
+                string key = BuildItemKey(item.PartName, cat);
+                string status = preserved.TryGetValue(key, out string prev)
+                    ? prev
+                    : BomProductionStatus.Coerce(cat, item.ProductionStatus);
+
+                InsertItem(connection, tx, exportId, rowIndex, item, status);
+                rowIndex++;
+            }
+
+            tx.Commit();
+            Console.WriteLine($"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 → {excel}");
+            return exportId;
+        }
+
+        public List<BomWorkflowItemRecord> QueryItemsByExportId(long exportId)
+        {
+            if (exportId <= 0)
+            {
+                return new List<BomWorkflowItemRecord>();
+            }
+
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            bool hasLegacy = ColumnExists(connection, "is_produced");
+            string selectCols = hasLegacy
+                ? "id, export_id, row_index, part_name, quantity, dimension, category_group, paint_status, paint_color, production_status, is_produced"
+                : "id, export_id, row_index, part_name, quantity, dimension, category_group, paint_status, paint_color, production_status";
+            using var cmd = new SQLiteCommand($@"
+                SELECT {selectCols}
+                FROM bom_export_items
+                WHERE export_id = @export_id", connection);
+            cmd.Parameters.AddWithValue("@export_id", exportId);
+
+            var rows = new List<BomWorkflowItemRecord>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                rows.Add(ReadItem(reader, hasLegacy));
+            }
+
+            rows.Sort(CompareItemsByCategoryThenName);
+            return rows;
+        }
+
+        public bool UpdateItemProductionStatus(long itemId, string categoryGroup, string productionStatus)
+        {
+            if (itemId <= 0)
+            {
+                return false;
+            }
+
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            BomWorkflowItemRecord? current = TryReadItemById(connection, itemId);
+            if (current == null)
+            {
+                return false;
+            }
+
+            string status = BomProductionStatus.Coerce(categoryGroup, productionStatus);
+            if (string.Equals(current.ProductionStatus, status, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            using (var cmd = new SQLiteCommand(
+                "UPDATE bom_export_items SET production_status = @production_status WHERE id = @id",
+                connection))
+            {
+                cmd.Parameters.AddWithValue("@production_status", status);
+                cmd.Parameters.AddWithValue("@id", itemId);
+                if (cmd.ExecuteNonQuery() <= 0)
+                {
+                    return false;
+                }
+            }
+
+            AppendStatusLogIfNeeded(
+                connection,
+                current.ExportId,
+                current.PartName,
+                current.CategoryGroup,
+                current.ProductionStatus,
+                status);
+            return true;
+        }
+
+        public int MarkCategoryProductionStatus(long exportId, string categoryGroup, string productionStatus)
+        {
+            if (exportId <= 0)
+            {
+                return 0;
+            }
+
+            string cat = (categoryGroup ?? "").Trim();
+            string status = BomProductionStatus.Coerce(cat, productionStatus);
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            var beforeItems = QueryItemsByExportId(exportId)
+                .Where(x => string.Equals(x.CategoryGroup, cat, StringComparison.Ordinal))
+                .ToList();
+
+            using (var cmd = new SQLiteCommand(@"
+                UPDATE bom_export_items
+                SET production_status = @production_status
+                WHERE export_id = @export_id
+                  AND category_group = @category_group",
+                connection))
+            {
+                cmd.Parameters.AddWithValue("@production_status", status);
+                cmd.Parameters.AddWithValue("@export_id", exportId);
+                cmd.Parameters.AddWithValue("@category_group", cat);
+                cmd.ExecuteNonQuery();
+            }
+
+            int changed = 0;
+            foreach (BomWorkflowItemRecord item in beforeItems)
+            {
+                if (string.Equals(item.ProductionStatus, status, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                AppendStatusLogIfNeeded(
+                    connection,
+                    exportId,
+                    item.PartName,
+                    item.CategoryGroup,
+                    item.ProductionStatus,
+                    status);
+                changed++;
+            }
+
+            return changed;
+        }
+
+        private static void AppendStatusLogIfNeeded(
+            SQLiteConnection connection,
+            long exportId,
+            string partName,
+            string categoryGroup,
+            string previousStatus,
+            string nextStatus)
+        {
+            string prev = (previousStatus ?? "").Trim();
+            string next = (nextStatus ?? "").Trim();
+            if (string.IsNullOrEmpty(next) || string.Equals(prev, next, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            using var cmd = new SQLiteCommand(@"
+                INSERT INTO bom_export_item_status_log
+                    (export_id, part_name, category_group, production_status, changed_at)
+                VALUES
+                    (@export_id, @part_name, @category_group, @production_status, datetime('now','localtime'));",
+                connection);
+            cmd.Parameters.AddWithValue("@export_id", exportId);
+            cmd.Parameters.AddWithValue("@part_name", partName ?? "");
+            cmd.Parameters.AddWithValue("@category_group", categoryGroup ?? "");
+            cmd.Parameters.AddWithValue("@production_status", next);
+            cmd.ExecuteNonQuery();
+        }
+
+        private static BomWorkflowItemRecord? TryReadItemById(SQLiteConnection connection, long itemId)
+        {
+            bool hasLegacy = ColumnExists(connection, "is_produced");
+            string selectCols = hasLegacy
+                ? "id, export_id, row_index, part_name, quantity, dimension, category_group, paint_status, paint_color, production_status, is_produced"
+                : "id, export_id, row_index, part_name, quantity, dimension, category_group, paint_status, paint_color, production_status";
+            using var cmd = new SQLiteCommand(
+                $"SELECT {selectCols} FROM bom_export_items WHERE id = @id LIMIT 1",
+                connection);
+            cmd.Parameters.AddWithValue("@id", itemId);
+            using var reader = cmd.ExecuteReader();
+            return reader.Read() ? ReadItem(reader, hasLegacy) : null;
+        }
+
+        public static int CompareItemsByCategoryThenName(BomWorkflowItemRecord a, BomWorkflowItemRecord b)
+        {
+            int cat = CategoryRank(a.CategoryGroup).CompareTo(CategoryRank(b.CategoryGroup));
+            if (cat != 0)
+            {
+                return cat;
+            }
+
+            int status = BomProductionStatus.Rank(a.CategoryGroup, a.ProductionStatus)
+                .CompareTo(BomProductionStatus.Rank(b.CategoryGroup, b.ProductionStatus));
+            if (status != 0)
+            {
+                return status;
+            }
+
+            return string.Compare(a.PartName, b.PartName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string MapBomCategoryToGroup(string category)
+        {
+            string c = (category ?? "").Trim();
+            if (c.Contains("钣金"))
+            {
+                return "钣金";
+            }
+
+            if (c.Contains("管件") || c.Contains("方管"))
+            {
+                return "方管";
+            }
+
+            if (c.Contains("机加"))
+            {
+                return "机加";
+            }
+
+            if (c.Contains("外购"))
+            {
+                return "外购";
+            }
+
+            if (c.Contains("组合") || c.Contains("装配"))
+            {
+                return "装配体";
+            }
+
+            return string.IsNullOrEmpty(c) ? "其他" : c;
+        }
+
+        private static int CategoryRank(string categoryGroup)
+        {
+            string c = (categoryGroup ?? "").Trim();
+            for (int i = 0; i < CategorySortOrder.Length; i++)
+            {
+                if (string.Equals(CategorySortOrder[i], c, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+            }
+
+            return CategorySortOrder.Length;
+        }
+
+        private static string BuildItemKey(string partName, string categoryGroup)
+        {
+            return $"{(partName ?? "").Trim().ToLowerInvariant()}\0{(categoryGroup ?? "").Trim().ToLowerInvariant()}";
+        }
+
+        private static string NormalizePath(string path)
+        {
+            string p = (path ?? "").Trim();
+            if (string.IsNullOrEmpty(p))
+            {
+                return "";
+            }
+
+            try
+            {
+                return Path.GetFullPath(p);
+            }
+            catch
+            {
+                return p;
+            }
+        }
+
+        private static long UpsertExportHeader(
+            SQLiteConnection connection,
+            SQLiteTransaction tx,
+            string assemblyPath,
+            string exportType,
+            string excelPath,
+            string assemblyDisplayName)
+        {
+            using var cmd = new SQLiteCommand(@"
+                INSERT INTO bom_exports (assembly_path, export_type, excel_path, assembly_display_name, exported_at)
+                VALUES (@assembly_path, @export_type, @excel_path, @assembly_display_name, datetime('now','localtime'))
+                ON CONFLICT(assembly_path, export_type) DO UPDATE SET
+                    excel_path = excluded.excel_path,
+                    assembly_display_name = excluded.assembly_display_name,
+                    exported_at = excluded.exported_at;
+                SELECT id FROM bom_exports
+                WHERE lower(assembly_path) = lower(@assembly_path)
+                  AND lower(export_type) = lower(@export_type)
+                LIMIT 1;", connection, tx);
+            cmd.Parameters.AddWithValue("@assembly_path", assemblyPath);
+            cmd.Parameters.AddWithValue("@export_type", exportType);
+            cmd.Parameters.AddWithValue("@excel_path", excelPath);
+            cmd.Parameters.AddWithValue("@assembly_display_name", assemblyDisplayName ?? "");
+            object? rowId = cmd.ExecuteScalar();
+            return rowId == null || rowId == DBNull.Value ? 0 : Convert.ToInt64(rowId);
+        }
+
+        private static Dictionary<string, string> LoadProductionStatuses(
+            SQLiteConnection connection,
+            SQLiteTransaction tx,
+            long exportId)
+        {
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            bool hasLegacy = ColumnExists(connection, "is_produced");
+            string selectCols = hasLegacy
+                ? "part_name, category_group, production_status, is_produced"
+                : "part_name, category_group, production_status";
+            using var cmd = new SQLiteCommand($@"
+                SELECT {selectCols}
+                FROM bom_export_items
+                WHERE export_id = @export_id", connection, tx);
+            cmd.Parameters.AddWithValue("@export_id", exportId);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                string part = reader.IsDBNull(0) ? "" : reader.GetString(0);
+                string cat = reader.IsDBNull(1) ? "" : reader.GetString(1);
+                string current = reader.IsDBNull(2) ? "" : reader.GetString(2);
+                if (!string.IsNullOrWhiteSpace(current))
+                {
+                    map[BuildItemKey(part, cat)] = BomProductionStatus.Coerce(cat, current);
+                    continue;
+                }
+
+                if (hasLegacy && !reader.IsDBNull(3))
+                {
+                    bool isProduced = reader.GetInt32(3) != 0;
+                    map[BuildItemKey(part, cat)] = BomProductionStatus.FromLegacyIsProduced(cat, isProduced);
+                }
+            }
+
+            return map;
+        }
+
+        private static void DeleteItems(SQLiteConnection connection, SQLiteTransaction tx, long exportId)
+        {
+            using var cmd = new SQLiteCommand(
+                "DELETE FROM bom_export_items WHERE export_id = @export_id",
+                connection,
+                tx);
+            cmd.Parameters.AddWithValue("@export_id", exportId);
+            cmd.ExecuteNonQuery();
+        }
+
+        private static void InsertItem(
+            SQLiteConnection connection,
+            SQLiteTransaction tx,
+            long exportId,
+            int rowIndex,
+            BomWorkflowItemRecord item,
+            string productionStatus)
+        {
+            using var cmd = new SQLiteCommand(@"
+                INSERT INTO bom_export_items
+                    (export_id, row_index, part_name, quantity, dimension, category_group, paint_status, paint_color, production_status)
+                VALUES
+                    (@export_id, @row_index, @part_name, @quantity, @dimension, @category_group, @paint_status, @paint_color, @production_status);",
+                connection,
+                tx);
+            cmd.Parameters.AddWithValue("@export_id", exportId);
+            cmd.Parameters.AddWithValue("@row_index", rowIndex);
+            cmd.Parameters.AddWithValue("@part_name", item.PartName ?? "");
+            int qty = item.Quantity < 1 ? 1 : item.Quantity;
+            cmd.Parameters.AddWithValue("@quantity", qty);
+            cmd.Parameters.AddWithValue("@dimension", item.Dimension ?? "");
+            cmd.Parameters.AddWithValue("@category_group", item.CategoryGroup ?? "");
+            cmd.Parameters.AddWithValue("@paint_status", item.PaintStatus ?? "");
+            cmd.Parameters.AddWithValue("@paint_color", item.PaintColor ?? "");
+            cmd.Parameters.AddWithValue("@production_status", productionStatus);
+            cmd.ExecuteNonQuery();
+        }
+
+        private static BomWorkflowItemRecord ReadItem(SQLiteDataReader reader, bool hasLegacy)
+        {
+            string categoryGroup = reader.IsDBNull(6) ? "" : reader.GetString(6);
+            string productionStatus = reader.IsDBNull(9) ? "" : reader.GetString(9);
+            if (string.IsNullOrWhiteSpace(productionStatus) && hasLegacy && !reader.IsDBNull(10))
+            {
+                bool isProduced = reader.GetInt32(10) != 0;
+                productionStatus = BomProductionStatus.FromLegacyIsProduced(categoryGroup, isProduced);
+            }
+
+            return new BomWorkflowItemRecord
+            {
+                Id = reader.GetInt64(0),
+                ExportId = reader.GetInt64(1),
+                RowIndex = reader.GetInt32(2),
+                PartName = reader.IsDBNull(3) ? "" : reader.GetString(3),
+                Quantity = reader.IsDBNull(4) ? 1 : reader.GetInt32(4),
+                Dimension = reader.IsDBNull(5) ? "" : reader.GetString(5),
+                CategoryGroup = categoryGroup,
+                PaintStatus = reader.IsDBNull(7) ? "" : reader.GetString(7),
+                PaintColor = reader.IsDBNull(8) ? "" : reader.GetString(8),
+                ProductionStatus = BomProductionStatus.Coerce(categoryGroup, productionStatus),
+            };
+        }
+    }
+}
