@@ -125,8 +125,7 @@ static int ProcessBendNode(
                     {
                         foreach (var sec in secondaryFaces)
                         {
-                            if (!IsCompactEndCapSecondaryFace(sec.face) ||
-                                !IsCrossArcOppositeSecondarySource(firstFace, sec.sourceFirstFace))
+                            if (!IsPropagatedOppositeArcStepSecondaryItem(node, firstFace, sec))
                                 continue;
 
                             nodeInternalLineLineCtx.OuterFirstFace = firstFace;
@@ -157,14 +156,14 @@ static int ProcessBendNode(
                     continue;
                 }
 
-                candidates = FilterNodeInternalFirstSecondaryCandidates(candidates);
+                candidates = FilterNodeInternalFirstSecondaryCandidates(
+                    node, firstFace, secondaryFaces, candidates);
                 if (candidates.Count == 0)
                 {
                     bool lineLineFromFilter = false;
                     foreach (var sec in secondaryFaces)
                     {
-                        if (sec.face == null ||
-                            !IsCrossArcOppositeSecondarySource(firstFace, sec.sourceFirstFace))
+                        if (!IsPropagatedOppositeArcStepSecondaryItem(node, firstFace, sec))
                             continue;
 
                         if (IsFacePairUsedInInterNodeMeasure(firstFace, sec.face))
@@ -196,14 +195,14 @@ static int ProcessBendNode(
                             node, firstFace, axis, secondaryFaces, nodeCtx,
                             diagScanned, diagTooClose, diagTooFar, diagNotParallel, diagSameSide,
                             diagInnerArcSubstitute, diagNearestParallelDistMm);
-                        AddReason(reasonStats, "一级—二级_仅节点间量级候选", nodeCtx);
+                        AddReason(reasonStats, "一级—二级_无传播台阶候选", nodeCtx);
                     }
 
                     continue;
                 }
 
                 candidates = FilterCrossArcSecondariesByStepBand(firstFace, candidates);
-                SortCrossArcTertiaryCandidates(candidates);
+                SortCrossArcTertiaryCandidates(node, firstFace, secondaryFaces, candidates);
 
                 bool placed = false;
                 string? lastBlockReason = null;
@@ -255,7 +254,9 @@ static int ProcessBendNode(
                     BendDimLogVerbose(
                         $"三级面配对尝试：本节点外一级 {firstFace.GetArea() * 1000000:F2} mm^2 ↔ 三级面 {cand.secFace.GetArea() * 1000000:F2} mm^2, 面距 = {cand.dist * 1000:F2} mm（BREP 分解）");
 
-                    if (bend90Node && IsCompactEndCapSecondaryFace(cand.secFace))
+                    if (bend90Node &&
+                        IsNodeInternalPropagatedStepCandidate(
+                            node, firstFace, cand.secFace, cand.sourceFirstFace, secondaryFaces))
                     {
                         nodeInternalLineLineCtx.OuterFirstFace = firstFace;
                         if (TryAddCrossFaceSketchLineLineDimension(
@@ -267,7 +268,7 @@ static int ProcessBendNode(
                             dimensionCount++;
                             placed = true;
                             Console.WriteLine(
-                                $"一级—二级配对成功：草图线—线（末端小面 {FormatOuterFirstFaceAreaMm2(cand.secFace)} mm²）");
+                                $"一级—二级配对成功：草图线—线（传播台阶面 {FormatOuterFirstFaceAreaMm2(cand.secFace)} mm²）");
                             AddReason(reasonStats, "一级—二级_配对成功_草图线线", nodeCtx);
                             break;
                         }
@@ -275,7 +276,9 @@ static int ProcessBendNode(
                         _ = capFail;
                     }
 
-                    if (bend90Node && IsCompactEndCapSecondaryFace(cand.secFace))
+                    if (bend90Node &&
+                        IsNodeInternalPropagatedStepCandidate(
+                            node, firstFace, cand.secFace, cand.sourceFirstFace, secondaryFaces))
                         continue;
 
                     // 标注 - 一级面 + 匹配二级面；仅用各面上非公共棱（交界棱与面距无关，易误拾取）
@@ -665,6 +668,13 @@ static int ProcessBendNode(
             return !IsDimensionValuePlausible(measuredM, planeNormalDistM, out _);
         }
 
+        /// <summary>
+        /// 内弧—二级斜棱开口：实测在台阶带且明显≠法向距时，即使法向距很大（封盖面）也视为合法斜边开口。
+        /// </summary>
+        static bool IsValidInnerArcSlantOpeningMeasure(double measuredM, double planeNormalDistM) =>
+            IsStepBandDistanceM(measuredM) &&
+            IsSlantEdgePickNotNormalDistance(measuredM, planeNormalDistM);
+
         static void TryAddInterNodeParallelFacePairCandidates(
             List<(Face faceA, Face faceB, string pairKey, double dist)> pairCandidates,
             HashSet<string> dimensionedPairs,
@@ -749,14 +759,21 @@ static int ProcessBendNode(
 
             var orderedSecondary = CollectMixedNon90LocalSecondaryFaces(
                 non90Node, non90Idx, ninetyNode, connectedNon90Face);
-            orderedSecondary.Sort((a, b) => CompareSecondaryFaceForInnerArcSlantOpening(a, b, arcModelM));
+            orderedSecondary.Sort((a, b) =>
+                CompareSecondaryFaceForInnerArcSlantOpening(a, b, arcModelM, orderedSecondary));
             Console.WriteLine(
                 $"[benddim 节点间混合内弧点] {edgeCtx} · 阶段1 本折弯二级面 {orderedSecondary.Count} 个（已剔邻接90°一级）");
+
+            bool hasTerminalSecondary =
+                TryResolveInnerArcTerminalSecondaryFace(orderedSecondary, out _);
 
             foreach (var item in orderedSecondary)
             {
                 var secFace = item.face;
                 if (secFace == null || !((Surface)secFace.GetSurface()).IsPlane())
+                    continue;
+
+                if (hasTerminalSecondary && !IsInnerArcTerminalSecondaryFace(secFace, orderedSecondary))
                     continue;
 
                 var pairKey = GetFacePairKey(
@@ -877,7 +894,8 @@ static int ProcessBendNode(
             string logTag,
             double leaderSheetX,
             double leaderSheetY,
-            out string failReason)
+            out string failReason,
+            double anchorPointDistM = 0)
         {
             failReason = "";
             if (added == null)
@@ -908,7 +926,8 @@ static int ProcessBendNode(
             }
 
             if (brepExpectedDistM <= 1e-6 && planeNormalDistHintM > 0.05 &&
-                measuredM < planeNormalDistHintM * 0.08)
+                measuredM < planeNormalDistHintM * 0.08 &&
+                !IsValidInnerArcSlantOpeningMeasure(measuredM, planeNormalDistHintM))
             {
                 bool reverted = TryRevertErroneousDimension(swModel, added);
                 failReason =
@@ -939,6 +958,33 @@ static int ProcessBendNode(
                 bool reverted = TryRevertErroneousDimension(swModel, added);
                 failReason =
                     $"二级面斜棱拾取实测{measuredM * 1000:F1}mm≈法向距{planeNormalDistHintM * 1000:F1}mm(非斜边开口)";
+                Console.WriteLine(
+                    $"[benddim {logTag}] 已丢弃: {failReason}" +
+                    (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
+                return false;
+            }
+
+            if (logTag == IntraNodeInnerArcToSecondaryLogTag &&
+                planeNormalDistHintM > 1e-6 &&
+                measuredM > planeNormalDistHintM * 2.5 + GetDimensionMatchSlackM(planeNormalDistHintM) &&
+                !IsValidInnerArcSlantOpeningMeasure(measuredM, planeNormalDistHintM))
+            {
+                bool reverted = TryRevertErroneousDimension(swModel, added);
+                failReason =
+                    $"实测{measuredM * 1000:F1}mm相对法向开口{planeNormalDistHintM * 1000:F1}mm过大(斜棱拾取沿长棱)";
+                Console.WriteLine(
+                    $"[benddim {logTag}] 已丢弃: {failReason}" +
+                    (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
+                return false;
+            }
+
+            if (logTag == IntraNodeInnerArcToOuterTertiaryLogTag &&
+                anchorPointDistM > 1e-6 &&
+                !IsDimensionValuePlausible(measuredM, anchorPointDistM, out var tertiaryPtWhy))
+            {
+                bool reverted = TryRevertErroneousDimension(swModel, added);
+                failReason =
+                    $"测量{measuredM * 1000:F1}mm与草图点距{anchorPointDistM * 1000:F1}mm不符({tertiaryPtWhy})";
                 Console.WriteLine(
                     $"[benddim {logTag}] 已丢弃: {failReason}" +
                     (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
@@ -1022,15 +1068,17 @@ static int ProcessBendNode(
                     return false;
                 }
 
+                double tertiaryAnchor = anchorPointDistM > 1e-6 ? anchorPointDistM : measuredM;
                 return FinalizeCreatedDimension(
                     swModel, added, measuredM, logTag, leaderSheetX, leaderSheetY, out failReason,
-                    anchorSeparationM: measuredM);
+                    anchorSeparationM: tertiaryAnchor);
             }
 
             double expectedM = brepExpectedDistM > 1e-6 ? brepExpectedDistM : measuredM;
+            double fallbackAnchor = anchorPointDistM > 1e-6 ? anchorPointDistM : measuredM;
             return FinalizeCreatedDimension(
                 swModel, added, expectedM, logTag, leaderSheetX, leaderSheetY, out failReason,
-                anchorSeparationM: measuredM);
+                anchorSeparationM: fallbackAnchor);
         }
         static bool TrySelectInnerArcPointToPlaneTarget(
             ISldWorks swApp,
@@ -1247,6 +1295,7 @@ static int ProcessBendNode(
                 }
 
                 onTarget = snappedOnFace;
+                double anchorPointDistM = Distance3D(arcModelM, onTarget);
 
                 if (finalizeAgainstPlaneNormal &&
                     finalizeDistanceOverrideM == null &&
@@ -1282,7 +1331,8 @@ static int ProcessBendNode(
 
                 DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
                 if (!TryFinalizeInnerArcPointToPlaneDimension(
-                        swModel, added, finalizeExpectedM, expectedDistM, logTag, x, y, out failReason))
+                        swModel, added, finalizeExpectedM, expectedDistM, logTag, x, y, out failReason,
+                        anchorPointDistM))
                 {
                     swModel.ClearSelection2(true);
                     return false;
@@ -1341,6 +1391,31 @@ static int ProcessBendNode(
             return false;
         }
 
+        /// <summary>图邻接折弯均为非约 90° 时，外三级台阶距由节点间内弧草图双点承担，不再做节点内内弧点—外三级。</summary>
+        static bool BendNodeDeferNon90ArcPointTertiaryToInterNodeSketchPair(
+            int nodeIndex, List<BendEdge> edges, List<BendNode> nodes)
+        {
+            if (edges == null || nodes == null || nodeIndex < 0 || nodeIndex >= nodes.Count)
+                return false;
+            if (BendNodeIsAbout90Degrees(nodes[nodeIndex]))
+                return false;
+
+            bool hasNeighbor = false;
+            foreach (var e in edges)
+            {
+                if (e.NodeA != nodeIndex && e.NodeB != nodeIndex)
+                    continue;
+                hasNeighbor = true;
+                int other = e.NodeA == nodeIndex ? e.NodeB : e.NodeA;
+                if (other < 0 || other >= nodes.Count)
+                    continue;
+                if (BendNodeIsAbout90Degrees(nodes[other]))
+                    return false;
+            }
+
+            return hasNeighbor;
+        }
+
         static int ProcessBendNodeNon90InnerFirstSecondary(
             ISldWorks swApp,
             ModelDoc2 swModel,
@@ -1388,12 +1463,23 @@ static int ProcessBendNode(
             }
 
             var orderedSecondary = secondaryFaces.ToList();
-            orderedSecondary.Sort((a, b) => CompareSecondaryFaceForInnerArcSlantOpening(a, b, arcModelM));
+            orderedSecondary.Sort((a, b) =>
+                CompareSecondaryFaceForInnerArcSlantOpening(a, b, arcModelM, orderedSecondary));
+
+            if (!TryResolveInnerArcTerminalSecondaryFace(orderedSecondary, out var terminalSecondary) ||
+                terminalSecondary == null)
+            {
+                AddReason(reasonStats, "节点内非90_无传播末端二级面", nodeCtx);
+                return 0;
+            }
 
             foreach (var item in orderedSecondary)
             {
                 var secFace = item.face;
                 if (secFace == null || !((Surface)secFace.GetSurface()).IsPlane())
+                    continue;
+
+                if (!IsInnerArcTerminalSecondaryFace(secFace, orderedSecondary))
                     continue;
 
                 var pairKey = GetFacePairKey(
@@ -1420,7 +1506,7 @@ static int ProcessBendNode(
                     dimensionCount++;
                     AddReason(reasonStats, "节点内_配对成功_内弧点二级面", nodeCtx);
                     Console.WriteLine(
-                        $"节点内非90°配对成功（{nodeCtx}）：内弧草图点—二级面，面距≈{dist * 1000:F1} mm");
+                        $"节点内非90°配对成功（{nodeCtx}）：内弧草图点—二级面 {GetFaceAreaMm2(secFace):F2} mm²，面距≈{dist * 1000:F1} mm");
                     break;
                 }
 
@@ -1516,6 +1602,12 @@ static int ProcessBendNode(
             if (BendNodeHasMixed90GraphNeighbor(nodeIndex, graphEdges, bendNodes))
             {
                 AddReason(reasonStats, "节点内非90_跳过外三级留混合边节点间", nodeCtx);
+                return 0;
+            }
+
+            if (BendNodeDeferNon90ArcPointTertiaryToInterNodeSketchPair(nodeIndex, graphEdges, bendNodes))
+            {
+                AddReason(reasonStats, "节点内非90_跳过外三级留双侧非90节点间草图双点", nodeCtx);
                 return 0;
             }
 
@@ -2006,7 +2098,8 @@ static int ProcessBendNode(
                 }
 
                 if (!TryCreateTwoSketchPointsThenPointToPointDimension(
-                        swApp, swModel, view, ma, mb, ref textStaggerM, out var fail))
+                        swApp, swModel, view, ma, mb, ref textStaggerM, out var fail,
+                        logTag: "节点间·内弧草图双点", registerUniqueMeasure: false))
                 {
                     AddReason(reasonStats, $"节点间内弧中点标注失败({fail})", edgeCtx);
                     continue;

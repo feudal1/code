@@ -25,7 +25,20 @@ namespace tools
             return false;
         }
 
-        /// <summary>外圆柱一级引出的二级面：须为平面，且不得与外一级面共面（避免把 968/969 大面误计为二级）。</summary>
+        /// <summary>外圆柱一级引出的二级面：须为平面，且不得与本节点任一一级面共面（跨弧传播到的邻接大面实为一级面/节点间面）。</summary>
+        static bool IsSamePlaneAsAnyFirstLevel(BendNode node, Face face)
+        {
+            if (face == null || node.FirstLevelFaces == null)
+                return false;
+            foreach (var f in node.FirstLevelFaces)
+            {
+                if (IsSameFace(f, face) || FacesAreGeometricallySamePlane(f, face))
+                    return true;
+            }
+
+            return false;
+        }
+
         static bool IsSamePlaneAsAnyOuterFirstLevel(BendNode node, Face face)
         {
             if (face == null || node.OuterFirstLevelFaces == null)
@@ -47,7 +60,75 @@ namespace tools
                 return false;
             if (!IsOuterCylinderFirstLevelFace(node, sourceFirstFace))
                 return false;
-            return !IsSamePlaneAsAnyOuterFirstLevel(node, face);
+            return !IsSamePlaneAsAnyFirstLevel(node, face);
+        }
+
+        /// <summary>跨弧传播平面与图邻接节点的一级面共面 → 属节点间一级，非本折弯二级。</summary>
+        static bool IsSamePlaneAsGraphNeighborFirstLevel(
+            int nodeIndex,
+            Face face,
+            List<BendNode> nodes,
+            List<BendEdge> graphEdges)
+        {
+            if (face == null || graphEdges == null || nodes == null)
+                return false;
+            foreach (var ge in graphEdges)
+            {
+                if (ge.NodeA != nodeIndex && ge.NodeB != nodeIndex)
+                    continue;
+                int other = ge.NodeA == nodeIndex ? ge.NodeB : ge.NodeA;
+                if (other < 0 || other >= nodes.Count)
+                    continue;
+                foreach (var nf in nodes[other].FirstLevelFaces)
+                {
+                    if (nf == null)
+                        continue;
+                    if (IsSameFace(nf, face) || FacesAreGeometricallySamePlane(nf, face))
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        static bool IsCrossArcPropagatedFirstLevelPlane(
+            BendNode node,
+            int nodeIndex,
+            Face face,
+            List<BendNode>? allNodes,
+            List<BendEdge>? graphEdges)
+        {
+            if (face == null)
+                return false;
+            if (IsSamePlaneAsAnyFirstLevel(node, face))
+                return true;
+            if (graphEdges != null && IsGraphConnectedFirstLevelFace(nodeIndex, face, graphEdges))
+                return true;
+            if (allNodes != null && graphEdges != null &&
+                IsSamePlaneAsGraphNeighborFirstLevel(nodeIndex, face, allNodes, graphEdges))
+                return true;
+            return false;
+        }
+
+        static void PruneCrossArcFirstLevelFromSecondaryFaces(List<BendNode> nodes, List<BendEdge> graphEdges)
+        {
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                var node = nodes[i];
+                if (node.SecondaryFaces == null || node.SecondaryFaces.Count == 0)
+                    continue;
+
+                int before = node.SecondaryFaces.Count;
+                node.SecondaryFaces = node.SecondaryFaces
+                    .Where(item => item.face != null &&
+                                    !IsCrossArcPropagatedFirstLevelPlane(node, i, item.face, nodes, graphEdges))
+                    .ToList();
+
+                int pruned = before - node.SecondaryFaces.Count;
+                if (pruned > 0)
+                    Console.WriteLine(
+                        $"[benddim 二级面剔除] #{i} {node.BendFeature?.Name}：去除跨弧一级/邻节点一级共面 {pruned} 个");
+            }
         }
 
         static List<(Face face, Face sourceFirstFace, Face? bridgeArcFace)> GetOuterPlaneSecondaryFaces(BendNode node)
@@ -137,6 +218,93 @@ namespace tools
         }
         static bool IsCrossArcOppositeSecondarySource(Face outerFirst, Face sourceFirst) =>
             sourceFirst != null && !IsSameFirstLevelFace(outerFirst, sourceFirst);
+
+        /// <summary>解析三级面时，在传播台阶平面上找到对应 secondary 项（拓扑，非面积/面距阈值）。</summary>
+        static bool TryGetSecondaryPropagationForResolvedFace(
+            BendNode node,
+            Face outerFirst,
+            Face resolvedFace,
+            Face sourceFirstFace,
+            List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaryFaces,
+            out Face propagatedPlane,
+            out Face? bridgeArcFace)
+        {
+            propagatedPlane = null!;
+            bridgeArcFace = null;
+            if (node == null || outerFirst == null || resolvedFace == null || sourceFirstFace == null)
+                return false;
+
+            foreach (var item in secondaryFaces)
+            {
+                if (item.sourceFirstFace == null ||
+                    (!IsSameFirstLevelFace(item.sourceFirstFace, sourceFirstFace) &&
+                     !FacesAreGeometricallySamePlane(item.sourceFirstFace, sourceFirstFace)))
+                    continue;
+
+                var resolved = ResolveCrossArcTertiaryFace(
+                    node, outerFirst, item.sourceFirstFace, item.face, item.bridgeArcFace);
+                if (resolved == null)
+                    continue;
+                if (!IsSameFace(resolved, resolvedFace) &&
+                    !FacesAreGeometricallySamePlane(resolved, resolvedFace))
+                    continue;
+
+                propagatedPlane = item.face;
+                bridgeArcFace = item.bridgeArcFace;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>本折弯对侧弧传播台阶面：Resolve 结果仍为传播平面（未被内弧路径替换为同节点平行外一级）。</summary>
+        static bool IsPropagatedOppositeArcStepFace(
+            BendNode node,
+            Face outerFirst,
+            Face secFace,
+            Face sourceFirstFace,
+            Face propagatedPlane,
+            Face? bridgeArcFace)
+        {
+            if (!IsCrossArcOppositeSecondarySource(outerFirst, sourceFirstFace))
+                return false;
+
+            var resolved = ResolveCrossArcTertiaryFace(
+                node, outerFirst, sourceFirstFace, propagatedPlane, bridgeArcFace);
+            if (resolved == null)
+                return false;
+            if (!IsSameFace(resolved, secFace) && !FacesAreGeometricallySamePlane(resolved, secFace))
+                return false;
+
+            return IsSameFace(resolved, propagatedPlane) ||
+                   FacesAreGeometricallySamePlane(resolved, propagatedPlane);
+        }
+
+        static bool IsPropagatedOppositeArcStepSecondaryItem(
+            BendNode node,
+            Face outerFirst,
+            (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) item)
+        {
+            if (item.face == null || item.sourceFirstFace == null)
+                return false;
+            return IsPropagatedOppositeArcStepFace(
+                node, outerFirst, item.face, item.sourceFirstFace, item.face, item.bridgeArcFace);
+        }
+
+        static bool IsNodeInternalPropagatedStepCandidate(
+            BendNode node,
+            Face outerFirst,
+            Face secFace,
+            Face sourceFirstFace,
+            List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaryFaces)
+        {
+            if (!TryGetSecondaryPropagationForResolvedFace(
+                    node, outerFirst, secFace, sourceFirstFace, secondaryFaces,
+                    out var propagated, out var bridge))
+                return false;
+            return IsPropagatedOppositeArcStepFace(
+                node, outerFirst, secFace, sourceFirstFace, propagated, bridge);
+        }
         static bool IsBridgeArcOnOuterCylinder(BendNode node, Face? bridgeArcFace)
         {
             if (bridgeArcFace == null || node.OuterCylinderFace == null)
@@ -293,11 +461,29 @@ namespace tools
 
         static List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>
             FilterNodeInternalFirstSecondaryCandidates(
+                BendNode node,
+                Face outerFirst,
+                List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaryFaces,
                 List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)> candidates)
         {
             if (candidates.Count == 0)
                 return candidates;
-            var kept = candidates.Where(c => !IsInterNodeScaleStepDistanceM(c.dist)).ToList();
+
+            var kept = new List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>();
+            foreach (var c in candidates)
+            {
+                if (IsFacePairUsedInInterNodeMeasure(outerFirst, c.secFace))
+                    continue;
+                if (!TryGetSecondaryPropagationForResolvedFace(
+                        node, outerFirst, c.secFace, c.sourceFirstFace, secondaryFaces,
+                        out var propagated, out var bridge))
+                    continue;
+                if (!IsPropagatedOppositeArcStepFace(
+                        node, outerFirst, c.secFace, c.sourceFirstFace, propagated, bridge))
+                    continue;
+                kept.Add(c);
+            }
+
             return kept;
         }
 
@@ -424,7 +610,7 @@ namespace tools
                     ref diagScanned, ref diagTooClose, ref diagTooFar, ref diagNotParallel,
                     ref diagNearestParallelDistMm, ref candidates,
                     item.sourceFirstFace, nodeCtx + "·三级台阶面",
-                    requireOppositeArcSource, ref diagSameSide, item.bridgeArcFace);
+                    requireOppositeArcSource, ref diagSameSide, item.face, item.bridgeArcFace);
             }
         }
 
@@ -532,6 +718,7 @@ namespace tools
             string neighborCtx,
             bool requireOppositeArcSource,
             ref int diagSameSide,
+            Face propagatedPlane,
             Face? bridgeArcFace)
         {
             if (secFace == null || firstFace == null)
@@ -582,9 +769,9 @@ namespace tools
             if (!parallel)
             {
                 bool allowStepNonParallel =
-                    sourceFirstFace != null &&
-                    IsCrossArcOppositeSecondarySource(firstFace, sourceFirstFace) &&
-                    (IsCompactEndCapSecondaryFace(secFace) || IsStepBandDistanceM(dist));
+                    propagatedPlane != null &&
+                    IsPropagatedOppositeArcStepFace(
+                        node, firstFace, secFace, sourceFirstFace, propagatedPlane, bridgeArcFace);
                 if (!allowStepNonParallel)
                 {
                     diagNotParallel++;
@@ -642,24 +829,29 @@ namespace tools
         }
 
         static int CompareCrossArcByStepDistance(
+            BendNode node,
+            Face outerFirst,
+            List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaryFaces,
             (Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx) a,
             (Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx) b)
         {
-            bool aEnd = IsCompactEndCapSecondaryFace(a.secFace);
-            bool bEnd = IsCompactEndCapSecondaryFace(b.secFace);
-            if (aEnd != bEnd)
-                return bEnd.CompareTo(aEnd);
-            bool aTyp = IsTypicalCrossArcStepSecondaryArea(a.secFace);
-            bool bTyp = IsTypicalCrossArcStepSecondaryArea(b.secFace);
-            if (aTyp != bTyp)
-                return bTyp.CompareTo(aTyp);
-            int byDist = a.dist.CompareTo(b.dist);
-            if (byDist != 0)
-                return byDist;
-            return GetFaceAreaMm2(b.secFace).CompareTo(GetFaceAreaMm2(a.secFace));
+            bool aProp = TryGetSecondaryPropagationForResolvedFace(
+                    node, outerFirst, a.secFace, a.sourceFirstFace, secondaryFaces,
+                    out var aPlane, out var aBridge) &&
+                IsPropagatedOppositeArcStepFace(node, outerFirst, a.secFace, a.sourceFirstFace, aPlane, aBridge);
+            bool bProp = TryGetSecondaryPropagationForResolvedFace(
+                    node, outerFirst, b.secFace, b.sourceFirstFace, secondaryFaces,
+                    out var bPlane, out var bBridge) &&
+                IsPropagatedOppositeArcStepFace(node, outerFirst, b.secFace, b.sourceFirstFace, bPlane, bBridge);
+            if (aProp != bProp)
+                return bProp.CompareTo(aProp);
+            return a.dist.CompareTo(b.dist);
         }
 
         static void SortCrossArcTertiaryCandidates(
+            BendNode node,
+            Face outerFirst,
+            List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaryFaces,
             List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)> candidates)
         {
             candidates.Sort((a, b) =>
@@ -668,7 +860,7 @@ namespace tools
                 bool bOcc = IsMeasureValueBucketOccupied(b.dist);
                 if (aOcc != bOcc)
                     return aOcc.CompareTo(bOcc);
-                return CompareCrossArcByStepDistance(a, b);
+                return CompareCrossArcByStepDistance(node, outerFirst, secondaryFaces, a, b);
             });
         }
         static double FaceToFaceDistance(Face faceA, Face faceB, double[]? bendAxis = null, bool innerFirstToSecond = false)
@@ -733,6 +925,13 @@ namespace tools
                     dest.Add(d);
             }
 
+            // 板长向顶点跨距 80–250 mm 且大于法向/台阶 Pick：优先标腿长（如法向 80 mm、顶点 160 mm）
+            if (dMinVtx >= InterNodeLargeVtxSpanMinM &&
+                dMinVtx <= InterNodeLargeVtxSpanMaxM &&
+                !double.IsNaN(dPerp) &&
+                dMinVtx > dPerp + 0.005)
+                return dMinVtx;
+
             if (!double.IsNaN(dPerp) && dPerp < InterNodeSmallPerpMaxM)
             {
                 // 法向 ~10 mm、顶点跨距 ~161 mm：标板长向跨距，勿用法向 10 mm
@@ -786,6 +985,53 @@ namespace tools
 
             return FaceToFaceDistance(faceA, faceB, bendAxis);
         }
+
+        /// <summary>节点间标注：主 Pick 失败后按 BREP 分解依次重试（如顶点 160 mm、台阶 25 mm）。</summary>
+        static List<double> CollectInterNodeDistanceTryOrderM(Face faceA, Face faceB, double[]? bendAxis)
+        {
+            var order = new List<double>();
+            GetParallelPlaneDistanceBreakdownM(
+                faceA, faceB, bendAxis,
+                out var dPerp, out var dAlong, out var dInPlane, out var dMinVtx, out var dPicked, out var parallel, out _);
+
+            void TryAdd(double d)
+            {
+                if (double.IsNaN(d) || d < _crossBendStepMinDistM)
+                    return;
+                foreach (var existing in order)
+                {
+                    double slack = GetDimensionMatchSlackM(Math.Max(existing, d));
+                    if (Math.Abs(existing - d) <= slack)
+                        return;
+                }
+
+                order.Add(d);
+            }
+
+            if (!parallel)
+            {
+                double single = FaceToFaceDistance(faceA, faceB, bendAxis);
+                TryAdd(single);
+                return order;
+            }
+
+            TryAdd(SelectPreferredInterNodeStepDistanceM(dPerp, dAlong, dInPlane, dMinVtx, dPicked));
+
+            if (dMinVtx >= InterNodeLargeVtxSpanMinM && dMinVtx <= InterNodeLargeVtxSpanMaxM)
+                TryAdd(dMinVtx);
+            else if (IsStepBandDistanceM(dMinVtx))
+                TryAdd(dMinVtx);
+
+            if (IsStepBandDistanceM(dPerp))
+                TryAdd(dPerp);
+            if (IsStepBandDistanceM(dAlong))
+                TryAdd(dAlong);
+            if (IsStepBandDistanceM(dInPlane))
+                TryAdd(dInPlane);
+
+            return order;
+        }
+
         static List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>
             FilterInnerSecondaryCandidatesToNearestParallelStep(
                 Face outerFirstFace,
@@ -1216,6 +1462,14 @@ namespace tools
             var dy = a[1] - b[1];
             var dz = a[2] - b[2];
             return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        }
+
+        /// <summary>视图草图平面内两点距（工程图点—点尺寸与 SW 实测一致）。</summary>
+        static double DistanceSketchPlane2D(double[] skA, double[] skB)
+        {
+            var dx = skA[0] - skB[0];
+            var dy = skA[1] - skB[1];
+            return Math.Sqrt(dx * dx + dy * dy);
         }
         static bool TryResolvePlaneSecondaryFaceThroughCylinder(
             Face sourceFirstFace,

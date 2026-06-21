@@ -37,6 +37,142 @@ namespace tools
             return found;
         }
 
+        /// <summary>读取「打标」草图的基准面（<see cref="Sketch.GetReferenceEntity"/> 为面时）。</summary>
+        public static bool TryGetMarkingSketchReferenceFace(
+            ModelDoc2 partModel,
+            out Face2? referenceFace,
+            out string logDetail)
+        {
+            referenceFace = null;
+            logDetail = string.Empty;
+            if (partModel == null || partModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                logDetail = "非零件文档";
+                return false;
+            }
+
+            Feature? markingFeat = TryFindMarkingSketchFeature(partModel);
+            if (markingFeat == null)
+            {
+                logDetail = "未找到「打标」草图特征";
+                return false;
+            }
+
+            if (markingFeat.GetSpecificFeature2() is not Sketch sketch)
+            {
+                logDetail = "「打标」特征无法转为 Sketch";
+                return false;
+            }
+
+            try
+            {
+                int entityType = 0;
+                object? refEntity = sketch.GetReferenceEntity(ref entityType);
+                if (entityType == (int)swSelectType_e.swSelFACES && refEntity is Face2 face)
+                {
+                    referenceFace = face;
+                    logDetail = "打标草图基准面为模型面";
+                    return true;
+                }
+
+                logDetail = $"打标草图 GetReferenceEntity 类型={entityType}（非面或已 consumed）";
+                return false;
+            }
+            catch (Exception ex)
+            {
+                logDetail = $"读取打标草图基准面失败：{ex.Message}";
+                return false;
+            }
+        }
+
+        /// <summary>读取零件首个 FlatPattern 特征的固定面 <see cref="FlatPatternFeatureData.FixedFace2"/>。</summary>
+        public static bool TryGetFlatPatternFixedFace(
+            ModelDoc2 partModel,
+            out Face2? fixedFace,
+            out string logDetail)
+        {
+            fixedFace = null;
+            logDetail = string.Empty;
+            if (partModel == null || partModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                logDetail = "非零件文档";
+                return false;
+            }
+
+            Feature? flatFeat = TryFindFirstFlatPatternFeature(partModel);
+            if (flatFeat == null)
+            {
+                logDetail = "未找到 FlatPattern 特征";
+                return false;
+            }
+
+            FlatPatternFeatureData? fpData = null;
+            try
+            {
+                fpData = flatFeat.GetDefinition() as FlatPatternFeatureData;
+            }
+            catch (Exception ex)
+            {
+                logDetail = $"读取 FlatPatternFeatureData 失败：{ex.Message}";
+                return false;
+            }
+
+            if (fpData == null)
+            {
+                logDetail = "FlatPatternFeatureData 为空";
+                return false;
+            }
+
+            bool accessOk = false;
+            try
+            {
+                accessOk = fpData.AccessSelections(partModel, null);
+                fixedFace = fpData.FixedFace2 as Face2;
+                if (fixedFace != null)
+                {
+                    logDetail = $"FlatPattern「{flatFeat.Name}」FixedFace2";
+                    return true;
+                }
+
+                logDetail = "FixedFace2 为空";
+                return false;
+            }
+            catch (Exception ex)
+            {
+                logDetail = $"读取 FixedFace2 失败：{ex.Message}";
+                return false;
+            }
+            finally
+            {
+                if (accessOk)
+                {
+                    try
+                    {
+                        fpData.ReleaseSelectionAccess();
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
+                }
+            }
+        }
+
+        /// <summary>打标草图基准面与平板型式固定面是否为同一面（<see cref="Face2.IsSame"/>）。</summary>
+        public static bool MarkingSketchReferenceFaceMatchesFlatPatternFixedFace(
+            Face2 referenceFace,
+            Face2 fixedFace)
+        {
+            try
+            {
+                return referenceFace.IsSame(fixedFace);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         /// <summary>隐藏名称不是「打标」的草图特征，返回本次新隐藏数量。</summary>
         public static int Run(ModelDoc2 swModel, string? logLabel = null, string? logPrefix = null)
         {
@@ -102,6 +238,45 @@ namespace tools
         private static bool IsMarkingSketch(Feature feat)
         {
             return string.Equals(feat.Name, MarkingSketchName, StringComparison.Ordinal);
+        }
+
+        static Feature? TryFindMarkingSketchFeature(ModelDoc2 swModel)
+        {
+            Feature? found = null;
+            WalkPartFeatures(swModel, feat =>
+            {
+                if (found == null && IsSketchFeature(feat) && IsMarkingSketch(feat))
+                {
+                    found = feat;
+                }
+            });
+            if (found != null)
+            {
+                return found;
+            }
+
+            WalkBodyFeatures(swModel, feat =>
+            {
+                if (found == null && IsSketchFeature(feat) && IsMarkingSketch(feat))
+                {
+                    found = feat;
+                }
+            });
+            return found;
+        }
+
+        static Feature? TryFindFirstFlatPatternFeature(ModelDoc2 swModel)
+        {
+            Feature? found = null;
+            WalkPartFeatures(swModel, feat =>
+            {
+                if (found == null
+                    && string.Equals(feat.GetTypeName2(), "FlatPattern", StringComparison.OrdinalIgnoreCase))
+                {
+                    found = feat;
+                }
+            });
+            return found;
         }
 
         private static bool TryHideNonMarkingSketch(ModelDoc2 swModel, Feature feat)

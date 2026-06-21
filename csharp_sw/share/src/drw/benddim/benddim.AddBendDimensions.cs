@@ -128,6 +128,7 @@ namespace tools
 
                     // 按图邻接关系生成折弯边
                     var graphEdges = BuildBendEdges(bendNodes);
+                    PruneCrossArcFirstLevelFromSecondaryFaces(bendNodes, graphEdges);
                     Console.WriteLine($"折弯图构建完成：节点={bendNodes.Count}，边={graphEdges.Count}");
                     // 导出折弯图 JSON 供调试
                     SaveBendGraphAsJson(bendNodes, graphEdges);

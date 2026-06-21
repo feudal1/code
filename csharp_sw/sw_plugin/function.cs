@@ -3282,7 +3282,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1024, "关闭并删除工程图", "关闭当前工程图并删除对应drw文件", "close_delete_drw", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1024, "关闭并删除工程图", "关闭当前工程图并删除对应drw文件", "close_delete_drw", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
     private void CloseDeleteDrw()
     {
         try
@@ -3301,7 +3301,7 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            close_delete_drw.run(swApp, swModel);
+            tools.close_delete_drw.run(swApp, swModel);
         }
         catch (OperationCanceledException)
         {

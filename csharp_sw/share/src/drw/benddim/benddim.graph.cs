@@ -368,6 +368,46 @@ static bool FeatureDefinesOneBendData(Feature feat)
         static bool IsCompactEndCapSecondaryFace(Face? secFace) =>
             secFace != null && GetFaceAreaMm2(secFace) <= CrossArcCompactEndCapSecondaryAreaMaxMm2;
 
+        static bool IsInnerArcTerminalSecondaryFace(
+            Face? secFace,
+            IEnumerable<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaries)
+        {
+            if (secFace == null)
+                return false;
+            if (!TryResolveInnerArcTerminalSecondaryFace(secondaries, out var terminal) || terminal == null)
+                return false;
+            return IsSameFace(secFace, terminal) || FacesAreGeometricallySamePlane(secFace, terminal);
+        }
+
+        /// <summary>同节点多个二级面时，取面积远小于最大者的末端面（大法兰 vs 传播末端小面）。</summary>
+        static bool TryResolveInnerArcTerminalSecondaryFace(
+            IEnumerable<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaries,
+            out Face? terminalFace)
+        {
+            terminalFace = null;
+            var planes = secondaries
+                .Where(s => s.face != null && ((Surface)s.face.GetSurface()).IsPlane())
+                .Select(s => s.face!)
+                .ToList();
+            if (planes.Count == 1)
+            {
+                terminalFace = planes[0];
+                return true;
+            }
+
+            if (planes.Count < 2)
+                return false;
+
+            double minA = planes.Min(f => GetFaceAreaMm2(f));
+            double maxA = planes.Max(f => GetFaceAreaMm2(f));
+            if (maxA <= 1e-6 || minA >= maxA * InnerArcTerminalSecondaryMaxAreaRatio)
+                return false;
+
+            double areaTol = Math.Max(minA * 0.02, 0.01);
+            terminalFace = planes.FirstOrDefault(f => Math.Abs(GetFaceAreaMm2(f) - minA) <= areaTol);
+            return terminalFace != null;
+        }
+
         static bool IsPreferredInnerArcToSecondaryArea(Face secFace)
         {
             if (secFace == null) return false;
@@ -377,8 +417,26 @@ static bool FeatureDefinesOneBendData(Feature feat)
 
         static int CompareSecondaryFaceForInnerArcPoint(
             (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) a,
-            (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) b)
+            (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) b,
+            IEnumerable<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>? allSecondaries = null)
         {
+            if (allSecondaries != null &&
+                TryResolveInnerArcTerminalSecondaryFace(allSecondaries, out var terminal) &&
+                terminal != null)
+            {
+                bool aTerm = IsSameFace(a.face, terminal) || FacesAreGeometricallySamePlane(a.face, terminal);
+                bool bTerm = IsSameFace(b.face, terminal) || FacesAreGeometricallySamePlane(b.face, terminal);
+                if (aTerm != bTerm)
+                    return bTerm.CompareTo(aTerm);
+            }
+            else
+            {
+                bool aCap = IsCompactEndCapSecondaryFace(a.face);
+                bool bCap = IsCompactEndCapSecondaryFace(b.face);
+                if (aCap != bCap)
+                    return bCap.CompareTo(aCap);
+            }
+
             bool aPref = IsPreferredInnerArcToSecondaryArea(a.face);
             bool bPref = IsPreferredInnerArcToSecondaryArea(b.face);
             if (aPref != bPref)
@@ -387,20 +445,21 @@ static bool FeatureDefinesOneBendData(Feature feat)
             bool bTyp = IsTypicalCrossArcStepSecondaryArea(b.face);
             if (aTyp != bTyp)
                 return bTyp.CompareTo(aTyp);
-            return GetFaceAreaMm2(b.face).CompareTo(GetFaceAreaMm2(a.face));
+            return GetFaceAreaMm2(a.face).CompareTo(GetFaceAreaMm2(b.face));
         }
 
-        /// <summary>内弧—二级面：优先非法向台阶带(5～100mm)的二级面，以便拾到 ~33mm 斜棱开口而非 ~49mm 法向距。</summary>
+        /// <summary>内弧—二级面：优先传播末端小面，其次台阶带法向距的二级面。</summary>
         static int CompareSecondaryFaceForInnerArcSlantOpening(
             (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) a,
             (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) b,
-            double[] arcModelM)
+            double[] arcModelM,
+            IEnumerable<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>? allSecondaries = null)
         {
             bool aStep = TryPointToPlaneDistanceM(a.face, arcModelM, out var da) && IsStepBandDistanceM(da);
             bool bStep = TryPointToPlaneDistanceM(b.face, arcModelM, out var db) && IsStepBandDistanceM(db);
             if (aStep != bStep)
-                return aStep.CompareTo(bStep);
-            return CompareSecondaryFaceForInnerArcPoint(a, b);
+                return bStep.CompareTo(aStep);
+            return CompareSecondaryFaceForInnerArcPoint(a, b, allSecondaries);
         }
 
         static HashSet<Face> GetOrCreateInterNodeUsedFacesForNode(

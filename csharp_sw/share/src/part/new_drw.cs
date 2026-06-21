@@ -124,6 +124,7 @@ namespace tools
                   drawingDoc.ActivateView(view4.Name);
                   swModel.ClearSelection2(true);
                   // 须在改折弯注释字号前 FlipView，否则 useDoc=false 会锁住「上」不随翻转更新
+                  FixFlatPatternViewOrientationIfNeeded(swApp, swModel, partdoc);
                   FixPanelBendDimIfNeeded(swApp, swModel);
                   threadhol_dim.OnlyPrintFeatureTypeNames = false;
                   threadhol_dim.DimensionThreadHolesForDrawingView(swApp, view4);
@@ -177,6 +178,26 @@ namespace tools
             {
                 Console.WriteLine($"发生错误：{ex.Message}");
                 Console.WriteLine("提示：请确保 SolidWorks 正在运行。");
+            }
+        }
+
+        /// <summary>仅新建工程图流程：打标基准面与 FixedFace2 不一致时 FlipView 平板型式视图。</summary>
+        static void FixFlatPatternViewOrientationIfNeeded(
+            SldWorks swApp,
+            ModelDoc2? drawingModel,
+            ModelDoc2 partModel)
+        {
+            if (drawingModel == null)
+            {
+                return;
+            }
+
+            int flipped = flat_pattern_marking_view_flip.TryFixFlatPatternViewsForMarkingSketch(
+                swApp, drawingModel, partModel);
+            if (flipped > 0)
+            {
+                Console.WriteLine(
+                    $"打标草图基准面与固定面不一致：已自动 FlipView 翻转 {flipped} 个平板型式视图");
             }
         }
 
