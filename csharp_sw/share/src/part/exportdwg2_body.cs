@@ -20,8 +20,8 @@ namespace tools
         private  static string fullPath = "";
         private static string partname = "";
         private  static double[] dataAlignment=new double[12];
-        /// <summary>钣金展开 ExportToDWG 选项：几何体(1) + 草图(8)。</summary>
-        private const int SheetMetalExportOptions = 1 + 8;
+        /// <summary>钣金展开 ExportToDWG 选项：几何体(1) + 成型工具(64)。</summary>
+        private const int SheetMetalExportOptions = 1 + 64;
         private  static int options;
         private static int successcount = 0;
         private static readonly List<string> _lastExportedPaths = new List<string>();
