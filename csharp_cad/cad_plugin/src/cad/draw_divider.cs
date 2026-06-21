@@ -3,6 +3,7 @@ using Autodesk.AutoCAD.Interop.Common;
 using System;
 using System.IO;
 using System.Windows.Forms;
+using System.Threading;
 
 namespace cad_tools
 {
@@ -184,23 +185,25 @@ namespace cad_tools
         /// 处理文件夹遍历并为每个文件夹的 DWG 文件绘制边界框（支持多层嵌套子文件夹）
         /// </summary>
         /// <param name="folderPath">可选的文件夹路径，如果不提供则弹出选择对话框</param>
-        static public void process_subfolders_with_divider(string folderPath = null)
+        /// <param name="outputPath">非空时将合并结果另存为该 DWG 绝对路径</param>
+        /// <returns>成功时返回 outputPath（若提供）或 null</returns>
+        static public string? process_subfolders_with_divider(string? folderPath = null, string? outputPath = null)
         {
-            string selectedFolder = folderPath;
+            string? selectedFolder = folderPath;
             
             // 如果没有提供路径，则需要用户选择
             if (string.IsNullOrEmpty(selectedFolder))
             {
                 // 在非 STA 线程上创建新线程来执行 UI 操作
-                if (System.Threading.Thread.CurrentThread.GetApartmentState() != System.Threading.ApartmentState.STA)
+                if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
                 {
                     var tcs = new System.Threading.Tasks.TaskCompletionSource<string?>();
-                    var thread = new System.Threading.Thread(() =>
+                    var thread = new Thread(() =>
                     {
                         try { tcs.SetResult(FolderPicker.SelectFolder()); }
                         catch (Exception ex) { tcs.SetException(ex); }
                     });
-                    thread.SetApartmentState(System.Threading.ApartmentState.STA);
+                    thread.SetApartmentState(ApartmentState.STA);
                     thread.Start();
                     
                     selectedFolder = tcs.Task.Result;
@@ -214,17 +217,17 @@ namespace cad_tools
                 if (string.IsNullOrEmpty(selectedFolder))
                 {
                     Console.WriteLine("未选择文件夹，操作取消。");
-                    return;
+                    return null;
                 }
             }
             
-            ProcessFolderLogic(selectedFolder);
+            return ProcessFolderLogic(selectedFolder, outputPath);
         }
 
         /// <summary>
         /// 实际的文件夹处理逻辑
         /// </summary>
-        static private void ProcessFolderLogic(string selectedFolder)
+        static private string? ProcessFolderLogic(string selectedFolder, string? outputPath)
         {
             double partSpacing = 15.0;
             double folderSpacing = 100.0;
@@ -243,6 +246,29 @@ namespace cad_tools
                 textOffsetY);
             
             Console.WriteLine($"\n所有处理完成！总占用区域：X(0 到 {result[0]:F2}), Y(0 到 {result[1]:F2})");
+
+            if (string.IsNullOrWhiteSpace(outputPath))
+            {
+                return null;
+            }
+
+            string targetPath = outputPath.Trim();
+            string? targetDir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(targetDir) && !Directory.Exists(targetDir))
+            {
+                Directory.CreateDirectory(targetDir);
+            }
+
+            AcadApplication? acadApp = CadConnect.GetOrCreateInstance();
+            AcadDocument? acadDoc = acadApp?.ActiveDocument;
+            if (acadDoc == null)
+            {
+                throw new InvalidOperationException("合并完成但无活动 AutoCAD 文档，无法另存为 DWG。");
+            }
+
+            acadDoc.SaveAs(targetPath, AcSaveAsType.ac2000_dwg);
+            Console.WriteLine($"已另存合并 DWG: {targetPath}");
+            return targetPath;
         }
 
        

@@ -21,6 +21,8 @@ namespace tools
         public double? ThicknessMm { get; set; }
         /// <summary>是否不锈钢钣金（密度 7.93，否则 7.85 g/cm³）。</summary>
         public bool IsStainless { get; set; }
+        /// <summary>BOM「材质」列展示（如 不锈钢 3、铁 2.75）。</summary>
+        public string MaterialDisplay { get; set; } = "";
         public byte[]? ThumbnailPng { get; set; }
         public string Source { get; set; } = "";
         public string CreatedAt { get; set; } = "";
@@ -173,6 +175,10 @@ namespace tools
                 connection,
                 "is_stainless",
                 "ALTER TABLE part_drawing_dimensions ADD COLUMN is_stainless INTEGER NOT NULL DEFAULT 0");
+            EnsureColumnExists(
+                connection,
+                "material_display",
+                "ALTER TABLE part_drawing_dimensions ADD COLUMN material_display TEXT");
 
             if (ColumnExists(connection, "assembly_path"))
             {
@@ -218,8 +224,8 @@ namespace tools
 
             record.FilePath = filePath;
 
-            string insertCols = "part_name, file_path, drw_path, category, spec_dimension, unfolded_dimension, surface_area, thickness_mm, is_stainless, thumbnail_png, quantity, source, created_at";
-            string insertVals = "@part_name, @file_path, @drw_path, @category, @spec_dimension, @unfolded_dimension, @surface_area, @thickness_mm, @is_stainless, @thumbnail_png, @quantity, @source, @created_at";
+            string insertCols = "part_name, file_path, drw_path, category, spec_dimension, unfolded_dimension, surface_area, thickness_mm, is_stainless, material_display, thumbnail_png, quantity, source, created_at";
+            string insertVals = "@part_name, @file_path, @drw_path, @category, @spec_dimension, @unfolded_dimension, @surface_area, @thickness_mm, @is_stainless, @material_display, @thumbnail_png, @quantity, @source, @created_at";
             string updateSet = @"
                 part_name = excluded.part_name,
                 drw_path = excluded.drw_path,
@@ -229,14 +235,15 @@ namespace tools
                 surface_area = excluded.surface_area,
                 thickness_mm = excluded.thickness_mm,
                 is_stainless = excluded.is_stainless,
+                material_display = excluded.material_display,
                 thumbnail_png = excluded.thumbnail_png,
                 quantity = excluded.quantity,
                 source = excluded.source,
                 created_at = excluded.created_at";
             if (hasAssemblyPath)
             {
-                insertCols = "part_name, file_path, drw_path, category, spec_dimension, unfolded_dimension, surface_area, thickness_mm, is_stainless, thumbnail_png, quantity, assembly_path, source, created_at";
-                insertVals = "@part_name, @file_path, @drw_path, @category, @spec_dimension, @unfolded_dimension, @surface_area, @thickness_mm, @is_stainless, @thumbnail_png, @quantity, @assembly_path, @source, @created_at";
+                insertCols = "part_name, file_path, drw_path, category, spec_dimension, unfolded_dimension, surface_area, thickness_mm, is_stainless, material_display, thumbnail_png, quantity, assembly_path, source, created_at";
+                insertVals = "@part_name, @file_path, @drw_path, @category, @spec_dimension, @unfolded_dimension, @surface_area, @thickness_mm, @is_stainless, @material_display, @thumbnail_png, @quantity, @assembly_path, @source, @created_at";
                 updateSet += @",
                 assembly_path = excluded.assembly_path";
             }
@@ -261,6 +268,7 @@ namespace tools
                 ? (object)record.ThicknessMm.Value
                 : DBNull.Value);
             cmd.Parameters.AddWithValue("@is_stainless", record.IsStainless ? 1 : 0);
+            cmd.Parameters.AddWithValue("@material_display", (object?)record.MaterialDisplay ?? DBNull.Value);
             if (record.ThumbnailPng != null && record.ThumbnailPng.Length > 0)
             {
                 cmd.Parameters.Add("@thumbnail_png", System.Data.DbType.Binary).Value = record.ThumbnailPng;
@@ -308,7 +316,8 @@ namespace tools
         private static PartDrawingDimensionRecord ReadRecentRow(
             SQLiteDataReader reader,
             bool hasAssemblyPath,
-            bool hasThicknessCols)
+            bool hasThicknessCols,
+            bool hasMaterialDisplayCol)
         {
             static string Str(SQLiteDataReader r, string col) =>
                 r.IsDBNull(r.GetOrdinal(col)) ? "" : r.GetString(r.GetOrdinal(col));
@@ -332,6 +341,7 @@ namespace tools
 
             double? thicknessMm = null;
             bool isStainless = false;
+            string materialDisplay = "";
             if (hasThicknessCols)
             {
                 int thickOrd = reader.GetOrdinal("thickness_mm");
@@ -349,6 +359,15 @@ namespace tools
                 {
                     isStainless = reader.GetInt32(stainlessOrd) != 0;
                 }
+
+                if (hasMaterialDisplayCol)
+                {
+                    int materialOrd = reader.GetOrdinal("material_display");
+                    if (!reader.IsDBNull(materialOrd))
+                    {
+                        materialDisplay = reader.GetString(materialOrd) ?? "";
+                    }
+                }
             }
 
             return new PartDrawingDimensionRecord
@@ -363,6 +382,7 @@ namespace tools
                 SurfaceArea = surfaceArea,
                 ThicknessMm = thicknessMm,
                 IsStainless = isStainless,
+                MaterialDisplay = materialDisplay,
                 Source = Str(reader, "source"),
                 CreatedAt = Str(reader, "created_at"),
                 Quantity = quantity,
@@ -372,7 +392,7 @@ namespace tools
             };
         }
 
-        private static string BuildRecentSearchClause(bool hasAssemblyPath)
+        private static string BuildRecentSearchClause(bool hasAssemblyPath, bool hasMaterialDisplayCol = true)
         {
             string clause = @"
                 WHERE part_name LIKE @q COLLATE NOCASE
@@ -381,6 +401,11 @@ namespace tools
                    OR spec_dimension LIKE @q COLLATE NOCASE
                    OR unfolded_dimension LIKE @q COLLATE NOCASE
                    OR source LIKE @q COLLATE NOCASE";
+            if (hasMaterialDisplayCol)
+            {
+                clause += @"
+                   OR material_display LIKE @q COLLATE NOCASE";
+            }
             if (hasAssemblyPath)
             {
                 clause += @"
@@ -399,6 +424,7 @@ namespace tools
             EnsureSchema(connection);
             bool hasAssemblyPath = ColumnExists(connection, "assembly_path");
             bool hasThicknessCols = ColumnExists(connection, "thickness_mm");
+            bool hasMaterialDisplayCol = ColumnExists(connection, "material_display");
 
             string selectCols = @"
                 id, part_name, file_path, drw_path, category, spec_dimension,
@@ -406,6 +432,10 @@ namespace tools
             if (hasThicknessCols)
             {
                 selectCols += ", thickness_mm, is_stainless";
+            }
+            if (hasMaterialDisplayCol)
+            {
+                selectCols += ", material_display";
             }
             if (hasAssemblyPath)
             {
@@ -419,7 +449,7 @@ namespace tools
             string q = (search ?? "").Trim();
             if (!string.IsNullOrEmpty(q))
             {
-                sql += BuildRecentSearchClause(hasAssemblyPath);
+                sql += BuildRecentSearchClause(hasAssemblyPath, hasMaterialDisplayCol);
                 cmd.Parameters.AddWithValue("@q", $"%{q}%");
             }
 
@@ -431,7 +461,7 @@ namespace tools
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
-                rows.Add(ReadRecentRow(reader, hasAssemblyPath, hasThicknessCols));
+                rows.Add(ReadRecentRow(reader, hasAssemblyPath, hasThicknessCols, hasMaterialDisplayCol));
             }
 
             return rows;
@@ -495,6 +525,7 @@ namespace tools
             EnsureSchema(connection);
             bool hasAssemblyPath = ColumnExists(connection, "assembly_path");
             bool hasThicknessCols = ColumnExists(connection, "thickness_mm");
+            bool hasMaterialDisplayCol = ColumnExists(connection, "material_display");
 
             string selectCols = @"
                 id, part_name, file_path, drw_path, category, spec_dimension,
@@ -502,6 +533,10 @@ namespace tools
             if (hasThicknessCols)
             {
                 selectCols += ", thickness_mm, is_stainless";
+            }
+            if (hasMaterialDisplayCol)
+            {
+                selectCols += ", material_display";
             }
             if (hasAssemblyPath)
             {
@@ -515,7 +550,7 @@ namespace tools
             string q = (search ?? "").Trim();
             if (!string.IsNullOrEmpty(q))
             {
-                sql += BuildRecentSearchClause(hasAssemblyPath);
+                sql += BuildRecentSearchClause(hasAssemblyPath, hasMaterialDisplayCol);
                 cmd.Parameters.AddWithValue("@q", $"%{q}%");
             }
 
@@ -534,7 +569,7 @@ namespace tools
                     thumb = (byte[])reader.GetValue(thumbOrd);
                 }
 
-                var row = ReadRecentRow(reader, hasAssemblyPath, hasThicknessCols);
+                var row = ReadRecentRow(reader, hasAssemblyPath, hasThicknessCols, hasMaterialDisplayCol);
                 row.ThumbnailPng = thumb;
                 rows.Add(row);
             }
@@ -704,6 +739,7 @@ namespace tools
                     SurfaceArea = surfaceArea,
                     ThicknessMm = thicknessMm,
                     IsStainless = resolution.IsStainlessSheetMetal,
+                    MaterialDisplay = resolution.MaterialDisplay ?? "",
                     ThumbnailPng = thumbnailPng,
                     Quantity = ResolvePartQuantity(partDoc),
                     AssemblyPath = NormalizeAssemblyPath(assemblyPath) ?? TryResolveOpenAssemblyPath(swApp),
@@ -714,7 +750,7 @@ namespace tools
                 long id = Db.Upsert(row);
                 string massText = PartDrawingDimensionDatabase.FormatMassDisplay(row);
                 Console.WriteLine(
-                    $"[part_drawing_dimensions] 已写入（覆盖同路径） #{id} @ {row.CreatedAt}: {partName} | 数量={row.Quantity} | 规格={row.SpecDimension} | 展开={row.UnfoldedDimension} | 表面积={surfaceArea?.ToString() ?? "—"} | 板厚={thicknessMm?.ToString("F2") ?? "—"} | 质量={(!string.IsNullOrEmpty(massText) ? massText + "kg" : "—")} | 装配体={(string.IsNullOrWhiteSpace(row.AssemblyPath) ? "—" : row.AssemblyPath)} | 缩略图={(thumbnailPng != null ? $"{thumbnailPng.Length}B({thumbnailSource})" : "无")} | 来源={source}");
+                    $"[part_drawing_dimensions] 已写入（覆盖同路径） #{id} @ {row.CreatedAt}: {partName} | 数量={row.Quantity} | 规格={row.SpecDimension} | 展开={row.UnfoldedDimension} | 表面积={surfaceArea?.ToString() ?? "—"} | 板厚={thicknessMm?.ToString("F2") ?? "—"} | 材质={(!string.IsNullOrWhiteSpace(row.MaterialDisplay) ? row.MaterialDisplay : "—")} | 质量={(!string.IsNullOrEmpty(massText) ? massText + "kg" : "—")} | 装配体={(string.IsNullOrWhiteSpace(row.AssemblyPath) ? "—" : row.AssemblyPath)} | 缩略图={(thumbnailPng != null ? $"{thumbnailPng.Length}B({thumbnailSource})" : "无")} | 来源={source}");
             }
             catch (Exception ex)
             {

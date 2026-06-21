@@ -281,14 +281,14 @@ using SolidWorksAddinStudy.Services;
             if (swModel == null)
             {
                 Debug.WriteLine("没有打开的文档");
-                swApp.SendMsgToUser("请先打开一个工程图文档");
+                BridgeAutomationContext.NotifyUser(swApp, "请先打开一个工程图文档");
                 return;
             }
 
             string modelPath = swModel.GetPathName()?.Trim() ?? string.Empty;
             if (string.IsNullOrEmpty(modelPath) || !File.Exists(modelPath))
             {
-                swApp.SendMsgToUser("当前零件尚未保存到磁盘，请先保存后再执行「导出展开」。未保存时调用导出容易使 SolidWorks 异常退出。");
+                BridgeAutomationContext.NotifyUser(swApp, "当前零件尚未保存到磁盘，请先保存后再执行「导出展开」。未保存时调用导出容易使 SolidWorks 异常退出。");
                 return;
             }
 
@@ -316,7 +316,7 @@ using SolidWorksAddinStudy.Services;
             {
                 if (PartDrawingExportOutputScope.UseAssemblyOutputRoot && outputBaseOverride == null)
                 {
-                    swApp.SendMsgToUser(
+                    BridgeAutomationContext.NotifyUser(swApp,
                         "未绑定装配体。展开 DWG 的输出根为当前零件所在目录，但本次未成功导出任何实体（请查看输出窗口或确认钣金展开）。");
                 }
 
@@ -340,7 +340,7 @@ using SolidWorksAddinStudy.Services;
                     msg += "\n\n" + motherAsmNote;
                 }
 
-                swApp.SendMsgToUser(msg);
+                BridgeAutomationContext.NotifyUser(swApp, msg);
                 return;
             }
 
@@ -356,23 +356,17 @@ using SolidWorksAddinStudy.Services;
                     msg += "\n\n" + motherAsmNote;
                 }
 
-                swApp.SendMsgToUser(msg);
+                BridgeAutomationContext.NotifyUser(swApp, msg);
             }
-
-
-
-
-
-
         }
         catch (OperationCanceledException)
         {
-            swApp?.SendMsgToUser("命令已中止");
+            BridgeAutomationContext.NotifyUser(swApp, "命令已中止");
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"工程图转换失败：{ex.Message}");
-            swApp?.SendMsgToUser($"工程图转换失败：{ex.Message}");
+            BridgeAutomationContext.NotifyUser(swApp, $"工程图转换失败：{ex.Message}");
         }
     }
 
@@ -455,20 +449,20 @@ using SolidWorksAddinStudy.Services;
             if (swModel == null)
             {
                 Debug.WriteLine("没有打开的文档");
-                swApp.SendMsgToUser("请先打开一个工程图文档");
+                BridgeAutomationContext.NotifyUser(swApp, "请先打开一个工程图文档");
                 return;
             }
 
             string filePath = swModel.GetPathName();
             if (string.IsNullOrEmpty(filePath))
             {
-                swApp.SendMsgToUser("当前文档尚未保存，请先保存文档");
+                BridgeAutomationContext.NotifyUser(swApp, "当前文档尚未保存，请先保存文档");
                 return;
             }
 
             if (!filePath.EndsWith(".slddrw", StringComparison.OrdinalIgnoreCase))
             {
-                swApp.SendMsgToUser("当前文档不是工程图（SLDDRW）");
+                BridgeAutomationContext.NotifyUser(swApp, "当前文档不是工程图（SLDDRW）");
                 return;
             }
         
@@ -480,7 +474,7 @@ using SolidWorksAddinStudy.Services;
                 UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
                 if (PartDrawingExportOutputScope.UseAssemblyOutputRoot && noScopedAssembly)
                 {
-                    swApp.SendMsgToUser(
+                    BridgeAutomationContext.NotifyUser(swApp,
                         "未绑定装配体（请在零件出图状态页对已保存装配体执行导出）。DWG 已导出到引用模型所在目录下的「钣金」相关子目录中。\n"
                         + exportedDwgPath);
                 }
@@ -492,28 +486,28 @@ using SolidWorksAddinStudy.Services;
                 UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
                 if (PartDrawingExportOutputScope.UseAssemblyOutputRoot && noScopedAssembly)
                 {
-                    swApp.SendMsgToUser(
+                    BridgeAutomationContext.NotifyUser(swApp,
                         "未绑定装配体。已使用引用模型所在目录下的已有 DWG。\n"
                         + existingDwgPath);
                 }
                 else
                 {
-                    swApp.SendMsgToUser($"使用已有 DWG:\n{existingDwgPath}");
+                    BridgeAutomationContext.NotifyUser(swApp, $"使用已有 DWG:\n{existingDwgPath}");
                 }
             }
             else
             {
-                swApp.SendMsgToUser("导出 DWG 失败");
+                BridgeAutomationContext.NotifyUser(swApp, "导出 DWG 失败");
             }
         }
         catch (OperationCanceledException)
         {
-            swApp?.SendMsgToUser("命令已中止");
+            BridgeAutomationContext.NotifyUser(swApp, "命令已中止");
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"工程图转 DWG 失败：{ex.Message}");
-            swApp?.SendMsgToUser($"工程图转 DWG 失败：{ex.Message}");
+            BridgeAutomationContext.NotifyUser(swApp, $"工程图转 DWG 失败：{ex.Message}");
         }
     }
 
@@ -533,7 +527,7 @@ using SolidWorksAddinStudy.Services;
             if (swModel == null)
             {
                 Debug.WriteLine("没有打开的文档");
-                swApp.SendMsgToUser("请先打开一个零件文档");
+                BridgeAutomationContext.NotifyUser(swApp, "请先打开一个零件文档");
                 return;
             }
 
@@ -547,12 +541,12 @@ using SolidWorksAddinStudy.Services;
         }
         catch (OperationCanceledException)
         {
-            swApp?.SendMsgToUser("命令已中止");
+            BridgeAutomationContext.NotifyUser(swApp, "命令已中止");
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"创建工程图失败：{ex.Message}");
-            swApp?.SendMsgToUser($"创建工程图失败：{ex.Message}");
+            BridgeAutomationContext.NotifyUser(swApp, $"创建工程图失败：{ex.Message}");
         }
     }
     [SolidWorksAddinStudy.Command(1005, "新建工程图", "为当前零件/装配体创建工程图并添加视图", "new_drw_cnc", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY)]

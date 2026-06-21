@@ -1,15 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">
 <rect width="100%" height="100%" fill="#ffffff"/>
-<line x1="1066.75" y1="823.21" x2="1107.14" y2="373.45" stroke="#334155" stroke-width="1"/>
-<line x1="133.25" y1="823.21" x2="1066.75" y2="823.21" stroke="#334155" stroke-width="1"/>
-<line x1="92.86" y1="373.45" x2="133.25" y2="823.21" stroke="#334155" stroke-width="1"/>
-<line x1="92.86" y1="149.87" x2="92.86" y2="373.45" stroke="#334155" stroke-width="1"/>
-<line x1="92.86" y1="149.87" x2="93.14" y2="141.87" stroke="#334155" stroke-width="1"/>
-<line x1="1100.41" y1="76.79" x2="1106.86" y2="141.87" stroke="#334155" stroke-width="1"/>
-<line x1="1106.86" y1="141.87" x2="1107.14" y2="149.87" stroke="#334155" stroke-width="1"/>
-<line x1="1107.14" y1="373.45" x2="1107.14" y2="149.87" stroke="#334155" stroke-width="1"/>
-<line x1="93.14" y1="141.87" x2="99.60" y2="76.79" stroke="#334155" stroke-width="1"/>
-<line x1="99.60" y1="76.79" x2="1100.41" y2="76.79" stroke="#334155" stroke-width="1"/>
-<line x1="1107.00" y1="145.87" x2="93.00" y2="145.87" stroke="#dc2626" stroke-width="2.5"/>
-<line x1="1107.14" y1="365.86" x2="92.86" y2="365.86" stroke="#dc2626" stroke-width="2.5"/>
+<line x1="709.26" y1="574.40" x2="1004.07" y2="574.40" stroke="#334155" stroke-width="1"/>
+<line x1="1107.14" y1="636.61" x2="1107.14" y2="761.01" stroke="#334155" stroke-width="1"/>
+<line x1="195.94" y1="823.21" x2="1004.07" y2="823.21" stroke="#334155" stroke-width="1"/>
+<line x1="92.86" y1="761.01" x2="92.86" y2="636.61" stroke="#334155" stroke-width="1"/>
+<line x1="195.94" y1="574.40" x2="490.74" y2="574.40" stroke="#334155" stroke-width="1"/>
+<line x1="490.74" y1="571.92" x2="476.31" y2="571.92" stroke="#334155" stroke-width="1"/>
+<line x1="476.31" y1="101.67" x2="476.31" y2="571.92" stroke="#334155" stroke-width="1"/>
+<line x1="682.46" y1="76.79" x2="517.54" y2="76.79" stroke="#334155" stroke-width="1"/>
+<line x1="723.69" y1="571.92" x2="723.69" y2="101.67" stroke="#334155" stroke-width="1"/>
+<line x1="723.69" y1="571.92" x2="709.26" y2="571.92" stroke="#334155" stroke-width="1"/>
+<line x1="709.26" y1="571.92" x2="709.26" y2="574.40" stroke="#334155" stroke-width="1"/>
+<line x1="490.74" y1="574.40" x2="490.74" y2="571.92" stroke="#334155" stroke-width="1"/>
+<line x1="729.88" y1="823.21" x2="729.88" y2="574.40" stroke="#dc2626" stroke-width="2.5"/>
+<line x1="470.12" y1="574.40" x2="470.12" y2="823.21" stroke="#dc2626" stroke-width="2.5"/>
 </svg>
