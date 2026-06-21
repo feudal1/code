@@ -346,6 +346,10 @@ namespace tools
         static bool IsNodeInternalLegSpanLineSeparationM(double sepM) =>
             sepM >= NodeInternalLinePairLegSpanMinM;
 
+        /// <summary>节点内一级—二级：⊥↔⊥ 跨距台阶（如 ~120 mm），非 ∥ 折弯轴腿长。</summary>
+        static bool IsNodeInternalSpanStepLineSeparationM(double sepM) =>
+            sepM >= InterNodeSpanPreferMinM && sepM <= InterNodeLargeVtxSpanMaxM;
+
         static int CrossFaceParallelLinePairTier(FaceEdgeLineInfo la, FaceEdgeLineInfo lb)
         {
             if (la.ParallelToBendAxis && lb.ParallelToBendAxis)
@@ -353,6 +357,20 @@ namespace tools
             if (!la.ParallelToBendAxis && !lb.ParallelToBendAxis)
                 return 1;
             return 2;
+        }
+
+        /// <summary>节点内线—线：优先 ⊥↔⊥；无则回退同折弯 ∥↔∥（非腿长）。</summary>
+        static List<(FaceEdgeLineInfo la, FaceEdgeLineInfo lb, double sep, int tier)> SortNodeInternalLineLinePairs(
+            List<(FaceEdgeLineInfo la, FaceEdgeLineInfo lb, double sep, int tier)> pairs)
+        {
+            var perp = pairs.Where(p => p.tier == 1).OrderBy(p => p.sep).ToList();
+            if (perp.Count > 0)
+                return perp;
+
+            return pairs
+                .Where(p => p.tier == 0 && !IsNodeInternalLegSpanLineSeparationM(p.sep))
+                .OrderBy(p => p.sep)
+                .ToList();
         }
 
         static void LogStepBandFaceEdgeLinesTable(
@@ -398,9 +416,27 @@ namespace tools
             }
         }
 
+        static bool CrossFaceLineDirectionsParallelForPair(
+            FaceEdgeLineInfo la,
+            FaceEdgeLineInfo lb,
+            bool nodeInternalSameBend)
+        {
+            // 同折弯节点：两棱均 ∥ 折弯轴 → 方向平行（拓扑），勿因两面法向不同误判
+            if (nodeInternalSameBend && la.ParallelToBendAxis && lb.ParallelToBendAxis)
+                return true;
+            // 传播台阶面 ⊥ 棱为板厚量级时，可与外一级 ⊥ 台阶棱配对（方向容差放宽）
+            if (nodeInternalSameBend && !la.ParallelToBendAxis && !lb.ParallelToBendAxis &&
+                (IsPlateThicknessScaleDistanceM(la.LenM) || IsPlateThicknessScaleDistanceM(lb.LenM)))
+                return true;
+
+            double acute = AcuteAngleBetweenLineDirectionsDegrees(la.P0, la.P1, lb.P0, lb.P1);
+            return double.IsNaN(acute) || acute <= 8.0 || Math.Abs(acute - 180.0) <= 8.0;
+        }
+
         static List<(FaceEdgeLineInfo la, FaceEdgeLineInfo lb, double sep, int tier)> EnumerateCrossFaceParallelLinePairs(
             IReadOnlyList<FaceEdgeLineInfo> linesA,
-            IReadOnlyList<FaceEdgeLineInfo> linesB)
+            IReadOnlyList<FaceEdgeLineInfo> linesB,
+            bool nodeInternalSameBend = false)
         {
             var pool = new List<(FaceEdgeLineInfo la, FaceEdgeLineInfo lb, double sep, int tier)>();
             if (linesA.Count == 0 || linesB.Count == 0)
@@ -410,17 +446,28 @@ namespace tools
             {
                 foreach (var lb in linesB)
                 {
-                    double acute = AcuteAngleBetweenLineDirectionsDegrees(la.P0, la.P1, lb.P0, lb.P1);
-                    if (!double.IsNaN(acute) && acute > 8.0 && Math.Abs(acute - 180.0) > 8.0)
+                    if (!CrossFaceLineDirectionsParallelForPair(la, lb, nodeInternalSameBend))
                         continue;
 
                     double sep = MinVertexSeparationBetweenEdgesM(la.Edge, lb.Edge, out _, out _);
                     if (sep <= 1e-9)
                         sep = Distance3D(la.Midpoint, lb.Midpoint);
-                    if (sep < _crossBendStepMinDistM || IsNodeInternalLegSpanLineSeparationM(sep))
+                    if (sep < _crossBendStepMinDistM)
                         continue;
 
-                    pool.Add((la, lb, sep, CrossFaceParallelLinePairTier(la, lb)));
+                    int tier = CrossFaceParallelLinePairTier(la, lb);
+                    if (nodeInternalSameBend)
+                    {
+                        // ∥↔∥ 大线距为跨折弯腿长；⊥↔⊥ 大线距可为一级—二级跨距台阶（如 120 mm）
+                        if (tier == 0 && IsNodeInternalLegSpanLineSeparationM(sep))
+                            continue;
+                        if (tier == 1 && sep > InterNodeLargeVtxSpanMaxM)
+                            continue;
+                    }
+                    else if (IsNodeInternalLegSpanLineSeparationM(sep))
+                        continue;
+
+                    pool.Add((la, lb, sep, tier));
                 }
             }
 
@@ -448,10 +495,13 @@ namespace tools
                         sep = Distance3D(la.Midpoint, lb.Midpoint);
                     string tagA = la.ParallelToBendAxis ? "∥" : "⊥";
                     string tagB = lb.ParallelToBendAxis ? "∥" : "⊥";
+                    int tier = CrossFaceParallelLinePairTier(la, lb);
                     if (sep < _crossBendStepMinDistM)
                         rejected.Add($"{tagA}↔{tagB} {sep * 1000:F1}mm<下限");
-                    else if (IsNodeInternalLegSpanLineSeparationM(sep))
+                    else if (tier == 0 && IsNodeInternalLegSpanLineSeparationM(sep))
                         rejected.Add($"{tagA}↔{tagB} {sep * 1000:F1}mm≥腿长{NodeInternalLinePairLegSpanMinM * 1000:F0}mm");
+                    else if (tier == 1 && sep > InterNodeLargeVtxSpanMaxM)
+                        rejected.Add($"{tagA}↔{tagB} {sep * 1000:F1}mm>跨距上限{InterNodeLargeVtxSpanMaxM * 1000:F0}mm");
                 }
             }
 
@@ -851,21 +901,31 @@ namespace tools
             if (!parallel)
                 return picked;
 
-            var edgeLens = CollectPerpBendAxisEdgeLengthsM(outerFirst, axis, 0.065)
-                .Concat(CollectPerpBendAxisEdgeLengthsM(secFace, axis, 0.065))
-                .Where(l => !IsInterNodeScaleStepDistanceM(l))
+            // 平行面台阶：Pick/顶点/面内分量常为跨折弯跨距，严格法向距才是本节点一级—二级
+            if (!double.IsNaN(dPerp) && dPerp >= _crossBendStepMinDistM)
+            {
+                double span = Math.Max(Math.Max(dAlongBend, dInPlane), dMinVtx);
+                if (picked > dPerp + FaceDistPreferInPlaneOverPerpMarginM ||
+                    span > dPerp + FaceDistPreferInPlaneOverPerpMarginM)
+                    return dPerp;
+            }
+
+            var edgeLens = CollectPerpBendAxisEdgeLengthsM(outerFirst, axis, double.PositiveInfinity)
+                .Concat(CollectPerpBendAxisEdgeLengthsM(secFace, axis, double.PositiveInfinity))
+                .Where(l => l >= _crossBendStepMinDistM)
                 .Distinct()
                 .OrderBy(l => l)
                 .ToList();
 
-            // 短法向 dPerp 而面上有更长 ⊥ 棱（如 20.5 mm）：采棱长，勿误用 9 mm 法向或 160 mm 腿长
-            var stepEdges = edgeLens.Where(l => l > picked * 1.15 && l <= 0.035).ToList();
+            // 法向距偏短而面上有更长的 ⊥ 折弯轴棱：采 ⊥ 棱长（相对 dPerp/picked，非固定 mm）
+            var stepEdges = edgeLens.Where(l =>
+                l > picked * 1.15 && (!double.IsNaN(dPerp) ? l > dPerp + 1e-6 : true)).ToList();
             if (stepEdges.Count > 0)
                 return stepEdges[0];
 
-            double span = Math.Max(dAlongBend, dInPlane);
-            if (span > picked + FaceDistPreferInPlaneOverPerpMarginM && !IsInterNodeScaleStepDistanceM(span))
-                return span;
+            double spanAlong = Math.Max(dAlongBend, dInPlane);
+            if (spanAlong > picked + FaceDistPreferInPlaneOverPerpMarginM)
+                return spanAlong;
 
             if (edgeLens.Count > 0 && picked < _crossBendStepMinDistM * 2)
                 return edgeLens[0];

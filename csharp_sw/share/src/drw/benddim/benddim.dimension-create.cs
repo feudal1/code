@@ -316,24 +316,13 @@ namespace tools
             Face planeA,
             Face planeB,
             IEnumerable<Face> facesToScan,
-            double expectedDistM,
             List<Edge> visibleOut,
             double[]? bendAxis = null)
         {
-            if (expectedDistM < BendDimVisibleEdgeFilterExpectedThresholdM ||
-                !ArePlanesParallelWithinTolerance(planeA, planeB, ParallelPlaneToleranceDeg))
+            if (!ArePlanesParallelWithinTolerance(planeA, planeB, ParallelPlaneToleranceDeg))
                 return 0;
 
-            bool largeInterNodeSpan = expectedDistM >= InterNodeLargeSpanPreferDistM;
-            if (!largeInterNodeSpan)
-            {
-                double dPerp = FaceToFaceDistance(planeA, planeB, null, innerFirstToSecond: false);
-                if (dPerp >= CoplanarPlanePerpTolM)
-                    return 0;
-            }
-
             int added = 0;
-            double tol = Math.Max(0.008, expectedDistM * 0.06);
             foreach (var f in facesToScan ?? Array.Empty<Face>())
             {
                 if (f == null || !ArePlanesParallelWithinTolerance(f, planeA, ParallelPlaneToleranceDeg))
@@ -343,8 +332,6 @@ namespace tools
                     if (e == null) continue;
                     var c = (Curve)e.GetCurve();
                     if (c == null || !c.IsLine()) continue;
-                    if (!TryGetEdgeLineEndpointsModel(e, out _, out _, out var len)) continue;
-                    if (Math.Abs(len - expectedDistM) > tol) continue;
                     if (IsEdgeParallelToBendAxis(e, bendAxis)) continue;
                     added += CollectVisibleDrawingEdgesFromCandidates(
                         swApp, view, new[] { e }, visibleOut, allowEdgeOnInView: true);
@@ -419,6 +406,129 @@ namespace tools
                     $"({p1[0] * 1000:F1},{p1[1] * 1000:F1},{p1[2] * 1000:F1})");
             }
         }
+        static int CrossFaceParallelLinePairTierSortKey(int tier) =>
+            tier == 1 ? 0 : tier == 0 ? 1 : 2;
+
+        static int GetDrawingEdgeParallelLinePairTier(Edge edgeA, Edge edgeB, double[]? bendAxis)
+        {
+            bool parA = IsEdgeParallelToBendAxis(edgeA, bendAxis);
+            bool parB = IsEdgeParallelToBendAxis(edgeB, bendAxis);
+            if (parA && parB) return 0;
+            if (!parA && !parB) return 1;
+            return 2;
+        }
+
+        static bool TryPlaceVisibleEdgePairDimension(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            View view,
+            Face planeA,
+            Face planeB,
+            List<Edge> vis1List,
+            List<Edge> vis2List,
+            double expectedDistM,
+            ref double textStaggerM,
+            bool interNodeOuterFirstPair,
+            bool skipGlobalMeasureDedup,
+            double[]? bendAxisForFaceDist,
+            out string? failReason)
+        {
+            failReason = null;
+            if (vis1List.Count == 0 || vis2List.Count == 0)
+                return false;
+
+            var selMgr = (SelectionMgr)swModel.SelectionManager;
+            var selData = selMgr.CreateSelectData();
+            selData.View = view;
+
+            var visPairs = new List<(Edge e1, Edge e2, double midSep, int tierKey)>();
+            foreach (var visEdge1 in vis1List)
+            {
+                foreach (var visEdge2 in vis2List)
+                {
+                    if (ReferenceEquals(visEdge1, visEdge2)) continue;
+                    if (!TryGetEdgeDrawingAnchorModel(swApp, view, visEdge1, out var mid1) || mid1 == null ||
+                        !TryGetEdgeDrawingAnchorModel(swApp, view, visEdge2, out var mid2) || mid2 == null)
+                        continue;
+                    double sep = GetAnchorSeparationForFaceDistanceCheck(
+                        swApp, view, mid1, mid2, planeA, planeB, bendAxisForFaceDist, expectedDistM);
+                    int tier = GetDrawingEdgeParallelLinePairTier(visEdge1, visEdge2, bendAxisForFaceDist);
+                    visPairs.Add((visEdge1, visEdge2, sep, CrossFaceParallelLinePairTierSortKey(tier)));
+                }
+            }
+
+            visPairs.Sort((a, b) =>
+            {
+                if (a.tierKey != b.tierKey)
+                    return a.tierKey.CompareTo(b.tierKey);
+                return a.midSep.CompareTo(b.midSep);
+            });
+            int pairAttempts = visPairs.Count;
+            string? lastVisFail = null;
+
+            foreach (var (visEdge1, visEdge2, midSep, _) in visPairs)
+            {
+                if (!IsVisibleEdgePairGeometricallyPlausible(
+                        visEdge1, visEdge2, midSep, expectedDistM, out _))
+                    continue;
+
+                if (!TryGetEdgeDrawingAnchorModel(swApp, view, visEdge1, out var mid1) || mid1 == null ||
+                    !TryGetEdgeDrawingAnchorModel(swApp, view, visEdge2, out var mid2) || mid2 == null ||
+                    !TryGetDimensionLeaderSheetXYFromTwoModelPoints(
+                        swApp, view, mid1, mid2, ref textStaggerM, out var x, out var y))
+                    continue;
+
+                swModel.ClearSelection2(true);
+                ((Entity)visEdge1).Select4(true, selData);
+                ((Entity)visEdge2).Select4(true, selData);
+
+                var added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
+                if (added == null)
+                {
+                    ((Entity)visEdge2).Select4(false, selData);
+                    ((Entity)visEdge1).Select4(true, selData);
+                    added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
+                }
+
+                if (added == null)
+                {
+                    swModel.ClearSelection2(true);
+                    continue;
+                }
+
+                string visLogTag = interNodeOuterFirstPair
+                    ? $"节点间·边—边可见×可见 中点距{midSep * 1000:F1}mm"
+                    : $"边—边 可见×可见 中点距{midSep * 1000:F1}mm";
+                if (FinalizeCreatedDimension(
+                        swModel, added, expectedDistM,
+                        visLogTag,
+                        x, y, out var visFail, anchorSeparationM: midSep,
+                        registerUniqueMeasure: !skipGlobalMeasureDedup))
+                {
+                    swModel.ClearSelection2(true);
+                    Console.WriteLine(
+                        $"  [边—边] 配对成功（{pairAttempts} 组候选，两面距≈{expectedDistM * 1000:F1}mm，棱中点距≈{midSep * 1000:F1}mm）");
+                    return true;
+                }
+
+                swModel.ClearSelection2(true);
+                lastVisFail = visFail;
+            }
+
+            if (pairAttempts > 0)
+            {
+                failReason = lastVisFail ?? "可见边组合均未通过校验";
+                if (BendDimVerboseLog)
+                {
+                    Console.WriteLine(
+                        $"  [边—边] 可见×可见共 {pairAttempts} 组，均未保留有效尺寸" +
+                        (lastVisFail != null ? $"（末次:{lastVisFail}）" : ""));
+                }
+            }
+
+            return false;
+        }
+
         static bool TryAddEdgeEdgeDrawingDimensionBetweenFaces(
             ISldWorks swApp,
             ModelDoc2 swModel,
@@ -478,24 +588,20 @@ namespace tools
             if (coplanarSpanAugmentFaces != null)
             {
                 spanExtra1 = AugmentVisibleEdgesForCoplanarSpanDimension(
-                    swApp, view, planeA, planeB, coplanarSpanAugmentFaces, expectedDistM, vis1List, bendAxisForFaceDist);
+                    swApp, view, planeA, planeB, coplanarSpanAugmentFaces, vis1List, bendAxisForFaceDist);
                 spanExtra2 = AugmentVisibleEdgesForCoplanarSpanDimension(
-                    swApp, view, planeB, planeA, coplanarSpanAugmentFaces, expectedDistM, vis2List, bendAxisForFaceDist);
+                    swApp, view, planeB, planeA, coplanarSpanAugmentFaces, vis2List, bendAxisForFaceDist);
             }
 
-            bool isStepOrCross = innerFirstToSecondaryPair || innerInnerFirstLevelPair;
-            bool preferSpanEdge = !isStepOrCross && (
-                (interNodeOuterFirstPair &&
-                 (expectedDistM >= InterNodeSpanPreferMinM || IsStepBandDistanceM(expectedDistM))) ||
-                expectedDistM >= InterNodeLargeSpanPreferDistM);
+            var vis1Raw = new List<Edge>(vis1List);
+            var vis2Raw = new List<Edge>(vis2List);
             vis1List = FilterAndOrderVisibleEdgesForPairDimension(
-                swApp, view, vis1List, expectedDistM, allowEdgeOnInView, isStepOrCross, preferSpanEdge, bendAxisForFaceDist);
+                swApp, view, vis1Raw, allowEdgeOnInView, bendAxisForFaceDist);
             vis2List = FilterAndOrderVisibleEdgesForPairDimension(
-                swApp, view, vis2List, expectedDistM, allowEdgeOnInView, isStepOrCross, preferSpanEdge, bendAxisForFaceDist);
-
+                swApp, view, vis2Raw, allowEdgeOnInView, bendAxisForFaceDist);
             LogVisibleEdgePairingAttempt(swApp, view, vis1List, vis2List, coplanarExtra + spanExtra1 + spanExtra2);
 
-            if (vis1List.Count == 0 && vis2List.Count == 0 && !allowHiddenPrimaryEdgeSketchFallback)
+            if (vis1Raw.Count == 0 && vis2Raw.Count == 0 && !allowHiddenPrimaryEdgeSketchFallback)
             {
                 failReason = "一级与二级均无可见边可配";
                 return false;
@@ -503,179 +609,113 @@ namespace tools
 
             if (!allowHiddenPrimaryEdgeSketchFallback)
             {
-                if (vis1List.Count == 0)
+                if (vis1Raw.Count == 0)
                 {
-                    failReason = vis2List.Count > 0
+                    failReason = vis2Raw.Count > 0
                         ? "一级面无可见边，无法与二级可见边配对"
                         : "一级面边不可见";
                     return false;
                 }
 
-                if (vis2List.Count == 0)
+                if (vis2Raw.Count == 0)
                 {
                     failReason = "二级面无可见边，无法与一级可见边配对";
                     return false;
                 }
             }
 
-            if (vis1List.Count > 0 && vis2List.Count > 0)
+            string? lastVisPairFail = null;
+            if (vis1List.Count > 0 && vis2List.Count > 0 &&
+                TryPlaceVisibleEdgePairDimension(
+                    swApp, swModel, view, planeA, planeB, vis1List, vis2List, expectedDistM,
+                    ref textStaggerM, interNodeOuterFirstPair, skipGlobalMeasureDedup, bendAxisForFaceDist,
+                    out lastVisPairFail))
             {
-                var selMgr = (SelectionMgr)swModel.SelectionManager;
-                var selData = selMgr.CreateSelectData();
-                selData.View = view;
-
-                var visPairs = new List<(Edge e1, Edge e2, double midSep, double sepErr)>();
-                foreach (var visEdge1 in vis1List)
-                {
-                    foreach (var visEdge2 in vis2List)
-                    {
-                        if (ReferenceEquals(visEdge1, visEdge2)) continue;
-                        if (!TryGetEdgeDrawingAnchorModel(swApp, view, visEdge1, out var mid1) || mid1 == null ||
-                            !TryGetEdgeDrawingAnchorModel(swApp, view, visEdge2, out var mid2) || mid2 == null)
-                            continue;
-                        double sep = GetAnchorSeparationForFaceDistanceCheck(
-                            swApp, view, mid1, mid2, planeA, planeB, bendAxisForFaceDist, expectedDistM);
-                        visPairs.Add((visEdge1, visEdge2, sep, Math.Abs(sep - expectedDistM)));
-                    }
-                }
-
-                visPairs.Sort((a, b) => a.sepErr.CompareTo(b.sepErr));
-                int pairAttempts = visPairs.Count;
-                string? lastVisFail = null;
-
-                foreach (var (visEdge1, visEdge2, midSep, sepErr) in visPairs)
-                {
-                    if (!interNodeOuterFirstPair &&
-                        !IsVisibleEdgePairGeometricallyPlausible(
-                            visEdge1, visEdge2, midSep, expectedDistM, out _))
-                        continue;
-
-                    if (!TryGetEdgeDrawingAnchorModel(swApp, view, visEdge1, out var mid1) || mid1 == null ||
-                        !TryGetEdgeDrawingAnchorModel(swApp, view, visEdge2, out var mid2) || mid2 == null ||
-                        !TryGetDimensionLeaderSheetXYFromTwoModelPoints(swApp, view, mid1, mid2, ref textStaggerM, out var x, out var y))
-                        continue;
-
-                    swModel.ClearSelection2(true);
-                    ((Entity)visEdge1).Select4(true, selData);
-                    ((Entity)visEdge2).Select4(true, selData);
-
-                    var added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
-                    if (added == null)
-                    {
-                        ((Entity)visEdge2).Select4(false, selData);
-                        ((Entity)visEdge1).Select4(true, selData);
-                        added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
-                    }
-
-                    if (added == null)
-                    {
-                        swModel.ClearSelection2(true);
-                        continue;
-                    }
-
-                    string visLogTag = interNodeOuterFirstPair
-                        ? $"节点间·边—边可见×可见 中点距{midSep * 1000:F1}mm"
-                        : $"边—边 可见×可见 中点距{midSep * 1000:F1}mm";
-                    if (FinalizeCreatedDimension(
-                            swModel, added, expectedDistM,
-                            visLogTag,
-                            x, y, out var visFail, anchorSeparationM: midSep,
-                            registerUniqueMeasure: !skipGlobalMeasureDedup))
-                    {
-                        swModel.ClearSelection2(true);
-                        Console.WriteLine(
-                            $"  [边—边] 配对成功（{pairAttempts} 组候选，两面距≈{expectedDistM * 1000:F1}mm，棱中点距≈{midSep * 1000:F1}mm）");
-                        failReason = "";
-                        return true;
-                    }
-
-                    swModel.ClearSelection2(true);
-                    lastVisFail = visFail;
-                }
-
-                if (pairAttempts > 0)
-                {
-                    failReason = lastVisFail ?? "可见边组合均未通过校验";
-                    if (BendDimVerboseLog)
-                    {
-                        Console.WriteLine(
-                            $"  [边—边] 一级可见×二级可见共 {pairAttempts} 组，均未保留有效尺寸" +
-                            (lastVisFail != null ? $"（末次:{lastVisFail}）" : "（棱中点距与两面距偏差>0.1mm 或 SystemValue 不符）"));
-                    }
-                }
+                failReason = "";
+                return true;
             }
+
+            if (lastVisPairFail != null)
+                failReason = lastVisPairFail;
 
             if (allowHiddenPrimaryEdgeSketchFallback)
             {
-                string interHiddenVisLogTag = interNodeOuterFirstPair ? "节点间·面约束点—边" : "面约束点—边";
-                if (vis1List.Count == 0 && vis2List.Count > 0 &&
-                    TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
-                        swApp, swModel, view, planeA, edgeCandidates1, planeB, vis2List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist, interHiddenVisLogTag))
+                string interBilateralLogTag = interNodeOuterFirstPair
+                    ? "节点间·外一级⊥棱Select4×SelectByRay"
+                    : "面约束棱—棱";
+
+                // 节点间：必须两侧都选棱（Select4 或 SelectByRay），禁止点—边混合（一侧选中但图面不显示）
+                if (TryAddHiddenEdgesMidpointsPointToPointDimension(
+                        swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM,
+                        ref textStaggerM, out failReason, skipGlobalMeasureDedup, bendAxisForFaceDist,
+                        allowParallelPlaneFallback: !interNodeOuterFirstPair,
+                        logTag: interBilateralLogTag))
                 {
                     usedHiddenEdgeSketchFallback = true;
                     failReason = "";
-                    Console.WriteLine("  [边—边] 一级无可见边，已用一级面约束棱拾取 + 二级可见边 Select4 标注");
+                    Console.WriteLine(interNodeOuterFirstPair
+                        ? "  [边—边] 可见边配对失败，已用两侧⊥棱 Select4/SelectByRay 双边标注"
+                        : "  [边—边] 已用两侧面约束棱拾取标注");
                     return true;
                 }
 
-                if (vis2List.Count == 0 && vis1List.Count > 0 &&
-                    TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
-                        swApp, swModel, view, planeB, edgeCandidates2, planeA, vis1List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist, interHiddenVisLogTag))
+                if (!interNodeOuterFirstPair)
                 {
-                    usedHiddenEdgeSketchFallback = true;
-                    failReason = "";
-                    Console.WriteLine("  [边—边] 二级无可见边，已用二级面约束棱拾取 + 一级可见边 Select4 标注");
-                    return true;
-                }
-
-                if (vis1List.Count == 0 && vis2List.Count == 0 &&
-                    TryAddHiddenEdgesMidpointsPointToPointDimension(
-                        swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM, ref textStaggerM, out failReason, skipGlobalMeasureDedup, bendAxisForFaceDist,
-                        logTag: interNodeOuterFirstPair ? "节点间·外一级⊥棱中点SelectByRay" : "面约束棱—棱"))
-                {
-                    usedHiddenEdgeSketchFallback = true;
-                    failReason = "";
-                    Console.WriteLine("  [边—边] 双侧无可见边，已用两侧面约束棱拾取标注");
-                    return true;
-                }
-
-                // 一侧无可见边：隐藏侧 SelectByRay + 对侧可见边 Select4（40mm 等）
-                if (vis1List.Count == 0 || vis2List.Count == 0)
-                {
-                    if (TryAddHiddenEdgesMidpointsPointToPointDimension(
-                            swApp, swModel, view, planeA, edgeCandidates1, planeB, edgeCandidates2, expectedDistM, ref textStaggerM, out failReason, skipGlobalMeasureDedup, bendAxisForFaceDist,
-                            logTag: interNodeOuterFirstPair ? "节点间·外一级⊥棱中点SelectByRay" : "面约束棱—棱"))
+                    string pointToEdgeLogTag = "面约束点—边";
+                    if (vis1List.Count == 0 && vis2List.Count > 0 &&
+                        TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
+                            swApp, swModel, view, planeA, edgeCandidates1, planeB, vis2List, expectedDistM,
+                            ref textStaggerM, out failReason, allowEdgeOnInView,
+                            skipGlobalMeasureDedup, bendAxisForFaceDist, pointToEdgeLogTag))
                     {
                         usedHiddenEdgeSketchFallback = true;
                         failReason = "";
-                        Console.WriteLine("  [边—边] 单侧无可见边，已用对侧可见边 Select4 + 本侧棱 SelectByRay 标注");
-                        return true;
-                    }
-                }
-
-                if (vis1List.Count > 0 && vis2List.Count > 0)
-                {
-                    if (TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
-                            swApp, swModel, view, planeA, edgeCandidates1, planeB, vis2List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist, interHiddenVisLogTag))
-                    {
-                        usedHiddenEdgeSketchFallback = true;
-                        failReason = "";
-                        Console.WriteLine("  [边—边] 可见边配对失败，已用一级面约束棱 + 二级可见边 Select4 标注");
+                        Console.WriteLine("  [边—边] 一级无可见边，已用一级面约束棱拾取 + 二级可见边 Select4 标注");
                         return true;
                     }
 
-                    if (TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
-                            swApp, swModel, view, planeB, edgeCandidates2, planeA, vis1List, expectedDistM, ref textStaggerM, out failReason, allowEdgeOnInView, preferSpanEdge, skipGlobalMeasureDedup, bendAxisForFaceDist, interHiddenVisLogTag))
+                    if (vis2List.Count == 0 && vis1List.Count > 0 &&
+                        TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
+                            swApp, swModel, view, planeB, edgeCandidates2, planeA, vis1List, expectedDistM,
+                            ref textStaggerM, out failReason, allowEdgeOnInView,
+                            skipGlobalMeasureDedup, bendAxisForFaceDist, pointToEdgeLogTag))
                     {
                         usedHiddenEdgeSketchFallback = true;
                         failReason = "";
-                        Console.WriteLine("  [边—边] 可见边配对失败，已用二级面约束棱 + 一级可见边 Select4 标注");
+                        Console.WriteLine("  [边—边] 二级无可见边，已用二级面约束棱拾取 + 一级可见边 Select4 标注");
                         return true;
+                    }
+
+                    if (vis1List.Count > 0 && vis2List.Count > 0)
+                    {
+                        if (TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
+                                swApp, swModel, view, planeA, edgeCandidates1, planeB, vis2List, expectedDistM,
+                                ref textStaggerM, out failReason, allowEdgeOnInView,
+                                skipGlobalMeasureDedup, bendAxisForFaceDist, pointToEdgeLogTag))
+                        {
+                            usedHiddenEdgeSketchFallback = true;
+                            failReason = "";
+                            Console.WriteLine("  [边—边] 可见边配对失败，已用一级面约束棱 + 二级可见边 Select4 标注");
+                            return true;
+                        }
+
+                        if (TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
+                                swApp, swModel, view, planeB, edgeCandidates2, planeA, vis1List, expectedDistM,
+                                ref textStaggerM, out failReason, allowEdgeOnInView,
+                                skipGlobalMeasureDedup, bendAxisForFaceDist, pointToEdgeLogTag))
+                        {
+                            usedHiddenEdgeSketchFallback = true;
+                            failReason = "";
+                            Console.WriteLine("  [边—边] 可见边配对失败，已用二级面约束棱 + 一级可见边 Select4 标注");
+                            return true;
+                        }
                     }
                 }
             }
 
+            // 约 90° 节点间外一级：不建草图点/双点；边—边失败后不再回退到平行面点—点
             if (allowHiddenPrimaryEdgeSketchFallback &&
+                !interNodeOuterFirstPair &&
                 ArePlanesParallelWithinTolerance(planeA, planeB, ParallelPlaneToleranceDeg) &&
                 TryAddParallelPlaneFacePointToPointDimension(
                     swApp, swModel, view, planeA, planeB, expectedDistM, ref textStaggerM, out var planePtFail,
@@ -754,17 +794,16 @@ namespace tools
             ISldWorks swApp,
             View view,
             IEnumerable<Edge> candidates,
-            double expectedDistM = 0,
             double[]? bendAxis = null)
         {
             return candidates
                 .Select(e =>
                 {
                     if (e == null || IsEdgeParallelToBendAxis(e, bendAxis) ||
-                        !TryGetEdgeLineEndpointsModel(e, out _, out _, out var len3))
+                        !TryGetEdgeLineEndpointsModel(e, out _, out _, out _))
                         return (e: (Edge)null, score: -1.0);
                     bool edgeOn = IsEdgeEdgeOnInDrawingView(swApp, view, e);
-                    double score = -Math.Abs(len3 - expectedDistM);
+                    double score = 0.0;
                     if (!edgeOn)
                         score += 0.05;
                     else
@@ -782,10 +821,9 @@ namespace tools
             ISldWorks swApp,
             View view,
             IEnumerable<Edge> candidates,
-            double expectedDistM,
             double[]? bendAxis = null)
         {
-            return OrderEdgeCandidatesForSelectByRayAnchor(swApp, view, candidates, expectedDistM, bendAxis);
+            return OrderEdgeCandidatesForSelectByRayAnchor(swApp, view, candidates, bendAxis);
         }
 
         static void BendDimDebugRecordEdgeAnchorCandidates(
@@ -836,9 +874,9 @@ namespace tools
             failReason = "";
             bool interNodePair = logTag.StartsWith("节点间", StringComparison.Ordinal);
             var orderedA = OrderEdgeCandidatesForSelectByRayAnchor(
-                swApp, view, edgeCandidatesA, expectedDistM, bendAxis);
+                swApp, view, edgeCandidatesA, bendAxis);
             var orderedB = OrderEdgeCandidatesForSelectByRayAnchor(
-                swApp, view, edgeCandidatesB, expectedDistM, bendAxis);
+                swApp, view, edgeCandidatesB, bendAxis);
             BendDimDebugRecordEdgeAnchorCandidates(swApp, view, orderedA, "双侧棱·A", 3);
             BendDimDebugRecordEdgeAnchorCandidates(swApp, view, orderedB, "双侧棱·B", 3);
             if (orderedA.Count == 0 || orderedB.Count == 0)
@@ -931,7 +969,6 @@ namespace tools
             ref double textStaggerM,
             out string failReason,
             bool allowEdgeOnInView = false,
-            bool preferSpanEdge = false,
             bool skipGlobalMeasureDedup = false,
             double[]? bendAxis = null,
             string logTag = "面约束点—边")
@@ -950,7 +987,7 @@ namespace tools
             }
 
             var ordered = OrderEdgeCandidatesForSelectByRayAnchor(
-                swApp, view, hiddenFaceEdgeCandidates, expectedDistM, bendAxis);
+                swApp, view, hiddenFaceEdgeCandidates, bendAxis);
             BendDimDebugRecordEdgeAnchorCandidates(swApp, view, ordered, "隐藏侧棱", 3);
             if (ordered.Count == 0)
             {
@@ -959,7 +996,7 @@ namespace tools
             }
 
             var orderedVis = FilterAndOrderVisibleEdgesForPairDimension(
-                swApp, view, visibleDrawingEdges, expectedDistM, allowEdgeOnInView, false, preferSpanEdge, bendAxis);
+                swApp, view, visibleDrawingEdges, allowEdgeOnInView, bendAxis);
             if (orderedVis.Count == 0)
             {
                 failReason = "对侧可见边均不适合该面距配对";
@@ -977,12 +1014,6 @@ namespace tools
 
                 foreach (var visEdge in orderedVis)
                 {
-                    if (!preferSpanEdge &&
-                        TryGetEdgeLineEndpointsModel(visEdge, out _, out _, out var visLen3) &&
-                        expectedDistM > BendDimVisibleEdgeFilterExpectedThresholdM &&
-                        visLen3 < expectedDistM * 0.2)
-                        continue;
-
                     if (TryAddSketchPointToVisibleEdgeDimension(
                             swApp, swModel, view,
                             hiddenFace, modelEdge, modelMid,

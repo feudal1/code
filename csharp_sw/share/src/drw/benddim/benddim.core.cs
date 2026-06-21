@@ -37,6 +37,12 @@ namespace tools
             if (BendDimVerboseLog)
                 Console.WriteLine(message);
         }
+
+        /// <summary>约 90° 节点间外一级：禁止建草图点/草图双点（允许线—线、棱 SelectByRay、边—边）。</summary>
+        static bool BendDimLogTagForbidsInterNodeSketchPoints(string logTag) =>
+            !string.IsNullOrEmpty(logTag) &&
+            (logTag.StartsWith("节点间", StringComparison.Ordinal) ||
+             logTag.StartsWith("边—边回退·平行面点—点", StringComparison.Ordinal));
         public const bool BendDimDebugDrawSelectByRayPoints = false;
         public const bool BendDimDebugDrawNonParallelEdgeMidpoints = false;
         public const bool BendDimDebugDrawFaceEdgeMidpoints = false;
@@ -149,8 +155,10 @@ namespace tools
         const double CrossArcTypicalStepSecondaryAreaLoMm2 = 200;
 
         const double CrossArcTypicalStepSecondaryAreaHiMm2 = 6000;
-        /// <summary>外二级末端封盖小面（如 60 mm²）；BREP 面距易误为腿长/跨距，须按名义台阶 ~20 mm 标。</summary>
+        /// <summary>外二级末端封盖小面（相对面积阈值，非零件尺寸）。</summary>
         const double CrossArcCompactEndCapSecondaryAreaMaxMm2 = 150;
+        /// <summary>内弧—二级：末端面面积须明显小于同节点最大二级面（传播链拓扑）。</summary>
+        const double InnerArcTerminalSecondaryMaxAreaRatio = 0.05;
         const double InnerArcToSecondaryPreferredAreaLoMm2 = 1500;
 
         const double InnerArcToSecondaryPreferredAreaHiMm2 = 4000;

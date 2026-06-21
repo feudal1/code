@@ -269,6 +269,8 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
                     continue;
                 if (!TryGetEdgeLineEndpointsModel(e2, out _, out _, out var len2))
                     continue;
+                if (preferNearModel != null && IsNodeInternalLegSpanLineSeparationM(len2))
+                    continue;
                 bool vis = FindVisibleEdge(swApp, view, e2) != null;
                 bool edgeOn = IsEdgeEdgeOnInDrawingView(swApp, view, e2);
                 alts.Add((e2, vis, edgeOn, len2));
@@ -288,6 +290,9 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
                     if (nearCmp != 0)
                         return nearCmp;
                 }
+
+                if (preferNearModel != null)
+                    return a.len.CompareTo(b.len);
 
                 return b.len.CompareTo(a.len);
             });

@@ -452,16 +452,7 @@ namespace tools
         {
             if (displayDim == null) return true;
 
-            try
-            {
-                drawingDoc.EditUndo2(1);
-                return true;
-            }
-            catch
-            {
-                // ignored
-            }
-
+            // 优先删指定 DisplayDimension；EditUndo2(1) 可能撤销本命令中更早成功的其它尺寸。
             try
             {
                 drawingDoc.ClearSelection2(true);
@@ -475,19 +466,104 @@ namespace tools
                 // ignored
             }
 
+            try
+            {
+                drawingDoc.EditUndo2(1);
+                return true;
+            }
+            catch
+            {
+                // ignored
+            }
+
             Console.WriteLine("[benddim] 警告: 误建尺寸未能撤销/删除，请手动删除图纸上残留尺寸");
             return false;
         }
-        /// <summary>节点间 SelectByRay/棱中点直接建尺（跳过期望校验）；草图点—面路径（如节点间内弧点—非共边面）不在此列。</summary>
+        /// <summary>节点间 SelectByRay/棱中点直接建尺：无可靠期望面距时跳过校验；边—边可见、草图线—线仍须校验实测。</summary>
         static bool BendDimIsInterNodeDirectPlaceLogTag(string logTag) =>
             !string.IsNullOrEmpty(logTag) &&
-            logTag.StartsWith("节点间·", StringComparison.Ordinal);
+            logTag.StartsWith("节点间·", StringComparison.Ordinal) &&
+            logTag.IndexOf("边—边", StringComparison.Ordinal) < 0 &&
+            logTag.IndexOf("可见", StringComparison.Ordinal) < 0 &&
+            logTag.IndexOf("线—线", StringComparison.Ordinal) < 0;
 
-        /// <summary>节点内草图线—线：只校验 SW 实测与两棱线距一致，不算法向面距期望。</summary>
+        /// <summary>节点内/约90°节点间草图线—线：只校验 SW 实测与两棱线距一致，不算法向面距期望。</summary>
         static bool BendDimIsNodeInternalLineLineLogTag(string logTag) =>
             !string.IsNullOrEmpty(logTag) &&
-            logTag.StartsWith("一级—二级", StringComparison.Ordinal) &&
-            logTag.IndexOf("线—线", StringComparison.Ordinal) >= 0;
+            logTag.IndexOf("线—线", StringComparison.Ordinal) >= 0 &&
+            (logTag.StartsWith("一级—二级", StringComparison.Ordinal) ||
+             logTag.StartsWith("节点间", StringComparison.Ordinal));
+
+        /// <summary>节点内 ⊥↔⊥ 跨距台阶：工程图线—线实测可偏离 3D 棱线距（如 120 vs 127.7 mm）。</summary>
+        static double GetNodeInternalSpanStepLineMatchSlackM(double anchorSepM, double measuredM)
+        {
+            double refM = Math.Max(anchorSepM, measuredM);
+            if (refM <= 1e-6)
+                return BendDimMeasureMaxDeviationM;
+            return Math.Max(GetDimensionMatchSlackM(refM), refM * BendDimMeasureRelTol);
+        }
+
+        /// <summary>节点内草图线—线：实测可与线距、选用棱长或板厚量级一致（⊥ 棱 1.8 mm 等）。</summary>
+        static bool IsNodeInternalLineLineMeasuredPlausible(
+            double measuredM,
+            double anchorSepM,
+            double edgeLenA,
+            double edgeLenB,
+            out string acceptTag)
+        {
+            acceptTag = "";
+            if (anchorSepM <= 1e-5 || IsDimensionValuePlausible(measuredM, anchorSepM, out _))
+            {
+                acceptTag = "线距";
+                return true;
+            }
+
+            // ⊥↔⊥ 大跨距台阶：3D 线距与工程图实测允许 ~12% 偏差
+            if (IsNodeInternalSpanStepLineSeparationM(anchorSepM) ||
+                IsNodeInternalSpanStepLineSeparationM(measuredM))
+            {
+                double spanSlack = GetNodeInternalSpanStepLineMatchSlackM(anchorSepM, measuredM);
+                if (anchorSepM > 1e-5 && Math.Abs(measuredM - anchorSepM) <= spanSlack)
+                {
+                    acceptTag = "跨距台阶";
+                    return true;
+                }
+
+                if (IsInterNodeSpanPreferDistanceM(measuredM) ||
+                    (measuredM >= InterNodeSpanPreferMinM && measuredM <= InterNodeLargeVtxSpanMaxM))
+                {
+                    acceptTag = "跨距投影";
+                    return true;
+                }
+            }
+
+            if (edgeLenA > 1e-9 && IsDimensionValuePlausible(measuredM, edgeLenA, out _))
+            {
+                acceptTag = $"棱A{edgeLenA * 1000:F1}mm";
+                return true;
+            }
+
+            if (edgeLenB > 1e-9 && IsDimensionValuePlausible(measuredM, edgeLenB, out _))
+            {
+                acceptTag = $"棱B{edgeLenB * 1000:F1}mm";
+                return true;
+            }
+
+            if (IsPlateThicknessScaleDistanceM(measuredM))
+            {
+                acceptTag = "板厚量级";
+                return true;
+            }
+
+            // ⊥↔⊥ 在工程图视图中实测常偏离 3D 线距（如 12 vs 17 mm）；非腿长即采纳
+            if (measuredM >= _crossBendStepMinDistM && !IsNodeInternalLegSpanLineSeparationM(measuredM))
+            {
+                acceptTag = "非腿长";
+                return true;
+            }
+
+            return false;
+        }
 
         static bool FinalizeCreatedDimension(
             ModelDoc2 drawingDoc,
@@ -498,7 +574,9 @@ namespace tools
             double leaderSheetY,
             out string failReason,
             double anchorSeparationM = 0,
-            bool registerUniqueMeasure = true)
+            bool registerUniqueMeasure = true,
+            double nodeInternalLineEdgeLenA = 0,
+            double nodeInternalLineEdgeLenB = 0)
         {
             failReason = "";
             if (added == null)
@@ -509,9 +587,21 @@ namespace tools
 
             if (BendDimIsInterNodeDirectPlaceLogTag(logTag))
             {
-                if (registerUniqueMeasure &&
+                if (expectedDistM > 1e-5 &&
                     TryGetDisplayDimensionSystemValueM(added, out var interMeasuredM) &&
-                    !TryRegisterUniqueMeasureValue(interMeasuredM, out failReason))
+                    !IsDimensionValuePlausible(interMeasuredM, expectedDistM, out var whyInter))
+                {
+                    bool reverted = TryRevertErroneousDimension(drawingDoc, added);
+                    failReason = $"测量{interMeasuredM * 1000:F1}mm与两面距{expectedDistM * 1000:F1}mm不符({whyInter})";
+                    Console.WriteLine(
+                        $"[benddim {logTag}] 已丢弃: {failReason}" +
+                        (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
+                    return false;
+                }
+
+                if (registerUniqueMeasure &&
+                    TryGetDisplayDimensionSystemValueM(added, out var interMeasuredM2) &&
+                    !TryRegisterUniqueMeasureValue(interMeasuredM2, out failReason))
                 {
                     TryRevertErroneousDimension(drawingDoc, added);
                     Console.WriteLine(
@@ -528,7 +618,13 @@ namespace tools
             {
                 if (TryGetDisplayDimensionSystemValueM(added, out var lineMeasuredM))
                 {
-                    if (IsNodeInternalLegSpanLineSeparationM(lineMeasuredM))
+                    bool okLine = IsNodeInternalLineLineMeasuredPlausible(
+                        lineMeasuredM, anchorSeparationM, nodeInternalLineEdgeLenA, nodeInternalLineEdgeLenB,
+                        out var acceptTag);
+                    if (!okLine &&
+                        IsNodeInternalLegSpanLineSeparationM(lineMeasuredM) &&
+                        !IsNodeInternalSpanStepLineSeparationM(lineMeasuredM) &&
+                        !IsNodeInternalSpanStepLineSeparationM(anchorSeparationM))
                     {
                         bool reverted = TryRevertErroneousDimension(drawingDoc, added);
                         failReason = $"线—线实测{lineMeasuredM * 1000:F1}mm为腿长/跨距(≥{NodeInternalLinePairLegSpanMinM * 1000:F0}mm)";
@@ -538,8 +634,6 @@ namespace tools
                         return false;
                     }
 
-                    bool okLine = anchorSeparationM <= 1e-5 ||
-                                  IsDimensionValuePlausible(lineMeasuredM, anchorSeparationM, out _);
                     if (!okLine)
                     {
                         bool reverted = TryRevertErroneousDimension(drawingDoc, added);
@@ -550,6 +644,10 @@ namespace tools
                             (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                         return false;
                     }
+
+                    if (!string.IsNullOrEmpty(acceptTag) && acceptTag != "线距")
+                        Console.WriteLine(
+                            $"  [线—线校验] 实测{lineMeasuredM * 1000:F1}mm · 采用{acceptTag}（线距≈{anchorSeparationM * 1000:F1}mm）");
                 }
 
                 if (registerUniqueMeasure &&
@@ -626,14 +724,11 @@ namespace tools
             ISldWorks swApp,
             View view,
             Edge drawingEdge,
-            double expectedDistM,
             bool allowEdgeOnInView = false,
-            bool isStepOrCrossBendPair = false,
-            bool preferSpanEdge = false,
             double[]? bendAxis = null)
         {
             if (drawingEdge == null ||
-                !TryGetEdgeLineEndpointsModel(drawingEdge, out _, out _, out var len3) ||
+                !TryGetEdgeLineEndpointsModel(drawingEdge, out _, out _, out _) ||
                 !TryGetEdgeProjectionLengths(swApp, view, drawingEdge, out _, out var lenSheet2d))
                 return -1e9;
 
@@ -644,28 +739,11 @@ namespace tools
             if (edgeOn && !allowEdgeOnInView)
                 return -1e9;
 
-            double score = edgeOn
-                ? Math.Min(len3 * 500.0, 40.0)
-                : Math.Min(lenSheet2d * 500.0, 40.0);
-            if (preferSpanEdge && expectedDistM > 1e-6)
-            {
-                if (len3 < expectedDistM * 0.35)
-                    return -1e9;
-                score -= Math.Abs(len3 - expectedDistM) / expectedDistM * 80.0;
-            }
-            else if (expectedDistM > BendDimVisibleEdgeFilterExpectedThresholdM && !isStepOrCrossBendPair)
-            {
-                if (len3 < BendDimVisibleEdgeMinLenForLargePairM)
-                    return -1e9;
-                if (len3 > expectedDistM * BendDimVisibleEdgeMaxLenRatio)
-                    score -= 120.0;
-                score -= Math.Abs(len3 - expectedDistM) / expectedDistM * 60.0;
-            }
-            else if (isStepOrCrossBendPair && expectedDistM > 1e-6)
-            {
-                score -= Math.Abs(len3 - expectedDistM) / expectedDistM * 40.0;
-            }
-
+            double score = 0;
+            if (!edgeOn)
+                score += 10.0;
+            if (lenSheet2d > VisibleEdgeEdgeOnSheetLenMaxM)
+                score += 5.0;
             return score;
         }
 
@@ -673,15 +751,12 @@ namespace tools
             ISldWorks swApp,
             View view,
             List<Edge> visibleDrawingEdges,
-            double expectedDistM,
             bool allowEdgeOnInView = false,
-            bool isStepOrCrossBendPair = false,
-            bool preferSpanEdge = false,
             double[]? bendAxis = null)
         {
             return visibleDrawingEdges
                 .Select(e => (e, score: ScoreVisibleEdgeForPairDimension(
-                    swApp, view, e, expectedDistM, allowEdgeOnInView, isStepOrCrossBendPair, preferSpanEdge, bendAxis)))
+                    swApp, view, e, allowEdgeOnInView, bendAxis)))
                 .Where(x => x.score > -1e8)
                 .OrderByDescending(x => x.score)
                 .Select(x => x.e)

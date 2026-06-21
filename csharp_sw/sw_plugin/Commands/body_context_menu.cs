@@ -30,6 +30,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("opendwg");
       }
 
+      public string close_delete_drw()
+      {
+          return ExecuteContextMenuCommand("close_delete_drw");
+      }
+
       public string dimension_bends()
       {
           return ExecuteContextMenuCommand("dimension_bends");
@@ -1822,6 +1827,7 @@ namespace SolidWorksAddinStudy
 
                 ["opendwg"] = ("工程图", 10, 0),
                 ["copyfile"] = ("工程图", 10, 1),
+                ["close_delete_drw"] = ("工程图", 10, 2),
                 ["dimension_bends"] = ("标注", 11, 0),
                 ["dimension_selected_view_overall_size"] = ("标注", 11, 1),
                 ["check_selected_view_bend_line_endpoint"] = ("检查", 12, 0),
