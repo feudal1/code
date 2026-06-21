@@ -67,21 +67,21 @@ namespace tools
 
                 if (swModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
                 {
-                    swApp.SendMsgToUser("当前文档不是工程图。");
+                    BridgeAutomationContext.NotifyUser(swApp, "当前文档不是工程图。");
                     return;
                 }
 
                 var selMgr = (SelectionMgr)swModel.SelectionManager;
                 if (selMgr == null || selMgr.GetSelectedObjectType3(1, -1) != (int)swSelectType_e.swSelDRAWINGVIEWS)
                 {
-                    swApp.SendMsgToUser("请先选中一个工程图视图（建议平板型式/展开视图）。");
+                    BridgeAutomationContext.NotifyUser(swApp, "请先选中一个工程图视图（建议平板型式/展开视图）。");
                     return;
                 }
 
                 var view = selMgr.GetSelectedObject6(1, -1) as View;
                 if (view == null)
                 {
-                    swApp.SendMsgToUser("无法获取选中视图。");
+                    BridgeAutomationContext.NotifyUser(swApp, "无法获取选中视图。");
                     return;
                 }
 
@@ -90,7 +90,7 @@ namespace tools
             catch (Exception ex)
             {
                 Console.WriteLine($"[bend_line_endpoint] 失败：{ex.Message}");
-                swApp?.SendMsgToUser($"折弯线端点检查失败：{ex.Message}");
+                BridgeAutomationContext.NotifyUser(swApp, $"折弯线端点检查失败：{ex.Message}");
             }
         }
 
@@ -221,7 +221,7 @@ namespace tools
             }
 
             Console.WriteLine($"[bend_line_endpoint] 检查未通过：{message.Replace("\n", " | ")}");
-            swApp.SendMsgToUser(message);
+            BridgeAutomationContext.NotifyUser(swApp, message);
         }
 
         static void CheckBendEndpoint(

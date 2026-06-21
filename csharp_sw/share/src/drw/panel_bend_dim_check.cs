@@ -94,7 +94,7 @@ namespace tools
             Console.WriteLine(errorMessage);
             try
             {
-                swApp?.SendMsgToUser(errorMessage);
+                BridgeAutomationContext.NotifyUser(swApp, errorMessage);
             }
             catch
             {

@@ -143,13 +143,7 @@ public class checkk_factor
         }
 
         double normalized = Math.Round(thicknessMm, 2);
-        alertMessage = $"没有这个板厚：当前 {normalized:F2}mm 为整数规格";
-        if (suggestedThicknessMm > 0)
-        {
-            alertMessage += $"，请改用 {suggestedThicknessMm:F2}mm";
-        }
-
-        alertMessage += "。";
+        alertMessage = $"没有这个板厚：当前 {normalized:F2}mm 为整数规格，请确认材质是不是不锈钢。";
         return true;
     }
 
@@ -204,7 +198,8 @@ public class checkk_factor
 
         string popupText = string.Join("\n", alerts);
         Console.WriteLine("new_drw 板厚提醒：" + popupText);
-        swApp.SendMsgToUser2(
+        BridgeAutomationContext.NotifyUser2(
+            swApp,
             popupText,
             (int)swMessageBoxIcon_e.swMbWarning,
             (int)swMessageBoxBtn_e.swMbOk);
@@ -565,10 +560,10 @@ public class checkk_factor
                 materialKcheckLogged = true;
             }
 
-            if (TryGetPoint75ThicknessSuggestion(thicknessMm, swModel, out double suggestedThickness))
+            if (TryGetPoint75ThicknessSuggestion(thicknessMm, swModel, out _))
             {
                 string reminder =
-                    $"板厚提醒：{modelName}+{body.Name} 当前板厚 {Math.Round(thicknessMm, 2)}mm 为整数，建议改为对应 .75 板厚（建议 {suggestedThickness:F2}mm）。";
+                    $"板厚提醒：{modelName}+{body.Name} 当前板厚 {Math.Round(thicknessMm, 2)}mm 为整数，请确认材质是不是不锈钢。";
                 Console.WriteLine(reminder);
                 result.WarningCount++;
             }
@@ -655,7 +650,9 @@ public class checkk_factor
         CheckResult result = RunWithStats(swApp, swModel);
         if (result.ErrorCount > 0 && swApp != null && swModel != null)
         {
-            swApp.SendMsgToUser($"K因子检查发现 {result.ErrorCount} 个错误，请查看输出窗口详情。");
+            BridgeAutomationContext.NotifyUser(
+                swApp,
+                $"K因子检查发现 {result.ErrorCount} 个错误，请查看输出窗口详情。");
         }
 
         return result.BendCount;

@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 using System.Xml.Serialization;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -133,6 +134,23 @@ namespace SolidWorksAddinStudy
         /// <summary><c>pack_assembly</c>：Pack and Go 目标文件夹完整路径。</summary>
         [JsonProperty("destinationPath")]
         public string DestinationPath { get; set; } = "";
+
+        /// <summary><c>open_document</c>：待打开的 .sldprt / .sldasm / .slddrw 完整路径（与 partPath、componentPath、argument 同义）。</summary>
+        [JsonProperty("documentPath")]
+        public string DocumentPath { get; set; } = "";
+
+        /// <summary>
+        /// AI / HTTP 桥自动执行命令时为 true：检查仍写 Console，但不弹 SolidWorks 模态框（避免阻塞 8789 响应）。
+        /// 与 <see cref="AllowSolidWorksDialogs"/> 二选一；未显式允许 SW 弹窗时 HTTP 桥默认抑制。
+        /// </summary>
+        [JsonProperty("suppressUserDialogs")]
+        public bool SuppressUserDialogs { get; set; }
+
+        /// <summary>
+        /// 为 true 时允许 SolidWorks 模态框（FolderBrowser、SendMsgToUser 等）。HTTP 桥默认 false。
+        /// </summary>
+        [JsonProperty("allowSolidWorksDialogs")]
+        public bool AllowSolidWorksDialogs { get; set; }
     }
 
     internal sealed class BridgeResponse
@@ -315,6 +333,10 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("tools", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeMcpToolInfo>? Tools { get; set; }
+
+        /// <summary>抑制 SW 弹窗期间收集的用户提示，供 TS/Electron 展示（不阻塞 SolidWorks 进程）。</summary>
+        [JsonProperty("userMessages", NullValueHandling = NullValueHandling.Ignore)]
+        public List<string>? UserMessages { get; set; }
 
         public static BridgeResponse Ok(string message)
         {
@@ -548,6 +570,9 @@ namespace SolidWorksAddinStudy
         [JsonProperty("isStainless")]
         public bool IsStainless { get; set; }
 
+        [JsonProperty("materialDisplay")]
+        public string MaterialDisplay { get; set; } = "";
+
         [JsonProperty("massKg")]
         public string MassKg { get; set; } = "";
 
@@ -686,6 +711,52 @@ namespace SolidWorksAddinStudy
     {
         private static CommandBridgeHttpServer? _commandBridgeHttpServer;
 
+        /// <summary>当前 HTTP 桥请求是否应抑制 SolidWorks 模态框（跨线程传递到 STA 主线程）。</summary>
+        private static readonly AsyncLocal<bool> BridgeSuppressUserDialogsScope = new();
+
+        private static void ApplyBridgeDialogPolicy(BridgeRequest? request)
+        {
+            if (request == null)
+            {
+                BridgeSuppressUserDialogsScope.Value = true;
+                return;
+            }
+
+            request.SuppressUserDialogs = !request.AllowSolidWorksDialogs;
+            BridgeSuppressUserDialogsScope.Value = request.SuppressUserDialogs;
+        }
+
+        private static void AttachSuppressedUserMessages(BridgeResponse? response)
+        {
+            if (response == null || !BridgeSuppressUserDialogsScope.Value)
+            {
+                return;
+            }
+
+            IReadOnlyList<string> pending = BridgeAutomationContext.TakePendingUserMessages();
+            if (pending.Count == 0)
+            {
+                return;
+            }
+
+            response.UserMessages = new List<string>(pending);
+        }
+
+        private static BridgeResponse ExecuteWithBridgeSuppress(Func<BridgeResponse> action)
+        {
+            if (!BridgeSuppressUserDialogsScope.Value)
+            {
+                return action();
+            }
+
+            using (BridgeAutomationContext.EnterSuppressUserDialogs())
+            {
+                BridgeResponse response = action();
+                AttachSuppressedUserMessages(response);
+                return response;
+            }
+        }
+
         private void StartCommandBridgeServer()
         {
             try
@@ -729,6 +800,20 @@ namespace SolidWorksAddinStudy
         }
 
         private BridgeResponse HandleBridgeRequest(BridgeRequest request)
+        {
+            bool prevSuppressScope = BridgeSuppressUserDialogsScope.Value;
+            ApplyBridgeDialogPolicy(request);
+            try
+            {
+                return HandleBridgeRequestImpl(request);
+            }
+            finally
+            {
+                BridgeSuppressUserDialogsScope.Value = prevSuppressScope;
+            }
+        }
+
+        private BridgeResponse HandleBridgeRequestImpl(BridgeRequest request)
         {
             string rawAction = request?.Action?.Trim() ?? "";
             if (string.Equals(rawAction, "refresh_part_drawing_status", StringComparison.OrdinalIgnoreCase)
@@ -1799,6 +1884,7 @@ namespace SolidWorksAddinStudy
                         SurfaceArea = r.SurfaceArea,
                         ThicknessMm = r.ThicknessMm,
                         IsStainless = r.IsStainless,
+                        MaterialDisplay = r.MaterialDisplay ?? "",
                         MassKg = PartDrawingDimensionDatabase.FormatMassDisplay(r),
                         Source = r.Source ?? "",
                         CreatedAt = r.CreatedAt ?? "",
@@ -1983,31 +2069,44 @@ namespace SolidWorksAddinStudy
 
             PartDrawingRefreshOutcome? outcome = null;
             Exception? dispatchEx = null;
+            IReadOnlyList<string>? suppressedUserMessages = null;
 
             mainContext.Send(
                 _ =>
                 {
-                    try
+                    using (BridgeSuppressUserDialogsScope.Value
+                        ? BridgeAutomationContext.EnterSuppressUserDialogs()
+                        : null)
                     {
-                        SldWorks? app = GetSwApp();
-                        if (app == null)
+                        try
                         {
-                            outcome = new PartDrawingRefreshOutcome { ErrorMessage = "SolidWorks 未连接" };
-                            return;
-                        }
+                            SldWorks? app = GetSwApp();
+                            if (app == null)
+                            {
+                                outcome = new PartDrawingRefreshOutcome { ErrorMessage = "SolidWorks 未连接" };
+                                return;
+                            }
 
-                        ModelDoc2 doc = (ModelDoc2)app.ActiveDoc;
-                        if (doc == null)
+                            ModelDoc2 doc = (ModelDoc2)app.ActiveDoc;
+                            if (doc == null)
+                            {
+                                outcome = new PartDrawingRefreshOutcome { ErrorMessage = "没有打开的文档" };
+                                return;
+                            }
+
+                            outcome = PartDrawingStatusService.RefreshFromAssemblyModel(app, doc);
+                        }
+                        catch (Exception ex)
                         {
-                            outcome = new PartDrawingRefreshOutcome { ErrorMessage = "没有打开的文档" };
-                            return;
+                            dispatchEx = ex;
                         }
-
-                        outcome = PartDrawingStatusService.RefreshFromAssemblyModel(app, doc);
-                    }
-                    catch (Exception ex)
-                    {
-                        dispatchEx = ex;
+                        finally
+                        {
+                            if (BridgeSuppressUserDialogsScope.Value)
+                            {
+                                suppressedUserMessages = BridgeAutomationContext.TakePendingUserMessages();
+                            }
+                        }
                     }
                 },
                 null);
@@ -2049,13 +2148,19 @@ namespace SolidWorksAddinStudy
                 msg += $"；{outcome.WorkflowSummary}";
             }
 
-            return new BridgeResponse
+            var refreshResponse = new BridgeResponse
             {
                 Success = true,
                 Message = msg,
                 AssemblyPath = outcome.AssemblyPath,
                 PartDrawingRows = bridgeRows
             };
+            if (suppressedUserMessages != null && suppressedUserMessages.Count > 0)
+            {
+                refreshResponse.UserMessages = new List<string>(suppressedUserMessages);
+            }
+
+            return refreshResponse;
         }
 
         /// <summary>Electron「零件出图状态」点行：在装配体中选中对应组件。</summary>
@@ -2258,6 +2363,116 @@ namespace SolidWorksAddinStudy
                     ActiveDocumentPath = p,
                     ActiveDocumentExtension = ext,
                     ActiveDocumentFileName = Path.GetFileName(p)
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail(ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 打开磁盘上的 SolidWorks 文档并激活（供 AI / HTTP 桥：<c>open_document</c>）。
+        /// </summary>
+        private BridgeResponse OpenDocumentBridge(BridgeRequest request)
+        {
+            string path = (
+                request.DocumentPath
+                ?? request.PartPath
+                ?? request.ComponentPath
+                ?? request.Argument
+                ?? string.Empty).Trim();
+            if (path.Length == 0)
+            {
+                return BridgeResponse.Fail("documentPath 不能为空");
+            }
+
+            return RunOnMainThread(() => OpenDocumentBridgeCore(path));
+        }
+
+        private BridgeResponse OpenDocumentBridgeCore(string rawPath)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string path;
+            try
+            {
+                path = Path.GetFullPath(rawPath.Trim());
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"路径无效: {ex.Message}");
+            }
+
+            if (!File.Exists(path))
+            {
+                return BridgeResponse.Fail($"文件不存在: {path}");
+            }
+
+            string ext = Path.GetExtension(path);
+            int docType;
+            if (ext.Equals(".sldprt", StringComparison.OrdinalIgnoreCase))
+            {
+                docType = (int)swDocumentTypes_e.swDocPART;
+            }
+            else if (ext.Equals(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                docType = (int)swDocumentTypes_e.swDocASSEMBLY;
+            }
+            else if (ext.Equals(".slddrw", StringComparison.OrdinalIgnoreCase))
+            {
+                docType = (int)swDocumentTypes_e.swDocDRAWING;
+            }
+            else
+            {
+                return BridgeResponse.Fail("仅支持 .sldprt / .sldasm / .slddrw");
+            }
+
+            try
+            {
+                ModelDoc2? existing = swApp.GetOpenDocumentByName(path) as ModelDoc2;
+                if (existing == null)
+                {
+                    int openErrors = 0;
+                    int openWarnings = 0;
+                    existing = swApp.OpenDoc6(
+                        path,
+                        docType,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                        string.Empty,
+                        ref openErrors,
+                        ref openWarnings) as ModelDoc2;
+                    if (existing == null)
+                    {
+                        return BridgeResponse.Fail(
+                            $"无法打开文档（errors={openErrors}, warnings={openWarnings}）: {path}");
+                    }
+                }
+
+                string title = existing.GetTitle() ?? string.Empty;
+                if (title.Length > 0)
+                {
+                    int activateErr = 0;
+                    swApp.ActivateDoc3(
+                        title,
+                        true,
+                        (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                        ref activateErr);
+                }
+
+                string activePath = existing.GetPathName()?.Trim() ?? path;
+                string activeExt = Path.GetExtension(activePath).ToLowerInvariant();
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = $"已打开并激活: {Path.GetFileName(activePath)}",
+                    ActiveDocumentPath = activePath,
+                    ActiveDocumentExtension = activeExt,
+                    ActiveDocumentFileName = Path.GetFileName(activePath)
                 };
             }
             catch (Exception ex)
@@ -2532,6 +2747,8 @@ namespace SolidWorksAddinStudy
                     return GetActiveAssemblyNameBridge();
                 case "get_active_document_path":
                     return GetActiveDocumentPathBridge();
+                case "open_document":
+                    return OpenDocumentBridge(request);
                 case "query_current_part_category_type":
                     return QueryCurrentPartCategoryTypeBridge();
                 case "set_bound_assembly":
@@ -2686,6 +2903,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "get_active_document_path", StringComparison.OrdinalIgnoreCase))
             {
                 return GetActiveDocumentPathBridge();
+            }
+
+            if (string.Equals(actionName, "open_document", StringComparison.OrdinalIgnoreCase))
+            {
+                return OpenDocumentBridge(request);
             }
 
             if (string.Equals(actionName, "set_bound_assembly", StringComparison.OrdinalIgnoreCase))
@@ -2879,6 +3101,11 @@ namespace SolidWorksAddinStudy
                 },
                 new BridgeActionInfo
                 {
+                    Name = "open_document",
+                    Description = "打开磁盘上的 .sldprt / .sldasm / .slddrw 并激活（参数 documentPath 或 partPath）"
+                },
+                new BridgeActionInfo
+                {
                     Name = "set_bound_assembly",
                     Description = "设置绑定装配体（参数: boundAssemblyPath 或 argument，空则清空）"
                 },
@@ -2916,6 +3143,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "pack_assembly",
                     Description = "Pack and Go 打包当前装配体（包括工程图、展平到最少文件夹；参数: destinationPath；可选 assemblyPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "read_part_drawing_dimensions",
+                    Description = "读取出图尺寸历史 SQLite（可选 search 模糊搜零件名/材质；响应 partDrawingDimensionRows 含 materialDisplay、isStainless、thicknessMm）"
                 },
                 new BridgeActionInfo
                 {
@@ -3115,6 +3347,15 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "open_document",
+                    Description = "打开磁盘上的 .sldprt / .sldasm / .slddrw 并激活为当前文档",
+                    InputSchema = McpObjectSchema(
+                        "arguments.documentPath 必填",
+                        ("documentPath", "string", "完整路径"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "set_bound_assembly",
                     Description = "设置绑定装配体（空字符串清除）",
                     InputSchema = McpObjectSchema(
@@ -3177,6 +3418,16 @@ namespace SolidWorksAddinStudy
                     Name = "read_part_drawing_status_latest",
                     Description = "只读 part_drawing_status_latest.json，不打开 SolidWorks",
                     InputSchema = McpNoArgsSchema("")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "read_part_drawing_dimensions",
+                    Description = "读取出图尺寸历史（E:\\my_data\\part_drawing_dimensions.db）；含材质 materialDisplay、板厚 thicknessMm、isStainless。整数板厚弹窗时可 search 类似零件名判断是否不锈钢。",
+                    InputSchema = McpObjectSchema(
+                        "arguments.search 可选（零件名/材质关键字）；limit 默认 500",
+                        ("search", "string", "模糊搜索零件名、材质、路径等"),
+                        ("limit", "integer", "返回条数上限，默认 500"))
                 });
             tools.Add(
                 new BridgeMcpToolInfo
@@ -3294,6 +3545,16 @@ namespace SolidWorksAddinStudy
                     return WithSwChatToolLog(name, GetActiveAssemblyNameBridge());
                 case "get_active_document_path":
                     return WithSwChatToolLog(name, GetActiveDocumentPathBridge());
+                case "open_document":
+                {
+                    string docPath = (
+                        request.DocumentPath
+                        ?? args?["documentPath"]?.ToString()
+                        ?? args?["path"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { DocumentPath = docPath };
+                    return WithSwChatToolLog(name, OpenDocumentBridge(sub));
+                }
                 case "set_bound_assembly":
                 {
                     string path = (
@@ -3375,6 +3636,28 @@ namespace SolidWorksAddinStudy
                     return WithSwChatToolLog(name, RefreshPartDrawingStatusBridge());
                 case "read_part_drawing_status_latest":
                     return WithSwChatToolLog(name, ReadPartDrawingStatusLatestBridge());
+                case "read_part_drawing_dimensions":
+                {
+                    string kw = (
+                        request.Search
+                        ?? request.Query
+                        ?? request.Keyword
+                        ?? args?["search"]?.ToString()
+                        ?? args?["keyword"]?.ToString()
+                        ?? string.Empty).Trim();
+                    int limit = 500;
+                    if (request.Limit.HasValue)
+                    {
+                        limit = request.Limit.Value;
+                    }
+                    else if (args?["limit"] != null && int.TryParse(args["limit"]!.ToString(), out int parsedLimit))
+                    {
+                        limit = parsedLimit;
+                    }
+
+                    var sub = new BridgeRequest { Search = kw, Query = kw, Limit = limit };
+                    return WithSwChatToolLog(name, ReadPartDrawingDimensionsBridge(sub));
+                }
                 case "list_assembly_part_file_paths":
                 {
                     string ap = (
@@ -3617,7 +3900,7 @@ namespace SolidWorksAddinStudy
             var mainContext = GetMainSynchronizationContext();
             if (mainContext == null || SynchronizationContext.Current == mainContext)
             {
-                return action();
+                return ExecuteWithBridgeSuppress(action);
             }
 
             BridgeResponse? result = null;
@@ -3628,7 +3911,7 @@ namespace SolidWorksAddinStudy
                 {
                     try
                     {
-                        result = action();
+                        result = ExecuteWithBridgeSuppress(action);
                     }
                     catch (Exception ex)
                     {

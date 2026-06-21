@@ -85,19 +85,20 @@ public class PluginInitializer : IExtensionApplication
 {
     public void Initialize()
     {
-        // 插件加载时自动执行的初始化代码
+        CadCommandBridge.Start();
         Editor ed = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument?.Editor;
         if (ed != null)
         {
             ed.WriteMessage("\n========================================\n");
             ed.WriteMessage("CAD 插件已成功加载!\n");
-            ed.WriteMessage("可用命令: HELLO\n");
+            ed.WriteMessage("可用命令: HELLO, mergedwg, COPYFILE\n");
+            ed.WriteMessage("HTTP 命令桥: http://127.0.0.1:8792/ (MY_C_CAD_BRIDGE_HTTP_PORT 可改端口)\n");
             ed.WriteMessage("========================================\n");
         }
     }
 
     public void Terminate()
     {
-        // 插件卸载时的清理代码
+        CadCommandBridge.Stop();
     }
 }

@@ -46,6 +46,19 @@ namespace tools
             }
         }
 
+        private static void ShowOpenFailure(string message)
+        {
+            Console.WriteLine(message);
+            if (!BridgeAutomationContext.SuppressUserDialogs)
+            {
+                MessageBox.Show(
+                    message,
+                    "打开失败",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        }
+
         private static void OpenInRunningCad(string dwgFileName)
         {
             try
@@ -55,19 +68,12 @@ namespace tools
                     return;
                 }
 
-                MessageBox.Show(
-                    "未找到运行中的 AutoCAD 实例，或打开图纸失败。\n\n请先手动启动 AutoCAD 后再试。",
-                    "打开失败",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
+                ShowOpenFailure(
+                    "未找到运行中的 AutoCAD 实例，或打开图纸失败。\n\n请先手动启动 AutoCAD 后再试。");
             }
             catch (Exception ex)
             {
-                MessageBox.Show(
-                    $"通过 AutoCAD 打开失败：{ex.Message}",
-                    "打开失败",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
+                ShowOpenFailure($"通过 AutoCAD 打开失败：{ex.Message}");
             }
         }
 
@@ -76,11 +82,8 @@ namespace tools
             if (!TryOpenViaCaxaBridge(dwgFileName, out string error))
             {
                 string bridgeUrl = ResolveCaxaBridgeUrl();
-                MessageBox.Show(
-                    $"通过 CAXA 打开失败：{error}\n\n请确认 CAXA 已启动且已 CRXLOAD mycaxa.crx，命令桥地址：{bridgeUrl}",
-                    "打开失败",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
+                ShowOpenFailure(
+                    $"通过 CAXA 打开失败：{error}\n\n请确认 CAXA 已启动且已 CRXLOAD mycaxa.crx，命令桥地址：{bridgeUrl}");
             }
         }
 
@@ -143,6 +146,19 @@ namespace tools
 
         private static OpenTarget? SelectOpenTarget()
         {
+            if (BridgeAutomationContext.SuppressUserDialogs)
+            {
+                string preferred = (System.Environment.GetEnvironmentVariable("SW_OPENDWG_TARGET") ?? "cad").Trim();
+                if (preferred.Equals("caxa", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.WriteLine("opendwg: 桥接模式默认 CAXA（SW_OPENDWG_TARGET=caxa）");
+                    return OpenTarget.Caxa;
+                }
+
+                Console.WriteLine("opendwg: 桥接模式跳过 CAD/CAXA 选择框，默认 CAD（可设 SW_OPENDWG_TARGET=caxa）");
+                return OpenTarget.Cad;
+            }
+
             OpenTarget? selectedTarget = null;
 
             using (var form = new Form())
