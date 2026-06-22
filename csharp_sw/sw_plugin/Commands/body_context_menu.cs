@@ -582,6 +582,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("face_shortest_edge_rects");
       }
 
+      public string create_square_tube_slot()
+      {
+          return CreateSquareTubeSlotFromContextMenu();
+      }
+
       public string mark_square_tube()
       {
           return MarkPartCategoryWithValue("方管");
@@ -1288,6 +1293,34 @@ namespace SolidWorksAddinStudy
           return MarkPartCategoryWithValue("机加件");
       }
 
+      [SolidWorksAddinStudy.Command(2021, "方管插槽", "选中两个方管实体：求结合面，投影插入管端面外轮廓并按壁厚切除", "create_square_tube_slot", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string CreateSquareTubeSlotFromContextMenu()
+      {
+          if (swApp == null)
+          {
+              return "SolidWorks 未初始化";
+          }
+
+          var activeDoc = (ModelDoc2)swApp.ActiveDoc;
+          if (activeDoc == null)
+          {
+              swApp.SendMsgToUser("请先打开零件或装配体文档");
+              return "没有打开的文档";
+          }
+
+          try
+          {
+              bool ok = square_tube_slot.run(swApp, activeDoc);
+              return ok ? "ok" : "方管插槽失败";
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"方管插槽失败：{ex.Message}");
+              swApp.SendMsgToUser($"方管插槽失败：{ex.Message}");
+              return ex.Message;
+          }
+      }
+
       private static readonly string[] MarkPartCategoryAllowedValues = { "方管", "机加件", "其他", "外购件" };
 
       private static bool IsAllowedMarkPartCategory(string? value)
@@ -1824,6 +1857,7 @@ namespace SolidWorksAddinStudy
 
                 ["modify_equations"] = ("编辑", 6, 0),
                 ["face_shortest_edge_rects"] = ("编辑", 6, 1),
+                ["create_square_tube_slot"] = ("编辑", 6, 2),
 
                 ["opendwg"] = ("工程图", 10, 0),
                 ["copyfile"] = ("工程图", 10, 1),
