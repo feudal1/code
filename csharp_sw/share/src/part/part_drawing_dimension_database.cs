@@ -580,9 +580,30 @@ namespace tools
 
     public static class PartDrawingDimensionRecorder
     {
+        /// <summary>仅记录路径落在 cqh-图纸 下「散件 / 订单 / 打包机」目录树的零件。</summary>
+        private static readonly string[] RecordablePathMarkers = { "散件", "订单", "打包机" };
+
         private static PartDrawingDimensionDatabase? _db;
 
         private static PartDrawingDimensionDatabase Db => _db ??= new PartDrawingDimensionDatabase();
+
+        private static bool ShouldRecordPartPath(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                return false;
+            }
+
+            foreach (string marker in RecordablePathMarkers)
+            {
+                if (filePath.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         private static int ResolvePartQuantity(ModelDoc2 partDoc)
         {
@@ -699,6 +720,13 @@ namespace tools
                 }
 
                 filePath = Path.GetFullPath(filePath);
+                if (!ShouldRecordPartPath(filePath))
+                {
+                    Console.WriteLine(
+                        $"[part_drawing_dimensions] 跳过（路径不含散件/订单/打包机）: {filePath}");
+                    return;
+                }
+
                 string partName = Path.GetFileNameWithoutExtension(filePath);
                 int? surfaceArea = resolution.HasCutListBlankAreaProp
                     ? (int)Math.Round(resolution.CutListBlankAreaSum)

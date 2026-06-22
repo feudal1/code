@@ -34,9 +34,10 @@ internal static class CadCommandBridge
     private static readonly BridgeCommandDef[] Commands =
     {
         new() { Id = 1001, Name = "hello", LocalizedName = "HELLO", Tooltip = "测试插件是否加载" },
-        new() { Id = 1002, Name = "mergedwg", LocalizedName = "mergedwg", Tooltip = "合并子文件夹内 DWG（可选 folderPath；可选 outputPath 另存合并结果）" },
+        new() { Id = 1002, Name = "mergedwg", LocalizedName = "mergedwg", Tooltip = "合并文件夹内全部 DWG（含子文件夹；可选 folderPath；可选 outputPath 另存合并结果）" },
         new() { Id = 1003, Name = "copyfile", LocalizedName = "COPYFILE", Tooltip = "保存当前图并复制文件到剪贴板" },
         new() { Id = 1004, Name = "open_dwg", LocalizedName = "open_dwg", Tooltip = "打开指定 DWG 图纸" },
+        new() { Id = 1005, Name = "close_dwg", LocalizedName = "close_dwg", Tooltip = "关闭指定路径的 DWG（若已打开）；无 documentPath 则关闭活动文档" },
     };
 
     private static CadCommandBridgeHttpServer? _server;
@@ -239,6 +240,23 @@ internal static class CadCommandBridge
             }
 
             return ExecuteOpenDwg(documentPath);
+        }
+
+        if (key.Equals("close_dwg", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                bool ok = close_cad_doc.run(string.IsNullOrEmpty(documentPath) ? null : documentPath);
+                return ok
+                    ? Ok(string.IsNullOrEmpty(documentPath)
+                        ? "已关闭活动 CAD 文档"
+                        : $"close_dwg 已处理: {Path.GetFileName(documentPath)}")
+                    : Fail("close_dwg 失败");
+            }
+            catch (Exception ex)
+            {
+                return Fail(ex.Message);
+            }
         }
 
         return Fail($"未找到命令: {commandName}");

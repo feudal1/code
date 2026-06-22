@@ -139,6 +139,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("documentPath")]
         public string DocumentPath { get; set; } = "";
 
+        /// <summary><c>close_documents</c>：待关闭的 SW 文档完整路径列表（.sldprt / .sldasm / .slddrw）。</summary>
+        [JsonProperty("documentPaths")]
+        public List<string>? DocumentPaths { get; set; }
+
         /// <summary>
         /// AI / HTTP 桥自动执行命令时为 true：检查仍写 Console，但不弹 SolidWorks 模态框（避免阻塞 8789 响应）。
         /// 与 <see cref="AllowSolidWorksDialogs"/> 二选一；未显式允许 SW 弹窗时 HTTP 桥默认抑制。
@@ -211,6 +215,10 @@ namespace SolidWorksAddinStudy
         /// <summary>文件名（含扩展名）。</summary>
         [JsonProperty("activeDocumentFileName", NullValueHandling = NullValueHandling.Ignore)]
         public string? ActiveDocumentFileName { get; set; }
+
+        /// <summary><c>close_documents</c>：已成功关闭的文档完整路径。</summary>
+        [JsonProperty("closedDocumentPaths", NullValueHandling = NullValueHandling.Ignore)]
+        public List<string>? ClosedDocumentPaths { get; set; }
 
         /// <summary>与 BOM「类别」列一致：钣金件、钣金件展开错误、管件、机加件、组合件、其他（<c>query_current_part_category_type</c>）。</summary>
         [JsonProperty("partCategoryType", NullValueHandling = NullValueHandling.Ignore)]
@@ -2482,6 +2490,204 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
+        /// 按路径关闭已打开的 SolidWorks 文档（不保存；供钣金流程等批处理结束后清理窗口）。
+        /// </summary>
+        private BridgeResponse CloseDocumentsBridge(BridgeRequest request)
+        {
+            var paths = CollectDocumentPathsForClose(request);
+            if (paths.Count == 0)
+            {
+                return BridgeResponse.Fail("documentPaths 不能为空");
+            }
+
+            return RunOnMainThread(() => CloseDocumentsBridgeCore(paths));
+        }
+
+        private static List<string> CollectDocumentPathsForClose(BridgeRequest request)
+        {
+            var paths = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void Add(string? raw)
+            {
+                string t = (raw ?? string.Empty).Trim();
+                if (t.Length == 0)
+                {
+                    return;
+                }
+
+                try
+                {
+                    t = Path.GetFullPath(t);
+                }
+                catch
+                {
+                    // 保留原路径
+                }
+
+                if (seen.Add(t))
+                {
+                    paths.Add(t);
+                }
+            }
+
+            if (request.DocumentPaths != null)
+            {
+                foreach (string p in request.DocumentPaths)
+                {
+                    Add(p);
+                }
+            }
+
+            Add(request.DocumentPath);
+            Add(request.PartPath);
+            Add(request.ComponentPath);
+            Add(request.Argument);
+
+            static int ClosePriority(string path)
+            {
+                string ext = Path.GetExtension(path);
+                if (ext.Equals(".slddrw", StringComparison.OrdinalIgnoreCase))
+                {
+                    return 0;
+                }
+
+                if (ext.Equals(".sldprt", StringComparison.OrdinalIgnoreCase))
+                {
+                    return 1;
+                }
+
+                if (ext.Equals(".sldasm", StringComparison.OrdinalIgnoreCase))
+                {
+                    return 2;
+                }
+
+                return 3;
+            }
+
+            paths.Sort((a, b) => ClosePriority(a).CompareTo(ClosePriority(b)));
+            return paths;
+        }
+
+        private BridgeResponse CloseDocumentsBridgeCore(IReadOnlyList<string> paths)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            var closed = new List<string>();
+            var skipped = new List<string>();
+
+            foreach (string rawPath in paths)
+            {
+                string path = rawPath.Trim();
+                if (path.Length == 0)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    path = Path.GetFullPath(path);
+                }
+                catch
+                {
+                    skipped.Add(rawPath);
+                    continue;
+                }
+
+                ModelDoc2? doc = TryGetOpenDocumentByFullPath(swApp, path);
+                if (doc == null)
+                {
+                    skipped.Add(path);
+                    continue;
+                }
+
+                try
+                {
+                    fast_document_close.CloseWithoutSave(swApp, doc, path);
+                    if (TryGetOpenDocumentByFullPath(swApp, path) == null)
+                    {
+                        closed.Add(path);
+                    }
+                    else
+                    {
+                        skipped.Add(path);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"CloseDocumentsBridgeCore({path}): {ex.Message}");
+                    skipped.Add(path);
+                }
+            }
+
+            string msg = closed.Count > 0
+                ? $"已关闭 {closed.Count} 个 SW 文档"
+                : "无已打开的 SW 文档需关闭";
+            if (skipped.Count > 0)
+            {
+                msg += $"（跳过 {skipped.Count} 个）";
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = msg,
+                ClosedDocumentPaths = closed.Count > 0 ? closed : null,
+            };
+        }
+
+        private static ModelDoc2? TryGetOpenDocumentByFullPath(SldWorks swApp, string fullPath)
+        {
+            if (string.IsNullOrWhiteSpace(fullPath))
+            {
+                return null;
+            }
+
+            string path = fullPath.Trim();
+            ModelDoc2? doc = swApp.GetOpenDocumentByName(path) as ModelDoc2;
+            if (doc != null && PathsEqual(doc.GetPathName(), path))
+            {
+                return doc;
+            }
+
+            string fileName = Path.GetFileName(path);
+            if (!string.IsNullOrEmpty(fileName))
+            {
+                doc = swApp.GetOpenDocumentByName(fileName) as ModelDoc2;
+                if (doc != null && PathsEqual(doc.GetPathName(), path))
+                {
+                    return doc;
+                }
+            }
+
+            return null;
+        }
+
+        private static bool PathsEqual(string? a, string? b)
+        {
+            if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
+            {
+                return false;
+            }
+
+            try
+            {
+                return string.Equals(
+                    Path.GetFullPath(a.Trim()),
+                    Path.GetFullPath(b.Trim()),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        /// <summary>
         /// 查询当前解析到的零件在 BOM 逻辑下的「类别」（与 <c>asm2bom</c> 表列一致），并附带拓扑库用户「零件类别」标注（若有）。活动文档为零件时直接用该零件；装配体中须在选中目标上的对象。
         /// </summary>
         private BridgeResponse QueryCurrentPartCategoryTypeBridge()
@@ -2749,6 +2955,8 @@ namespace SolidWorksAddinStudy
                     return GetActiveDocumentPathBridge();
                 case "open_document":
                     return OpenDocumentBridge(request);
+                case "close_documents":
+                    return CloseDocumentsBridge(request);
                 case "query_current_part_category_type":
                     return QueryCurrentPartCategoryTypeBridge();
                 case "set_bound_assembly":
@@ -2908,6 +3116,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "open_document", StringComparison.OrdinalIgnoreCase))
             {
                 return OpenDocumentBridge(request);
+            }
+
+            if (string.Equals(actionName, "close_documents", StringComparison.OrdinalIgnoreCase))
+            {
+                return CloseDocumentsBridge(request);
             }
 
             if (string.Equals(actionName, "set_bound_assembly", StringComparison.OrdinalIgnoreCase))
