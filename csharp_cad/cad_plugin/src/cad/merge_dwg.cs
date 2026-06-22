@@ -14,7 +14,7 @@ namespace cad_tools
         /// <param name="x">插入点 X 坐标</param>
         /// <param name="y">插入点 Y 坐标</param>
         /// <returns>返回 [maxX, maxY]，失败返回 null</returns>
-        static public double[]? run(string sourcePath, double x, double y, bool isDim)
+        static public double[]? run(string sourcePath, double x, double y, bool isDim, AcadDocument? targetDoc = null)
         {
             if (sourcePath.Contains(".dwl2") || sourcePath.Contains(".dwl"))
             {
@@ -28,7 +28,11 @@ namespace cad_tools
                 return null;
             }
 
-            AcadDocument? acadDoc = acadApp.ActiveDocument;
+            AcadDocument? acadDoc = targetDoc ?? draw_divider.GetMergeCanvas(acadApp);
+            if (acadDoc == null)
+            {
+                acadDoc = draw_divider.EnsureMergeCanvas(acadApp);
+            }
             if (acadDoc == null)
             {
                 Console.WriteLine("错误：没有活动的 AutoCAD 文档。");

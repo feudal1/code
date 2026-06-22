@@ -2,6 +2,7 @@ using Autodesk.AutoCAD.Interop;
 using Autodesk.AutoCAD.Interop.Common;
 using System;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 using System.Threading;
 
@@ -9,6 +10,146 @@ namespace cad_tools
 {
     public class draw_divider
     {
+        private const string MergeLabelStyleName = "MergeDwgLabel";
+        private static AcadDocument? _mergeCanvasDoc;
+
+        /// <summary>
+        /// 合并流程始终在空白新图上绘制，避免附着到用户已打开的图纸导致 Bind/SaveAs 失败。
+        /// </summary>
+        internal static AcadDocument? EnsureMergeCanvas(AcadApplication acadApp)
+        {
+            _mergeCanvasDoc = null;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    _mergeCanvasDoc = acadApp.Documents.Add("");
+                    try
+                    {
+                        _mergeCanvasDoc.Activate();
+                    }
+                    catch
+                    {
+                        // 部分环境下 Activate 可能失败，但新建文档仍可用
+                    }
+                    return _mergeCanvasDoc;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"创建合并用新文档失败（尝试 {attempt + 1}/3）：{ex.Message}");
+                    if (attempt < 2)
+                    {
+                        Thread.Sleep(300);
+                    }
+                }
+            }
+
+            Console.WriteLine("警告：无法创建合并用新文档，将回退到活动文档（文件夹标签可能乱码）。");
+            _mergeCanvasDoc = acadApp.ActiveDocument;
+            return _mergeCanvasDoc;
+        }
+
+        internal static AcadDocument? GetMergeCanvas(AcadApplication acadApp)
+        {
+            if (_mergeCanvasDoc != null)
+            {
+                try
+                {
+                    _ = _mergeCanvasDoc.Name;
+                    return _mergeCanvasDoc;
+                }
+                catch
+                {
+                    _mergeCanvasDoc = null;
+                }
+            }
+
+            return acadApp.ActiveDocument;
+        }
+
+        /// <summary>另存合并结果后关闭临时合并画布，避免钣金流程在 CAD 中残留空白图。</summary>
+        private static void CloseMergeCanvas()
+        {
+            if (_mergeCanvasDoc == null)
+            {
+                return;
+            }
+
+            try
+            {
+                _mergeCanvasDoc.Close(false);
+                Console.WriteLine("已关闭合并用临时 CAD 文档。");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"关闭合并用文档失败：{ex.Message}");
+            }
+            finally
+            {
+                _mergeCanvasDoc = null;
+            }
+        }
+
+        /// <summary>
+        /// 为合并图文件夹标签准备可显示中文的文字样式（钣金流程经桥 Idle 执行时默认 Standard 常为纯 SHX）。
+        /// </summary>
+        private static void EnsureMergeLabelTextStyle(AcadDocument doc)
+        {
+            AcadTextStyles styles = doc.TextStyles;
+            AcadTextStyle style;
+            try
+            {
+                style = styles.Item(MergeLabelStyleName);
+            }
+            catch
+            {
+                style = styles.Add(MergeLabelStyleName);
+            }
+
+            try
+            {
+                // charset 134 = 简体中文；TrueType 宋体在多数中文 AutoCAD 环境可用
+                style.SetFont("SimSun", false, false, 134, 0);
+            }
+            catch
+            {
+                try
+                {
+                    style.SetFont("SimHei", false, false, 134, 0);
+                }
+                catch
+                {
+                    try
+                    {
+                        style.fontFile = "gbcbig.shx";
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"设置合并标签中文字体失败：{ex.Message}");
+                    }
+                }
+            }
+        }
+
+        static private bool ShouldSkipDwgFile(string dwgPath, string? excludeDwgPath)
+        {
+            if (string.IsNullOrWhiteSpace(excludeDwgPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                return string.Equals(
+                    Path.GetFullPath(dwgPath),
+                    Path.GetFullPath(excludeDwgPath.Trim()),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         /// <summary>
         /// 在指定位置写入文字
@@ -24,30 +165,28 @@ namespace cad_tools
                 Console.WriteLine("错误：无法连接到 AutoCAD 应用程序。");
                 return;
             }
-            
-            // 确保有活动文档
-            if (acadApp.ActiveDocument == null)
+
+            AcadDocument? doc = GetMergeCanvas(acadApp);
+            if (doc == null)
             {
-                Console.WriteLine("警告：当前没有活动的 AutoCAD 文档，尝试创建新文档...");
-                try
+                Console.WriteLine("警告：当前没有合并用 AutoCAD 文档，尝试创建新文档...");
+                doc = EnsureMergeCanvas(acadApp);
+                if (doc == null)
                 {
-                    // 如果没有活动文档，创建一个新文档
-                    acadApp.Documents.Add("");
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"创建新文档失败：{ex.Message}");
+                    Console.WriteLine("创建新文档失败。");
                     return;
                 }
             }
 
             try
             {
-                var textEntity = acadApp.ActiveDocument.ModelSpace.AddText(
+                EnsureMergeLabelTextStyle(doc);
+                var textEntity = doc.ModelSpace.AddText(
                     text,
                     insertionPoint,
                     height
                 );
+                textEntity.StyleName = MergeLabelStyleName;
                 textEntity.Alignment = AcAlignment.acAlignmentLeft;
             }
             catch (Exception ex)
@@ -74,7 +213,8 @@ namespace cad_tools
             double partSpacing,
             double folderSpacing,
             double textHeight,
-            double textOffsetY)
+            double textOffsetY,
+            string? excludeDwgPath = null)
         {
             AcadApplication? acadApp = CadConnect.GetOrCreateInstance();
             if (acadApp == null)
@@ -82,18 +222,15 @@ namespace cad_tools
                 Console.WriteLine($"错误：无法获取 AutoCAD 实例，跳过文件夹 {folderPath}");
                 return new double[] { currentX, currentY };
             }
-            
-            // 确保有活动文档
-            if (acadApp.ActiveDocument == null)
+
+            AcadDocument? mergeDoc = GetMergeCanvas(acadApp);
+            if (mergeDoc == null)
             {
-                Console.WriteLine($"警告：当前没有活动的 AutoCAD 文档，尝试创建新文档...");
-                try
+                Console.WriteLine($"警告：当前没有合并用 AutoCAD 文档，尝试创建新文档...");
+                mergeDoc = EnsureMergeCanvas(acadApp);
+                if (mergeDoc == null)
                 {
-                    acadApp.Documents.Add("");
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"创建新文档失败：{ex.Message}，跳过文件夹 {folderPath}");
+                    Console.WriteLine($"创建新文档失败，跳过文件夹 {folderPath}");
                     return new double[] { currentX, currentY };
                 }
             }
@@ -116,7 +253,8 @@ namespace cad_tools
                     partSpacing,
                     folderSpacing,
                     textHeight,
-                    textOffsetY);
+                    textOffsetY,
+                    excludeDwgPath);
                 
                 if (result[0] > folderCurrentMaxX)
                 {
@@ -132,7 +270,9 @@ namespace cad_tools
             }
             
             // 1. 先处理当前文件夹中的 DWG 文件（Y 方向排列）
-            var dwgFiles = Directory.GetFiles(folderPath, "*.dwg");
+            var dwgFiles = Directory.GetFiles(folderPath, "*.dwg")
+                .Where(f => !ShouldSkipDwgFile(f, excludeDwgPath))
+                .ToArray();
             if (dwgFiles.Length > 0)
             {
                 Console.WriteLine($"\n处理文件夹：{Path.GetFileName(folderPath)} 中的 {dwgFiles.Length} 个 DWG 文件");
@@ -143,7 +283,7 @@ namespace cad_tools
                 foreach (var dwgFile in dwgFiles)
                 {
                     Console.WriteLine($"  插入文件：{Path.GetFileName(dwgFile)}, 位置=({currentX:F2}, {dwgCurrentY:F2})");
-                    var maxPoint = merge_dwg.run(dwgFile, currentX, dwgCurrentY, true);
+                    var maxPoint = merge_dwg.run(dwgFile, currentX, dwgCurrentY, true, mergeDoc);
                     
                     if (maxPoint != null)
                     {
@@ -236,6 +376,17 @@ namespace cad_tools
             
             Console.WriteLine($"\n开始处理文件夹：{selectedFolder}");
             Console.WriteLine($"参数设置：零件间距={partSpacing}, 文件夹间距={folderSpacing}, 文字高度={textHeight}");
+
+            AcadApplication? acadApp = CadConnect.GetOrCreateInstance();
+            if (acadApp == null)
+            {
+                throw new InvalidOperationException("无法连接 AutoCAD，mergedwg 中止。");
+            }
+
+            if (EnsureMergeCanvas(acadApp) == null)
+            {
+                throw new InvalidOperationException("无法创建合并用空白 AutoCAD 文档。");
+            }
             
             var result = process_folder_recursive(
                 selectedFolder,
@@ -243,7 +394,8 @@ namespace cad_tools
                 partSpacing,
                 folderSpacing,
                 textHeight,
-                textOffsetY);
+                textOffsetY,
+                outputPath);
             
             Console.WriteLine($"\n所有处理完成！总占用区域：X(0 到 {result[0]:F2}), Y(0 到 {result[1]:F2})");
 
@@ -259,15 +411,15 @@ namespace cad_tools
                 Directory.CreateDirectory(targetDir);
             }
 
-            AcadApplication? acadApp = CadConnect.GetOrCreateInstance();
-            AcadDocument? acadDoc = acadApp?.ActiveDocument;
+            AcadDocument? acadDoc = GetMergeCanvas(acadApp) ?? acadApp.ActiveDocument;
             if (acadDoc == null)
             {
                 throw new InvalidOperationException("合并完成但无活动 AutoCAD 文档，无法另存为 DWG。");
             }
 
-            acadDoc.SaveAs(targetPath, AcSaveAsType.ac2000_dwg);
+            acadDoc.SaveAs(targetPath, AcSaveAsType.ac2018_dwg);
             Console.WriteLine($"已另存合并 DWG: {targetPath}");
+            CloseMergeCanvas();
             return targetPath;
         }
 
