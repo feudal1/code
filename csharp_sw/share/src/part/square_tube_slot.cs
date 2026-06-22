@@ -1,0 +1,2549 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+
+namespace tools
+{
+    public static class square_tube_slot
+    {
+        readonly struct SlotLineSeg
+        {
+            public SlotLineSeg(double[] p0, double[] p1)
+            {
+                P0 = p0;
+                P1 = p1;
+            }
+
+            public double[] P0 { get; }
+            public double[] P1 { get; }
+        }
+
+	private sealed class BodyPick
+	{
+		public ModelDoc2 PartDoc { get; }
+
+		public Body2 Body { get; }
+
+		public Component2? Component { get; }
+
+		public BodyPick(ModelDoc2 partDoc, Body2 body, Component2? component)
+		{
+			PartDoc = partDoc;
+			Body = body;
+			Component = component;
+		}
+	}
+
+	private sealed class MatingPair
+	{
+		public BodyPick Host { get; }
+
+		public BodyPick Tool { get; }
+
+		public Face2 HostFace { get; }
+
+		public Face2 ToolFace { get; }
+
+		public double OverlapAreaMm2 { get; }
+
+		public MatingPair(BodyPick host, BodyPick tool, Face2 hostFace, Face2 toolFace, double overlapAreaMm2)
+		{
+			Host = host;
+			Tool = tool;
+			HostFace = hostFace;
+			ToolFace = toolFace;
+			OverlapAreaMm2 = overlapAreaMm2;
+		}
+	}
+
+	private sealed class CoplanarFaceEntry
+	{
+		public BodyPick Pick { get; }
+
+		public Face2 Face { get; }
+
+		public double AreaMm2 { get; }
+
+		public double[] PlanePointAsm { get; }
+
+		public double[] NormalAsm { get; }
+
+		public CoplanarFaceEntry(BodyPick pick, Face2 face, double areaMm2, double[] planePointAsm, double[] normalAsm)
+		{
+			Pick = pick;
+			Face = face;
+			AreaMm2 = areaMm2;
+			PlanePointAsm = planePointAsm;
+			NormalAsm = normalAsm;
+		}
+	}
+
+	private const string LogPrefix = "[square_tube_slot]";
+
+	private const double PlaneParallelDot = 0.985;
+
+	private const double ExteriorPlaneDistanceTolM = 0.0005;
+
+	private const double ExteriorNormalAlignMin = 0.2;
+
+	private const double HostBoundsMarginMm = 3.0;
+
+	private const double MinOverlapAreaMm2 = 20.0;
+
+	private const double MinNoiseFaceAreaMm2 = 5.0;
+
+	private const double MinSideFaceAreaMm2 = 500.0;
+
+	private const double MaxEndFaceAreaMm2 = 600.0;
+
+	private const double MinInsertEndFaceAreaMm2 = 100.0;
+
+	private const double SlotPatchFaceAreaNominalMm2 = 75.0;
+
+	private const double SlotPatchFaceAreaMinMm2 = 45.0;
+
+	private const double SlotPatchFaceAreaMaxMm2 = 110.0;
+
+	private const double SlotConnectorLengthMm = 10.0;
+
+	private const double SlotThicknessInwardExtraMm = 1.0;
+
+	private const double SlotConnectorOutwardExpandMm = 1.0;
+
+	private const double MacroDraftRad = 0.01745329251994;
+
+	private const int SketchCreateLineMmDecimalPlaces = 4;
+
+	private static bool? SlotSketchCreateLineUsesMeters;
+
+	private static bool SlotSketchCreateLineAddToDb;
+
+	private static string LogFileHint => PathHint(Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData), "SolidWorksAddinStudy", "plugin_runtime_log.txt"));
+
+	private static double SlotCutThickMm(double thicknessMm)
+	{
+		return thicknessMm + 1.0;
+	}
+
+	private static double SlotCutSpanMm()
+	{
+		return 12.0;
+	}
+
+	private static string PathHint(string path)
+	{
+		return path;
+	}
+
+	public static bool run(ISldWorks swApp, ModelDoc2 activeDoc)
+	{
+		Log("======== 方管插槽开始 ======== 日志文件: " + LogFileHint);
+		if (swApp == null || activeDoc == null)
+		{
+			Log("中止：swApp 或 activeDoc 为空");
+			return false;
+		}
+		int type = activeDoc.GetType();
+		if (type != 1 && type != 2)
+		{
+			swApp.SendMsgToUser("请在零件或装配体中使用「方管插槽」。");
+			return false;
+		}
+		Log("活动文档: " + activeDoc.GetTitle() + " (" + ((type == 1) ? "零件" : "装配体") + ")");
+		if (!TryParseTwoBodySelections(swApp, activeDoc, out BodyPick pickA, out BodyPick pickB, out string error))
+		{
+			Log("选区解析失败: " + error);
+			swApp.SendMsgToUser(error ?? "请选中两个实体。");
+			return false;
+		}
+		Log("实体A: " + DescribePick(pickA));
+		Log("实体B: " + DescribePick(pickB));
+		MathUtility math = (MathUtility)swApp.GetMathUtility();
+		if (!TryFindBestMatingPair(math, pickA, pickB, out MatingPair mating, out string error2))
+		{
+			Log("结合面失败: " + error2);
+			swApp.SendMsgToUser(error2 + "\n\n诊断详情见:\n" + LogFileHint);
+			return false;
+		}
+		Log($"结合面重叠≈{mating.OverlapAreaMm2:F1} mm²；宿主={mating.Host.PartDoc.GetTitle()} 工具={mating.Tool.PartDoc.GetTitle()}");
+		if (!TryResolveHostPartFace(swApp, mating, out ModelDoc2 hostPartDoc, out Face2 hostPartFace, out string error3))
+		{
+			swApp.SendMsgToUser(error3 ?? "无法解析宿主零件面。");
+			return false;
+		}
+		if (!TryGetWallThicknessMm(hostPartDoc, hostPartFace, mating.Host, out double thicknessMm, out string error4))
+		{
+			swApp.SendMsgToUser(error4 ?? "无法取得壁厚。");
+			return false;
+		}
+		if (!TryCreateSlotCut(swApp, math, hostPartDoc, hostPartFace, mating, thicknessMm, out string error5))
+		{
+			swApp.SendMsgToUser(error5 ?? "切除插槽失败。");
+			return false;
+		}
+		Log($"方管插槽完成: {hostPartDoc.GetTitle()} 深 {thicknessMm:F2} mm");
+		return true;
+	}
+
+	private static bool TryParseTwoBodySelections(ISldWorks swApp, ModelDoc2 activeDoc, out BodyPick? pickA, out BodyPick? pickB, out string? error)
+	{
+		pickA = null;
+		pickB = null;
+		error = null;
+		SelectionMgr selectionMgr = (SelectionMgr)activeDoc.SelectionManager;
+		int selectedObjectCount = selectionMgr.GetSelectedObjectCount2(-1);
+		if (selectedObjectCount < 2)
+		{
+			error = "请先选中两个实体（Ctrl+点击第二个实体）。";
+			return false;
+		}
+		List<BodyPick> list = new List<BodyPick>();
+		HashSet<int> hashSet = new HashSet<int>();
+		Log($"选区对象数={selectedObjectCount}");
+		for (int i = 1; i <= selectedObjectCount; i++)
+		{
+			int selectedObjectType = selectionMgr.GetSelectedObjectType3(i, -1);
+			Body2 body = null;
+			switch (selectedObjectType)
+			{
+			case 76:
+				body = selectionMgr.GetSelectedObject6(i, -1) as Body2;
+				break;
+			case 2:
+				body = (selectionMgr.GetSelectedObject6(i, -1) as Face2)?.GetBody() as Body2;
+				break;
+			default:
+				Log($"  忽略选区#{i} 类型={selectedObjectType}");
+				break;
+			}
+			if (body == null)
+			{
+				continue;
+			}
+			int hashCode = body.GetHashCode();
+			if (hashSet.Add(hashCode))
+			{
+				Component2 selectedObjectsComponent = selectionMgr.GetSelectedObjectsComponent3(i, -1);
+				ModelDoc2 modelDoc = ResolvePartDoc(swApp, activeDoc, selectedObjectsComponent);
+				if (modelDoc == null)
+				{
+					error = "无法解析所选实体所属的零件文档。";
+					return false;
+				}
+				list.Add(new BodyPick(modelDoc, body, selectedObjectsComponent));
+			}
+		}
+		if (list.Count < 2)
+		{
+			error = ((list.Count == 0) ? "未识别到实体；请直接选中两个实体（实体列表中的「实体」），不要只选组件。" : $"只识别到 {list.Count} 个实体，需要两个不同实体。");
+			Log(error);
+			return false;
+		}
+		pickA = list[0];
+		pickB = list[1];
+		return true;
+	}
+
+	private static ModelDoc2? ResolvePartDoc(ISldWorks swApp, ModelDoc2 activeDoc, Component2? comp)
+	{
+		if (activeDoc.GetType() == 1)
+		{
+			return activeDoc;
+		}
+		if (comp == null)
+		{
+			return null;
+		}
+		if (comp.GetModelDoc2() is ModelDoc2 result)
+		{
+			return result;
+		}
+		string text = comp.GetPathName() ?? "";
+		if (string.IsNullOrEmpty(text))
+		{
+			return null;
+		}
+		try
+		{
+			int Errors = 0;
+			int Warnings = 0;
+			return swApp.OpenDoc6(text, 1, 1, "", ref Errors, ref Warnings);
+		}
+		catch (Exception ex)
+		{
+			Log("OpenDoc6 失败: " + ex.Message);
+			return null;
+		}
+	}
+
+	private static bool TryFindBestMatingPair(MathUtility math, BodyPick pickA, BodyPick pickB, out MatingPair? mating, out string? error)
+	{
+		mating = null;
+		error = null;
+		List<CoplanarFaceEntry> list = new List<CoplanarFaceEntry>();
+		List<CoplanarFaceEntry> list2 = new List<CoplanarFaceEntry>();
+		int num = CollectPlanarFaceEntries(math, pickA, list);
+		int num2 = CollectPlanarFaceEntries(math, pickB, list2);
+		Log($"扫描候选面：A={list.Count} B={list2.Count}（忽略 A={num} B={num2}）");
+		LogFaceInventory("A", list);
+		LogFaceInventory("B", list2);
+		if (TryFindCoplanarMatingPair(math, list, list2, pickA, pickB, out MatingPair mating2, out string rejectReason))
+		{
+			Log($"共面配对：宿主侧≈{mating2.HostFace.GetArea() * 1000000.0:F0}mm² 插入端≈{mating2.ToolFace.GetArea() * 1000000.0:F0}mm² 重叠≈{mating2.OverlapAreaMm2:F1}mm²");
+			mating = mating2;
+			return true;
+		}
+		if (!string.IsNullOrEmpty(rejectReason))
+		{
+			Log("共面配对失败: " + rejectReason);
+		}
+		error = ((!string.IsNullOrEmpty(rejectReason)) ? "未识别到共面贴合的「宿主侧面 + 插入端面」；请确认两管已贴合并重新选择。" : "两实体未找到共面结合区域；请确认方管已贴合并重新选择。");
+		return false;
+	}
+
+	private static int CollectPlanarFaceEntries(MathUtility math, BodyPick pick, List<CoplanarFaceEntry> entries)
+	{
+		int num = 0;
+		List<Face2> list = new List<Face2>();
+		foreach (Face2 face in EnumerateBodyFaces(pick.Body))
+		{
+			if (!list.Any((Face2 f) => ComObjectIdentityEquals(f, face)) && TryGetFacePlaneAnchor(face, out double[] normal, out double[] pointOnPlane))
+			{
+				double areaMm = face.GetArea() * 1000000.0;
+				if (!IsCandidatePlanarFace(pick, face, normal, pointOnPlane, areaMm))
+				{
+					num++;
+					continue;
+				}
+				list.Add(face);
+				TransformVector(math, pick, normal, out normal);
+				TransformPoint(math, pick, pointOnPlane, out pointOnPlane);
+				entries.Add(new CoplanarFaceEntry(pick, face, areaMm, pointOnPlane, normal));
+			}
+		}
+		return num;
+	}
+
+	private static bool IsCandidatePlanarFace(BodyPick pick, Face2 face, double[] normalPart, double[] planePointPart, double areaMm2)
+	{
+		if (areaMm2 < 5.0)
+		{
+			return false;
+		}
+		if (IsExteriorPlanarFace(pick, face, normalPart, planePointPart))
+		{
+			return true;
+		}
+		if (areaMm2 >= 500.0 && !IsLikelyTubeEndFace(pick, face))
+		{
+			return true;
+		}
+		return IsLikelyTubeEndFace(pick, face) && areaMm2 >= 20.0 && areaMm2 <= 600.0;
+	}
+
+	private static IEnumerable<CoplanarFaceEntry> DistinctFaceEntries(IEnumerable<CoplanarFaceEntry> source)
+	{
+		List<Face2> seen = new List<Face2>();
+		foreach (CoplanarFaceEntry entry in source)
+		{
+			if (!seen.Any((Face2 f) => ComObjectIdentityEquals(f, entry.Face)))
+			{
+				seen.Add(entry.Face);
+				yield return entry;
+			}
+		}
+	}
+
+	private static void LogFaceInventory(string tag, List<CoplanarFaceEntry> entries)
+	{
+		if (entries.Count == 0)
+		{
+			Log("  候选面" + tag + ": （无）");
+			return;
+		}
+		foreach (CoplanarFaceEntry item in from x in DistinctFaceEntries(entries)
+			orderby x.AreaMm2 descending
+			select x)
+		{
+			string text = ClassifyTubeFaceRole(item.Pick, item.Face, item.AreaMm2);
+			Log($"  候选面{tag} {text} 面积={item.AreaMm2:F1} mm² {FormatFacePlaneDiagnostic(item)}");
+		}
+	}
+
+	private static string FormatFacePlaneDiagnostic(CoplanarFaceEntry entry)
+	{
+		string dominantNormalAxisLabel = GetDominantNormalAxisLabel(entry.NormalAsm);
+		double pointCoordOnAxisMm = GetPointCoordOnAxisMm(entry.PlanePointAsm, dominantNormalAxisLabel);
+		return $"[装配] 方向={dominantNormalAxisLabel} 值={pointCoordOnAxisMm:F1}mm";
+	}
+
+	private static string GetDominantNormalAxisLabel(double[] normal)
+	{
+		double num = Math.Abs(normal[0]);
+		double num2 = Math.Abs(normal[1]);
+		double num3 = Math.Abs(normal[2]);
+		if (num2 >= num && num2 >= num3)
+		{
+			return "y";
+		}
+		if (num3 >= num && num3 >= num2)
+		{
+			return "z";
+		}
+		return "x";
+	}
+
+	private static double GetPointCoordOnAxisMm(double[] pointM, string axis)
+	{
+		if (1 == 0)
+		{
+		}
+		double result = ((axis == "y") ? (pointM[1] * 1000.0) : ((!(axis == "z")) ? (pointM[0] * 1000.0) : (pointM[2] * 1000.0)));
+		if (1 == 0)
+		{
+		}
+		return result;
+	}
+
+	private static string ClassifyTubeFaceRole(BodyPick pick, Face2 face, double areaMm2)
+	{
+		if (IsLikelyTubeInsertEndFace(pick, face, areaMm2))
+		{
+			return "端面";
+		}
+		if (IsLikelyTubeSideFace(pick, face, areaMm2))
+		{
+			return "侧面";
+		}
+		return "其它";
+	}
+
+	private static bool IsLikelyTubeSideFace(BodyPick pick, Face2 face, double areaMm2)
+	{
+		return areaMm2 >= 500.0 && !IsLikelyTubeEndFace(pick, face);
+	}
+
+	private static bool IsLikelyTubeInsertEndFace(BodyPick pick, Face2 face, double areaMm2)
+	{
+		if (!IsLikelyTubeEndFace(pick, face) || areaMm2 < 20.0 || areaMm2 > 600.0)
+		{
+			return false;
+		}
+		if (areaMm2 >= 100.0)
+		{
+			return true;
+		}
+		if (areaMm2 >= 45.0 && areaMm2 <= 110.0)
+		{
+			return true;
+		}
+		double[] normal;
+		double[] pointOnPlane;
+		return TryGetFacePlaneAnchor(face, out normal, out pointOnPlane) && IsExteriorPlanarFace(pick, face, normal, pointOnPlane);
+	}
+
+	private static bool TryFindCoplanarMatingPair(MathUtility math, List<CoplanarFaceEntry> entriesA, List<CoplanarFaceEntry> entriesB, BodyPick pickA, BodyPick pickB, out MatingPair? mating, out string? rejectReason)
+	{
+		mating = null;
+		rejectReason = null;
+		double maxGapMm = 0.5;
+		MatingPair best = null;
+		double bestScore = double.NegativeInfinity;
+		List<string> nearMisses = new List<string>();
+		TryOrientation(pickA, entriesA, pickB, entriesB, "A宿主");
+		TryOrientation(pickB, entriesB, pickA, entriesA, "B宿主");
+		if (best == null)
+		{
+			rejectReason = ((nearMisses.Count > 0) ? string.Join("; ", nearMisses.Take(6)) : "无可用候选面配对");
+			return false;
+		}
+		if (best.OverlapAreaMm2 < 20.0)
+		{
+			rejectReason = $"有效重叠 {best.OverlapAreaMm2:F1}mm² 过小";
+			return false;
+		}
+		mating = best;
+		return true;
+		void TryOrientation(BodyPick hostPick, List<CoplanarFaceEntry> hostEntries, BodyPick toolPick, List<CoplanarFaceEntry> toolEntries, string tag)
+		{
+			List<CoplanarFaceEntry> list = (from e in DistinctFaceEntries(hostEntries.Where((CoplanarFaceEntry e) => IsLikelyTubeSideFace(e.Pick, e.Face, e.AreaMm2)))
+				orderby e.AreaMm2 descending
+				select e).ToList();
+			List<CoplanarFaceEntry> list2 = (from e in DistinctFaceEntries(toolEntries.Where((CoplanarFaceEntry e) => IsLikelyTubeInsertEndFace(e.Pick, e.Face, e.AreaMm2)))
+				orderby e.AreaMm2 descending
+				select e).ToList();
+			if (list.Count == 0 || list2.Count == 0)
+			{
+				string text = ((list.Count > 0) ? string.Join(", ", from f in list.Take(4)
+					select $"{f.AreaMm2:F0}") : "-");
+				string text2 = ((list2.Count > 0) ? string.Join(", ", from f in list2.Take(4)
+					select $"{f.AreaMm2:F0}") : "-");
+				nearMisses.Add($"{tag} 侧面={list.Count}[{text}] 端面={list2.Count}[{text2}]");
+			}
+			else
+			{
+				double num = double.MaxValue;
+				string text3 = null;
+				foreach (CoplanarFaceEntry item in list2)
+				{
+					foreach (CoplanarFaceEntry item2 in list)
+					{
+						MeasureCoplanarByAsmAxis(item2, item, out string axis, out double gapMm);
+						double overlapMm;
+						bool centerInside;
+						double mateGapMm2;
+						if (!TryCoplanarSameAsmAxis(item2, item, maxGapMm, out double mateGapMm, out axis))
+						{
+							if (gapMm < num)
+							{
+								num = gapMm;
+								text3 = $"{tag} {axis}差={gapMm:F4}mm(限{maxGapMm:F4}) 侧={item2.AreaMm2:F0} {FormatFacePlaneDiagnostic(item2)} 端={item.AreaMm2:F0} {FormatFacePlaneDiagnostic(item)}";
+							}
+						}
+						else if (!TryFaceEntriesMateOnPlane(math, item2, item, out overlapMm, out centerInside, out mateGapMm2))
+						{
+							nearMisses.Add($"{tag} 共面但投影失败 侧={item2.AreaMm2:F0} 端={item.AreaMm2:F0} 面距={mateGapMm:F2}mm");
+						}
+						else if (!centerInside && overlapMm < 20.0)
+						{
+							nearMisses.Add($"{tag} 重叠={overlapMm:F1}mm² 侧={item2.AreaMm2:F0} 端={item.AreaMm2:F0} 面距={mateGapMm:F2}mm");
+						}
+						else
+						{
+							double num2 = item2.AreaMm2 + overlapMm * 10.0 + 500000.0 - mateGapMm * 100.0;
+							if (num2 > bestScore)
+							{
+								bestScore = num2;
+								best = new MatingPair(item2.Pick, item.Pick, item2.Face, item.Face, Math.Max(overlapMm, item.AreaMm2));
+							}
+						}
+					}
+				}
+				if (text3 != null)
+				{
+					nearMisses.Add(text3);
+				}
+			}
+		}
+	}
+
+	private static void MeasureCoplanarByAsmAxis(CoplanarFaceEntry side, CoplanarFaceEntry end, out string axis, out double gapMm)
+	{
+		axis = GetDominantNormalAxisLabel(side.NormalAsm);
+		string dominantNormalAxisLabel = GetDominantNormalAxisLabel(end.NormalAsm);
+		if (axis != dominantNormalAxisLabel)
+		{
+			gapMm = double.MaxValue;
+			return;
+		}
+		double pointCoordOnAxisMm = GetPointCoordOnAxisMm(side.PlanePointAsm, axis);
+		double pointCoordOnAxisMm2 = GetPointCoordOnAxisMm(end.PlanePointAsm, axis);
+		gapMm = Math.Abs(pointCoordOnAxisMm - pointCoordOnAxisMm2);
+	}
+
+	private static bool TryCoplanarSameAsmAxis(CoplanarFaceEntry side, CoplanarFaceEntry end, double maxGapMm, out double mateGapMm, out string axis)
+	{
+		mateGapMm = double.MaxValue;
+		axis = GetDominantNormalAxisLabel(side.NormalAsm);
+		if (Math.Abs(Dot3(side.NormalAsm, end.NormalAsm)) < 0.985)
+		{
+			return false;
+		}
+		MeasureCoplanarByAsmAxis(side, end, out axis, out mateGapMm);
+		if (mateGapMm >= 8.988465674311579E+307)
+		{
+			return false;
+		}
+		return mateGapMm <= maxGapMm + 1E-06;
+	}
+
+	private static bool IsExteriorPlanarFace(BodyPick pick, Face2 face, double[] normalPart, double[] pointOnPlanePart)
+	{
+		if (!(pick.Body.GetBodyBox() is double[] array) || array.Length < 6)
+		{
+			return true;
+		}
+		double num = (array[0] + array[3]) * 0.5;
+		double num2 = (array[1] + array[4]) * 0.5;
+		double num3 = (array[2] + array[5]) * 0.5;
+		double num4 = pointOnPlanePart[0] - num;
+		double num5 = pointOnPlanePart[1] - num2;
+		double num6 = pointOnPlanePart[2] - num3;
+		double num7 = Math.Sqrt(num4 * num4 + num5 * num5 + num6 * num6);
+		if (num7 < 1E-09)
+		{
+			return true;
+		}
+		double num8 = (normalPart[0] * num4 + normalPart[1] * num5 + normalPart[2] * num6) / num7;
+		return num8 > 0.2;
+	}
+
+	private static bool TryFaceEntriesMateOnPlane(MathUtility math, CoplanarFaceEntry hostSide, CoplanarFaceEntry toolInsert, out double overlapMm2, out bool centerInside, out double mateGapMm, double maxMateGapMm = -1.0)
+	{
+		if (maxMateGapMm < 0.0)
+		{
+			maxMateGapMm = 0.5;
+		}
+		overlapMm2 = 0.0;
+		centerInside = false;
+		mateGapMm = double.MaxValue;
+		double[] planePointAsm = hostSide.PlanePointAsm;
+		double[] normalAsm = hostSide.NormalAsm;
+		string dominantNormalAxisLabel = GetDominantNormalAxisLabel(normalAsm);
+		mateGapMm = Math.Abs(GetPointCoordOnAxisMm(toolInsert.PlanePointAsm, dominantNormalAxisLabel) - GetPointCoordOnAxisMm(planePointAsm, dominantNormalAxisLabel));
+		if (mateGapMm > maxMateGapMm + 1E-06)
+		{
+			return false;
+		}
+		if (!TryProjectFaceBoundsMmOnPlane(math, hostSide, planePointAsm, normalAsm, out var minU, out var maxU, out var minV, out var maxV))
+		{
+			return false;
+		}
+		minU -= 3.0;
+		maxU += 3.0;
+		minV -= 3.0;
+		maxV += 3.0;
+		if (!TryProjectFaceBoundsMmOnPlane(math, toolInsert, planePointAsm, normalAsm, out var minU2, out var maxU2, out var minV2, out var maxV2))
+		{
+			return false;
+		}
+		double num = 0.5 * (minU2 + maxU2);
+		double num2 = 0.5 * (minV2 + maxV2);
+		centerInside = num >= minU && num <= maxU && num2 >= minV && num2 <= maxV;
+		double num3 = Math.Max(minU, minU2);
+		double num4 = Math.Min(maxU, maxU2);
+		double num5 = Math.Max(minV, minV2);
+		double num6 = Math.Min(maxV, maxV2);
+		if (num4 > num3 && num6 > num5)
+		{
+			overlapMm2 = (num4 - num3) * (num6 - num5);
+		}
+		return centerInside || overlapMm2 > 0.0;
+	}
+
+	private static bool TryProjectFaceBoundsMmOnPlane(MathUtility math, CoplanarFaceEntry entry, double[] planeOrigin, double[] planeNormal, out double minU, out double maxU, out double minV, out double maxV)
+	{
+		return TryProjectFaceBoundsMm(math, entry.Pick, entry.Face, planeOrigin, planeNormal, out minU, out maxU, out minV, out maxV);
+	}
+
+	private static string DescribePick(BodyPick pick)
+	{
+		string text = pick.PartDoc.GetTitle() ?? "?";
+		string text2 = pick.Component?.Name2 ?? "(同零件/无组件)";
+		string text3 = "";
+		try
+		{
+			text3 = pick.Body.Name ?? "";
+		}
+		catch
+		{
+		}
+		return "零件=" + text + " 组件=" + text2 + " 实体=" + text3;
+	}
+
+	private static bool TryResolveHostPartFace(ISldWorks swApp, MatingPair mating, out ModelDoc2 hostPartDoc, out Face2 hostPartFace, out string? error)
+	{
+		hostPartFace = mating.HostFace;
+		error = null;
+		hostPartDoc = mating.Host.PartDoc;
+		Component2 component = mating.Host.Component;
+		if (component != null && component.GetModelDoc2() is ModelDoc2 modelDoc)
+		{
+			hostPartDoc = modelDoc;
+		}
+		try
+		{
+			hostPartDoc.Visible = true;
+		}
+		catch
+		{
+		}
+		int Errors = 0;
+		swApp.ActivateDoc3(hostPartDoc.GetTitle(), UseUserPreferences: true, 1, ref Errors);
+		hostPartDoc = ResolveSketchTargetDoc(swApp, hostPartDoc);
+		Face2 face = null;
+		if (component != null)
+		{
+			try
+			{
+				object corresponding = component.GetCorresponding((Entity)mating.HostFace);
+				if (corresponding is Face2 face2)
+				{
+					face = face2;
+				}
+			}
+			catch (Exception ex)
+			{
+				Log("GetCorresponding 宿主面: " + ex.Message);
+			}
+		}
+		else
+		{
+			face = mating.HostFace;
+		}
+		if (face == null)
+		{
+			error = "无法映射宿主结合面到零件文档。";
+			return false;
+		}
+		if (!TryRefreshFaceInPartDoc(hostPartDoc, component, mating.Host.Body, face, out hostPartFace))
+		{
+			hostPartFace = face;
+			Log("宿主面：零件体内未匹配到同拓扑面，沿用 GetCorresponding 返回的 Face2");
+		}
+		else
+		{
+			Log("宿主面：已在零件体内刷新 Face2（与 GetCorresponding 同一拓扑）");
+		}
+		return true;
+	}
+
+	private static IEnumerable<Body2> EnumeratePartSolidBodies(ModelDoc2 partDoc)
+	{
+		List<Body2> list = new List<Body2>();
+		if (partDoc.GetType() != 1)
+		{
+			return list;
+		}
+		try
+		{
+			if (((PartDoc)partDoc).GetBodies2(0, BVisibleOnly: true) is object[] array)
+			{
+				object[] array2 = array;
+				foreach (object obj in array2)
+				{
+					if (obj is Body2 item)
+					{
+						list.Add(item);
+					}
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Log("EnumeratePartSolidBodies: " + ex.Message);
+		}
+		return list;
+	}
+
+	private static Body2? TryGetCorrespondingPartBody(Component2? comp, Body2 asmBody)
+	{
+		if (comp == null)
+		{
+			return null;
+		}
+		try
+		{
+			return comp.GetCorresponding((Entity)asmBody) as Body2;
+		}
+		catch (Exception ex)
+		{
+			Log("GetCorresponding 宿主实体: " + ex.Message);
+			return null;
+		}
+	}
+
+	private static bool TryRefreshFaceInPartDoc(ModelDoc2 partDoc, Component2? comp, Body2 asmBody, Face2 hintFace, out Face2 refreshed)
+	{
+		refreshed = hintFace;
+		List<Body2> list = new List<Body2>();
+		Body2 body = TryGetCorrespondingPartBody(comp, asmBody);
+		if (body != null)
+		{
+			list.Add(body);
+		}
+		else
+		{
+			list.AddRange(EnumeratePartSolidBodies(partDoc));
+		}
+		foreach (Body2 item in list)
+		{
+			foreach (Face2 item2 in EnumerateBodyFaces(item))
+			{
+				if (ComObjectIdentityEquals(item2, hintFace))
+				{
+					refreshed = item2;
+					return true;
+				}
+			}
+		}
+		if (!TryGetPlanarUnitNormal(hintFace, out double[] n) || !TryGetFaceCenter(hintFace, out double[] c))
+		{
+			return false;
+		}
+		double area = hintFace.GetArea();
+		Face2 face = null;
+		double num = double.MaxValue;
+		foreach (Body2 item3 in list)
+		{
+			foreach (Face2 item4 in EnumerateBodyFaces(item3))
+			{
+				if (!TryGetPlanarUnitNormal(item4, out double[] n2))
+				{
+					continue;
+				}
+				double num2 = Math.Abs(n2[0] * n[0] + n2[1] * n[1] + n2[2] * n[2]);
+				if (!(num2 < 0.99) && TryGetFaceCenter(item4, out double[] c2) && !(Math.Abs(SignedPlaneDistance(c2, c, n)) > 0.0001))
+				{
+					double num3 = Math.Abs(item4.GetArea() - area);
+					if (num3 < num)
+					{
+						num = num3;
+						face = item4;
+					}
+				}
+			}
+		}
+		if (face == null)
+		{
+			return false;
+		}
+		refreshed = face;
+		return true;
+	}
+
+	private static bool TryGetWallThicknessMm(ModelDoc2 hostPartDoc, Face2 hostPartFace, BodyPick host, out double thicknessMm, out string? error)
+	{
+		thicknessMm = 0.0;
+		error = null;
+		if (TryParseThicknessFromPartName(hostPartDoc.GetTitle(), out thicknessMm))
+		{
+			Log($"壁厚={thicknessMm:F2} mm（来源=零件名）");
+			return true;
+		}
+		thicknessMm = get_thickness.run(hostPartDoc);
+		if (thicknessMm > 0.1)
+		{
+			Log($"壁厚={thicknessMm:F2} mm（来源=属性/钣金）");
+			return true;
+		}
+		Body2 body = TryFindPartBodyForFace(hostPartDoc, host.Component, host.Body, hostPartFace);
+		if (body != null && TryGetWallThicknessFromParallelFaces(body, hostPartFace, out thicknessMm))
+		{
+			Log($"壁厚={thicknessMm:F2} mm（来源=平行内侧面）");
+			return true;
+		}
+		error = "无法确定壁厚：请检查切割清单/自定义属性「厚度」，或零件名含「40x40x2」类规格。";
+		return false;
+	}
+
+	private static Body2? TryFindPartBodyForFace(ModelDoc2 partDoc, Component2? comp, Body2 asmBody, Face2 partFace)
+	{
+		Body2 body = TryGetCorrespondingPartBody(comp, asmBody);
+		if (body != null)
+		{
+			return body;
+		}
+		foreach (Body2 item in EnumeratePartSolidBodies(partDoc))
+		{
+			foreach (Face2 item2 in EnumerateBodyFaces(item))
+			{
+				if (ComObjectIdentityEquals(item2, partFace))
+				{
+					return item;
+				}
+			}
+		}
+		return EnumeratePartSolidBodies(partDoc).FirstOrDefault();
+	}
+
+	private static bool TryGetWallThicknessFromParallelFaces(Body2 body, Face2 outerFace, out double thicknessMm)
+	{
+		thicknessMm = 0.0;
+		if (!TryGetPlanarUnitNormal(outerFace, out double[] n))
+		{
+			return false;
+		}
+		if (!TryGetFaceCenter(outerFace, out double[] c))
+		{
+			return false;
+		}
+		double num = double.MaxValue;
+		foreach (Face2 item in EnumerateBodyFaces(body))
+		{
+			if (ComObjectIdentityEquals(item, outerFace) || !TryGetPlanarUnitNormal(item, out double[] n2))
+			{
+				continue;
+			}
+			double num2 = n[0] * n2[0] + n[1] * n2[1] + n[2] * n2[2];
+			if (!(num2 > -0.95) && TryGetFaceCenter(item, out double[] c2))
+			{
+				double num3 = Math.Abs(SignedPlaneDistance(c2, c, n));
+				if (num3 > 0.0005 && num3 < 0.02 && num3 < num)
+				{
+					num = num3;
+				}
+			}
+		}
+		if (num < double.MaxValue)
+		{
+			thicknessMm = Math.Round(num * 1000.0, 2);
+			return thicknessMm > 0.1;
+		}
+		return false;
+	}
+
+	private static bool TryParseThicknessFromPartName(string? title, out double thicknessMm)
+	{
+		thicknessMm = 0.0;
+		if (string.IsNullOrWhiteSpace(title))
+		{
+			return false;
+		}
+		string text = title.Trim();
+		int num = text.IndexOf('x');
+		if (num < 0)
+		{
+			num = text.IndexOf('X');
+		}
+		if (num > 0)
+		{
+			string s = text.Substring(0, num).Trim();
+			if (double.TryParse(s, out var result) && result > 0.05 && result < 20.0)
+			{
+				thicknessMm = result;
+				return true;
+			}
+		}
+		int num2 = text.LastIndexOf('x');
+		if (num2 < 0)
+		{
+			num2 = text.LastIndexOf('X');
+		}
+		if (num2 < 0 || num2 >= text.Length - 1)
+		{
+			return false;
+		}
+		string text2 = text.Substring(num2 + 1);
+		int num3 = text2.IndexOf('.');
+		if (num3 >= 0)
+		{
+			text2 = text2.Substring(0, num3);
+		}
+		return double.TryParse(text2, out thicknessMm) && thicknessMm > 0.1;
+	}
+
+	private static bool TryCreateSlotCut(ISldWorks swApp, MathUtility math, ModelDoc2 hostPartDoc, Face2 hostPartFace, MatingPair mating, double thicknessMm, out string? error)
+	{
+		error = null;
+		hostPartDoc = ResolveSketchTargetDoc(swApp, hostPartDoc);
+		SlotSketchCreateLineUsesMeters = null;
+		if (!TryGetPlanarUnitNormal(hostPartFace, out double[] n))
+		{
+			error = "宿主结合面不是平面。";
+			return false;
+		}
+		if (!TryGetFaceCenter(hostPartFace, out double[] c))
+		{
+			error = "无法取得宿主面中心。";
+			return false;
+		}
+		if (!TryCollectCoplanarSlotPatchFaces(math, mating, c, n, out Face2 faceA, out Face2 faceB, out string error2))
+		{
+			error = error2 ?? "未找到两个共面贴片端面（面积约 75 mm²）。";
+			return false;
+		}
+		if (!TryGetTwoThicknessLinesOnFace(math, mating, faceA, c, n, thicknessMm, out var line, out var line2) || !TryGetTwoThicknessLinesOnFace(math, mating, faceB, c, n, thicknessMm, out var line3, out var line4))
+		{
+			error = "无法从两个贴片端面各取得两根板厚长度的边。";
+			return false;
+		}
+		PairCrossFaceThicknessLines(line, line2, line3, line4, out var pair0OnA, out var pair0OnB, out var pair1OnA, out var pair1OnB);
+		if (!TryCollectPatchFacePlaneSegments(math, mating, faceA, c, n, thicknessMm, out List<SlotLineSeg> segsA, out _)
+			|| !TryCollectPatchFacePlaneSegments(math, mating, faceB, c, n, thicknessMm, out List<SlotLineSeg> segsB, out _))
+		{
+			error = "无法取得贴片端面线段。";
+			return false;
+		}
+		List<SlotLineSeg> allToolSegments = segsA.Concat(segsB).ToList();
+		double num = SlotCutThickMm(thicknessMm);
+		double num2 = SlotCutSpanMm();
+		Log($"插槽配对#1 跨面间距≈{MidpointDistanceMm(pair0OnA, pair0OnB):F2}mm " + $"#2≈{MidpointDistanceMm(pair1OnA, pair1OnB):F2}mm（切口 {num:F2}×{num2:F0}mm）");
+		if (!TryEnterSketchOnHostFace(hostPartDoc, hostPartFace, out string error3))
+		{
+			error = error3 ?? "无法在宿主面上创建草图。";
+			return false;
+		}
+		int num3 = 0;
+		if (TryBuildCrossFaceSlotRectangle(pair0OnA, pair0OnB, allToolSegments, n, thicknessMm, out double[][] corners) && TryDrawClosedRectangle(math, hostPartDoc, corners, "1", num, num2))
+		{
+			num3++;
+		}
+		if (TryBuildCrossFaceSlotRectangle(pair1OnA, pair1OnB, allToolSegments, n, thicknessMm, out double[][] corners2) && TryDrawClosedRectangle(math, hostPartDoc, corners2, "2", num, num2))
+		{
+			num3++;
+		}
+		if (num3 < 2)
+		{
+			try
+			{
+				hostPartDoc.SketchManager.InsertSketch(UpdateEditRebuild: false);
+			}
+			catch
+			{
+			}
+			error = "插槽矩形草图绘制失败。";
+			return false;
+		}
+		if (!TryGetActiveSketchFeatureName(hostPartDoc, out string name))
+		{
+			try
+			{
+				hostPartDoc.SketchManager.InsertSketch(UpdateEditRebuild: false);
+			}
+			catch
+			{
+			}
+			error = "无法取得草图特征名。";
+			return false;
+		}
+		hostPartDoc.SketchManager.InsertSketch(UpdateEditRebuild: false);
+		hostPartDoc.EditRebuild3();
+		double depthM = thicknessMm / 1000.0;
+		if (!TryFeatureCutBlind(hostPartDoc, name, hostPartFace, depthM))
+		{
+			error = "切除拉伸失败。";
+			return false;
+		}
+		hostPartDoc.EditRebuild3();
+		return true;
+	}
+
+	private static bool TryCollectCoplanarSlotPatchFaces(MathUtility math, MatingPair mating, double[] hostOrigin, double[] hostNormal, out Face2 faceA, out Face2 faceB, out string? error)
+	{
+		faceA = null;
+		faceB = null;
+		error = null;
+		List<(Face2, double, double)> list = new List<(Face2, double, double)>();
+		foreach (Face2 item2 in EnumerateBodyFaces(mating.Tool.Body))
+		{
+			double num = item2.GetArea() * 1000000.0;
+			if (num < 45.0 || num > 110.0 || !TryGetPlanarUnitNormal(item2, out double[] vHostLocal) || !TryGetFaceCenter(item2, out double[] pHostLocal))
+			{
+				continue;
+			}
+			TransformToolPointToHostPart(math, mating, pHostLocal, out pHostLocal);
+			TransformToolVectorToHostPart(math, mating, vHostLocal, out vHostLocal);
+			if (!(Math.Abs(Dot3(vHostLocal, hostNormal)) < 0.985))
+			{
+				double num2 = Math.Abs(SignedPlaneDistance(pHostLocal, hostOrigin, hostNormal)) * 1000.0;
+				if (!(num2 > 0.55))
+				{
+					double item = Math.Abs(num - 75.0);
+					list.Add((item2, num, item));
+				}
+			}
+		}
+		List<(Face2, double, double)> list2 = new List<(Face2, double, double)>();
+		List<Face2> list3 = new List<Face2>();
+		foreach (var h in list.OrderBy<(Face2, double, double), double>(((Face2 face, double areaMm2, double areaDev) x) => x.areaDev))
+		{
+			if (!list3.Any((Face2 f) => ComObjectIdentityEquals(f, h.Item1)))
+			{
+				list3.Add(h.Item1);
+				list2.Add(h);
+			}
+		}
+		Log($"贴片端面候选（共面≈75mm²）: {list2.Count} 个" + ((list2.Count > 0) ? (" [" + string.Join(", ", from x in list2.Take(4)
+			select $"{x.Item2:F1}mm²") + "]") : ""));
+		if (list2.Count < 2)
+		{
+			error = $"未找到两个共面贴片端面（需要面积约 {75.0:F0} mm²，当前 {list2.Count} 个）。";
+			return false;
+		}
+		faceA = list2[0].Item1;
+		faceB = list2[1].Item1;
+		Log($"选用贴片端面 A≈{list2[0].Item2:F1}mm² B≈{list2[1].Item2:F1}mm²");
+		return true;
+	}
+
+	private static void TransformToolVectorToHostPart(MathUtility math, MatingPair mating, double[] vToolLocal, out double[] vHostLocal)
+	{
+		vHostLocal = Normalize3(vToolLocal);
+		if (!SamePartDocument(mating.Host.PartDoc, mating.Tool.PartDoc))
+		{
+			MathTransform mathTransform = mating.Tool.Component?.Transform2;
+			if (mathTransform != null)
+			{
+				MathVector mathVector = (MathVector)math.CreateVector(vToolLocal);
+				mathVector = (MathVector)mathVector.MultiplyTransform(mathTransform);
+				vHostLocal = Normalize3((double[])mathVector.ArrayData);
+			}
+			MathTransform mathTransform2 = mating.Host.Component?.Transform2;
+			if (mathTransform2 != null)
+			{
+				MathTransform transformObjIn = (MathTransform)mathTransform2.Inverse();
+				MathVector mathVector2 = (MathVector)math.CreateVector(vHostLocal);
+				mathVector2 = (MathVector)mathVector2.MultiplyTransform(transformObjIn);
+				vHostLocal = Normalize3((double[])mathVector2.ArrayData);
+			}
+		}
+	}
+
+	private static bool TryGetTwoThicknessLinesOnFace(MathUtility math, MatingPair mating, Face2 face, double[] hostOrigin, double[] hostNormal, double thicknessMm, out SlotLineSeg line0, out SlotLineSeg line1)
+	{
+		line0 = default(SlotLineSeg);
+		line1 = default(SlotLineSeg);
+		double num = Math.Max(thicknessMm * 0.55, 0.45);
+		List<(SlotLineSeg, double)> list = new List<(SlotLineSeg, double)>();
+		foreach (Edge item in EnumerateFaceEdges(face))
+		{
+			if (item.GetCurve() is Curve curve && curve.IsLine())
+			{
+				double num2 = GetEdgeLengthMeters(item) * 1000.0;
+				double num3 = Math.Abs(num2 - thicknessMm);
+				if (!(num3 > num) && TryEdgeToHostPlaneSegment(math, mating, item, hostOrigin, hostNormal, out var seg))
+				{
+					list.Add((seg, num3));
+				}
+			}
+		}
+		if (list.Count < 2)
+		{
+			List<double> list2 = new List<double>();
+			foreach (Edge item2 in EnumerateFaceEdges(face))
+			{
+				if (item2.GetCurve() is Curve curve2 && curve2.IsLine())
+				{
+					list2.Add(GetEdgeLengthMeters(item2) * 1000.0);
+				}
+			}
+			string arg = ((list2.Count > 0) ? ("，直线边长≈[" + string.Join(", ", from x in list2
+				orderby x
+				select $"{x:F2}") + "]mm") : "");
+			Log($"贴片端面板厚边不足: {list.Count} 根（需 2 根≈{thicknessMm:F2}mm{arg}）");
+			return false;
+		}
+		List<(SlotLineSeg, double)> list3 = list.OrderBy<(SlotLineSeg, double), double>(((SlotLineSeg seg, double devMm) x) => x.devMm).Take(2).ToList();
+		line0 = list3[0].Item1;
+		line1 = list3[1].Item1;
+		return true;
+	}
+
+	private static bool TryCollectPatchFacePlaneSegments(
+		MathUtility math,
+		MatingPair mating,
+		Face2 face,
+		double[] hostOrigin,
+		double[] hostNormal,
+		double thicknessMm,
+		out List<SlotLineSeg> segments,
+		out List<SlotLineSeg> connectorSegments)
+	{
+		segments = new List<SlotLineSeg>();
+		connectorSegments = new List<SlotLineSeg>();
+		double thickTolMm = Math.Max(thicknessMm * 0.55, 0.45);
+		double connTolMm = Math.Max(SlotConnectorLengthMm * 0.55, 4.5);
+		foreach (Edge edge in EnumerateFaceEdges(face))
+		{
+			if (edge.GetCurve() is not Curve curve || !curve.IsLine())
+			{
+				continue;
+			}
+			if (!TryEdgeToHostPlaneSegment(math, mating, edge, hostOrigin, hostNormal, out SlotLineSeg seg))
+			{
+				continue;
+			}
+			double lenMm = GetEdgeLengthMeters(edge) * 1000.0;
+			segments.Add(seg);
+			if (Math.Abs(lenMm - SlotConnectorLengthMm) <= connTolMm)
+			{
+				connectorSegments.Add(seg);
+			}
+		}
+		return segments.Count >= 3;
+	}
+
+	private static void PairCrossFaceThicknessLines(SlotLineSeg a0, SlotLineSeg a1, SlotLineSeg b0, SlotLineSeg b1, out SlotLineSeg pair0OnA, out SlotLineSeg pair0OnB, out SlotLineSeg pair1OnA, out SlotLineSeg pair1OnB)
+	{
+		double num = MidpointDistanceMm(a0, b0) + MidpointDistanceMm(a1, b1);
+		double num2 = MidpointDistanceMm(a0, b1) + MidpointDistanceMm(a1, b0);
+		if (num <= num2)
+		{
+			pair0OnA = a0;
+			pair0OnB = b0;
+			pair1OnA = a1;
+			pair1OnB = b1;
+		}
+		else
+		{
+			pair0OnA = a0;
+			pair0OnB = b1;
+			pair1OnA = a1;
+			pair1OnB = b0;
+		}
+	}
+
+	private static double MidpointDistanceMm(SlotLineSeg a, SlotLineSeg b)
+	{
+		double[] a2 = MidPoint(a.P0, a.P1);
+		double[] b2 = MidPoint(b.P0, b.P1);
+		return PointDistance(a2, b2) * 1000.0;
+	}
+
+	private static bool TryGetSlotThickBoundaries(
+		SlotLineSeg lineOnFaceA,
+		SlotLineSeg lineOnFaceB,
+		IReadOnlyList<SlotLineSeg> allToolSegments,
+		out double[] dir,
+		out double[] inwardThick,
+		out double uOuter,
+		out double uInner)
+	{
+		dir = Array.Empty<double>();
+		inwardThick = Array.Empty<double>();
+		uOuter = 0;
+		uInner = 0;
+		dir = AverageAlignedSegmentDirection(new[] { lineOnFaceA, lineOnFaceB });
+		double[] thickDir = dir;
+		double[][] pairPts = { lineOnFaceA.P0, lineOnFaceA.P1, lineOnFaceB.P0, lineOnFaceB.P1 };
+		List<double[]> allPts = allToolSegments.SelectMany(s => new[] { s.P0, s.P1 }).ToList();
+		if (allPts.Count < 4)
+		{
+			return false;
+		}
+		double[] toolCentroid = Centroid3(allPts);
+		double uCent = Dot3(toolCentroid, thickDir);
+		List<double> uPair = pairPts.Select(p => Dot3(p, thickDir)).ToList();
+		double uLo = uPair.Min();
+		double uHi = uPair.Max();
+		if (Math.Abs(uHi - uLo) < 1e-9)
+		{
+			return false;
+		}
+		double outerU;
+		double innerU;
+		if (Math.Abs(uHi - uCent) >= Math.Abs(uLo - uCent))
+		{
+			outerU = uHi;
+			innerU = uLo;
+		}
+		else
+		{
+			outerU = uLo;
+			innerU = uHi;
+		}
+		uOuter = outerU;
+		uInner = innerU;
+		List<double[]> outerPts = pairPts.Where(p => Math.Abs(Dot3(p, thickDir) - outerU) <= Math.Abs(Dot3(p, thickDir) - innerU) + 1e-9).ToList();
+		List<double[]> innerPts = pairPts.Where(p => Math.Abs(Dot3(p, thickDir) - innerU) + 1e-9 < Math.Abs(Dot3(p, thickDir) - outerU)).ToList();
+		if (outerPts.Count == 0 || innerPts.Count == 0)
+		{
+			outerPts = new List<double[]> { pairPts[0] };
+			innerPts = new List<double[]> { pairPts[2] };
+		}
+		double[] outerCentroid = Centroid3(outerPts);
+		double[] innerCentroid = Centroid3(innerPts);
+		inwardThick = Normalize3(new double[3]
+		{
+			innerCentroid[0] - outerCentroid[0],
+			innerCentroid[1] - outerCentroid[1],
+			innerCentroid[2] - outerCentroid[2],
+		});
+		if (Dot3(inwardThick, thickDir) < 0)
+		{
+			inwardThick = Negate3(inwardThick);
+		}
+		return Math.Abs(uInner - uOuter) > 1e-9;
+	}
+
+	private static double[] AverageAlignedSegmentDirection(IReadOnlyList<SlotLineSeg> segments)
+	{
+		double[] sum = { 0, 0, 0 };
+		foreach (SlotLineSeg seg in segments)
+		{
+			double[] d = SegmentDirection(seg);
+			if (Dot3(sum, sum) > 1e-12 && Dot3(d, sum) < 0)
+			{
+				d = Negate3(d);
+			}
+			sum[0] += d[0];
+			sum[1] += d[1];
+			sum[2] += d[2];
+		}
+		return Normalize3(sum);
+	}
+
+	private static double[] Centroid3(IReadOnlyList<double[]> points)
+	{
+		double sx = 0, sy = 0, sz = 0;
+		foreach (double[] p in points)
+		{
+			sx += p[0];
+			sy += p[1];
+			sz += p[2];
+		}
+		double n = points.Count;
+		return new[] { sx / n, sy / n, sz / n };
+	}
+
+	private static bool TryBuildCrossFaceSlotRectangle(
+		SlotLineSeg lineOnFaceA,
+		SlotLineSeg lineOnFaceB,
+		IReadOnlyList<SlotLineSeg> allToolSegments,
+		double[] planeNormal,
+		double thicknessMm,
+		out double[][] corners)
+	{
+		corners = Array.Empty<double[]>();
+		if (!TryGetSlotThickBoundaries(lineOnFaceA, lineOnFaceB, allToolSegments, out double[] dir, out double[] inwardThick, out double uOuter, out double uInner))
+		{
+			return false;
+		}
+		double[] perp = Normalize3(Cross3(planeNormal, dir));
+		double[] midB = MidPoint(lineOnFaceB.P0, lineOnFaceB.P1);
+		double[] midA = MidPoint(lineOnFaceA.P0, lineOnFaceA.P1);
+		if (Dot3(new[] { midB[0] - midA[0], midB[1] - midA[1], midB[2] - midA[2] }, perp) < 0)
+		{
+			perp = Negate3(perp);
+		}
+		if (!TryPickOuterInnerOnThickEdge(lineOnFaceA, dir, inwardThick, uOuter, perp, out double[] po, out double[] pi))
+		{
+			return false;
+		}
+		double expandM = SlotConnectorOutwardExpandMm / 1000.0;
+		double cutThickM = SlotCutThickMm(thicknessMm) / 1000.0;
+		double wInMin = double.NaN;
+		// 2.2mm 方向：po 贴工具外包围框（inwardThick 最小值侧），向内切 cutThickM
+		if (TryGetToolAxisExtents(allToolSegments, inwardThick, out wInMin, out _))
+		{
+			double wPo = Dot3(po, inwardThick);
+			po = OffsetAlong(po, inwardThick, wInMin - wPo);
+		}
+		double[] piInner = OffsetAlong(po, inwardThick, cutThickM);
+		// 12mm 补边固定 SlotCutSpanMm（10mm 连接段 + 两侧各 1mm 外扩）
+		double vToolMin = Dot3(po, perp);
+		double vToolMax = vToolMin + SlotConnectorLengthMm / 1000.0;
+		double vLo = vToolMin - expandM;
+		double vHi = vToolMax + expandM;
+		double[] poA = OffsetAlong(po, perp, vLo - Dot3(po, perp));
+		double[] poB = OffsetAlong(po, perp, vHi - Dot3(po, perp));
+		double[] piA = OffsetAlong(piInner, perp, vLo - Dot3(piInner, perp));
+		double[] piB = OffsetAlong(piInner, perp, vHi - Dot3(piInner, perp));
+		corners = new[] { piA, poA, poB, piB };
+		Log($"矩形锚点 po={FormatModelPointMm(po)} pi={FormatModelPointMm(pi)} piInner={FormatModelPointMm(piInner)} uOuter≈{uOuter * 1000:F2} wPo≈{Dot3(po, inwardThick) * 1000:F2} wInMin≈{wInMin * 1000:F2}mm vSlot≈[{vLo * 1000:F1},{vHi * 1000:F1}]mm");
+		return true;
+	}
+
+	private static bool TryPickOuterInnerOnThickEdge(
+		SlotLineSeg thickEdge,
+		double[] dir,
+		double[] inwardThick,
+		double uOuter,
+		double[] perp,
+		out double[] po,
+		out double[] pi)
+	{
+		po = Array.Empty<double>();
+		pi = Array.Empty<double>();
+		double du0 = Math.Abs(Dot3(thickEdge.P0, dir) - uOuter);
+		double du1 = Math.Abs(Dot3(thickEdge.P1, dir) - uOuter);
+		if (du0 < du1 - 1e-9)
+		{
+			po = (double[])thickEdge.P0.Clone();
+			pi = (double[])thickEdge.P1.Clone();
+		}
+		else if (du1 < du0 - 1e-9)
+		{
+			po = (double[])thickEdge.P1.Clone();
+			pi = (double[])thickEdge.P0.Clone();
+		}
+		else
+		{
+			po = Dot3(thickEdge.P0, perp) <= Dot3(thickEdge.P1, perp) ? (double[])thickEdge.P0.Clone() : (double[])thickEdge.P1.Clone();
+			pi = PointsNear(po, thickEdge.P0) ? (double[])thickEdge.P1.Clone() : (double[])thickEdge.P0.Clone();
+		}
+		if (Dot3(new[] { pi[0] - po[0], pi[1] - po[1], pi[2] - po[2] }, inwardThick) < 0)
+		{
+			(po, pi) = (pi, po);
+		}
+		return PointDistance(po, pi) > 1e-9;
+	}
+
+	private static bool PointsNear(double[] a, double[] b, double tolM = 1e-9) => PointDistance(a, b) <= tolM;
+
+	private static bool TryGetToolAxisExtents(
+		IReadOnlyList<SlotLineSeg> segments,
+		double[] axis,
+		out double min,
+		out double max)
+	{
+		min = double.MaxValue;
+		max = double.MinValue;
+		foreach (SlotLineSeg seg in segments)
+		{
+			foreach (double[] p in new[] { seg.P0, seg.P1 })
+			{
+				double t = Dot3(p, axis);
+				min = Math.Min(min, t);
+				max = Math.Max(max, t);
+			}
+		}
+		return min <= max;
+	}
+
+	private static bool TryGetSlotPerpBounds(
+		SlotLineSeg lineOnFaceA,
+		SlotLineSeg lineOnFaceB,
+		IReadOnlyList<SlotLineSeg> allToolSegments,
+		double[] perp,
+		out double vMin,
+		out double vMax)
+	{
+		vMin = double.MaxValue;
+		vMax = double.MinValue;
+		double[][] seedPts = { lineOnFaceA.P0, lineOnFaceA.P1, lineOnFaceB.P0, lineOnFaceB.P1 };
+		const double touchTolM = 0.00008;
+		foreach (SlotLineSeg seg in allToolSegments)
+		{
+			if (!SegmentTouchesAnyPoint(seg, seedPts, touchTolM))
+			{
+				continue;
+			}
+			foreach (double[] p in new[] { seg.P0, seg.P1 })
+			{
+				double v = Dot3(p, perp);
+				vMin = Math.Min(vMin, v);
+				vMax = Math.Max(vMax, v);
+			}
+		}
+		if (vMin > vMax)
+		{
+			foreach (double[] p in seedPts)
+			{
+				double v = Dot3(p, perp);
+				vMin = Math.Min(vMin, v);
+				vMax = Math.Max(vMax, v);
+			}
+		}
+		return vMin <= vMax;
+	}
+
+	private static bool SegmentTouchesAnyPoint(SlotLineSeg seg, double[][] points, double tolM)
+	{
+		foreach (double[] p in points)
+		{
+			if (PointDistance(p, seg.P0) <= tolM || PointDistance(p, seg.P1) <= tolM)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void ClampPerpToToolBounds(
+		IReadOnlyList<SlotLineSeg> allToolSegments,
+		double[] perp,
+		double expandM,
+		ref double vLo,
+		ref double vHi)
+	{
+		double vMin = double.MaxValue;
+		double vMax = double.MinValue;
+		foreach (SlotLineSeg seg in allToolSegments)
+		{
+			foreach (double[] p in new[] { seg.P0, seg.P1 })
+			{
+				double v = Dot3(p, perp);
+				vMin = Math.Min(vMin, v);
+				vMax = Math.Max(vMax, v);
+			}
+		}
+		if (vMin > vMax)
+		{
+			return;
+		}
+		double allowLo = vMin - expandM;
+		double allowHi = vMax + expandM;
+		vLo = Math.Max(vLo, allowLo);
+		vHi = Math.Min(vHi, allowHi);
+	}
+
+	private static double[] OffsetAlong(double[] p, double[] dir, double distM)
+	{
+		return new double[3]
+		{
+			p[0] + dir[0] * distM,
+			p[1] + dir[1] * distM,
+			p[2] + dir[2] * distM
+		};
+	}
+
+	private static double[] Negate3(double[] v)
+	{
+		return new double[3]
+		{
+			0.0 - v[0],
+			0.0 - v[1],
+			0.0 - v[2]
+		};
+	}
+
+	private static SlotLineSeg NormalizeSegmentToLength(SlotLineSeg seg, double lengthMm)
+	{
+		double num = lengthMm * 0.0005;
+		double[] array = MidPoint(seg.P0, seg.P1);
+		double[] array2 = SegmentDirection(seg);
+		return new SlotLineSeg(new double[3]
+		{
+			array[0] - array2[0] * num,
+			array[1] - array2[1] * num,
+			array[2] - array2[2] * num
+		}, new double[3]
+		{
+			array[0] + array2[0] * num,
+			array[1] + array2[1] * num,
+			array[2] + array2[2] * num
+		});
+	}
+
+	private static double[] SegmentDirection(SlotLineSeg seg)
+	{
+		return Normalize3(new double[3]
+		{
+			seg.P1[0] - seg.P0[0],
+			seg.P1[1] - seg.P0[1],
+			seg.P1[2] - seg.P0[2]
+		});
+	}
+
+	private static bool TryEdgeToHostPlaneSegment(MathUtility math, MatingPair mating, Edge edge, double[] hostOrigin, double[] hostNormal, out SlotLineSeg seg)
+	{
+		seg = default(SlotLineSeg);
+		if (!TryGetEdgeEndPoints(edge, out double[] p, out double[] p2))
+		{
+			return false;
+		}
+		TransformToolPointToHostPart(math, mating, p, out p);
+		TransformToolPointToHostPart(math, mating, p2, out p2);
+		ProjectPointToPlaneInPlace(p, hostOrigin, hostNormal);
+		ProjectPointToPlaneInPlace(p2, hostOrigin, hostNormal);
+		seg = new SlotLineSeg(p, p2);
+		return true;
+	}
+
+	private static double[] MidPoint(double[] p0, double[] p1)
+	{
+		return new double[3]
+		{
+			(p0[0] + p1[0]) * 0.5,
+			(p0[1] + p1[1]) * 0.5,
+			(p0[2] + p1[2]) * 0.5
+		};
+	}
+
+	private static double PointDistance(double[] a, double[] b)
+	{
+		double num = a[0] - b[0];
+		double num2 = a[1] - b[1];
+		double num3 = a[2] - b[2];
+		return Math.Sqrt(num * num + num2 * num2 + num3 * num3);
+	}
+
+	private static string FormatModelPointMm(double[] p)
+	{
+		return (p == null || p.Length < 3) ? "?" : $"({p[0] * 1000.0:F1},{p[1] * 1000.0:F1},{p[2] * 1000.0:F1})";
+	}
+
+	private static string FormatSketchPointMm(double[] s)
+	{
+		return (s == null || s.Length < 3) ? "?" : $"({s[0] * 1000.0:F1},{s[1] * 1000.0:F1},{s[2] * 1000.0:F1})";
+	}
+
+	private static double SignedOffsetAlongPerpMm(double[] from, double[] to, double[] perp)
+	{
+		return Dot3(new double[3]
+		{
+			to[0] - from[0],
+			to[1] - from[1],
+			to[2] - from[2]
+		}, perp) * 1000.0;
+	}
+
+	private static double[] SketchPointForCreateLine(double[] sketchMeters, bool apiCoordsInMeters)
+	{
+		if (sketchMeters == null || sketchMeters.Length < 3)
+		{
+			return new double[3];
+		}
+		double num = MmQuantize(sketchMeters[0]);
+		double num2 = MmQuantize(sketchMeters[1]);
+		double num3 = MmQuantize(sketchMeters[2]);
+		return (!apiCoordsInMeters) ? new double[3] { num, num2, num3 } : new double[3]
+		{
+			num / 1000.0,
+			num2 / 1000.0,
+			num3 / 1000.0
+		};
+		static double MmQuantize(double coordMeters)
+		{
+			return Math.Round(coordMeters * 1000.0, 4, MidpointRounding.AwayFromZero);
+		}
+	}
+
+	private static string FormatCreateLineArgs(double[] p)
+	{
+		return (p == null || p.Length < 3) ? "?" : $"({p[0]:G9},{p[1]:G9},{p[2]:G9})";
+	}
+
+	private static bool TryDrawClosedRectangle(MathUtility math, ModelDoc2 hostPartDoc, double[][] corners, string tag, double thicknessMm, double connectorMm)
+	{
+		if (corners.Length < 4)
+		{
+			return false;
+		}
+		Log("矩形" + tag + " 模型角点(mm): c0=" + FormatModelPointMm(corners[0]) + " c1=" + FormatModelPointMm(corners[1]) + " c2=" + FormatModelPointMm(corners[2]) + " c3=" + FormatModelPointMm(corners[3]));
+		double[][] array = new double[4][];
+		for (int i = 0; i < 4; i++)
+		{
+			if (!TryModelPointToSketch(hostPartDoc, math, corners[i], out array[i]))
+			{
+				return false;
+			}
+		}
+		bool? slotSketchCreateLineUsesMeters = SlotSketchCreateLineUsesMeters;
+		double[] lens;
+		double[] sketchLens;
+		if (slotSketchCreateLineUsesMeters.HasValue)
+		{
+			bool valueOrDefault = slotSketchCreateLineUsesMeters == true;
+			if (true)
+			{
+				if (TryDrawClosedRectangleOnce(hostPartDoc, corners, array, tag, thicknessMm, connectorMm, valueOrDefault, SlotSketchCreateLineAddToDb, out lens, out sketchLens, out string modeLabel))
+				{
+					Log("矩形" + tag + " CreateLine 模式=" + modeLabel + "（缓存）");
+					return true;
+				}
+				SlotSketchCreateLineUsesMeters = null;
+			}
+		}
+		(bool, bool)[] array2 = new(bool, bool)[4]
+		{
+			(true, true),
+			(true, false),
+			(false, false),
+			(false, true)
+		};
+		(bool, bool)[] array3 = array2;
+		for (int j = 0; j < array3.Length; j++)
+		{
+			(bool, bool) tuple = array3[j];
+			slotSketchCreateLineUsesMeters = SlotSketchCreateLineUsesMeters;
+			if (slotSketchCreateLineUsesMeters.HasValue)
+			{
+				bool valueOrDefault2 = slotSketchCreateLineUsesMeters == true;
+				if (valueOrDefault2 == tuple.Item1 && SlotSketchCreateLineAddToDb == tuple.Item2)
+				{
+					continue;
+				}
+			}
+			if (TryDrawClosedRectangleOnce(hostPartDoc, corners, array, tag, thicknessMm, connectorMm, tuple.Item1, tuple.Item2, out lens, out sketchLens, out string modeLabel2))
+			{
+				SlotSketchCreateLineUsesMeters = tuple.Item1;
+				SlotSketchCreateLineAddToDb = tuple.Item2;
+				Log("矩形" + tag + " CreateLine 模式=" + modeLabel2);
+				return true;
+			}
+		}
+		Log("矩形" + tag + " CreateLine 全部模式失败");
+		return false;
+	}
+
+	private static void RollbackSketchSegments(ModelDoc2 doc, IReadOnlyList<object> segments)
+	{
+		for (int num = segments.Count - 1; num >= 0; num--)
+		{
+			TryDeleteSketchSegment(doc, segments[num]);
+		}
+	}
+
+	private static void TryDeleteSketchSegment(ModelDoc2 doc, object? segObj)
+	{
+		if (!(segObj is SketchSegment sketchSegment))
+		{
+			return;
+		}
+		try
+		{
+			doc.ClearSelection2(All: true);
+			if (sketchSegment.Select4(Append: false, null))
+			{
+				doc.EditDelete();
+			}
+		}
+		catch
+		{
+		}
+	}
+
+	private static double TryGetCreatedSegmentLengthMm(object? segObj)
+	{
+		if (segObj is SketchSegment sketchSegment)
+		{
+			try
+			{
+				return sketchSegment.GetLength() * 1000.0;
+			}
+			catch
+			{
+			}
+		}
+		return double.NaN;
+	}
+
+	private static bool SegmentLengthMatches(double actualMm, double expectedMm, double tolMm)
+	{
+		return !double.IsNaN(actualMm) && Math.Abs(actualMm - expectedMm) <= tolMm;
+	}
+
+	private static bool TryDrawClosedRectangleOnce(ModelDoc2 hostPartDoc, double[][] corners, double[][] sketchCorners, string tag, double thicknessMm, double connectorMm, bool apiCoordsInMeters, bool addToDb, out double[] lens, out double[] sketchLens, out string modeLabel)
+	{
+		lens = new double[4];
+		sketchLens = new double[4];
+		modeLabel = string.Format("{0} AddToDB={1}", apiCoordsInMeters ? "米" : "毫米", addToDb);
+		bool addToDB = false;
+		try
+		{
+			addToDB = hostPartDoc.SketchManager.AddToDB;
+		}
+		catch
+		{
+		}
+		List<object> list = new List<object>();
+		try
+		{
+			hostPartDoc.SketchManager.AddToDB = addToDb;
+			double[][] array = new double[4][];
+			for (int i = 0; i < 4; i++)
+			{
+				array[i] = SketchPointForCreateLine(sketchCorners[i], apiCoordsInMeters);
+			}
+			for (int j = 0; j < 4; j++)
+			{
+				lens[j] = PointDistance(corners[j], corners[(j + 1) % 4]) * 1000.0;
+				sketchLens[j] = PointDistance(sketchCorners[j], sketchCorners[(j + 1) % 4]) * 1000.0;
+			}
+			double thickTol = Math.Max(thicknessMm * 0.2, 0.15);
+			double connTol = 0.3;
+			for (int k = 0; k < 4; k++)
+			{
+				double[] array2 = array[k];
+				double[] array3 = array[(k + 1) % 4];
+				object obj2 = hostPartDoc.SketchManager.CreateLine(array2[0], array2[1], array2[2], array3[0], array3[1], array3[2]);
+				if (obj2 == null)
+				{
+					RollbackSketchSegments(hostPartDoc, list);
+					return false;
+				}
+				list.Add(obj2);
+				double num = TryGetCreatedSegmentLengthMm(obj2);
+				double tolMm = ((Math.Abs(lens[k] - connectorMm) <= connTol) ? connTol : thickTol);
+				if (!SegmentLengthMatches(num, lens[k], tolMm))
+				{
+					Log($"矩形{tag} 边#{k + 1} 模式={modeLabel} 实际≈{num:F1}mm 期望≈{lens[k]:F1}mm → 回滚");
+					RollbackSketchSegments(hostPartDoc, list);
+					return false;
+				}
+				Log($"矩形{tag} 边#{k + 1} 模型{FormatModelPointMm(corners[k])}→{FormatModelPointMm(corners[(k + 1) % 4])} " + "草图" + FormatSketchPointMm(sketchCorners[k]) + "→" + FormatSketchPointMm(sketchCorners[(k + 1) % 4]) + " CreateLine" + FormatCreateLineArgs(array2) + "→" + FormatCreateLineArgs(array3) + " " + $"边长 模型≈{lens[k]:F1}mm 草图≈{sketchLens[k]:F1}mm 实际≈{num:F1}mm");
+			}
+			int num2 = lens.Count((double l) => Math.Abs(l - thicknessMm) <= thickTol);
+			int num3 = lens.Count((double l) => Math.Abs(l - connectorMm) <= connTol);
+			if (num2 < 2 || num3 < 2)
+			{
+				Log($"矩形{tag} 边长校验失败: 板厚边{num2} 补边{num3}（需各≥2） " + $"边长≈{lens[0]:F1}/{lens[1]:F1}/{lens[2]:F1}/{lens[3]:F1}mm 目标 {thicknessMm:F1}×{connectorMm:F0}mm → 回滚");
+				RollbackSketchSegments(hostPartDoc, list);
+				return false;
+			}
+			Log($"矩形{tag} 边长≈{lens[0]:F1}/{lens[1]:F1}/{lens[2]:F1}/{lens[3]:F1}mm " + $"草图≈{sketchLens[0]:F1}/{sketchLens[1]:F1}/{sketchLens[2]:F1}/{sketchLens[3]:F1}mm " + $"（板厚边{num2} 补边{num3}，目标 {thicknessMm:F1}×{connectorMm:F0}mm）");
+			return true;
+		}
+		finally
+		{
+			try
+			{
+				hostPartDoc.SketchManager.AddToDB = addToDB;
+			}
+			catch
+			{
+			}
+		}
+	}
+
+	private static bool TryFeatureCutBlind(ModelDoc2 doc, string sketchName, Face2 hostFace, double depthM)
+	{
+		if (!TryGetFaceCenter(hostFace, out double[] c))
+		{
+			c = new double[3];
+		}
+		FeatureManager featureManager = doc.FeatureManager;
+		bool[] array = new bool[2] { true, false };
+		foreach (bool flag in array)
+		{
+			doc.ClearSelection2(All: true);
+			bool flag2 = doc.Extension.SelectByID2(sketchName, "SKETCH", c[0], c[1], c[2], Append: false, 0, null, 0);
+			if (!flag2)
+			{
+				flag2 = doc.Extension.SelectByID2(sketchName, "SKETCH", 0.0, 0.0, 0.0, Append: false, 0, null, 0);
+			}
+			if (flag2)
+			{
+				Feature feature = featureManager.FeatureCut4(Sd: true, Flip: false, flag, 0, 0, depthM, 0.0, Dchk1: false, Dchk2: false, Ddir1: false, Ddir2: false, 0.01745329251994, 0.01745329251994, OffsetReverse1: false, OffsetReverse2: false, TranslateSurface1: false, TranslateSurface2: false, NormalCut: false, UseFeatScope: true, UseAutoSelect: true, AssemblyFeatureScope: true, AutoSelectComponents: true, PropagateFeatureToParts: false, 0, 0.0, FlipStartOffset: false, OptimizeGeometry: false);
+				if (feature != null)
+				{
+					Log($"切除成功 Dir={flag} 深度={depthM * 1000.0:F2}mm");
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static bool TryGetOuterLoopEdges(Face2 face, out Edge[] edges)
+	{
+		edges = Array.Empty<Edge>();
+		try
+		{
+			object loops = face.GetLoops();
+			if (!(loops is object[] array) || array.Length == 0)
+			{
+				return false;
+			}
+			Loop2 loop = null;
+			double num = 0.0;
+			object[] array2 = array;
+			foreach (object obj in array2)
+			{
+				if (!(obj is Loop2 loop2))
+				{
+					continue;
+				}
+				double num2 = 0.0;
+				object edges2 = loop2.GetEdges();
+				if (edges2 is object[] array3)
+				{
+					object[] array4 = array3;
+					foreach (object obj2 in array4)
+					{
+						if (obj2 is Edge edge)
+						{
+							num2 += GetEdgeLengthMeters(edge);
+						}
+					}
+				}
+				if (num2 > num)
+				{
+					num = num2;
+					loop = loop2;
+				}
+			}
+			if (loop == null)
+			{
+				return false;
+			}
+			object edges3 = loop.GetEdges();
+			if (!(edges3 is object[] array5) || array5.Length == 0)
+			{
+				return false;
+			}
+			edges = array5.OfType<Edge>().ToArray();
+			return edges.Length != 0;
+		}
+		catch (Exception ex)
+		{
+			Log("TryGetOuterLoopEdges: " + ex.Message);
+			return false;
+		}
+	}
+
+	private static IEnumerable<Face2> EnumerateBodyFaces(Body2 body)
+	{
+		object raw = body.GetFaces();
+		object[] arr = raw as object[];
+		if (arr == null)
+		{
+			yield break;
+		}
+		object[] array = arr;
+		foreach (object o in array)
+		{
+			if (o is Face2 f)
+			{
+				yield return f;
+			}
+		}
+	}
+
+	private static bool IsLikelyTubeEndFace(BodyPick pick, Face2 face)
+	{
+		if (!TryGetPlanarUnitNormal(face, out double[] n))
+		{
+			return false;
+		}
+		if (!TryGetFaceCenter(face, out double[] c))
+		{
+			return false;
+		}
+		if (!(pick.Body.GetBodyBox() is double[] array) || array.Length < 6)
+		{
+			return false;
+		}
+		double num = array[3] - array[0];
+		double num2 = array[4] - array[1];
+		double num3 = array[5] - array[2];
+		int num4 = ((!(num >= num2) || !(num >= num3)) ? ((num2 >= num3) ? 1 : 2) : 0);
+		double[] array2 = num4 switch
+		{
+			1 => new double[3] { 0.0, 1.0, 0.0 }, 
+			0 => new double[3] { 1.0, 0.0, 0.0 }, 
+			_ => new double[3] { 0.0, 0.0, 1.0 }, 
+		};
+		double num5 = Math.Abs(n[0] * array2[0] + n[1] * array2[1] + n[2] * array2[2]);
+		if (num5 < 0.95)
+		{
+			return false;
+		}
+		double num6 = num4 switch
+		{
+			1 => c[1], 
+			0 => c[0], 
+			_ => c[2], 
+		};
+		double num7 = num4 switch
+		{
+			1 => array[1], 
+			0 => array[0], 
+			_ => array[2], 
+		};
+		double num8 = num4 switch
+		{
+			1 => array[4], 
+			0 => array[3], 
+			_ => array[5], 
+		};
+		double num9 = Math.Max((num8 - num7) * 0.05, 0.001);
+		return Math.Abs(num6 - num7) < num9 || Math.Abs(num6 - num8) < num9;
+	}
+
+	private static bool TryProjectFaceBoundsMm(MathUtility math, BodyPick pick, Face2 face, double[] planeOrigin, double[] planeNormal, out double minU, out double maxU, out double minV, out double maxV)
+	{
+		minU = (minV = double.PositiveInfinity);
+		maxU = (maxV = double.NegativeInfinity);
+		BuildPlaneBasis(planeNormal, out double[] u, out double[] v);
+		foreach (Edge item in EnumerateFaceEdges(face))
+		{
+			if (TryGetEdgeEndPoints(item, out double[] p, out double[] p2))
+			{
+				TransformPoint(math, pick, p, out p);
+				TransformPoint(math, pick, p2, out p2);
+				ProjectPointToPlaneInPlace(p, planeOrigin, planeNormal);
+				ProjectPointToPlaneInPlace(p2, planeOrigin, planeNormal);
+				AddUv(p, planeOrigin, u, v, ref minU, ref maxU, ref minV, ref maxV);
+				AddUv(p2, planeOrigin, u, v, ref minU, ref maxU, ref minV, ref maxV);
+			}
+		}
+		return minU < maxU && minV < maxV;
+	}
+
+	private static IEnumerable<Edge> EnumerateFaceEdges(Face2 face)
+	{
+		object raw = face.GetEdges();
+		object[] arr = raw as object[];
+		if (arr == null)
+		{
+			yield break;
+		}
+		object[] array = arr;
+		foreach (object o in array)
+		{
+			if (o is Edge e)
+			{
+				yield return e;
+			}
+		}
+	}
+
+	private static void AddUv(double[] p, double[] o, double[] u, double[] v, ref double minU, ref double maxU, ref double minV, ref double maxV)
+	{
+		double val = Dot3(p, u) - Dot3(o, u);
+		double val2 = Dot3(p, v) - Dot3(o, v);
+		minU = Math.Min(minU, val);
+		maxU = Math.Max(maxU, val);
+		minV = Math.Min(minV, val2);
+		maxV = Math.Max(maxV, val2);
+	}
+
+	private static void BuildPlaneBasis(double[] n, out double[] u, out double[] v)
+	{
+		double[] a = ((!(Math.Abs(n[2]) < 0.9)) ? new double[3] { 0.0, 1.0, 0.0 } : new double[3] { 0.0, 0.0, 1.0 });
+		u = Normalize3(Cross3(a, n));
+		v = Normalize3(Cross3(n, u));
+	}
+
+	private static void TransformPoint(MathUtility math, BodyPick pick, double[] p, out double[] outP)
+	{
+		outP = (double[])p.Clone();
+		MathTransform mathTransform = pick.Component?.Transform2;
+		if (mathTransform != null)
+		{
+			MathPoint mathPoint = (MathPoint)math.CreatePoint(p);
+			mathPoint = (MathPoint)mathPoint.MultiplyTransform(mathTransform);
+			outP = (double[])mathPoint.ArrayData;
+		}
+	}
+
+	private static void TransformVector(MathUtility math, BodyPick pick, double[] v, out double[] outV)
+	{
+		outV = Normalize3(v);
+		MathTransform mathTransform = pick.Component?.Transform2;
+		if (mathTransform != null)
+		{
+			MathVector mathVector = (MathVector)math.CreateVector(v);
+			mathVector = (MathVector)mathVector.MultiplyTransform(mathTransform);
+			outV = Normalize3((double[])mathVector.ArrayData);
+		}
+	}
+
+	private static void TransformToolPointToHostPart(MathUtility math, MatingPair mating, double[] pToolLocal, out double[] pHostLocal)
+	{
+		if (SamePartDocument(mating.Host.PartDoc, mating.Tool.PartDoc))
+		{
+			pHostLocal = (double[])pToolLocal.Clone();
+			return;
+		}
+		double[] array = (double[])pToolLocal.Clone();
+		MathTransform mathTransform = mating.Tool.Component?.Transform2;
+		if (mathTransform != null)
+		{
+			MathPoint mathPoint = (MathPoint)math.CreatePoint(array);
+			mathPoint = (MathPoint)mathPoint.MultiplyTransform(mathTransform);
+			array = (double[])mathPoint.ArrayData;
+		}
+		MathTransform mathTransform2 = mating.Host.Component?.Transform2;
+		if (mathTransform2 != null)
+		{
+			MathTransform transformObjIn = (MathTransform)mathTransform2.Inverse();
+			MathPoint mathPoint2 = (MathPoint)math.CreatePoint(array);
+			mathPoint2 = (MathPoint)mathPoint2.MultiplyTransform(transformObjIn);
+			array = (double[])mathPoint2.ArrayData;
+		}
+		pHostLocal = array;
+	}
+
+	private static bool SamePartDocument(ModelDoc2 a, ModelDoc2 b)
+	{
+		if (a == b)
+		{
+			return true;
+		}
+		string text = a.GetPathName()?.Trim() ?? "";
+		string text2 = b.GetPathName()?.Trim() ?? "";
+		if (!string.IsNullOrEmpty(text) && !string.IsNullOrEmpty(text2))
+		{
+			return string.Equals(text, text2, StringComparison.OrdinalIgnoreCase);
+		}
+		return string.Equals(a.GetTitle(), b.GetTitle(), StringComparison.OrdinalIgnoreCase);
+	}
+
+	private static bool TryModelPointsToSketch(ModelDoc2 doc, MathUtility math, double[] m0, double[] m1, out double[] s0, out double[] s1)
+	{
+		s0 = Array.Empty<double>();
+		s1 = Array.Empty<double>();
+		if (!TryModelPointToSketch(doc, math, m0, out s0) || !TryModelPointToSketch(doc, math, m1, out s1))
+		{
+			return false;
+		}
+		return true;
+	}
+
+	private static bool TryModelPointToSketch(ModelDoc2 doc, MathUtility math, double[] model3, out double[] sketch3)
+	{
+		sketch3 = Array.Empty<double>();
+		try
+		{
+			Sketch activeSketch = doc.SketchManager.ActiveSketch;
+			MathTransform modelToSketchTransform = activeSketch.ModelToSketchTransform;
+			if (modelToSketchTransform == null)
+			{
+				return false;
+			}
+			MathPoint mathPoint = (MathPoint)math.CreatePoint(model3);
+			mathPoint = (MathPoint)mathPoint.MultiplyTransform(modelToSketchTransform);
+			double[] array = (double[])mathPoint.ArrayData;
+			if (array == null || array.Length < 3)
+			{
+				return false;
+			}
+			sketch3 = new double[3]
+			{
+				array[0],
+				array[1],
+				array[2]
+			};
+			return true;
+		}
+		catch (Exception ex)
+		{
+			Log("TryModelPointToSketch: " + ex.Message);
+			return false;
+		}
+	}
+
+	private static bool TryEnterSketchOnHostFace(ModelDoc2 doc, Face2 face, out string? error)
+	{
+		error = null;
+		try
+		{
+			if (doc.SketchManager.ActiveSketch != null)
+			{
+				doc.SketchManager.InsertSketch(UpdateEditRebuild: false);
+			}
+		}
+		catch
+		{
+		}
+		doc.ClearSelection2(All: true);
+		if (TrySelectEntityFaceDirect(doc, face, "宿主插槽草图", out string diag) && TryInsertSketchOnSelectedFace(doc, "宿主插槽草图", out error))
+		{
+			return true;
+		}
+		Log("宿主插槽草图：iface Select4 未进草图（" + diag + "），尝试射线选面");
+		doc.ClearSelection2(All: true);
+		if (TrySelectSketchHostFaceByRay(doc, face, "宿主插槽草图") && TryInsertSketchOnSelectedFace(doc, "宿主插槽草图", out error))
+		{
+			return true;
+		}
+		if (error == null)
+		{
+			error = "无法在宿主面上创建草图。";
+		}
+		return false;
+	}
+
+	private static bool TryInsertSketchOnSelectedFace(ModelDoc2 doc, string tag, out string? error)
+	{
+		error = null;
+		try
+		{
+			doc.SketchManager.InsertSketch(UpdateEditRebuild: true);
+		}
+		catch (Exception ex)
+		{
+			Log(tag + "：InsertSketch 异常: " + ex.Message);
+			error = "无法在宿主面上创建草图。";
+			return false;
+		}
+		if (doc.SketchManager.ActiveSketch != null)
+		{
+			return true;
+		}
+		error = "无法在宿主面上创建草图。";
+		return false;
+	}
+
+	private static bool TrySelectEntityFaceDirect(ModelDoc2 doc, Face2 face, string tag, out string diag)
+	{
+		diag = "";
+		try
+		{
+			bool flag = ((Entity)face).Select4(Append: false, null);
+			SelectionMgr selectionMgr = (SelectionMgr)doc.SelectionManager;
+			int selectedObjectCount = selectionMgr.GetSelectedObjectCount2(-1);
+			int num = ((selectedObjectCount > 0) ? selectionMgr.GetSelectedObjectType3(1, -1) : (-1));
+			bool flag2 = num == 2;
+			object obj = ((selectedObjectCount > 0) ? selectionMgr.GetSelectedObject6(1, -1) : null);
+			bool flag3 = obj != null && ComObjectIdentityEquals(obj, face);
+			diag = $"Select4={flag} selCnt={selectedObjectCount} selType={num} sameIface={flag3}";
+			Log(tag + "：" + diag);
+			return flag && flag2 && selectedObjectCount == 1;
+		}
+		catch (Exception ex)
+		{
+			diag = "Select4 异常: " + ex.Message;
+			Log(tag + "：" + diag);
+			return false;
+		}
+	}
+
+	private static bool TrySelectSketchHostFaceByRay(ModelDoc2 doc, Face2 face, string tag)
+	{
+		if (!TryGetFaceRepresentativePoint(face, out double[] p) || p.Length < 3)
+		{
+			Log(tag + "：射线选面失败（无面上点）");
+			return false;
+		}
+		if (!TryGetPlanarUnitNormal(face, out double[] n) || n.Length < 3)
+		{
+			Log(tag + "：射线选面失败（非平面或无平面法向）");
+			return false;
+		}
+		double worldX = p[0] + n[0] * 0.0002;
+		double worldY = p[1] + n[1] * 0.0002;
+		double worldZ = p[2] + n[2] * 0.0002;
+		try
+		{
+			doc.ClearSelection2(All: true);
+			bool flag = doc.Extension.SelectByRay(worldX, worldY, worldZ, 0.0 - n[0], 0.0 - n[1], 0.0 - n[2], 0.0001, 2, Append: false, 0, 0);
+			if (!flag)
+			{
+				Log($"{tag}：SelectByRay 返回 false（面上点 ({p[0]:G6},{p[1]:G6},{p[2]:G6})）");
+			}
+			return flag;
+		}
+		catch (Exception ex)
+		{
+			Log(tag + "：SelectByRay 异常: " + ex.Message);
+			return false;
+		}
+	}
+
+	private static bool TryGetFaceRepresentativePoint(Face2 face, out double[] p)
+	{
+		p = Array.Empty<double>();
+		try
+		{
+			object[] array = (object[])face.GetEdges();
+			object[] array2 = array;
+			foreach (object obj in array2)
+			{
+				if (!(obj is Edge edge))
+				{
+					continue;
+				}
+				Vertex vertex = (Vertex)edge.GetStartVertex();
+				if (vertex != null)
+				{
+					double[] array3 = (double[])vertex.GetPoint();
+					if (array3 != null && array3.Length >= 3)
+					{
+						p = new double[3]
+						{
+							array3[0],
+							array3[1],
+							array3[2]
+						};
+						return true;
+					}
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Log("TryGetFaceRepresentativePoint: " + ex.Message);
+		}
+		return false;
+	}
+
+	private static bool TrySelectFace(ModelDoc2 doc, Face2 face)
+	{
+		string diag;
+		return TrySelectEntityFaceDirect(doc, face, "选面", out diag);
+	}
+
+	private static bool TryGetActiveSketchFeatureName(ModelDoc2 doc, out string name)
+	{
+		name = "";
+		try
+		{
+			Sketch activeSketch = doc.SketchManager.ActiveSketch;
+			if (activeSketch == null)
+			{
+				return false;
+			}
+			for (Feature feature = (Feature)doc.FirstFeature(); feature != null; feature = (Feature)feature.GetNextFeature())
+			{
+				object specificFeature = feature.GetSpecificFeature2();
+				if (specificFeature != null && ComObjectIdentityEquals(specificFeature, activeSketch))
+				{
+					name = feature.Name ?? "";
+					return !string.IsNullOrEmpty(name);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Log("TryGetActiveSketchFeatureName: " + ex.Message);
+		}
+		return false;
+	}
+
+	private static ModelDoc2 ResolveSketchTargetDoc(ISldWorks swApp, ModelDoc2 requested)
+	{
+		if (!(swApp.ActiveDoc is ModelDoc2 modelDoc))
+		{
+			return requested;
+		}
+		string text = requested.GetPathName()?.Trim() ?? "";
+		string text2 = modelDoc.GetPathName()?.Trim() ?? "";
+		if (!string.IsNullOrEmpty(text) && !string.IsNullOrEmpty(text2) && string.Equals(text, text2, StringComparison.OrdinalIgnoreCase))
+		{
+			return modelDoc;
+		}
+		string text3 = requested.GetTitle()?.Trim() ?? "";
+		string text4 = modelDoc.GetTitle()?.Trim() ?? "";
+		if (!string.IsNullOrEmpty(text3) && !string.IsNullOrEmpty(text4) && string.Equals(text3, text4, StringComparison.OrdinalIgnoreCase))
+		{
+			return modelDoc;
+		}
+		return requested;
+	}
+
+	private static bool TryGetFacePlaneAnchor(Face2 face, out double[] normal, out double[] pointOnPlane)
+	{
+		normal = Array.Empty<double>();
+		pointOnPlane = Array.Empty<double>();
+		if (!TryGetPlanarUnitNormal(face, out normal))
+		{
+			return false;
+		}
+		foreach (Edge item in EnumerateFaceEdges(face))
+		{
+			if (TryGetEdgeEndPoints(item, out double[] p, out double[] _))
+			{
+				pointOnPlane = p;
+				return true;
+			}
+		}
+		try
+		{
+			Surface surface = face.IGetSurface();
+			if (surface != null)
+			{
+				double[] array = (double[])surface.PlaneParams;
+				if (array != null && array.Length >= 4)
+				{
+					double num = array[3];
+					pointOnPlane = new double[3]
+					{
+						normal[0] * num,
+						normal[1] * num,
+						normal[2] * num
+					};
+					return true;
+				}
+			}
+		}
+		catch
+		{
+		}
+		return false;
+	}
+
+	private static bool TryGetPlanarUnitNormal(Face2 face, out double[] n)
+	{
+		n = new double[3] { 0.0, 0.0, 1.0 };
+		try
+		{
+			Surface surface = face.IGetSurface();
+			if (surface == null || !surface.IsPlane())
+			{
+				return false;
+			}
+			double[] array = (double[])surface.PlaneParams;
+			if (array == null || array.Length < 3)
+			{
+				return false;
+			}
+			n = Normalize3(new double[3]
+			{
+				array[0],
+				array[1],
+				array[2]
+			});
+			return true;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	private static bool TryGetFaceCenter(Face2 face, out double[] c)
+	{
+		c = Array.Empty<double>();
+		try
+		{
+			object[] array = (object[])face.GetEdges();
+			if (array == null || array.Length == 0)
+			{
+				return false;
+			}
+			double num = 0.0;
+			double num2 = 0.0;
+			double num3 = 0.0;
+			int num4 = 0;
+			object[] array2 = array;
+			foreach (object obj in array2)
+			{
+				if (obj is Edge edge && TryGetEdgeEndPoints(edge, out double[] p, out double[] _))
+				{
+					num += p[0];
+					num2 += p[1];
+					num3 += p[2];
+					num4++;
+				}
+			}
+			if (num4 == 0)
+			{
+				return false;
+			}
+			c = new double[3]
+			{
+				num / (double)num4,
+				num2 / (double)num4,
+				num3 / (double)num4
+			};
+			return true;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	private static bool TryGetEdgeEndPoints(Edge edge, out double[] p0, out double[] p1)
+	{
+		p0 = Array.Empty<double>();
+		p1 = Array.Empty<double>();
+		try
+		{
+			Vertex vertex = edge.GetStartVertex() as Vertex;
+			Vertex vertex2 = edge.GetEndVertex() as Vertex;
+			if (vertex == null || vertex2 == null)
+			{
+				return false;
+			}
+			p0 = (double[])vertex.GetPoint();
+			p1 = (double[])vertex2.GetPoint();
+			return p0.Length >= 3 && p1.Length >= 3;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	private static bool TryCurveEvaluate(Curve curve, double t, out double[] pt)
+	{
+		pt = Array.Empty<double>();
+		try
+		{
+			object obj = curve.Evaluate(t);
+			if (obj is double[] array && array.Length >= 3)
+			{
+				pt = new double[3]
+				{
+					array[0],
+					array[1],
+					array[2]
+				};
+				return true;
+			}
+		}
+		catch
+		{
+		}
+		return false;
+	}
+
+	private static double GetEdgeLengthMeters(Edge edge)
+	{
+		if (!TryGetEdgeEndPoints(edge, out double[] p, out double[] p2))
+		{
+			return 0.0;
+		}
+		double num = p2[0] - p[0];
+		double num2 = p2[1] - p[1];
+		double num3 = p2[2] - p[2];
+		return Math.Sqrt(num * num + num2 * num2 + num3 * num3);
+	}
+
+	private static double SignedPlaneDistance(double[] p, double[] planeOrigin, double[] planeNormal)
+	{
+		double num = p[0] - planeOrigin[0];
+		double num2 = p[1] - planeOrigin[1];
+		double num3 = p[2] - planeOrigin[2];
+		return num * planeNormal[0] + num2 * planeNormal[1] + num3 * planeNormal[2];
+	}
+
+	private static void ProjectPointToPlaneInPlace(double[] p, double[] origin, double[] normal)
+	{
+		double num = SignedPlaneDistance(p, origin, normal);
+		p[0] -= num * normal[0];
+		p[1] -= num * normal[1];
+		p[2] -= num * normal[2];
+	}
+
+	private static double Dot3(double[] a, double[] b)
+	{
+		return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+	}
+
+	private static double[] Cross3(double[] a, double[] b)
+	{
+		return new double[3]
+		{
+			a[1] * b[2] - a[2] * b[1],
+			a[2] * b[0] - a[0] * b[2],
+			a[0] * b[1] - a[1] * b[0]
+		};
+	}
+
+	private static double[] Normalize3(double[] v)
+	{
+		double num = Math.Sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+		if (num < 1E-15)
+		{
+			return new double[3] { 0.0, 0.0, 1.0 };
+		}
+		return new double[3]
+		{
+			v[0] / num,
+			v[1] / num,
+			v[2] / num
+		};
+	}
+
+	private static bool ComObjectIdentityEquals(object? a, object? b)
+	{
+		if (a == null || b == null)
+		{
+			return a == null && b == null;
+		}
+		try
+		{
+			IntPtr iUnknownForObject = Marshal.GetIUnknownForObject(a);
+			try
+			{
+				IntPtr iUnknownForObject2 = Marshal.GetIUnknownForObject(b);
+				try
+				{
+					return iUnknownForObject == iUnknownForObject2;
+				}
+				finally
+				{
+					Marshal.Release(iUnknownForObject2);
+				}
+			}
+			finally
+			{
+				Marshal.Release(iUnknownForObject);
+			}
+		}
+		catch
+		{
+			return a == b;
+		}
+	}
+
+	private static void Log(string msg)
+	{
+		Debug.WriteLine("[square_tube_slot] " + msg);
+		Console.WriteLine("[square_tube_slot] " + msg);
+	}
+    }
+}
