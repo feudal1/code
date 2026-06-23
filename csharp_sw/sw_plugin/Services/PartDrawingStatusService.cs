@@ -137,6 +137,7 @@ namespace SolidWorksAddinStudy.Services
 
                 string workflowSummary = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
 
+                PartStatusProjectStore.MergePersistedMarks(assemblyPath, partInfoList);
                 PartStatusProjectStore.SaveSnapshot(assemblyPath, partInfoList);
                 PartDrawingStatusPublisher.WriteLatest(assemblyPath, partInfoList);
                 PartDrawingAssemblySelection.WarmIndex(swApp, assemblyModel);

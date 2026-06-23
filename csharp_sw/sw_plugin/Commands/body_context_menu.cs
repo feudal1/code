@@ -1629,6 +1629,29 @@ namespace SolidWorksAddinStudy
       {
           try
           {
+              if (PluginHotReload.IsRunningStaleCoreSlot(out string staleDetail))
+              {
+                  Debug.WriteLine($"[实体右键菜单] 检测到旧 core slot，触发热重载…{System.Environment.NewLine}{staleDetail}");
+                  if (PluginHotReload.TryRequestHotReload(out string reloadMsg))
+                  {
+                      Debug.WriteLine($"[实体右键菜单] 热重载完成: {reloadMsg}");
+                      if (PluginHotReload.TryExecuteCommandOnActiveCore(commandName, out string? forwardErr))
+                      {
+                          return "ok";
+                      }
+
+                      string forwardFail = forwardErr ?? "热重载后命令转发失败";
+                      Debug.WriteLine($"[实体右键菜单] {forwardFail}");
+                      swApp?.SendMsgToUser(forwardFail);
+                      return forwardFail;
+                  }
+
+                  string reloadFail = $"热重载失败，仍运行旧 slot。{System.Environment.NewLine}{staleDetail}";
+                  Debug.WriteLine($"[实体右键菜单] {reloadFail}");
+                  swApp?.SendMsgToUser(reloadFail);
+                  return reloadFail;
+              }
+
               bool ok = ExecuteCommandByName(commandName, CommandSource.ContextMenu);
               if (!ok)
               {

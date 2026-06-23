@@ -24,6 +24,9 @@ namespace SolidWorksAddinStudy.Services
             public string AssemblyPath { get; set; } = string.Empty;
             public Dictionary<string, string> PartDrawnByName { get; set; } =
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            /// <summary>键为 <see cref="GetPartMarkKey"/>；值为 true 表示已标记。</summary>
+            public Dictionary<string, bool> PartMarks { get; set; } =
+                new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             public List<PartStatusInfo> SnapshotParts { get; set; } = new List<PartStatusInfo>();
         }
 
@@ -77,6 +80,11 @@ namespace SolidWorksAddinStudy.Services
                     }
 
                     loaded.PartDrawnByName = normalized;
+                    if (loaded.PartMarks == null)
+                    {
+                        loaded.PartMarks = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                    }
+
                     return loaded;
                 }
                 catch
@@ -147,6 +155,101 @@ namespace SolidWorksAddinStudy.Services
             return string.Equals((isDrawn ?? string.Empty).Trim(), "未出图", StringComparison.Ordinal);
         }
 
+        /// <summary>刷新 BOM 后把已保存的用户标记合并回列表（优先 partPath，其次 partName）。</summary>
+        public static void MergePersistedMarks(string assemblyFullPath, List<PartStatusInfo> parts)
+        {
+            if (string.IsNullOrWhiteSpace(assemblyFullPath) || parts == null || parts.Count == 0)
+            {
+                return;
+            }
+
+            PersistedProject disk = ReadProject(assemblyFullPath);
+            if (disk.PartMarks == null || disk.PartMarks.Count == 0)
+            {
+                return;
+            }
+
+            foreach (PartStatusInfo p in parts)
+            {
+                if (p == null)
+                {
+                    continue;
+                }
+
+                string key = GetPartMarkKey(p.PartPath, p.PartName);
+                if (key.Length == 0)
+                {
+                    continue;
+                }
+
+                if (disk.PartMarks.TryGetValue(key, out bool marked) && marked)
+                {
+                    p.Marked = true;
+                }
+            }
+        }
+
+        /// <summary>保存或清除单个零件的用户标记。</summary>
+        public static void SavePartMark(string assemblyFullPath, string partName, string partPath, bool marked)
+        {
+            if (string.IsNullOrWhiteSpace(assemblyFullPath))
+            {
+                return;
+            }
+
+            string key = GetPartMarkKey(partPath, partName);
+            if (key.Length == 0)
+            {
+                return;
+            }
+
+            PersistedProject disk = ReadProject(assemblyFullPath);
+            if (disk.PartMarks == null)
+            {
+                disk.PartMarks = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            if (marked)
+            {
+                disk.PartMarks[key] = true;
+            }
+            else
+            {
+                disk.PartMarks.Remove(key);
+            }
+
+            WriteProject(disk, assemblyFullPath);
+        }
+
+        internal static string GetPartMarkKey(string? partPath, string? partName)
+        {
+            string pathKey = NormalizePathKey(partPath);
+            if (pathKey.Length > 0)
+            {
+                return "path:" + pathKey;
+            }
+
+            string name = (partName ?? string.Empty).Trim();
+            return name.Length > 0 ? "name:" + name : string.Empty;
+        }
+
+        private static string NormalizePathKey(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                return Path.GetFullPath(path.Trim());
+            }
+            catch
+            {
+                return path.Trim();
+            }
+        }
+
         /// <summary>更新单个零件的出图状态并保存到当前项目文件。</summary>
         public static void SavePartDrawn(string assemblyFullPath, string partName, string isDrawn)
         {
@@ -177,7 +280,7 @@ namespace SolidWorksAddinStudy.Services
                     continue;
                 }
 
-                snapshot.Add(new PartStatusInfo(
+                var cloned = new PartStatusInfo(
                     part.PartName ?? string.Empty,
                     part.PartType ?? string.Empty,
                     part.Dimension ?? string.Empty,
@@ -186,9 +289,25 @@ namespace SolidWorksAddinStudy.Services
                     part.PartPath ?? string.Empty,
                     part.Expanded ?? "未展开",
                     part.CheckError ?? string.Empty,
-                    part.HasSlddrw ?? "无SLDDRW"));
+                    part.HasSlddrw ?? "无SLDDRW")
+                {
+                    Marked = part.Marked
+                };
+                snapshot.Add(cloned);
 
                 disk.PartDrawnByName[part.PartName] = part.IsDrawn ?? "未出图";
+                string markKey = GetPartMarkKey(part.PartPath, part.PartName);
+                if (markKey.Length > 0)
+                {
+                    if (part.Marked)
+                    {
+                        disk.PartMarks[markKey] = true;
+                    }
+                    else
+                    {
+                        disk.PartMarks.Remove(markKey);
+                    }
+                }
             }
 
             disk.SnapshotParts = snapshot;
@@ -271,7 +390,10 @@ namespace SolidWorksAddinStudy.Services
                     p.PartPath ?? string.Empty,
                     p.Expanded ?? "未展开",
                     p.CheckError ?? string.Empty,
-                    p.HasSlddrw ?? "无SLDDRW"));
+                    p.HasSlddrw ?? "无SLDDRW")
+                {
+                    Marked = p.Marked
+                });
             }
 
             return cloned;

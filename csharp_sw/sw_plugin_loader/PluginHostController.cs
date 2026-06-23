@@ -55,13 +55,13 @@ namespace SolidWorksAddinStudy.Loader
                 }
 
                 PluginHostPaths.EnsureCoreRoot();
-                _reloadWatcher = new FileSystemWatcher(PluginHostPaths.CoreRootDirectory, PluginHostPaths.ReloadRequestFileName)
+                _reloadWatcher = new FileSystemWatcher(PluginHostPaths.CoreRootDirectory)
                 {
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime,
                     EnableRaisingEvents = true,
                 };
-                _reloadWatcher.Created += OnReloadSignal;
-                _reloadWatcher.Changed += OnReloadSignal;
+                _reloadWatcher.Created += OnCoreRootReloadSignal;
+                _reloadWatcher.Changed += OnCoreRootReloadSignal;
             }
         }
 
@@ -72,8 +72,8 @@ namespace SolidWorksAddinStudy.Loader
                 if (_reloadWatcher != null)
                 {
                     _reloadWatcher.EnableRaisingEvents = false;
-                    _reloadWatcher.Created -= OnReloadSignal;
-                    _reloadWatcher.Changed -= OnReloadSignal;
+                    _reloadWatcher.Created -= OnCoreRootReloadSignal;
+                    _reloadWatcher.Changed -= OnCoreRootReloadSignal;
                     _reloadWatcher.Dispose();
                     _reloadWatcher = null;
                 }
@@ -159,6 +159,18 @@ namespace SolidWorksAddinStudy.Loader
             }
         }
 
+        private void OnCoreRootReloadSignal(object sender, FileSystemEventArgs e)
+        {
+            string name = e.Name ?? "";
+            if (!string.Equals(name, PluginHostPaths.ReloadRequestFileName, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, PluginHostPaths.ActiveSlotFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            OnReloadSignal(sender, e);
+        }
+
         private void OnReloadSignal(object sender, FileSystemEventArgs e)
         {
             if (Interlocked.Exchange(ref _reloadPending, 1) == 1)
@@ -205,9 +217,24 @@ namespace SolidWorksAddinStudy.Loader
                 _loadedCorePath = corePath;
                 _loadedCoreDirectory = coreDirectory;
 
-                // LoadFrom 在同 AppDomain 会按 identity 复用首次加载的程序集，热重载后仍跑旧代码。
+                // LoadFrom / Load(byte[]) 在同 AppDomain 会按 identity 复用首次加载的程序集；Debug 须 1.0.0.* 递增 Revision。
+                AssemblyName diskName = AssemblyName.GetAssemblyName(corePath);
                 byte[] assemblyBytes = File.ReadAllBytes(corePath);
                 _coreAssembly = Assembly.Load(assemblyBytes);
+                AssemblyName loadedName = _coreAssembly.GetName();
+                if (!AssemblyVersionEquals(loadedName.Version, diskName.Version))
+                {
+                    message =
+                        $"热重载未生效：AppDomain 仍缓存 v{loadedName.Version}，磁盘 v{diskName.Version}。" +
+                        "请完全退出 SolidWorks 后重启（Debug 构建已启用 1.0.0.* 自动版本）。";
+                    _coreAddin = null;
+                    _coreAssembly = null;
+                    _loadedCorePath = null;
+                    _loadedCoreDirectory = null;
+                    _connected = false;
+                    return false;
+                }
+
                 Type? entryType = _coreAssembly.GetType(PluginHostPaths.CoreEntryTypeName, throwOnError: false, ignoreCase: false);
                 if (entryType == null)
                 {
@@ -291,6 +318,19 @@ namespace SolidWorksAddinStudy.Loader
 
             _coreAssemblyResolveRegistered = true;
             AppDomain.CurrentDomain.AssemblyResolve += OnCoreDependencyAssemblyResolve;
+        }
+
+        private static bool AssemblyVersionEquals(Version? a, Version? b)
+        {
+            if (a == null || b == null)
+            {
+                return false;
+            }
+
+            return a.Major == b.Major
+                && a.Minor == b.Minor
+                && a.Build == b.Build
+                && a.Revision == b.Revision;
         }
 
         private static Assembly? OnCoreDependencyAssemblyResolve(object? sender, ResolveEventArgs args)

@@ -1819,8 +1819,9 @@ namespace tools
             }
 
             var outerFirst = nodeInternalCtx?.OuterFirstFace ?? faceA;
+            int nodeIndex = nodeInternalCtx?.NodeIndex ?? -1;
             if (nodeInternalCtx != null &&
-                (IsNodeInternalLineLineAreaPairPlaced(outerFirst, faceB) ||
+                (IsNodeInternalLineLineAreaPairPlaced(nodeIndex, outerFirst, faceB) ||
                  IsFacePairUsedInInterNodeMeasure(outerFirst, faceB)))
             {
                 failReason = "与节点间已标面距/面积对重复";
@@ -1856,7 +1857,7 @@ namespace tools
                     Console.WriteLine($"  [线—线] 画棱入草图失败：{drawFail}");
                 failReason = pairs.Count == 0 &&
                              nodeInternalCtx != null &&
-                             (IsNodeInternalLineLineAreaPairPlaced(outerFirst, faceB) ||
+                             (IsNodeInternalLineLineAreaPairPlaced(nodeIndex, outerFirst, faceB) ||
                               IsFacePairUsedInInterNodeMeasure(outerFirst, faceB))
                     ? "与节点间已标面距/面积对重复"
                     : "两面无平行棱对可标线—线";
@@ -1879,7 +1880,7 @@ namespace tools
                         ref textStaggerM, out var attemptFail, logTag: logTag,
                         registerUniqueMeasure: !skipGlobalMeasureDedup, bendAxis: bendAxis))
                 {
-                    RecordNodeInternalLineLineAreaPair(outerFirst, faceB);
+                    RecordNodeInternalLineLineAreaPair(nodeIndex, outerFirst, faceB);
                     LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB, pickA, pickB, lineSepM);
                     Console.WriteLine(
                         $"  [{logTag}] 草图线—线（A L={pickA.LenM * 1000:F1}mm ↔ B L={pickB.LenM * 1000:F1}mm · 两线距≈{lineSepM * 1000:F1}mm）");

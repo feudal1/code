@@ -47,6 +47,9 @@ namespace SolidWorksAddinStudy
 
         /// <summary>装配体刷新时经 asm2do + K 因子展开检查得到的错误摘要；无错误为空字符串。</summary>
         public string CheckError { get; set; }
+
+        /// <summary>用户手动标记（零件出图状态页「标记」列；按装配体持久化）。</summary>
+        public bool Marked { get; set; }
         
         /// <summary>
         /// 构造函数

@@ -22,6 +22,8 @@
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
     <Optimize>False</Optimize>
+    <!-- AssemblyVersion 1.0.0.* 需要非确定性生成 Revision -->
+    <Deterministic>false</Deterministic>
     <!-- Debug 输出到 staging，避免 SW 锁定 core\sw_plugin.dll；PostBuild 自动部署 slot 并热重载 -->
     <OutputPath>bin\hotreload_staging\</OutputPath>
     <SwHotReloadAfterBuild>true</SwHotReloadAfterBuild>

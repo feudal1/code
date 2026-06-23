@@ -292,7 +292,7 @@ namespace tools
             {
                 var node = bendNodes[nodeIndex];
                 var axis = node.Axis;
-                if (axis == null || !IsBendAxisNormalToDrawingViewPlane(axis, xformData))
+                if (axis == null || !IsBendAxisPerpendicularToDrawingViewPlane(axis, xformData))
                     continue;
 
                 if (!BendNodeIsAbout90Degrees(node))

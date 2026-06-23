@@ -24,6 +24,9 @@ namespace SolidWorksAddinStudy
         /// <summary>当前 core slot 目录；Load(byte[]) 后 Assembly.Location 为空，由 Loader 注入。</summary>
         public static string? PluginRootDirectory { get; set; }
 
+        /// <summary>当前已连接 core 实例（热重载后由新 slot 的 ConnectToSW 更新）。</summary>
+        public static AddinStudy? Current { get; private set; }
+
         private static SldWorks? swApp;
         private static int addinCookieID;
         private static bool consoleOpened = false;
@@ -145,6 +148,7 @@ namespace SolidWorksAddinStudy
             tools.asm2bom.EnsureNpoiRuntimeDependenciesForSolidWorksHost();
             swApp = (SldWorks)ThisSW;
             addinCookieID = Cookie;
+            Current = this;
             swApp.SetAddinCallbackInfo(0, this, addinCookieID);
 
             Debug.WriteLine("插件已加载...");
@@ -309,6 +313,11 @@ namespace SolidWorksAddinStudy
         public bool DisconnectFromSW()
         {
             Debug.WriteLine("插件已卸载");
+
+            if (Current == this)
+            {
+                Current = null;
+            }
 
             StopCommandBridgeServer();
             PopupMenuCleanup();
