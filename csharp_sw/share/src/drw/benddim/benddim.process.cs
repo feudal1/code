@@ -38,9 +38,9 @@ static int ProcessBendNode(
             var axis = node.Axis;
             if (axis == null) return 0;
             string nodeCtx = FormatBendNodeContext(node, nodeIndex);
-            if (!IsBendAxisNormalToDrawingViewPlane(axis, xformData))
+            if (!IsBendAxisPerpendicularToDrawingViewPlane(axis, xformData, nodeCtx))
             {
-                AddReason(reasonStats, "跳过_圆柱轴未垂直于视图平面", nodeCtx);
+                AddReason(reasonStats, "跳过_圆柱轴不垂直于视图平面", nodeCtx);
                 return 0;
             }
 
@@ -273,7 +273,8 @@ static int ProcessBendNode(
                             break;
                         }
 
-                        _ = capFail;
+                        if (!string.IsNullOrEmpty(capFail))
+                            lastBlockReason = capFail;
                     }
 
                     if (bend90Node &&
@@ -1748,10 +1749,14 @@ static int ProcessBendNode(
                 }
 
                 var axisB = nodes[edge.NodeB].Axis;
-                if (!IsBendAxisNormalToDrawingViewPlane(axisA, xformData) ||
-                    axisB == null || !IsBendAxisNormalToDrawingViewPlane(axisB, xformData))
+                bool axisAOk = IsBendAxisPerpendicularToDrawingViewPlane(axisA, xformData, $"{edgeCtx}·节点A");
+                bool axisBOk = axisB != null &&
+                    IsBendAxisPerpendicularToDrawingViewPlane(axisB, xformData, $"{edgeCtx}·节点B");
+                if (!axisAOk || !axisBOk)
                 {
-                    AddReason(reasonStats, "节点间_跳过_一侧或两侧圆柱轴未垂直于视图平面", edgeCtx);
+                    if (axisB == null)
+                        Console.WriteLine($"[benddim 轴—视图] {edgeCtx}·节点B：折弯轴为空");
+                    AddReason(reasonStats, "节点间_跳过_一侧或两侧圆柱轴不垂直于视图平面", edgeCtx);
                     continue;
                 }
 
@@ -2071,11 +2076,22 @@ static int ProcessBendNode(
 
                 var axisGa = na.Axis;
                 var axisGb = nb.Axis;
-                if (axisGa == null || axisGb == null ||
-                    !IsBendAxisNormalToDrawingViewPlane(axisGa, xformData) ||
-                    !IsBendAxisNormalToDrawingViewPlane(axisGb, xformData))
+                if (axisGa == null)
                 {
-                    AddReason(reasonStats, "节点间内弧中点_跳过_一侧或两侧圆柱轴未垂直于视图平面", edgeCtx);
+                    Console.WriteLine($"[benddim 轴—视图] {edgeCtx}·节点A：折弯轴为空");
+                    AddReason(reasonStats, "节点间内弧中点_跳过_一侧或两侧圆柱轴不垂直于视图平面", edgeCtx);
+                    continue;
+                }
+                if (axisGb == null)
+                {
+                    Console.WriteLine($"[benddim 轴—视图] {edgeCtx}·节点B：折弯轴为空");
+                    AddReason(reasonStats, "节点间内弧中点_跳过_一侧或两侧圆柱轴不垂直于视图平面", edgeCtx);
+                    continue;
+                }
+                if (!IsBendAxisPerpendicularToDrawingViewPlane(axisGa, xformData, $"{edgeCtx}·节点A") ||
+                    !IsBendAxisPerpendicularToDrawingViewPlane(axisGb, xformData, $"{edgeCtx}·节点B"))
+                {
+                    AddReason(reasonStats, "节点间内弧中点_跳过_一侧或两侧圆柱轴不垂直于视图平面", edgeCtx);
                     continue;
                 }
 

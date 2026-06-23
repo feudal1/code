@@ -63,6 +63,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("partName")]
         public string PartName { get; set; } = "";
 
+        /// <summary><c>set_part_drawing_mark</c>：true 标记 / false 取消标记。</summary>
+        [JsonProperty("marked")]
+        public bool? Marked { get; set; }
+
         /// <summary>选零件用：若提供则优先激活该已打开装配体；缺省则使用当前活动装配体。</summary>
         [JsonProperty("assemblyPath")]
         public string AssemblyPath { get; set; } = "";
@@ -480,6 +484,9 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("drawingPath", NullValueHandling = NullValueHandling.Ignore)]
         public string DrawingPath { get; set; } = "";
+
+        [JsonProperty("marked", NullValueHandling = NullValueHandling.Ignore)]
+        public bool Marked { get; set; }
     }
 
     internal sealed class BridgeAssemblyPartFileRow
@@ -1069,6 +1076,11 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => SelectPartDrawingRowBridge(request));
             }
 
+            if (string.Equals(rawAction, "set_part_drawing_mark", StringComparison.OrdinalIgnoreCase))
+            {
+                return SetPartDrawingMarkBridge(request);
+            }
+
             if (string.Equals(rawAction, "ping", StringComparison.OrdinalIgnoreCase))
             {
                 return BridgeResponse.Ok("pong");
@@ -1117,21 +1129,7 @@ namespace SolidWorksAddinStudy
                 return BridgeResponse.Fail("尚无零件出图缓存 JSON，请先在装配体上执行刷新（refresh_part_drawing_status）。");
             }
 
-            List<BridgePartDrawingRow> bridgeRows = parts
-                .Select(p => new BridgePartDrawingRow
-                {
-                    PartName = p.PartName ?? "",
-                    PartType = p.PartType ?? "",
-                    Dimension = p.Dimension ?? "",
-                    EngineeringDrawing = p.IsDrawn ?? "",
-                    HasSlddrw = p.HasSlddrw ?? "无SLDDRW",
-                    Expanded = p.Expanded ?? "",
-                    Quantity = p.Quantity ?? "",
-                    CheckError = p.CheckError ?? "",
-                    PartPath = p.PartPath ?? "",
-                    DrawingPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(p.PartPath)
-                })
-                .ToList();
+            List<BridgePartDrawingRow> bridgeRows = parts.Select(ToBridgePartDrawingRow).ToList();
 
             return new BridgeResponse
             {
@@ -1139,6 +1137,69 @@ namespace SolidWorksAddinStudy
                 Message = "ok",
                 AssemblyPath = asm,
                 PartDrawingRows = bridgeRows,
+                PartDrawingSnapshotUpdatedAt = updatedAt
+            };
+        }
+
+        private static BridgePartDrawingRow ToBridgePartDrawingRow(PartStatusInfo p)
+        {
+            return new BridgePartDrawingRow
+            {
+                PartName = p.PartName ?? "",
+                PartType = p.PartType ?? "",
+                Dimension = p.Dimension ?? "",
+                EngineeringDrawing = p.IsDrawn ?? "",
+                HasSlddrw = p.HasSlddrw ?? "无SLDDRW",
+                Expanded = p.Expanded ?? "",
+                Quantity = p.Quantity ?? "",
+                CheckError = p.CheckError ?? "",
+                PartPath = p.PartPath ?? "",
+                DrawingPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(p.PartPath),
+                Marked = p.Marked
+            };
+        }
+
+        /// <summary>零件出图状态页：标记或取消标记单个零件（写项目库与 assistant JSON）。</summary>
+        private static BridgeResponse SetPartDrawingMarkBridge(BridgeRequest? request)
+        {
+            string partName = (request?.PartName ?? request?.Argument ?? string.Empty).Trim();
+            string asmPath = (request?.AssemblyPath ?? request?.BoundAssemblyPath ?? string.Empty).Trim();
+            string partPath = (request?.PartPath ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(partName))
+            {
+                return BridgeResponse.Fail("partName 不能为空（可用字段 partName 或 argument）");
+            }
+
+            if (request == null || !request.Marked.HasValue)
+            {
+                return BridgeResponse.Fail("marked 不能为空（true 标记 / false 取消）");
+            }
+
+            bool marked = request.Marked.Value;
+            if (string.IsNullOrEmpty(asmPath)
+                && !PartDrawingStatusPublisher.TryReadLatestParts(out asmPath, out _, out _))
+            {
+                return BridgeResponse.Fail("assemblyPath 为空且尚无出图缓存 JSON");
+            }
+
+            PartStatusProjectStore.SavePartMark(asmPath, partName, partPath, marked);
+            if (!PartDrawingStatusPublisher.TryApplyPartMarked(
+                    asmPath,
+                    partName,
+                    partPath,
+                    marked,
+                    out long updatedAt,
+                    out List<PartStatusInfo> parts))
+            {
+                return BridgeResponse.Fail("更新出图状态缓存失败，请先执行 refresh_part_drawing_status");
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = marked ? $"已标记：{partName}" : $"已取消标记：{partName}",
+                AssemblyPath = asmPath,
+                PartDrawingRows = parts.Select(ToBridgePartDrawingRow).ToList(),
                 PartDrawingSnapshotUpdatedAt = updatedAt
             };
         }
@@ -2468,7 +2529,11 @@ namespace SolidWorksAddinStudy
             {
                 ForceStopCommandBridgeServer();
                 bool ok = PluginHotReload.TryRequestHotReload(out string message);
-                StartCommandBridgeServer();
+                if (!ok)
+                {
+                    // 重载失败时尽量恢复当前实例的 HTTP 桥
+                    StartCommandBridgeServer();
+                }
                 return ok ? BridgeResponse.Ok(message) : BridgeResponse.Fail(message);
             });
         }
@@ -2642,21 +2707,7 @@ namespace SolidWorksAddinStudy
                     return BridgeResponse.Fail(outcome.ErrorMessage);
                 }
 
-                var bridgeRows = outcome.Parts
-                    .Select(p => new BridgePartDrawingRow
-                    {
-                        PartName = p.PartName ?? "",
-                        PartType = p.PartType ?? "",
-                        Dimension = p.Dimension ?? "",
-                        EngineeringDrawing = p.IsDrawn ?? "",
-                        HasSlddrw = p.HasSlddrw ?? "无SLDDRW",
-                        Expanded = p.Expanded ?? "",
-                        Quantity = p.Quantity ?? "",
-                        CheckError = p.CheckError ?? "",
-                        PartPath = p.PartPath ?? "",
-                        DrawingPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(p.PartPath)
-                    })
-                    .ToList();
+                var bridgeRows = outcome.Parts.Select(ToBridgePartDrawingRow).ToList();
 
                 string msg = $"已刷新 {bridgeRows.Count} 条零件出图状态";
                 if (!string.IsNullOrEmpty(outcome.WorkflowSummary))
@@ -3532,6 +3583,8 @@ namespace SolidWorksAddinStudy
                     return ExportAssemblyRefreshRecordsExcelBridge(request);
                 case "select_part_drawing_row":
                     return SelectPartDrawingRowBridge(request);
+                case "set_part_drawing_mark":
+                    return SetPartDrawingMarkBridge(request);
                 case "insert_assembly_component":
                     return InsertAssemblyComponentBridge(request);
                 case "pack_assembly":
@@ -3760,6 +3813,11 @@ namespace SolidWorksAddinStudy
                 return SelectPartDrawingRowBridge(sub);
             }
 
+            if (string.Equals(actionName, "set_part_drawing_mark", StringComparison.OrdinalIgnoreCase))
+            {
+                return SetPartDrawingMarkBridge(request);
+            }
+
             if (string.Equals(actionName, "list_tools", StringComparison.OrdinalIgnoreCase))
             {
                 return new BridgeResponse
@@ -3915,6 +3973,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "select_part_drawing_row",
                     Description = "在装配体中选中 BOM 行对应零件（参数: partName；可选 assemblyPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "set_part_drawing_mark",
+                    Description = "标记或取消标记零件出图状态行（参数: partName、marked；可选 assemblyPath、partPath）"
                 },
                 new BridgeActionInfo
                 {
@@ -4334,6 +4397,18 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "set_part_drawing_mark",
+                    Description = "标记或取消标记零件出图状态行（按装配体持久化）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.partName、marked 必填；assemblyPath、partPath 可选",
+                        ("partName", "string", "BOM 零件名称"),
+                        ("marked", "boolean", "true 标记 / false 取消"),
+                        ("assemblyPath", "string", "装配体完整路径（缺省读最新快照）"),
+                        ("partPath", "string", "零件完整路径（优先匹配）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "insert_assembly_component",
                     Description = "向已打开装配体插入 .sldprt 或 .sldasm（默认原点；插入后自动保存装配体）",
                     InputSchema = McpObjectSchema(
@@ -4620,6 +4695,36 @@ namespace SolidWorksAddinStudy
                         ?? string.Empty).Trim();
                     var sub = new BridgeRequest { PartName = pn, PartPath = pp, AssemblyPath = ap };
                     return WithSwChatToolLog(name, SelectPartDrawingRowBridge(sub));
+                }
+                case "set_part_drawing_mark":
+                {
+                    string pn = (
+                        request.PartName
+                        ?? args?["partName"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string pp = (
+                        request.PartPath
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    bool? marked = request.Marked;
+                    if (!marked.HasValue && args?["marked"] != null
+                        && bool.TryParse(args["marked"]!.ToString(), out bool parsedMarked))
+                    {
+                        marked = parsedMarked;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        PartName = pn,
+                        PartPath = pp,
+                        AssemblyPath = ap,
+                        Marked = marked
+                    };
+                    return WithSwChatToolLog(name, SetPartDrawingMarkBridge(sub));
                 }
                 case "insert_assembly_component":
                 {

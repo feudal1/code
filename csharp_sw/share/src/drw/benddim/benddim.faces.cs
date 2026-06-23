@@ -1598,14 +1598,70 @@ namespace tools
                 return edges.Where(e => e != null).ToList();
             return edges.Where(e => e != null && !IsEdgeParallelToBendAxis(e, axis)).ToList();
         }
-        static bool IsBendAxisNormalToDrawingViewPlane(double[] bendAxis, double[] modelToViewArrayData)
+        static bool TryTransformModelDirectionToViewSpace(
+            double[] modelDir,
+            double[] modelToViewArrayData,
+            out double[] viewDir)
         {
-            if (bendAxis == null || modelToViewArrayData == null || modelToViewArrayData.Length < 9)
+            viewDir = Array.Empty<double>();
+            if (modelDir == null || modelToViewArrayData == null || modelToViewArrayData.Length < 9)
                 return false;
-            var planeN = new[] { modelToViewArrayData[6], modelToViewArrayData[7], modelToViewArrayData[8] };
-            if (NormalizeVector3(planeN) == null)
+
+            viewDir = new[]
+            {
+                modelToViewArrayData[0] * modelDir[0] + modelToViewArrayData[1] * modelDir[1] +
+                modelToViewArrayData[2] * modelDir[2],
+                modelToViewArrayData[3] * modelDir[0] + modelToViewArrayData[4] * modelDir[1] +
+                modelToViewArrayData[5] * modelDir[2],
+                modelToViewArrayData[6] * modelDir[0] + modelToViewArrayData[7] * modelDir[1] +
+                modelToViewArrayData[8] * modelDir[2]
+            };
+            return true;
+        }
+
+        /// <summary>
+        /// 折弯圆柱轴经 ModelToView 旋转后视图空间 |Z|/|V|≈1（轴垂直于图面），
+        /// ⊥ 折弯轴棱在图纸上表现为轮廓边线，用于一级—二级台阶线—线。
+        /// </summary>
+        static bool IsBendAxisPerpendicularToDrawingViewPlane(
+            double[] bendAxis,
+            double[] modelToViewArrayData,
+            string? logContext = null)
+        {
+            if (!TryTransformModelDirectionToViewSpace(bendAxis, modelToViewArrayData, out var axisView))
+            {
+                if (logContext != null)
+                    Console.WriteLine(
+                        $"[benddim 轴—视图] {logContext}：输入无效 " +
+                        $"bendAxis={(bendAxis == null ? "null" : "ok")} xformLen={modelToViewArrayData?.Length ?? 0}");
                 return false;
-            return IsParallel(bendAxis, planeN);
+            }
+
+            double viewLen = Math.Sqrt(
+                axisView[0] * axisView[0] + axisView[1] * axisView[1] + axisView[2] * axisView[2]);
+            if (viewLen < 1e-12)
+            {
+                if (logContext != null)
+                    Console.WriteLine($"[benddim 轴—视图] {logContext}：折弯轴变换后长度为零");
+                return false;
+            }
+
+            double absCosViewZ = Math.Abs(axisView[2]) / viewLen;
+            bool alongViewNormal = absCosViewZ > 0.999;
+            if (!alongViewNormal && logContext != null)
+            {
+                double angleDeg = Math.Acos(Math.Min(1.0, absCosViewZ)) * 180.0 / Math.PI;
+                Console.WriteLine(
+                    $"[benddim 轴—视图] {logContext}：圆柱轴未垂直于视图平面 " +
+                    $"(视图空间 |Z|/|V|={absCosViewZ:F6}，与视图法向夹角≈{angleDeg:F2}°；要求 |Z|/|V|>0.999)");
+                Console.WriteLine(
+                    $"  折弯轴(模型) [{bendAxis[0]:F6}, {bendAxis[1]:F6}, {bendAxis[2]:F6}]");
+                Console.WriteLine(
+                    $"  → 视图空间 [{axisView[0]:F6}, {axisView[1]:F6}, {axisView[2]:F6}] " +
+                    $"(ModelToView 3×3 旋转)");
+            }
+
+            return alongViewNormal;
         }
 
         static bool TryGetDrawingViewPlaneUnitNormal(double[]? modelToViewArrayData, out double[]? unitNormal)

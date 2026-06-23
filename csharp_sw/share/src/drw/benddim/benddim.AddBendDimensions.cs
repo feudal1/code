@@ -45,6 +45,7 @@ namespace tools
                     Console.WriteLine("[benddim] 视图为空。");
                     return;
                 }
+
                 // 从工程图视图解析钣金零件及装配作用域组件
                 if (!TryResolvePartModelForBendDim(debugView, out var partModel, out var viewScopeComponent, out var resolveFail))
                 {

@@ -32,6 +32,10 @@ namespace tools
         {
             try
             {
+                var pluginRoot = GetInjectedPluginRootDirectory();
+                if (!string.IsNullOrEmpty(pluginRoot))
+                    return pluginRoot;
+
                 var loc = typeof(benddim).Assembly.Location;
                 if (!string.IsNullOrEmpty(loc))
                 {
@@ -45,6 +49,61 @@ namespace tools
             }
 
             return string.IsNullOrEmpty(AppContext.BaseDirectory) ? "." : AppContext.BaseDirectory;
+        }
+
+        static string? GetInjectedPluginRootDirectory()
+        {
+            try
+            {
+                var addinType = Type.GetType("SolidWorksAddinStudy.AddinStudy, sw_plugin", throwOnError: false);
+                var prop = addinType?.GetProperty(
+                    "PluginRootDirectory",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                return prop?.GetValue(null) as string;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 热重载后 SW 右键菜单/COM 回调可能仍落在旧 core slot；对比 core/active.txt 与当前运行目录。
+        /// </summary>
+        static bool IsRunningStaleCoreSlot(out string detail)
+        {
+            detail = "";
+            string pluginDir = GetBendDimPluginDirectory();
+            if (string.IsNullOrWhiteSpace(pluginDir))
+                return false;
+
+            string? coreRoot = Path.GetDirectoryName(pluginDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (string.IsNullOrWhiteSpace(coreRoot))
+                return false;
+
+            string activeFile = Path.Combine(coreRoot, "active.txt");
+            if (!File.Exists(activeFile))
+                return false;
+
+            string activeSlot = File.ReadAllText(activeFile).Trim();
+            if (string.IsNullOrWhiteSpace(activeSlot))
+                return false;
+
+            string runningSlot = Path.GetFileName(pluginDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (string.Equals(activeSlot, runningSlot, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            string activeDll = Path.Combine(coreRoot, activeSlot, "sw_plugin.dll");
+            detail =
+                $"[benddim] 当前运行 core slot「{runningSlot}」，但 active.txt 指向「{activeSlot}」。" +
+                System.Environment.NewLine +
+                $"  运行中: {Path.Combine(pluginDir, "sw_plugin.dll")}" +
+                System.Environment.NewLine +
+                $"  应为:   {activeDll}" +
+                System.Environment.NewLine +
+                "  若仍出现此提示：在图形区右键执行任意插件菜单项将自动热重载并转发到新 core；" +
+                "或执行 reload_plugin / 重启 SolidWorks。";
+            return true;
         }
 
         /// <summary>折弯图 JSON/PNG/SVG 输出目录：优先源码 share/src/drw/benddim，找不到则回退插件目录。</summary>
@@ -90,7 +149,12 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
 
             Emit($"[benddim 原因统计 v2] {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
             Emit("若下面明细行没有「·」及折弯名/边信息，说明 SW 仍在使用旧版 DLL；请重新编译 sw_plugin 后完全退出并重启 SolidWorks。");
-            Emit($"当前程序集: {typeof(benddim).Assembly.Location}");
+            string asmLoc = typeof(benddim).Assembly.Location;
+            if (string.IsNullOrEmpty(asmLoc))
+                asmLoc = GetBendDimPluginDirectory();
+            Emit($"当前程序集: {asmLoc} v{typeof(benddim).Assembly.GetName().Version}");
+            if (IsRunningStaleCoreSlot(out var staleDetail))
+                Emit(staleDetail);
             Emit();
 
             Emit("标注原因统计（明细，「·」后为折弯或节点边）：");

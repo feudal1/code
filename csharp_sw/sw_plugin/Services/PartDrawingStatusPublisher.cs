@@ -114,7 +114,10 @@ namespace SolidWorksAddinStudy.Services
                                 row.PartPath ?? string.Empty,
                                 EffectiveExpanded(row),
                                 row.CheckError ?? string.Empty,
-                                EffectiveHasSlddrw(row)));
+                                EffectiveHasSlddrw(row))
+                            {
+                                Marked = row.Marked
+                            });
                     }
 
                     return true;
@@ -155,7 +158,8 @@ namespace SolidWorksAddinStudy.Services
                             Quantity = p.Quantity ?? "",
                             CheckError = p.CheckError ?? "",
                             PartPath = p.PartPath ?? "",
-                            DrawingPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(p.PartPath)
+                            DrawingPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(p.PartPath),
+                            Marked = p.Marked
                         }).ToList()
                 };
 
@@ -576,6 +580,112 @@ namespace SolidWorksAddinStudy.Services
             return nl.Length > 0 && loose.Contains(nl);
         }
 
+        /// <summary>
+        /// 更新助手 JSON 中单个零件的用户标记；成功时返回更新后的完整列表。
+        /// </summary>
+        public static bool TryApplyPartMarked(
+            string assemblyFullPath,
+            string partName,
+            string partPath,
+            bool marked,
+            out long updatedAtMs,
+            out List<PartStatusInfo> parts)
+        {
+            updatedAtMs = 0;
+            parts = new List<PartStatusInfo>();
+
+            string targetAsm = (assemblyFullPath ?? string.Empty).Trim();
+            string targetName = (partName ?? string.Empty).Trim();
+            if (targetName.Length == 0)
+            {
+                return false;
+            }
+
+            lock (FileLock)
+            {
+                try
+                {
+                    if (!File.Exists(LatestJsonPath))
+                    {
+                        return false;
+                    }
+
+                    string text = File.ReadAllText(LatestJsonPath, Encoding.UTF8);
+                    PartDrawingStatusFileDto? dto = JsonConvert.DeserializeObject<PartDrawingStatusFileDto>(text);
+                    if (dto?.Parts == null || dto.Parts.Count == 0)
+                    {
+                        return false;
+                    }
+
+                    string fileAsm = (dto.AssemblyPath ?? string.Empty).Trim();
+                    if (fileAsm.Length > 0 && targetAsm.Length > 0
+                        && !string.Equals(fileAsm, targetAsm, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+
+                    if (targetAsm.Length == 0)
+                    {
+                        targetAsm = fileAsm;
+                    }
+
+                    string pathKey = PartStatusProjectStore.GetPartMarkKey(partPath, targetName);
+                    bool changed = false;
+                    foreach (PartDrawingStatusPartDto row in dto.Parts)
+                    {
+                        if (row == null)
+                        {
+                            continue;
+                        }
+
+                        if (!PartRowMatchesMarkTarget(row, targetName, pathKey))
+                        {
+                            continue;
+                        }
+
+                        if (row.Marked != marked)
+                        {
+                            row.Marked = marked;
+                            changed = true;
+                        }
+                    }
+
+                    if (!changed)
+                    {
+                        return TryReadLatestParts(out _, out updatedAtMs, out parts);
+                    }
+
+                    dto.UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    string json = JsonConvert.SerializeObject(dto, Formatting.Indented);
+                    File.WriteAllText(LatestJsonPath, json, Encoding.UTF8);
+                    updatedAtMs = dto.UpdatedAt;
+                    return TryReadLatestParts(out _, out _, out parts);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"PartDrawingStatusPublisher.TryApplyPartMarked: {ex.Message}");
+                    return false;
+                }
+            }
+        }
+
+        private static bool PartRowMatchesMarkTarget(
+            PartDrawingStatusPartDto row,
+            string partName,
+            string markKey)
+        {
+            string rowPathKey = PartStatusProjectStore.GetPartMarkKey(row.PartPath, row.PartName);
+            if (markKey.Length > 0 && rowPathKey.Length > 0
+                && string.Equals(rowPathKey, markKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            string rowName = (row.PartName ?? string.Empty).Trim();
+            return rowName.Length > 0
+                && string.Equals(rowName, partName, StringComparison.OrdinalIgnoreCase);
+        }
+
         private sealed class PartDrawingStatusFileDto
         {
             [JsonProperty("updatedAt")]
@@ -626,6 +736,10 @@ namespace SolidWorksAddinStudy.Services
 
             [JsonProperty("drawingPath")]
             public string DrawingPath { get; set; } = "";
+
+            /// <summary>用户手动标记（零件出图状态页）。</summary>
+            [JsonProperty("marked")]
+            public bool Marked { get; set; }
         }
     }
 }

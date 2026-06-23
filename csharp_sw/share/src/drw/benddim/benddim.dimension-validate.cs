@@ -375,19 +375,23 @@ namespace tools
             return $"{areaAMm2:F2}|{areaBMm2:F2}";
         }
 
-        static bool IsNodeInternalLineLineAreaPairPlaced(Face faceA, Face faceB)
+        /// <summary>节点内草图线—线面积对去重：须含折弯节点索引，图边共用外一级（如 129↔9）各节点各标一次。</summary>
+        static string GetNodeInternalLineLineAreaPairKey(int nodeIndex, Face faceA, Face faceB) =>
+            $"{nodeIndex}|{GetSortedAreaPairKeyMm2(GetFaceAreaMm2(faceA), GetFaceAreaMm2(faceB))}";
+
+        static bool IsNodeInternalLineLineAreaPairPlaced(int nodeIndex, Face faceA, Face faceB)
         {
             if (_placedNodeInternalLineLineAreaPairKeys == null)
                 return false;
             return _placedNodeInternalLineLineAreaPairKeys.Contains(
-                GetSortedAreaPairKeyMm2(GetFaceAreaMm2(faceA), GetFaceAreaMm2(faceB)));
+                GetNodeInternalLineLineAreaPairKey(nodeIndex, faceA, faceB));
         }
 
-        static void RecordNodeInternalLineLineAreaPair(Face faceA, Face faceB)
+        static void RecordNodeInternalLineLineAreaPair(int nodeIndex, Face faceA, Face faceB)
         {
             _placedNodeInternalLineLineAreaPairKeys ??= new HashSet<string>();
             _placedNodeInternalLineLineAreaPairKeys.Add(
-                GetSortedAreaPairKeyMm2(GetFaceAreaMm2(faceA), GetFaceAreaMm2(faceB)));
+                GetNodeInternalLineLineAreaPairKey(nodeIndex, faceA, faceB));
         }
 
         /// <summary>节点内草图线—线：勿重复节点间已标面距/面积对。</summary>
@@ -397,7 +401,8 @@ namespace tools
             double lineSepM,
             BendDimNodeInternalLineLineContext? ctx)
         {
-            if (IsNodeInternalLineLineAreaPairPlaced(outerFirstFace, secondaryFace))
+            int nodeIndex = ctx?.NodeIndex ?? -1;
+            if (IsNodeInternalLineLineAreaPairPlaced(nodeIndex, outerFirstFace, secondaryFace))
                 return true;
 
             if (IsFacePairUsedInInterNodeMeasure(outerFirstFace, secondaryFace))
