@@ -139,6 +139,7 @@ namespace SolidWorksAddinStudy.Services
 
                 PartStatusProjectStore.SaveSnapshot(assemblyPath, partInfoList);
                 PartDrawingStatusPublisher.WriteLatest(assemblyPath, partInfoList);
+                PartDrawingAssemblySelection.WarmIndex(swApp, assemblyModel);
                 AssemblyRefreshRecordRecorder.TryRecordFirstRefresh(swApp, assemblyModel, assemblyPath);
 
                 outcome.Ok = true;

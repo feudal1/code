@@ -131,11 +131,13 @@ namespace tools
                   selected_view_note_text_size.runForView(swApp, swModel, view4);
               }
 
-              // 1040 选中视图标总长宽：对钣金视图（展开视图 + 平板型式）各执行一次
+              // 1016 折弯尺寸：两个展开视图
               if (view2 != null)
-                  AddSizeDimensionForDrawing.runForView(swApp, swModel, view2);
+                  benddim.runForView(swApp, swModel, view2);
               if (view3 != null)
-                  AddSizeDimensionForDrawing.runForView(swApp, swModel, view3);
+                  benddim.runForView(swApp, swModel, view3);
+
+              // 1040 总长宽：平板型式
               if (view4 != null)
                   AddSizeDimensionForDrawing.runForView(swApp, swModel, view4);
 

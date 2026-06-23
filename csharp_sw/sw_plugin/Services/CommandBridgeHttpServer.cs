@@ -273,15 +273,55 @@ namespace SolidWorksAddinStudy
                 BridgeResponse response;
                 try
                 {
+                    string action = request.Action?.Trim() ?? "";
+                    if (!string.IsNullOrEmpty(action)
+                        && !ShouldSkipHttpActionLog(action))
+                    {
+                        string kw = (
+                            request.Keyword
+                            ?? request.Search
+                            ?? request.Query
+                            ?? string.Empty).Trim();
+                        PluginRuntimeLog.WriteLine(
+                            $"[HTTP] action={action}"
+                            + (string.IsNullOrEmpty(kw) ? "" : $" keyword=\"{kw}\"")
+                            + " → 处理中");
+                    }
+
+                    var handlerSw = Stopwatch.StartNew();
                     response = _handler(request);
+                    handlerSw.Stop();
+
+                    string actionDone = request.Action?.Trim() ?? "";
+                    if (string.Equals(actionDone, "list_assembly_face_semantics", StringComparison.OrdinalIgnoreCase)
+                        || handlerSw.ElapsedMilliseconds >= 3000)
+                    {
+                        PluginRuntimeLog.WriteLine(
+                            $"[HTTP] action={actionDone} handler 完成 (+{handlerSw.ElapsedMilliseconds}ms) success={response.Success}");
+                    }
                 }
                 catch (Exception ex)
                 {
                     response = BridgeResponse.Fail($"处理请求异常: {ex.Message}");
                 }
 
+                var jsonSw = Stopwatch.StartNew();
                 WriteJson(stream, 200, response);
+                jsonSw.Stop();
+                string actionJson = request.Action?.Trim() ?? "";
+                if (string.Equals(actionJson, "list_assembly_face_semantics", StringComparison.OrdinalIgnoreCase)
+                    || jsonSw.ElapsedMilliseconds >= 3000)
+                {
+                    PluginRuntimeLog.WriteLine(
+                        $"[HTTP] action={actionJson} JSON 写出 (+{jsonSw.ElapsedMilliseconds}ms)");
+                }
             }
+        }
+
+        private static bool ShouldSkipHttpActionLog(string action)
+        {
+            return string.Equals(action, "ping", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(action, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase);
         }
 
         private static void WritePlainTextUtf8(NetworkStream stream, string body)

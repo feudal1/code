@@ -4,8 +4,8 @@
     <TargetFramework>net48</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>annotations</Nullable>
-    <EnableComHosting>true</EnableComHosting>
-    <ComVisible>true</ComVisible>
+    <EnableComHosting>false</EnableComHosting>
+    <ComVisible>false</ComVisible>
     <!-- 由 Properties/AssemblyInfo.cs 统一声明版本类特性，避免与 SDK 自动生成的 obj\*.AssemblyInfo.cs 重复 -->
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <LangVersion>10.0</LangVersion>
@@ -17,14 +17,19 @@
     <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
     <!-- NPOI 依赖项须与 sw_plugin.dll 同目录，否则 SW 宿主找不到 System.Runtime.CompilerServices.Unsafe 等 -->
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
     <Optimize>False</Optimize>
+    <!-- Debug 输出到 staging，避免 SW 锁定 core\sw_plugin.dll；PostBuild 自动部署 slot 并热重载 -->
+    <OutputPath>bin\hotreload_staging\</OutputPath>
+    <SwHotReloadAfterBuild>true</SwHotReloadAfterBuild>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
     <Optimize>False</Optimize>
+    <OutputPath>bin\Release\net48\core\</OutputPath>
   </PropertyGroup>
 
   <ItemGroup>
@@ -158,5 +163,25 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
+
+  <!-- NuGet 将 SQLite.Interop.dll 放到 x64/；SW 插件经 LoadFrom 加载时须在托管 DLL 同目录 -->
+  <Target Name="CopySQLiteInteropToOutputRoot" AfterTargets="CopySQLiteInteropFiles">
+    <Copy SourceFiles="$(OutDir)x64\SQLite.Interop.dll"
+          DestinationFiles="$(OutDir)SQLite.Interop.dll"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(OutDir)x64\SQLite.Interop.dll')" />
+  </Target>
+
+  <!-- dotnet build Debug 成功后：部署 core slot + reload_plugin（SW 未开时仅警告，不失败构建） -->
+  <Target Name="SwHotReloadAfterBuild" AfterTargets="Build"
+          Condition="'$(Configuration)' == 'Debug' and '$(SwHotReloadAfterBuild)' == 'true'">
+    <PropertyGroup>
+      <_DeployScript>$(MSBuildProjectDirectory)\..\..\.vscode\scripts\deploy-core-slot.ps1</_DeployScript>
+      <_HotReloadSourceDir>$([System.String]::Copy('$(TargetDir)').TrimEnd('\'))</_HotReloadSourceDir>
+    </PropertyGroup>
+    <Message Importance="high" Text="[sw_plugin] Hot reload: deploy slot from $(_HotReloadSourceDir)" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(_DeployScript)&quot; -PluginSourceDir &quot;$(_HotReloadSourceDir)&quot; -SkipReload"
+          IgnoreExitCode="true" />
+  </Target>
 
 </Project>

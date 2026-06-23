@@ -11,20 +11,40 @@ namespace tools
         /// <summary>折弯尺寸标注主流程：校验视图 → 建折弯图 → 节点间/节点内标注 → 汇总。</summary>
         public static void AddBendDimensions(ISldWorks swApp)
         {
+            var swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null) { Console.WriteLine("没有活动文档"); return; }
+
+            var swSelMgr = (SelectionMgr)swModel.SelectionManager;
+            if (swSelMgr.GetSelectedObjectType3(1, -1) != (int)swSelectType_e.swSelDRAWINGVIEWS)
+            { Console.WriteLine("请先选择一个视图"); return; }
+
+            var debugView = (View)swSelMgr.GetSelectedObject(1);
+            AddBendDimensionsForView(swApp, swModel, debugView);
+        }
+
+        /// <summary>对指定视图执行 1016 标折弯尺寸（newdrw 等自动化出图调用，无需预先选中视图）。</summary>
+        public static void runForView(SldWorks swApp, ModelDoc2 drawingModel, View view)
+        {
+            if (swApp == null || drawingModel == null || view == null)
+            {
+                Console.WriteLine("[benddim] 参数无效，跳过折弯尺寸标注。");
+                return;
+            }
+
+            AddBendDimensionsForView(swApp, drawingModel, view);
+        }
+
+        static void AddBendDimensionsForView(ISldWorks swApp, ModelDoc2 swModel, View debugView)
+        {
             bool restoreInputDimValOnCreate = false;
             bool prevInputDimValOnCreate = false;
-            ModelDoc2? swModel = null;
-            View? debugView = null;
             try
             {
-                swModel = (ModelDoc2)swApp.ActiveDoc;
-                if (swModel == null) { Console.WriteLine("没有活动文档"); return; }
-
-                var swSelMgr = (SelectionMgr)swModel.SelectionManager;
-                if (swSelMgr.GetSelectedObjectType3(1, -1) != (int)swSelectType_e.swSelDRAWINGVIEWS)
-                { Console.WriteLine("请先选择一个视图"); return; }
-
-                debugView = (View)swSelMgr.GetSelectedObject(1);
+                if (debugView == null)
+                {
+                    Console.WriteLine("[benddim] 视图为空。");
+                    return;
+                }
                 // 从工程图视图解析钣金零件及装配作用域组件
                 if (!TryResolvePartModelForBendDim(debugView, out var partModel, out var viewScopeComponent, out var resolveFail))
                 {
@@ -178,6 +198,7 @@ namespace tools
                     PrintReasonStats(reasonStats);
                 } // ActivateViewReferencedPartConfiguration
 
+                Console.WriteLine($"[benddim] 视图[{debugView.Name}] 折弯尺寸标注完成");
             }
             catch (Exception ex)
             {

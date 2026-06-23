@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -446,15 +447,6 @@ namespace tools
                             return;
                         }
 
-                        try
-                        {
-                            row.Part.EditRebuild3();
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.WriteLine($"重建失败: {ex.Message}");
-                        }
-
                         RefreshListLine(listBox.SelectedIndex);
                         appliedFlag[0] = true;
                         statusLabel.Text =
@@ -502,15 +494,6 @@ namespace tools
                         return;
                     }
 
-                    try
-                    {
-                        row.Part.EditRebuild3();
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"重建失败: {ex.Message}");
-                    }
-
                     RefreshListLine(listBox.SelectedIndex);
                     appliedFlag[0] = true;
                     statusLabel.Text = $"已应用：{DateTime.Now:HH:mm:ss}  [{row.PartDisplayLabel}] 第 {row.EquationIndex + 1} 条";
@@ -546,7 +529,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 关闭方程式窗口或批量应用后：重建涉及零件，并在当前文档为装配体时重建装配体。
+        /// 关闭方程式窗口后：对涉及零件及其直接上级装配体各重建一次。
         /// </summary>
         private static void RebuildDistinctEquationPartsAndAssembly(SldWorks swApp, List<EquationListRow> rows)
         {
@@ -555,161 +538,84 @@ namespace tools
                 return;
             }
 
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var row in rows)
-            {
-                if (row.Part == null)
-                {
-                    continue;
-                }
-
-                string k = GetPartStorageKey(row.Part);
-                if (string.IsNullOrEmpty(k))
-                {
-                    continue;
-                }
-
-                if (!seen.Add(k))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    row.Part.EditRebuild3();
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"零件重建失败 {row.Part.GetTitle()}: {ex.Message}");
-                }
-            }
-
-            var partKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var row in rows)
-            {
-                if (row.Part == null)
-                {
-                    continue;
-                }
-
-                string pk = GetPartStorageKey(row.Part);
-                if (!string.IsNullOrWhiteSpace(pk))
-                {
-                    partKeys.Add(pk);
-                }
-            }
-
-            TryRebuildOpenAssembliesReferencingPartKeys(swApp, partKeys);
+            TryRebuildDirectParentAssembliesForParts(swApp, rows.Select(r => r.Part));
         }
 
         /// <summary>
-        /// 方程式改完后当前活动文档常为零件；对所有已打开且引用这些零件路径的装配体执行重建。
+        /// 方程式写入后、重命名前：重建零件，并重建其直接所属装配体（上一级即可）。
         /// </summary>
-        private static void TryRebuildOpenAssembliesReferencingPartKeys(SldWorks swApp, IEnumerable<string> partStorageKeys)
+        private static void TryRebuildPartAndDirectParentAssembly(SldWorks swApp, ModelDoc2 part)
         {
-            if (swApp == null || partStorageKeys == null)
+            if (swApp == null || part == null)
             {
                 return;
             }
 
-            var keySet = partStorageKeys
-                .Where(k => !string.IsNullOrWhiteSpace(k))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (keySet.Count == 0)
-            {
-                return;
-            }
-
-            var toRebuild = new List<ModelDoc2>();
             try
             {
-                object[] docs = (object[])swApp.GetDocuments();
-                if (docs == null)
-                {
-                    return;
-                }
-
-                foreach (object o in docs)
-                {
-                    var md = o as ModelDoc2;
-                    if (md == null || md.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-                    {
-                        continue;
-                    }
-
-                    if (AssemblyReferencesAnyPartPath((AssemblyDoc)md, keySet))
-                    {
-                        toRebuild.Add(md);
-                    }
-                }
+                part.EditRebuild3();
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"枚举装配体以重建时出错: {ex.Message}");
+                Debug.WriteLine($"零件重建失败 {part.GetTitle()}: {ex.Message}");
             }
 
-            toRebuild.Sort((a, b) => GetAssemblyFlatComponentCount(a).CompareTo(GetAssemblyFlatComponentCount(b)));
-
-            foreach (ModelDoc2 asmModel in toRebuild)
+            string partPath = part.GetPathName() ?? "";
+            if (string.IsNullOrWhiteSpace(partPath))
             {
-                try
-                {
-                    asmModel.EditRebuild3();
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"装配体重建失败 {asmModel.GetTitle()}: {ex.Message}");
-                }
+                return;
             }
-        }
 
-        private static int GetAssemblyFlatComponentCount(ModelDoc2 asmModel)
-        {
+            if (!TryFindPartComponentForRenameInOpenAssemblies(swApp, partPath, out _, out ModelDoc2 owningAssembly)
+                || owningAssembly == null)
+            {
+                return;
+            }
+
+            ModelDoc2 activeBefore = swApp.ActiveDoc as ModelDoc2;
             try
             {
-                object[] comps = (object[])((AssemblyDoc)asmModel).GetComponents(false);
-                return comps?.Length ?? 0;
+                int errors = 0;
+                swApp.ActivateDoc3(
+                    owningAssembly.GetTitle() ?? "",
+                    true,
+                    (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                    ref errors);
+                owningAssembly.EditRebuild3();
             }
-            catch
+            catch (Exception ex)
             {
-                return 0;
+                Debug.WriteLine($"直接上级装配体重建失败 {owningAssembly.GetTitle()}: {ex.Message}");
+            }
+            finally
+            {
+                RestoreActiveDocument(swApp, activeBefore);
             }
         }
 
-        private static bool AssemblyReferencesAnyPartPath(AssemblyDoc assy, HashSet<string> partKeys)
+        private static void TryRebuildDirectParentAssembliesForParts(SldWorks swApp, IEnumerable<ModelDoc2> parts)
         {
-            object[] comps = (object[])assy.GetComponents(false);
-            if (comps == null)
+            if (swApp == null || parts == null)
             {
-                return false;
+                return;
             }
 
-            foreach (object obj in comps)
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var part in parts)
             {
-                var comp = obj as Component2;
-                if (comp == null)
+                if (part == null)
                 {
                     continue;
                 }
 
-                string path = comp.GetPathName();
-                if (string.IsNullOrWhiteSpace(path))
+                string key = GetPartStorageKey(part);
+                if (string.IsNullOrWhiteSpace(key) || !seen.Add(key))
                 {
                     continue;
                 }
 
-                if (!path.EndsWith(".SLDPRT", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (partKeys.Contains(path))
-                {
-                    return true;
-                }
+                TryRebuildPartAndDirectParentAssembly(swApp, part);
             }
-
-            return false;
         }
 
         /// <summary>
@@ -789,6 +695,7 @@ namespace tools
                     }
                 }
 
+                TryRebuildPartAndDirectParentAssembly(swApp, swModel);
                 TryRenamePartStemViaRenameDocument(swApp, swModel, previousRhsForRename, calculatedValue ?? "");
 
                 Debug.WriteLine($"方程式已更新: {newEquation}");
@@ -1140,22 +1047,36 @@ namespace tools
                             fail++;
                         }
                     }
-
-                    try
-                    {
-                        part.EditRebuild3();
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"重建失败 {part.GetTitle()}: {ex.Message}");
-                    }
                 }
             }
             finally
             {
-                // 与右键流程一致：参与修改的零件收尾统一恢复为不可见。
+                // 与右键流程一致：参与修改的零件收尾统一恢复为不可见；保存须在隐藏前完成。
                 foreach (var part in touchedParts.Values)
                 {
+                    try
+                    {
+                        TryEnsurePartVisibleAndActive(swApp, part);
+                        try
+                        {
+                            part.EditRebuild3();
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"保存前重建失败 {part.GetTitle()}: {ex.Message}");
+                        }
+
+                        PartCustomProperties.TrySavePartSilent(part, out string? saveWarn);
+                        if (!string.IsNullOrWhiteSpace(saveWarn))
+                        {
+                            Debug.WriteLine($"保存零件 {part.GetTitle()}: {saveWarn}");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"保存零件异常 {part.GetTitle()}: {ex.Message}");
+                    }
+
                     try
                     {
                         part.Visible = false;
@@ -1166,8 +1087,6 @@ namespace tools
                     }
                 }
             }
-
-            TryRebuildOpenAssembliesReferencingPartKeys(swApp, touchedParts.Keys);
 
             return $"一键应用完成：成功 {ok} 条，失败 {fail} 条";
         }
@@ -2088,6 +2007,236 @@ namespace tools
                 Debug.WriteLine($"表达式计算失败: {ex.Message}，使用原始值");
                 return expression;
             }
+        }
+
+        /// <summary>桥接：列出单个零件的全局变量方程式（可选 keyword 过滤变量名或右侧值）。</summary>
+        public static List<EquationSnapshotEntry> ListPartEquationSnapshots(ModelDoc2 part, string keyword = "")
+        {
+            if (part == null)
+            {
+                return new List<EquationSnapshotEntry>();
+            }
+
+            var all = CollectEquationSnapshots(null, new List<ModelDoc2> { part });
+            string kw = (keyword ?? "").Trim();
+            if (string.IsNullOrEmpty(kw))
+            {
+                return all;
+            }
+
+            return all
+                .Where(e =>
+                    (e.VariableName ?? "").IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
+                    || (e.ValueExpression ?? "").IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                .ToList();
+        }
+
+        /// <summary>
+        /// 桥接：定位并应用零件方程式（支持绝对新值或 delta 加减）。
+        /// variableName / keyword 均可选；均未给时尝试用文件名前缀数值（如 597.5装配中间方管 → 597.5）匹配。
+        /// </summary>
+        public static string ApplyPartEquationFromBridge(
+            SldWorks swApp,
+            ModelDoc2 part,
+            string? variableName,
+            string? keyword,
+            string? newValueExpression,
+            double? deltaMm,
+            out string appliedVariable,
+            out string oldValue,
+            out string newValue)
+        {
+            appliedVariable = "";
+            oldValue = "";
+            newValue = "";
+
+            if (swApp == null || part == null)
+            {
+                return "SolidWorks 或零件无效";
+            }
+
+            var entries = CollectEquationSnapshots(swApp, new List<ModelDoc2> { part });
+            if (entries.Count == 0)
+            {
+                return "零件没有全局变量方程式";
+            }
+
+            var target = FindBestEquationSnapshotForBridge(
+                part,
+                entries,
+                variableName,
+                keyword);
+            if (target == null)
+            {
+                return "未能唯一定位目标方程式（请指定 equationVariable 或 keyword）";
+            }
+
+            appliedVariable = target.VariableName ?? "";
+            oldValue = target.ValueExpression ?? "";
+
+            string resolvedNewValue;
+            if (!string.IsNullOrWhiteSpace(newValueExpression))
+            {
+                resolvedNewValue = newValueExpression.Trim();
+            }
+            else if (deltaMm.HasValue)
+            {
+                string oldEval = EvaluateExpression(oldValue);
+                if (!double.TryParse(NormalizeEquationValue(oldEval), NumberStyles.Float, CultureInfo.InvariantCulture, out double oldNum)
+                    && !double.TryParse(NormalizeEquationValue(oldEval), NumberStyles.Float, CultureInfo.CurrentCulture, out oldNum))
+                {
+                    return $"无法将当前方程值「{oldValue}」解析为数值以应用 delta";
+                }
+
+                resolvedNewValue = FormatEquationNumeric(oldNum + deltaMm.Value, oldEval);
+            }
+            else
+            {
+                return "equationValue 与 equationDelta 至少提供一个";
+            }
+
+            newValue = resolvedNewValue;
+            target.ValueExpression = resolvedNewValue;
+            return ApplyEquationSnapshots(swApp, new List<EquationSnapshotEntry> { target });
+        }
+
+        private static EquationSnapshotEntry? FindBestEquationSnapshotForBridge(
+            ModelDoc2 part,
+            IList<EquationSnapshotEntry> entries,
+            string? variableName,
+            string? keyword)
+        {
+            if (entries == null || entries.Count == 0)
+            {
+                return null;
+            }
+
+            IList<EquationSnapshotEntry> candidates = entries;
+
+            string varFilter = (variableName ?? "").Trim();
+            if (!string.IsNullOrEmpty(varFilter))
+            {
+                var exact = candidates.FirstOrDefault(e =>
+                    string.Equals(
+                        NormalizeVariableName(e.VariableName),
+                        NormalizeVariableName(varFilter),
+                        StringComparison.OrdinalIgnoreCase));
+                if (exact != null)
+                {
+                    return exact;
+                }
+
+                var fuzzy = candidates
+                    .Where(e => (e.VariableName ?? "").IndexOf(varFilter, StringComparison.OrdinalIgnoreCase) >= 0)
+                    .ToList();
+                if (fuzzy.Count == 1)
+                {
+                    return fuzzy[0];
+                }
+
+                if (fuzzy.Count > 1)
+                {
+                    candidates = fuzzy;
+                }
+            }
+
+            string kw = (keyword ?? "").Trim();
+            if (!string.IsNullOrEmpty(kw))
+            {
+                var kwHits = candidates
+                    .Where(e =>
+                        (e.VariableName ?? "").IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
+                        || (e.ValueExpression ?? "").IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                    .ToList();
+                if (kwHits.Count == 1)
+                {
+                    return kwHits[0];
+                }
+
+                if (kwHits.Count > 1)
+                {
+                    candidates = kwHits;
+                }
+            }
+
+            string stem = Path.GetFileNameWithoutExtension(part.GetPathName() ?? part.GetTitle() ?? "");
+            if (TryExtractLeadingNumber(stem, out double stemNum))
+            {
+                var numHits = candidates
+                    .Where(e =>
+                    {
+                        string ev = EvaluateExpression(e.ValueExpression ?? "");
+                        return double.TryParse(NormalizeEquationValue(ev), NumberStyles.Float, CultureInfo.InvariantCulture, out double v)
+                            && Math.Abs(v - stemNum) < 0.05;
+                    })
+                    .ToList();
+                if (numHits.Count == 1)
+                {
+                    return numHits[0];
+                }
+
+                if (numHits.Count > 1)
+                {
+                    var lenPref = numHits.FirstOrDefault(e => (e.VariableName ?? "").Contains("长"));
+                    if (lenPref != null)
+                    {
+                        return lenPref;
+                    }
+
+                    candidates = numHits;
+                }
+            }
+
+            var lengthVars = candidates
+                .Where(e => (e.VariableName ?? "").Contains("长"))
+                .ToList();
+            if (lengthVars.Count == 1)
+            {
+                return lengthVars[0];
+            }
+
+            return candidates.Count == 1 ? candidates[0] : null;
+        }
+
+        private static bool TryExtractLeadingNumber(string text, out double value)
+        {
+            value = 0;
+            var match = Regex.Match(text ?? "", @"^(\d+(?:\.\d+)?)");
+            if (match.Success
+                && double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static string FormatEquationNumeric(double value, string referenceEvaluated)
+        {
+            string reference = NormalizeEquationValue(referenceEvaluated);
+            if (reference.Contains("."))
+            {
+                int dot = reference.IndexOf('.');
+                int decimals = reference.Length - dot - 1;
+                if (decimals < 1)
+                {
+                    decimals = 1;
+                }
+
+                if (decimals > 4)
+                {
+                    decimals = 4;
+                }
+
+                return value.ToString("F" + decimals, CultureInfo.InvariantCulture);
+            }
+
+            if (Math.Abs(value - Math.Round(value)) < 1e-9)
+            {
+                return ((int)Math.Round(value)).ToString(CultureInfo.InvariantCulture);
+            }
+
+            return value.ToString("0.##", CultureInfo.InvariantCulture);
         }
     }
 }

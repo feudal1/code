@@ -18,15 +18,12 @@ using System.Threading.Tasks;
 
 namespace SolidWorksAddinStudy
 {
-    [Guid("D9C5D3A4-3B9F-4ACF-BC19-6D77D39C47CD"), ComVisible(true)]
-    [SwAddin(
-    Description = "SolidWorksAddinStudy description",
-    Title = "SolidWorksAddinStudy",
-    LoadAtStartup = true
-    )]
+    /// <summary>业务插件入口（由 sw_plugin_loader Load(byte[]) 加载，不再单独 RegAsm 注册）。</summary>
     public partial class AddinStudy : ISwAddin
     {
-        
+        /// <summary>当前 core slot 目录；Load(byte[]) 后 Assembly.Location 为空，由 Loader 注入。</summary>
+        public static string? PluginRootDirectory { get; set; }
+
         private static SldWorks? swApp;
         private static int addinCookieID;
         private static bool consoleOpened = false;
@@ -58,7 +55,7 @@ namespace SolidWorksAddinStudy
                     return null;
                 }
 
-                string? pluginDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+                string? pluginDir = GetPluginDirectory();
                 if (string.IsNullOrEmpty(pluginDir))
                 {
                     return null;
@@ -147,14 +144,6 @@ namespace SolidWorksAddinStudy
             EnsurePluginAssemblyResolve();
             tools.asm2bom.EnsureNpoiRuntimeDependenciesForSolidWorksHost();
             swApp = (SldWorks)ThisSW;
-            // SW 在非 WinForms Application.Run 宿主下加载插件时 Current 常为 null，
-            // 导致命令桥 BOM 刷新等无法 marshal 回 STA 线程；显式安装 UI 上下文。
-            if (SynchronizationContext.Current == null)
-            {
-                SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
-            }
-
-            mainSynchronizationContext = SynchronizationContext.Current;
             addinCookieID = Cookie;
             swApp.SetAddinCallbackInfo(0, this, addinCookieID);
 
@@ -171,7 +160,17 @@ namespace SolidWorksAddinStudy
             PopupMenuInitialize();
             ShowWelcomeImage();
             
+            // 热重载后 SW 主线程上的 Current 可能仍指向已 Dispose 的旧宿主窗体，Send 会报「目标线程不再存在」。
+            // 先清掉旧上下文，CreateControl 后再捕获新窗体安装的上下文。
+            SynchronizationContext.SetSynchronizationContext(null);
             InitializePluginControlHost();
+
+            mainSynchronizationContext = SynchronizationContext.Current;
+            if (mainSynchronizationContext == null)
+            {
+                mainSynchronizationContext = new WindowsFormsSynchronizationContext();
+                SynchronizationContext.SetSynchronizationContext(mainSynchronizationContext);
+            }
 
             if (escCancelMessageFilter == null)
             {
@@ -184,21 +183,54 @@ namespace SolidWorksAddinStudy
 
             return true;
         }
-/// <summary>
-        /// 获取程序集构建时间
-        /// </summary>
-        private DateTime GetBuildTime()
+        private static string? GetPluginDirectory()
         {
-            Assembly assembly = Assembly.GetExecutingAssembly();
-            string filePath = assembly.Location;
-            return new FileInfo(filePath).LastWriteTime;
+            if (!string.IsNullOrWhiteSpace(PluginRootDirectory))
+            {
+                return PluginRootDirectory;
+            }
+
+            string? location = typeof(AddinStudy).Assembly.Location;
+            if (!string.IsNullOrWhiteSpace(location))
+            {
+                return Path.GetDirectoryName(location);
+            }
+
+            return null;
+        }
+
+        /// <summary>获取当前 slot 中 sw_plugin.dll 的磁盘写入时间。</summary>
+        private static DateTime GetBuildTime()
+        {
+            string? pluginDir = GetPluginDirectory();
+            if (!string.IsNullOrEmpty(pluginDir))
+            {
+                string dllPath = Path.Combine(pluginDir, "sw_plugin.dll");
+                if (File.Exists(dllPath))
+                {
+                    return File.GetLastWriteTime(dllPath);
+                }
+            }
+
+            string filePath = typeof(AddinStudy).Assembly.Location;
+            if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
+            {
+                return new FileInfo(filePath).LastWriteTime;
+            }
+
+            return DateTime.Now;
         }
         
         private void ShowWelcomeImage()
         {
             try
         {
-              string pluginDir = Path.GetDirectoryName(typeof(AddinStudy).Assembly.Location);
+              string? pluginDir = GetPluginDirectory();
+            if (string.IsNullOrEmpty(pluginDir))
+            {
+                System.Windows.Forms.MessageBox.Show("无法解析插件目录（PluginRootDirectory / Assembly.Location 均为空）");
+                return;
+            }
             string imagePath = Path.Combine(pluginDir, "welcome.png");
                 if (!File.Exists(imagePath))
             {
@@ -211,7 +243,7 @@ namespace SolidWorksAddinStudy
             {
                 // 获取构建时间
                 DateTime buildTime = GetBuildTime();
-                string versionText = $"版本: {buildTime:yyyy-MM-dd HH:mm}";
+                string versionText = $" {buildTime:dd HH:mm:ss}";
                 
                 Form form = new Form
                 {
@@ -237,7 +269,7 @@ namespace SolidWorksAddinStudy
                 
                 Button okButton = new Button
                 {
-                    Text = "清空所有工程文件？ (5)",
+                    Text = "清空所有工程文件？ (3)",
                     DialogResult = DialogResult.OK,
                     Location = new Point((form.Width - 200) / 2, form.Height - 80),
                     Size = new Size(200, 30)
@@ -251,7 +283,7 @@ namespace SolidWorksAddinStudy
                 {
                     Interval = 1000
                 };
-                int countdown = 5;
+                int countdown = 3;
                 timer.Tick += (s, e) =>
                 {
                     countdown--;
@@ -279,6 +311,7 @@ namespace SolidWorksAddinStudy
             Debug.WriteLine("插件已卸载");
 
             StopCommandBridgeServer();
+            PopupMenuCleanup();
 
             CleanupPluginControlHost();
             if (escCancelMessageFilter != null)
@@ -286,101 +319,17 @@ namespace SolidWorksAddinStudy
                 Application.RemoveMessageFilter(escCancelMessageFilter);
                 escCancelMessageFilter = null;
             }
-        
-        
+
+            mainSynchronizationContext = null;
+
             return true;
         }
 
 
-        /// <summary>
-        /// 决定此命令在该环境下是否可用
-        /// </summary>
         public int EnableFunction(string data)
         {
             return 1;
         }
-
-       
-
-
-  
-
- #region SolidWorks Registration
- 
-        [ComRegisterFunctionAttribute]
-        public static void RegisterFunction(Type t)
-        {
-            #region Get Custom Attribute: SwAddinAttribute
- 
-            SwAddinAttribute SWattr = null;
-            Type type = typeof(AddinStudy );
- 
-            foreach (System.Attribute attr in type.GetCustomAttributes(false))
-            {
-                if (attr is SwAddinAttribute)
-                {
-                    SWattr = attr as SwAddinAttribute;
-                    break;
-                }
-            }
- 
-            #endregion Get Custom Attribute: SwAddinAttribute
- 
-            try
-            {
-                Microsoft.Win32.RegistryKey hklm = Microsoft.Win32.Registry.LocalMachine;
-                Microsoft.Win32.RegistryKey hkcu = Microsoft.Win32.Registry.CurrentUser;
- 
-                string keyname = "SOFTWARE\\SolidWorks\\Addins\\{" + t.GUID.ToString() + "}";
-                Microsoft.Win32.RegistryKey addinkey = hklm.CreateSubKey(keyname);
-                addinkey.SetValue(null, 0);
- 
-                addinkey.SetValue("Description", SWattr.Description);
-                addinkey.SetValue("Title", SWattr.Title);
- 
-                keyname = "Software\\SolidWorks\\AddInsStartup\\{" + t.GUID.ToString() + "}";
-                addinkey = hkcu.CreateSubKey(keyname);
-                addinkey.SetValue(null, Convert.ToInt32(SWattr.LoadAtStartup), Microsoft.Win32.RegistryValueKind.DWord);
-            }
-            catch (System.NullReferenceException nl)
-            {
-                Debug.WriteLine("There was a problem registering this dll: SWattr is null. \n\"" + nl.Message + "\"");
-                
-            }
-            catch (System.Exception e)
-            {
-                Debug.WriteLine(e.Message);
- 
-            }
-        }
- 
-        [ComUnregisterFunctionAttribute]
-        public static void UnregisterFunction(Type t)
-        {
-            try
-            {
-                Microsoft.Win32.RegistryKey hklm = Microsoft.Win32.Registry.LocalMachine;
-                Microsoft.Win32.RegistryKey hkcu = Microsoft.Win32.Registry.CurrentUser;
- 
-                string keyname = "SOFTWARE\\SolidWorks\\Addins\\{" + t.GUID.ToString() + "}";
-                hklm.DeleteSubKey(keyname);
- 
-                keyname = "Software\\SolidWorks\\AddInsStartup\\{" + t.GUID.ToString() + "}";
-                hkcu.DeleteSubKey(keyname);
-            }
-            catch (System.NullReferenceException nl)
-            {
-                Debug.WriteLine("There was a problem unregistering this dll: " + nl.Message);
-                
-            }
-            catch (System.Exception e)
-            {
-                Debug.WriteLine("There was a problem unregistering this dll: " + e.Message);
-                
-            }
-        }
- 
-        #endregion SolidWorks Registration
 
         /// <summary>
         /// 初始化隐藏宿主：创建命令桥所需的 WinForms 控件（不挂 SolidWorks 任务窗格）。
@@ -461,5 +410,5 @@ namespace SolidWorksAddinStudy
             return mainSynchronizationContext;
         }
         
-}}
-
+    }
+}

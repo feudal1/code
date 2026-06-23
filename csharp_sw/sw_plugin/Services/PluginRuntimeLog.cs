@@ -55,6 +55,14 @@ namespace SolidWorksAddinStudy.Services
             }
         }
 
+        /// <summary>从任意线程写入插件日志（HTTP 工作线程在排队主线程前可调用）。</summary>
+        public static void WriteLine(string message)
+        {
+            EnsureConsoleMirroring();
+            Console.WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}");
+            Debug.WriteLine(message);
+        }
+
         /// <summary>清空日志文件（HTTP <c>DELETE /api/sw-plugin-log</c>）。成功返回空串；不拆除 <see cref="Console.Out"/>。</summary>
         public static string ClearUtf8Log()
         {
