@@ -1,0 +1,322 @@
+using SolidWorks.Interop.swpublished;
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+
+namespace SolidWorksAddinStudy.Loader
+{
+    /// <summary>Loader 侧：Load(byte[]) 业务 sw_plugin.dll，支持热重载到新 slot（避免 LoadFrom 同 identity 复用旧程序集）。</summary>
+    internal sealed class PluginHostController : IDisposable
+    {
+        private readonly object _sync = new object();
+        private FileSystemWatcher? _reloadWatcher;
+        private int _reloadPending;
+        private object? _swApp;
+        private int _cookie;
+        private bool _connected;
+        private ISwAddin? _coreAddin;
+        private Assembly? _coreAssembly;
+        private string? _loadedCorePath;
+        private string? _loadedCoreDirectory;
+
+        public static PluginHostController Instance { get; } = new PluginHostController();
+
+        public bool IsConnected => _connected;
+
+        public string? LoadedCorePath
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _loadedCorePath;
+                }
+            }
+        }
+
+        public void AttachSolidWorks(object swApp, int cookie)
+        {
+            lock (_sync)
+            {
+                _swApp = swApp;
+                _cookie = cookie;
+            }
+        }
+
+        public void StartReloadWatcher()
+        {
+            lock (_sync)
+            {
+                if (_reloadWatcher != null)
+                {
+                    return;
+                }
+
+                PluginHostPaths.EnsureCoreRoot();
+                _reloadWatcher = new FileSystemWatcher(PluginHostPaths.CoreRootDirectory, PluginHostPaths.ReloadRequestFileName)
+                {
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime,
+                    EnableRaisingEvents = true,
+                };
+                _reloadWatcher.Created += OnReloadSignal;
+                _reloadWatcher.Changed += OnReloadSignal;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_sync)
+            {
+                if (_reloadWatcher != null)
+                {
+                    _reloadWatcher.EnableRaisingEvents = false;
+                    _reloadWatcher.Created -= OnReloadSignal;
+                    _reloadWatcher.Changed -= OnReloadSignal;
+                    _reloadWatcher.Dispose();
+                    _reloadWatcher = null;
+                }
+            }
+        }
+
+        public bool ConnectCore(out string message)
+        {
+            lock (_sync)
+            {
+                return ConnectCoreCore(out message);
+            }
+        }
+
+        public bool DisconnectCore(out string message)
+        {
+            lock (_sync)
+            {
+                message = "ok";
+                if (_coreAddin != null && _connected)
+                {
+                    TryForceStopCoreCommandBridge(_coreAssembly);
+                    try
+                    {
+                        _coreAddin.DisconnectFromSW();
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"DisconnectCore 异常: {ex.Message}");
+                    }
+                }
+
+                _connected = false;
+                _coreAddin = null;
+                _coreAssembly = null;
+                _loadedCorePath = null;
+                _loadedCoreDirectory = null;
+                return true;
+            }
+        }
+
+        public bool TryHotReload(out string message)
+        {
+            lock (_sync)
+            {
+                string? nextPath = PluginHostPaths.ResolveActiveCoreDllPath();
+                if (string.IsNullOrWhiteSpace(nextPath) || !File.Exists(nextPath))
+                {
+                    message = "未找到可加载的业务插件 DLL（core/active.txt 或 core/sw_plugin.dll）";
+                    return false;
+                }
+
+                if (_connected)
+                {
+                    DisconnectCore(out _);
+                }
+
+                if (!ConnectCoreCore(out message))
+                {
+                    return false;
+                }
+
+                message = $"热重载完成: {nextPath}";
+                return true;
+            }
+        }
+
+        public static bool TryHotReloadStatic(out string message) => Instance.TryHotReload(out message);
+
+        public static bool TryDeployFromBuildOutput(string sourceDirectory, out string message)
+        {
+            try
+            {
+                string dllPath = PluginHostPaths.DeploySlotFromDirectory(sourceDirectory, out string slotId);
+                PluginHostPaths.TouchReloadRequest();
+                message = $"已部署 slot「{slotId}」: {dllPath}";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                message = ex.Message;
+                return false;
+            }
+        }
+
+        private void OnReloadSignal(object sender, FileSystemEventArgs e)
+        {
+            if (Interlocked.Exchange(ref _reloadPending, 1) == 1)
+            {
+                return;
+            }
+
+            try
+            {
+                Thread.Sleep(120);
+                TryHotReload(out string msg);
+                Debug.WriteLine($"[PluginHost] {msg}");
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[PluginHost] reload.request 处理失败: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _reloadPending, 0);
+            }
+        }
+
+        private bool ConnectCoreCore(out string message)
+        {
+            message = "ok";
+            if (_swApp == null)
+            {
+                message = "SolidWorks 未附加";
+                return false;
+            }
+
+            string? corePath = PluginHostPaths.ResolveActiveCoreDllPath();
+            if (string.IsNullOrWhiteSpace(corePath) || !File.Exists(corePath))
+            {
+                message = "未找到 core 业务插件 sw_plugin.dll";
+                return false;
+            }
+
+            try
+            {
+                string coreDirectory = Path.GetDirectoryName(corePath) ?? PluginHostPaths.CoreRootDirectory;
+                EnsureCoreAssemblyResolve(coreDirectory);
+                _loadedCorePath = corePath;
+                _loadedCoreDirectory = coreDirectory;
+
+                // LoadFrom 在同 AppDomain 会按 identity 复用首次加载的程序集，热重载后仍跑旧代码。
+                byte[] assemblyBytes = File.ReadAllBytes(corePath);
+                _coreAssembly = Assembly.Load(assemblyBytes);
+                Type? entryType = _coreAssembly.GetType(PluginHostPaths.CoreEntryTypeName, throwOnError: false, ignoreCase: false);
+                if (entryType == null)
+                {
+                    message = $"业务 DLL 中未找到类型 {PluginHostPaths.CoreEntryTypeName}";
+                    return false;
+                }
+
+                TrySetCorePluginRootDirectory(entryType, _loadedCoreDirectory);
+
+                object? instance = Activator.CreateInstance(entryType);
+                if (instance is not ISwAddin addin)
+                {
+                    message = "业务入口未实现 ISwAddin";
+                    return false;
+                }
+
+                _coreAddin = addin;
+
+                bool ok = _coreAddin.ConnectToSW(_swApp, _cookie);
+                _connected = ok;
+                message = ok ? $"业务插件已连接: {corePath}" : "业务插件 ConnectToSW 返回 false";
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                message = $"加载业务插件失败: {ex.Message}";
+                Debug.WriteLine(message);
+                _coreAddin = null;
+                _coreAssembly = null;
+                _loadedCorePath = null;
+                _loadedCoreDirectory = null;
+                _connected = false;
+                return false;
+            }
+        }
+
+        private static void TryForceStopCoreCommandBridge(Assembly? coreAssembly)
+        {
+            try
+            {
+                Type? entryType = coreAssembly?.GetType(PluginHostPaths.CoreEntryTypeName, throwOnError: false, ignoreCase: false);
+                MethodInfo? method = entryType?.GetMethod(
+                    "ForceStopCommandBridgeServer",
+                    BindingFlags.Public | BindingFlags.Static);
+                method?.Invoke(null, null);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryForceStopCoreCommandBridge: {ex.Message}");
+            }
+        }
+
+        private static bool _coreAssemblyResolveRegistered;
+        private static string? _coreDependencyDirectory;
+
+        private static void TrySetCorePluginRootDirectory(Type entryType, string? directory)
+        {
+            try
+            {
+                PropertyInfo? prop = entryType.GetProperty(
+                    "PluginRootDirectory",
+                    BindingFlags.Public | BindingFlags.Static);
+                if (prop != null && prop.CanWrite && prop.PropertyType == typeof(string))
+                {
+                    prop.SetValue(null, directory);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"设置 PluginRootDirectory 失败: {ex.Message}");
+            }
+        }
+
+        private static void EnsureCoreAssemblyResolve(string dependencyDirectory)
+        {
+            _coreDependencyDirectory = dependencyDirectory;
+            if (_coreAssemblyResolveRegistered)
+            {
+                return;
+            }
+
+            _coreAssemblyResolveRegistered = true;
+            AppDomain.CurrentDomain.AssemblyResolve += OnCoreDependencyAssemblyResolve;
+        }
+
+        private static Assembly? OnCoreDependencyAssemblyResolve(object? sender, ResolveEventArgs args)
+        {
+            try
+            {
+                var requested = new AssemblyName(args.Name);
+                string? simpleName = requested.Name;
+                if (string.IsNullOrEmpty(simpleName) || string.IsNullOrEmpty(_coreDependencyDirectory))
+                {
+                    return null;
+                }
+
+                string dllPath = Path.Combine(_coreDependencyDirectory, simpleName + ".dll");
+                if (!File.Exists(dllPath))
+                {
+                    return null;
+                }
+
+                return Assembly.LoadFrom(dllPath);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Core AssemblyResolve 失败 ({args.Name}): {ex.Message}");
+                return null;
+            }
+        }
+    }
+}

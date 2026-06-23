@@ -25,6 +25,60 @@ alwaysApply: true
 
 **原则**：规则里不维护几十条命令副本；**运行时 `list_tools` / `list_actions` 为权威列表**，静态文档用于离线对照与搜关键字。
 
+## 缺桥接方法时可新增（Agent 允许）
+
+现有 `list_actions` / `list_tools` **不是封闭列表**。若任务需要的能力（如改零件方程式、读特征参数）没有对应 action，**允许在仓库内新增桥接方法**，不必让用户手动在 SW 里点对话框。
+
+**新增位置（按惯例）：**
+
+| 层 | 文件 | 职责 |
+|----|------|------|
+| 业务逻辑 | `csharp_sw/share/src/...`（如 `nomal/equation_modifier.cs`） | 可复用的 SW API 封装 |
+| HTTP/管道桥 | `csharp_sw/sw_plugin/Services/CommandBridgeServer.cs` | `BridgeRequest` 字段、`XxxBridge()`、`GetBridgeActionsSnapshot`、`GetMcpToolsSnapshot`、`call_tool` 分支 |
+| 文档 | 本规则「常见结构化动作」一行索引 + `my_typescript/scripts/sw-ai/swBridgeSkill.md` action 表 | 只写名称与参数摘要，不复制实现 |
+
+**完成后**：`dotnet build` 编译 `csharp_sw/sw_plugin` → **开发重载**（见下，不必重启 SW）→ 用 `list_actions` 确认新 action → 再调用。
+
+## 开发重载（Loader 壳 + core slot，不必重启 SolidWorks）
+
+架构：
+
+| 组件 | 路径 | 说明 |
+|------|------|------|
+| **Loader 壳** | `bin/Debug/net48/sw_plugin_loader.dll` | 唯一 RegAsm 注册；SolidWorks 只锁此 DLL |
+| **业务插件** | `bin/Debug/net48/core/{slotId}/sw_plugin.dll` | `LoadFrom` 加载；每次热重载用新 slot 目录 |
+
+**首次迁移（一次性）**：
+
+```powershell
+dotnet build e:\code\code\csharp_sw\sw_plugin_loader\sw_plugin_loader.csproj -c Debug
+# 若曾 RegAsm 过 core\sw_plugin.dll，先 /unregister
+& "e:\code\code\csharp_sw\sw_plugin_loader\register_addin.ps1"   # 管理员
+# 重启 SolidWorks 一次
+```
+
+**日常改代码**：
+
+```powershell
+& "e:\code\code\.vscode\scripts\reload-sw-plugin.ps1"
+# 或桥接：{"action":"reload_plugin"}（需先 deploy 新 slot，脚本会自动做）
+```
+
+脚本流程：build core → 复制到 `core/{时间戳}/` → 写 `active.txt` → `reload_plugin` 或 `reload.request` 触发 Loader 重连。
+
+验证：`{"action":"get_plugin_host_info"}` 看 loader/core 构建时间。
+
+旧版单 DLL 模式仍可用 `-LegacyToggle` 回退手动取消勾选流程。
+
+**已内置（零件方程式，不依赖机型窗格）：**
+
+- `list_part_equations` — `documentPath`；可选 `keyword`
+- `apply_part_equation` — `documentPath`；`equationValue`（绝对值）或 `equationDelta`（如 `-4`）；可选 `equationVariable` / `keyword`；未指定变量时尝试用文件名前缀数值（如 `597.5装配中间方管` → 597.5）匹配
+
+```json
+{ "action": "apply_part_equation", "documentPath": "E:\\...\\597.5装配中间方管.SLDPRT", "equationDelta": -4 }
+```
+
 ## 调用方式（Agent 用终端即可）
 
 ```json
@@ -72,4 +126,4 @@ TS/Electron 侧封装见 `my_typescript/src/swMcpClient.ts`（`swBridgeRequest` 
 
 ## 常见结构化动作（仅索引，完整列表以 `list_actions` 为准）
 
-`get_active_assembly_path` · `set_bound_assembly` · `refresh_part_drawing_status` · `read_part_drawing_status_latest` · **`list_assembly_part_file_paths`** · `select_part_drawing_row` · `create_variant` · `capture_assembly_equations`
+`get_active_assembly_path` · `set_bound_assembly` · `refresh_part_drawing_status` · `read_part_drawing_status_latest` · **`list_assembly_part_file_paths`** · `select_part_drawing_row` · `create_variant` · `capture_assembly_equations` · **`list_part_equations`** · **`apply_part_equation`** · **`reload_plugin`** · **`get_plugin_host_info`**

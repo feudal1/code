@@ -7,6 +7,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading;
+using System.Windows.Forms;
 using System.Xml.Serialization;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -43,6 +44,10 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("equationValue")]
         public string EquationValue { get; set; } = "";
+
+        /// <summary><c>apply_part_equation</c>：在现有方程值基础上加减（毫米）；与 equationValue 二选一。</summary>
+        [JsonProperty("equationDelta")]
+        public double? EquationDelta { get; set; }
 
         [JsonProperty("applyNow")]
         public bool ApplyNow { get; set; } = true;
@@ -159,6 +164,18 @@ namespace SolidWorksAddinStudy
         /// </summary>
         [JsonProperty("allowSolidWorksDialogs")]
         public bool AllowSolidWorksDialogs { get; set; }
+
+        /// <summary><c>list_assembly_face_semantics</c>：为 true 时包含内表面/孔壁。</summary>
+        [JsonProperty("includeInternal")]
+        public bool IncludeInternal { get; set; }
+
+        /// <summary><c>list_assembly_face_semantics</c>：面积下限 mm²（默认 5）。</summary>
+        [JsonProperty("minAreaMm2")]
+        public double? MinAreaMm2 { get; set; }
+
+        /// <summary><c>list_assembly_face_semantics</c>：仅扫描实例路径含该关键字的子装配体下零件（如 593.5装配中间杆）。</summary>
+        [JsonProperty("scopeComponentKeyword")]
+        public string ScopeComponentKeyword { get; set; } = "";
     }
 
     internal sealed class BridgeResponse
@@ -315,6 +332,14 @@ namespace SolidWorksAddinStudy
         [JsonProperty("assemblyComponentPointClouds", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeAssemblyComponentPointCloudRow>? AssemblyComponentPointClouds { get; set; }
 
+        /// <summary>装配体各零件面语义（<c>list_assembly_face_semantics</c>）。</summary>
+        [JsonProperty("assemblyFaceComponents", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeAssemblyFaceComponentRow>? AssemblyFaceComponents { get; set; }
+
+        /// <summary><c>list_assembly_face_semantics</c>：返回的面总数。</summary>
+        [JsonProperty("assemblyFaceCount", NullValueHandling = NullValueHandling.Ignore)]
+        public int? AssemblyFaceCount { get; set; }
+
         /// <summary>BOM 导出历史行（<c>read_bom_export_history_latest</c>）。</summary>
         [JsonProperty("bomExportHistoryEntries", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeBomExportHistoryEntry>? BomExportHistoryEntries { get; set; }
@@ -349,6 +374,30 @@ namespace SolidWorksAddinStudy
         /// <summary>抑制 SW 弹窗期间收集的用户提示，供 TS/Electron 展示（不阻塞 SolidWorks 进程）。</summary>
         [JsonProperty("userMessages", NullValueHandling = NullValueHandling.Ignore)]
         public List<string>? UserMessages { get; set; }
+
+        /// <summary><c>get_plugin_host_info</c>：Loader / legacy-single-dll。</summary>
+        [JsonProperty("pluginHostMode", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PluginHostMode { get; set; }
+
+        /// <summary><c>get_plugin_host_info</c>：当前业务 DLL 程序集版本（InformationalVersion 优先）。</summary>
+        [JsonProperty("pluginVersion", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PluginVersion { get; set; }
+
+        /// <summary><c>get_plugin_host_info</c>：Loader 壳 DLL 路径。</summary>
+        [JsonProperty("pluginLoaderPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PluginLoaderPath { get; set; }
+
+        /// <summary><c>get_plugin_host_info</c>：当前加载的业务 sw_plugin.dll 路径。</summary>
+        [JsonProperty("pluginCorePath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PluginCorePath { get; set; }
+
+        /// <summary><c>get_plugin_host_info</c>：Loader 壳 DLL 最后写入时间。</summary>
+        [JsonProperty("pluginLoaderBuildTime", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PluginLoaderBuildTime { get; set; }
+
+        /// <summary><c>get_plugin_host_info</c>：业务 DLL 最后写入时间。</summary>
+        [JsonProperty("pluginCoreBuildTime", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PluginCoreBuildTime { get; set; }
 
         public static BridgeResponse Ok(string message)
         {
@@ -527,6 +576,55 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("partCategoryType")]
         public string PartCategoryType { get; set; } = "";
+    }
+
+    internal sealed class BridgeAssemblyFaceSemanticRow
+    {
+        [JsonProperty("bodyIndex")]
+        public int BodyIndex { get; set; }
+
+        [JsonProperty("faceIndex")]
+        public int FaceIndex { get; set; }
+
+        [JsonProperty("surfaceType")]
+        public string SurfaceType { get; set; } = "";
+
+        [JsonProperty("areaMm2")]
+        public double AreaMm2 { get; set; }
+
+        [JsonProperty("dominantNormalAxis", NullValueHandling = NullValueHandling.Ignore)]
+        public string? DominantNormalAxis { get; set; }
+
+        [JsonProperty("guessedRole", NullValueHandling = NullValueHandling.Ignore)]
+        public string? GuessedRole { get; set; }
+
+        [JsonProperty("innerLoopCount", NullValueHandling = NullValueHandling.Ignore)]
+        public int? InnerLoopCount { get; set; }
+    }
+
+    internal sealed class BridgeAssemblyFaceComponentRow
+    {
+        [JsonProperty("componentName")]
+        public string ComponentName { get; set; } = "";
+
+        [JsonProperty("componentPath")]
+        public string ComponentPath { get; set; } = "";
+
+        [JsonProperty("componentInstancePath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ComponentInstancePath { get; set; }
+
+        [JsonProperty("partCategoryType")]
+        public string PartCategoryType { get; set; } = "";
+
+        [JsonProperty("functionalComponentType")]
+        public string FunctionalComponentType { get; set; } = "";
+
+        /// <summary>各 guessedRole 面数汇总（精简模式始终返回）。</summary>
+        [JsonProperty("faceRoleSummary", NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<string, int>? FaceRoleSummary { get; set; }
+
+        [JsonProperty("faces")]
+        public List<BridgeAssemblyFaceSemanticRow> Faces { get; set; } = new List<BridgeAssemblyFaceSemanticRow>();
     }
 
     internal sealed class BridgeBomExportHistoryEntry
@@ -773,10 +871,7 @@ namespace SolidWorksAddinStudy
         {
             try
             {
-                if (_commandBridgeHttpServer != null)
-                {
-                    return;
-                }
+                ForceStopCommandBridgeServer();
 
                 int port = 8789;
                 string? portEnv = global::System.Environment.GetEnvironmentVariable("MY_C_SW_BRIDGE_HTTP_PORT");
@@ -797,7 +892,10 @@ namespace SolidWorksAddinStudy
             }
         }
 
-        private void StopCommandBridgeServer()
+        private void StopCommandBridgeServer() => ForceStopCommandBridgeServer();
+
+        /// <summary>热重载时停止 HTTP 桥（Loader 通过反射调用，避免旧 slot 占用 8789）。</summary>
+        public static void ForceStopCommandBridgeServer()
         {
             try
             {
@@ -842,6 +940,13 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "list_assembly_part_file_paths", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
+            }
+
+            if (string.Equals(rawAction, "list_assembly_face_semantics", StringComparison.OrdinalIgnoreCase))
+            {
+                string kw = (request?.Keyword ?? request?.Search ?? request?.Query ?? string.Empty).Trim();
+                PluginRuntimeLog.WriteLine($"[桥接] list_assembly_face_semantics 排队主线程 keyword=\"{kw}\"");
+                return RunOnMainThread(() => ListAssemblyFaceSemanticsBridge(request));
             }
 
             if (string.Equals(rawAction, "insert_assembly_component", StringComparison.OrdinalIgnoreCase))
@@ -959,6 +1064,46 @@ namespace SolidWorksAddinStudy
                 return ExportAssemblyRefreshRecordsExcelBridge(request);
             }
 
+            if (string.Equals(rawAction, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => SelectPartDrawingRowBridge(request));
+            }
+
+            if (string.Equals(rawAction, "ping", StringComparison.OrdinalIgnoreCase))
+            {
+                return BridgeResponse.Ok("pong");
+            }
+
+            if (string.Equals(rawAction, "list_commands", StringComparison.OrdinalIgnoreCase))
+            {
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok",
+                    Commands = GetBridgeCommandsSnapshot()
+                };
+            }
+
+            if (string.Equals(rawAction, "list_actions", StringComparison.OrdinalIgnoreCase))
+            {
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok",
+                    Actions = GetBridgeActionsSnapshot()
+                };
+            }
+
+            if (string.Equals(rawAction, "list_tools", StringComparison.OrdinalIgnoreCase))
+            {
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok",
+                    Tools = GetMcpToolsSnapshot()
+                };
+            }
+
             return RunOnMainThread(() => HandleBridgeRequestCore(request));
         }
 
@@ -1052,8 +1197,8 @@ namespace SolidWorksAddinStudy
                 .ToList();
 
             string msg = string.IsNullOrEmpty(keyword)
-                ? $"已列出 {bridgeRows.Count} 个零件文件路径"
-                : $"已列出 {bridgeRows.Count} 个匹配「{keyword}」的零件文件路径";
+                ? $"已列出 {bridgeRows.Count} 个零件/子装配体文件路径"
+                : $"已列出 {bridgeRows.Count} 个匹配「{keyword}」的零件/子装配体文件路径";
 
             return new BridgeResponse
             {
@@ -1061,6 +1206,141 @@ namespace SolidWorksAddinStudy
                 Message = msg,
                 AssemblyPath = assemblyPath,
                 AssemblyPartFileRows = bridgeRows
+            };
+        }
+
+        /// <summary>
+        /// 扫描装配体各零件面：装配坐标系下的面积、法向、边属性与配合面角色猜测（默认忽略内表面）。
+        /// </summary>
+        private BridgeResponse ListAssemblyFaceSemanticsBridge(BridgeRequest request)
+        {
+            var bridgeSw = Stopwatch.StartNew();
+            PluginRuntimeLog.WriteLine("[桥接] list_assembly_face_semantics 主线程开始执行");
+
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+
+            var resolveAsmSw = Stopwatch.StartNew();
+            ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            PluginRuntimeLog.WriteLine(
+                $"[桥接] list_assembly_face_semantics 解析装配体 (+{resolveAsmSw.ElapsedMilliseconds}ms) ok={assemblyModel != null}");
+            if (assemblyModel == null)
+            {
+                return BridgeResponse.Fail(resolveErr);
+            }
+
+            string keyword = (
+                request?.Keyword
+                ?? request?.Search
+                ?? request?.Query
+                ?? string.Empty).Trim();
+            string scopeKeyword = (request?.ScopeComponentKeyword ?? string.Empty).Trim();
+            double minArea = request?.MinAreaMm2 ?? 5.0;
+
+            var options = new AssemblyFaceSemanticsOptions
+            {
+                Keyword = keyword,
+                ScopeComponentKeyword = scopeKeyword,
+                IncludeInternal = request?.IncludeInternal ?? false,
+                MateCandidatesOnly = true,
+                MinAreaMm2 = minArea,
+                IncludeEdgeDetails = false,
+                Log = PluginRuntimeLog.WriteLine,
+                HeartbeatIntervalMs = 60_000
+            };
+
+            PluginRuntimeLog.WriteLine(
+                $"[桥接] list_assembly_face_semantics Collect 开始 keyword=\"{keyword}\" scope=\"{scopeKeyword}\" (+{bridgeSw.ElapsedMilliseconds}ms)");
+
+            var collectSw = Stopwatch.StartNew();
+            List<AssemblyComponentFaceSemantics> components = AssemblyFaceSemanticsScanner.Collect(
+                app,
+                assemblyModel,
+                options,
+                out string? collectErr);
+            PluginRuntimeLog.WriteLine(
+                $"[桥接] list_assembly_face_semantics Collect 结束 count={components.Count} (+{collectSw.ElapsedMilliseconds}ms, 累计 {bridgeSw.ElapsedMilliseconds}ms)");
+
+            if (components.Count == 0)
+            {
+                return BridgeResponse.Fail(collectErr ?? "未能扫描到装配体面");
+            }
+
+            string assemblyPath = assemblyModel.GetPathName()?.Trim() ?? "";
+            var mapSw = Stopwatch.StartNew();
+            var bridgeRows = components
+                .Select(MapAssemblyFaceComponentRow)
+                .ToList();
+            PluginRuntimeLog.WriteLine(
+                $"[桥接] list_assembly_face_semantics MapRows (+{mapSw.ElapsedMilliseconds}ms)");
+
+            int faceCount = bridgeRows.Sum(r => r.Faces?.Count ?? 0);
+            string effectiveScope = (options.ResolvedScopeKeyword ?? scopeKeyword).Trim();
+            string mode = options.ResolvedKeywordMode ?? "";
+            string msg = mode == "part"
+                ? $"已扫描零件「{keyword}」共 {bridgeRows.Count} 个实例、{faceCount} 个面"
+                : !string.IsNullOrEmpty(effectiveScope)
+                    ? $"已扫描子装配体「{effectiveScope}」下 {bridgeRows.Count} 个零件、共 {faceCount} 个面"
+                    : string.IsNullOrEmpty(keyword)
+                        ? $"已扫描 {bridgeRows.Count} 个零件、共 {faceCount} 个面"
+                        : $"已扫描 {bridgeRows.Count} 个匹配零件、共 {faceCount} 个面";
+
+            string doneLine = $"[桥接] list_assembly_face_semantics 完成: {msg} (+{bridgeSw.ElapsedMilliseconds}ms)";
+            PluginRuntimeLog.WriteLine(doneLine);
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = msg,
+                AssemblyPath = assemblyPath,
+                AssemblyFaceComponents = bridgeRows,
+                AssemblyFaceCount = faceCount
+            };
+        }
+
+        private static BridgeAssemblyFaceComponentRow MapAssemblyFaceComponentRow(
+            AssemblyComponentFaceSemantics component)
+        {
+            var mateFaces = (component.Faces ?? new List<AssemblyFaceSemantic>())
+                .Where(f => f.IsMateCandidate)
+                .ToList();
+            var roleSummary = mateFaces
+                .GroupBy(f => string.IsNullOrWhiteSpace(f.GuessedRole) ? "未知" : f.GuessedRole.Trim())
+                .ToDictionary(g => g.Key, g => g.Count());
+
+            return new BridgeAssemblyFaceComponentRow
+            {
+                ComponentName = component.ComponentName ?? "",
+                ComponentPath = component.ComponentPath ?? "",
+                PartCategoryType = component.PartCategoryType ?? "",
+                FunctionalComponentType = component.FunctionalComponentType ?? "",
+                FaceRoleSummary = roleSummary,
+                Faces = mateFaces.Select(MapAssemblyFaceSemanticRow).ToList()
+            };
+        }
+
+        private static BridgeAssemblyFaceSemanticRow MapAssemblyFaceSemanticRow(AssemblyFaceSemantic face)
+        {
+            return new BridgeAssemblyFaceSemanticRow
+            {
+                BodyIndex = face.BodyIndex,
+                FaceIndex = face.FaceIndex,
+                SurfaceType = face.SurfaceType ?? "",
+                AreaMm2 = Math.Round(face.AreaMm2, 1),
+                DominantNormalAxis = face.DominantNormalAxis ?? "",
+                GuessedRole = face.GuessedRole ?? "",
+                InnerLoopCount = face.InnerLoopCount > 0 ? face.InnerLoopCount : null
             };
         }
 
@@ -2060,6 +2340,158 @@ namespace SolidWorksAddinStudy
             };
         }
 
+        private BridgeResponse ListPartEquationsBridge(BridgeRequest? request)
+        {
+            string rawPath = ResolvePartDocumentPathFromRequest(request);
+            if (string.IsNullOrWhiteSpace(rawPath))
+            {
+                return BridgeResponse.Fail("documentPath 不能为空");
+            }
+
+            BridgeResponse openResp = OpenDocumentBridgeCore(rawPath);
+            if (!openResp.Success)
+            {
+                return openResp;
+            }
+
+            ModelDoc2? partDoc = GetSwApp()?.ActiveDoc as ModelDoc2;
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return BridgeResponse.Fail("打开后活动文档不是零件");
+            }
+
+            string keyword = (request?.Keyword ?? request?.Argument ?? string.Empty).Trim();
+            var snaps = EquationModifier.ListPartEquationSnapshots(partDoc, keyword);
+            var data = snaps.Select(e => new BridgeEquationInfo
+            {
+                Part = e.PartDisplayLabel ?? Path.GetFileNameWithoutExtension(rawPath),
+                Index = e.EquationIndex + 1,
+                Variable = e.VariableName ?? "",
+                Value = e.ValueExpression ?? ""
+            }).ToList();
+
+            string partPath = partDoc.GetPathName()?.Trim() ?? rawPath;
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已列出 {data.Count} 条方程式",
+                Equations = data,
+                ResolvedPartPath = partPath,
+                ResolvedPartName = Path.GetFileNameWithoutExtension(partPath),
+            };
+        }
+
+        private BridgeResponse ApplyPartEquationBridge(BridgeRequest? request)
+        {
+            string rawPath = ResolvePartDocumentPathFromRequest(request);
+            if (string.IsNullOrWhiteSpace(rawPath))
+            {
+                return BridgeResponse.Fail("documentPath 不能为空");
+            }
+
+            string variableName = (request?.EquationVariable ?? string.Empty).Trim();
+            string keyword = (request?.Keyword ?? string.Empty).Trim();
+            string newValue = (request?.EquationValue ?? string.Empty).Trim();
+            double? delta = request?.EquationDelta;
+            if (string.IsNullOrWhiteSpace(newValue) && !delta.HasValue)
+            {
+                ParseEquationArgument(request?.Argument ?? string.Empty, out string parsedVar, out string parsedVal);
+                if (string.IsNullOrWhiteSpace(variableName))
+                {
+                    variableName = parsedVar;
+                }
+
+                if (string.IsNullOrWhiteSpace(newValue))
+                {
+                    newValue = parsedVal;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(newValue) && !delta.HasValue)
+            {
+                return BridgeResponse.Fail("equationValue 与 equationDelta 至少提供一个");
+            }
+
+            BridgeResponse openResp = OpenDocumentBridgeCore(rawPath);
+            if (!openResp.Success)
+            {
+                return openResp;
+            }
+
+            SldWorks? swApp = GetSwApp();
+            ModelDoc2? partDoc = swApp?.ActiveDoc as ModelDoc2;
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return BridgeResponse.Fail("打开后活动文档不是零件");
+            }
+
+            string applyMessage = EquationModifier.ApplyPartEquationFromBridge(
+                swApp,
+                partDoc,
+                variableName,
+                keyword,
+                string.IsNullOrWhiteSpace(newValue) ? null : newValue,
+                delta,
+                out string appliedVariable,
+                out string oldValue,
+                out string appliedNewValue);
+
+            bool ok = System.Text.RegularExpressions.Regex.IsMatch(applyMessage, @"成功\s+[1-9]\d*\s*条")
+                && applyMessage.IndexOf("失败 0 条", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            string partPath = partDoc.GetPathName()?.Trim() ?? rawPath;
+            string msg = ok
+                ? $"已改方程式：{appliedVariable} = {oldValue} → {appliedNewValue}（{applyMessage}）"
+                : applyMessage;
+
+            return new BridgeResponse
+            {
+                Success = ok,
+                Message = msg,
+                ResolvedPartPath = partPath,
+                ResolvedPartName = Path.GetFileNameWithoutExtension(partPath),
+                Equations = new List<BridgeEquationInfo>
+                {
+                    new BridgeEquationInfo
+                    {
+                        Part = Path.GetFileNameWithoutExtension(partPath),
+                        Variable = appliedVariable,
+                        Value = appliedNewValue
+                    }
+                }
+            };
+        }
+
+        private BridgeResponse ReloadPluginBridge()
+        {
+            return RunOnMainThread(() =>
+            {
+                ForceStopCommandBridgeServer();
+                bool ok = PluginHotReload.TryRequestHotReload(out string message);
+                StartCommandBridgeServer();
+                return ok ? BridgeResponse.Ok(message) : BridgeResponse.Fail(message);
+            });
+        }
+
+        private static BridgeResponse GetPluginHostInfoBridge()
+        {
+            PluginHotReload.TryGetHostInfo(out string loaderPath, out string? corePath, out string mode);
+            string coreStamp = PluginHotReload.FormatBuildStamp(corePath);
+            string loaderStamp = PluginHotReload.FormatBuildStamp(loaderPath);
+            string pluginVersion = PluginHotReload.FormatInformationalVersion(typeof(AddinStudy).Assembly);
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"host={mode}; loader={loaderStamp}; core={coreStamp}; version={pluginVersion}",
+                PluginHostMode = mode,
+                PluginVersion = pluginVersion,
+                PluginLoaderPath = loaderPath,
+                PluginCorePath = corePath,
+                PluginLoaderBuildTime = loaderStamp,
+                PluginCoreBuildTime = coreStamp,
+            };
+        }
+
         private static BridgeResponse ExportPartDrawingDimensionsBomExcelBridge(BridgeRequest? request)
         {
             string excelPath = (request?.ExcelPath ?? string.Empty).Trim();
@@ -2190,106 +2622,56 @@ namespace SolidWorksAddinStudy
         /// </summary>
         private BridgeResponse RefreshPartDrawingStatusBridge()
         {
-            var mainContext = GetMainSynchronizationContext();
-            if (mainContext == null)
+            return RunOnMainThread(() =>
             {
-                return BridgeResponse.Fail("主线程上下文未初始化");
-            }
-
-            PartDrawingRefreshOutcome? outcome = null;
-            Exception? dispatchEx = null;
-            IReadOnlyList<string>? suppressedUserMessages = null;
-
-            mainContext.Send(
-                _ =>
+                SldWorks? app = GetSwApp();
+                if (app == null)
                 {
-                    using (BridgeSuppressUserDialogsScope.Value
-                        ? BridgeAutomationContext.EnterSuppressUserDialogs()
-                        : null)
+                    return BridgeResponse.Fail("SolidWorks 未连接");
+                }
+
+                ModelDoc2 doc = (ModelDoc2)app.ActiveDoc;
+                if (doc == null)
+                {
+                    return BridgeResponse.Fail("没有打开的文档");
+                }
+
+                PartDrawingRefreshOutcome outcome = PartDrawingStatusService.RefreshFromAssemblyModel(app, doc);
+                if (!outcome.Ok)
+                {
+                    return BridgeResponse.Fail(outcome.ErrorMessage);
+                }
+
+                var bridgeRows = outcome.Parts
+                    .Select(p => new BridgePartDrawingRow
                     {
-                        try
-                        {
-                            SldWorks? app = GetSwApp();
-                            if (app == null)
-                            {
-                                outcome = new PartDrawingRefreshOutcome { ErrorMessage = "SolidWorks 未连接" };
-                                return;
-                            }
+                        PartName = p.PartName ?? "",
+                        PartType = p.PartType ?? "",
+                        Dimension = p.Dimension ?? "",
+                        EngineeringDrawing = p.IsDrawn ?? "",
+                        HasSlddrw = p.HasSlddrw ?? "无SLDDRW",
+                        Expanded = p.Expanded ?? "",
+                        Quantity = p.Quantity ?? "",
+                        CheckError = p.CheckError ?? "",
+                        PartPath = p.PartPath ?? "",
+                        DrawingPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(p.PartPath)
+                    })
+                    .ToList();
 
-                            ModelDoc2 doc = (ModelDoc2)app.ActiveDoc;
-                            if (doc == null)
-                            {
-                                outcome = new PartDrawingRefreshOutcome { ErrorMessage = "没有打开的文档" };
-                                return;
-                            }
-
-                            outcome = PartDrawingStatusService.RefreshFromAssemblyModel(app, doc);
-                        }
-                        catch (Exception ex)
-                        {
-                            dispatchEx = ex;
-                        }
-                        finally
-                        {
-                            if (BridgeSuppressUserDialogsScope.Value)
-                            {
-                                suppressedUserMessages = BridgeAutomationContext.TakePendingUserMessages();
-                            }
-                        }
-                    }
-                },
-                null);
-
-            if (dispatchEx != null)
-            {
-                return BridgeResponse.Fail($"刷新失败: {dispatchEx.Message}");
-            }
-
-            if (outcome == null)
-            {
-                return BridgeResponse.Fail("刷新失败：无结果");
-            }
-
-            if (!outcome.Ok)
-            {
-                return BridgeResponse.Fail(outcome.ErrorMessage);
-            }
-
-            var bridgeRows = outcome.Parts
-                .Select(p => new BridgePartDrawingRow
+                string msg = $"已刷新 {bridgeRows.Count} 条零件出图状态";
+                if (!string.IsNullOrEmpty(outcome.WorkflowSummary))
                 {
-                    PartName = p.PartName ?? "",
-                    PartType = p.PartType ?? "",
-                    Dimension = p.Dimension ?? "",
-                    EngineeringDrawing = p.IsDrawn ?? "",
-                    HasSlddrw = p.HasSlddrw ?? "无SLDDRW",
-                    Expanded = p.Expanded ?? "",
-                    Quantity = p.Quantity ?? "",
-                    CheckError = p.CheckError ?? "",
-                    PartPath = p.PartPath ?? "",
-                    DrawingPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(p.PartPath)
-                })
-                .ToList();
+                    msg += $"；{outcome.WorkflowSummary}";
+                }
 
-            string msg = $"已刷新 {bridgeRows.Count} 条零件出图状态";
-            if (!string.IsNullOrEmpty(outcome.WorkflowSummary))
-            {
-                msg += $"；{outcome.WorkflowSummary}";
-            }
-
-            var refreshResponse = new BridgeResponse
-            {
-                Success = true,
-                Message = msg,
-                AssemblyPath = outcome.AssemblyPath,
-                PartDrawingRows = bridgeRows
-            };
-            if (suppressedUserMessages != null && suppressedUserMessages.Count > 0)
-            {
-                refreshResponse.UserMessages = new List<string>(suppressedUserMessages);
-            }
-
-            return refreshResponse;
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = msg,
+                    AssemblyPath = outcome.AssemblyPath,
+                    PartDrawingRows = bridgeRows
+                };
+            });
         }
 
         /// <summary>Electron「零件出图状态」点行：在装配体中选中对应组件。</summary>
@@ -2297,6 +2679,7 @@ namespace SolidWorksAddinStudy
         {
             string partName = (request?.PartName ?? request?.Argument ?? string.Empty).Trim();
             string asmPath = (request?.AssemblyPath ?? request?.BoundAssemblyPath ?? string.Empty).Trim();
+            string partPath = (request?.PartPath ?? string.Empty).Trim();
             if (string.IsNullOrEmpty(partName))
             {
                 return BridgeResponse.Fail("partName 不能为空（可用字段 partName 或 argument）");
@@ -2309,7 +2692,13 @@ namespace SolidWorksAddinStudy
             }
 
             string? preferred = string.IsNullOrEmpty(asmPath) ? null : asmPath;
-            if (PartDrawingAssemblySelection.TrySelectByBomPartName(app, preferred, partName, out string message))
+            string? partPathHint = string.IsNullOrEmpty(partPath) ? null : partPath;
+            if (PartDrawingAssemblySelection.TrySelectByBomPartName(
+                    app,
+                    preferred,
+                    partName,
+                    partPathHint,
+                    out string message))
             {
                 return BridgeResponse.Ok(message);
             }
@@ -3131,6 +3520,14 @@ namespace SolidWorksAddinStudy
                     return SetPartMaterialBridge(request);
                 case "set_part_quantity":
                     return SetPartQuantityBridge(request);
+                case "list_part_equations":
+                    return ListPartEquationsBridge(request);
+                case "apply_part_equation":
+                    return ApplyPartEquationBridge(request);
+                case "reload_plugin":
+                    return ReloadPluginBridge();
+                case "get_plugin_host_info":
+                    return GetPluginHostInfoBridge();
                 case "export_assembly_refresh_records_excel":
                     return ExportAssemblyRefreshRecordsExcelBridge(request);
                 case "select_part_drawing_row":
@@ -3269,6 +3666,11 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
             }
 
+            if (string.Equals(actionName, "list_assembly_face_semantics", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ListAssemblyFaceSemanticsBridge(request));
+            }
+
             if (string.Equals(actionName, "insert_assembly_component", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => InsertAssemblyComponentBridge(request));
@@ -3319,6 +3721,26 @@ namespace SolidWorksAddinStudy
                 return SetPartQuantityBridge(request);
             }
 
+            if (string.Equals(actionName, "list_part_equations", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListPartEquationsBridge(request);
+            }
+
+            if (string.Equals(actionName, "apply_part_equation", StringComparison.OrdinalIgnoreCase))
+            {
+                return ApplyPartEquationBridge(request);
+            }
+
+            if (string.Equals(actionName, "reload_plugin", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReloadPluginBridge();
+            }
+
+            if (string.Equals(actionName, "get_plugin_host_info", StringComparison.OrdinalIgnoreCase))
+            {
+                return GetPluginHostInfoBridge();
+            }
+
             if (string.Equals(actionName, "export_assembly_refresh_records_excel", StringComparison.OrdinalIgnoreCase))
             {
                 return ExportAssemblyRefreshRecordsExcelBridge(request);
@@ -3327,7 +3749,14 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase))
             {
                 string pn = (request.Argument ?? request.PartName ?? string.Empty).Trim();
-                var sub = new BridgeRequest { PartName = pn, AssemblyPath = request.AssemblyPath, BoundAssemblyPath = request.BoundAssemblyPath };
+                string pp = (request.PartPath ?? string.Empty).Trim();
+                var sub = new BridgeRequest
+                {
+                    PartName = pn,
+                    PartPath = pp,
+                    AssemblyPath = request.AssemblyPath,
+                    BoundAssemblyPath = request.BoundAssemblyPath
+                };
                 return SelectPartDrawingRowBridge(sub);
             }
 
@@ -3479,6 +3908,11 @@ namespace SolidWorksAddinStudy
                 },
                 new BridgeActionInfo
                 {
+                    Name = "list_assembly_face_semantics",
+                    Description = "扫描装配体各零件配合候选面（faceRoleSummary + guessedRole/面索引；keyword 可为零件名或子装配体名如 593.5装配中间杆；亦可显式 scopeComponentKeyword）"
+                },
+                new BridgeActionInfo
+                {
                     Name = "select_part_drawing_row",
                     Description = "在装配体中选中 BOM 行对应零件（参数: partName；可选 assemblyPath）"
                 },
@@ -3506,6 +3940,26 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "set_part_quantity",
                     Description = "打开 .sldprt 并写入自定义属性「数量」（参数 documentPath、quantity，至少 1）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "list_part_equations",
+                    Description = "打开 .sldprt 并列出全局变量方程式（参数 documentPath；可选 keyword 过滤变量名/值）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "apply_part_equation",
+                    Description = "打开 .sldprt 并改全局变量方程式（documentPath；equationVariable/keyword 定位；equationValue 或 equationDelta 二选一；自动同步零件/装配体名中的长度数字）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "reload_plugin",
+                    Description = "热重载业务 sw_plugin.dll（需 Loader 壳；deploy 新 slot 后调用）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "get_plugin_host_info",
+                    Description = "返回 Loader/业务 DLL 路径与构建时间戳"
                 },
                 new BridgeActionInfo
                 {
@@ -3810,12 +4264,62 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "list_part_equations",
+                    Description = "打开零件并列出全局变量方程式（不含尺寸方程）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.documentPath 必填；keyword 可选",
+                        ("documentPath", "string", "零件 .sldprt 完整路径"),
+                        ("keyword", "string", "过滤变量名或方程右侧值"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "apply_part_equation",
+                    Description = "打开零件并修改全局变量方程式；可写绝对值或 delta；未指定变量时尝试用文件名前缀数值匹配",
+                    InputSchema = McpObjectSchema(
+                        "arguments.documentPath 必填；equationValue 或 equationDelta 二选一",
+                        ("documentPath", "string", "零件 .sldprt 完整路径"),
+                        ("equationVariable", "string", "变量名（可选，支持模糊）"),
+                        ("keyword", "string", "变量名/值过滤（可选）"),
+                        ("equationValue", "string", "新值表达式，如 593.5"),
+                        ("equationDelta", "number", "在现有值上加减，如 -4"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "reload_plugin",
+                    Description = "热重载 core 目录中新 slot 的业务 sw_plugin.dll（Loader 壳模式）",
+                    InputSchema = McpObjectSchema("无参数；请先 deploy 新 slot 到 core/")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "get_plugin_host_info",
+                    Description = "查询 Loader 与当前加载的业务 DLL 构建时间",
+                    InputSchema = McpObjectSchema("无参数")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "list_assembly_part_file_paths",
                     Description = "列出装配体 BOM 各零件的 SLDPRT/SLDASM 与同级 SLDDRW 磁盘完整路径",
                     InputSchema = McpObjectSchema(
                         "arguments.assemblyPath / keyword 可选",
                         ("assemblyPath", "string", "已保存且已在 SW 中打开的装配体完整路径"),
                         ("keyword", "string", "零件名过滤子串，如 链条护板"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "list_assembly_face_semantics",
+                    Description = "扫描装配体各零件配合候选面（faceRoleSummary + guessedRole/面索引）",
+                    InputSchema = McpObjectSchema(
+                        "仅返回配合候选面；过滤后再解析轻化零件",
+                        ("assemblyPath", "string", "已保存且已在 SW 中打开的装配体完整路径"),
+                        ("keyword", "string", "零件名或子装配体名过滤，如 593.5装配中间方管 / 593.5装配中间杆"),
+                        ("scopeComponentKeyword", "string", "仅扫描该子装配体实例路径下的零件，如 593.5装配中间杆"),
+                        ("includeInternal", "boolean", "是否包含内表面/孔壁，默认 false"),
+                        ("minAreaMm2", "number", "面积下限 mm²，默认 5"))
                 });
             tools.Add(
                 new BridgeMcpToolInfo
@@ -4057,6 +4561,48 @@ namespace SolidWorksAddinStudy
                     };
                     return WithSwChatToolLog(name, ListAssemblyPartFilePathsBridge(sub));
                 }
+                case "list_assembly_face_semantics":
+                {
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string kw = (
+                        request.Keyword
+                        ?? request.Search
+                        ?? request.Query
+                        ?? args?["keyword"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string scopeKw = (
+                        request.ScopeComponentKeyword
+                        ?? args?["scopeComponentKeyword"]?.ToString()
+                        ?? string.Empty).Trim();
+                    bool includeInternal = request.IncludeInternal;
+                    if (args?["includeInternal"] != null
+                        && bool.TryParse(args["includeInternal"]!.ToString(), out bool parsedIncludeInternal))
+                    {
+                        includeInternal = parsedIncludeInternal;
+                    }
+
+                    double? minArea = request.MinAreaMm2;
+                    if (!minArea.HasValue && args?["minAreaMm2"] != null
+                        && double.TryParse(args["minAreaMm2"]!.ToString(), out double parsedMinArea))
+                    {
+                        minArea = parsedMinArea;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        AssemblyPath = ap,
+                        Keyword = kw,
+                        Search = kw,
+                        Query = kw,
+                        ScopeComponentKeyword = scopeKw,
+                        IncludeInternal = includeInternal,
+                        MinAreaMm2 = minArea
+                    };
+                    return WithSwChatToolLog(name, ListAssemblyFaceSemanticsBridge(sub));
+                }
                 case "select_part_drawing_row":
                 {
                     string pn = (
@@ -4068,7 +4614,11 @@ namespace SolidWorksAddinStudy
                         request.AssemblyPath
                         ?? args?["assemblyPath"]?.ToString()
                         ?? string.Empty).Trim();
-                    var sub = new BridgeRequest { PartName = pn, AssemblyPath = ap };
+                    string pp = (
+                        request.PartPath
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { PartName = pn, PartPath = pp, AssemblyPath = ap };
                     return WithSwChatToolLog(name, SelectPartDrawingRowBridge(sub));
                 }
                 case "insert_assembly_component":
@@ -4137,6 +4687,62 @@ namespace SolidWorksAddinStudy
                     var sub = new BridgeRequest { DocumentPath = docPath, Quantity = qty };
                     return WithSwChatToolLog(name, SetPartQuantityBridge(sub));
                 }
+                case "list_part_equations":
+                {
+                    string docPath = (
+                        request.DocumentPath
+                        ?? request.PartPath
+                        ?? args?["documentPath"]?.ToString()
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string kw = (
+                        request.Keyword
+                        ?? args?["keyword"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { DocumentPath = docPath, Keyword = kw };
+                    return WithSwChatToolLog(name, ListPartEquationsBridge(sub));
+                }
+                case "apply_part_equation":
+                {
+                    string docPath = (
+                        request.DocumentPath
+                        ?? request.PartPath
+                        ?? args?["documentPath"]?.ToString()
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string eqVar = (
+                        request.EquationVariable
+                        ?? args?["equationVariable"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string eqVal = (
+                        request.EquationValue
+                        ?? args?["equationValue"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string kw = (
+                        request.Keyword
+                        ?? args?["keyword"]?.ToString()
+                        ?? string.Empty).Trim();
+                    double? delta = request.EquationDelta;
+                    if (!delta.HasValue && args?["equationDelta"] != null
+                        && double.TryParse(args["equationDelta"]!.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedDelta))
+                    {
+                        delta = parsedDelta;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        DocumentPath = docPath,
+                        EquationVariable = eqVar,
+                        EquationValue = eqVal,
+                        Keyword = kw,
+                        EquationDelta = delta
+                    };
+                    return WithSwChatToolLog(name, ApplyPartEquationBridge(sub));
+                }
+                case "reload_plugin":
+                    return WithSwChatToolLog(name, ReloadPluginBridge());
+                case "get_plugin_host_info":
+                    return WithSwChatToolLog(name, GetPluginHostInfoBridge());
             }
 
             if (ExecuteCommandWithOptionalAssemblyOutput(request, name))
@@ -4308,35 +4914,72 @@ namespace SolidWorksAddinStudy
         /// </summary>
         private BridgeResponse RunOnMainThread(Func<BridgeResponse> action)
         {
+            Form? host = pluginControlHostForm;
+            if (host != null && !host.IsDisposed)
+            {
+                if (!host.InvokeRequired)
+                {
+                    return ExecuteWithBridgeSuppress(action);
+                }
+
+                BridgeResponse? result = null;
+                Exception? dispatchException = null;
+                try
+                {
+                    host.Invoke(new Action(() =>
+                    {
+                        try
+                        {
+                            result = ExecuteWithBridgeSuppress(action);
+                        }
+                        catch (Exception ex)
+                        {
+                            dispatchException = ex;
+                        }
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    return BridgeResponse.Fail(ex.Message);
+                }
+
+                if (dispatchException != null)
+                {
+                    return BridgeResponse.Fail(dispatchException.Message);
+                }
+
+                return result ?? BridgeResponse.Fail("未知错误");
+            }
+
             var mainContext = GetMainSynchronizationContext();
             if (mainContext == null || SynchronizationContext.Current == mainContext)
             {
                 return ExecuteWithBridgeSuppress(action);
             }
 
-            BridgeResponse? result = null;
-            Exception? dispatchException = null;
+            BridgeResponse? ctxResult = null;
+            Exception? ctxDispatchException = null;
 
             mainContext.Send(
                 _ =>
                 {
                     try
                     {
-                        result = ExecuteWithBridgeSuppress(action);
+                        ctxResult = ExecuteWithBridgeSuppress(action);
                     }
                     catch (Exception ex)
                     {
-                        dispatchException = ex;
+                        ctxDispatchException = ex;
                     }
                 },
                 null);
 
-            if (dispatchException != null)
+            if (ctxDispatchException != null)
             {
-                return BridgeResponse.Fail(dispatchException.Message);
+                return BridgeResponse.Fail(ctxDispatchException.Message);
             }
 
-            return result ?? BridgeResponse.Fail("未知错误");
+            return ctxResult ?? BridgeResponse.Fail("未知错误");
         }
     }
 }

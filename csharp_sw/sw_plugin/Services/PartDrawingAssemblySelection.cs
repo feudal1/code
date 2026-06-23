@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using SolidWorks.Interop.sldworks;
@@ -11,14 +12,66 @@ namespace SolidWorksAddinStudy.Services
     /// </summary>
     public static class PartDrawingAssemblySelection
     {
+        private static readonly object IndexLock = new object();
+        private static readonly Dictionary<string, AssemblySelectionIndex> IndexByAssemblyPath =
+            new Dictionary<string, AssemblySelectionIndex>(StringComparer.OrdinalIgnoreCase);
+
+        private sealed class AssemblySelectionIndex
+        {
+            public Dictionary<string, string> BomKeyToComponentName2 { get; } =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            public Dictionary<string, string> PartPathToComponentName2 { get; } =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        /// <summary>刷新 BOM / 出图状态后预热索引，避免点行时首次 <c>GetComponents(true)</c>。</summary>
+        public static void WarmIndex(SldWorks app, ModelDoc2 assemblyModel)
+        {
+            if (app == null || assemblyModel == null
+                || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return;
+            }
+
+            string asmPath = assemblyModel.GetPathName()?.Trim() ?? "";
+            if (string.IsNullOrEmpty(asmPath))
+            {
+                return;
+            }
+
+            try
+            {
+                BuildIndex((AssemblyDoc)assemblyModel, asmPath);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartDrawingAssemblySelection.WarmIndex: {ex.Message}");
+            }
+        }
+
+        public static void InvalidateIndex(string? assemblyFullPath = null)
+        {
+            lock (IndexLock)
+            {
+                if (string.IsNullOrWhiteSpace(assemblyFullPath))
+                {
+                    IndexByAssemblyPath.Clear();
+                    return;
+                }
+
+                IndexByAssemblyPath.Remove(assemblyFullPath.Trim());
+            }
+        }
+
         /// <summary>
         /// 在活动装配体（或由 <paramref name="preferredAssemblyFullPath"/> 指定的已打开装配体）中选中与 BOM 名称匹配的组件。
         /// </summary>
-        /// <param name="preferredAssemblyFullPath">页面快照里的装配体路径；可为空则仅用当前活动装配体。</param>
         public static bool TrySelectByBomPartName(
             SldWorks app,
             string? preferredAssemblyFullPath,
             string rawBomPartName,
+            string? preferredPartFullPath,
             out string message)
         {
             message = "";
@@ -35,7 +88,13 @@ namespace SolidWorksAddinStudy.Services
                 return false;
             }
 
-            ModelDoc2? swModel = TryResolveAssemblyModel(app, preferredAssemblyFullPath, out string resolveErr);
+            string partPathHint = preferredPartFullPath?.Trim() ?? "";
+
+            ModelDoc2? swModel = TryResolveAssemblyModel(
+                app,
+                preferredAssemblyFullPath,
+                activateIfNeeded: false,
+                out string resolveErr);
             if (swModel == null)
             {
                 message = resolveErr;
@@ -44,31 +103,14 @@ namespace SolidWorksAddinStudy.Services
 
             try
             {
-                AssemblyDoc swAssembly = (AssemblyDoc)swModel;
-                object[] components = (object[])swAssembly.GetComponents(false);
-                if (components == null || components.Length == 0)
+                if (TrySelectUsingIndexOrFastPaths(swModel, bomKey, partPathHint, out message))
                 {
-                    message = "装配体中没有可枚举的组件";
-                    return false;
+                    return true;
                 }
 
-                foreach (object compObj in components)
+                if (TryEnsureAssemblyActive(app, swModel, preferredAssemblyFullPath)
+                    && TrySelectUsingIndexOrFastPaths(swModel, bomKey, partPathHint, out message))
                 {
-                    var component = (Component2)compObj;
-                    if (!ComponentMatchesBomPartKey(component, bomKey))
-                    {
-                        continue;
-                    }
-
-                    swModel.ClearSelection2(true);
-                    bool selOk = component.Select4(false, null, false);
-                    if (!selOk)
-                    {
-                        component.Select(false);
-                    }
-
-                    swModel.ViewZoomtofit2();
-                    message = $"已选中：{bomKey}";
                     return true;
                 }
 
@@ -83,6 +125,308 @@ namespace SolidWorksAddinStudy.Services
             }
         }
 
+        private static bool TrySelectUsingIndexOrFastPaths(
+            ModelDoc2 swModel,
+            string bomKey,
+            string partPathHint,
+            out string message)
+        {
+            message = "";
+            AssemblyDoc swAssembly = (AssemblyDoc)swModel;
+            string asmPath = swModel.GetPathName()?.Trim() ?? "";
+
+            if (!string.IsNullOrEmpty(asmPath))
+            {
+                AssemblySelectionIndex index = GetOrBuildIndex(swAssembly, asmPath);
+                if (!string.IsNullOrEmpty(partPathHint)
+                    && index.PartPathToComponentName2.TryGetValue(partPathHint, out string? byPathName)
+                    && TrySelectByComponentName2(swModel, swAssembly, byPathName, bomKey, out message))
+                {
+                    return true;
+                }
+
+                if (index.BomKeyToComponentName2.TryGetValue(bomKey, out string? byBomName)
+                    && TrySelectByComponentName2(swModel, swAssembly, byBomName, bomKey, out message))
+                {
+                    return true;
+                }
+            }
+
+            if (TrySelectViaGetComponentByName(swModel, swAssembly, bomKey, out message))
+            {
+                return true;
+            }
+
+            return TrySelectViaTopLevelScan(swModel, swAssembly, bomKey, partPathHint, out message);
+        }
+
+        private static AssemblySelectionIndex GetOrBuildIndex(AssemblyDoc swAssembly, string asmPath)
+        {
+            lock (IndexLock)
+            {
+                if (IndexByAssemblyPath.TryGetValue(asmPath, out AssemblySelectionIndex? cached))
+                {
+                    return cached;
+                }
+            }
+
+            return BuildIndex(swAssembly, asmPath);
+        }
+
+        private static AssemblySelectionIndex BuildIndex(AssemblyDoc swAssembly, string asmPath)
+        {
+            var index = new AssemblySelectionIndex();
+            var buildSw = Stopwatch.StartNew();
+
+            try
+            {
+                object[]? components = swAssembly.GetComponents(true) as object[];
+                if (components != null)
+                {
+                    foreach (object compObj in components)
+                    {
+                        var component = compObj as Component2;
+                        if (component == null)
+                        {
+                            continue;
+                        }
+
+                        string name2 = component.Name2?.Trim() ?? "";
+                        if (string.IsNullOrEmpty(name2))
+                        {
+                            continue;
+                        }
+
+                        string normalizedName = NormalizeComponentName(name2);
+                        if (!string.IsNullOrEmpty(normalizedName))
+                        {
+                            index.BomKeyToComponentName2[normalizedName] = name2;
+                        }
+
+                        try
+                        {
+                            string path = component.GetPathName()?.Trim() ?? "";
+                            if (!string.IsNullOrEmpty(path))
+                            {
+                                index.PartPathToComponentName2[path] = name2;
+                                string stem = Path.GetFileNameWithoutExtension(path);
+                                if (!string.IsNullOrEmpty(stem))
+                                {
+                                    index.BomKeyToComponentName2[stem] = name2;
+                                }
+                            }
+                        }
+                        catch
+                        {
+                            // 虚拟件等可能无路径
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartDrawingAssemblySelection.BuildIndex: {ex.Message}");
+            }
+
+            buildSw.Stop();
+            Debug.WriteLine(
+                $"PartDrawingAssemblySelection: 索引 {Path.GetFileName(asmPath)} "
+                + $"bom={index.BomKeyToComponentName2.Count} path={index.PartPathToComponentName2.Count} "
+                + $"(+{buildSw.ElapsedMilliseconds}ms)");
+
+            lock (IndexLock)
+            {
+                IndexByAssemblyPath[asmPath] = index;
+            }
+
+            return index;
+        }
+
+        private static bool TrySelectByComponentName2(
+            ModelDoc2 swModel,
+            AssemblyDoc swAssembly,
+            string componentName2,
+            string displayLabel,
+            out string message)
+        {
+            message = "";
+            if (string.IsNullOrWhiteSpace(componentName2))
+            {
+                return false;
+            }
+
+            try
+            {
+                var component = swAssembly.GetComponentByName(componentName2) as Component2;
+                if (component != null)
+                {
+                    return TrySelectComponent(swModel, component, displayLabel, out message);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartDrawingAssemblySelection.TrySelectByComponentName2: {ex.Message}");
+            }
+
+            return false;
+        }
+
+        private static bool TrySelectViaGetComponentByName(
+            ModelDoc2 swModel,
+            AssemblyDoc swAssembly,
+            string bomKey,
+            out string message)
+        {
+            message = "";
+            string[] candidates =
+            {
+                bomKey,
+                bomKey + "-1",
+                bomKey + "-2",
+            };
+
+            foreach (string candidate in candidates)
+            {
+                try
+                {
+                    var byExact = swAssembly.GetComponentByName(candidate) as Component2;
+                    if (byExact != null && TrySelectComponent(swModel, byExact, bomKey, out message))
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"PartDrawingAssemblySelection.GetComponentByName: {ex.Message}");
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>仅顶层扫描（不调用 <c>GetComponents(true)</c>）。</summary>
+        private static bool TrySelectViaTopLevelScan(
+            ModelDoc2 swModel,
+            AssemblyDoc swAssembly,
+            string bomKey,
+            string partPathHint,
+            out string message)
+        {
+            message = "";
+            object[]? components = swAssembly.GetComponents(false) as object[];
+            if (components == null || components.Length == 0)
+            {
+                message = "装配体中没有可枚举的组件";
+                return false;
+            }
+
+            foreach (object compObj in components)
+            {
+                var component = compObj as Component2;
+                if (component == null)
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(partPathHint) && ComponentPathMatches(component, partPathHint))
+                {
+                    return TrySelectComponent(swModel, component, bomKey, out message);
+                }
+
+                if (ComponentMatchesBomPartKey(component, bomKey))
+                {
+                    return TrySelectComponent(swModel, component, bomKey, out message);
+                }
+            }
+
+            return false;
+        }
+
+        private static bool TrySelectComponent(
+            ModelDoc2 swModel,
+            Component2 component,
+            string displayLabel,
+            out string message)
+        {
+            swModel.ClearSelection2(true);
+            bool selOk = component.Select4(false, null, false);
+            if (!selOk)
+            {
+                component.Select(false);
+            }
+
+            message = $"已选中：{displayLabel}";
+            return true;
+        }
+
+        private static bool TryEnsureAssemblyActive(
+            SldWorks app,
+            ModelDoc2 assemblyModel,
+            string? preferredAssemblyFullPath)
+        {
+            if (app == null || assemblyModel == null)
+            {
+                return false;
+            }
+
+            string bound = preferredAssemblyFullPath?.Trim() ?? assemblyModel.GetPathName()?.Trim() ?? "";
+            ModelDoc2? active = (ModelDoc2)app.ActiveDoc;
+            string activePath = active?.GetPathName()?.Trim() ?? "";
+            if (!string.IsNullOrEmpty(bound)
+                && string.Equals(activePath, bound, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (active != null
+                && active.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY
+                && string.IsNullOrEmpty(bound))
+            {
+                return true;
+            }
+
+            try
+            {
+                int err = 0;
+                string title = assemblyModel.GetTitle() ?? "";
+                if (string.IsNullOrEmpty(title))
+                {
+                    return false;
+                }
+
+                app.ActivateDoc3(
+                    title,
+                    true,
+                    (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                    ref err);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartDrawingAssemblySelection.TryEnsureAssemblyActive: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static bool ComponentPathMatches(Component2 component, string partPathHint)
+        {
+            if (component == null || string.IsNullOrWhiteSpace(partPathHint))
+            {
+                return false;
+            }
+
+            try
+            {
+                string path = component.GetPathName()?.Trim() ?? "";
+                return !string.IsNullOrEmpty(path)
+                    && string.Equals(path, partPathHint, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         /// <summary>
         /// 解析已打开的装配体：优先 <paramref name="preferredAssemblyFullPath"/>，否则当前活动装配体。
         /// </summary>
@@ -91,10 +435,14 @@ namespace SolidWorksAddinStudy.Services
             string? preferredAssemblyFullPath,
             out string error)
         {
-            return TryResolveAssemblyModel(app, preferredAssemblyFullPath, out error);
+            return TryResolveAssemblyModel(app, preferredAssemblyFullPath, activateIfNeeded: true, out error);
         }
 
-        private static ModelDoc2? TryResolveAssemblyModel(SldWorks app, string? preferredAssemblyFullPath, out string error)
+        private static ModelDoc2? TryResolveAssemblyModel(
+            SldWorks app,
+            string? preferredAssemblyFullPath,
+            bool activateIfNeeded,
+            out string error)
         {
             error = "";
             string bound = preferredAssemblyFullPath?.Trim() ?? "";
@@ -139,36 +487,30 @@ namespace SolidWorksAddinStudy.Services
 
             if (!string.IsNullOrEmpty(bound))
             {
+                ModelDoc2? active = (ModelDoc2)app.ActiveDoc;
+                if (active != null && active.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    string activePath = active.GetPathName()?.Trim() ?? "";
+                    if (string.Equals(activePath, bound, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return active;
+                    }
+                }
+
                 ModelDoc2? boundAsm = FindOpenAssemblyByPath(bound);
                 if (boundAsm != null)
                 {
-                    ModelDoc2? active = (ModelDoc2)app.ActiveDoc;
-                    string activePath = active?.GetPathName()?.Trim() ?? "";
-                    if (!string.Equals(activePath, bound, StringComparison.OrdinalIgnoreCase))
+                    if (activateIfNeeded)
                     {
-                        try
+                        string activePath = active?.GetPathName()?.Trim() ?? "";
+                        if (!string.Equals(activePath, bound, StringComparison.OrdinalIgnoreCase))
                         {
-                            int err = 0;
-                            string title = boundAsm.GetTitle() ?? "";
-                            if (!string.IsNullOrEmpty(title))
-                            {
-                                app.ActivateDoc3(
-                                    title,
-                                    true,
-                                    (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
-                                    ref err);
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.WriteLine($"激活绑定装配体失败: {ex.Message}");
+                            TryEnsureAssemblyActive(app, boundAsm, bound);
                         }
                     }
 
                     return boundAsm;
                 }
-
-                // 路径对应文档未打开时，与旧任务窗格一致：回退为当前活动装配体
             }
 
             ModelDoc2? cur = (ModelDoc2)app.ActiveDoc;

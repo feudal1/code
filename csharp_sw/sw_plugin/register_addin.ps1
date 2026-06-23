@@ -51,7 +51,8 @@ try {
     $dllPath = Join-Path $scriptDir 'sw_plugin.dll'
 
     Write-Host '===================================' -ForegroundColor Cyan
-    Write-Host 'Registering SolidWorks add-in...' -ForegroundColor Cyan
+    Write-Host '[DEPRECATED] 请改用 sw_plugin_loader\register_addin.ps1' -ForegroundColor Yellow
+    Write-Host '业务插件现由 Loader 壳 LoadFrom 加载，支持热重载。' -ForegroundColor Yellow
     Write-Host '===================================' -ForegroundColor Cyan
     Write-Host ''
     Write-Host "DLL: $dllPath" -ForegroundColor White

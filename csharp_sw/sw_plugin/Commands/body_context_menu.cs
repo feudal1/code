@@ -1886,6 +1886,46 @@ namespace SolidWorksAddinStudy
             return $"{placement.Group}@{displayName}";
         }
 
+        /// <summary>热重载时 SW 不会自动移除旧项，需循环 Remove 清掉历次重复注册。</summary>
+        private const int MaxContextMenuDuplicateRemovals = 64;
+
+        /// <summary>
+        /// 移除已注册的图形区右键菜单项（Disconnect 与再次 Initialize 前调用）。
+        /// </summary>
+        public void PopupMenuCleanup()
+        {
+            try
+            {
+                if (swApp == null)
+                {
+                    return;
+                }
+
+                foreach (var entry in GetContextMenuCommandEntries())
+                {
+                    var attr = entry.Attr!;
+                    string popupText = BuildContextMenuPopupText(attr.Name, attr.LocalizedName);
+                    int[] docTypes = attr.DocumentTypes?.Where(t => t > 0).Distinct().ToArray() ?? Array.Empty<int>();
+                    int[] partAsmDocTypes = docTypes
+                        .Where(t => t != (int)swDocumentTypes_e.swDocDRAWING)
+                        .ToArray();
+                    if (partAsmDocTypes.Length > 0)
+                    {
+                        UnregisterContextMenuForCommonSelections(popupText, attr.LocalizedName, partAsmDocTypes);
+                    }
+
+                    if (docTypes.Contains((int)swDocumentTypes_e.swDocDRAWING))
+                    {
+                        UnregisterDrawingContextMenu(popupText, attr.LocalizedName);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[实体右键菜单] 清理失败：{ex.Message}");
+            }
+        }
+
         /// <summary>
         /// 注册所有 <see cref="CommandSource.ContextMenu"/> 命令到 SW 图形区右键菜单。
         /// </summary>
@@ -1899,24 +1939,11 @@ namespace SolidWorksAddinStudy
                     return;
                 }
 
-                var type = GetType();
-                var contextMenuMethods = _commandRegistry.Values
-                    .Select(method => new { Method = method, Attr = method.GetCustomAttribute<CommandAttribute>() })
-                    .Where(x => x.Attr != null && x.Attr.Source == CommandSource.ContextMenu)
-                    .OrderBy(x => GetContextMenuSortOrder(x.Attr!.LocalizedName, x.Attr!.Id))
-                    .ToList();
+                PopupMenuCleanup();
 
-                foreach (var entry in contextMenuMethods)
+                foreach (var entry in GetContextMenuCommandEntries())
                 {
                     var attr = entry.Attr!;
-                    var method = entry.Method;
-
-                    if (type.GetMethod(attr.LocalizedName, BindingFlags.Public | BindingFlags.Instance) == null)
-                    {
-                        Debug.WriteLine($"[实体右键菜单] 跳过 {attr.LocalizedName}：无 public 回调方法");
-                        continue;
-                    }
-
                     string popupText = BuildContextMenuPopupText(attr.Name, attr.LocalizedName);
                     int[] docTypes = attr.DocumentTypes?.Where(t => t > 0).Distinct().ToArray() ?? Array.Empty<int>();
                     int[] partAsmDocTypes = docTypes
@@ -1939,6 +1966,29 @@ namespace SolidWorksAddinStudy
             }
         }
 
+        private List<(MethodInfo Method, CommandAttribute Attr)> GetContextMenuCommandEntries()
+        {
+            var type = GetType();
+            return _commandRegistry.Values
+                .Select(method => (Method: method, Attr: method.GetCustomAttribute<CommandAttribute>()))
+                .Where(x => x.Attr != null && x.Attr.Source == CommandSource.ContextMenu)
+                .Where(x => type.GetMethod(x.Attr!.LocalizedName, BindingFlags.Public | BindingFlags.Instance) != null)
+                .OrderBy(x => GetContextMenuSortOrder(x.Attr!.LocalizedName, x.Attr!.Id))
+                .Select(x => (x.Method, x.Attr!))
+                .ToList();
+        }
+
+        private void RemoveContextMenuPopupItems(int docType, int selectType, string menuText, string callbackName)
+        {
+            for (int i = 0; i < MaxContextMenuDuplicateRemovals; i++)
+            {
+                if (!swApp!.RemoveMenuPopupItem2(docType, addinCookieID, selectType, menuText, callbackName, "", "", ""))
+                {
+                    break;
+                }
+            }
+        }
+
         /// <summary>
         /// 工程图图形区右键：选中视图或任意空白/对象（selectType -1）。
         /// </summary>
@@ -1954,6 +2004,21 @@ namespace SolidWorksAddinStudy
             foreach (int selectType in selectTypes)
             {
                 swApp.AddMenuPopupItem3(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
+            }
+        }
+
+        private void UnregisterDrawingContextMenu(string menuText, string callbackName)
+        {
+            int docType = (int)swDocumentTypes_e.swDocDRAWING;
+            int[] selectTypes =
+            {
+                (int)swSelectType_e.swSelDRAWINGVIEWS,
+                -1,
+            };
+
+            foreach (int selectType in selectTypes)
+            {
+                RemoveContextMenuPopupItems(docType, selectType, menuText, callbackName);
             }
         }
 
@@ -1981,6 +2046,34 @@ namespace SolidWorksAddinStudy
                 foreach (int selectType in selectTypes)
                 {
                     swApp.AddMenuPopupItem3(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
+                }
+            }
+        }
+
+        private void UnregisterContextMenuForCommonSelections(string menuText, string callbackName, int[] documentTypes)
+        {
+            int[] docTypes = documentTypes?.Where(t => t > 0).Distinct().ToArray() ?? Array.Empty<int>();
+            if (docTypes.Length == 0)
+            {
+                docTypes = new[]
+                {
+                    (int)swDocumentTypes_e.swDocPART,
+                    (int)swDocumentTypes_e.swDocASSEMBLY,
+                };
+            }
+
+            int[] selectTypes =
+            {
+                (int)swSelectType_e.swSelFACES,
+                (int)swSelectType_e.swSelSOLIDBODIES,
+                (int)swSelectType_e.swSelCOMPONENTS,
+            };
+
+            foreach (int docType in docTypes)
+            {
+                foreach (int selectType in selectTypes)
+                {
+                    RemoveContextMenuPopupItems(docType, selectType, menuText, callbackName);
                 }
             }
         }

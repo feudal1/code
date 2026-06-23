@@ -1,0 +1,598 @@
+﻿{
+    "success":  true,
+    "message":  "已扫描子装配体「593.5装配中间杆」下 6 个零件、共 64 个面",
+    "assemblyPath":  "E:\\cqh-图纸\\流水线-汇总\\滚筒输送\\动力600x1000\\动力600x1000x750\\动力输送台MD-GTX-DL-W600xL1000XH750.SLDASM",
+    "assemblyFaceComponents":  [
+                                   {
+                                       "componentName":  "W600xL1000XH750底座配合-1/593.5装配中间杆-3/593.5装配中间方管-1",
+                                       "componentPath":  "E:\\cqh-图纸\\流水线-汇总\\滚筒输送\\动力600x1000\\动力600x1000x750\\592装配中间杆\\593.5装配中间方管.SLDPRT",
+                                       "partCategoryType":  "方管",
+                                       "functionalComponentType":  "",
+                                       "faceRoleSummary":  {
+                                                               "带孔平面":  2,
+                                                               "方管侧面":  8,
+                                                               "方管端面":  4
+                                                           },
+                                       "faces":  [
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  1,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  168.6,
+                                                         "dominantNormalAxis":  "-X",
+                                                         "guessedRole":  "带孔平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  2,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  168.6,
+                                                         "dominantNormalAxis":  "-X",
+                                                         "guessedRole":  "带孔平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  4,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  20237.0,
+                                                         "dominantNormalAxis":  "+Z",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  6,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  32049.0,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  8,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  20237.0,
+                                                         "dominantNormalAxis":  "-Z",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  10,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  32049.0,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  13,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  20237.0,
+                                                         "dominantNormalAxis":  "+Z",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  15,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  32049.0,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  17,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  20237.0,
+                                                         "dominantNormalAxis":  "-Z",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  19,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  32049.0,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  24,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  16.0,
+                                                         "dominantNormalAxis":  "-X",
+                                                         "guessedRole":  "方管端面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  29,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  16.0,
+                                                         "dominantNormalAxis":  "-X",
+                                                         "guessedRole":  "方管端面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  34,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  16.0,
+                                                         "dominantNormalAxis":  "+X",
+                                                         "guessedRole":  "方管端面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  39,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  16.0,
+                                                         "dominantNormalAxis":  "+X",
+                                                         "guessedRole":  "方管端面"
+                                                     }
+                                                 ]
+                                   },
+                                   {
+                                       "componentName":  "W600xL1000XH750底座配合-1/593.5装配中间杆-3/连接梁端板-2",
+                                       "componentPath":  "E:\\cqh-图纸\\流水线-汇总\\滚筒输送\\动力600x1000\\动力600x1000x750\\592装配中间杆\\连接梁端板.SLDPRT",
+                                       "partCategoryType":  "",
+                                       "functionalComponentType":  "",
+                                       "faceRoleSummary":  {
+                                                               "外平面":  8,
+                                                               "带孔平面":  1
+                                                           },
+                                       "faces":  [
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  6,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  105.0,
+                                                         "dominantNormalAxis":  "-Z",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  8,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  393.8,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  10,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  105.0,
+                                                         "dominantNormalAxis":  "+Z",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  12,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  393.8,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  14,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  17,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  19,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  20,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  24,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  3798.4,
+                                                         "dominantNormalAxis":  "-X",
+                                                         "guessedRole":  "带孔平面",
+                                                         "innerLoopCount":  4
+                                                     }
+                                                 ]
+                                   },
+                                   {
+                                       "componentName":  "W600xL1000XH750底座配合-1/593.5装配中间杆-3/连接梁端板-1",
+                                       "componentPath":  "E:\\cqh-图纸\\流水线-汇总\\滚筒输送\\动力600x1000\\动力600x1000x750\\592装配中间杆\\连接梁端板.SLDPRT",
+                                       "partCategoryType":  "",
+                                       "functionalComponentType":  "",
+                                       "faceRoleSummary":  {
+                                                               "外平面":  8,
+                                                               "带孔平面":  1
+                                                           },
+                                       "faces":  [
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  6,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  105.0,
+                                                         "dominantNormalAxis":  "-Z",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  8,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  393.8,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  10,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  105.0,
+                                                         "dominantNormalAxis":  "+Z",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  12,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  393.8,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  14,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  17,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  19,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  20,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  24,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  3798.4,
+                                                         "dominantNormalAxis":  "-X",
+                                                         "guessedRole":  "带孔平面",
+                                                         "innerLoopCount":  4
+                                                     }
+                                                 ]
+                                   },
+                                   {
+                                       "componentName":  "W600xL1000XH750底座配合-1/593.5装配中间杆-4/593.5装配中间方管-1",
+                                       "componentPath":  "E:\\cqh-图纸\\流水线-汇总\\滚筒输送\\动力600x1000\\动力600x1000x750\\592装配中间杆\\593.5装配中间方管.SLDPRT",
+                                       "partCategoryType":  "方管",
+                                       "functionalComponentType":  "",
+                                       "faceRoleSummary":  {
+                                                               "带孔平面":  2,
+                                                               "方管侧面":  8,
+                                                               "方管端面":  4
+                                                           },
+                                       "faces":  [
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  1,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  168.6,
+                                                         "dominantNormalAxis":  "-X",
+                                                         "guessedRole":  "带孔平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  2,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  168.6,
+                                                         "dominantNormalAxis":  "-X",
+                                                         "guessedRole":  "带孔平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  4,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  20237.0,
+                                                         "dominantNormalAxis":  "+Z",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  6,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  32049.0,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  8,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  20237.0,
+                                                         "dominantNormalAxis":  "-Z",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  10,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  32049.0,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  13,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  20237.0,
+                                                         "dominantNormalAxis":  "+Z",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  15,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  32049.0,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  17,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  20237.0,
+                                                         "dominantNormalAxis":  "-Z",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  19,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  32049.0,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "方管侧面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  24,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  16.0,
+                                                         "dominantNormalAxis":  "-X",
+                                                         "guessedRole":  "方管端面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  29,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  16.0,
+                                                         "dominantNormalAxis":  "-X",
+                                                         "guessedRole":  "方管端面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  34,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  16.0,
+                                                         "dominantNormalAxis":  "+X",
+                                                         "guessedRole":  "方管端面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  39,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  16.0,
+                                                         "dominantNormalAxis":  "+X",
+                                                         "guessedRole":  "方管端面"
+                                                     }
+                                                 ]
+                                   },
+                                   {
+                                       "componentName":  "W600xL1000XH750底座配合-1/593.5装配中间杆-4/连接梁端板-2",
+                                       "componentPath":  "E:\\cqh-图纸\\流水线-汇总\\滚筒输送\\动力600x1000\\动力600x1000x750\\592装配中间杆\\连接梁端板.SLDPRT",
+                                       "partCategoryType":  "",
+                                       "functionalComponentType":  "",
+                                       "faceRoleSummary":  {
+                                                               "外平面":  8,
+                                                               "带孔平面":  1
+                                                           },
+                                       "faces":  [
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  6,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  105.0,
+                                                         "dominantNormalAxis":  "-Z",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  8,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  393.8,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  10,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  105.0,
+                                                         "dominantNormalAxis":  "+Z",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  12,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  393.8,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  14,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  17,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  19,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  20,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  24,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  3798.4,
+                                                         "dominantNormalAxis":  "-X",
+                                                         "guessedRole":  "带孔平面",
+                                                         "innerLoopCount":  4
+                                                     }
+                                                 ]
+                                   },
+                                   {
+                                       "componentName":  "W600xL1000XH750底座配合-1/593.5装配中间杆-4/连接梁端板-1",
+                                       "componentPath":  "E:\\cqh-图纸\\流水线-汇总\\滚筒输送\\动力600x1000\\动力600x1000x750\\592装配中间杆\\连接梁端板.SLDPRT",
+                                       "partCategoryType":  "",
+                                       "functionalComponentType":  "",
+                                       "faceRoleSummary":  {
+                                                               "外平面":  8,
+                                                               "带孔平面":  1
+                                                           },
+                                       "faces":  [
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  6,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  105.0,
+                                                         "dominantNormalAxis":  "-Z",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  8,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  393.8,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  10,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  105.0,
+                                                         "dominantNormalAxis":  "+Z",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  12,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  393.8,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  14,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  17,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  19,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "-Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  20,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  11.2,
+                                                         "dominantNormalAxis":  "+Y",
+                                                         "guessedRole":  "外平面"
+                                                     },
+                                                     {
+                                                         "bodyIndex":  0,
+                                                         "faceIndex":  24,
+                                                         "surfaceType":  "Plane",
+                                                         "areaMm2":  3798.4,
+                                                         "dominantNormalAxis":  "-X",
+                                                         "guessedRole":  "带孔平面",
+                                                         "innerLoopCount":  4
+                                                     }
+                                                 ]
+                                   }
+                               ],
+    "assemblyFaceCount":  64
+}
