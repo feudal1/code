@@ -131,6 +131,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("quantity")]
         public int? Quantity { get; set; }
 
+        /// <summary><c>set_part_material</c>：材质规格（如 201、SUS201、SUS 2.00、SPPC 3.00；可带前缀「材料」）。</summary>
+        [JsonProperty("material")]
+        public string Material { get; set; } = "";
+
         /// <summary><c>pack_assembly</c>：Pack and Go 目标文件夹完整路径。</summary>
         [JsonProperty("destinationPath")]
         public string DestinationPath { get; set; } = "";
@@ -1939,6 +1943,123 @@ namespace SolidWorksAddinStudy
             };
         }
 
+        private static string ResolvePartDocumentPathFromRequest(BridgeRequest? request)
+        {
+            return (
+                request?.DocumentPath
+                ?? request?.PartPath
+                ?? request?.ComponentPath
+                ?? request?.Argument
+                ?? string.Empty).Trim();
+        }
+
+        private BridgeResponse SetPartMaterialBridge(BridgeRequest? request)
+        {
+            string rawPath = ResolvePartDocumentPathFromRequest(request);
+            if (string.IsNullOrWhiteSpace(rawPath))
+            {
+                return BridgeResponse.Fail("documentPath 不能为空");
+            }
+
+            string material = (request?.Material ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(material))
+            {
+                return BridgeResponse.Fail("material 不能为空（如 201、SUS201、SUS 2.00）");
+            }
+
+            BridgeResponse openResp = OpenDocumentBridgeCore(rawPath);
+            if (!openResp.Success)
+            {
+                return openResp;
+            }
+
+            SldWorks? swApp = GetSwApp();
+            ModelDoc2? partDoc = swApp?.ActiveDoc as ModelDoc2;
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return BridgeResponse.Fail("打开后活动文档不是零件");
+            }
+
+            if (!PartCustomProperties.TrySetMaterial(
+                    swApp,
+                    partDoc,
+                    material,
+                    out string appliedMaterial,
+                    out bool designTreeApplied,
+                    out string? setErr))
+            {
+                return BridgeResponse.Fail(setErr ?? "设置材质失败");
+            }
+
+            PartCustomProperties.TrySavePartSilent(partDoc, out string? saveWarning);
+            string partPath = partDoc.GetPathName()?.Trim() ?? rawPath;
+            string mode = designTreeApplied ? "设计树 sus201 + 自定义属性" : "自定义属性";
+            string msg = $"已设置材质（{mode}）: {appliedMaterial}";
+            if (!string.IsNullOrWhiteSpace(saveWarning))
+            {
+                msg += $"（{saveWarning}）";
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = msg,
+                ResolvedPartPath = partPath,
+                ResolvedPartName = Path.GetFileNameWithoutExtension(partPath),
+            };
+        }
+
+        private BridgeResponse SetPartQuantityBridge(BridgeRequest? request)
+        {
+            string rawPath = ResolvePartDocumentPathFromRequest(request);
+            if (string.IsNullOrWhiteSpace(rawPath))
+            {
+                return BridgeResponse.Fail("documentPath 不能为空");
+            }
+
+            if (!request?.Quantity.HasValue ?? true)
+            {
+                return BridgeResponse.Fail("quantity 不能为空（至少 1）");
+            }
+
+            BridgeResponse openResp = OpenDocumentBridgeCore(rawPath);
+            if (!openResp.Success)
+            {
+                return openResp;
+            }
+
+            ModelDoc2? partDoc = GetSwApp()?.ActiveDoc as ModelDoc2;
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return BridgeResponse.Fail("打开后活动文档不是零件");
+            }
+
+            if (!PartCustomProperties.TrySetQuantity(
+                    partDoc,
+                    request!.Quantity!.Value,
+                    out int appliedQty,
+                    out string? setErr))
+            {
+                return BridgeResponse.Fail(setErr ?? "设置数量失败");
+            }
+
+            PartCustomProperties.TrySavePartSilent(partDoc, out string? saveWarning);
+            string partPath = partDoc.GetPathName()?.Trim() ?? rawPath;
+            string msg = $"已设置数量自定义属性: {appliedQty}";
+            if (!string.IsNullOrWhiteSpace(saveWarning))
+            {
+                msg += $"（{saveWarning}）";
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = msg,
+                ResolvedPartPath = partPath,
+                ResolvedPartName = Path.GetFileNameWithoutExtension(partPath),
+            };
+        }
+
         private static BridgeResponse ExportPartDrawingDimensionsBomExcelBridge(BridgeRequest? request)
         {
             string excelPath = (request?.ExcelPath ?? string.Empty).Trim();
@@ -3006,6 +3127,10 @@ namespace SolidWorksAddinStudy
                     return ExportPartDrawingDimensionsBomExcelBridge(request);
                 case "update_part_drawing_dimension_quantity":
                     return UpdatePartDrawingDimensionQuantityBridge(request);
+                case "set_part_material":
+                    return SetPartMaterialBridge(request);
+                case "set_part_quantity":
+                    return SetPartQuantityBridge(request);
                 case "export_assembly_refresh_records_excel":
                     return ExportAssemblyRefreshRecordsExcelBridge(request);
                 case "select_part_drawing_row":
@@ -3182,6 +3307,16 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "update_part_drawing_dimension_quantity", StringComparison.OrdinalIgnoreCase))
             {
                 return UpdatePartDrawingDimensionQuantityBridge(request);
+            }
+
+            if (string.Equals(actionName, "set_part_material", StringComparison.OrdinalIgnoreCase))
+            {
+                return SetPartMaterialBridge(request);
+            }
+
+            if (string.Equals(actionName, "set_part_quantity", StringComparison.OrdinalIgnoreCase))
+            {
+                return SetPartQuantityBridge(request);
             }
 
             if (string.Equals(actionName, "export_assembly_refresh_records_excel", StringComparison.OrdinalIgnoreCase))
@@ -3361,6 +3496,16 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "read_part_drawing_dimensions",
                     Description = "读取出图尺寸历史 SQLite（可选 search 模糊搜零件名/材质；响应 partDrawingDimensionRows 含 materialDisplay、isStainless、thicknessMm）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "set_part_material",
+                    Description = "打开 .sldprt 并设置材质：201/SUS201 写设计树 sus201 并同步「材料」属性；其它文本直接写「材料」（参数 documentPath、material）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "set_part_quantity",
+                    Description = "打开 .sldprt 并写入自定义属性「数量」（参数 documentPath、quantity，至少 1）"
                 },
                 new BridgeActionInfo
                 {
@@ -3641,6 +3786,26 @@ namespace SolidWorksAddinStudy
                         "arguments.search 可选（零件名/材质关键字）；limit 默认 500",
                         ("search", "string", "模糊搜索零件名、材质、路径等"),
                         ("limit", "integer", "返回条数上限，默认 500"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "set_part_material",
+                    Description = "打开零件并设置材质：201/SUS201 应用设计树 sus201 并同步「材料」自定义属性；其它如 SUS 2.00 直接写「材料」",
+                    InputSchema = McpObjectSchema(
+                        "arguments.documentPath、material 必填",
+                        ("documentPath", "string", "零件 .sldprt 完整路径"),
+                        ("material", "string", "201、SUS201、SUS 2.00、SPPC 3.00 等"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "set_part_quantity",
+                    Description = "打开零件并写入自定义属性「数量」（BOM/出图尺寸记录同源）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.documentPath、quantity 必填",
+                        ("documentPath", "string", "零件 .sldprt 完整路径"),
+                        ("quantity", "integer", "件数，至少 1"))
                 });
             tools.Add(
                 new BridgeMcpToolInfo
@@ -3939,6 +4104,39 @@ namespace SolidWorksAddinStudy
                 }
                 case "query_current_part_category_type":
                     return WithSwChatToolLog(name, QueryCurrentPartCategoryTypeBridge());
+                case "set_part_material":
+                {
+                    string docPath = (
+                        request.DocumentPath
+                        ?? request.PartPath
+                        ?? args?["documentPath"]?.ToString()
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string material = (
+                        request.Material
+                        ?? args?["material"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { DocumentPath = docPath, Material = material };
+                    return WithSwChatToolLog(name, SetPartMaterialBridge(sub));
+                }
+                case "set_part_quantity":
+                {
+                    string docPath = (
+                        request.DocumentPath
+                        ?? request.PartPath
+                        ?? args?["documentPath"]?.ToString()
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    int? qty = request.Quantity;
+                    if (!qty.HasValue && args?["quantity"] != null
+                        && int.TryParse(args["quantity"]!.ToString(), out int parsedQty))
+                    {
+                        qty = parsedQty;
+                    }
+
+                    var sub = new BridgeRequest { DocumentPath = docPath, Quantity = qty };
+                    return WithSwChatToolLog(name, SetPartQuantityBridge(sub));
+                }
             }
 
             if (ExecuteCommandWithOptionalAssemblyOutput(request, name))

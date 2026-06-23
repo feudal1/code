@@ -5,6 +5,6 @@
     "python.analysis.extraPaths": ["${workspaceFolder}/my_python"],
     "dotnet.defaultSolution": "csharp_sw/sw_plugin.sln",
     "solidworks.exePath": "C:\\Program Files\\SOLIDWORKS Corp\\SOLIDWORKS\\SLDWORKS.exe",
-    "solidworks.debugProcessId": 29352,
+    "solidworks.debugProcessId": 27172,
     "dotnet.preferCSharpExtension": true
 }
