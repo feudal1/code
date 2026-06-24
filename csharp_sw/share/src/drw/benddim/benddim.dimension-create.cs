@@ -167,6 +167,10 @@ namespace tools
             len = 0;
             try
             {
+                var c = (Curve)edge.GetCurve();
+                if (c == null || !c.IsLine())
+                    return false;
+
                 var sv = (Vertex)edge.GetStartVertex();
                 var ev = (Vertex)edge.GetEndVertex();
                 if (sv == null || ev == null) return false;
@@ -556,7 +560,8 @@ namespace tools
             usedHiddenEdgeSketchFallback = false;
             ExitDrawingSketchIfActive(swModel);
 
-            if (!skipAbout90PlaneCheck &&
+            // 约 90° 节点内一级—二级：外一级与二级台阶面本就互垂，须允许后续 SelectByRay 回退
+            if (!skipAbout90PlaneCheck && !innerFirstToSecondaryPair &&
                 IsAbout90DegreesBetweenPlanes(planeA, planeB, RightAngleSkipToleranceDeg))
             {
                 failReason = "两面夹角约90°不标注";
@@ -1028,6 +1033,96 @@ namespace tools
             failReason = lastFail ?? $"{logTag}均未成功";
             return false;
         }
+        /// <summary>草图线—线失败后：对同一对棱 Select4/SelectByRay，期望距用棱线距（非 BREP 法向面距）。</summary>
+        static bool TryAddExplicitEdgeLineLineDimension(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            View view,
+            Face faceA,
+            Edge edgeA,
+            Face faceB,
+            Edge edgeB,
+            double lineSepM,
+            ref double textStaggerM,
+            out string failReason,
+            string logTag,
+            bool skipGlobalMeasureDedup = false,
+            double[]? bendAxis = null)
+        {
+            failReason = "";
+            if (edgeA == null || edgeB == null)
+            {
+                failReason = "棱为空";
+                return false;
+            }
+
+            if (!TryGetEdgeDrawingAnchorModel(swApp, view, edgeA, out var midA) || midA == null)
+            {
+                failReason = "A棱锚点无效";
+                return false;
+            }
+
+            if (!TryGetEdgeDrawingAnchorModel(swApp, view, edgeB, out var midB) || midB == null)
+            {
+                failReason = "B棱锚点无效";
+                return false;
+            }
+
+            double anchorSepM = lineSepM > 1e-9
+                ? lineSepM
+                : MinVertexSeparationBetweenEdgesM(edgeA, edgeB, out _, out _);
+            if (anchorSepM <= 1e-9)
+                anchorSepM = Distance3D(midA, midB);
+
+            ExitDrawingSketchIfActive(swModel);
+            swModel.ClearSelection2(true);
+
+            try
+            {
+                if (!TrySelectExplicitEdgeForLineLineDimension(
+                        swApp, swModel, view, faceA, edgeA, false, out failReason))
+                    return false;
+
+                if (!TrySelectExplicitEdgeForLineLineDimension(
+                        swApp, swModel, view, faceB, edgeB, true, out failReason))
+                {
+                    swModel.ClearSelection2(true);
+                    return false;
+                }
+
+                if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
+                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y))
+                {
+                    swModel.ClearSelection2(true);
+                    failReason = "尺寸放置点(图纸坐标)计算失败";
+                    return false;
+                }
+
+                DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
+                bool ok = FinalizeCreatedDimension(
+                    swModel, added, 0, logTag, x, y, out failReason,
+                    anchorSeparationM: anchorSepM,
+                    registerUniqueMeasure: !skipGlobalMeasureDedup);
+                swModel.ClearSelection2(true);
+                if (ok)
+                {
+                    Console.WriteLine(
+                        $"  [{logTag}] 草图线—线失败后已用棱Select4/SelectByRay（线距≈{anchorSepM * 1000:F1}mm）");
+                }
+
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                failReason = ex.Message;
+                return false;
+            }
+            finally
+            {
+                ExitDrawingSketchIfActive(swModel);
+            }
+        }
+
         static bool TryAddDimensionBetweenEdgesOnFaces(
             ISldWorks swApp,
             ModelDoc2 swModel,

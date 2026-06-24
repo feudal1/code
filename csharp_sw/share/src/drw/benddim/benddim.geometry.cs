@@ -77,14 +77,12 @@ namespace tools
         }
         const double CoplanarPlanePerpTolM = 0.002;
         const double FaceDistPreferInPlaneOverPerpMarginM = 0.02;
+        /// <summary>台阶带面距分量噪声下限（5 mm）；无 mm 上限，大跨距由 BREP Pick 决定。</summary>
         const double FaceDistStepPerpMinM = 0.005;
-        const double FaceDistStepPerpMaxM = 0.10;
         const double InterNodeSmallPerpMaxM = 0.015;
+        /// <summary>节点间/跨距分量噪声下限（35 mm）；无 mm 上限。</summary>
         const double InterNodeSpanPreferMinM = 0.035;
-        const double InterNodeSpanPreferMaxM = 0.120;
         const double InterNodeLargeVtxSpanMinM = 0.080;
-        /// <summary>节点内线—线：≥此线距视为腿长/跨折弯，不用于一级—二级台阶。</summary>
-        const double NodeInternalLinePairLegSpanMinM = 0.095;
         static bool TryPointToPlaneDistanceM(Face planeFace, double[] point, out double distM)
         {
             distM = 0;
@@ -333,6 +331,7 @@ namespace tools
             foreach (Edge e in (object[])face.GetEdges())
             {
                 if (!EdgeIsAdjacentToFace(e, face) ||
+                    !EdgeIsOnFaceOuterLoop(e, face) ||
                     !TryGetEdgeLineEndpointsModel(e, out var p0, out var p1, out var len))
                     continue;
                 bool parallelBend = bendAxis != null && IsEdgeParallelToBendAxis(e, bendAxis);
@@ -342,12 +341,153 @@ namespace tools
             return list.OrderBy(l => l.ParallelToBendAxis ? 0 : 1).ThenBy(l => l.LenM).ToList();
         }
 
-        static bool IsNodeInternalLegSpanLineSeparationM(double sepM) =>
-            sepM >= NodeInternalLinePairLegSpanMinM;
+        static bool TryGetBendAxisCenterForFace(Face face, double[] bendAxis, out double[]? center)
+        {
+            center = null;
+            if (face == null)
+                return false;
+            try
+            {
+                foreach (Edge e in (object[])face.GetEdges())
+                {
+                    if (e == null)
+                        continue;
+                    foreach (Face adj in (object[])e.GetTwoAdjacentFaces())
+                    {
+                        if (adj == null || ReferenceEquals(adj, face))
+                            continue;
+                        if (TryGetCylinderData(adj, out var ctr, out var ax, out _) &&
+                            ax != null && IsParallel(ax, bendAxis))
+                        {
+                            center = ctr;
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // ignore
+            }
 
-        /// <summary>节点内一级—二级：⊥↔⊥ 跨距台阶（如 ~120 mm），非 ∥ 折弯轴腿长。</summary>
+            var mids = new List<double[]>();
+            foreach (Edge e in (object[])face.GetEdges())
+            {
+                if (!EdgeIsOnFaceOuterLoop(e, face) ||
+                    !TryGetEdgeLineEndpointsModel(e, out var p0, out var p1, out _))
+                    continue;
+                mids.Add(new[]
+                {
+                    (p0[0] + p1[0]) * 0.5,
+                    (p0[1] + p1[1]) * 0.5,
+                    (p0[2] + p1[2]) * 0.5
+                });
+            }
+
+            if (mids.Count == 0)
+                return false;
+
+            center = new[]
+            {
+                mids.Average(m => m[0]),
+                mids.Average(m => m[1]),
+                mids.Average(m => m[2])
+            };
+            return true;
+        }
+
+        static double ScoreFaceEdgeLineForPairing(FaceEdgeLineInfo line, double[]? bendAxis, double[]? bendCenter)
+        {
+            double dist = bendAxis != null && bendCenter != null
+                ? PointToAxisDistance(line.Midpoint, bendCenter, bendAxis)
+                : 0;
+            return dist * 1e6 + line.LenM;
+        }
+
+        static List<FaceEdgeLineInfo> PruneFaceLineEdgesForPairing(
+            IReadOnlyList<FaceEdgeLineInfo> lines,
+            double[]? bendAxis,
+            double[]? bendCenter,
+            int maxPerOrientation)
+        {
+            if (lines.Count == 0)
+                return new List<FaceEdgeLineInfo>();
+
+            List<FaceEdgeLineInfo> TakeGroup(bool parallel)
+            {
+                var group = lines.Where(l => l.ParallelToBendAxis == parallel)
+                    .OrderByDescending(l => ScoreFaceEdgeLineForPairing(l, bendAxis, bendCenter))
+                    .ToList();
+                return group.Count <= maxPerOrientation ? group : group.Take(maxPerOrientation).ToList();
+            }
+
+            return TakeGroup(true).Concat(TakeGroup(false))
+                .OrderBy(l => l.ParallelToBendAxis ? 0 : 1)
+                .ThenByDescending(l => l.LenM)
+                .ToList();
+        }
+
+        /// <summary>线—线配对用外环直棱：≥3mm、离折弯远优先、每取向封顶。</summary>
+        static List<FaceEdgeLineInfo> CollectFaceLineEdgesForPairing(
+            Face face,
+            double[]? bendAxis,
+            double[]? bendCenter,
+            bool interNode)
+        {
+            var raw = CollectFaceLineEdgesForStepDebug(face, bendAxis)
+                .Where(l => l.LenM >= BendDimPairingMinEdgeLenM)
+                .ToList();
+
+            double[]? center = bendCenter;
+            if (center == null && bendAxis != null)
+                TryGetBendAxisCenterForFace(face, bendAxis, out center);
+
+            int maxPer = interNode
+                ? BendDimMaxPairingEdgesPerOrientationInterNode
+                : BendDimMaxPairingEdgesPerOrientationNodeInternal;
+            var pruned = PruneFaceLineEdgesForPairing(raw, bendAxis, center, maxPer);
+            if (raw.Count > pruned.Count)
+            {
+                Console.WriteLine(
+                    $"  [线—线棱裁剪] 面 {GetFaceAreaMm2(face):F2} mm² · {raw.Count}→{pruned.Count} 条" +
+                    $"（≥{BendDimPairingMinEdgeLenM * 1000:F0} mm · 离折弯远优先 · 每向≤{maxPer}）");
+            }
+
+            return pruned;
+        }
+
+        /// <summary>节点内一级—二级：⊥↔⊥ 大跨距台阶（BREP 面距 Pick，非固定 mm 上限）。</summary>
         static bool IsNodeInternalSpanStepLineSeparationM(double sepM) =>
             sepM >= InterNodeSpanPreferMinM;
+
+        /// <summary>台阶带线—线：短棱+长棱长度比悬殊且短棱为板厚量级，工程图沿长棱会误量。</summary>
+        static bool IsStepBandMismatchedEdgeLinePair(
+            FaceEdgeLineInfo la,
+            FaceEdgeLineInfo lb,
+            double sepM)
+        {
+            if (!IsStepBandDistanceM(sepM))
+                return false;
+            double minLen = Math.Min(la.LenM, lb.LenM);
+            if (minLen < 1e-9)
+                return false;
+            double ratio = Math.Max(la.LenM, lb.LenM) / minLen;
+            return ratio >= 4.0 && IsPlateThicknessScaleDistanceM(minLen);
+        }
+
+        static bool LineSeparationMatchesExpectedFaceDistM(double sepM, double expectedFaceDistM)
+        {
+            if (double.IsNaN(expectedFaceDistM) || expectedFaceDistM <= 1e-6)
+                return true;
+            return Math.Abs(sepM - expectedFaceDistM) <=
+                   GetNodeInternalSpanStepLineMatchSlackM(expectedFaceDistM, expectedFaceDistM);
+        }
+
+        static double NodeInternalLinePairLengthBalanceScore(FaceEdgeLineInfo la, FaceEdgeLineInfo lb)
+        {
+            double minLen = Math.Min(la.LenM, lb.LenM);
+            return minLen < 1e-9 ? double.MaxValue : Math.Max(la.LenM, lb.LenM) / minLen;
+        }
 
         static int CrossFaceParallelLinePairTier(FaceEdgeLineInfo la, FaceEdgeLineInfo lb)
         {
@@ -358,16 +498,26 @@ namespace tools
             return 2;
         }
 
-        /// <summary>节点内线—线：优先 ⊥↔⊥；无则回退同折弯 ∥↔∥（非腿长）。</summary>
+        /// <summary>节点内线—线：优先 ⊥↔⊥；无则回退同折弯 ∥↔∥（按线距升序，不用 mm 腿长上限剔除）。</summary>
         static List<(FaceEdgeLineInfo la, FaceEdgeLineInfo lb, double sep, int tier)> SortNodeInternalLineLinePairs(
             List<(FaceEdgeLineInfo la, FaceEdgeLineInfo lb, double sep, int tier)> pairs)
         {
-            var perp = pairs.Where(p => p.tier == 1).OrderBy(p => p.sep).ToList();
+            var perp = pairs.Where(p => p.tier == 1).ToList();
             if (perp.Count > 0)
-                return perp;
+            {
+                if (perp.Any(p => IsStepBandDistanceM(p.sep)))
+                {
+                    return perp
+                        .OrderBy(p => NodeInternalLinePairLengthBalanceScore(p.la, p.lb))
+                        .ThenBy(p => p.sep)
+                        .ToList();
+                }
+
+                return perp.OrderBy(p => p.sep).ToList();
+            }
 
             return pairs
-                .Where(p => p.tier == 0 && !IsNodeInternalLegSpanLineSeparationM(p.sep))
+                .Where(p => p.tier == 0)
                 .OrderBy(p => p.sep)
                 .ToList();
         }
@@ -384,7 +534,8 @@ namespace tools
             int aPar = linesA.Count(l => l.ParallelToBendAxis);
             int bPar = linesB.Count(l => l.ParallelToBendAxis);
             Console.WriteLine(
-                "[benddim 台阶棱线] 折弯图见 bend_graph.svg · " +
+                "[benddim 台阶棱线] 折弯图见 " +
+                Path.Combine(GetBendDimSourceDirectory(), "bend_graph.svg") + " · " +
                 $"外一级 {FormatOuterFirstFaceAreaMm2(faceA)} mm² ↔ 二级 {FormatOuterFirstFaceAreaMm2(faceB)} mm² · " +
                 $"A面{linesA.Count}条（∥折弯轴{aPar} ⊥{linesA.Count - aPar}） " +
                 $"B面{linesB.Count}条（∥折弯轴{bPar} ⊥{linesB.Count - bPar}）· 仅线—线");
@@ -435,11 +586,15 @@ namespace tools
         static List<(FaceEdgeLineInfo la, FaceEdgeLineInfo lb, double sep, int tier)> EnumerateCrossFaceParallelLinePairs(
             IReadOnlyList<FaceEdgeLineInfo> linesA,
             IReadOnlyList<FaceEdgeLineInfo> linesB,
-            bool nodeInternalSameBend = false)
+            bool nodeInternalSameBend = false,
+            double expectedFaceDistM = double.NaN)
         {
             var pool = new List<(FaceEdgeLineInfo la, FaceEdgeLineInfo lb, double sep, int tier)>();
             if (linesA.Count == 0 || linesB.Count == 0)
                 return pool;
+
+            bool filterByExpected = nodeInternalSameBend &&
+                                    !double.IsNaN(expectedFaceDistM) && expectedFaceDistM > 1e-6;
 
             foreach (var la in linesA)
             {
@@ -453,17 +608,20 @@ namespace tools
                         sep = Distance3D(la.Midpoint, lb.Midpoint);
                     if (sep < _crossBendStepMinDistM)
                         continue;
+                    if (filterByExpected && !LineSeparationMatchesExpectedFaceDistM(sep, expectedFaceDistM))
+                        continue;
 
                     int tier = CrossFaceParallelLinePairTier(la, lb);
-                    if (nodeInternalSameBend)
-                    {
-                        // ∥↔∥ 大线距为跨折弯腿长；⊥↔⊥ 可为一级—二级跨距台阶（如 120 mm）
-                        if (tier == 0 && IsNodeInternalLegSpanLineSeparationM(sep))
-                            continue;
-                    }
-
                     pool.Add((la, lb, sep, tier));
                 }
+            }
+
+            if (filterByExpected)
+            {
+                return pool
+                    .OrderBy(p => Math.Abs(p.sep - expectedFaceDistM))
+                    .ThenBy(p => p.tier)
+                    .ToList();
             }
 
             return pool
@@ -474,9 +632,11 @@ namespace tools
 
         static void LogCrossFaceParallelLinePairDiagnostics(
             IReadOnlyList<FaceEdgeLineInfo> linesA,
-            IReadOnlyList<FaceEdgeLineInfo> linesB)
+            IReadOnlyList<FaceEdgeLineInfo> linesB,
+            double expectedFaceDistM = double.NaN)
         {
             var rejected = new List<string>();
+            bool filterByExpected = !double.IsNaN(expectedFaceDistM) && expectedFaceDistM > 1e-6;
             foreach (var la in linesA)
             {
                 foreach (var lb in linesB)
@@ -490,11 +650,14 @@ namespace tools
                         sep = Distance3D(la.Midpoint, lb.Midpoint);
                     string tagA = la.ParallelToBendAxis ? "∥" : "⊥";
                     string tagB = lb.ParallelToBendAxis ? "∥" : "⊥";
-                    int tier = CrossFaceParallelLinePairTier(la, lb);
                     if (sep < _crossBendStepMinDistM)
                         rejected.Add($"{tagA}↔{tagB} {sep * 1000:F1}mm<下限");
-                    else if (tier == 0 && IsNodeInternalLegSpanLineSeparationM(sep))
-                        rejected.Add($"{tagA}↔{tagB} {sep * 1000:F1}mm≥腿长{NodeInternalLinePairLegSpanMinM * 1000:F0}mm");
+                    else if (filterByExpected && !LineSeparationMatchesExpectedFaceDistM(sep, expectedFaceDistM))
+                    {
+                        double slack = GetNodeInternalSpanStepLineMatchSlackM(expectedFaceDistM, expectedFaceDistM);
+                        rejected.Add(
+                            $"{tagA}↔{tagB} {sep * 1000:F1}mm≠期望{expectedFaceDistM * 1000:F1}mm(±{slack * 1000:F1})");
+                    }
                 }
             }
 
@@ -892,7 +1055,13 @@ namespace tools
                 : PickParallelPlaneFaceDistanceM(dPerp, dAlongBend, dInPlane, dMinVtx, parallel);
 
             if (!parallel)
+            {
+                // 两面约 90° 时 dPerp 为点—面最短距，常为板厚/Z 向碎差（如 3.2 mm），非台阶深
+                if (IsAbout90DegreesBetweenPlanes(outerFirst, secFace, ParallelPlaneToleranceDeg) &&
+                    IsPlateThicknessScaleDistanceM(picked))
+                    return 0;
                 return picked;
+            }
 
             // 平行面台阶：Pick/顶点/面内分量常为跨折弯跨距，严格法向距才是本节点一级—二级
             if (!double.IsNaN(dPerp) && dPerp >= _crossBendStepMinDistM)
@@ -900,7 +1069,11 @@ namespace tools
                 double span = Math.Max(Math.Max(dAlongBend, dInPlane), dMinVtx);
                 if (picked > dPerp + FaceDistPreferInPlaneOverPerpMarginM ||
                     span > dPerp + FaceDistPreferInPlaneOverPerpMarginM)
-                    return dPerp;
+                {
+                    // 法向距为板厚量级（如 3.25 mm）而跨距更大时，dPerp 是贴弧/共面碎差，非台阶深
+                    if (!(IsPlateThicknessScaleDistanceM(dPerp) && span > dPerp + FaceDistPreferInPlaneOverPerpMarginM))
+                        return dPerp;
+                }
             }
 
             var edgeLens = CollectPerpBendAxisEdgeLengthsM(outerFirst, axis, double.PositiveInfinity)
@@ -914,7 +1087,19 @@ namespace tools
             var stepEdges = edgeLens.Where(l =>
                 l > picked * 1.15 && (!double.IsNaN(dPerp) ? l > dPerp + 1e-6 : true)).ToList();
             if (stepEdges.Count > 0)
+            {
+                // ⊥ 棱长若明显大于顶点最小距，多为外一级面宽（如 53.5），非一级—二级台阶线距（如 ~40）
+                if (IsStepBandDistanceM(dMinVtx) &&
+                    stepEdges[0] > dMinVtx + GetDimensionMatchSlackM(dMinVtx))
+                {
+                    double fallback = !double.IsNaN(dPerp) && dPerp >= _crossBendStepMinDistM
+                        ? Math.Max(dPerp, dMinVtx)
+                        : dMinVtx;
+                    return fallback;
+                }
+
                 return stepEdges[0];
+            }
 
             double spanAlong = Math.Max(dAlongBend, dInPlane);
             if (spanAlong > picked + FaceDistPreferInPlaneOverPerpMarginM)

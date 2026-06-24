@@ -57,6 +57,66 @@
             }
         },
         {
+            "name": "SW插件: 编译并热重载",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "powershell",
+            "runtimeArgs": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/reload-sw-plugin.ps1"
+            ],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "SW插件: 热重载（deploy staging，不编译）",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "powershell",
+            "runtimeArgs": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/reload-sw-plugin.ps1",
+                "-SkipBuild"
+            ],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "SW插件: 桥接触发 reload_plugin",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "powershell",
+            "runtimeArgs": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/sw-bridge-reload-plugin.ps1"
+            ],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "SW插件: 编译热重载并附加（SW 已开）",
+            "type": "clr",
+            "request": "attach",
+            "processId": "${config:solidworks.debugProcessId}",
+            "preLaunchTask": "sw-plugin: build and reload",
+            "justMyCode": false,
+            "symbolOptions": {
+                "searchPaths": [
+                    "${workspaceFolder}/csharp_sw/sw_plugin/bin/Debug/net48"
+                ],
+                "searchMicrosoftSymbolServer": false
+            }
+        },
+        {
             "name": "Git: commit a & push",
             "type": "node",
             "request": "launch",

@@ -30,14 +30,12 @@ namespace tools
             string dwgFileName = Path.Combine(outputfile, Path.GetFileNameWithoutExtension(fullpath) + ".dxf");
             swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfOutputNoScale, 1);
             swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
-            // 设置自定义映射文件
+            // 设置自定义映射文件（须从 core slot 解析，热重载后 Assembly.Location 为空）
             if (swApp != null)
             {
-                string pluginDir = Path.GetDirectoryName(typeof(drw2dxf).Assembly.Location);
+                string? mapFilePath = asm2bom.ResolveDxfMappingFilePath();
               
-                string mapFilePath = Path.Combine(pluginDir, "dwgmaping");
-              
-                if (File.Exists(mapFilePath))
+                if (!string.IsNullOrWhiteSpace(mapFilePath) && File.Exists(mapFilePath))
                 {
                     swApp.SetUserPreferenceStringListValue(
                         (int)swUserPreferenceStringListValue_e.swDxfMappingFiles, 
@@ -55,8 +53,7 @@ namespace tools
                 }
                 else
                 {
-                    Console.WriteLine($"错误：无法找到自定义映射文件。{mapFilePath}");
-
+                    Console.WriteLine($"错误：无法找到自定义映射文件。{mapFilePath ?? "(插件 core slot 未解析)"}");
                 }
             }
             

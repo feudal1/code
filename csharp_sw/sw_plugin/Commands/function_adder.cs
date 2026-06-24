@@ -14,6 +14,7 @@ using System.Reflection;
 using System.Linq;
 using System.Text;
 using Newtonsoft.Json;
+using SolidWorksAddinStudy.Services;
    namespace SolidWorksAddinStudy
 {
    
@@ -125,11 +126,36 @@ using Newtonsoft.Json;
         private void ExecuteRegisteredMethod(MethodInfo method)
         {
             var cmdAttr = method.GetCustomAttribute<SolidWorksAddinStudy.CommandAttribute>();
+            if (PluginHotReload.TryReloadIfStaleHost(this, out _, out string reloadMsg, out bool reloadOk))
+            {
+                if (!reloadOk)
+                {
+                    Debug.WriteLine($"[命令热重载] {reloadMsg}");
+                    swApp?.SendMsgToUser(reloadMsg);
+                    return;
+                }
+
+                string? forwardErr = null;
+                if (cmdAttr != null &&
+                    PluginHotReload.TryExecuteCommandOnActiveCore(cmdAttr.LocalizedName, out forwardErr))
+                {
+                    return;
+                }
+
+                Debug.WriteLine($"[命令热重载] {reloadMsg}");
+                swApp?.SendMsgToUser(
+                    "插件已热重载，但当前菜单仍指向旧 core。\n请再点一次同一命令。" +
+                    (string.IsNullOrWhiteSpace(forwardErr) ? "" : "\n" + forwardErr) +
+                    (string.IsNullOrWhiteSpace(reloadMsg) ? "" : "\n" + reloadMsg));
+                return;
+            }
+
+            var cmdAttrForRun = cmdAttr;
             bool success = false;
             string message = "ok";
             try
             {
-                if (cmdAttr != null && cmdAttr.ShowOutputWindow)
+                if (cmdAttrForRun != null && cmdAttrForRun.ShowOutputWindow)
                 {
                     ShowOutputWindow();
                 }
@@ -149,10 +175,10 @@ using Newtonsoft.Json;
             }
             finally
             {
-                WriteCommandActionLog(cmdAttr, method.Name, success, message);
+                WriteCommandActionLog(cmdAttrForRun, method.Name, success, message);
                 if (success)
                 {
-                    string label = cmdAttr?.LocalizedName ?? cmdAttr?.Name ?? method.Name;
+                    string label = cmdAttrForRun?.LocalizedName ?? cmdAttrForRun?.Name ?? method.Name;
                     SwToolbarEnqueueClient.TryEnqueue(label);
                 }
             }

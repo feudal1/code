@@ -645,6 +645,75 @@ public class checkk_factor
         return result;
     }
 
+    /// <summary>统计零件钣金 OneBend 折弯数（与 K 检查枚举一致，不执行 K 校验）。</summary>
+    public static int CountSheetMetalBends(ModelDoc2? swModel)
+    {
+        if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+        {
+            return 0;
+        }
+
+        var partdoc = (PartDoc)swModel;
+        object[]? bodyObjects = partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+        if (bodyObjects == null || bodyObjects.Length == 0)
+        {
+            return 0;
+        }
+
+        int bendCount = 0;
+        var seenBendKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (object bodyObject in bodyObjects)
+        {
+            if (bodyObject is not Body2 body)
+            {
+                continue;
+            }
+
+            if (!TryGetBodySheetMetalInfo(body, out _, out _))
+            {
+                continue;
+            }
+
+            object[]? features = body.GetFeatures() as object[];
+            if (features == null)
+            {
+                continue;
+            }
+
+            string bodyName = body.Name ?? string.Empty;
+            foreach (object featureObject in features)
+            {
+                if (featureObject is not Feature swFeature)
+                {
+                    continue;
+                }
+
+                ForEachLinearSubFeature(swFeature, swSubFeat =>
+                {
+                    try
+                    {
+                        if (swSubFeat.GetDefinition() is not OneBendFeatureData)
+                        {
+                            return;
+                        }
+                    }
+                    catch
+                    {
+                        return;
+                    }
+
+                    string bendKey = $"{bodyName}\0{swFeature.Name ?? ""}\0{swSubFeat.Name ?? ""}";
+                    if (seenBendKeys.Add(bendKey))
+                    {
+                        bendCount++;
+                    }
+                });
+            }
+        }
+
+        return bendCount;
+    }
+
     static public int run(SldWorks swApp, ModelDoc2 swModel)
     {
         CheckResult result = RunWithStats(swApp, swModel);
@@ -980,18 +1049,11 @@ internal static class Type4BendTable
 
             try
             {
-                string? dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-                if (string.IsNullOrEmpty(dir))
+                string? path = asm2bom.ResolvePluginOutputFilePath("type4_deduction_table.json");
+                if (string.IsNullOrEmpty(path))
                 {
                     _loadFailed = true;
-                    return false;
-                }
-
-                string path = Path.Combine(dir, "type4_deduction_table.json");
-                if (!File.Exists(path))
-                {
-                    _loadFailed = true;
-                    Debug.WriteLine($"Type4BendTable: 未找到 {path}");
+                    Debug.WriteLine("Type4BendTable: 未找到 type4_deduction_table.json（插件 core slot 未解析或文件缺失）");
                     return false;
                 }
 

@@ -25,6 +25,22 @@ namespace SolidWorksAddinStudy.Loader
 
         public bool IsConnected => _connected;
 
+        /// <summary>当前已连接的业务 ISwAddin（热重载后由 core 侧解析活动实例）。</summary>
+        public ISwAddin? ConnectedCoreAddin
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _connected ? _coreAddin : null;
+                }
+            }
+        }
+
+        public static string? ActiveSlotId => PluginHostPaths.ReadActiveSlotId();
+
+        public static string CoreRootDirectory => PluginHostPaths.CoreRootDirectory;
+
         public string? LoadedCorePath
         {
             get
@@ -126,18 +142,51 @@ namespace SolidWorksAddinStudy.Loader
                     return false;
                 }
 
+                if (_connected &&
+                    string.Equals(_loadedCorePath, nextPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    message = $"当前已是活动 core: {nextPath}";
+                    return true;
+                }
+
+                string? rollbackPath = _loadedCorePath;
+                bool wasConnected = _connected;
+
                 if (_connected)
                 {
                     DisconnectCore(out _);
                 }
 
-                if (!ConnectCoreCore(out message))
+                if (ConnectCoreCore(nextPath, out message))
                 {
+                    message = $"热重载完成: {nextPath}";
+                    return true;
+                }
+
+                string failDetail = message;
+                if (wasConnected &&
+                    !string.IsNullOrWhiteSpace(rollbackPath) &&
+                    File.Exists(rollbackPath) &&
+                    !string.Equals(rollbackPath, nextPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (ConnectCoreCore(rollbackPath, out string rollbackMsg))
+                    {
+                        message =
+                            $"热重载到新 core 失败: {failDetail}" +
+                            Environment.NewLine +
+                            $"已回滚到上一 core: {rollbackPath}";
+                        return false;
+                    }
+
+                    message =
+                        $"热重载失败: {failDetail}" +
+                        Environment.NewLine +
+                        $"回滚也失败: {rollbackMsg}。请重启 SolidWorks。";
                     return false;
                 }
 
-                message = $"热重载完成: {nextPath}";
-                return true;
+                message = $"热重载失败: {failDetail}。请重启 SolidWorks 或重新勾选插件。";
+                return false;
             }
         }
 
@@ -194,7 +243,10 @@ namespace SolidWorksAddinStudy.Loader
             }
         }
 
-        private bool ConnectCoreCore(out string message)
+        private bool ConnectCoreCore(out string message) =>
+            ConnectCoreCore(null, out message);
+
+        private bool ConnectCoreCore(string? explicitCorePath, out string message)
         {
             message = "ok";
             if (_swApp == null)
@@ -203,7 +255,9 @@ namespace SolidWorksAddinStudy.Loader
                 return false;
             }
 
-            string? corePath = PluginHostPaths.ResolveActiveCoreDllPath();
+            string? corePath = string.IsNullOrWhiteSpace(explicitCorePath)
+                ? PluginHostPaths.ResolveActiveCoreDllPath()
+                : explicitCorePath;
             if (string.IsNullOrWhiteSpace(corePath) || !File.Exists(corePath))
             {
                 message = "未找到 core 业务插件 sw_plugin.dll";
@@ -255,6 +309,11 @@ namespace SolidWorksAddinStudy.Loader
 
                 bool ok = _coreAddin.ConnectToSW(_swApp, _cookie);
                 _connected = ok;
+                if (ok)
+                {
+                    TryEnsureCoreCommandBridgeRunning(_coreAssembly);
+                }
+
                 message = ok ? $"业务插件已连接: {corePath}" : "业务插件 ConnectToSW 返回 false";
                 return ok;
             }
@@ -284,6 +343,22 @@ namespace SolidWorksAddinStudy.Loader
             catch (Exception ex)
             {
                 Debug.WriteLine($"TryForceStopCoreCommandBridge: {ex.Message}");
+            }
+        }
+
+        private static void TryEnsureCoreCommandBridgeRunning(Assembly? coreAssembly)
+        {
+            try
+            {
+                Type? entryType = coreAssembly?.GetType(PluginHostPaths.CoreEntryTypeName, throwOnError: false, ignoreCase: false);
+                MethodInfo? method = entryType?.GetMethod(
+                    "EnsureCommandBridgeRunning",
+                    BindingFlags.Public | BindingFlags.Static);
+                method?.Invoke(null, null);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryEnsureCoreCommandBridgeRunning: {ex.Message}");
             }
         }
 

@@ -175,7 +175,7 @@ namespace tools
             return false;
         }
 
-        /// <summary>图边共用外圆柱一级面（折弯图 ConnectedFirstFace）；可参与节点内一级—三级/一二级标注，且不受节点间占用阻塞。</summary>
+        /// <summary>图边共用外圆柱一级面（折弯图 ConnectedFirstFace）；可参与节点内一级—三级/一二级标注，图邻接优先。</summary>
         static bool IsGraphEdgeSharedOuterFirstFace(
             BendNode node,
             int nodeIndex,
@@ -413,18 +413,15 @@ namespace tools
 
             dPicked = PickParallelPlaneFaceDistanceM(dPerp, dAlongBend, dInPlane, dMinVtx, parallel);
         }
-        static double ComputeCrossArcOuterToSecondaryDistanceM(
-            Face outerFirst,
-            Face secFace,
-            Face? sourceFirst,
-            double[] axis)
+
+        static double ComputePairStepDistanceM(Face faceA, Face secFace, double[] axis)
         {
             GetParallelPlaneDistanceBreakdownM(
-                outerFirst, secFace, axis,
+                faceA, secFace, axis,
                 out var dPerp, out var dAlongBend, out var dInPlane, out var dMinVtx, out var dPicked, out var parallel, out _);
 
             double chosen = RefineParallelOppositeStepDistanceM(
-                outerFirst, secFace, axis, parallel,
+                faceA, secFace, axis, parallel,
                 dPerp, dAlongBend, dInPlane, dMinVtx, dPicked);
 
             if (chosen < _crossBendStepMinDistM)
@@ -437,11 +434,55 @@ namespace tools
             return chosen;
         }
 
+        static double ComputeCrossArcOuterToSecondaryDistanceM(
+            Face outerFirst,
+            Face secFace,
+            Face? sourceFirst,
+            double[] axis)
+        {
+            GetParallelPlaneDistanceBreakdownM(
+                outerFirst, secFace, axis,
+                out var dPerp, out _, out _, out _, out _, out var outerParallel, out _);
+
+            // 平行面台阶：法向距即一级—二级深（如 8986 z=0 ↔ 147 z=-50 → 50 mm），勿用 Pick 跨距/⊥棱长
+            if (outerParallel && !double.IsNaN(dPerp) && dPerp >= _crossBendStepMinDistM &&
+                !IsPlateThicknessScaleDistanceM(dPerp))
+                return dPerp;
+
+            double chosen = ComputePairStepDistanceM(outerFirst, secFace, axis);
+
+            // 仅当本外一级↔二级不可靠时，才借用传播来源一级↔二级的台阶距（勿在 firstFace=8986 时误用 2501↔147 的 114 mm）
+            if (sourceFirst != null && !IsSameFirstLevelFace(outerFirst, sourceFirst))
+            {
+                double fromSource = ComputePairStepDistanceM(sourceFirst, secFace, axis);
+                if (fromSource < _crossBendStepMinDistM || IsPlateThicknessScaleDistanceM(fromSource))
+                {
+                    double pick = FaceToFaceDistance(sourceFirst, secFace, axis, innerFirstToSecond: false);
+                    if (pick >= _crossBendStepMinDistM && pick > fromSource)
+                        fromSource = pick;
+                }
+
+                double slack = GetDimensionMatchSlackM(Math.Max(chosen, fromSource));
+                bool disagree = chosen >= _crossBendStepMinDistM &&
+                                fromSource >= _crossBendStepMinDistM &&
+                                Math.Abs(chosen - fromSource) > slack;
+                bool outerUnreliable =
+                    !outerParallel ||
+                    chosen < _crossBendStepMinDistM ||
+                    IsPlateThicknessScaleDistanceM(chosen) ||
+                    disagree;
+                if (outerUnreliable && fromSource >= _crossBendStepMinDistM)
+                    chosen = fromSource;
+            }
+
+            return chosen;
+        }
+
         static bool IsStepBandDistanceM(double dM) =>
-            dM >= FaceDistStepPerpMinM && dM <= FaceDistStepPerpMaxM;
+            dM >= FaceDistStepPerpMinM;
 
         static bool IsInterNodeSpanPreferDistanceM(double dM) =>
-            dM >= InterNodeSpanPreferMinM && dM <= InterNodeSpanPreferMaxM;
+            dM >= InterNodeSpanPreferMinM;
 
         /// <summary>节点内一级—二级：仅当与已标节点间面距同量级时排除，勿用固定 mm 阈值误杀合法面距。</summary>
         static bool IsInterNodeScaleStepDistanceM(double distM)
@@ -828,6 +869,78 @@ namespace tools
             return kept;
         }
 
+        /// <summary>节点内一级—二级：沿外一级到二级的台阶距，越大离折弯越远。</summary>
+        static double GetSecondaryDistanceFromBendM(
+            BendNode node,
+            Face outerFirst,
+            Face secFace,
+            double[]? axis)
+        {
+            if (outerFirst == null || secFace == null)
+                return 0;
+
+            double step = FaceToFaceDistance(outerFirst, secFace, axis, innerFirstToSecond: true);
+            if (step > 1e-6)
+                return step;
+
+            if (node.OuterCylinderFace != null)
+            {
+                double fromCyl = FaceToFaceDistance(node.OuterCylinderFace, secFace, axis, innerFirstToSecond: false);
+                if (fromCyl > 1e-6)
+                    return fromCyl;
+            }
+
+            return 0;
+        }
+
+        static List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>
+            KeepOnlyFarthestCrossArcSecondaryCandidate(
+                BendNode node,
+                Face outerFirst,
+                double[]? axis,
+                List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)> candidates)
+        {
+            if (candidates.Count <= 1)
+                return candidates;
+
+            var best = candidates
+                .OrderByDescending(c => GetSecondaryDistanceFromBendM(node, outerFirst, c.secFace, axis))
+                .ThenByDescending(c => c.dist)
+                .ThenByDescending(c => GetFaceAreaMm2(c.secFace))
+                .First();
+
+            Console.WriteLine(
+                $"  [一级—二级] 二级候选 {candidates.Count} 个，仅保留离折弯最远 · " +
+                $"面距≈{best.dist * 1000:F1}mm · 二级 {FormatOuterFirstFaceAreaMm2(best.secFace)} mm²");
+            return new List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)> { best };
+        }
+
+        static bool TrySelectFarthestPropagatedOppositeArcSecondary(
+            BendNode node,
+            Face outerFirst,
+            List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaryFaces,
+            out (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) selected)
+        {
+            selected = default;
+            double bestScore = double.MinValue;
+            bool found = false;
+            foreach (var sec in secondaryFaces)
+            {
+                if (!IsPropagatedOppositeArcStepSecondaryItem(node, outerFirst, sec))
+                    continue;
+
+                double score = GetSecondaryDistanceFromBendM(node, outerFirst, sec.face, node.Axis);
+                if (!found || score > bestScore)
+                {
+                    bestScore = score;
+                    selected = sec;
+                    found = true;
+                }
+            }
+
+            return found;
+        }
+
         static int CompareCrossArcByStepDistance(
             BendNode node,
             Face outerFirst,
@@ -959,7 +1072,6 @@ namespace tools
             if (preferSpan.Count > 0)
                 return preferSpan.OrderByDescending(d => d).First();
 
-            if (!double.IsNaN(dPerp) && dPerp > FaceDistStepPerpMaxM)
             {
                 double step = SelectCrossArcStepDistanceM(dPerp, dPicked, dAlong, dInPlane, dMinVtx);
                 if (IsStepBandDistanceM(step) || IsInterNodeSpanPreferDistanceM(step))
@@ -1596,6 +1708,10 @@ namespace tools
                 return edges.Where(e => e != null).ToList();
             return edges.Where(e => e != null && !IsEdgeParallelToBendAxis(e, axis)).ToList();
         }
+        /// <summary>
+        /// 模型方向右乘 ModelToView 3×3 旋转（与 SW MathPoint.MultiplyTransform 一致：行向量 × 矩阵行存储）。
+        /// 视图15 例：模型 X→视图 Z，Y→X，Z→-Y。
+        /// </summary>
         static bool TryTransformModelDirectionToViewSpace(
             double[] modelDir,
             double[] modelToViewArrayData,
@@ -1607,11 +1723,11 @@ namespace tools
 
             viewDir = new[]
             {
-                modelToViewArrayData[0] * modelDir[0] + modelToViewArrayData[1] * modelDir[1] +
-                modelToViewArrayData[2] * modelDir[2],
-                modelToViewArrayData[3] * modelDir[0] + modelToViewArrayData[4] * modelDir[1] +
-                modelToViewArrayData[5] * modelDir[2],
-                modelToViewArrayData[6] * modelDir[0] + modelToViewArrayData[7] * modelDir[1] +
+                modelToViewArrayData[0] * modelDir[0] + modelToViewArrayData[3] * modelDir[1] +
+                modelToViewArrayData[6] * modelDir[2],
+                modelToViewArrayData[1] * modelDir[0] + modelToViewArrayData[4] * modelDir[1] +
+                modelToViewArrayData[7] * modelDir[2],
+                modelToViewArrayData[2] * modelDir[0] + modelToViewArrayData[5] * modelDir[1] +
                 modelToViewArrayData[8] * modelDir[2]
             };
             return true;
@@ -1656,23 +1772,33 @@ namespace tools
                     $"  折弯轴(模型) [{bendAxis[0]:F6}, {bendAxis[1]:F6}, {bendAxis[2]:F6}]");
                 Console.WriteLine(
                     $"  → 视图空间 [{axisView[0]:F6}, {axisView[1]:F6}, {axisView[2]:F6}] " +
-                    $"(ModelToView 3×3 旋转)");
+                    $"(ModelToView 右乘 3×3)");
             }
 
             return alongViewNormal;
         }
 
+        /// <summary>模型空间视图法向：右乘后映射到视图 +Z 的单位方向（±模型主轴之一）。</summary>
         static bool TryGetDrawingViewPlaneUnitNormal(double[]? modelToViewArrayData, out double[]? unitNormal)
         {
             unitNormal = null;
             if (modelToViewArrayData == null || modelToViewArrayData.Length < 9)
                 return false;
-            unitNormal = NormalizeVector3(new[]
-            {
-                modelToViewArrayData[6],
-                modelToViewArrayData[7],
-                modelToViewArrayData[8]
-            });
+
+            double zx = Math.Abs(modelToViewArrayData[2]);
+            double zy = Math.Abs(modelToViewArrayData[5]);
+            double zz = Math.Abs(modelToViewArrayData[8]);
+            double[] raw;
+            if (zx >= zy && zx >= zz && zx > 1e-12)
+                raw = new[] { Math.Sign(modelToViewArrayData[2]), 0.0, 0.0 };
+            else if (zy >= zz && zy > 1e-12)
+                raw = new[] { 0.0, Math.Sign(modelToViewArrayData[5]), 0.0 };
+            else if (zz > 1e-12)
+                raw = new[] { 0.0, 0.0, Math.Sign(modelToViewArrayData[8]) };
+            else
+                return false;
+
+            unitNormal = NormalizeVector3(raw);
             return unitNormal != null;
         }
 

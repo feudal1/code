@@ -51,21 +51,10 @@ namespace tools
                     return;
                 }
 
-                string? dllDir = Path.GetDirectoryName(typeof(Asm_weld_drw).Assembly.Location);
-                if (string.IsNullOrEmpty(dllDir))
+                string? templatePath = asm2bom.ResolveDrawingTemplatePath("my_a4");
+                if (string.IsNullOrWhiteSpace(templatePath))
                 {
-                    dllDir = AppContext.BaseDirectory;
-                }
-
-                string templatePath = Path.Combine(dllDir, "my_a4.drwdot");
-                if (!File.Exists(templatePath))
-                {
-                    templatePath = Path.Combine(dllDir, "my_a4.DRWDOT");
-                }
-
-                if (!File.Exists(templatePath))
-                {
-                    Console.WriteLine($"错误：未找到工程图模板 {templatePath}");
+                    Console.WriteLine("错误：找不到工程图模板 my_a4.DRWDOT，请重新执行 reload-sw-plugin。");
                     return;
                 }
 

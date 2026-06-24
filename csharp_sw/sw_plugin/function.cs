@@ -531,6 +531,13 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
+            string partPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(partPath) || !File.Exists(partPath))
+            {
+                BridgeAutomationContext.NotifyUser(swApp, "当前零件尚未保存到磁盘，请先保存后再创建工程图。");
+                return;
+            }
+
             // 添加名称到自定义信息
             add_name2info.run(swModel);
 
@@ -1097,6 +1104,114 @@ using SolidWorksAddinStudy.Services;
         {
             Debug.WriteLine($"装配体批量修正折弯K失败：{ex.Message}");
             swApp?.SendMsgToUser($"装配体批量修正折弯K失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1067, "装配体批量新建工程图", "对 BOM 中每个尚无 SLDDRW 的钣金件执行 newdrw（同工具栏 1004）", "asm2newdrw", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void Asm2NewDrw()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体");
+                return;
+            }
+
+            string assemblyPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
+            {
+                swApp.SendMsgToUser("请先保存装配体后再批量新建工程图。");
+                return;
+            }
+
+            Console.WriteLine("\n=== 装配体批量新建工程图（钣金件 newdrw）===");
+            PerfTimingLog.BeginSession("asm2newdrw", assemblyPath);
+            var batchSw = Stopwatch.StartNew();
+            string[]? processed = asm2do.run(
+                swApp,
+                swModel,
+                (model, app) =>
+                {
+                    CommandCancelManager.ThrowIfCancellationRequested();
+                    string partPath = model.GetPathName()?.Trim() ?? string.Empty;
+                    add_name2info.run(model);
+                    New_drw.run(app ?? swApp, model, assemblyPath);
+                    CloseOpenDrawingForPart(app ?? swApp, partPath);
+                    string drwPath = Path.ChangeExtension(partPath, ".slddrw");
+                    return !string.IsNullOrEmpty(drwPath) && File.Exists(drwPath) ? 1 : 0;
+                },
+                sheetMetalPartsOnly: true,
+                discardPartFileChangesOnClose: false,
+                skipPartsWithExistingDrawing: true);
+            batchSw.Stop();
+            PerfTimingLog.EndSession("asm2newdrw", batchSw.ElapsedMilliseconds);
+
+            int count = processed?.Length ?? 0;
+            swApp.SendMsgToUser($"批量新建工程图完成：共处理 {count} 个钣金件（详见输出窗口）");
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"装配体批量新建工程图失败：{ex.Message}");
+            swApp?.SendMsgToUser($"装配体批量新建工程图失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>批量 newdrw 后关闭仍打开的同名 SLDDRW，便于 asm2do 继续关闭零件。</summary>
+    private static void CloseOpenDrawingForPart(SldWorks swApp, string partPath)
+    {
+        if (swApp == null || string.IsNullOrWhiteSpace(partPath))
+        {
+            return;
+        }
+
+        try
+        {
+            var active = (ModelDoc2)swApp.ActiveDoc;
+            if (active != null && active.GetType() == (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                swApp.CloseDoc(active.GetTitle());
+                return;
+            }
+
+            string drwPath = Path.ChangeExtension(partPath, ".slddrw");
+            if (string.IsNullOrEmpty(drwPath))
+            {
+                return;
+            }
+
+            ModelDoc2? drwDoc = swApp.GetOpenDocumentByName(drwPath) as ModelDoc2;
+            if (drwDoc == null)
+            {
+                drwDoc = swApp.GetOpenDocumentByName(Path.GetFileName(drwPath)) as ModelDoc2;
+            }
+
+            if (drwDoc != null)
+            {
+                swApp.CloseDoc(drwDoc.GetTitle());
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"CloseOpenDrawingForPart: {ex.Message}");
         }
     }
 
@@ -2772,6 +2887,7 @@ using SolidWorksAddinStudy.Services;
                 {
                     Console.WriteLine($"导出DWG异常: {ex.Message}");
                     Debug.WriteLine($"导出DWG文件失败: {ex.Message}");
+                    swApp?.SendMsgToUser($"导出 DWG 失败：{ex.Message}");
                     return;
                 }
             }

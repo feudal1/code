@@ -296,6 +296,18 @@ namespace tools
             if (Math.Abs(separationM - faceDistM) <= slack)
                 return true;
 
+            // 非平行台阶：BREP 法向距常与棱线/实测台阶深不一致（如 114 vs 50 mm），信任 3D 锚点距
+            double sep3d = Distance3D(pointA, pointB);
+            if (IsStepBandDistanceM(sep3d))
+            {
+                double slack3 = GetDimensionMatchSlackM(Math.Max(sep3d, faceDistM));
+                if (Math.Abs(sep3d - faceDistM) > slack3)
+                {
+                    separationM = sep3d;
+                    return true;
+                }
+            }
+
             // 台阶带锚点（尤其 60 mm² 末端）：沿折弯方向放点后，投影校验仍可能读到 55～60 mm 腿长
             if (IsStepBandDistanceM(faceDistM) &&
                 (measureFaceB != null && IsCompactEndCapSecondaryFace(measureFaceB) ||
@@ -317,6 +329,40 @@ namespace tools
             }
 
             return false;
+        }
+
+        /// <summary>约 90° 非平行一级—二级：BREP 面距不参与标注硬校验（棱线距/实测为准）。</summary>
+        static double GetNodeInternalBrepGateDistM(Face outerFirst, Face secFace, double brepCandDistM)
+        {
+            if (brepCandDistM <= 1e-6)
+                return 0;
+            if (!ArePlanesParallelWithinTolerance(outerFirst, secFace, ParallelPlaneToleranceDeg))
+                return 0;
+            return brepCandDistM;
+        }
+
+        static bool BendDimTrustAnchorOverUnreliableBrepFaceDistance(
+            double brepDistM,
+            double anchorSepM,
+            double measuredM)
+        {
+            if (brepDistM <= 1e-5 || anchorSepM <= 1e-5)
+                return false;
+            if (!IsStepBandDistanceM(anchorSepM))
+                return false;
+            if (!IsDimensionValuePlausible(measuredM, anchorSepM, out _))
+                return false;
+            double slack = GetDimensionMatchSlackM(Math.Max(brepDistM, anchorSepM));
+            return Math.Abs(brepDistM - anchorSepM) > slack;
+        }
+
+        /// <summary>BREP Pick 离谱但实测处于台阶带：信任 SW 实测（如约 50 mm 台阶）。</summary>
+        static bool BendDimTrustMeasuredStepOverUnreliableBrep(double brepDistM, double measuredM)
+        {
+            if (brepDistM <= 1e-5 || !IsStepBandDistanceM(measuredM))
+                return false;
+            double slack = GetDimensionMatchSlackM(Math.Max(brepDistM, measuredM));
+            return Math.Abs(brepDistM - measuredM) > slack;
         }
 
         static int GetMeasureValueBucket(double measuredM) =>
@@ -411,28 +457,12 @@ namespace tools
             if (lineSepM > 1e-9 && TertiaryMatchesInterNodeAttempt(outerFirstFace, secondaryFace, lineSepM))
                 return true;
 
-            if (ctx == null)
+            if (ctx == null || lineSepM <= 1e-9)
                 return false;
 
-            var byNode = ctx.InterNodeUsedOuterFirstByNode;
-            var reservations = ctx.InterNodeFaceReservations;
-            if (byNode != null &&
-                reservations != null &&
-                IsOuterFirstFaceUsedInInterNodeOnBend(byNode, ctx.NodeIndex, outerFirstFace))
-            {
-                foreach (var res in reservations)
-                {
-                    if (res.NodeIndex != ctx.NodeIndex || !IsSameFace(res.Face, outerFirstFace))
-                        continue;
-                    if (lineSepM <= 1e-9)
-                        continue;
-                    double slack = GetDimensionMatchSlackM(Math.Max(res.DistM, lineSepM));
-                    if (Math.Abs(res.DistM - lineSepM) <= slack)
-                        return true;
-                }
-            }
-
-            return false;
+            return ShouldSkipNodeInternalShorterThanInterNodeReservation(
+                ctx.NodeIndex, outerFirstFace, lineSepM,
+                ctx.InterNodeUsedOuterFirstByNode, ctx.InterNodeFaceReservations);
         }
 
         static bool IsMeasureValueBucketOccupied(double measuredM)
@@ -523,9 +553,12 @@ namespace tools
                 return true;
             }
 
+            // 台阶带：只认与棱线距一致，勿用跨距/棱长误收沿长棱误量
+            if (IsStepBandDistanceM(anchorSepM))
+                return false;
+
             // ⊥↔⊥ 大跨距台阶：3D 线距与工程图实测允许 ~12% 偏差
-            if (IsNodeInternalSpanStepLineSeparationM(anchorSepM) ||
-                IsNodeInternalSpanStepLineSeparationM(measuredM))
+            if (IsNodeInternalSpanStepLineSeparationM(anchorSepM))
             {
                 double spanSlack = GetNodeInternalSpanStepLineMatchSlackM(anchorSepM, measuredM);
                 if (anchorSepM > 1e-5 && Math.Abs(measuredM - anchorSepM) <= spanSlack)
@@ -534,8 +567,7 @@ namespace tools
                     return true;
                 }
 
-                if (IsInterNodeSpanPreferDistanceM(measuredM) ||
-                    measuredM >= InterNodeLargeVtxSpanMinM)
+                if (IsInterNodeSpanPreferDistanceM(measuredM))
                 {
                     acceptTag = "跨距投影";
                     return true;
@@ -560,10 +592,11 @@ namespace tools
                 return true;
             }
 
-            // ⊥↔⊥ 在工程图视图中实测常偏离 3D 线距（如 12 vs 17 mm）；非腿长即采纳
-            if (measuredM >= _crossBendStepMinDistM && !IsNodeInternalLegSpanLineSeparationM(measuredM))
+            if (measuredM >= _crossBendStepMinDistM &&
+                anchorSepM > 1e-5 &&
+                IsDimensionValuePlausible(measuredM, anchorSepM, out _))
             {
-                acceptTag = "非腿长";
+                acceptTag = "锚点线距";
                 return true;
             }
 
@@ -626,19 +659,6 @@ namespace tools
                     bool okLine = IsNodeInternalLineLineMeasuredPlausible(
                         lineMeasuredM, anchorSeparationM, nodeInternalLineEdgeLenA, nodeInternalLineEdgeLenB,
                         out var acceptTag);
-                    if (!okLine &&
-                        IsNodeInternalLegSpanLineSeparationM(lineMeasuredM) &&
-                        !IsNodeInternalSpanStepLineSeparationM(lineMeasuredM) &&
-                        !IsNodeInternalSpanStepLineSeparationM(anchorSeparationM))
-                    {
-                        bool reverted = TryRevertErroneousDimension(drawingDoc, added);
-                        failReason = $"线—线实测{lineMeasuredM * 1000:F1}mm为腿长/跨距(≥{NodeInternalLinePairLegSpanMinM * 1000:F0}mm)";
-                        Console.WriteLine(
-                            $"[benddim {logTag}] 已丢弃: {failReason}" +
-                            (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
-                        return false;
-                    }
-
                     if (!okLine)
                     {
                         bool reverted = TryRevertErroneousDimension(drawingDoc, added);
@@ -679,6 +699,15 @@ namespace tools
                                 IsDimensionValuePlausible(measuredM, anchorSeparationM, out _);
 
                 // 有明确期望面距时，必须匹配期望；勿因锚点距与测量同为板厚 1.8mm 而误保留
+                if (expectedDistM > 1e-5 && !okExpected &&
+                    (BendDimTrustAnchorOverUnreliableBrepFaceDistance(expectedDistM, anchorSeparationM, measuredM) ||
+                     BendDimTrustMeasuredStepOverUnreliableBrep(expectedDistM, measuredM)))
+                {
+                    okExpected = true;
+                    Console.WriteLine(
+                        $"[benddim {logTag}] BREP面距{expectedDistM * 1000:F1}mm与实测{measuredM * 1000:F1}mm分歧，采用实测");
+                }
+
                 if (expectedDistM > 1e-5 && !okExpected)
                 {
                     bool reverted = TryRevertErroneousDimension(drawingDoc, added);

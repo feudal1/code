@@ -339,6 +339,71 @@ namespace tools
             ((SketchSegment)line).Select4(append, selData);
         }
 
+        /// <summary>标完尺寸后清理辅助草图线：未参与线—线尺寸的删除；参与尺寸的设为构造线（避免删引用导致尺寸丢失）。</summary>
+        static void BendDimCleanupAuxiliarySketchLinesAfterDimension(
+            ModelDoc2 swModel,
+            View view,
+            IReadOnlyList<SketchLine?> createdLines,
+            params SketchLine?[] dimensionReferenceLines)
+        {
+            if (createdLines == null || createdLines.Count == 0)
+                return;
+
+            ExitDrawingSketchIfActive(swModel);
+            swModel.ClearSelection2(true);
+
+            var dimRefs = new HashSet<SketchLine>(
+                dimensionReferenceLines.Where(l => l != null)!,
+                new ReferenceEqualityComparer<SketchLine>());
+
+            SelectData? selData = null;
+            try
+            {
+                selData = ((SelectionMgr)swModel.SelectionManager).CreateSelectData();
+                selData.View = view;
+            }
+            catch
+            {
+                // ignored
+            }
+
+            foreach (var line in createdLines)
+            {
+                if (line == null)
+                    continue;
+
+                try
+                {
+                    var seg = (SketchSegment)line;
+                    if (dimRefs.Contains(line))
+                    {
+                        seg.ConstructionGeometry = true;
+                        continue;
+                    }
+
+                    if (selData == null)
+                        continue;
+
+                    seg.Select4(false, selData);
+                    swModel.EditDelete();
+                }
+                catch
+                {
+                    // ignored — 清理失败不影响主流程
+                }
+            }
+
+            swModel.ClearSelection2(true);
+        }
+
+        static void BendDimTryDeleteAuxiliarySketchLine(ModelDoc2 swModel, View view, SketchLine? line)
+        {
+            if (line == null)
+                return;
+
+            BendDimCleanupAuxiliarySketchLinesAfterDimension(swModel, view, new[] { line });
+        }
+
         /// <summary>将两面候选棱全部画入视图草图（不建尺寸），便于对照 ∥/⊥ 折弯轴线。</summary>
         static bool TryDrawFaceEdgeLinesToViewSketch(
             ISldWorks swApp,
@@ -392,6 +457,53 @@ namespace tools
             }
         }
 
+        /// <summary>棱端点投草图失败时：在最近顶点处沿棱方向画短线再标线—线距。</summary>
+        static bool TryCreateParallelLineDimensionAtEdgeVertexAnchors(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            View view,
+            FaceEdgeLineInfo pickA,
+            FaceEdgeLineInfo pickB,
+            double[]? anchorA,
+            double[]? anchorB,
+            double[]? bendAxis,
+            double lineSepM,
+            double finalizeExpectedDistM,
+            ref double textStaggerM,
+            out string failReason,
+            string logTag,
+            bool registerUniqueMeasure)
+        {
+            failReason = "";
+            if (anchorA == null || anchorB == null || bendAxis == null)
+                return false;
+
+            double[]? lineDir = null;
+            if (pickA.ParallelToBendAxis && pickB.ParallelToBendAxis &&
+                TryNormalize3(Subtract3(pickA.P1, pickA.P0), out lineDir))
+            {
+                // ∥ 折弯轴棱：沿棱方向画短线
+            }
+            else if (TryNormalize3(bendAxis, out lineDir))
+            {
+                // ignored
+            }
+
+            if (lineDir == null)
+                return false;
+
+            if (TryCreateParallelSketchLinesAtTwoModelPointsAndDimension(
+                    swApp, swModel, view, anchorA, anchorB, lineDir, lineSepM, finalizeExpectedDistM,
+                    ref textStaggerM, out failReason, logTag, registerUniqueMeasure, bendAxis,
+                    nodeInternalLineEdgeLenA: pickA.LenM, nodeInternalLineEdgeLenB: pickB.LenM))
+            {
+                Console.WriteLine($"  [线—线·顶点锚回退] 线距≈{lineSepM * 1000:F1}mm");
+                return true;
+            }
+
+            return false;
+        }
+
         /// <summary>两面候选棱均画入视图草图，再选两根平行线标线距。</summary>
         static bool TryCreateFaceEdgeLinesSketchAndBetweenLinesDimension(
             ISldWorks swApp,
@@ -410,11 +522,47 @@ namespace tools
             double finalizeExpectedDistM = 0)
         {
             failReason = "";
+            double swLineDist = MinVertexSeparationBetweenEdgesM(pickA.Edge, pickB.Edge, out var anchorA, out var anchorB);
+            if (swLineDist <= 1e-9)
+                swLineDist = Distance3D(pickA.Midpoint, pickB.Midpoint);
+
+            // 台阶带 + 长⊥/短⊥：在最近顶点处画 ∥折弯轴短线，避免工程图沿全长 ⊥ 棱误量
+            if (IsStepBandMismatchedEdgeLinePair(pickA, pickB, expectedDistM) &&
+                anchorA != null && anchorB != null)
+            {
+                double[]? lineDir = null;
+                var shortPick = pickA.LenM <= pickB.LenM ? pickA : pickB;
+                if (TryNormalize3(Subtract3(shortPick.P1, shortPick.P0), out lineDir) && lineDir != null)
+                {
+                    // 沿短台阶棱方向（通常 ∥ 折弯轴）
+                }
+                else if (bendAxis != null &&
+                         TryNormalize3(bendAxis, out lineDir) &&
+                         lineDir != null)
+                {
+                    // ignored
+                }
+
+                if (lineDir != null &&
+                    TryCreateParallelSketchLinesAtTwoModelPointsAndDimension(
+                        swApp, swModel, view, anchorA, anchorB, lineDir, swLineDist, finalizeExpectedDistM,
+                        ref textStaggerM, out failReason, logTag, registerUniqueMeasure, bendAxis,
+                        nodeInternalLineEdgeLenA: pickA.LenM,
+                        nodeInternalLineEdgeLenB: pickB.LenM))
+                {
+                    Console.WriteLine(
+                        $"  [线—线·台阶顶点锚] A L={pickA.LenM * 1000:F1}mm ↔ B L={pickB.LenM * 1000:F1}mm · 线距≈{swLineDist * 1000:F1}mm");
+                    return true;
+                }
+            }
+
             ExitDrawingSketchIfActive(swModel);
             swModel.ClearSelection2(true);
             var selMgr = (SelectionMgr)swModel.SelectionManager;
             SketchLine? sketchLineA = null;
             SketchLine? sketchLineB = null;
+            var createdLines = new List<SketchLine>();
+            bool dimensionOk = false;
 
             try
             {
@@ -428,7 +576,7 @@ namespace tools
                 swModel.SketchManager.InsertSketch(true);
                 swModel.SketchManager.AddToDB = true;
 
-                foreach (var info in linesA.Concat(linesB))
+                foreach (var info in new[] { pickA, pickB })
                 {
                     if (!TryModelPointToDrawingViewSketchLocal(swApp, view, swModel, info.P0, out var sk0, out _) ||
                         !TryModelPointToDrawingViewSketchLocal(swApp, view, swModel, info.P1, out var sk1, out _))
@@ -439,9 +587,10 @@ namespace tools
                     if (ret is not SketchLine skLine)
                         continue;
 
+                    createdLines.Add(skLine);
                     if (ReferenceEquals(info.Edge, pickA.Edge))
                         sketchLineA = skLine;
-                    if (ReferenceEquals(info.Edge, pickB.Edge))
+                    else if (ReferenceEquals(info.Edge, pickB.Edge))
                         sketchLineB = skLine;
                 }
 
@@ -450,7 +599,15 @@ namespace tools
 
                 if (sketchLineA == null || sketchLineB == null)
                 {
-                    failReason = "草图中未找到选用线段";
+                    if (TryCreateParallelLineDimensionAtEdgeVertexAnchors(
+                            swApp, swModel, view, pickA, pickB, anchorA, anchorB, bendAxis, swLineDist,
+                            finalizeExpectedDistM, ref textStaggerM, out failReason, logTag, registerUniqueMeasure))
+                    {
+                        dimensionOk = true;
+                        return true;
+                    }
+
+                    failReason = string.IsNullOrEmpty(failReason) ? "草图中未找到选用线段" : failReason;
                     return false;
                 }
 
@@ -459,10 +616,6 @@ namespace tools
                 selData.View = view;
                 SelectSketchLineInView(sketchLineA, false, selData);
                 SelectSketchLineInView(sketchLineB, true, selData);
-
-                double swLineDist = MinVertexSeparationBetweenEdgesM(pickA.Edge, pickB.Edge, out _, out _);
-                if (swLineDist <= 1e-9)
-                    swLineDist = Distance3D(pickA.Midpoint, pickB.Midpoint);
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
                         swApp, view, pickA.Midpoint, pickB.Midpoint, ref textStaggerM, out var x, out var y))
@@ -488,6 +641,7 @@ namespace tools
                         nodeInternalLineEdgeLenB: pickB.LenM))
                     return false;
 
+                dimensionOk = true;
                 return true;
             }
             catch (Exception ex)
@@ -497,6 +651,14 @@ namespace tools
             }
             finally
             {
+                if (createdLines.Count > 0)
+                {
+                    BendDimCleanupAuxiliarySketchLinesAfterDimension(
+                        swModel, view, createdLines,
+                        dimensionOk ? sketchLineA : null,
+                        dimensionOk ? sketchLineB : null);
+                }
+
                 ExitDrawingSketchIfActive(swModel);
             }
         }
@@ -515,7 +677,9 @@ namespace tools
             out string failReason,
             string logTag,
             bool registerUniqueMeasure,
-            double[]? bendAxis)
+            double[]? bendAxis,
+            double nodeInternalLineEdgeLenA = 0,
+            double nodeInternalLineEdgeLenB = 0)
         {
             failReason = "";
             const double halfLenM = 0.025;
@@ -539,6 +703,8 @@ namespace tools
             var selMgr = (SelectionMgr)swModel.SelectionManager;
             SketchLine? sketchLineA = null;
             SketchLine? sketchLineB = null;
+            var createdLines = new List<SketchLine>();
+            bool dimensionOk = false;
 
             try
             {
@@ -555,13 +721,24 @@ namespace tools
                 foreach (var (p0, p1, isA) in new (double[] p0, double[] p1, bool isA)[]
                          { (a0, a1, true), (b0, b1, false) })
                 {
-                    if (!TryModelPointToDrawingViewSketchLocal(swApp, view, swModel, p0, out var sk0, out _) ||
-                        !TryModelPointToDrawingViewSketchLocal(swApp, view, swModel, p1, out var sk1, out _))
+                    if (!TryModelPointToDrawingViewSketchLocal(swApp, view, swModel, p0, out var sk0, out var tf0))
+                    {
+                        BendDimLogSketchCreatePointFailure(
+                            logTag + (isA ? "·顶点锚A0" : "·顶点锚B0"), view, p0, null, tf0 ?? "");
                         continue;
+                    }
+
+                    if (!TryModelPointToDrawingViewSketchLocal(swApp, view, swModel, p1, out var sk1, out var tf1))
+                    {
+                        BendDimLogSketchCreatePointFailure(
+                            logTag + (isA ? "·顶点锚A1" : "·顶点锚B1"), view, p1, null, tf1 ?? "");
+                        continue;
+                    }
                     object? ret = swModel.SketchManager.CreateLine(
                         sk0[0], sk0[1], sk0[2], sk1[0], sk1[1], sk1[2]);
                     if (ret is SketchLine skLine)
                     {
+                        createdLines.Add(skLine);
                         if (isA) sketchLineA = skLine;
                         else sketchLineB = skLine;
                     }
@@ -615,9 +792,12 @@ namespace tools
                 if (!FinalizeCreatedDimension(
                         swModel, added, finalizeExpectedDistM, logTag, x, y, out failReason,
                         anchorSeparationM: anchorSepM,
-                        registerUniqueMeasure: registerUniqueMeasure))
+                        registerUniqueMeasure: registerUniqueMeasure,
+                        nodeInternalLineEdgeLenA: nodeInternalLineEdgeLenA,
+                        nodeInternalLineEdgeLenB: nodeInternalLineEdgeLenB))
                     return false;
 
+                dimensionOk = true;
                 return true;
             }
             catch (Exception ex)
@@ -627,6 +807,14 @@ namespace tools
             }
             finally
             {
+                if (createdLines.Count > 0)
+                {
+                    BendDimCleanupAuxiliarySketchLinesAfterDimension(
+                        swModel, view, createdLines,
+                        dimensionOk ? sketchLineA : null,
+                        dimensionOk ? sketchLineB : null);
+                }
+
                 ExitDrawingSketchIfActive(swModel);
             }
         }
@@ -843,6 +1031,7 @@ namespace tools
             ExitDrawingSketchIfActive(swModel);
             swModel.ClearSelection2(true);
             var selMgr = (SelectionMgr)swModel.SelectionManager;
+            SketchLine? auxiliaryLine = null;
 
             try
             {
@@ -878,6 +1067,7 @@ namespace tools
                 SketchPoint? spB = null;
                 if (retLine is SketchLine line)
                 {
+                    auxiliaryLine = line;
                     try
                     {
                         spA = line.GetStartPoint2() as SketchPoint;
@@ -936,6 +1126,9 @@ namespace tools
             }
             finally
             {
+                if (auxiliaryLine != null)
+                    BendDimTryDeleteAuxiliarySketchLine(swModel, view, auxiliaryLine);
+
                 ExitDrawingSketchIfActive(swModel);
             }
         }
@@ -1036,7 +1229,9 @@ namespace tools
             double[]? bendAxis,
             ref double textStaggerM,
             out string failReason,
-            bool skipGlobalMeasureDedup = false)
+            bool skipGlobalMeasureDedup = false,
+            double[]? bendCenterA = null,
+            double[]? bendCenterB = null)
         {
             failReason = "";
             if (bendAxis == null)
@@ -1045,8 +1240,8 @@ namespace tools
                 return false;
             }
 
-            var linesA = CollectFaceLineEdgesForStepDebug(faceA, bendAxis);
-            var linesB = CollectFaceLineEdgesForStepDebug(faceB, bendAxis);
+            var linesA = CollectFaceLineEdgesForPairing(faceA, bendAxis, bendCenterA, interNode: true);
+            var linesB = CollectFaceLineEdgesForPairing(faceB, bendAxis, bendCenterB, interNode: true);
             LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB);
 
             var pool = EnumerateCrossFaceParallelLinePairs(linesA, linesB, nodeInternalSameBend: false);
@@ -1685,7 +1880,7 @@ namespace tools
             pointOnA = pointOnB = null;
             bool parallel = ArePlanesParallelWithinTolerance(faceA, faceB, ParallelPlaneToleranceDeg);
             bool compactEndCap = IsCompactEndCapSecondaryFace(faceB);
-            bool stepBandExpected = expectedDistM >= FaceDistStepPerpMinM && expectedDistM <= FaceDistStepPerpMaxM;
+            bool stepBandExpected = expectedDistM >= FaceDistStepPerpMinM;
 
             // 台阶带锚点仍走平行面/面点路径（节点间等）；节点内一级—二级改走纯线—线
             if (!parallel)
@@ -1828,8 +2023,10 @@ namespace tools
                 return false;
             }
 
-            var linesA = CollectFaceLineEdgesForStepDebug(faceA, bendAxis);
-            var linesB = CollectFaceLineEdgesForStepDebug(faceB, bendAxis);
+            var linesA = CollectFaceLineEdgesForPairing(
+                faceA, bendAxis, nodeInternalCtx?.BendCenter, interNode: false);
+            var linesB = CollectFaceLineEdgesForPairing(
+                faceB, bendAxis, nodeInternalCtx?.BendCenter, interNode: false);
             LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB);
 
             if (linesA.Count == 0 && linesB.Count == 0)
@@ -1838,7 +2035,19 @@ namespace tools
                 return false;
             }
 
-            var pairs = EnumerateCrossFaceParallelLinePairs(linesA, linesB, nodeInternalCtx != null);
+            double expectedFaceDistM = nodeInternalCtx?.ExpectedFaceDistM ?? double.NaN;
+            var pairs = EnumerateCrossFaceParallelLinePairs(
+                linesA, linesB, nodeInternalCtx != null, expectedFaceDistM);
+
+            if (pairs.Count == 0 && nodeInternalCtx != null &&
+                !double.IsNaN(expectedFaceDistM) && expectedFaceDistM > 1e-6)
+            {
+                Console.WriteLine(
+                    $"  [线—线] BREP 面距 {expectedFaceDistM * 1000:F1} mm 无匹配棱对，回退按实际平行棱线距选对");
+                pairs = EnumerateCrossFaceParallelLinePairs(
+                    linesA, linesB, nodeInternalSameBend: true, expectedFaceDistM: double.NaN);
+            }
+
             if (nodeInternalCtx != null && pairs.Count > 0)
             {
                 pairs = pairs
@@ -1850,7 +2059,8 @@ namespace tools
 
             if (pairs.Count == 0)
             {
-                LogCrossFaceParallelLinePairDiagnostics(linesA, linesB);
+                LogCrossFaceParallelLinePairDiagnostics(
+                    linesA, linesB, expectedFaceDistM);
                 if (TryDrawFaceEdgeLinesToViewSketch(swApp, swModel, view, linesA, linesB, out var drawn, out var drawFail))
                     Console.WriteLine($"  [线—线] 无可用平行棱对，已将 {drawn} 条棱线画入草图（含全部 ∥折弯轴棱）");
                 else if (!string.IsNullOrEmpty(drawFail))
@@ -1865,7 +2075,7 @@ namespace tools
             }
 
             Console.WriteLine(
-                $"  [线—线] 平行棱对 {pairs.Count} 组（优先 ⊥↔⊥ 跨距台阶，∥↔∥ 非腿长）");
+                $"  [线—线] 平行棱对 {pairs.Count} 组（优先 ⊥↔⊥，有 ExpectedFaceDistM 时按面距容差匹配）");
 
             string? lastFail = null;
             for (int i = 0; i < pairs.Count; i++)
@@ -1887,12 +2097,81 @@ namespace tools
                     return true;
                 }
 
-                lastFail = attemptFail;
-                if (!string.IsNullOrEmpty(attemptFail))
-                    Console.WriteLine($"  [线—线尝试#{i + 1}] 失败: {attemptFail}");
+                string? edgeRayFail = null;
+                if (pickA.Edge != null && pickB.Edge != null &&
+                    TryAddExplicitEdgeLineLineDimension(
+                        swApp, swModel, view, faceA, pickA.Edge, faceB, pickB.Edge, lineSepM,
+                        ref textStaggerM, out edgeRayFail, logTag,
+                        skipGlobalMeasureDedup: skipGlobalMeasureDedup, bendAxis: bendAxis))
+                {
+                    RecordNodeInternalLineLineAreaPair(nodeIndex, outerFirst, faceB);
+                    LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB, pickA, pickB, lineSepM);
+                    return true;
+                }
+
+                lastFail = !string.IsNullOrEmpty(edgeRayFail) ? edgeRayFail : attemptFail;
+                if (!string.IsNullOrEmpty(lastFail))
+                    Console.WriteLine($"  [线—线尝试#{i + 1}] 失败: {lastFail}");
             }
 
-            failReason = lastFail ?? "全部平行棱对建尺失败";
+            string? rayFail = null;
+            double rayExpectedM = expectedFaceDistM;
+            if (nodeInternalCtx != null && pairs.Count > 0 && !double.IsNaN(expectedFaceDistM) &&
+                expectedFaceDistM > 1e-6)
+            {
+                double bestSep = pairs[0].sep;
+                double slack = GetNodeInternalSpanStepLineMatchSlackM(expectedFaceDistM, bestSep);
+                if (Math.Abs(bestSep - expectedFaceDistM) > slack)
+                    rayExpectedM = bestSep;
+            }
+
+            if (nodeInternalCtx != null && bendAxis != null &&
+                !double.IsNaN(rayExpectedM) && rayExpectedM > 1e-6 &&
+                TryNodeInternalFirstSecondarySelectByRayFallback(
+                    swApp, swModel, view, faceA, faceB, linesA, linesB, rayExpectedM, bendAxis,
+                    ref textStaggerM, out rayFail, skipGlobalMeasureDedup, logTag))
+            {
+                RecordNodeInternalLineLineAreaPair(nodeIndex, outerFirst, faceB);
+                Console.WriteLine(
+                    $"  [{logTag}] 草图线—线失败后已用 SelectByRay（面距≈{rayExpectedM * 1000:F1}mm）");
+                return true;
+            }
+
+            failReason = !string.IsNullOrEmpty(rayFail) ? rayFail : (lastFail ?? "全部平行棱对建尺失败");
+            return false;
+        }
+
+        static bool TryNodeInternalFirstSecondarySelectByRayFallback(
+            ISldWorks swApp,
+            ModelDoc2 swModel,
+            View view,
+            Face faceA,
+            Face faceB,
+            IReadOnlyList<FaceEdgeLineInfo> linesA,
+            IReadOnlyList<FaceEdgeLineInfo> linesB,
+            double expectedFaceDistM,
+            double[] bendAxis,
+            ref double textStaggerM,
+            out string failReason,
+            bool skipGlobalMeasureDedup,
+            string logTag)
+        {
+            failReason = "";
+            var edgesA = linesA.Where(l => l.Edge != null).Select(l => l.Edge).Distinct().ToList();
+            var edgesB = linesB.Where(l => l.Edge != null).Select(l => l.Edge).Distinct().ToList();
+
+            if (TryAddParallelPlanePointToPointByEdgeMidpointSelectByRay(
+                    swApp, swModel, view, faceA, faceB, expectedFaceDistM, bendAxis, ref textStaggerM,
+                    out failReason, logTag + "·⊥棱SelectByRay", skipGlobalMeasureDedup))
+                return true;
+
+            if (edgesA.Count > 0 && edgesB.Count > 0 &&
+                TryAddHiddenEdgesMidpointsPointToPointDimension(
+                    swApp, swModel, view, faceA, edgesA, faceB, edgesB, expectedFaceDistM,
+                    ref textStaggerM, out failReason, skipGlobalMeasureDedup, bendAxis,
+                    allowParallelPlaneFallback: true, logTag: logTag + "·棱中点SelectByRay"))
+                return true;
+
             return false;
         }
 
@@ -2507,13 +2786,15 @@ namespace tools
             bool skipGlobalMeasureDedup,
             string dbgCtx,
             ref double textStaggerM,
-            out string failReason)
+            out string failReason,
+            double[]? bendCenterA = null,
+            double[]? bendCenterB = null)
         {
             failReason = "";
 
             if (TryAddInterNodeOuterFirstSketchLineLineDimension(
                     swApp, swModel, view, face1, face2, faceDistM, axis, ref textStaggerM, out failReason,
-                    skipGlobalMeasureDedup))
+                    skipGlobalMeasureDedup, bendCenterA, bendCenterB))
                 return true;
 
             if (faceDistM >= InterNodeLargeVtxSpanMinM &&
@@ -2668,7 +2949,8 @@ namespace tools
                     if (TryAddInterNodeOuterFirstDimensionAtDistance(
                             swApp, swModel, view, face1, face2, tryDistM, axis,
                             edgeCandidates1, edgeCandidates2, allowEdgeOnInView, coplanarSpanAugmentFaces,
-                            skipGlobalMeasureDedup, dbgCtx, ref textStaggerM, out failReason))
+                            skipGlobalMeasureDedup, dbgCtx, ref textStaggerM, out failReason,
+                            bendNodeA?.Center, bendNodeB?.Center))
                         return true;
 
                     lastFail = failReason;
