@@ -1,6 +1,8 @@
+using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.Geometry;
 using Autodesk.AutoCAD.Interop;
-using Autodesk.AutoCAD.Interop.Common;
-
+using System;
 using System.IO;
 
 namespace cad_tools
@@ -8,19 +10,21 @@ namespace cad_tools
     public class merge_dwg
     {
         /// <summary>
-        /// 合并 DWG 文件，返回当前图形的最大 X 和最大 Y 值
+        /// 将源 DWG 模型空间实体插入目标图（非外部参照），返回占用区域右上角 [maxX, maxY]。
         /// </summary>
-        /// <param name="sourcePath">源文件路径</param>
-        /// <param name="x">插入点 X 坐标</param>
-        /// <param name="y">插入点 Y 坐标</param>
-        /// <returns>返回 [maxX, maxY]，失败返回 null</returns>
         static public double[]? run(string sourcePath, double x, double y, bool isDim, AcadDocument? targetDoc = null)
         {
             if (sourcePath.Contains(".dwl2") || sourcePath.Contains(".dwl"))
             {
-                
                 return null;
             }
+
+            if (!File.Exists(sourcePath))
+            {
+                Console.WriteLine($"错误：源文件不存在：{sourcePath}");
+                return null;
+            }
+
             AcadApplication? acadApp = CadConnect.GetOrCreateInstance();
             if (acadApp == null)
             {
@@ -39,60 +43,133 @@ namespace cad_tools
                 return null;
             }
 
+            Document? destDoc = FindManagedDocument(acadDoc);
+            if (destDoc == null)
+            {
+                Console.WriteLine("错误：无法获取合并目标 .NET 文档。");
+                return null;
+            }
+
             try
             {
-        
+                using DocumentLock docLock = destDoc.LockDocument();
+                Database destDb = destDoc.Database;
 
-                string xrefPath = sourcePath;
-                string baseName = Path.GetFileNameWithoutExtension(xrefPath);
-                string xrefName = isDim ? $"{baseName}_{Guid.NewGuid():N}" : baseName;
+                using Database sourceDb = new Database(false, true);
+                sourceDb.ReadDwgFile(sourcePath, FileShare.Read, true, null);
 
-                object insertionPoint = new double[] { 0, 0, 0.0 };
-                var reference=acadDoc.ModelSpace.AttachExternalReference(
-                    xrefPath,
-                    xrefName,
-                    insertionPoint,
-                    1.0, 1.0, 1.0,
-                    0.0,
-                    false
-                );
-               
-                reference.GetBoundingBox(out object minPointObj, out object maxPointObj);
-                       
-                Console.WriteLine($"获取外部参照边界框：{xrefName}");
-                Console.WriteLine($"成功附加外部参照：{xrefName}，插入位置 X = {x:F2}, Y = {y:F2}");
-                                
-                double[] minPoint = (double[])minPointObj;
-                double[] maxPoint = (double[])maxPointObj;
-                                
-                Console.WriteLine($"  最小点：({minPoint[0]:F2}, {minPoint[1]:F2}, {minPoint[2]:F2})");
-                Console.WriteLine($"  最大点：({maxPoint[0]:F2}, {maxPoint[1]:F2}, {maxPoint[2]:F2})");
-                   double offsetX = -minPoint[0];
-                double offsetY = -minPoint[1];
-                double offsetZ = -minPoint[2];
-                
-                // Move 方法需要一个点数组作为参数
-             
-                    object fromPoint = new double[] { 0.0, 0.0, 0.0 };
-                object toPoint = new double[] { offsetX+x, offsetY+y, offsetZ };
-                reference.Move(fromPoint, toPoint);
-                // 归零操作：计算相对于插入点的实际尺寸
-                // 因为插入点是按原点 (0,0,0) 插入的，需要减去最小点的偏移
-                double relativeMaxX = maxPoint[0] - minPoint[0] + x;
-                double relativeMaxY = maxPoint[1] - minPoint[1] + y;
-                                
-                Console.WriteLine($"  归零后尺寸：宽={relativeMaxX:F2}, 高={relativeMaxY:F2}");
-                acadDoc.Blocks.Item(xrefName).Bind(false);
-                    
+                if (!TryGetModelSpaceExtents(sourceDb, out Extents3d sourceExtents))
+                {
+                    Console.WriteLine($"警告：无法获取源图边界，仍尝试插入：{sourcePath}");
+                    destDb.Insert(Matrix3d.Displacement(new Vector3d(x, y, 0)), sourceDb, true);
+                    Console.WriteLine($"已插入（无边界）：{Path.GetFileName(sourcePath)} @ ({x:F2}, {y:F2})");
+                    return new double[] { x, y };
+                }
+
+                double offsetX = -sourceExtents.MinPoint.X;
+                double offsetY = -sourceExtents.MinPoint.Y;
+                Matrix3d xform = Matrix3d.Displacement(new Vector3d(offsetX + x, offsetY + y, 0));
+
+                destDb.Insert(xform, sourceDb, true);
+
+                double relativeMaxX = sourceExtents.MaxPoint.X - sourceExtents.MinPoint.X + x;
+                double relativeMaxY = sourceExtents.MaxPoint.Y - sourceExtents.MinPoint.Y + y;
+
+                Console.WriteLine($"已插入：{Path.GetFileName(sourcePath)} @ ({x:F2}, {y:F2})");
+                Console.WriteLine($"  源边界：({sourceExtents.MinPoint.X:F2}, {sourceExtents.MinPoint.Y:F2}) → ({sourceExtents.MaxPoint.X:F2}, {sourceExtents.MaxPoint.Y:F2})");
+                Console.WriteLine($"  占用右上角：({relativeMaxX:F2}, {relativeMaxY:F2})");
+
                 return new double[] { relativeMaxX, relativeMaxY };
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"操作失败：{ex.Message},{sourcePath}");
+                Console.WriteLine($"插入失败：{ex.Message}, {sourcePath}");
                 if (ex.InnerException != null)
+                {
                     Console.WriteLine($"内部异常：{ex.InnerException.Message}");
+                }
             }
+
             return null;
+        }
+
+        private static Document? FindManagedDocument(AcadDocument? acadDoc)
+        {
+            DocumentCollection docs = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager;
+            if (acadDoc == null)
+            {
+                return docs.MdiActiveDocument;
+            }
+
+            try
+            {
+                string comName = acadDoc.Name ?? string.Empty;
+                foreach (Document doc in docs)
+                {
+                    if (string.Equals(doc.Name, comName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return doc;
+                    }
+                }
+
+                string comFull = acadDoc.FullName ?? string.Empty;
+                if (!string.IsNullOrEmpty(comFull))
+                {
+                    foreach (Document doc in docs)
+                    {
+                        if (string.Equals(doc.Name, comFull, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return doc;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"匹配 .NET 文档失败：{ex.Message}");
+            }
+
+            return docs.MdiActiveDocument;
+        }
+
+        private static bool TryGetModelSpaceExtents(Database db, out Extents3d extents)
+        {
+            extents = new Extents3d();
+            bool hasExtents = false;
+
+            using Transaction tr = db.TransactionManager.StartTransaction();
+            BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+
+            foreach (ObjectId id in ms)
+            {
+                if (!id.IsValid || id.IsErased)
+                {
+                    continue;
+                }
+
+                Entity ent = (Entity)tr.GetObject(id, OpenMode.ForRead);
+                try
+                {
+                    Extents3d entExt = ent.GeometricExtents;
+                    if (!hasExtents)
+                    {
+                        extents = entExt;
+                        hasExtents = true;
+                    }
+                    else
+                    {
+                        extents.AddExtents(entExt);
+                    }
+                }
+                catch
+                {
+                    // 部分实体无几何边界（如空块参照等）
+                }
+            }
+
+            tr.Commit();
+            return hasExtents;
         }
     }
 }

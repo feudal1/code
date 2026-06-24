@@ -83,7 +83,6 @@ namespace tools
         const double InterNodeSpanPreferMinM = 0.035;
         const double InterNodeSpanPreferMaxM = 0.120;
         const double InterNodeLargeVtxSpanMinM = 0.080;
-        const double InterNodeLargeVtxSpanMaxM = 0.250;
         /// <summary>节点内线—线：≥此线距视为腿长/跨折弯，不用于一级—二级台阶。</summary>
         const double NodeInternalLinePairLegSpanMinM = 0.095;
         static bool TryPointToPlaneDistanceM(Face planeFace, double[] point, out double distM)
@@ -348,7 +347,7 @@ namespace tools
 
         /// <summary>节点内一级—二级：⊥↔⊥ 跨距台阶（如 ~120 mm），非 ∥ 折弯轴腿长。</summary>
         static bool IsNodeInternalSpanStepLineSeparationM(double sepM) =>
-            sepM >= InterNodeSpanPreferMinM && sepM <= InterNodeLargeVtxSpanMaxM;
+            sepM >= InterNodeSpanPreferMinM;
 
         static int CrossFaceParallelLinePairTier(FaceEdgeLineInfo la, FaceEdgeLineInfo lb)
         {
@@ -458,14 +457,10 @@ namespace tools
                     int tier = CrossFaceParallelLinePairTier(la, lb);
                     if (nodeInternalSameBend)
                     {
-                        // ∥↔∥ 大线距为跨折弯腿长；⊥↔⊥ 大线距可为一级—二级跨距台阶（如 120 mm）
+                        // ∥↔∥ 大线距为跨折弯腿长；⊥↔⊥ 可为一级—二级跨距台阶（如 120 mm）
                         if (tier == 0 && IsNodeInternalLegSpanLineSeparationM(sep))
                             continue;
-                        if (tier == 1 && sep > InterNodeLargeVtxSpanMaxM)
-                            continue;
                     }
-                    else if (IsNodeInternalLegSpanLineSeparationM(sep))
-                        continue;
 
                     pool.Add((la, lb, sep, tier));
                 }
@@ -500,8 +495,6 @@ namespace tools
                         rejected.Add($"{tagA}↔{tagB} {sep * 1000:F1}mm<下限");
                     else if (tier == 0 && IsNodeInternalLegSpanLineSeparationM(sep))
                         rejected.Add($"{tagA}↔{tagB} {sep * 1000:F1}mm≥腿长{NodeInternalLinePairLegSpanMinM * 1000:F0}mm");
-                    else if (tier == 1 && sep > InterNodeLargeVtxSpanMaxM)
-                        rejected.Add($"{tagA}↔{tagB} {sep * 1000:F1}mm>跨距上限{InterNodeLargeVtxSpanMaxM * 1000:F0}mm");
                 }
             }
 

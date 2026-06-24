@@ -925,18 +925,16 @@ namespace tools
                     dest.Add(d);
             }
 
-            // 板长向顶点跨距 80–250 mm 且大于法向/台阶 Pick：优先标腿长（如法向 80 mm、顶点 160 mm）
+            // 板长向顶点跨距 ≥80 mm 且大于法向/台阶 Pick：优先标腿长（如法向 80 mm、顶点 160/440 mm）
             if (dMinVtx >= InterNodeLargeVtxSpanMinM &&
-                dMinVtx <= InterNodeLargeVtxSpanMaxM &&
                 !double.IsNaN(dPerp) &&
                 dMinVtx > dPerp + 0.005)
                 return dMinVtx;
 
             if (!double.IsNaN(dPerp) && dPerp < InterNodeSmallPerpMaxM)
             {
-                // 法向 ~10 mm、顶点跨距 ~161 mm：标板长向跨距，勿用法向 10 mm
+                // 法向 ~10 mm、顶点跨距较大：标板长向跨距，勿用法向 10 mm
                 if (dMinVtx >= InterNodeLargeVtxSpanMinM &&
-                    dMinVtx <= InterNodeLargeVtxSpanMaxM &&
                     dMinVtx > dPerp + 0.005)
                     return dMinVtx;
 
@@ -1017,7 +1015,7 @@ namespace tools
 
             TryAdd(SelectPreferredInterNodeStepDistanceM(dPerp, dAlong, dInPlane, dMinVtx, dPicked));
 
-            if (dMinVtx >= InterNodeLargeVtxSpanMinM && dMinVtx <= InterNodeLargeVtxSpanMaxM)
+            if (dMinVtx >= InterNodeLargeVtxSpanMinM)
                 TryAdd(dMinVtx);
             else if (IsStepBandDistanceM(dMinVtx))
                 TryAdd(dMinVtx);
