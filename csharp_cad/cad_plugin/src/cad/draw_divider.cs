@@ -14,7 +14,7 @@ namespace cad_tools
         private static AcadDocument? _mergeCanvasDoc;
 
         /// <summary>
-        /// 合并流程始终在空白新图上绘制，避免附着到用户已打开的图纸导致 Bind/SaveAs 失败。
+        /// 合并流程始终在空白新图上绘制，避免附着到用户已打开的图纸导致 SaveAs 失败。
         /// </summary>
         internal static AcadDocument? EnsureMergeCanvas(AcadApplication acadApp)
         {

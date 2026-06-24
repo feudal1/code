@@ -535,7 +535,7 @@ namespace tools
                 }
 
                 if (IsInterNodeSpanPreferDistanceM(measuredM) ||
-                    (measuredM >= InterNodeSpanPreferMinM && measuredM <= InterNodeLargeVtxSpanMaxM))
+                    measuredM >= InterNodeLargeVtxSpanMinM)
                 {
                     acceptTag = "跨距投影";
                     return true;
