@@ -2825,6 +2825,13 @@ namespace tools
                     logTag: "节点间·外一级⊥棱中点SelectByRay"))
                 return true;
 
+            // SelectByRay 因重复测量值丢弃时，勿再边—边可见回退（易误选长棱标出错误大跨距）
+            if (!skipGlobalMeasureDedup && IsMeasureValueBucketOccupied(faceDistM))
+            {
+                failReason = $"面距{faceDistM * 1000:F1}mm已在本命令标注，跳过后续回退";
+                return false;
+            }
+
             if (TryAddEdgeEdgeDrawingDimensionBetweenFaces(
                     swApp, swModel, view, face1, face2,
                     edgeCandidates1, edgeCandidates2, ref textStaggerM, out failReason, out _,
