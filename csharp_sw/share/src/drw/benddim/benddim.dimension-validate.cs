@@ -341,6 +341,33 @@ namespace tools
             return brepCandDistM;
         }
 
+        /// <summary>
+        /// 节点内一级—二级标注期望距：平行面时法向距≈内一级面距(如 37 mm)，顶点跨距≈外一级(如 40 mm)，取外一级侧。
+        /// </summary>
+        static double GetNodeInternalAnnotationDistM(
+            Face outerFirst,
+            Face secFace,
+            double brepCandDistM,
+            double[]? axis)
+        {
+            if (outerFirst == null || secFace == null)
+                return 0;
+            if (!ArePlanesParallelWithinTolerance(outerFirst, secFace, ParallelPlaneToleranceDeg))
+                return brepCandDistM;
+
+            GetParallelPlaneDistanceBreakdownM(
+                outerFirst, secFace, axis,
+                out var dPerp, out _, out _, out var dMinVtx, out var dPick, out _, out _);
+
+            double pick = brepCandDistM > 1e-6 ? brepCandDistM : dPick;
+            if (dMinVtx > 1e-6 && dPerp > 1e-6 &&
+                dMinVtx > dPerp + 0.005 &&
+                IsStepBandDistanceM(dMinVtx))
+                return dMinVtx;
+
+            return GetNodeInternalBrepGateDistM(outerFirst, secFace, pick);
+        }
+
         static bool BendDimTrustAnchorOverUnreliableBrepFaceDistance(
             double brepDistM,
             double anchorSepM,

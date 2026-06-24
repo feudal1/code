@@ -57,6 +57,14 @@ namespace tools
         /// </summary>
         static void AddBendDimensionsForViewCore(ISldWorks swApp, ModelDoc2 swModel, View debugView)
         {
+            if (IsRunningStaleCoreSlot(out string staleDetail))
+            {
+                Console.WriteLine(staleDetail);
+                Console.WriteLine(
+                    "[benddim] 拒绝在旧 core 执行标注；请完全退出 SolidWorks 后重开，或执行 reload_plugin 后再点一次。");
+                return;
+            }
+
             bool restoreInputDimValOnCreate = false;
             bool prevInputDimValOnCreate = false;
             try

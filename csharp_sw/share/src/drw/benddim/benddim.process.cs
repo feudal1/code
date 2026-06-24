@@ -30,6 +30,7 @@ static int ProcessBendNode(
         {
             var nodeInternalLineLineCtx = new BendDimNodeInternalLineLineContext
             {
+                Node = node,
                 NodeIndex = nodeIndex,
                 BendCenter = node.Center,
                 InterNodeUsedOuterFirstByNode = interNodeUsedOuterFirstByNode,
@@ -95,14 +96,13 @@ static int ProcessBendNode(
 
             int innerFirstSecondaryCountBefore = dimensionCount;
 
-            var outerFirstForNodeDim = firstLevelFaces
-                .Where(f => f != null && IsOuterCylinderFirstLevelFace(node, f) && ((Surface)f.GetSurface()).IsPlane())
-                .OrderByDescending(f => IsGraphEdgeSharedOuterFirstFace(node, nodeIndex, f, graphEdges))
-                .ToList();
+            var outerFirstForNodeDim = GetNodeInternalOuterFirstHostFaces(node, nodeIndex, firstLevelFaces);
 
             foreach (var firstFace in outerFirstForNodeDim)
             {
                 ExitDrawingSketchIfActive(swModel);
+                // 仅在本外一级循环内按二级面积去重（同二级多路径）；勿跨外一级共享，否则会误挡 2501↔147
+                HashSet<string>? nodeSecondaryPlaced90 = bend90Node ? new HashSet<string>() : null;
                 bool graphSharedOuterFirst =
                     IsGraphEdgeSharedOuterFirstFace(node, nodeIndex, firstFace, graphEdges);
 
@@ -129,8 +129,10 @@ static int ProcessBendNode(
                             node, firstFace, secondaryFaces, out var farthestSec))
                     {
                         nodeInternalLineLineCtx.OuterFirstFace = firstFace;
-                        nodeInternalLineLineCtx.ExpectedFaceDistM = FaceToFaceDistance(
-                            firstFace, farthestSec.face, axis, innerFirstToSecond: true);
+                        nodeInternalLineLineCtx.ExpectedFaceDistM = GetNodeInternalAnnotationDistM(
+                            firstFace, farthestSec.face,
+                            FaceToFaceDistance(firstFace, farthestSec.face, axis, innerFirstToSecond: true),
+                            axis);
                         if (TryAddCrossFaceSketchLineLineDimension(
                                 swApp, swModel, view, firstFace, farthestSec.face, axis, ref textStaggerM,
                                 out _, skipGlobalMeasureDedup: true, logTag: "一级—二级·草图线—线",
@@ -170,8 +172,10 @@ static int ProcessBendNode(
                             !IsFacePairUsedInInterNodeMeasure(firstFace, farthestSec.face))
                         {
                             nodeInternalLineLineCtx.OuterFirstFace = firstFace;
-                            nodeInternalLineLineCtx.ExpectedFaceDistM = FaceToFaceDistance(
-                                firstFace, farthestSec.face, axis, innerFirstToSecond: true);
+                            nodeInternalLineLineCtx.ExpectedFaceDistM = GetNodeInternalAnnotationDistM(
+                                firstFace, farthestSec.face,
+                                FaceToFaceDistance(firstFace, farthestSec.face, axis, innerFirstToSecond: true),
+                                axis);
                             if (TryAddCrossFaceSketchLineLineDimension(
                                     swApp, swModel, view, firstFace, farthestSec.face, axis, ref textStaggerM,
                                     out _, skipGlobalMeasureDedup: true, logTag: "一级—二级·草图线—线",
@@ -207,6 +211,17 @@ static int ProcessBendNode(
                 string? lastBlockReason = null;
                 foreach (var cand in candidates)
                 {
+                    if (bend90Node && nodeSecondaryPlaced90 != null)
+                    {
+                        string secPlacedKey = $"{GetFaceAreaMm2(cand.secFace):F0}";
+                        if (nodeSecondaryPlaced90.Contains(secPlacedKey))
+                        {
+                            lastBlockReason = "本节点该二级面已标注";
+                            AddReason(reasonStats, "三级面_跳过本节点二级已标", nodeCtx);
+                            continue;
+                        }
+                    }
+
                     if (bend90Node && attemptedInnerSecondary90 != null)
                     {
                         string attemptKey = GetNodeInternalFirstSecondaryAttemptKey(firstFace, cand.secFace);
@@ -249,9 +264,43 @@ static int ProcessBendNode(
                     BendDimLogVerbose(
                         $"三级面配对尝试：本节点外一级 {firstFace.GetArea() * 1000000:F2} mm^2 ↔ 三级面 {cand.secFace.GetArea() * 1000000:F2} mm^2, 面距 = {cand.dist * 1000:F2} mm（BREP 分解）");
 
-                    double annExpectedDistM = GetNodeInternalBrepGateDistM(firstFace, cand.secFace, cand.dist);
+                    double annExpectedDistM = bend90Node
+                        ? GetNodeInternalAnnotationDistM(firstFace, cand.secFace, cand.dist, axis)
+                        : GetNodeInternalBrepGateDistM(firstFace, cand.secFace, cand.dist);
+                    bool allowEdgeOnInView = bend90Node || BendNodeAllowsInnerArcCenterSketchDimensions(node);
+                    var edgeCandidates1 = CollectOuterFirstParallelFaceNonParallelEdges(
+                        node, firstFace, axis, swApp, view, allowEdgeOnInView,
+                        includeParallelSiblingOuterFirstFaces: bend90Node);
+                    var edgeCandidates2 = GetEdgesForDimension(
+                        cand.secFace, axis, cand.level, false, swApp, view, allowEdgeOnInView);
+                    LogExcludedSharedEdgesBetweenFaces(
+                        swApp, view, firstFace, cand.secFace, edgeCandidates1, edgeCandidates2);
+                    bool parallelOk =
+                        ArePlanesParallelWithinTolerance(firstFace, cand.secFace, ParallelPlaneToleranceDeg);
+                    bool bend90 = BendNodeIsAbout90Degrees(node);
+                    bool stepBandOpposite = IsCrossArcOppositeSecondarySource(node, firstFace, cand.sourceFirstFace) &&
+                        (parallelOk ? IsStepBandDistanceM(cand.dist) : true);
+
+                    // 约 90°：优先外一级⊥棱 SelectByRay（实测≈40 mm）；勿标 BREP 内一级面距≈37 mm
+                    if (bend90 && stepBandOpposite &&
+                        TryAddHiddenEdgesMidpointsPointToPointDimension(
+                            swApp, swModel, view, firstFace, edgeCandidates1, cand.secFace, edgeCandidates2,
+                            annExpectedDistM, ref textStaggerM, out var outerPerpRayFail,
+                            skipGlobalMeasureDedup: true, bendAxis: axis, allowParallelPlaneFallback: false,
+                            logTag: "一级—二级·外一级⊥棱中点SelectByRay"))
+                    {
+                        dimensionedPairs.Add(cand.pairKey);
+                        dimensionCount++;
+                        placed = true;
+                        nodeSecondaryPlaced90?.Add($"{GetFaceAreaMm2(cand.secFace):F0}");
+                        Console.WriteLine(
+                            $"三级面配对成功：外一级⊥棱中点 SelectByRay（面距 {cand.dist * 1000:F2} mm）");
+                        AddReason(reasonStats, "三级面_配对成功_外一级⊥棱SelectByRay", nodeCtx);
+                        break;
+                    }
+
                     bool propagatedLineLineTried = false;
-                    if (bend90Node &&
+                    if (bend90Node && parallelOk &&
                         IsNodeInternalPropagatedStepCandidate(
                             node, firstFace, cand.secFace, cand.sourceFirstFace, secondaryFaces))
                     {
@@ -268,6 +317,7 @@ static int ProcessBendNode(
                             dimensionedPairs.Add(cand.pairKey);
                             dimensionCount++;
                             placed = true;
+                            nodeSecondaryPlaced90?.Add($"{GetFaceAreaMm2(cand.secFace):F0}");
                             Console.WriteLine(
                                 $"一级—二级配对成功：草图线—线（传播台阶面 {FormatOuterFirstFaceAreaMm2(cand.secFace)} mm²）");
                             AddReason(reasonStats, "一级—二级_配对成功_草图线线", nodeCtx);
@@ -280,24 +330,10 @@ static int ProcessBendNode(
 
                     // 标注 - 一级面 + 匹配二级面；仅用各面上非公共棱（交界棱与面距无关，易误拾取）
                     // 约 90° 节点内一级—二级：须保留视图中边线化的短台阶棱（如 1.8mm），否则二级「可见：无」只能走易错的 SelectByRay。
-                    bool allowEdgeOnInView = bend90Node || BendNodeAllowsInnerArcCenterSketchDimensions(node);
-                    var edgeCandidates1 = CollectOuterFirstParallelFaceNonParallelEdges(
-                        node, firstFace, axis, swApp, view, allowEdgeOnInView,
-                        includeParallelSiblingOuterFirstFaces: bend90Node);
-                    var edgeCandidates2 = GetEdgesForDimension(
-                        cand.secFace, axis, cand.level, false, swApp, view, allowEdgeOnInView);
-                    PruneEdgesOnInnerArcFirstLevelFaces(node, cand.secFace, edgeCandidates2);
-                    LogExcludedSharedEdgesBetweenFaces(
-                        swApp, view, firstFace, cand.secFace, edgeCandidates1, edgeCandidates2);
-                    bool parallelOk =
-                        ArePlanesParallelWithinTolerance(firstFace, cand.secFace, ParallelPlaneToleranceDeg);
-                    bool bend90 = BendNodeIsAbout90Degrees(node);
-                    bool stepBandOpposite = IsCrossArcOppositeSecondarySource(firstFace, cand.sourceFirstFace) &&
-                        (parallelOk ? IsStepBandDistanceM(cand.dist) : true);
                     bool useParallelPointDimPath = parallelOk || (bend90 && stepBandOpposite);
 
                     string? planePtEarlyFail = null;
-                    if (bend90 && useParallelPointDimPath && !propagatedLineLineTried &&
+                    if (bend90 && parallelOk && useParallelPointDimPath && !propagatedLineLineTried &&
                         TryAdd90NodeInternalFirstSecondaryParallelDimension(
                             swApp, swModel, view, firstFace, cand.secFace, cand.dist, node.Axis,
                             ref textStaggerM, out planePtEarlyFail, nodeInternalLineLineCtx, cand.sourceFirstFace))
@@ -305,13 +341,14 @@ static int ProcessBendNode(
                         dimensionedPairs.Add(cand.pairKey);
                         dimensionCount++;
                         placed = true;
+                        nodeSecondaryPlaced90?.Add($"{GetFaceAreaMm2(cand.secFace):F0}");
                         Console.WriteLine(
                             $"一级—二级配对成功：草图线—线（面距 {cand.dist * 1000:F2} mm 仅作候选排序）");
                         AddReason(reasonStats, "一级—二级_配对成功_草图线线", nodeCtx);
                         break;
                     }
 
-                    if (bend90 && useParallelPointDimPath && !propagatedLineLineTried &&
+                    if (bend90 && parallelOk && useParallelPointDimPath && !propagatedLineLineTried &&
                         !string.IsNullOrEmpty(planePtEarlyFail))
                         lastBlockReason = planePtEarlyFail;
 
@@ -346,89 +383,56 @@ static int ProcessBendNode(
                             continue;
                         }
 
-                        string? stepNonParFail = null;
-                        if (bend90 && stepBandOpposite &&
-                            TryAdd90NodeInternalFirstSecondaryParallelDimension(
-                                swApp, swModel, view, firstFace, cand.secFace, cand.dist, node.Axis,
-                                ref textStaggerM, out stepNonParFail, nodeInternalLineLineCtx, cand.sourceFirstFace))
+                        if (!bend90)
                         {
-                            dimensionedPairs.Add(cand.pairKey);
-                            dimensionCount++;
-                            placed = true;
+                            lastBlockReason = "一级二级不平行_跳过边边直接标注";
                             Console.WriteLine(
-                                $"一级—二级配对成功：台阶带非平行面点—点（面距 {cand.dist * 1000:F2} mm）");
-                            AddReason(reasonStats, "一级—二级_配对成功_台阶非平行面点", nodeCtx);
-                            break;
-                        }
+                                "两面不平行：一级—二级跳过边—边（非90°优先两面代表点画点，再试内弧—非边线棱）");
 
-                        if (bend90)
-                        {
-                            lastBlockReason = stepNonParFail ?? "折弯角约90°一级二级不平行跳过";
-                            AddReason(reasonStats, "节点内_90度_一级二级不平行跳过", nodeCtx);
+                            if (TryFirstSecondaryFacePointDimensionWithAttemptDedupe(
+                                    swApp, swModel, view, firstFace, cand.secFace, cand.pairKey, cand.dist,
+                                    ref textStaggerM, dimensionedPairs, out var facePtFail))
+                            {
+                                dimensionCount++;
+                                placed = true;
+                                Console.WriteLine("节点内配对成功：已用两面代表点画点标注（非90°·两面不平行）");
+                                AddReason(reasonStats, "节点内_配对成功_面点画点", nodeCtx);
+                                break;
+                            }
+
+                            if (TryNodeInnerFirstSecondaryInnerArcPointDimension(
+                                    swApp, swModel, view, node, nodeIndex, firstFace, cand,
+                                    edgeCandidates2, xformData, ref textStaggerM, dimensionedPairs,
+                                    firstLevelFaces, secondaryFaces, out var ptFailReason))
+                            {
+                                dimensionCount++;
+                                placed = true;
+                                Console.WriteLine(
+                                    "节点内配对成功：面点画点失败后已用内弧中心与非边线二级棱标注（非90°）");
+                                AddReason(reasonStats, "节点内_配对成功_内弧中心二级边", nodeCtx);
+                                break;
+                            }
+
+                            Console.WriteLine($"两面不平行，面点/内弧标注均未成功：{facePtFail ?? ptFailReason}");
+                            lastBlockReason = facePtFail ?? ptFailReason;
+                            if (ptFailReason == "内弧点二级本命令已尝试过")
+                                AddReason(reasonStats, "节点内_跳过内弧点二级已尝试", nodeCtx);
+                            else if (ptFailReason == "二级面候选边在视图中均不可见" || ptFailReason == "二级无非边线棱可配内弧点")
+                                AddReason(reasonStats, "节点内_不平行_二级边不可见", nodeCtx);
+                            else if (ptFailReason == "内弧中点二级已标注")
+                                AddReason(reasonStats, "节点内_跳过内弧中点二级已标注", nodeCtx);
+                            else if (ptFailReason == "镜像侧已边边一级二级跳过内弧对侧二级")
+                                AddReason(reasonStats, "节点内_跳过镜像内弧对侧已边边一级二级", nodeCtx);
+                            else
+                                AddReason(reasonStats, $"节点内_不平行_面点或内弧失败({lastBlockReason})", nodeCtx);
                             continue;
                         }
 
-                        lastBlockReason = "一级二级不平行_跳过边边直接标注";
-                        Console.WriteLine(
-                            "两面不平行：一级—二级跳过边—边（非90°优先两面代表点画点，再试内弧—非边线棱）");
-
-                        if (TryFirstSecondaryFacePointDimensionWithAttemptDedupe(
-                                swApp, swModel, view, firstFace, cand.secFace, cand.pairKey, cand.dist,
-                                ref textStaggerM, dimensionedPairs, out var facePtFail))
-                        {
-                            dimensionCount++;
-                            placed = true;
-                            Console.WriteLine("节点内配对成功：已用两面代表点画点标注（非90°·两面不平行）");
-                            AddReason(reasonStats, "节点内_配对成功_面点画点", nodeCtx);
-                            break;
-                        }
-
-                        if (TryNodeInnerFirstSecondaryInnerArcPointDimension(
-                                swApp, swModel, view, node, nodeIndex, firstFace, cand,
-                                edgeCandidates2, xformData, ref textStaggerM, dimensionedPairs,
-                                firstLevelFaces, secondaryFaces, out var ptFailReason))
-                        {
-                            dimensionCount++;
-                            placed = true;
-                            Console.WriteLine(
-                                "节点内配对成功：面点画点失败后已用内弧中心与非边线二级棱标注（非90°）");
-                            AddReason(reasonStats, "节点内_配对成功_内弧中心二级边", nodeCtx);
-                            break;
-                        }
-
-                        Console.WriteLine($"两面不平行，面点/内弧标注均未成功：{facePtFail ?? ptFailReason}");
-                        lastBlockReason = facePtFail ?? ptFailReason;
-                        if (ptFailReason == "内弧点二级本命令已尝试过")
-                            AddReason(reasonStats, "节点内_跳过内弧点二级已尝试", nodeCtx);
-                        else if (ptFailReason == "二级面候选边在视图中均不可见" || ptFailReason == "二级无非边线棱可配内弧点")
-                            AddReason(reasonStats, "节点内_不平行_二级边不可见", nodeCtx);
-                        else if (ptFailReason == "内弧中点二级已标注")
-                            AddReason(reasonStats, "节点内_跳过内弧中点二级已标注", nodeCtx);
-                        else if (ptFailReason == "镜像侧已边边一级二级跳过内弧对侧二级")
-                            AddReason(reasonStats, "节点内_跳过镜像内弧对侧已边边一级二级", nodeCtx);
-                        else
-                            AddReason(reasonStats, $"节点内_不平行_面点或内弧失败({lastBlockReason})", nodeCtx);
-                        continue;
+                        // 约 90° 且 stepBandOpposite：外一级⊥棱已在上方试过，继续边—边 / 线—线
                     }
 
                     string? edgeFailPar = null;
                     bool usedSketchFallback = false;
-                    if (bend90 && parallelOk &&
-                        TryAddHiddenEdgesMidpointsPointToPointDimension(
-                            swApp, swModel, view, firstFace, edgeCandidates1, cand.secFace, edgeCandidates2,
-                            annExpectedDistM, ref textStaggerM, out edgeFailPar, skipGlobalMeasureDedup: true,
-                            bendAxis: axis, allowParallelPlaneFallback: false,
-                            logTag: "一级—二级·外一级⊥棱中点SelectByRay"))
-                    {
-                        dimensionedPairs.Add(cand.pairKey);
-                        dimensionCount++;
-                        placed = true;
-                        Console.WriteLine(
-                            $"三级面配对成功：外一级⊥棱中点 SelectByRay（面距 {cand.dist * 1000:F2} mm）");
-                        AddReason(reasonStats, "三级面_配对成功_外一级⊥棱SelectByRay", nodeCtx);
-                        break;
-                    }
-
                     if (!TryAddEdgeEdgeDrawingDimensionBetweenFaces(
                             swApp, swModel, view, firstFace, cand.secFace,
                             edgeCandidates1, edgeCandidates2, ref textStaggerM, out edgeFailPar,
@@ -445,7 +449,7 @@ static int ProcessBendNode(
 
                         string? arcPtFail = null;
                         string? facePtFbFail = null;
-                        if (bend90 &&
+                        if (!bend90 &&
                             TryAdd90NodeInternalFirstSecondaryParallelDimension(
                                 swApp, swModel, view, firstFace, cand.secFace, cand.dist, node.Axis,
                                 ref textStaggerM, out facePtFbFail, nodeInternalLineLineCtx, cand.sourceFirstFace))
@@ -511,6 +515,7 @@ static int ProcessBendNode(
                     dimensionedPairs.Add(cand.pairKey);
                     dimensionCount++;
                     placed = true;
+                    nodeSecondaryPlaced90?.Add($"{GetFaceAreaMm2(cand.secFace):F0}");
                     if (usedSketchFallback)
                     {
                         Console.WriteLine($"三级面配对成功：已用棱中点 SelectByRay 创建尺寸");
@@ -576,7 +581,7 @@ static int ProcessBendNode(
 
             foreach (var outer in node.OuterFirstLevelFaces)
             {
-                if (outer == null || !((Surface)outer.GetSurface()).IsPlane())
+                if (!IsNodeInternalOuterFirstHostFace(node, nodeIndex, outer))
                     continue;
 
                 foreach (var item in secondaries)
@@ -621,7 +626,7 @@ static int ProcessBendNode(
                 return 0;
 
             ctx.OuterFirstFace = bestOuter;
-            ctx.ExpectedFaceDistM = bestStepM;
+            ctx.ExpectedFaceDistM = GetNodeInternalAnnotationDistM(bestOuter, bestSec, bestStepM, axis);
             if (!TryAddCrossFaceSketchLineLineDimension(
                     swApp, swModel, view, bestOuter, bestSec, axis, ref textStaggerM,
                     out var fail, skipGlobalMeasureDedup: true, logTag: "一级—二级·草图线—线",
@@ -1462,7 +1467,11 @@ static int ProcessBendNode(
             if (nodeInternalCtx != null)
             {
                 nodeInternalCtx.OuterFirstFace = firstFace;
-                double gate = GetNodeInternalBrepGateDistM(firstFace, secFace, candDistM);
+                var bendNode = nodeInternalCtx.Node;
+                double gate = bendNode != null && bendAxis != null
+                    ? GetNodeInternalAnnotationDistM(
+                        firstFace, secFace, candDistM, bendAxis)
+                    : GetNodeInternalBrepGateDistM(firstFace, secFace, candDistM);
                 nodeInternalCtx.ExpectedFaceDistM = gate > 1e-6 ? gate : double.NaN;
             }
             return TryAddCrossFaceSketchLineLineDimension(
@@ -1637,7 +1646,7 @@ static int ProcessBendNode(
                         node, outerFirst, item.sourceFirstFace, item.face, item.bridgeArcFace);
                     if (tertiaryFace == null || !((Surface)tertiaryFace.GetSurface()).IsPlane())
                         continue;
-                    if (!IsCrossArcOppositeSecondarySource(outerFirst, item.sourceFirstFace))
+                    if (!IsCrossArcOppositeSecondarySource(node, outerFirst, item.sourceFirstFace))
                         continue;
                     if (IsSameFace(tertiaryFace, outerFirst) || FacesIntersect(tertiaryFace, outerFirst))
                         continue;

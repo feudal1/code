@@ -271,11 +271,30 @@ namespace SolidWorksAddinStudy.Loader
                 _loadedCorePath = corePath;
                 _loadedCoreDirectory = coreDirectory;
 
-                // LoadFrom / Load(byte[]) 在同 AppDomain 会按 identity 复用首次加载的程序集；Debug 须 1.0.0.* 递增 Revision。
+                // LoadFrom 保留 Location 供路径校验；同 identity 仍可能被 AppDomain 复用，须比对实际加载路径。
                 AssemblyName diskName = AssemblyName.GetAssemblyName(corePath);
-                byte[] assemblyBytes = File.ReadAllBytes(corePath);
-                _coreAssembly = Assembly.Load(assemblyBytes);
+                _coreAssembly = Assembly.LoadFrom(corePath);
                 AssemblyName loadedName = _coreAssembly.GetName();
+                string loadedPath = _coreAssembly.Location ?? "";
+                if (!string.IsNullOrWhiteSpace(loadedPath) &&
+                    !string.Equals(
+                        Path.GetFullPath(loadedPath),
+                        Path.GetFullPath(corePath),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    message =
+                        $"热重载未生效：AppDomain 仍使用旧副本{Environment.NewLine}" +
+                        $"  已加载: {loadedPath}{Environment.NewLine}" +
+                        $"  期望:   {corePath}{Environment.NewLine}" +
+                        "请完全退出 SolidWorks 后重新打开。";
+                    _coreAddin = null;
+                    _coreAssembly = null;
+                    _loadedCorePath = null;
+                    _loadedCoreDirectory = null;
+                    _connected = false;
+                    return false;
+                }
+
                 if (!AssemblyVersionEquals(loadedName.Version, diskName.Version))
                 {
                     message =

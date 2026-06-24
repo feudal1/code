@@ -2027,6 +2027,18 @@ namespace tools
                 faceA, bendAxis, nodeInternalCtx?.BendCenter, interNode: false);
             var linesB = CollectFaceLineEdgesForPairing(
                 faceB, bendAxis, nodeInternalCtx?.BendCenter, interNode: false);
+            if (nodeInternalCtx?.Node != null)
+            {
+                var bendNode = nodeInternalCtx.Node;
+                linesA = linesA
+                    .Where(l => l.Edge == null ||
+                                !ShouldExcludeInnerArcEdgeFromHostFace(bendNode, faceA, l.Edge))
+                    .ToList();
+                linesB = linesB
+                    .Where(l => l.Edge == null ||
+                                !ShouldExcludeInnerArcEdgeFromHostFace(bendNode, faceB, l.Edge))
+                    .ToList();
+            }
             LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB);
 
             if (linesA.Count == 0 && linesB.Count == 0)
@@ -2160,16 +2172,17 @@ namespace tools
             var edgesA = linesA.Where(l => l.Edge != null).Select(l => l.Edge).Distinct().ToList();
             var edgesB = linesB.Where(l => l.Edge != null).Select(l => l.Edge).Distinct().ToList();
 
-            if (TryAddParallelPlanePointToPointByEdgeMidpointSelectByRay(
-                    swApp, swModel, view, faceA, faceB, expectedFaceDistM, bendAxis, ref textStaggerM,
-                    out failReason, logTag + "·⊥棱SelectByRay", skipGlobalMeasureDedup))
-                return true;
-
+            // 优先外一级⊥棱中点（如实测 40 mm）；BREP 内一级面距（≈37 mm）的 ParallelPlane 拾取易误标
             if (edgesA.Count > 0 && edgesB.Count > 0 &&
                 TryAddHiddenEdgesMidpointsPointToPointDimension(
                     swApp, swModel, view, faceA, edgesA, faceB, edgesB, expectedFaceDistM,
                     ref textStaggerM, out failReason, skipGlobalMeasureDedup, bendAxis,
                     allowParallelPlaneFallback: true, logTag: logTag + "·棱中点SelectByRay"))
+                return true;
+
+            if (TryAddParallelPlanePointToPointByEdgeMidpointSelectByRay(
+                    swApp, swModel, view, faceA, faceB, expectedFaceDistM, bendAxis, ref textStaggerM,
+                    out failReason, logTag + "·⊥棱SelectByRay", skipGlobalMeasureDedup))
                 return true;
 
             return false;
