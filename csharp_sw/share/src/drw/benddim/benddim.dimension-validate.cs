@@ -384,10 +384,20 @@ namespace tools
         }
 
         /// <summary>BREP Pick 离谱但实测处于台阶带：信任 SW 实测（如约 50 mm 台阶）。</summary>
-        static bool BendDimTrustMeasuredStepOverUnreliableBrep(double brepDistM, double measuredM)
+        static bool BendDimTrustMeasuredStepOverUnreliableBrep(
+            double brepDistM,
+            double measuredM,
+            double anchorSepM = 0)
         {
             if (brepDistM <= 1e-5 || !IsStepBandDistanceM(measuredM))
                 return false;
+
+            // 锚点/棱中点与 BREP 一致但 SW 实测离谱：勿信实测（边—边误选长棱可标出 ~1570 mm）
+            if (anchorSepM > 1e-5 &&
+                IsDimensionValuePlausible(anchorSepM, brepDistM, out _) &&
+                !IsDimensionValuePlausible(measuredM, anchorSepM, out _))
+                return false;
+
             double slack = GetDimensionMatchSlackM(Math.Max(brepDistM, measuredM));
             return Math.Abs(brepDistM - measuredM) > slack;
         }
@@ -728,7 +738,7 @@ namespace tools
                 // 有明确期望面距时，必须匹配期望；勿因锚点距与测量同为板厚 1.8mm 而误保留
                 if (expectedDistM > 1e-5 && !okExpected &&
                     (BendDimTrustAnchorOverUnreliableBrepFaceDistance(expectedDistM, anchorSeparationM, measuredM) ||
-                     BendDimTrustMeasuredStepOverUnreliableBrep(expectedDistM, measuredM)))
+                     BendDimTrustMeasuredStepOverUnreliableBrep(expectedDistM, measuredM, anchorSeparationM)))
                 {
                     okExpected = true;
                     Console.WriteLine(

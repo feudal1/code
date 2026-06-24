@@ -1971,6 +1971,14 @@ static int ProcessBendNode(
 
                         var areaA = candidate.faceA.GetArea() * 1000000;
                         var areaB = candidate.faceB.GetArea() * 1000000;
+
+                        if (IsFacePairUsedInInterNodeMeasure(candidate.faceA, candidate.faceB))
+                        {
+                            lastInterFail = "同面积对已在节点间标注";
+                            AddReason(reasonStats, "节点间_跳过_同面积对已标", edgeCtx);
+                            continue;
+                        }
+
                         GetParallelPlaneDistanceBreakdownM(
                             candidate.faceA, candidate.faceB, axisA,
                             out var dp, out var da, out var di, out var dv, out var dk, out _, out _);
