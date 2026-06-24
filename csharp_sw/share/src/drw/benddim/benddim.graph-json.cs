@@ -113,11 +113,25 @@ namespace tools
                 return false;
             foreach (var inner in node.InnerFirstLevelFaces)
             {
+                if (inner == null || IsOuterCylinderFirstLevelFace(node, inner))
+                    continue;
                 if (EdgeIsAdjacentToFace(edge, inner))
                     return true;
             }
 
             return false;
+        }
+
+        /// <summary>剔除贴内弧一级、且不属于 host 外一级轮廓侧的棱（保留二级面外棱 y=30 等）。</summary>
+        static bool ShouldExcludeInnerArcEdgeFromHostFace(BendNode node, Face hostFace, Edge edge)
+        {
+            if (node == null || hostFace == null || edge == null)
+                return false;
+            if (IsOuterCylinderFirstLevelFace(node, hostFace))
+                return false;
+            if (!EdgeIsOnInnerArcFirstLevelFace(node, edge))
+                return false;
+            return EdgeIsAdjacentToFace(edge, hostFace);
         }
 
         static int PruneEdgesOnInnerArcFirstLevelFaces(BendNode node, Face hostFace, List<Edge> edges)

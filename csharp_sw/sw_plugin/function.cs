@@ -3196,6 +3196,28 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
+            // SW 命令回调可能仍落在旧 core；与右键 ExecuteRegisteredMethod 一致，先热重载并转发到活动 core。
+            if (PluginHotReload.TryReloadIfStaleHost(this, out _, out string reloadMsg, out bool reloadOk))
+            {
+                if (!reloadOk)
+                {
+                    swApp.SendMsgToUser(reloadMsg);
+                    return;
+                }
+
+                if (PluginHotReload.TryExecuteCommandOnActiveCore("标折弯尺寸", out string? forwardErr) ||
+                    PluginHotReload.TryExecuteCommandOnActiveCore("dimension_bends", out forwardErr))
+                {
+                    return;
+                }
+
+                swApp.SendMsgToUser(
+                    "插件已热重载，但当前菜单仍指向旧 core。\n请再点一次「标折弯尺寸」。" +
+                    (string.IsNullOrWhiteSpace(forwardErr) ? "" : "\n" + forwardErr) +
+                    (string.IsNullOrWhiteSpace(reloadMsg) ? "" : "\n" + reloadMsg));
+                return;
+            }
+
             ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
             
             if (swModel == null)

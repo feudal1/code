@@ -222,6 +222,7 @@ namespace tools
 
         sealed class BendDimNodeInternalLineLineContext
         {
+            public BendNode? Node;
             public int NodeIndex;
             public Face? OuterFirstFace;
             public double[]? BendCenter;

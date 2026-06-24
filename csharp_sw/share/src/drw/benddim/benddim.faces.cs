@@ -25,6 +25,38 @@ namespace tools
             return false;
         }
 
+        /// <summary>节点内一级—二级宿主：外圆柱扫出的一级平面（外一级）；内圆弧扫出的内弧一级不参与。</summary>
+        static bool IsNodeInternalOuterFirstHostFace(BendNode node, int nodeIndex, Face? face)
+        {
+            if (face == null || !IsOuterCylinderFirstLevelFace(node, face))
+                return false;
+            if (!((Surface)face.GetSurface()).IsPlane())
+                return false;
+            // 外圆柱一级列表为权威；勿因面积分组误入 InnerFirstLevelFaces 而排除（边线折弯3：2501 外一级）
+            return true;
+        }
+
+        static List<Face> GetNodeInternalOuterFirstHostFaces(
+            BendNode node,
+            int nodeIndex,
+            IEnumerable<Face>? firstLevelFaces)
+        {
+            var hosts = new List<Face>();
+            if (firstLevelFaces == null)
+                return hosts;
+
+            foreach (var f in firstLevelFaces)
+            {
+                if (!IsNodeInternalOuterFirstHostFace(node, nodeIndex, f))
+                    continue;
+                if (hosts.Any(x => IsSameFace(x, f) || FacesAreGeometricallySamePlane(x, f)))
+                    continue;
+                hosts.Add(f);
+            }
+
+            return hosts;
+        }
+
         /// <summary>外圆柱一级引出的二级面：须为平面，且不得与本节点任一一级面共面（跨弧传播到的邻接大面实为一级面/节点间面）。</summary>
         static bool IsSamePlaneAsAnyFirstLevel(BendNode node, Face face)
         {
@@ -216,8 +248,24 @@ namespace tools
             double tol = Math.Max(aa, bb) * 1e-5;
             return Math.Abs(aa - bb) <= tol;
         }
-        static bool IsCrossArcOppositeSecondarySource(Face outerFirst, Face sourceFirst) =>
-            sourceFirst != null && !IsSameFirstLevelFace(outerFirst, sourceFirst);
+        /// <summary>
+        /// 当前外一级与二级传播来源是否属折弯「另一侧」（不同一级面即可；同面积外/内弧勿混判）。
+        /// </summary>
+        static bool IsCrossArcOppositeSecondarySource(BendNode node, Face outerFirst, Face sourceFirst)
+        {
+            if (sourceFirst == null || outerFirst == null)
+                return false;
+            if (IsSameFirstLevelFace(outerFirst, sourceFirst))
+                return false;
+
+            // 90°：纯内弧一级作来源才排除；外圆柱一级（即便也入 Inner 列表）仍可与另一外一级配二级
+            if (node != null && BendNodeIsAbout90Degrees(node) &&
+                IsInnerArcFirstLevelFace(node, sourceFirst) &&
+                !IsOuterCylinderFirstLevelFace(node, sourceFirst))
+                return false;
+
+            return true;
+        }
 
         /// <summary>解析三级面时，在传播台阶平面上找到对应 secondary 项（拓扑，非面积/面距阈值）。</summary>
         static bool TryGetSecondaryPropagationForResolvedFace(
@@ -266,7 +314,7 @@ namespace tools
             Face propagatedPlane,
             Face? bridgeArcFace)
         {
-            if (!IsCrossArcOppositeSecondarySource(outerFirst, sourceFirstFace))
+            if (!IsCrossArcOppositeSecondarySource(node, outerFirst, sourceFirstFace))
                 return false;
 
             var resolved = ResolveCrossArcTertiaryFace(
@@ -353,7 +401,7 @@ namespace tools
                     continue;
                 if (!ArePlanesParallelWithinTolerance(outerFirstFace, f, ParallelPlaneToleranceDeg))
                     continue;
-                if (!IsCrossArcOppositeSecondarySource(outerFirstFace, f))
+                if (!IsCrossArcOppositeSecondarySource(node, outerFirstFace, f))
                     continue;
 
                 double dMm = FaceToFaceDistance(outerFirstFace, f, node.Axis, innerFirstToSecond: true) * 1000;
@@ -689,7 +737,7 @@ namespace tools
                 if (!((Surface)tertiaryFace.GetSurface()).IsPlane())
                     continue;
                 bool par = ArePlanesParallelWithinTolerance(firstFace, tertiaryFace, ParallelPlaneToleranceDeg);
-                bool opp = IsCrossArcOppositeSecondarySource(firstFace, item.sourceFirstFace);
+                bool opp = IsCrossArcOppositeSecondarySource(node, firstFace, item.sourceFirstFace);
                 string src = IsOuterCylinderFirstLevelFace(node, item.sourceFirstFace) ? "外" : "内";
                 string arc = item.bridgeArcFace == null
                     ? "无圆弧"
@@ -777,7 +825,7 @@ namespace tools
 
             diagScanned++;
 
-            if (requireOppositeArcSource && !IsCrossArcOppositeSecondarySource(firstFace, sourceFirstFace))
+            if (requireOppositeArcSource && !IsCrossArcOppositeSecondarySource(node, firstFace, sourceFirstFace))
             {
                 diagSameSide++;
                 return false;
@@ -1240,7 +1288,7 @@ namespace tools
                 {
                     if (f.GetArea() >= areaCeiling)
                         continue;
-                    TryAdd(f, skipOuterListCheck: true);
+                    TryAdd(f, skipOuterListCheck: false);
                 }
 
                 if (list.Count >= 2)
@@ -1260,7 +1308,7 @@ namespace tools
                         continue;
                     list.Clear();
                     foreach (var f in faces)
-                        TryAdd(f, skipOuterListCheck: true);
+                        TryAdd(f, skipOuterListCheck: false);
                     if (list.Count >= 2)
                         return list;
                 }
@@ -1278,7 +1326,7 @@ namespace tools
                 {
                     if (f.GetArea() >= areaCeiling)
                         continue;
-                    TryAdd(f, skipOuterListCheck: true);
+                    TryAdd(f, skipOuterListCheck: false);
                 }
             }
 
@@ -1291,6 +1339,8 @@ namespace tools
             List<BendEdge>? graphEdges = null)
         {
             if (node?.InnerFirstLevelFaces == null || firstLevelFace == null)
+                return false;
+            if (IsOuterCylinderFirstLevelFace(node, firstLevelFace))
                 return false;
 
             bool listed = false;

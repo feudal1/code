@@ -657,6 +657,14 @@ static bool FeatureDefinesOneBendData(Feature feat)
             return false;
         }
 
+        static bool IsOuterFirstFaceReservedInInterNode(
+            int nodeIndex,
+            Face? face,
+            List<BendDimInterNodeFaceReservation>? reservations) =>
+            face != null &&
+            reservations != null &&
+            TryGetInterNodeReservationForFace(reservations, nodeIndex, face, out _);
+
         /// <summary>节点间已标外一级：本节点内一级—二级面距≤节点间面距则跳过，更大则保留。</summary>
         static bool ShouldSkipNodeInternalShorterThanInterNodeReservation(
             int nodeIndex,

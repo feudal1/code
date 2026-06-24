@@ -188,11 +188,6 @@ namespace tools
             Console.WriteLine("[benddim] 热重载: " + message);
             for (int attempt = 0; attempt < 20; attempt++)
             {
-                if (!IsRunningStaleCoreSlot(out _))
-                {
-                    return true;
-                }
-
                 if (TryForwardBendDimToActiveCore(swApp, swModel, debugView, out string forwardMsg))
                 {
                     Console.WriteLine("[benddim] 已转发到新 core 执行: " + forwardMsg);
@@ -229,10 +224,17 @@ namespace tools
             message = "";
             try
             {
+                var executingAsm = typeof(benddim).Assembly;
                 var swPluginAsm = FindSwPluginAssemblyWithActiveHost();
                 if (swPluginAsm == null)
                 {
                     message = "未找到已连接的新 core 实例";
+                    return false;
+                }
+
+                if (ReferenceEquals(swPluginAsm, executingAsm) && IsRunningStaleCoreSlot(out _))
+                {
+                    message = "转发目标与当前相同，仍为旧 core slot";
                     return false;
                 }
 
@@ -392,15 +394,61 @@ namespace tools
             return null;
         }
 
+        /// <summary>当前 benddim 所在程序集的 slot 目录（勿用制品/active 目录，避免旧 core 误判为已是最新）。</summary>
+        static bool TryGetBendDimExecutingSlotDirectory(out string slotDirectory)
+        {
+            slotDirectory = "";
+            var executingAsm = typeof(benddim).Assembly;
+            string? loc = executingAsm.Location;
+            if (!string.IsNullOrWhiteSpace(loc))
+            {
+                string? dir = Path.GetDirectoryName(loc);
+                if (!string.IsNullOrWhiteSpace(dir))
+                {
+                    slotDirectory = dir;
+                    return true;
+                }
+            }
+
+            try
+            {
+                var hotReloadType = executingAsm.GetType(
+                    "SolidWorksAddinStudy.Services.PluginHotReload",
+                    throwOnError: false);
+                var tryGetSlot = hotReloadType?.GetMethod(
+                    "TryGetCoreSlot",
+                    BindingFlags.Public | BindingFlags.Static);
+                if (tryGetSlot != null)
+                {
+                    object?[] args = { executingAsm, null };
+                    if (tryGetSlot.Invoke(null, args) is true &&
+                        args[1] is string registered &&
+                        !string.IsNullOrWhiteSpace(registered))
+                    {
+                        slotDirectory = registered;
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return false;
+        }
+
         /// <summary>
-        /// 热重载后 SW 右键菜单/COM 回调可能仍落在旧 core slot；对比 core/active.txt 与当前运行目录。
+        /// 热重载后 SW 右键菜单/COM 回调可能仍落在旧 core slot；对比 core/active.txt 与<strong>当前执行程序集</strong>所在 slot。
         /// </summary>
         static bool IsRunningStaleCoreSlot(out string detail)
         {
             detail = "";
-            string pluginDir = GetBendDimPluginDirectory();
-            if (string.IsNullOrWhiteSpace(pluginDir))
+            if (!TryGetBendDimExecutingSlotDirectory(out string pluginDir) ||
+                string.IsNullOrWhiteSpace(pluginDir))
+            {
                 return false;
+            }
 
             string? coreRoot = Path.GetDirectoryName(pluginDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             if (string.IsNullOrWhiteSpace(coreRoot))
