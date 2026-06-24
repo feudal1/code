@@ -3018,7 +3018,7 @@ namespace tools
 
             try
             {
-                string? pluginDir = Path.GetDirectoryName(typeof(asm2bom).Assembly.Location);
+                string? pluginDir = TryResolvePluginOutputDirectory();
                 if (string.IsNullOrEmpty(pluginDir))
                 {
                     return;
@@ -3441,26 +3441,198 @@ namespace tools
         public const string BomTableTemplateFileName = "bom-standard.sldbomtbt";
 
         /// <summary>
+        /// Loader 热重载后解析插件 core slot 目录（公开 API，供 DWG/模板/K 表等资源配置共用）。
+        /// </summary>
+        public static string? ResolvePluginOutputDirectory() => TryResolvePluginOutputDirectory();
+
+        /// <summary>
+        /// Loader 经 <c>Load(byte[])</c> 加载 core 时 <see cref="Assembly.Location"/> 为空，须回退
+        /// <c>PluginRootDirectory</c> / <c>InstanceSlotDirectory</c> / <c>PluginHotReload.TryGetCoreSlot</c>。
+        /// </summary>
+        private static string? TryResolvePluginOutputDirectory()
+        {
+            try
+            {
+                string? location = typeof(asm2bom).Assembly.Location;
+                if (!string.IsNullOrWhiteSpace(location))
+                {
+                    string? dir = Path.GetDirectoryName(location);
+                    if (!string.IsNullOrWhiteSpace(dir))
+                    {
+                        return dir;
+                    }
+                }
+
+                string? injected = TryGetInjectedPluginRootDirectory();
+                if (!string.IsNullOrWhiteSpace(injected))
+                {
+                    return injected;
+                }
+
+                if (!string.IsNullOrWhiteSpace(AppContext.BaseDirectory))
+                {
+                    return AppContext.BaseDirectory;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryResolvePluginOutputDirectory: {ex.Message}");
+            }
+
+            return null;
+        }
+
+        private static Assembly? FindSwPluginAssembly()
+        {
+            foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                try
+                {
+                    if (string.Equals(asm.GetName().Name, "sw_plugin", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return asm;
+                    }
+                }
+                catch
+                {
+                    // ignored
+                }
+            }
+
+            return null;
+        }
+
+        private static string? TryGetInjectedPluginRootDirectory()
+        {
+            try
+            {
+                Assembly? swPluginAsm = FindSwPluginAssembly();
+                if (swPluginAsm != null)
+                {
+                    Type? hotReloadType = swPluginAsm.GetType(
+                        "SolidWorksAddinStudy.Services.PluginHotReload",
+                        throwOnError: false);
+                    MethodInfo? tryGetSlot = hotReloadType?.GetMethod(
+                        "TryGetCoreSlot",
+                        BindingFlags.Public | BindingFlags.Static);
+                    if (tryGetSlot != null)
+                    {
+                        object?[] args = { swPluginAsm, null };
+                        if (tryGetSlot.Invoke(null, args) is true
+                            && args[1] is string registered
+                            && !string.IsNullOrWhiteSpace(registered))
+                        {
+                            return registered;
+                        }
+                    }
+
+                    Type? addinType = swPluginAsm.GetType("SolidWorksAddinStudy.AddinStudy", throwOnError: false);
+                    if (addinType != null)
+                    {
+                        PropertyInfo? currentProp = addinType.GetProperty(
+                            "Current",
+                            BindingFlags.Public | BindingFlags.Static);
+                        object? current = currentProp?.GetValue(null);
+                        if (current != null)
+                        {
+                            PropertyInfo? instanceProp = addinType.GetProperty(
+                                "InstanceSlotDirectory",
+                                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                            if (instanceProp?.GetValue(current) is string instanceSlot
+                                && !string.IsNullOrWhiteSpace(instanceSlot))
+                            {
+                                return instanceSlot;
+                            }
+                        }
+
+                        PropertyInfo? rootProp = addinType.GetProperty(
+                            "PluginRootDirectory",
+                            BindingFlags.Public | BindingFlags.Static);
+                        if (rootProp?.GetValue(null) is string root && !string.IsNullOrWhiteSpace(root))
+                        {
+                            return root;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetInjectedPluginRootDirectory: {ex.Message}");
+            }
+
+            return null;
+        }
+
+        /// <summary>
         /// 解析 BOM 表模板路径：优先插件/share 程序集所在输出目录（与 <c>my_a4.DRWDOT</c> 等同源，不用 SW 安装路径硬编码）。
         /// </summary>
         public static string? ResolveBomTableTemplatePath()
         {
-            string? dllDir = Path.GetDirectoryName(typeof(asm2bom).Assembly.Location);
-            if (string.IsNullOrWhiteSpace(dllDir))
-            {
-                dllDir = AppContext.BaseDirectory;
-            }
-
-            string path = Path.Combine(dllDir, BomTableTemplateFileName);
-            if (File.Exists(path))
+            string? path = ResolvePluginOutputFilePath(BomTableTemplateFileName);
+            if (path != null)
             {
                 Console.WriteLine($"BOM 模板（插件输出目录）: {path}");
+            }
+            else
+            {
+                Console.WriteLine("BOM 模板：无法解析插件输出目录或找不到 bom-standard.sldbomtbt（热重载后 Assembly.Location 可能为空）。");
+            }
+
+            return path;
+        }
+
+        /// <summary>
+        /// 解析工程图模板（如 <c>my_a4</c> / <c>space</c>）；Loader 热重载后须走 slot 目录，不能依赖 <see cref="Assembly.Location"/>。
+        /// </summary>
+        public static string? ResolveDrawingTemplatePath(string templateBaseName)
+        {
+            if (string.IsNullOrWhiteSpace(templateBaseName))
+            {
+                return null;
+            }
+
+            string? path = ResolvePluginOutputFilePath(templateBaseName + ".drwdot");
+            if (path != null)
+            {
+                Console.WriteLine($"工程图模板（插件输出目录）: {path}");
                 return path;
             }
 
-            Console.WriteLine($"BOM 模板未找到: {path}");
+            path = ResolvePluginOutputFilePath(templateBaseName + ".DRWDOT");
+            if (path != null)
+            {
+                Console.WriteLine($"工程图模板（插件输出目录）: {path}");
+                return path;
+            }
+
+            string? dllDir = TryResolvePluginOutputDirectory();
+            Console.WriteLine(
+                dllDir == null
+                    ? $"工程图模板未找到：{templateBaseName}.DRWDOT（无法解析插件输出目录）"
+                    : $"工程图模板未找到：{Path.Combine(dllDir, templateBaseName + ".DRWDOT")}");
             return null;
         }
+
+        /// <summary>在插件 core slot / 输出目录查找资源文件（DRWDOT、BOM 模板等）。</summary>
+        public static string? ResolvePluginOutputFilePath(string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                return null;
+            }
+
+            string? dllDir = TryResolvePluginOutputDirectory();
+            if (string.IsNullOrWhiteSpace(dllDir))
+            {
+                return null;
+            }
+
+            string path = Path.Combine(dllDir, fileName);
+            return File.Exists(path) ? path : null;
+        }
+
+        /// <summary>DXF/DWG 导出映射表（与 sw_plugin 同 core slot）。</summary>
+        public static string? ResolveDxfMappingFilePath() => ResolvePluginOutputFilePath("dwgmaping");
 
         private static Dictionary<string, Component2> BuildComponentMapForBomMatch(AssemblyDoc swAssembly)
         {

@@ -24,6 +24,9 @@ namespace SolidWorksAddinStudy
         /// <summary>当前 core slot 目录；Load(byte[]) 后 Assembly.Location 为空，由 Loader 注入。</summary>
         public static string? PluginRootDirectory { get; set; }
 
+        /// <summary>本实例 Connect 时的 slot 目录；热重载检测须用实例值，勿读 static PluginRootDirectory（新 core 会覆盖）。</summary>
+        internal string InstanceSlotDirectory { get; private set; } = "";
+
         /// <summary>当前已连接 core 实例（热重载后由新 slot 的 ConnectToSW 更新）。</summary>
         public static AddinStudy? Current { get; private set; }
 
@@ -149,6 +152,18 @@ namespace SolidWorksAddinStudy
             swApp = (SldWorks)ThisSW;
             addinCookieID = Cookie;
             Current = this;
+            string slotAtConnect = PluginRootDirectory ?? "";
+            if (string.IsNullOrWhiteSpace(slotAtConnect))
+            {
+                string? loc = typeof(AddinStudy).Assembly.Location;
+                if (!string.IsNullOrWhiteSpace(loc))
+                {
+                    slotAtConnect = Path.GetDirectoryName(loc) ?? "";
+                }
+            }
+
+            InstanceSlotDirectory = slotAtConnect;
+            PluginHotReload.RegisterCoreSlot(typeof(AddinStudy).Assembly, InstanceSlotDirectory);
             swApp.SetAddinCallbackInfo(0, this, addinCookieID);
 
             Debug.WriteLine("插件已加载...");
@@ -187,8 +202,14 @@ namespace SolidWorksAddinStudy
 
             return true;
         }
+        /// <summary>本实例实际运行的 slot 目录（依赖解析、stale 检测）。</summary>
         private static string? GetPluginDirectory()
         {
+            if (Current != null && !string.IsNullOrWhiteSpace(Current.InstanceSlotDirectory))
+            {
+                return Current.InstanceSlotDirectory;
+            }
+
             if (!string.IsNullOrWhiteSpace(PluginRootDirectory))
             {
                 return PluginRootDirectory;
@@ -203,10 +224,21 @@ namespace SolidWorksAddinStudy
             return null;
         }
 
-        /// <summary>获取当前 slot 中 sw_plugin.dll 的磁盘写入时间。</summary>
+        /// <summary>展示用目录：优先 core/active.txt 指向的最新 slot。</summary>
+        private static string? GetDisplayPluginDirectory()
+        {
+            if (PluginHotReload.TryGetActiveSlotDirectory(out string activeDir))
+            {
+                return activeDir;
+            }
+
+            return GetPluginDirectory();
+        }
+
+        /// <summary>获取 active slot 中 sw_plugin.dll 的磁盘写入时间（欢迎页标题）。</summary>
         private static DateTime GetBuildTime()
         {
-            string? pluginDir = GetPluginDirectory();
+            string? pluginDir = GetDisplayPluginDirectory();
             if (!string.IsNullOrEmpty(pluginDir))
             {
                 string dllPath = Path.Combine(pluginDir, "sw_plugin.dll");
@@ -229,10 +261,10 @@ namespace SolidWorksAddinStudy
         {
             try
         {
-              string? pluginDir = GetPluginDirectory();
+              string? pluginDir = GetDisplayPluginDirectory();
             if (string.IsNullOrEmpty(pluginDir))
             {
-                System.Windows.Forms.MessageBox.Show("无法解析插件目录（PluginRootDirectory / Assembly.Location 均为空）");
+                System.Windows.Forms.MessageBox.Show("无法解析插件目录（active slot / PluginRootDirectory / Assembly.Location 均为空）");
                 return;
             }
             string imagePath = Path.Combine(pluginDir, "welcome.png");

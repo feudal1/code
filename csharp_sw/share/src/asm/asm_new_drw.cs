@@ -44,12 +44,12 @@ namespace tools
                     return;
                 }
 
-                string? dllDir = Path.GetDirectoryName(typeof(New_drw).Assembly.Location);
-                if (string.IsNullOrEmpty(dllDir))
-                    dllDir = AppContext.BaseDirectory;
-                string templatePath = Path.Combine(dllDir, "my_a4.drwdot");
-                if (!File.Exists(templatePath))
-                    templatePath = Path.Combine(dllDir, "my_a4.DRWDOT");
+                string? templatePath = asm2bom.ResolveDrawingTemplatePath("my_a4");
+                if (string.IsNullOrWhiteSpace(templatePath))
+                {
+                    Console.WriteLine("错误：找不到工程图模板 my_a4.DRWDOT，请重新执行 reload-sw-plugin。");
+                    return;
+                }
 
                 swApp.NewDocument(templatePath, 0, 0, 0);
                 swModel = (ModelDoc2)swApp.ActiveDoc;

@@ -953,7 +953,9 @@ namespace tools
                 // ignored
             }
 
-            return Path.Combine(AppContext.BaseDirectory, "threadhol_dim_debug");
+            return Path.Combine(
+                asm2bom.ResolvePluginOutputDirectory() ?? AppContext.BaseDirectory,
+                "threadhol_dim_debug");
         }
     }
 }

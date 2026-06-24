@@ -28,26 +28,21 @@ namespace tools
                 return string.Empty;
             }
             Debug.WriteLine($"正在转换Drw为DWG。{fullpath}");
-            // 设置自定义映射文件
+            // 设置自定义映射文件（须从 core slot 解析，热重载后 Assembly.Location 为空）
             if (swApp != null)
             {
-                string pluginDir = Path.GetDirectoryName(typeof(drw2dwg).Assembly.Location);
+                string? mapFilePath = asm2bom.ResolveDxfMappingFilePath();
               
-                string mapFilePath = Path.Combine(@"C:\Users\Administrator\", "dwgmaping");
-              
-                if (File.Exists(mapFilePath))
+                if (!string.IsNullOrWhiteSpace(mapFilePath) && File.Exists(mapFilePath))
                 {
                     Debug.WriteLine($"已设置自定义映射文件。{mapFilePath}");
                     swApp.SetUserPreferenceStringListValue(
                         (int)swUserPreferenceStringListValue_e.swDxfMappingFiles, 
                         mapFilePath);
-                    
-                  
                 }
                 else
                 {
-                    Debug.WriteLine($"错误：无法找到自定义映射文件。{mapFilePath}");
-
+                    Debug.WriteLine($"错误：无法找到自定义映射文件。{mapFilePath ?? "(插件 core slot 未解析)"}");
                 }
             }
 

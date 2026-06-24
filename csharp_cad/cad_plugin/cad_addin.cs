@@ -85,6 +85,15 @@ public class PluginInitializer : IExtensionApplication
 {
     public void Initialize()
     {
+        try
+        {
+            Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+        }
+        catch
+        {
+            // 部分宿主环境不允许改控制台编码
+        }
+
         CadCommandBridge.Start();
         Editor ed = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument?.Editor;
         if (ed != null)

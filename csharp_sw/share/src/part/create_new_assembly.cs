@@ -28,8 +28,12 @@ namespace tools
             try
             {
                 assemblyName = NormalizePathSafe(assemblyName);
-                string templateFolder = @"C:\ProgramData\SolidWorks\SOLIDWORKS 2025\templates";
-                string templatePath = ResolveTemplatePath(templateFolder, "*.asmdot");
+                string? templatePath = asm2bom.ResolvePluginOutputFilePath("gb_assembly.asmdot");
+                if (string.IsNullOrWhiteSpace(templatePath))
+                {
+                    string templateFolder = @"C:\ProgramData\SolidWorks\SOLIDWORKS 2025\templates";
+                    templatePath = ResolveTemplatePath(templateFolder, "*.asmdot");
+                }
 
                 if (string.IsNullOrWhiteSpace(templatePath))
                 {
@@ -271,6 +275,12 @@ namespace tools
 
         private static string ResolvePartTemplatePath(SldWorks swApp)
         {
+            string? pluginTemplate = asm2bom.ResolvePluginOutputFilePath("gb_part.prtdot");
+            if (!string.IsNullOrWhiteSpace(pluginTemplate))
+            {
+                return pluginTemplate;
+            }
+
             string[] candidatePaths =
             {
                 @"C:\ProgramData\SolidWorks\SOLIDWORKS 2025\templates\零件.prtdot",

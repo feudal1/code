@@ -14,7 +14,24 @@ namespace tools
             try
             {
                 var partdoc = swModel;
-                string fullpath= swModel .GetPathName();
+                string fullpath = swModel.GetPathName()?.Trim() ?? "";
+                string docTitle = swModel.GetTitle()?.Trim() ?? "当前文档";
+                if (string.IsNullOrWhiteSpace(fullpath))
+                {
+                    string unsavedMsg = $"文档「{docTitle}」尚未保存到磁盘，请先保存后再创建工程图。";
+                    Console.WriteLine($"错误：{unsavedMsg}");
+                    try { swApp.SendMsgToUser(unsavedMsg); } catch { }
+                    return;
+                }
+
+                if (!File.Exists(fullpath))
+                {
+                    string missingMsg = $"文档文件不存在：{fullpath}，请先保存后再创建工程图。";
+                    Console.WriteLine($"错误：{missingMsg}");
+                    try { swApp.SendMsgToUser(missingMsg); } catch { }
+                    return;
+                }
+
                 int docType = swModel.GetType();
                 asm2bom.BomPartCategoryResolution? bomCat = null;
                 if (docType == (int)swDocumentTypes_e.swDocPART)
@@ -28,7 +45,25 @@ namespace tools
                 string drwpath;
                 if (docType == (int)swDocumentTypes_e.swDocPART || docType == (int)swDocumentTypes_e.swDocASSEMBLY)
                 {
-                    drwpath = Path.ChangeExtension(fullpath, ".slddrw");
+                    try
+                    {
+                        drwpath = Path.ChangeExtension(fullpath, ".slddrw") ?? "";
+                    }
+                    catch (Exception pathEx)
+                    {
+                        string invalidPathMsg = $"无法解析文档路径「{fullpath}」：{pathEx.Message}，请先保存后再创建工程图。";
+                        Console.WriteLine($"错误：{invalidPathMsg}");
+                        try { swApp.SendMsgToUser(invalidPathMsg); } catch { }
+                        return;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(drwpath))
+                    {
+                        string invalidDrwMsg = $"无法确定工程图保存路径（文档：{docTitle}），请先保存后再创建工程图。";
+                        Console.WriteLine($"错误：{invalidDrwMsg}");
+                        try { swApp.SendMsgToUser(invalidDrwMsg); } catch { }
+                        return;
+                    }
                 }
                 else
                 {
@@ -47,12 +82,15 @@ namespace tools
                      }
                   return;
                  }
-                               string? dllDir = Path.GetDirectoryName(typeof(New_drw).Assembly.Location);
-                if (string.IsNullOrEmpty(dllDir))
-                    dllDir = AppContext.BaseDirectory;
-                string templatePath = Path.Combine(dllDir, "space.drwdot");
-                if (!File.Exists(templatePath))
-                    templatePath = Path.Combine(dllDir, "space.DRWDOT");
+                string? templatePath = asm2bom.ResolveDrawingTemplatePath("space");
+                if (string.IsNullOrWhiteSpace(templatePath))
+                {
+                    string templateMsg = "找不到工程图模板 space.DRWDOT（插件 core slot 目录不完整或未热重载成功），请重新执行 reload-sw-plugin。";
+                    Console.WriteLine($"错误：{templateMsg}");
+                    try { swApp.SendMsgToUser(templateMsg); } catch { }
+                    return;
+                }
+
               swApp.NewDocument(templatePath, 0, 0, 0);
                
                swModel = (ModelDoc2)swApp.ActiveDoc;

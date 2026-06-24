@@ -25,15 +25,56 @@ namespace tools
                 selected_view_arc_bend_clearance.runForPart(swApp, swModel);
 
                 var partdoc = swModel;
-                string fullpath = swModel.GetPathName();
+                string fullpath = swModel.GetPathName()?.Trim() ?? "";
+                string partTitle = partdoc.GetTitle()?.Trim() ?? "当前零件";
+                if (string.IsNullOrWhiteSpace(fullpath))
+                {
+                    string unsavedMsg = $"零件「{partTitle}」尚未保存到磁盘，请先保存后再创建工程图。";
+                    Console.WriteLine($"错误：{unsavedMsg}");
+                    try { swApp.SendMsgToUser(unsavedMsg); } catch { }
+                    return;
+                }
+
+                if (!File.Exists(fullpath))
+                {
+                    string missingMsg = $"零件文件不存在：{fullpath}，请先保存零件后再创建工程图。";
+                    Console.WriteLine($"错误：{missingMsg}");
+                    try { swApp.SendMsgToUser(missingMsg); } catch { }
+                    return;
+                }
+
                 string partname = Path.GetFileNameWithoutExtension(fullpath);
+                if (string.IsNullOrWhiteSpace(partname))
+                {
+                    partname = partTitle;
+                }
+
                 clear_thread_hole_near_countersink.Run(swModel, partname, "new_drw");
 
                 // 与 BOM 一致：识别钣金厚度后写入零件「材料」自定义属性（SPPC/SUS + 厚度）
                 var bomCat = asm2bom.ComputeBomStylePartCategory(partdoc, null, allowMaterialPropertyWrite: true, partname);
                 checkk_factor.AlertNonStainlessIntegerPlateThicknessForNewDrw(swApp, partdoc);
 
-                string drwpath = Path.ChangeExtension(fullpath, ".slddrw");
+                string drwpath;
+                try
+                {
+                    drwpath = Path.ChangeExtension(fullpath, ".slddrw") ?? "";
+                }
+                catch (Exception pathEx)
+                {
+                    string invalidPathMsg = $"无法解析零件路径「{fullpath}」：{pathEx.Message}，请先保存零件后再创建工程图。";
+                    Console.WriteLine($"错误：{invalidPathMsg}");
+                    try { swApp.SendMsgToUser(invalidPathMsg); } catch { }
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(drwpath))
+                {
+                    string invalidDrwMsg = $"无法确定工程图保存路径（零件：{partTitle}），请先保存零件后再创建工程图。";
+                    Console.WriteLine($"错误：{invalidDrwMsg}");
+                    try { swApp.SendMsgToUser(invalidDrwMsg); } catch { }
+                    return;
+                }
                  
                  // 检查工程图文件是否已存在
                  if (File.Exists(drwpath))
@@ -47,6 +88,8 @@ namespace tools
                      {
                          selected_view_bend_line_endpoint_check.runForDrawingSheetMetalViews(
                              swApp, existingDrawing, appendAbortHint: false);
+                         flat_pattern_bend_count_check.WarnIfDrawingFlatPatternBendAnnotationsShort(
+                             swApp, partdoc, existingDrawing);
                      }
 
                      ReportPanelBendDimCheck(swApp, existingDrawing);
@@ -54,16 +97,15 @@ namespace tools
                      return;
                  }
                  
-                // SolidWorks 宿主下 AppContext.BaseDirectory 往往是 SW 安装目录，应用 share.dll 所在目录
-                string? dllDir = Path.GetDirectoryName(typeof(New_drw).Assembly.Location);
-                if (string.IsNullOrEmpty(dllDir))
-                    dllDir = AppContext.BaseDirectory;
-                string templatePath = Path.Combine(dllDir, "my_a4.drwdot");
-                if (!File.Exists(templatePath))
-                    templatePath = Path.Combine(dllDir, "my_a4.DRWDOT");
-                Console.WriteLine($"工程图模板 DLL 目录: {dllDir}");
-                Console.WriteLine($"工程图模板路径: {templatePath}");
-                Console.WriteLine($"工程图模板文件存在: {File.Exists(templatePath)}");
+                string? templatePath = asm2bom.ResolveDrawingTemplatePath("my_a4");
+                if (string.IsNullOrWhiteSpace(templatePath))
+                {
+                    string templateMsg = "找不到工程图模板 my_a4.DRWDOT（插件 core slot 目录不完整或未热重载成功），请重新执行 reload-sw-plugin。";
+                    Console.WriteLine($"错误：{templateMsg}");
+                    try { swApp.SendMsgToUser(templateMsg); } catch { }
+                    return;
+                }
+
                 swApp.NewDocument(templatePath, 0, 0, 0);
                
                swModel = (ModelDoc2)swApp.ActiveDoc;
@@ -129,6 +171,8 @@ namespace tools
                   threadhol_dim.OnlyPrintFeatureTypeNames = false;
                   threadhol_dim.DimensionThreadHolesForDrawingView(swApp, view4);
                   selected_view_note_text_size.runForView(swApp, swModel, view4);
+                  flat_pattern_bend_count_check.WarnIfFlatPatternViewBendAnnotationsShort(
+                      swApp, partdoc, view4);
               }
 
               // 1016 折弯尺寸：两个展开视图
@@ -179,7 +223,12 @@ namespace tools
             catch (Exception ex)
             {
                 Console.WriteLine($"发生错误：{ex.Message}");
-                Console.WriteLine("提示：请确保 SolidWorks 正在运行。");
+                Console.WriteLine(ex.StackTrace);
+                string hint = ex.Message.IndexOf("路径", StringComparison.Ordinal) >= 0
+                    ? "请检查零件是否已保存、工程图模板 my_a4.DRWDOT 是否在插件 core slot 目录中。"
+                    : "请确保 SolidWorks 正在运行。";
+                Console.WriteLine($"提示：{hint}");
+                try { swApp.SendMsgToUser($"创建工程图失败：{ex.Message}\n{hint}"); } catch { }
             }
         }
 

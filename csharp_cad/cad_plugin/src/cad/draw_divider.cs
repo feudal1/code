@@ -1,3 +1,7 @@
+using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.EditorInput;
+using Autodesk.AutoCAD.Geometry;
 using Autodesk.AutoCAD.Interop;
 using Autodesk.AutoCAD.Interop.Common;
 using System;
@@ -12,6 +16,7 @@ namespace cad_tools
     {
         private const string MergeLabelStyleName = "MergeDwgLabel";
         private static AcadDocument? _mergeCanvasDoc;
+        private static Document? _mergeManagedDoc;
 
         /// <summary>
         /// 合并流程始终在空白新图上绘制，避免附着到用户已打开的图纸导致 SaveAs 失败。
@@ -19,6 +24,7 @@ namespace cad_tools
         internal static AcadDocument? EnsureMergeCanvas(AcadApplication acadApp)
         {
             _mergeCanvasDoc = null;
+            _mergeManagedDoc = null;
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 try
@@ -32,6 +38,20 @@ namespace cad_tools
                     {
                         // 部分环境下 Activate 可能失败，但新建文档仍可用
                     }
+
+                    Thread.Sleep(50);
+                    BindManagedDocumentFromCom(_mergeCanvasDoc);
+                    if (_mergeManagedDoc != null)
+                    {
+                        merge_dwg.ResetDestEntityCount();
+                        merge_dwg.SyncDestEntityCount(_mergeManagedDoc.Database);
+                        Console.WriteLine($"合并画布已绑定：COM={_mergeCanvasDoc.Name}, NET={_mergeManagedDoc.Name}");
+                    }
+                    else
+                    {
+                        Console.WriteLine("警告：合并画布 COM 已创建，但未能绑定 .NET 文档。");
+                    }
+
                     return _mergeCanvasDoc;
                 }
                 catch (Exception ex)
@@ -46,7 +66,66 @@ namespace cad_tools
 
             Console.WriteLine("警告：无法创建合并用新文档，将回退到活动文档（文件夹标签可能乱码）。");
             _mergeCanvasDoc = acadApp.ActiveDocument;
+            BindManagedDocumentFromCom(_mergeCanvasDoc);
             return _mergeCanvasDoc;
+        }
+
+        internal static Document? GetMergeManagedDocument(AcadApplication? acadApp)
+        {
+            if (_mergeManagedDoc != null)
+            {
+                try
+                {
+                    _ = _mergeManagedDoc.Name;
+                    return _mergeManagedDoc;
+                }
+                catch
+                {
+                    _mergeManagedDoc = null;
+                }
+            }
+
+            if (_mergeCanvasDoc != null)
+            {
+                BindManagedDocumentFromCom(_mergeCanvasDoc);
+            }
+
+            return _mergeManagedDoc;
+        }
+
+        internal static void BindManagedDocumentFromCom(AcadDocument? comDoc)
+        {
+            if (comDoc == null)
+            {
+                return;
+            }
+
+            try
+            {
+                comDoc.Activate();
+            }
+            catch
+            {
+                // ignore
+            }
+
+            Thread.Sleep(20);
+
+            Document? active = Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument;
+            if (active != null && string.Equals(active.Name, comDoc.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                _mergeManagedDoc = active;
+                return;
+            }
+
+            foreach (Document doc in Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager)
+            {
+                if (string.Equals(doc.Name, comDoc.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    _mergeManagedDoc = doc;
+                    return;
+                }
+            }
         }
 
         internal static AcadDocument? GetMergeCanvas(AcadApplication acadApp)
@@ -87,46 +166,39 @@ namespace cad_tools
             finally
             {
                 _mergeCanvasDoc = null;
+                _mergeManagedDoc = null;
             }
         }
 
-        /// <summary>
-        /// 为合并图文件夹标签准备可显示中文的文字样式（钣金流程经桥 Idle 执行时默认 Standard 常为纯 SHX）。
-        /// </summary>
-        private static void EnsureMergeLabelTextStyle(AcadDocument doc)
+        private static void EnsureMergeLabelTextStyleNet(Document doc, Transaction tr)
         {
-            AcadTextStyles styles = doc.TextStyles;
-            AcadTextStyle style;
-            try
+            TextStyleTable styles = (TextStyleTable)tr.GetObject(doc.Database.TextStyleTableId, OpenMode.ForRead);
+            TextStyleTableRecord style;
+            if (styles.Has(MergeLabelStyleName))
             {
-                style = styles.Item(MergeLabelStyleName);
+                style = (TextStyleTableRecord)tr.GetObject(styles[MergeLabelStyleName], OpenMode.ForWrite);
             }
-            catch
+            else
             {
-                style = styles.Add(MergeLabelStyleName);
+                styles.UpgradeOpen();
+                style = new TextStyleTableRecord { Name = MergeLabelStyleName };
+                styles.Add(style);
+                tr.AddNewlyCreatedDBObject(style, true);
             }
 
             try
             {
-                // charset 134 = 简体中文；TrueType 宋体在多数中文 AutoCAD 环境可用
-                style.SetFont("SimSun", false, false, 134, 0);
+                style.FileName = "SimSun.ttf";
             }
             catch
             {
                 try
                 {
-                    style.SetFont("SimHei", false, false, 134, 0);
+                    style.FileName = "gbcbig.shx";
                 }
-                catch
+                catch (Exception ex)
                 {
-                    try
-                    {
-                        style.fontFile = "gbcbig.shx";
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"设置合并标签中文字体失败：{ex.Message}");
-                    }
+                    Console.WriteLine($"设置合并标签中文字体失败：{ex.Message}");
                 }
             }
         }
@@ -166,28 +238,40 @@ namespace cad_tools
                 return;
             }
 
-            AcadDocument? doc = GetMergeCanvas(acadApp);
+            Document? doc = GetMergeManagedDocument(acadApp);
             if (doc == null)
             {
-                Console.WriteLine("警告：当前没有合并用 AutoCAD 文档，尝试创建新文档...");
-                doc = EnsureMergeCanvas(acadApp);
-                if (doc == null)
-                {
-                    Console.WriteLine("创建新文档失败。");
-                    return;
-                }
+                EnsureMergeCanvas(acadApp);
+                doc = GetMergeManagedDocument(acadApp);
+            }
+
+            if (doc == null)
+            {
+                Console.WriteLine("添加文字失败：无合并用 .NET 文档。");
+                return;
             }
 
             try
             {
-                EnsureMergeLabelTextStyle(doc);
-                var textEntity = doc.ModelSpace.AddText(
-                    text,
-                    insertionPoint,
-                    height
-                );
-                textEntity.StyleName = MergeLabelStyleName;
-                textEntity.Alignment = AcAlignment.acAlignmentLeft;
+                using DocumentLock docLock = doc.LockDocument();
+                using Transaction tr = doc.Database.TransactionManager.StartTransaction();
+                EnsureMergeLabelTextStyleNet(doc, tr);
+
+                BlockTable bt = (BlockTable)tr.GetObject(doc.Database.BlockTableId, OpenMode.ForRead);
+                BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+                TextStyleTable styles = (TextStyleTable)tr.GetObject(doc.Database.TextStyleTableId, OpenMode.ForRead);
+
+                DBText label = new DBText
+                {
+                    Position = new Point3d(insertionPoint[0], insertionPoint[1], insertionPoint.Length > 2 ? insertionPoint[2] : 0.0),
+                    Height = height,
+                    TextString = text,
+                    TextStyleId = styles[MergeLabelStyleName],
+                };
+                ms.AppendEntity(label);
+                tr.AddNewlyCreatedDBObject(label, true);
+                tr.Commit();
+                merge_dwg.SyncDestEntityCount(doc.Database);
             }
             catch (Exception ex)
             {
@@ -387,20 +471,94 @@ namespace cad_tools
             {
                 throw new InvalidOperationException("无法创建合并用空白 AutoCAD 文档。");
             }
-            
-            var result = process_folder_recursive(
-                selectedFolder,
-                0.0, 0.0,
-                partSpacing,
-                folderSpacing,
-                textHeight,
-                textOffsetY,
-                outputPath);
-            
+
+            Document? managedDoc = GetMergeManagedDocument(acadApp);
+            object? previousRegenMode = null;
+            if (managedDoc != null)
+            {
+                try
+                {
+                    previousRegenMode = Autodesk.AutoCAD.ApplicationServices.Application.GetSystemVariable("REGENMODE");
+                    Autodesk.AutoCAD.ApplicationServices.Application.SetSystemVariable("REGENMODE", 0);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"警告：无法关闭 REGENMODE，合并可能较慢：{ex.Message}");
+                }
+
+                try
+                {
+                    managedDoc.Database.DisableUndoRecording(true);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"警告：无法关闭撤销记录：{ex.Message}");
+                }
+            }
+
+            double[] result;
+            try
+            {
+                result = process_folder_recursive(
+                    selectedFolder,
+                    0.0, 0.0,
+                    partSpacing,
+                    folderSpacing,
+                    textHeight,
+                    textOffsetY,
+                    outputPath);
+            }
+            finally
+            {
+                if (managedDoc != null)
+                {
+                    try
+                    {
+                        managedDoc.Database.DisableUndoRecording(false);
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+                }
+
+                if (previousRegenMode != null)
+                {
+                    try
+                    {
+                        Autodesk.AutoCAD.ApplicationServices.Application.SetSystemVariable("REGENMODE", previousRegenMode);
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+                }
+            }
+
             Console.WriteLine($"\n所有处理完成！总占用区域：X(0 到 {result[0]:F2}), Y(0 到 {result[1]:F2})");
+
+            int entityCount = managedDoc != null
+                ? merge_dwg.CountModelSpaceEntities(managedDoc.Database)
+                : 0;
+            Console.WriteLine($"合并后模型空间实体数：{entityCount}");
+            if (entityCount <= 1)
+            {
+                Console.WriteLine("警告：合并图几乎为空，请检查是否写入了错误的 CAD 文档。");
+            }
 
             if (string.IsNullOrWhiteSpace(outputPath))
             {
+                if (managedDoc != null)
+                {
+                    // 多次 Insert 后内存库会残留符号表/图形缓存碎片；另存并重开与手动操作效果一致。
+                    string refreshDir = Path.Combine(Path.GetTempPath(), "cad_mergedwg");
+                    Directory.CreateDirectory(refreshDir);
+                    string refreshPath = Path.Combine(refreshDir, $"merge_{DateTime.Now:yyyyMMdd_HHmmss}.dwg");
+                    RefreshMergeCanvasBySaveReopen(acadApp, managedDoc, refreshPath);
+                    managedDoc = GetMergeManagedDocument(acadApp);
+                }
+
+                ZoomMergeCanvasToExtents(acadApp);
                 return null;
             }
 
@@ -411,16 +569,80 @@ namespace cad_tools
                 Directory.CreateDirectory(targetDir);
             }
 
-            AcadDocument? acadDoc = GetMergeCanvas(acadApp) ?? acadApp.ActiveDocument;
-            if (acadDoc == null)
+            if (managedDoc == null)
             {
-                throw new InvalidOperationException("合并完成但无活动 AutoCAD 文档，无法另存为 DWG。");
+                throw new InvalidOperationException("合并完成但无 .NET 合并文档，无法另存为 DWG。");
             }
 
-            acadDoc.SaveAs(targetPath, AcSaveAsType.ac2018_dwg);
+            using (DocumentLock saveLock = managedDoc.LockDocument())
+            {
+                managedDoc.Database.SaveAs(targetPath, DwgVersion.Current);
+            }
+
             Console.WriteLine($"已另存合并 DWG: {targetPath}");
             CloseMergeCanvas();
             return targetPath;
+        }
+
+        /// <summary>
+        /// 另存并重新打开合并画布，清除 Insert 累积的内存碎片（与用户手动另存为后重开效果相同）。
+        /// </summary>
+        private static void RefreshMergeCanvasBySaveReopen(AcadApplication acadApp, Document managedDoc, string savedPath)
+        {
+            using (DocumentLock saveLock = managedDoc.LockDocument())
+            {
+                managedDoc.Database.SaveAs(savedPath, DwgVersion.Current);
+            }
+
+            CloseMergeCanvas();
+
+            _mergeCanvasDoc = acadApp.Documents.Open(savedPath, false);
+            try
+            {
+                _mergeCanvasDoc.Activate();
+            }
+            catch
+            {
+                // ignore
+            }
+
+            BindManagedDocumentFromCom(_mergeCanvasDoc);
+            if (_mergeManagedDoc != null)
+            {
+                merge_dwg.SyncDestEntityCount(_mergeManagedDoc.Database);
+            }
+
+            Console.WriteLine($"已刷新合并文档（另存重开）：{savedPath}");
+        }
+
+        private static void ZoomMergeCanvasToExtents(AcadApplication acadApp)
+        {
+            Document? doc = GetMergeManagedDocument(acadApp);
+            if (doc == null)
+            {
+                return;
+            }
+
+            try
+            {
+                using DocumentLock docLock = doc.LockDocument();
+                Editor ed = doc.Editor;
+
+                if (merge_dwg.TryGetFullModelSpaceExtents(doc.Database, out Extents3d extents))
+                {
+                    ed.Command("_ZOOM", "_W", extents.MinPoint, extents.MaxPoint);
+                    Console.WriteLine("已缩放至合并图全图范围。");
+                }
+                else
+                {
+                    ed.Command("_ZOOM", "_E");
+                    Console.WriteLine("已执行 ZOOM E（无边界回退）。");
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"缩放全图失败：{ex.Message}");
+            }
         }
 
        

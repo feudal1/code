@@ -403,6 +403,18 @@ namespace SolidWorksAddinStudy
         [JsonProperty("pluginCoreBuildTime", NullValueHandling = NullValueHandling.Ignore)]
         public string? PluginCoreBuildTime { get; set; }
 
+        /// <summary><c>get_drawing_view_model_to_view_matrix</c>：视图名称。</summary>
+        [JsonProperty("viewName", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ViewName { get; set; }
+
+        /// <summary><c>get_drawing_view_model_to_view_matrix</c>：视图方向名。</summary>
+        [JsonProperty("viewOrientation", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ViewOrientation { get; set; }
+
+        /// <summary><c>get_drawing_view_model_to_view_matrix</c>：ModelToViewTransform.ArrayData（16 元）。</summary>
+        [JsonProperty("viewTransformArrayData", NullValueHandling = NullValueHandling.Ignore)]
+        public List<double>? ViewTransformArrayData { get; set; }
+
         public static BridgeResponse Ok(string message)
         {
             return new BridgeResponse { Success = true, Message = message };
@@ -901,7 +913,7 @@ namespace SolidWorksAddinStudy
 
         private void StopCommandBridgeServer() => ForceStopCommandBridgeServer();
 
-        /// <summary>热重载时停止 HTTP 桥（Loader 通过反射调用，避免旧 slot 占用 8789）。</summary>
+        /// <summary>热重载后停止 HTTP 桥（Loader 通过反射调用，避免旧 slot 占用 8789）。</summary>
         public static void ForceStopCommandBridgeServer()
         {
             try
@@ -914,6 +926,12 @@ namespace SolidWorksAddinStudy
             {
                 Debug.WriteLine($"命令桥接停止失败: {ex.Message}");
             }
+        }
+
+        /// <summary>Loader / reload_plugin 后确保当前 core 实例监听 8789。</summary>
+        public static void EnsureCommandBridgeRunning()
+        {
+            Current?.StartCommandBridgeServer();
         }
 
         private BridgeResponse HandleBridgeRequest(BridgeRequest request)
@@ -2529,11 +2547,19 @@ namespace SolidWorksAddinStudy
             {
                 ForceStopCommandBridgeServer();
                 bool ok = PluginHotReload.TryRequestHotReload(out string message);
-                if (!ok)
+                try
                 {
-                    // 重载失败时尽量恢复当前实例的 HTTP 桥
-                    StartCommandBridgeServer();
+                    EnsureCommandBridgeRunning();
                 }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"reload 后恢复 HTTP 桥失败: {ex.Message}");
+                    if (!ok)
+                    {
+                        StartCommandBridgeServer();
+                    }
+                }
+
                 return ok ? BridgeResponse.Ok(message) : BridgeResponse.Fail(message);
             });
         }
@@ -2554,6 +2580,101 @@ namespace SolidWorksAddinStudy
                 PluginCorePath = corePath,
                 PluginLoaderBuildTime = loaderStamp,
                 PluginCoreBuildTime = coreStamp,
+            };
+        }
+
+        /// <summary>读取工程图视图 ModelToViewTransform（与 benddim 相同 ArrayData 布局）。</summary>
+        private BridgeResponse GetDrawingViewModelToViewMatrixBridge(BridgeRequest? request)
+        {
+            return RunOnMainThread(() => GetDrawingViewModelToViewMatrixBridgeCore(request));
+        }
+
+        private BridgeResponse GetDrawingViewModelToViewMatrixBridgeCore(BridgeRequest? request)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            ModelDoc2? doc = swApp.ActiveDoc as ModelDoc2;
+            if (doc == null || doc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return BridgeResponse.Fail("当前活动文档不是工程图");
+            }
+
+            var drawingDoc = (DrawingDoc)doc;
+            var sheet = (Sheet)drawingDoc.GetCurrentSheet();
+            if (sheet == null)
+            {
+                return BridgeResponse.Fail("无法获取当前图纸");
+            }
+
+            object[]? views = (object[])sheet.GetViews();
+            if (views == null || views.Length == 0)
+            {
+                return BridgeResponse.Fail("当前图纸无视图");
+            }
+
+            string keyword = (
+                request?.Keyword
+                ?? request?.Argument
+                ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(keyword))
+            {
+                keyword = "15";
+            }
+
+            var names = new List<string>();
+            SolidWorks.Interop.sldworks.View? matched = null;
+            foreach (object obj in views)
+            {
+                if (obj is not SolidWorks.Interop.sldworks.View view)
+                {
+                    continue;
+                }
+
+                string name = view.GetName2() ?? string.Empty;
+                names.Add(name);
+                if (matched == null && name.Contains(keyword))
+                {
+                    matched = view;
+                }
+            }
+
+            if (matched == null)
+            {
+                return BridgeResponse.Fail(
+                    $"未找到名称含「{keyword}」的视图；当前图纸视图: {string.Join(" | ", names)}");
+            }
+
+            var xform = (MathTransform)matched.ModelToViewTransform;
+            if (xform == null)
+            {
+                return BridgeResponse.Fail("ModelToViewTransform 为空");
+            }
+
+            var arr = (double[])xform.ArrayData;
+            if (arr == null || arr.Length < 16)
+            {
+                return BridgeResponse.Fail($"ArrayData 长度异常: {arr?.Length ?? 0}");
+            }
+
+            var data = arr.Take(16).Select(v => Math.Round(v, 9)).ToList();
+            string orientation = matched.GetOrientationName() ?? string.Empty;
+            string matrixText =
+                $"| {data[0]:G9} {data[1]:G9} {data[2]:G9} {data[13]:G9} |\r\n" +
+                $"| {data[3]:G9} {data[4]:G9} {data[5]:G9} {data[14]:G9} |\r\n" +
+                $"| {data[6]:G9} {data[7]:G9} {data[8]:G9} {data[15]:G9} |\r\n" +
+                $"| {data[9]:G9} {data[10]:G9} {data[11]:G9} {data[12]:G9} |";
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = matrixText,
+                ViewName = matched.GetName2(),
+                ViewOrientation = orientation,
+                ViewTransformArrayData = data,
             };
         }
 
@@ -3579,6 +3700,8 @@ namespace SolidWorksAddinStudy
                     return ReloadPluginBridge();
                 case "get_plugin_host_info":
                     return GetPluginHostInfoBridge();
+                case "get_drawing_view_model_to_view_matrix":
+                    return GetDrawingViewModelToViewMatrixBridge(request);
                 case "export_assembly_refresh_records_excel":
                     return ExportAssemblyRefreshRecordsExcelBridge(request);
                 case "select_part_drawing_row":

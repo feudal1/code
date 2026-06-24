@@ -33,7 +33,8 @@ namespace tools
             bool sheetMetalPartsOnly = false,
             bool discardPartFileChangesOnClose = false,
             bool pipePartsOnly = false,
-            bool sheetMetalExpandExportOnly = false)
+            bool sheetMetalExpandExportOnly = false,
+            bool skipPartsWithExistingDrawing = false)
         {
             try
             {
@@ -105,6 +106,7 @@ namespace tools
                 }
 
                 int skippedFromBomCategory = 0;
+                int skippedExistingDrawing = 0;
                 string? assemblyTitleForClose = swModel.GetTitle();
 
                 // 存储需要处理的零件信息：零件路径 -> 零件名称
@@ -179,6 +181,21 @@ namespace tools
                         continue;
                     }
 
+                    if (skipPartsWithExistingDrawing)
+                    {
+                        string existingDrwPath = Path.ChangeExtension(resolvedPath, ".slddrw");
+                        if (!string.IsNullOrEmpty(existingDrwPath) && File.Exists(existingDrwPath))
+                        {
+                            skippedExistingDrawing++;
+                            PerfTimingLog.WriteRow(
+                                "part_skip_existing_drw",
+                                partName,
+                                totalMs: 0,
+                                note: $"已有工程图 {existingDrwPath}");
+                            continue;
+                        }
+                    }
+
                     if (partsToProcess.TryGetValue(resolvedPath, out string? alreadyQueuedName))
                     {
                         if (!string.Equals(alreadyQueuedName, partName, StringComparison.OrdinalIgnoreCase))
@@ -198,6 +215,11 @@ namespace tools
                     Console.WriteLine($"BOM 类别缓存已跳过 {skippedFromBomCategory} 个非钣金件（未 OpenDoc）");
                 }
 
+                if (skippedExistingDrawing > 0)
+                {
+                    Console.WriteLine($"已有 SLDDRW 跳过 {skippedExistingDrawing} 个零件（未 OpenDoc）");
+                }
+
                 Console.WriteLine($"筛选后共需处理 {partsToProcess.Count} 个零件");
                 
                 if (partsToProcess.Count == 0)
@@ -208,7 +230,7 @@ namespace tools
                 
                 int processedCount = 0;
                 int totalCount = partsToProcess.Count;
-                int bomQueueTotal = totalCount + skippedFromBomCategory;
+                int bomQueueTotal = totalCount + skippedFromBomCategory + skippedExistingDrawing;
                 var batchSw = Stopwatch.StartNew();
                 long totalOpenMs = 0;
                 long totalCategoryMs = 0;
@@ -218,7 +240,7 @@ namespace tools
                 long totalActivateMs = 0;
                 long totalCloseDocMs = 0;
                 int sheetMetalProcessed = 0;
-                int skippedNonSheetMetal = skippedFromBomCategory;
+                int skippedNonSheetMetal = skippedFromBomCategory + skippedExistingDrawing;
                 bool useFastDiscardClose = discardPartFileChangesOnClose;
                 var pendingCloses = new List<PendingPartClose>();
 

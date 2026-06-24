@@ -279,14 +279,8 @@ namespace tools
             var defaults = new DwgOutputPathSettings();
             try
             {
-                string? dllDir = Path.GetDirectoryName(typeof(DwgOutputPaths).Assembly.Location);
-                if (string.IsNullOrWhiteSpace(dllDir))
-                {
-                    return defaults;
-                }
-
-                string configPath = Path.Combine(dllDir, "dwg_output_paths.json");
-                if (!File.Exists(configPath))
+                string? configPath = asm2bom.ResolvePluginOutputFilePath("dwg_output_paths.json");
+                if (string.IsNullOrWhiteSpace(configPath))
                 {
                     return defaults;
                 }

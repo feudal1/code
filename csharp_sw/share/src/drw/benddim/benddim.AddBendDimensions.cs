@@ -31,10 +31,31 @@ namespace tools
                 return;
             }
 
-            AddBendDimensionsForView(swApp, drawingModel, view);
+            // 自动化/热重载转发入口：不再重复 stale slot 检测，避免旧 core 转发时无限递归
+            AddBendDimensionsForViewCore(swApp, drawingModel, view);
         }
 
         static void AddBendDimensionsForView(ISldWorks swApp, ModelDoc2 swModel, View debugView)
+        {
+            if (!TryEnsureFreshCoreForBendDim(swApp, swModel, debugView, out var coreMsg))
+            {
+                Console.WriteLine("[benddim] 中止: " + coreMsg);
+                return;
+            }
+
+            AddBendDimensionsForViewCore(swApp, swModel, debugView);
+        }
+
+        /// <summary>
+        /// 折弯标注设计约束（入口必读，禁止再加固定 mm 上限带）：
+        /// <list type="bullet">
+        /// <item>面距：BREP 分解 Pick + 测量容差；仅 max(0.75×板厚, 0.8 mm) 作噪声下限，无 mm 上限。</item>
+        /// <item>线—线：以 ExpectedFaceDistM / 锚点线距容差匹配棱对，禁止用「腿长≥N mm」「台阶深≤N mm」等假想带剔除。</item>
+        /// <item>可保留：角度容差、SelectByRay/可见边几何容差、AddDimension2 实测偏差、重复测量分桶。</item>
+        /// <item>禁止新增：业务尺寸的固定 mm 上限/带宽常量（见 benddim_rule.md「设计约束」）。</item>
+        /// </list>
+        /// </summary>
+        static void AddBendDimensionsForViewCore(ISldWorks swApp, ModelDoc2 swModel, View debugView)
         {
             bool restoreInputDimValOnCreate = false;
             bool prevInputDimValOnCreate = false;

@@ -13,6 +13,9 @@ namespace tools
 {
     public partial class benddim
     {
+        // 设计约束见 AddBendDimensionsForViewCore 文档与 benddim_rule.md「设计约束」：
+        // 业务面距/线—线禁止固定 mm 上限带；面距用 BREP Pick，线—线用 ExpectedFaceDistM 容差。
+
         const double RightAngleSkipToleranceDeg = 1.0;
         const double BendAngleNear90DegTolDeg = 10.0;
         const double ParallelPlaneToleranceDeg = 1.0;
@@ -152,6 +155,10 @@ namespace tools
         const double CrossBendStepMinDistMDefault = 0.001;
         /// <summary>面积小于此值的面不参与折弯标注（忽略几何碎面/倒角面）。</summary>
         const double BendDimMinFaceAreaMm2 = 5.0;
+        /// <summary>线—线配对：短于此的外环直棱直接忽略（倒角/孔边碎棱）。</summary>
+        const double BendDimPairingMinEdgeLenM = 0.003;
+        const int BendDimMaxPairingEdgesPerOrientationInterNode = 6;
+        const int BendDimMaxPairingEdgesPerOrientationNodeInternal = 10;
         const double CrossArcTypicalStepSecondaryAreaLoMm2 = 200;
 
         const double CrossArcTypicalStepSecondaryAreaHiMm2 = 6000;
@@ -217,6 +224,8 @@ namespace tools
         {
             public int NodeIndex;
             public Face? OuterFirstFace;
+            public double[]? BendCenter;
+            public double ExpectedFaceDistM = double.NaN;
             public Dictionary<int, HashSet<Face>>? InterNodeUsedOuterFirstByNode;
             public List<BendDimInterNodeFaceReservation>? InterNodeFaceReservations;
         }
