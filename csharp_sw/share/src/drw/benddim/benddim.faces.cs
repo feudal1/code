@@ -1137,7 +1137,8 @@ namespace tools
             if (!parallel)
                 return FaceToFaceDistance(faceA, faceB, bendAxis);
 
-            double chosen = SelectPreferredInterNodeStepDistanceM(dPerp, dAlong, dInPlane, dMinVtx, dPicked);
+            double chosen = SelectPreferredInterNodeStepDistanceM(
+                faceA, faceB, bendAxis, dPerp, dAlong, dInPlane, dMinVtx, dPicked);
             if (!double.IsNaN(chosen) && chosen > 1e-9)
                 return chosen;
 
@@ -1173,14 +1174,27 @@ namespace tools
                 return order;
             }
 
-            TryAdd(SelectPreferredInterNodeStepDistanceM(dPerp, dAlong, dInPlane, dMinVtx, dPicked));
+            bool obliquePreferNormal = ShouldPreferPairNormalOverObliqueVertexSpan(
+                faceA, faceB, dPerp, dMinVtx, dAlong, dInPlane, out _);
 
-            if (dMinVtx >= InterNodeLargeVtxSpanMinM)
-                TryAdd(dMinVtx);
-            else if (IsStepBandDistanceM(dMinVtx))
-                TryAdd(dMinVtx);
+            TryAdd(SelectPreferredInterNodeStepDistanceM(
+                faceA, faceB, bendAxis, dPerp, dAlong, dInPlane, dMinVtx, dPicked));
 
-            if (IsStepBandDistanceM(dPerp))
+            if (TryComputeFacePairParallelMeasure(faceA, faceB, bendAxis, out var pairMeasure) &&
+                !double.IsNaN(pairMeasure.DVtxOnPairNormal) &&
+                IsStepBandDistanceM(pairMeasure.DVtxOnPairNormal) &&
+                pairMeasure.DVtxOnPairNormal + 0.005 < dPerp)
+                TryAdd(pairMeasure.DVtxOnPairNormal);
+
+            if (!obliquePreferNormal)
+            {
+                if (dMinVtx >= InterNodeLargeVtxSpanMinM)
+                    TryAdd(dMinVtx);
+                else if (IsStepBandDistanceM(dMinVtx))
+                    TryAdd(dMinVtx);
+            }
+
+            if (IsStepBandDistanceM(dPerp) && !obliquePreferNormal)
                 TryAdd(dPerp);
             if (IsStepBandDistanceM(dAlong))
                 TryAdd(dAlong);

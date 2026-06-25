@@ -99,6 +99,7 @@ namespace tools
                 ResetBendDimFaceEdgeMidpointDebug();
                 _placedMeasureValueBuckets = new HashSet<int>();
                 _interNodeAttemptedMeasures = new List<(double distM, double areaAMm2, double areaBMm2)>();
+                _interNodePlacedFacePairKeys = new HashSet<string>();
                 _placedNodeInternalLineLineAreaPairKeys = new HashSet<string>();
                 // 预取视图可见折线缓存（FindVisibleEdge 用）
                 PrepareViewPolylineCacheForBendDim(debugView);
@@ -114,6 +115,7 @@ namespace tools
                 swApp.CommandInProgress = true;
 
                 var xformData = (double[])debugView.ModelToViewTransform.ArrayData;
+                ResetBendDimFaceViewState(xformData);
 
                 // 退出可能残留的草图编辑，避免后续 AddDimension2 失败
                 ExitDrawingSketchIfActive(swModel);
@@ -179,6 +181,7 @@ namespace tools
                     // 按图邻接关系生成折弯边
                     var graphEdges = BuildBendEdges(bendNodes);
                     PruneCrossArcFirstLevelFromSecondaryFaces(bendNodes, graphEdges);
+                    PopulateBendNodesFaceViewFrames(bendNodes);
                     Console.WriteLine($"折弯图构建完成：节点={bendNodes.Count}，边={graphEdges.Count}");
                     // 导出折弯图 JSON 供调试
                     SaveBendGraphAsJson(bendNodes, graphEdges);
@@ -227,7 +230,7 @@ namespace tools
                     // 打印各跳过/失败原因统计
                     PrintReasonStats(reasonStats);
 
-                    SaveBendDimArtifactVisualizations(swApp, debugView, bendNodes, graphEdges);
+                    SaveBendDimArtifactVisualizations(swApp, debugView, bendNodes, graphEdges, interNodeFaceReservations);
                 } // ActivateViewReferencedPartConfiguration
 
                 Console.WriteLine($"[benddim] 视图[{debugView.Name}] 折弯尺寸标注完成");

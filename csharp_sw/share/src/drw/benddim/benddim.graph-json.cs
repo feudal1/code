@@ -35,6 +35,14 @@ namespace tools
                         innerRadiusMm = TryGetCylinderRadiusMm(n.InnerCylinderFace),
                         outerRadiusMm = TryGetCylinderRadiusMm(n.OuterCylinderFace),
                         firstLevelFaceAreasMm2 = n.FirstLevelFaces.Select(f => Math.Round(f.GetArea() * 1000000, 3)).ToList(),
+                        outerFirstLevelFaces = n.OuterFirstLevelFaces.Select(f => ToFaceViewJson(f)).ToList(),
+                        innerFirstLevelFaces = n.InnerFirstLevelFaces.Select(f => ToFaceViewJson(f)).ToList(),
+                        secondaryFaces = n.SecondaryFaces.Select(x => new
+                        {
+                            areaMm2 = Math.Round(x.face.GetArea() * 1000000, 3),
+                            level = x.level,
+                            view = ToFaceViewJson(x.face)
+                        }).ToList(),
                         outerPlaneSecondaryFaceAreasMm2 = GetOuterPlaneSecondaryFaces(n)
                             .Select(x => Math.Round(x.face.GetArea() * 1000000, 3))
                             .Distinct()
