@@ -177,6 +177,9 @@ namespace tools
 
         static HashSet<int>? _placedMeasureValueBuckets;
         static List<(double distM, double areaAMm2, double areaBMm2)>? _interNodeAttemptedMeasures;
+        /// <summary>节点间已成功标注的面 Face 对（HashCode 键），勿仅用面积对去重（对称件左右折弯面积相同）。</summary>
+        static HashSet<string>? _interNodePlacedFacePairKeys;
+        const string InterNodeOuterFirstFacePairLevel = "节点间外圆柱非连接一级面";
         /// <summary>节点内草图线—线：按面积对全局去重（Face 引用跨节点不同但几何相同）。</summary>
         static HashSet<string>? _placedNodeInternalLineLineAreaPairKeys;
         const string InnerArcPointSecondaryDedupeLevel = "内弧中点二级";

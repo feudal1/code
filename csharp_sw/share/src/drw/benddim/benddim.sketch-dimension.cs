@@ -2888,7 +2888,7 @@ namespace tools
                 return true;
 
             // SelectByRay 因重复测量值丢弃时，勿再边—边可见回退（易误选长棱标出错误大跨距）
-            if (!skipGlobalMeasureDedup && IsMeasureValueBucketOccupied(faceDistM))
+            if (!skipGlobalMeasureDedup && IsMeasureValueOccupiedForContext(faceDistM))
             {
                 failReason = $"面距{faceDistM * 1000:F1}mm已在本命令标注，跳过后续回退";
                 return false;
@@ -2928,6 +2928,7 @@ namespace tools
             string level,
             ref double textStaggerM,
             out string failReason,
+            out double placedDistM,
             bool allowEdgeOnInView = false,
             IEnumerable<Face> coplanarSpanAugmentFaces = null,
             bool skipGlobalMeasureDedup = false,
@@ -2938,6 +2939,7 @@ namespace tools
             int interNodeNodeIndexB = -1)
         {
             failReason = "";
+            placedDistM = 0;
             ExitDrawingSketchIfActive(swModel);
 
             string placement = GetPlacement(face1, xformData);
@@ -3006,40 +3008,51 @@ namespace tools
             if (interNodeOuterFirst)
             {
                 string dbgCtx = interNodeDebugCtx ?? "外一级";
-                var distTryOrder = CollectInterNodeDistanceTryOrderM(face1, face2, axis);
-                if (distTryOrder.Count == 0)
-                    distTryOrder.Add(faceDistM);
-
-                string? lastFail = null;
-                for (int distIdx = 0; distIdx < distTryOrder.Count; distIdx++)
+                _interNodeDedupeFaceContext = (face1, face2);
+                try
                 {
-                    double tryDistM = distTryOrder[distIdx];
-                    if (distIdx > 0)
+                    var distTryOrder = CollectInterNodeDistanceTryOrderM(face1, face2, axis);
+                    if (distTryOrder.Count == 0)
+                        distTryOrder.Add(faceDistM);
+
+                    string? lastFail = null;
+                    for (int distIdx = 0; distIdx < distTryOrder.Count; distIdx++)
                     {
+                        double tryDistM = distTryOrder[distIdx];
+                        if (distIdx > 0)
+                        {
+                            Console.WriteLine(
+                                $"  [节点间面距重试] {dbgCtx} · 上一距 {distTryOrder[distIdx - 1] * 1000:F1}mm 未成功"
+                                + $"（{lastFail}），改试 {tryDistM * 1000:F1}mm");
+                        }
+
+                        BendDimRecordInterNodeNonParallelEdgeMidpoints(
+                            swApp, view, bendNodeA, bendNodeB, interNodeNodeIndexA, interNodeNodeIndexB, tryDistM, dbgCtx,
+                            edgeCandidates1, edgeCandidates2);
+
                         Console.WriteLine(
-                            $"  [节点间面距重试] {dbgCtx} · 上一距 {distTryOrder[distIdx - 1] * 1000:F1}mm 未成功"
-                            + $"（{lastFail}），改试 {tryDistM * 1000:F1}mm");
+                            $"  [节点间棱] {dbgCtx} · 非平行候选 A={edgeCandidates1.Count} B={edgeCandidates2.Count} · 面距{tryDistM * 1000:F2}mm");
+
+                        if (TryAddInterNodeOuterFirstDimensionAtDistance(
+                                swApp, swModel, view, face1, face2, tryDistM, axis,
+                                edgeCandidates1, edgeCandidates2, allowEdgeOnInView, coplanarSpanAugmentFaces,
+                                skipGlobalMeasureDedup, dbgCtx, ref textStaggerM, out failReason,
+                                bendNodeA?.Center, bendNodeB?.Center))
+                        {
+                            placedDistM = tryDistM;
+                            return true;
+                        }
+
+                        lastFail = failReason;
                     }
 
-                    BendDimRecordInterNodeNonParallelEdgeMidpoints(
-                        swApp, view, bendNodeA, bendNodeB, interNodeNodeIndexA, interNodeNodeIndexB, tryDistM, dbgCtx,
-                        edgeCandidates1, edgeCandidates2);
-
-                    Console.WriteLine(
-                        $"  [节点间棱] {dbgCtx} · 非平行候选 A={edgeCandidates1.Count} B={edgeCandidates2.Count} · 面距{tryDistM * 1000:F2}mm");
-
-                    if (TryAddInterNodeOuterFirstDimensionAtDistance(
-                            swApp, swModel, view, face1, face2, tryDistM, axis,
-                            edgeCandidates1, edgeCandidates2, allowEdgeOnInView, coplanarSpanAugmentFaces,
-                            skipGlobalMeasureDedup, dbgCtx, ref textStaggerM, out failReason,
-                            bendNodeA?.Center, bendNodeB?.Center))
-                        return true;
-
-                    lastFail = failReason;
+                    failReason = lastFail ?? "节点间各面距候选均未成功";
+                    return false;
                 }
-
-                failReason = lastFail ?? "节点间各面距候选均未成功";
-                return false;
+                finally
+                {
+                    _interNodeDedupeFaceContext = null;
+                }
             }
 
             if (edgeCandidates1.Count == 0 || edgeCandidates2.Count == 0)

@@ -19,11 +19,20 @@ namespace tools
         const int BendFsVisualPaddingPx = 32;
         const int BendFsVisualMinCanvasW = 1200;
         const int BendFsVisualMinCanvasH = 900;
+        const int BendFsPairRowHeightPx = 80;
+        const int BendFsPairTitleBandPx = 44;
+        const int BendFsPairBottomPadPx = 32;
+        const int BendFsPairSideInsetPx = 56;
+        const float BendFsPairDimHalfLenPx = 56f;
+        /// <summary>等距坐标：仅合并浮点重复的端点（mm），不合并几何上相近的不同层级。</summary>
+        const double BendFsEqualSpacingDedupeMm = 0.01;
 
         sealed class BendFirstSecondaryVisualPair
         {
             public int NodeIndex;
             public string NodeLabel = "";
+            public string FirstFaceRole = "";
+            public string SecondaryLevel = "";
             public double OuterFirstAreaMm2;
             public double SecondaryAreaMm2;
             public double ExpectedDistMm;
@@ -42,11 +51,26 @@ namespace tools
             public double Y1;
         }
 
+        sealed class BendInterNodeVisualPair
+        {
+            public string EdgeCtx = "";
+            public int NodeA;
+            public int NodeB;
+            public double DistMm;
+            public double FaceAAreaMm2;
+            public double FaceBAreaMm2;
+            public double SheetAx = double.NaN;
+            public double SheetAy = double.NaN;
+            public double SheetBx = double.NaN;
+            public double SheetBy = double.NaN;
+        }
+
         static void SaveBendDimArtifactVisualizations(
             ISldWorks? swApp,
             View? view,
             List<BendNode> nodes,
-            List<BendEdge> graphEdges)
+            List<BendEdge> graphEdges,
+            List<BendDimInterNodeFaceReservation>? interNodeReservations = null)
         {
             if (nodes == null || nodes.Count == 0)
                 return;
@@ -54,7 +78,8 @@ namespace tools
             var pairs = CollectFirstSecondaryVisualPairs(nodes, graphEdges, swApp, view);
             try
             {
-                SaveBendGraphVisualization(nodes, graphEdges, pairs);
+                SaveBendGraphVisualization(
+                    nodes, graphEdges, pairs, interNodeReservations, swApp, view);
             }
             catch (Exception ex)
             {
@@ -70,9 +95,116 @@ namespace tools
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"保存一级—二级标注可视化失败: {ex.Message}");
+                Console.WriteLine($"保存节点内一级—二级标注可视化失败: {ex.Message}");
+            }
+
+            if (interNodeReservations == null || interNodeReservations.Count == 0)
+                return;
+
+            try
+            {
+                var interPairs = CollectInterNodeVisualPairs(
+                    nodes, graphEdges, interNodeReservations, swApp, view);
+                SaveInterNodeSheetVisualization(swApp, view, interPairs, graphEdges.Count);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"保存节点间标注可视化失败: {ex.Message}");
             }
         }
+
+        static List<BendInterNodeVisualPair> CollectInterNodeVisualPairs(
+            List<BendNode> nodes,
+            List<BendEdge> graphEdges,
+            List<BendDimInterNodeFaceReservation> reservations,
+            ISldWorks swApp,
+            View view)
+        {
+            var pairs = new List<BendInterNodeVisualPair>();
+            var seenEdgeCtx = new HashSet<string>();
+
+            foreach (var edge in graphEdges)
+            {
+                string edgeCtx = FormatGraphEdgeContext(nodes, edge);
+                if (!seenEdgeCtx.Add(edgeCtx))
+                    continue;
+
+                var resOnA = reservations
+                    .Where(r => r.EdgeCtx == edgeCtx && r.NodeIndex == edge.NodeA)
+                    .ToList();
+                var resOnB = reservations
+                    .Where(r => r.EdgeCtx == edgeCtx && r.NodeIndex == edge.NodeB)
+                    .ToList();
+                if (resOnA.Count == 0 || resOnB.Count == 0)
+                    continue;
+
+                var pickA = resOnA[0];
+                var pickB = resOnB[0];
+                var axis = nodes[edge.NodeA].Axis;
+                if (axis == null)
+                    continue;
+
+                var pair = new BendInterNodeVisualPair
+                {
+                    EdgeCtx = edgeCtx,
+                    NodeA = edge.NodeA,
+                    NodeB = edge.NodeB,
+                    DistMm = pickA.DistM * 1000.0,
+                    FaceAAreaMm2 = pickA.AreaMm2,
+                    FaceBAreaMm2 = pickB.AreaMm2
+                };
+
+                TryResolveVisualPairSheetAnchors(
+                    swApp, view, pickA.Face, pickB.Face, pickA.DistM, axis,
+                    out pair.SheetAx, out pair.SheetAy, out pair.SheetBx, out pair.SheetBy);
+
+                pairs.Add(pair);
+            }
+
+            return pairs;
+        }
+
+        static void SaveInterNodeSheetVisualization(
+            ISldWorks swApp,
+            View view,
+            List<BendInterNodeVisualPair> pairs,
+            int graphEdgeCount)
+        {
+            var visibleLines = CollectBendFsVisibleStraightSegmentsSheet2D(swApp, view);
+            BuildBendFsSheetFitLayout(visibleLines, pairs.Select(ToFirstSecondaryVisualStub).ToList(),
+                out var minX, out var minY, out var maxX, out var maxY, out int canvasW, out int canvasH);
+
+            var dir = GetBendDimSourceDirectory();
+            Directory.CreateDirectory(dir);
+            var pngPath = Path.Combine(dir, "benddim_inter_node_debug.png");
+            var svgPath = Path.Combine(dir, "benddim_inter_node_debug.svg");
+
+            using (var bmp = RenderInterNodeSheetBitmap(
+                       visibleLines, pairs, minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount))
+            {
+                bmp.Save(pngPath, ImageFormat.Png);
+            }
+
+            var svg = BuildInterNodeSheetSvg(
+                visibleLines, pairs, minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount);
+            File.WriteAllText(svgPath, svg, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            int withAnchors = pairs.Count(p =>
+                !double.IsNaN(p.SheetAx) && !double.IsNaN(p.SheetAy) &&
+                !double.IsNaN(p.SheetBx) && !double.IsNaN(p.SheetBy));
+            Console.WriteLine(
+                $"节点间标注可视化已保存: {pngPath}（图边 {graphEdgeCount} 条，成功标注 {pairs.Count} 组，{withAnchors} 组已解析图纸锚点；非全排列）");
+            Console.WriteLine($"节点间标注 SVG: {svgPath}");
+        }
+
+        static BendFirstSecondaryVisualPair ToFirstSecondaryVisualStub(BendInterNodeVisualPair p) =>
+            new BendFirstSecondaryVisualPair
+            {
+                SheetAx = p.SheetAx,
+                SheetAy = p.SheetAy,
+                SheetBx = p.SheetBx,
+                SheetBy = p.SheetBy
+            };
 
         static List<BendFirstSecondaryVisualPair> CollectFirstSecondaryVisualPairs(
             List<BendNode> nodes,
@@ -81,8 +213,6 @@ namespace tools
             View? view = null)
         {
             var pairs = new List<BendFirstSecondaryVisualPair>();
-            var emptyReasons = new Dictionary<string, int>();
-            var emptyDimensioned = new HashSet<string>();
 
             for (int nodeIndex = 0; nodeIndex < nodes.Count; nodeIndex++)
             {
@@ -101,66 +231,60 @@ namespace tools
                     continue;
                 }
 
-                var outerFirstFaces = GetNodeInternalOuterFirstHostFaces(node, nodeIndex, node.FirstLevelFaces);
-                foreach (var firstFace in outerFirstFaces)
-                {
-                    var candidates =
-                        new List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>();
-                    int diagScanned = 0;
-                    int diagTooClose = 0;
-                    int diagTooFar = 0;
-                    int diagNotParallel = 0;
-                    int diagSameSide = 0;
-                    int diagInnerArcSubstitute = 0;
-                    double? diagNearestParallelDistMm = null;
-
-                    CollectCrossArcSecondaryCandidatesOnNode(
-                        node, firstFace, axis, secondaryFaces, nodeLabel, emptyDimensioned, emptyReasons,
-                        ref diagScanned, ref diagTooClose, ref diagTooFar, ref diagNotParallel, ref diagSameSide,
-                        ref diagInnerArcSubstitute, ref diagNearestParallelDistMm, ref candidates,
-                        requireOppositeArcSource: true);
-
-                    if (candidates.Count == 0)
-                    {
-                        if (TrySelectFarthestPropagatedOppositeArcSecondary(
-                                node, firstFace, secondaryFaces, out var farthestSec))
-                        {
-                            TryAddFirstSecondaryVisualPair(
-                                pairs, nodeIndex, nodeLabel, firstFace, farthestSec.face, axis, swApp, view);
-                        }
-
-                        continue;
-                    }
-
-                    candidates = FilterNodeInternalFirstSecondaryCandidates(
-                        node, firstFace, secondaryFaces, candidates);
-                    if (candidates.Count == 0)
-                    {
-                        if (TrySelectFarthestPropagatedOppositeArcSecondary(
-                                node, firstFace, secondaryFaces, out var farthestSec))
-                        {
-                            TryAddFirstSecondaryVisualPair(
-                                pairs, nodeIndex, nodeLabel, firstFace, farthestSec.face, axis, swApp, view);
-                        }
-
-                        continue;
-                    }
-
-                    candidates = FilterCrossArcSecondariesByStepBand(firstFace, candidates);
-                    candidates = KeepOnlyFarthestCrossArcSecondaryCandidate(node, firstFace, axis, candidates);
-                    SortCrossArcTertiaryCandidates(node, firstFace, secondaryFaces, candidates);
-
-                    foreach (var cand in candidates)
-                    {
-                        if (IsFacePairUsedInInterNodeMeasure(firstFace, cand.secFace))
-                            continue;
-                        TryAddFirstSecondaryVisualPair(
-                            pairs, nodeIndex, nodeLabel, firstFace, cand.secFace, axis, swApp, view, cand.dist);
-                    }
-                }
+                CollectNodeInternalOuterPlaneSecondaryVisualPairs(
+                    node, nodeIndex, nodeLabel, secondaryFaces, pairs, swApp, view);
             }
 
             return pairs;
+        }
+
+        /// <summary>节点内一级—二级可视化：仅本折弯外二级平面；跨弧传播属节点间，不在此收集。</summary>
+        static void CollectNodeInternalOuterPlaneSecondaryVisualPairs(
+            BendNode node,
+            int nodeIndex,
+            string nodeLabel,
+            List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaryFaces,
+            List<BendFirstSecondaryVisualPair> pairs,
+            ISldWorks? swApp,
+            View? view)
+        {
+            var axis = node.Axis;
+            if (axis == null)
+                return;
+
+            var outerSecondary = GetOuterPlaneSecondaryFaces(node);
+            if (outerSecondary.Count == 0)
+                return;
+
+            foreach (var firstFace in GetNodeInternalOuterFirstHostFaces(node, nodeIndex, node.FirstLevelFaces))
+            {
+                foreach (var item in outerSecondary)
+                {
+                    if (item.sourceFirstFace == null)
+                        continue;
+                    if (!IsSameFirstLevelFace(item.sourceFirstFace, firstFace) &&
+                        !IsSameFace(item.sourceFirstFace, firstFace) &&
+                        !FacesAreGeometricallySamePlane(item.sourceFirstFace, firstFace))
+                        continue;
+                    if (IsFacePairUsedInInterNodeMeasure(firstFace, item.face))
+                        continue;
+
+                    string? level = null;
+                    foreach (var sec in secondaryFaces)
+                    {
+                        if (IsSameFace(sec.face, item.face) ||
+                            FacesAreGeometricallySamePlane(sec.face, item.face))
+                        {
+                            level = sec.level;
+                            break;
+                        }
+                    }
+
+                    TryAddFirstSecondaryVisualPair(
+                        pairs, node, nodeIndex, nodeLabel, firstFace, item.face, axis, swApp, view,
+                        secondaryLevel: level, secondaryFaces: secondaryFaces);
+                }
+            }
         }
 
         static void CollectNon90FirstSecondaryVisualPairs(
@@ -195,13 +319,91 @@ namespace tools
                 terminalSecondary == null)
                 return;
 
+            string? terminalLevel = null;
+            foreach (var item in orderedSecondary)
+            {
+                if (IsSameFace(item.face, terminalSecondary) ||
+                    FacesAreGeometricallySamePlane(item.face, terminalSecondary))
+                {
+                    terminalLevel = item.level;
+                    break;
+                }
+            }
+
             TryAddFirstSecondaryVisualPair(
-                pairs, nodeIndex, nodeLabel, innerFirst ?? node.InnerCylinderFace, terminalSecondary, node.Axis,
-                swApp, view);
+                pairs, node, nodeIndex, nodeLabel, innerFirst ?? node.InnerCylinderFace, terminalSecondary,
+                node.Axis, swApp, view, secondaryLevel: terminalLevel, secondaryFaces: secondaryFaces);
         }
+
+        static string FormatFirstLevelFaceTopologyRole(BendNode node, int nodeIndex, Face? face)
+        {
+            if (face == null)
+                return "?";
+            if (IsNodeInternalOuterFirstHostFace(node, nodeIndex, face))
+                return "外圆柱一级";
+            if (IsInnerArcFirstLevelFace(node, face, nodeIndex))
+                return "内弧一级";
+            if (node.InnerCylinderFace != null &&
+                (IsSameFace(node.InnerCylinderFace, face) ||
+                 FacesAreGeometricallySamePlane(node.InnerCylinderFace, face)))
+                return "内圆柱";
+            try
+            {
+                if (((Surface)face.GetSurface()).IsCylinder())
+                    return "圆柱一级";
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return "一级";
+        }
+
+        static string ResolveSecondaryTopologyLevel(
+            string? explicitLevel,
+            Face secFace,
+            List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>? secondaryFaces)
+        {
+            if (!string.IsNullOrEmpty(explicitLevel))
+                return NormalizeSecondaryTopologyLevel(explicitLevel);
+
+            if (secondaryFaces != null)
+            {
+                foreach (var item in secondaryFaces)
+                {
+                    if (IsSameFace(item.face, secFace) || FacesAreGeometricallySamePlane(item.face, secFace))
+                        return NormalizeSecondaryTopologyLevel(item.level);
+                }
+            }
+
+            return "二级";
+        }
+
+        static string NormalizeSecondaryTopologyLevel(string? level)
+        {
+            if (string.IsNullOrEmpty(level))
+                return "二级";
+            if (level.IndexOf("三级", StringComparison.Ordinal) >= 0)
+                return "二级";
+            if (level.IndexOf("内弧", StringComparison.Ordinal) >= 0)
+                return "内弧二级";
+            if (level == "一级面间")
+                return "一级面间";
+            if (level.IndexOf("二级", StringComparison.Ordinal) >= 0)
+                return "二级";
+            return level;
+        }
+
+        static string FormatFirstSecondaryVisualPairLabel(BendFirstSecondaryVisualPair pair) =>
+            $"{pair.NodeLabel} · {pair.FirstFaceRole}→{pair.SecondaryLevel}";
+
+        static string FormatFirstSecondaryVisualDistLabel(BendFirstSecondaryVisualPair pair) =>
+            $"{pair.ExpectedDistMm:F1} mm";
 
         static void TryAddFirstSecondaryVisualPair(
             List<BendFirstSecondaryVisualPair> pairs,
+            BendNode node,
             int nodeIndex,
             string nodeLabel,
             Face outerFirst,
@@ -209,6 +411,8 @@ namespace tools
             double[] axis,
             ISldWorks? swApp,
             View? view,
+            string? secondaryLevel = null,
+            List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>? secondaryFaces = null,
             double brepDistM = 0)
         {
             if (outerFirst == null || secFace == null)
@@ -233,6 +437,8 @@ namespace tools
             {
                 NodeIndex = nodeIndex,
                 NodeLabel = nodeLabel,
+                FirstFaceRole = FormatFirstLevelFaceTopologyRole(node, nodeIndex, outerFirst),
+                SecondaryLevel = ResolveSecondaryTopologyLevel(secondaryLevel, secFace, secondaryFaces),
                 OuterFirstAreaMm2 = oArea,
                 SecondaryAreaMm2 = sArea,
                 ExpectedDistMm = expectedDistM * 1000.0,
@@ -290,35 +496,72 @@ namespace tools
                    TryModelPointToSheetXY(swApp, view, pointOnB, out sheetBx, out sheetBy);
         }
 
+        sealed class BendFsPairGridPlacement
+        {
+            public BendFirstSecondaryVisualPair Pair = null!;
+            public PointF FirstPt;
+            public PointF SecPt;
+        }
+
         static void SaveBendFirstSecondarySheetVisualization(
             ISldWorks swApp,
             View view,
             List<BendFirstSecondaryVisualPair> pairs)
         {
-            var visibleLines = CollectBendFsVisibleStraightSegmentsSheet2D(swApp, view);
-            BuildBendFsSheetFitLayout(visibleLines, pairs, out var minX, out var minY, out var maxX, out var maxY,
-                out int canvasW, out int canvasH);
+            var drawable = pairs
+                .Where(p => !double.IsNaN(p.SheetAx) && !double.IsNaN(p.SheetAy) &&
+                            !double.IsNaN(p.SheetBx) && !double.IsNaN(p.SheetBy))
+                .OrderBy(p => p.NodeIndex)
+                .ThenBy(p => p.OuterFirstAreaMm2)
+                .ThenBy(p => p.SecondaryAreaMm2)
+                .ToList();
+
+            BuildBendFsPairGridLayout(drawable, out int canvasW, out int canvasH, out var placements);
 
             var dir = GetBendDimSourceDirectory();
             Directory.CreateDirectory(dir);
             var pngPath = Path.Combine(dir, "benddim_first_secondary_debug.png");
             var svgPath = Path.Combine(dir, "benddim_first_secondary_debug.svg");
 
-            using (var bmp = RenderBendFsSheetBitmap(
-                       visibleLines, pairs, minX, minY, maxX, maxY, canvasW, canvasH))
+            using (var bmp = RenderBendFsPairGridBitmap(placements, pairs.Count, canvasW, canvasH))
             {
                 bmp.Save(pngPath, ImageFormat.Png);
             }
 
-            var svg = BuildBendFsSheetSvg(visibleLines, pairs, minX, minY, maxX, maxY, canvasW, canvasH);
+            var svg = BuildBendFsPairGridSvg(placements, pairs.Count, canvasW, canvasH);
             File.WriteAllText(svgPath, svg, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
-            int withAnchors = pairs.Count(p =>
-                !double.IsNaN(p.SheetAx) && !double.IsNaN(p.SheetAy) &&
-                !double.IsNaN(p.SheetBx) && !double.IsNaN(p.SheetBy));
             Console.WriteLine(
-                $"一级—二级预期标注可视化已保存: {pngPath}（{pairs.Count} 组配对，{withAnchors} 组已解析图纸锚点）");
-            Console.WriteLine($"一级—二级预期标注 SVG: {svgPath}");
+                $"节点内一级—二级预期标注可视化已保存: {pngPath}（{pairs.Count} 组节点内配对，{drawable.Count} 组已解析图纸锚点；逐行等距排布）");
+            Console.WriteLine($"节点内一级—二级预期标注 SVG: {svgPath}");
+        }
+
+        static void BuildBendFsPairGridLayout(
+            List<BendFirstSecondaryVisualPair> pairs,
+            out int canvasW,
+            out int canvasH,
+            out List<BendFsPairGridPlacement> placements)
+        {
+            placements = new List<BendFsPairGridPlacement>();
+            canvasW = BendFsVisualMinCanvasW;
+            int rows = Math.Max(pairs.Count, 1);
+            canvasH = Math.Max(
+                BendFsVisualMinCanvasH,
+                BendFsPairTitleBandPx + rows * BendFsPairRowHeightPx + BendFsPairBottomPadPx);
+
+            float leftX = BendFsPairSideInsetPx + 40f;
+            float rightX = canvasW - BendFsPairSideInsetPx - 40f;
+
+            for (int i = 0; i < pairs.Count; i++)
+            {
+                float cy = BendFsPairTitleBandPx + i * BendFsPairRowHeightPx + BendFsPairRowHeightPx * 0.5f;
+                placements.Add(new BendFsPairGridPlacement
+                {
+                    Pair = pairs[i],
+                    FirstPt = new PointF(leftX, cy),
+                    SecPt = new PointF(rightX, cy)
+                });
+            }
         }
 
         static List<BendFsLineSeg2D> CollectBendFsVisibleStraightSegmentsSheet2D(ISldWorks swApp, View view)
@@ -391,6 +634,112 @@ namespace tools
             }
 
             return segments;
+        }
+
+        /// <summary>将图纸坐标按 X/Y 轴独立映射为等距网格：每个不同层级占一格，相邻层级等距，丢弃原尺寸比例。</summary>
+        static void ApplyBendFsEqualSpacingSchematic(
+            List<BendFsLineSeg2D> visibleLines,
+            List<BendFirstSecondaryVisualPair> pairs,
+            out List<BendFsLineSeg2D> schematicLines,
+            out List<BendFirstSecondaryVisualPair> schematicPairs)
+        {
+            var xs = new List<double>();
+            var ys = new List<double>();
+            foreach (var seg in visibleLines)
+            {
+                xs.Add(seg.X0);
+                xs.Add(seg.X1);
+                ys.Add(seg.Y0);
+                ys.Add(seg.Y1);
+            }
+
+            foreach (var p in pairs)
+            {
+                if (double.IsNaN(p.SheetAx))
+                    continue;
+                xs.Add(p.SheetAx);
+                xs.Add(p.SheetBx);
+                ys.Add(p.SheetAy);
+                ys.Add(p.SheetBy);
+            }
+
+            var xLevels = BuildBendFsEqualSpacingLevels(xs);
+            var yLevels = BuildBendFsEqualSpacingLevels(ys);
+
+            schematicLines = new List<BendFsLineSeg2D>(visibleLines.Count);
+            foreach (var seg in visibleLines)
+            {
+                double x0 = MapBendFsToEqualSpacingAxis(seg.X0, xLevels);
+                double y0 = MapBendFsToEqualSpacingAxis(seg.Y0, yLevels);
+                double x1 = MapBendFsToEqualSpacingAxis(seg.X1, xLevels);
+                double y1 = MapBendFsToEqualSpacingAxis(seg.Y1, yLevels);
+                if (Math.Abs(x0 - x1) < 1e-9 && Math.Abs(y0 - y1) < 1e-9)
+                    continue;
+
+                schematicLines.Add(new BendFsLineSeg2D { X0 = x0, Y0 = y0, X1 = x1, Y1 = y1 });
+            }
+
+            schematicPairs = new List<BendFirstSecondaryVisualPair>(pairs.Count);
+            foreach (var p in pairs)
+            {
+                var copy = new BendFirstSecondaryVisualPair
+                {
+                    NodeIndex = p.NodeIndex,
+                    NodeLabel = p.NodeLabel,
+                    FirstFaceRole = p.FirstFaceRole,
+                    SecondaryLevel = p.SecondaryLevel,
+                    OuterFirstAreaMm2 = p.OuterFirstAreaMm2,
+                    SecondaryAreaMm2 = p.SecondaryAreaMm2,
+                    ExpectedDistMm = p.ExpectedDistMm,
+                    Parallel = p.Parallel
+                };
+                if (!double.IsNaN(p.SheetAx))
+                {
+                    copy.SheetAx = MapBendFsToEqualSpacingAxis(p.SheetAx, xLevels);
+                    copy.SheetAy = MapBendFsToEqualSpacingAxis(p.SheetAy, yLevels);
+                    copy.SheetBx = MapBendFsToEqualSpacingAxis(p.SheetBx, xLevels);
+                    copy.SheetBy = MapBendFsToEqualSpacingAxis(p.SheetBy, yLevels);
+                }
+
+                schematicPairs.Add(copy);
+            }
+        }
+
+        static List<double> BuildBendFsEqualSpacingLevels(List<double> values)
+        {
+            var levels = new List<double>();
+            if (values == null || values.Count == 0)
+                return levels;
+
+            foreach (var v in values.OrderBy(x => x))
+            {
+                if (levels.Count == 0 || Math.Abs(v - levels[levels.Count - 1]) > BendFsEqualSpacingDedupeMm)
+                    levels.Add(v);
+            }
+
+            return levels;
+        }
+
+        static double MapBendFsToEqualSpacingAxis(double value, List<double> levels)
+        {
+            if (levels == null || levels.Count == 0)
+                return 0;
+            if (levels.Count == 1)
+                return 0;
+
+            int idx = 0;
+            double bestDist = Math.Abs(value - levels[0]);
+            for (int i = 1; i < levels.Count; i++)
+            {
+                double dist = Math.Abs(value - levels[i]);
+                if (dist < bestDist)
+                {
+                    bestDist = dist;
+                    idx = i;
+                }
+            }
+
+            return idx;
         }
 
         static void BuildBendFsSheetFitLayout(
@@ -475,13 +824,41 @@ namespace tools
             return new PointF(px, py);
         }
 
-        static Bitmap RenderBendFsSheetBitmap(
-            List<BendFsLineSeg2D> visibleLines,
-            List<BendFirstSecondaryVisualPair> pairs,
-            double minX,
-            double minY,
-            double maxX,
-            double maxY,
+        /// <summary>在两锚点中点沿 A→B 方向画固定画布长度的等长线段。</summary>
+        static void BuildBendFsEqualLengthCanvasLine(
+            PointF anchorA,
+            PointF anchorB,
+            float halfLenPx,
+            out PointF lineA,
+            out PointF lineB,
+            out PointF labelMid)
+        {
+            labelMid = new PointF(
+                (anchorA.X + anchorB.X) * 0.5f,
+                (anchorA.Y + anchorB.Y) * 0.5f);
+            float dx = anchorB.X - anchorA.X;
+            float dy = anchorB.Y - anchorA.Y;
+            float len = (float)Math.Sqrt(dx * dx + dy * dy);
+            float ux;
+            float uy;
+            if (len < 1e-6f)
+            {
+                ux = 1f;
+                uy = 0f;
+            }
+            else
+            {
+                ux = dx / len;
+                uy = dy / len;
+            }
+
+            lineA = new PointF(labelMid.X - ux * halfLenPx, labelMid.Y - uy * halfLenPx);
+            lineB = new PointF(labelMid.X + ux * halfLenPx, labelMid.Y + uy * halfLenPx);
+        }
+
+        static Bitmap RenderBendFsPairGridBitmap(
+            List<BendFsPairGridPlacement> placements,
+            int totalPairCount,
             int canvasW,
             int canvasH)
         {
@@ -492,8 +869,8 @@ namespace tools
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 g.Clear(Color.FromArgb(250, 252, 255));
 
-                using (var visiblePen = new Pen(Color.FromArgb(148, 163, 184), 1f))
                 using (var dimPen = new Pen(Color.FromArgb(220, 38, 38), 2f))
+                using (var rowPen = new Pen(Color.FromArgb(226, 232, 240), 1f))
                 using (var firstBrush = new SolidBrush(Color.FromArgb(37, 99, 235)))
                 using (var secBrush = new SolidBrush(Color.FromArgb(234, 88, 12)))
                 using (var labelFont = CreateBendGraphFont(8f))
@@ -501,7 +878,138 @@ namespace tools
                 using (var titleBrush = new SolidBrush(Color.FromArgb(26, 32, 44)))
                 {
                     string title =
-                        $"benddim 一级—二级预期标注  配对={pairs.Count}  {DateTime.Now:yyyy-MM-dd HH:mm:ss}";
+                        $"benddim 节点内一级—二级预期标注  配对={totalPairCount}（逐行等距排布）  {DateTime.Now:yyyy-MM-dd HH:mm:ss}";
+                    var titleSize = g.MeasureString(title, titleFont);
+                    g.DrawString(title, titleFont, titleBrush, (canvasW - titleSize.Width) * 0.5f, 8f);
+
+                    const float dotR = 5f;
+
+                    for (int i = 0; i < placements.Count; i++)
+                    {
+                        var item = placements[i];
+                        var p = item.Pair;
+                        var a = item.FirstPt;
+                        var b = item.SecPt;
+
+                        if (i > 0)
+                        {
+                            float sepY = BendFsPairTitleBandPx + i * BendFsPairRowHeightPx;
+                            g.DrawLine(rowPen, BendFsPairSideInsetPx, sepY, canvasW - BendFsPairSideInsetPx, sepY);
+                        }
+
+                        BuildBendFsEqualLengthCanvasLine(
+                            a, b, BendFsPairDimHalfLenPx, out var lineA, out var lineB, out var labelMid);
+                        g.DrawLine(dimPen, lineA, lineB);
+                        g.FillEllipse(firstBrush, a.X - dotR, a.Y - dotR, dotR * 2, dotR * 2);
+                        g.FillEllipse(secBrush, b.X - dotR, b.Y - dotR, dotR * 2, dotR * 2);
+
+                        string label = FormatFirstSecondaryVisualPairLabel(p);
+                        string distLabel = FormatFirstSecondaryVisualDistLabel(p);
+                        var labelSize = g.MeasureString(label, labelFont);
+                        var distSize = g.MeasureString(distLabel, labelFont);
+                        var mid = new PointF(
+                            labelMid.X - labelSize.Width * 0.5f,
+                            labelMid.Y - labelSize.Height - distSize.Height - 4f);
+                        using (var bg = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
+                        {
+                            g.FillRectangle(bg, mid.X - 2, mid.Y - 2, labelSize.Width + 4, labelSize.Height + 4);
+                        }
+
+                        g.DrawString(label, labelFont, dimPen.Brush, mid.X, mid.Y);
+                        g.DrawString(distLabel, labelFont, dimPen.Brush,
+                            labelMid.X - distSize.Width * 0.5f, labelMid.Y + 4f);
+                        g.DrawString(p.FirstFaceRole, labelFont, firstBrush, a.X + 8, a.Y - 14);
+                        g.DrawString(p.SecondaryLevel, labelFont, secBrush, b.X - 8, b.Y - 14,
+                            new StringFormat { Alignment = StringAlignment.Far });
+                    }
+                }
+            }
+
+            return bmp;
+        }
+
+        static string BuildBendFsPairGridSvg(
+            List<BendFsPairGridPlacement> placements,
+            int totalPairCount,
+            int canvasW,
+            int canvasH)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine(
+                $"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{canvasW}\" height=\"{canvasH}\" viewBox=\"0 0 {canvasW} {canvasH}\">");
+            sb.AppendLine("<rect width=\"100%\" height=\"100%\" fill=\"#fafcff\"/>");
+            sb.AppendLine(
+                $"<text x=\"{canvasW / 2}\" y=\"24\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#1a202c\">benddim 节点内一级—二级预期标注 · 配对={totalPairCount}（逐行等距排布）</text>");
+
+            const float dotR = 5f;
+
+            for (int i = 0; i < placements.Count; i++)
+            {
+                var item = placements[i];
+                var p = item.Pair;
+                var a = item.FirstPt;
+                var b = item.SecPt;
+
+                if (i > 0)
+                {
+                    float sepY = BendFsPairTitleBandPx + i * BendFsPairRowHeightPx;
+                    sb.AppendLine(
+                        $"<line x1=\"{BendFsPairSideInsetPx}\" y1=\"{sepY:F1}\" x2=\"{canvasW - BendFsPairSideInsetPx}\" y2=\"{sepY:F1}\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>");
+                }
+
+                BuildBendFsEqualLengthCanvasLine(
+                    a, b, BendFsPairDimHalfLenPx, out var lineA, out var lineB, out var labelMid);
+                sb.AppendLine(
+                    $"<line x1=\"{lineA.X:F1}\" y1=\"{lineA.Y:F1}\" x2=\"{lineB.X:F1}\" y2=\"{lineB.Y:F1}\" stroke=\"#dc2626\" stroke-width=\"2\"/>");
+                sb.AppendLine(
+                    $"<circle cx=\"{a.X:F1}\" cy=\"{a.Y:F1}\" r=\"{dotR:F1}\" fill=\"#2563eb\"/>");
+                sb.AppendLine(
+                    $"<circle cx=\"{b.X:F1}\" cy=\"{b.Y:F1}\" r=\"{dotR:F1}\" fill=\"#ea580c\"/>");
+
+                string label = FormatFirstSecondaryVisualPairLabel(p);
+                string distLabel = FormatFirstSecondaryVisualDistLabel(p);
+                sb.AppendLine(
+                    $"<text x=\"{labelMid.X:F1}\" y=\"{labelMid.Y - 18:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"11\" fill=\"#dc2626\">{EscapeSvgText(label)}</text>");
+                sb.AppendLine(
+                    $"<text x=\"{labelMid.X:F1}\" y=\"{labelMid.Y + 14:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"11\" font-weight=\"600\" fill=\"#dc2626\">{EscapeSvgText(distLabel)}</text>");
+                sb.AppendLine(
+                    $"<text x=\"{a.X + 8:F1}\" y=\"{a.Y - 8:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"10\" fill=\"#2563eb\">{EscapeSvgText(p.FirstFaceRole)}</text>");
+                sb.AppendLine(
+                    $"<text x=\"{b.X - 8:F1}\" y=\"{b.Y - 8:F1}\" text-anchor=\"end\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"10\" fill=\"#ea580c\">{EscapeSvgText(p.SecondaryLevel)}</text>");
+            }
+
+            sb.AppendLine("</svg>");
+            return sb.ToString();
+        }
+
+        static Bitmap RenderInterNodeSheetBitmap(
+            List<BendFsLineSeg2D> visibleLines,
+            List<BendInterNodeVisualPair> pairs,
+            double minX,
+            double minY,
+            double maxX,
+            double maxY,
+            int canvasW,
+            int canvasH,
+            int graphEdgeCount)
+        {
+            var bmp = new Bitmap(canvasW, canvasH, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                g.Clear(Color.FromArgb(250, 252, 255));
+
+                using (var visiblePen = new Pen(Color.FromArgb(148, 163, 184), 1f))
+                using (var dimPen = new Pen(Color.FromArgb(192, 86, 33), 2.5f))
+                using (var nodeABrush = new SolidBrush(Color.FromArgb(37, 99, 235)))
+                using (var nodeBBrush = new SolidBrush(Color.FromArgb(234, 88, 12)))
+                using (var labelFont = CreateBendGraphFont(8f))
+                using (var titleFont = CreateBendGraphFont(11f))
+                using (var titleBrush = new SolidBrush(Color.FromArgb(26, 32, 44)))
+                {
+                    string title =
+                        $"benddim 节点间标注（仅图邻接边）  图边={graphEdgeCount}  成功={pairs.Count}  {DateTime.Now:yyyy-MM-dd HH:mm:ss}";
                     var titleSize = g.MeasureString(title, titleFont);
                     g.DrawString(title, titleFont, titleBrush, (canvasW - titleSize.Width) * 0.5f, 8f);
 
@@ -520,10 +1028,10 @@ namespace tools
                         var a = BendFsDataToCanvas(p.SheetAx, p.SheetAy, minX, minY, maxX, maxY, canvasW, canvasH);
                         var b = BendFsDataToCanvas(p.SheetBx, p.SheetBy, minX, minY, maxX, maxY, canvasW, canvasH);
                         g.DrawLine(dimPen, a, b);
-                        g.FillEllipse(firstBrush, a.X - 4, a.Y - 4, 8, 8);
-                        g.FillEllipse(secBrush, b.X - 4, b.Y - 4, 8, 8);
+                        g.FillEllipse(nodeABrush, a.X - 5, a.Y - 5, 10, 10);
+                        g.FillEllipse(nodeBBrush, b.X - 5, b.Y - 5, 10, 10);
 
-                        string label = $"{p.ExpectedDistMm:F1} mm";
+                        string label = $"{p.DistMm:F1} mm";
                         var labelSize = g.MeasureString(label, labelFont);
                         var mid = new PointF((a.X + b.X) * 0.5f, (a.Y + b.Y) * 0.5f - labelSize.Height);
                         using (var bg = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
@@ -532,10 +1040,7 @@ namespace tools
                         }
 
                         g.DrawString(label, labelFont, dimPen.Brush, mid.X, mid.Y);
-
-                        string tip =
-                            $"{p.NodeLabel} · 外一级{p.OuterFirstAreaMm2:F0}→二级{p.SecondaryAreaMm2:F0}";
-                        g.DrawString(tip, labelFont, titleBrush, a.X + 6, a.Y - 14);
+                        g.DrawString(p.EdgeCtx, labelFont, titleBrush, a.X + 6, a.Y - 14);
                     }
                 }
             }
@@ -543,22 +1048,23 @@ namespace tools
             return bmp;
         }
 
-        static string BuildBendFsSheetSvg(
+        static string BuildInterNodeSheetSvg(
             List<BendFsLineSeg2D> visibleLines,
-            List<BendFirstSecondaryVisualPair> pairs,
+            List<BendInterNodeVisualPair> pairs,
             double minX,
             double minY,
             double maxX,
             double maxY,
             int canvasW,
-            int canvasH)
+            int canvasH,
+            int graphEdgeCount)
         {
             var sb = new StringBuilder();
             sb.AppendLine(
                 $"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{canvasW}\" height=\"{canvasH}\" viewBox=\"0 0 {canvasW} {canvasH}\">");
             sb.AppendLine("<rect width=\"100%\" height=\"100%\" fill=\"#fafcff\"/>");
             sb.AppendLine(
-                $"<text x=\"{canvasW / 2}\" y=\"24\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#1a202c\">benddim 一级—二级预期标注 · 配对={pairs.Count}</text>");
+                $"<text x=\"{canvasW / 2}\" y=\"24\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#1a202c\">benddim 节点间标注（仅图邻接边）· 图边={graphEdgeCount} · 成功={pairs.Count}</text>");
 
             foreach (var line in visibleLines)
             {
@@ -576,17 +1082,18 @@ namespace tools
                 var a = BendFsDataToCanvas(p.SheetAx, p.SheetAy, minX, minY, maxX, maxY, canvasW, canvasH);
                 var b = BendFsDataToCanvas(p.SheetBx, p.SheetBy, minX, minY, maxX, maxY, canvasW, canvasH);
                 sb.AppendLine(
-                    $"<line x1=\"{a.X:F1}\" y1=\"{a.Y:F1}\" x2=\"{b.X:F1}\" y2=\"{b.Y:F1}\" stroke=\"#dc2626\" stroke-width=\"2\"/>");
+                    $"<line x1=\"{a.X:F1}\" y1=\"{a.Y:F1}\" x2=\"{b.X:F1}\" y2=\"{b.Y:F1}\" stroke=\"#c05621\" stroke-width=\"2.5\"/>");
                 sb.AppendLine(
-                    $"<circle cx=\"{a.X:F1}\" cy=\"{a.Y:F1}\" r=\"4\" fill=\"#2563eb\"/>");
+                    $"<circle cx=\"{a.X:F1}\" cy=\"{a.Y:F1}\" r=\"5\" fill=\"#2563eb\"/>");
                 sb.AppendLine(
-                    $"<circle cx=\"{b.X:F1}\" cy=\"{b.Y:F1}\" r=\"4\" fill=\"#ea580c\"/>");
+                    $"<circle cx=\"{b.X:F1}\" cy=\"{b.Y:F1}\" r=\"5\" fill=\"#ea580c\"/>");
 
                 float mx = (a.X + b.X) * 0.5f;
                 float my = (a.Y + b.Y) * 0.5f - 6;
-                string label = $"{p.ExpectedDistMm:F1} mm";
                 sb.AppendLine(
-                    $"<text x=\"{mx:F1}\" y=\"{my:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"11\" fill=\"#dc2626\">{EscapeSvgText(label)}</text>");
+                    $"<text x=\"{mx:F1}\" y=\"{my:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"11\" fill=\"#c05621\">{EscapeSvgText($"{p.DistMm:F1} mm")}</text>");
+                sb.AppendLine(
+                    $"<text x=\"{a.X + 6:F1}\" y=\"{a.Y - 8:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"10\" fill=\"#1a202c\">{EscapeSvgText(p.EdgeCtx)}</text>");
             }
 
             sb.AppendLine("</svg>");

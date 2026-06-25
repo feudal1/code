@@ -383,6 +383,48 @@ static bool FeatureDefinesOneBendData(Feature feat)
             return component;
         }
 
+        /// <summary>折弯图上一跳邻接节点（不含自身）。二级面邻接补全仅从此处借用，避免全连通分量把远端台阶面（如 573 mm² 端盖）灌入无关折弯。</summary>
+        static HashSet<int> CollectDirectGraphNeighborNodeIndices(
+            int nodeIndex,
+            List<BendEdge> graphEdges,
+            int nodeCount)
+        {
+            var neighbors = new HashSet<int>();
+            if (graphEdges == null || nodeCount <= 0 || nodeIndex < 0)
+                return neighbors;
+
+            foreach (var ge in graphEdges)
+            {
+                if (ge.NodeA != nodeIndex && ge.NodeB != nodeIndex)
+                    continue;
+                int other = ge.NodeA == nodeIndex ? ge.NodeB : ge.NodeA;
+                if (other >= 0 && other < nodeCount)
+                    neighbors.Add(other);
+            }
+
+            return neighbors;
+        }
+
+        static bool IsBorrowableNeighborSecondaryFace(
+            BendNode node,
+            int nodeIndex,
+            BendNode neighborNode,
+            (Face face, string level, Face sourceFirstFace, Face? bridgeArcFace) item,
+            List<BendNode> allNodes,
+            List<BendEdge> graphEdges)
+        {
+            if (item.face == null || item.sourceFirstFace == null || neighborNode == null)
+                return false;
+            if (!IsOuterPlaneSecondaryFace(neighborNode, item.face, item.sourceFirstFace))
+                return false;
+            if (!(neighborNode.FirstLevelFaces?.Any(f =>
+                    f != null && IsSameFirstLevelFace(f, item.sourceFirstFace)) ?? false))
+                return false;
+            if (IsCrossArcPropagatedFirstLevelPlane(node, nodeIndex, item.face, allNodes, graphEdges))
+                return false;
+            return true;
+        }
+
         static List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>
             GetSecondaryFacesForNodeDimension(
                 BendNode node,
@@ -394,15 +436,17 @@ static bool FeatureDefinesOneBendData(Feature feat)
             if (local.Count > 0 || graphEdges == null || allNodes == null || nodeIndex < 0)
                 return local;
 
-            var component = CollectGraphComponentNodeIndices(nodeIndex, graphEdges, allNodes.Count);
+            var neighbors = CollectDirectGraphNeighborNodeIndices(nodeIndex, graphEdges, allNodes.Count);
             var merged = new List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>();
-            foreach (int idx in component)
+            foreach (int idx in neighbors)
             {
-                if (idx == nodeIndex)
-                    continue;
-                foreach (var item in allNodes[idx].SecondaryFaces ?? local)
+                var neighborNode = allNodes[idx];
+                foreach (var item in neighborNode.SecondaryFaces ?? local)
                 {
                     if (item.face == null)
+                        continue;
+                    if (!IsBorrowableNeighborSecondaryFace(
+                            node, nodeIndex, neighborNode, item, allNodes, graphEdges))
                         continue;
                     if (merged.Any(x =>
                             IsSameFace(x.face, item.face) ||
@@ -416,13 +460,13 @@ static bool FeatureDefinesOneBendData(Feature feat)
             {
                 Console.WriteLine(
                     $"[benddim 二级面邻接补全] {FormatBendNodeContext(node, nodeIndex)}：本地无二级，" +
-                    $"自图连通分量({component.Count}节点)合并 {merged.Count} 个（mm²: {string.Join(", ", merged.Select(x => $"{GetFaceAreaMm2(x.face):F2}"))}）");
+                    $"自图邻接节点({neighbors.Count}个)合并 {merged.Count} 个（mm²: {string.Join(", ", merged.Select(x => $"{GetFaceAreaMm2(x.face):F2}"))}）");
             }
             else
             {
                 Console.WriteLine(
                     $"[benddim 二级面邻接补全] {FormatBendNodeContext(node, nodeIndex)}：本地无二级，" +
-                    $"图连通分量 {component.Count} 个节点亦无可用二级面");
+                    $"图邻接 {neighbors.Count} 个节点亦无可用二级面");
             }
 
             return merged.Count > 0 ? merged : local;

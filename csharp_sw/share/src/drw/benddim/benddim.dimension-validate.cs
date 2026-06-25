@@ -65,7 +65,7 @@ namespace tools
                         dimName = dim.FullName ?? "";
                         try
                         {
-                            dimTypeStr = dim.GetType().ToString();
+                            dimTypeStr = displayDim.Type2.ToString();
                         }
                         catch
                         {
@@ -129,6 +129,20 @@ namespace tools
             }
 
             return false;
+        }
+
+        static bool IsAngularDisplayDimension(DisplayDimension? displayDim)
+        {
+            if (displayDim == null)
+                return false;
+            try
+            {
+                return displayDim.Type2 == (int)swDimensionType_e.swAngularDimension;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         static double GetDimensionMatchSlackM(double referenceM)
@@ -357,9 +371,15 @@ namespace tools
 
             GetParallelPlaneDistanceBreakdownM(
                 outerFirst, secFace, axis,
-                out var dPerp, out _, out _, out var dMinVtx, out var dPick, out _, out _);
+                out var dPerp, out var dAlong, out var dInPlane, out var dMinVtx, out var dPick, out _, out _);
 
             double pick = brepCandDistM > 1e-6 ? brepCandDistM : dPick;
+            if (ShouldPreferPairNormalOverObliqueVertexSpan(
+                    outerFirst, secFace, dPerp, dMinVtx, dAlong, dInPlane, out var dOnNormal) &&
+                !double.IsNaN(dOnNormal) &&
+                dOnNormal >= _crossBendStepMinDistM)
+                return dOnNormal;
+
             if (dMinVtx > 1e-6 && dPerp > 1e-6 &&
                 dMinVtx > dPerp + 0.005 &&
                 IsStepBandDistanceM(dMinVtx))
@@ -405,10 +425,24 @@ namespace tools
         static int GetMeasureValueBucket(double measuredM) =>
             (int)Math.Round(measuredM / BendDimDuplicateMeasureBucketM);
 
-        static void RecordInterNodeMeasureAttempt(double distM, double areaAMm2, double areaBMm2)
+        static void RecordInterNodePlacedFacePair(Face faceA, Face faceB)
+        {
+            if (faceA == null || faceB == null)
+                return;
+            _interNodePlacedFacePairKeys ??= new HashSet<string>();
+            _interNodePlacedFacePairKeys.Add(GetFacePairKey(faceA, faceB, InterNodeOuterFirstFacePairLevel));
+        }
+
+        static void RecordInterNodeMeasureAttempt(
+            double distM,
+            double areaAMm2,
+            double areaBMm2,
+            Face? faceA = null,
+            Face? faceB = null)
         {
             _interNodeAttemptedMeasures ??= new List<(double distM, double areaAMm2, double areaBMm2)>();
             _interNodeAttemptedMeasures.Add((distM, areaAMm2, areaBMm2));
+            RecordInterNodePlacedFacePair(faceA, faceB);
         }
 
         static bool AreasMatchCrossPairMm2(double a1, double a2, double b1, double b2)
@@ -435,20 +469,15 @@ namespace tools
             return false;
         }
 
-        /// <summary>节点内草图线—线：面积对已在节点间标过则整对跳过（不要求线距与 BREP 面距一致）。</summary>
+        /// <summary>节点内草图线—线：同 Face 对已在节点间标过则整对跳过（对称件勿仅用面积对）。</summary>
         static bool IsFacePairUsedInInterNodeMeasure(Face faceA, Face faceB)
         {
-            if (_interNodeAttemptedMeasures == null || _interNodeAttemptedMeasures.Count == 0)
+            if (faceA == null || faceB == null)
                 return false;
-            double a1 = GetFaceAreaMm2(faceA);
-            double a2 = GetFaceAreaMm2(faceB);
-            foreach (var t in _interNodeAttemptedMeasures)
-            {
-                if (AreasMatchCrossPairMm2(a1, a2, t.areaAMm2, t.areaBMm2))
-                    return true;
-            }
-
-            return false;
+            if (_interNodePlacedFacePairKeys == null || _interNodePlacedFacePairKeys.Count == 0)
+                return false;
+            string key = GetFacePairKey(faceA, faceB, InterNodeOuterFirstFacePairLevel);
+            return _interNodePlacedFacePairKeys.Contains(key);
         }
 
         static string GetSortedAreaPairKeyMm2(double areaAMm2, double areaBMm2)
@@ -660,6 +689,16 @@ namespace tools
                 return false;
             }
 
+            if (expectedDistM > 1e-5 && IsAngularDisplayDimension(added))
+            {
+                failReason = "误建角度尺寸(期望线性面距)";
+                bool reverted = TryRevertErroneousDimension(drawingDoc, added);
+                Console.WriteLine(
+                    $"[benddim {logTag}] 已丢弃: {failReason}" +
+                    (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
+                return false;
+            }
+
             if (BendDimIsInterNodeDirectPlaceLogTag(logTag))
             {
                 if (expectedDistM > 1e-5 &&
@@ -676,12 +715,12 @@ namespace tools
 
                 if (registerUniqueMeasure &&
                     TryGetDisplayDimensionSystemValueM(added, out var interMeasuredM2) &&
-                    !TryRegisterUniqueMeasureValue(interMeasuredM2, out failReason))
+                    !TryRegisterUniqueMeasureForContext(interMeasuredM2, out failReason))
                 {
-                    TryRevertErroneousDimension(drawingDoc, added);
+                    bool reverted = TryRevertErroneousDimension(drawingDoc, added);
                     Console.WriteLine(
                         $"[benddim {logTag}] 已丢弃: {failReason}" +
-                        "（撤销失败，图面可能仍残留该尺寸）");
+                        (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                     return false;
                 }
 

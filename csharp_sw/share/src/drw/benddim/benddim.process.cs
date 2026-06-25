@@ -1991,14 +1991,15 @@ static int ProcessBendNode(
                         string innerTag = InterNodeCandidateUsesInnerArc(candidate) ? "·含内弧一级" : "";
                         Console.WriteLine(
                             $"[benddim 节点间面距] {edgeCtx}{innerTag} · A={areaA:F2} B={areaB:F2} mm² · 采用={candidate.dist * 1000:F2} mm"
-                            + $" · 分解 法向{dp * 1000:F1} 沿折弯{da * 1000:F1} 面内{di * 1000:F1} 顶点{dv * 1000:F1} Pick{dk * 1000:F1}");
+                            + $" · 分解 法向{dp * 1000:F1} 沿折弯{da * 1000:F1} 面内{di * 1000:F1} 顶点{dv * 1000:F1} Pick{dk * 1000:F1}"
+                            + FormatFacePairProjectionLog(candidate.faceA, candidate.faceB, axisA));
 
                         var spanAugment = new List<Face>();
                         spanAugment.AddRange(nodeAOuterFaces);
                         spanAugment.AddRange(nodeBOuterFaces);
                         if (!TryAddDimension(
                                 swApp, swModel, view, xformData, candidate.faceA, candidate.faceB, axisA,
-                                "节点间外圆柱非连接一级面", ref textStaggerM, out var failReason,
+                                "节点间外圆柱非连接一级面", ref textStaggerM, out var failReason, out var placedDistM,
                                 allowEdgeOnInView: true, coplanarSpanAugmentFaces: spanAugment,
                                 skipGlobalMeasureDedup: false, bendNodeA: nodes[edge.NodeA], bendNodeB: nodes[edge.NodeB],
                                 interNodeDebugCtx: edgeCtx, interNodeNodeIndexA: edge.NodeA, interNodeNodeIndexB: edge.NodeB))
@@ -2010,13 +2011,14 @@ static int ProcessBendNode(
 
                         dimensionedPairs.Add(candidate.pairKey);
                         dimensionedPairs.Add(GetGraphEdgeStandardInterNodeKey(edge.NodeA, edge.NodeB));
-                        RecordInterNodeMeasureAttempt(candidate.dist, areaA, areaB);
+                        double recordDistM = placedDistM > 1e-6 ? placedDistM : candidate.dist;
+                        RecordInterNodeMeasureAttempt(recordDistM, areaA, areaB, candidate.faceA, candidate.faceB);
                         RecordInterNodeOuterFirstFaceUsed(
                             interNodeUsedOuterFirstByNode, interNodeFaceReservations, nodes,
-                            edge.NodeA, candidate.faceA, edge.NodeB, edge, candidate.dist);
+                            edge.NodeA, candidate.faceA, edge.NodeB, edge, recordDistM);
                         RecordInterNodeOuterFirstFaceUsed(
                             interNodeUsedOuterFirstByNode, interNodeFaceReservations, nodes,
-                            edge.NodeB, candidate.faceB, edge.NodeA, edge, candidate.dist);
+                            edge.NodeB, candidate.faceB, edge.NodeA, edge, recordDistM);
                         dimensionCount++;
                         placed = true;
                         AddReason(reasonStats, "节点间_配对成功", edgeCtx);
