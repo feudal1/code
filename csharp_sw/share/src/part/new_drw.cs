@@ -83,6 +83,7 @@ namespace tools
                      swApp.OpenDoc(drwpath, (int)swDocumentTypes_e.swDocDRAWING);
                      var existingDrawing = (ModelDoc2)swApp.ActiveDoc;
                      FixPanelBendDimIfNeeded(swApp, existingDrawing);
+                     // 已有工程图：不跑 1016/1040 等标注，仅做检查与记录
                      // 1060 折弯线端点检查：对已有工程图内全部平板型式视图各执行一次
                      if (existingDrawing != null)
                      {

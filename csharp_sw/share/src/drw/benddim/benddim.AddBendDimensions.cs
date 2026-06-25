@@ -226,6 +226,8 @@ namespace tools
                     Console.WriteLine($"标注完成，共 {totalDimensions} 个尺寸，涉及 {count}/{bendNodes.Count} 个折弯节点");
                     // 打印各跳过/失败原因统计
                     PrintReasonStats(reasonStats);
+
+                    SaveBendDimArtifactVisualizations(swApp, debugView, bendNodes, graphEdges);
                 } // ActivateViewReferencedPartConfiguration
 
                 Console.WriteLine($"[benddim] 视图[{debugView.Name}] 折弯尺寸标注完成");

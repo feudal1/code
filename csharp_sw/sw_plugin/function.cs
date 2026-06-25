@@ -3284,7 +3284,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1031, "螺纹孔视图标注", "选中视图或视图中零件/面/边：列举螺纹相关特征与面数，或标注孔直径；孔向导名称含 M 规格时可改写尺寸显示（OnlyPrintFeatureTypeNames、ReplaceHoleWizardDiameterTextWithThreadLabel）", "dimension_thread_holes", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1031, "螺纹孔视图标注", "选中视图或视图中零件/面/边：列举螺纹相关特征与面数，或标注孔直径；孔向导名称含 M 规格时可改写尺寸显示（OnlyPrintFeatureTypeNames、ReplaceHoleWizardDiameterTextWithThreadLabel）", "dimension_thread_holes", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
     private void DimensionThreadHoles()
     {
         try

@@ -45,6 +45,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("dimension_selected_view_overall_size");
       }
 
+      public string dimension_thread_holes()
+      {
+          return ExecuteContextMenuCommand("dimension_thread_holes");
+      }
+
       public string new_drw_menu()
       {
           return ExecuteContextMenuCommand("new_drw_menu");
@@ -1884,6 +1889,7 @@ namespace SolidWorksAddinStudy
                 ["close_delete_drw"] = ("工程图", 10, 2),
                 ["dimension_bends"] = ("标注", 11, 0),
                 ["dimension_selected_view_overall_size"] = ("标注", 11, 1),
+                ["dimension_thread_holes"] = ("标注", 11, 2),
                 ["check_selected_view_bend_line_endpoint"] = ("检查", 12, 0),
                 ["check_selected_view_arc_bend_clearance"] = ("检查", 12, 1),
             };

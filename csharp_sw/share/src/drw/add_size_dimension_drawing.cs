@@ -95,6 +95,22 @@ namespace tools
             }
         }
 
+        static bool TryIsFlatPatternDrawingView(View view)
+        {
+            try
+            {
+                return view.IsFlatPatternView();
+            }
+            catch
+            {
+                // 旧版 Interop 无 IsFlatPatternView 时回退方向名
+            }
+
+            string orientation = view.GetOrientationName()?.Trim() ?? string.Empty;
+            return orientation.Equals("平板型式", StringComparison.Ordinal)
+                   || orientation.Equals("Flat pattern", StringComparison.OrdinalIgnoreCase);
+        }
+
         /// <summary>对指定视图执行 1040 选中视图标总长宽（newdrw 自动化出图调用）。</summary>
         public static void runForView(SldWorks swApp, ModelDoc2 drawingModel, View view)
         {
@@ -156,7 +172,17 @@ namespace tools
         {
             var swPcoll = new List<Vertex>();
 
+            strError = "";
             swModel.ClearSelection2(true);
+
+            try
+            {
+                swDraw.ActivateView(swView.Name);
+            }
+            catch
+            {
+                // ignored
+            }
 
             var refModel = swView.ReferencedDocument;
             if (refModel == null)
@@ -179,19 +205,23 @@ namespace tools
                 return;
             }
 
+            swSelData = (SelectData)swModel.ISelectionManager.CreateSelectData();
+            swSelData.View = swView;
+
+            int lineEdgeCount = 0;
             for (int j = 0; j < swView.GetVisibleComponentCount(); j++)
             {
                 var vEdges = (object[])swView.GetVisibleEntities((Component2)vComps[j], (int)swViewEntityType_e.swViewEntityType_Edge);
                 if (vEdges == null)
                     continue;
 
-                swSelData = (SelectData)swModel.ISelectionManager.CreateSelectData();
                 for (int itr = 0; itr < vEdges.Length; itr++)
                 {
                     var swCurve = (Curve)((Edge)vEdges[itr]).GetCurve();
                     if (swCurve == null || swCurve.IsCircle())
                         continue;
 
+                    lineEdgeCount++;
                     var startVertex = (Vertex)((Edge)vEdges[itr]).GetStartVertex();
                     var endVertex = (Vertex)((Edge)vEdges[itr]).GetEndVertex();
 
@@ -204,9 +234,20 @@ namespace tools
 
             if (swPcoll.Count <= 0)
             {
-                strError = "未收集到直线边的端点，无法标注包络尺寸。";
+                CollectFlatPatternFaceVertices(swView, vComps, swPcoll);
+            }
+
+            if (swPcoll.Count <= 0)
+            {
+                strError = TryIsFlatPatternDrawingView(swView)
+                    ? $"未收集到直线边端点（可见直线边 {lineEdgeCount} 条），平板型式视图无法标注包络尺寸。"
+                    : "未收集到直线边的端点，无法标注包络尺寸。";
                 return;
             }
+
+            Console.WriteLine(
+                $"[overall_size] 视图[{swView.Name}] 包络顶点 {swPcoll.Count} 个（可见直线边 {lineEdgeCount} 条"
+                + $"{(TryIsFlatPatternDrawingView(swView) ? " · 平板型式" : "")}）");
 
             int refType = refModel.GetType();
             Entity swEntXmax = FindExtremun(0, "max", swPcoll, refType, swViewXform);
@@ -221,13 +262,67 @@ namespace tools
                 return;
             }
 
+            bool horOk = true;
+            bool verOk = true;
             if (placeHorDim)
-                PlaceOverallDimension(swModel, swEntXmax, swEntXmin, "Horizontal", vBounds);
+                horOk = PlaceOverallDimension(swModel, swView, swEntXmax, swEntXmin, "Horizontal", vBounds);
             if (placeVerDim)
-                PlaceOverallDimension(swModel, swEntYmax, swEntYmin, "Vertical", vBounds);
+                verOk = PlaceOverallDimension(swModel, swView, swEntYmax, swEntYmin, "Vertical", vBounds);
+
+            if (!horOk || !verOk)
+            {
+                strError = "AddHorizontal/VerticalDimension2 返回空（请确认视图已激活且 SelectData.View 正确）。";
+            }
         }
 
-        private void PlaceOverallDimension(ModelDoc2 model, Entity swVertex1, Entity swVertex2, string dimOrientation, double[] vBounds)
+        /// <summary>平板型式可见边不足时，从可见面外环补采顶点。</summary>
+        static void CollectFlatPatternFaceVertices(View swView, object[] vComps, List<Vertex> swPcoll)
+        {
+            var seen = new HashSet<Vertex>();
+            foreach (var v in swPcoll)
+                seen.Add(v);
+
+            for (int j = 0; j < swView.GetVisibleComponentCount(); j++)
+            {
+                var vFaces = (object[])swView.GetVisibleEntities((Component2)vComps[j], (int)swViewEntityType_e.swViewEntityType_Face);
+                if (vFaces == null)
+                    continue;
+
+                foreach (Face face in vFaces)
+                {
+                    if (face is not Face2 face2)
+                        continue;
+
+                    if (face2.GetLoops() is not object[] loops)
+                        continue;
+
+                    foreach (Loop2 loop in loops)
+                    {
+                        if (loop == null || !loop.IsOuter())
+                            continue;
+
+                        foreach (Edge edge in (object[])loop.GetEdges())
+                        {
+                            if (edge == null)
+                                continue;
+
+                            var curve = (Curve)edge.GetCurve();
+                            if (curve == null || curve.IsCircle())
+                                continue;
+
+                            var sv = (Vertex)edge.GetStartVertex();
+                            var ev = (Vertex)edge.GetEndVertex();
+                            if (sv != null && seen.Add(sv))
+                                swPcoll.Add(sv);
+                            if (ev != null && seen.Add(ev))
+                                swPcoll.Add(ev);
+                        }
+                    }
+                }
+            }
+        }
+
+        private bool PlaceOverallDimension(ModelDoc2 model, View swView, Entity swVertex1, Entity swVertex2, string dimOrientation, double[] vBounds)
         {
             double dblConvFactor = GetUnitConvFactor(model);
             if (dblConvFactor <= 0)
@@ -238,22 +333,29 @@ namespace tools
 
             model.ClearSelection2(true);
 
-            swVertex1.Select4(false, swSelData);
-            swVertex2.Select4(true, swSelData);
+            var selData = (SelectData)model.ISelectionManager.CreateSelectData();
+            selData.View = swView;
+
+            swVertex1.Select4(false, selData);
+            swVertex2.Select4(true, selData);
             double xpos, ypos;
+            DisplayDimension? added = null;
 
             if (dimOrientation == "Horizontal")
             {
                 xpos = (vBounds[0] + vBounds[2]) / 2.0;
                 ypos = DimOnTop ? (vBounds[3] + horDelta) : (vBounds[1] - horDelta);
-                model.AddHorizontalDimension2(xpos, ypos, 0);
+                added = model.AddHorizontalDimension2(xpos, ypos, 0) as DisplayDimension;
             }
             else if (dimOrientation == "Vertical")
             {
                 ypos = (vBounds[1] + vBounds[3]) / 2.0;
                 xpos = DimOnLeft ? (vBounds[0] - verDelta) : (vBounds[2] + verDelta);
-                model.AddVerticalDimension2(xpos, ypos, 0);
+                added = model.AddVerticalDimension2(xpos, ypos, 0) as DisplayDimension;
             }
+
+            model.ClearSelection2(true);
+            return added != null;
         }
 
         private static double GetUnitConvFactor(ModelDoc2 model)

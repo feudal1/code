@@ -58,49 +58,93 @@
         },
         {
             "name": "SW插件: 编译并热重载",
-            "type": "node",
+            "type": "node-terminal",
             "request": "launch",
-            "runtimeExecutable": "powershell",
-            "runtimeArgs": [
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                "${workspaceFolder}/.vscode/scripts/reload-sw-plugin.ps1"
-            ],
+            "purpose": ["run"],
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"${workspaceFolder}/.vscode/scripts/reload-sw-plugin.ps1\"",
             "cwd": "${workspaceFolder}",
-            "console": "integratedTerminal"
+            "presentation": {
+                "group": "脚本",
+                "order": 1
+            }
         },
         {
             "name": "SW插件: 热重载（deploy staging，不编译）",
-            "type": "node",
+            "type": "node-terminal",
             "request": "launch",
-            "runtimeExecutable": "powershell",
-            "runtimeArgs": [
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                "${workspaceFolder}/.vscode/scripts/reload-sw-plugin.ps1",
-                "-SkipBuild"
-            ],
+            "purpose": ["run"],
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"${workspaceFolder}/.vscode/scripts/reload-sw-plugin.ps1\" -SkipBuild",
             "cwd": "${workspaceFolder}",
-            "console": "integratedTerminal"
+            "presentation": {
+                "group": "脚本",
+                "order": 2
+            }
         },
         {
             "name": "SW插件: 桥接触发 reload_plugin",
-            "type": "node",
+            "type": "node-terminal",
             "request": "launch",
-            "runtimeExecutable": "powershell",
-            "runtimeArgs": [
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                "${workspaceFolder}/.vscode/scripts/sw-bridge-reload-plugin.ps1"
-            ],
+            "purpose": ["run"],
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"${workspaceFolder}/.vscode/scripts/sw-bridge-reload-plugin.ps1\"",
             "cwd": "${workspaceFolder}",
-            "console": "integratedTerminal"
+            "presentation": {
+                "group": "脚本",
+                "order": 3
+            }
+        },
+        {
+            "name": "Git: commit a & push",
+            "type": "node-terminal",
+            "request": "launch",
+            "purpose": ["run"],
+            "command": "powershell -NoProfile -Command \"git add -A; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git commit -m a; git push; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\"",
+            "cwd": "${workspaceFolder}",
+            "presentation": {
+                "group": "脚本",
+                "order": 4
+            }
+        },
+        {
+            "name": "CAD插件: 编译、启动 AutoCAD 并附加",
+            "type": "clr",
+            "request": "attach",
+            "processId": "${config:autocad.debugProcessId}",
+            "preLaunchTask": "cad-plugin: build and launch",
+            "justMyCode": false,
+            "symbolOptions": {
+                "searchPaths": [
+                    "${workspaceFolder}/csharp_cad/cad_plugin/bin/Debug/net48"
+                ],
+                "searchMicrosoftSymbolServer": false
+            }
+        },
+        {
+            "name": "CAD插件: 编译后附加（不启动 AutoCAD）",
+            "type": "clr",
+            "request": "attach",
+            "processId": "${config:autocad.debugProcessId}",
+            "preLaunchTask": "cad-plugin: build and resolve pid",
+            "justMyCode": false,
+            "symbolOptions": {
+                "searchPaths": [
+                    "${workspaceFolder}/csharp_cad/cad_plugin/bin/Debug/net48"
+                ],
+                "searchMicrosoftSymbolServer": false
+            }
+        },
+        {
+            "name": "CAD插件: 仅附加到 AutoCAD",
+            "type": "clr",
+            "request": "attach",
+            "processId": "${config:autocad.debugProcessId}",
+            "preLaunchTask": "cad-plugin: resolve pid",
+            "justMyCode": false,
+            "symbolOptions": {
+                "searchPaths": [
+                    "${workspaceFolder}/csharp_cad/cad_plugin/bin/Debug/net48"
+                ],
+                "searchMicrosoftSymbolServer": false
+            }
         },
         {
             "name": "SW插件: 编译热重载并附加（SW 已开）",
@@ -115,19 +159,6 @@
                 ],
                 "searchMicrosoftSymbolServer": false
             }
-        },
-        {
-            "name": "Git: commit a & push",
-            "type": "node",
-            "request": "launch",
-            "runtimeExecutable": "powershell",
-            "runtimeArgs": [
-                "-NoProfile",
-                "-Command",
-                "git add -A; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git commit -m a; git push; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
-            ],
-            "cwd": "${workspaceFolder}",
-            "console": "integratedTerminal"
         },
         {
             "name": "ptools: blender delete-all",

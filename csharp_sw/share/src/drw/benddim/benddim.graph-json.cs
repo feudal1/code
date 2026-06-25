@@ -66,7 +66,6 @@ namespace tools
                 var json = JsonConvert.SerializeObject(dump, Formatting.Indented);
                 File.WriteAllText(outPath, json);
                 Console.WriteLine($"折弯图已保存: {outPath}");
-                SaveBendGraphVisualization(nodes, edges);
             }
             catch (Exception ex)
             {

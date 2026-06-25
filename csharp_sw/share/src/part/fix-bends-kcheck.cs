@@ -1,6 +1,7 @@
 namespace tools;
 
 using System;
+using System.IO;
 using System.Text;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -566,7 +567,36 @@ public static class fix_bends_kcheck
 
         Console.WriteLine(
             $"fix_bends_kcheck 完成: 钣金默认更新 {stats.SheetMetalFeaturesUpdated}, 折弯更新 {stats.BendsUpdated}, 跳过 {stats.BendsSkipped}, 错误 {stats.Errors}");
+        TrySavePartAfterKcheckChanges(swModel, stats);
         return stats;
+    }
+
+    private static void TrySavePartAfterKcheckChanges(ModelDoc2 swModel, FixStats stats)
+    {
+        if (stats.SheetMetalFeaturesUpdated <= 0 && stats.BendsUpdated <= 0)
+        {
+            return;
+        }
+
+        string path = swModel.GetPathName()?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
+        {
+            Console.WriteLine("fix_bends_kcheck: 零件有 K 因子修改但未保存到磁盘，请先保存零件文件。");
+            return;
+        }
+
+        if (PartCustomProperties.TrySavePartSilent(swModel, out string? warn))
+        {
+            Console.WriteLine($"fix_bends_kcheck: 已保存零件 {Path.GetFileName(path)}");
+            if (!string.IsNullOrEmpty(warn))
+            {
+                Console.WriteLine($"fix_bends_kcheck: 保存警告 — {warn}");
+            }
+        }
+        else
+        {
+            Console.WriteLine($"fix_bends_kcheck: 保存失败 — {warn ?? "未知错误"}");
+        }
     }
 
     /// <summary>不依赖类型名字符串：子折弯定义可为 <see cref="OneBendFeatureData"/>（含 API 类型名为 SketchBend 的情形）。</summary>

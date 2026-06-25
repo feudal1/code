@@ -56,6 +56,42 @@ namespace tools
             }
         }
 
+        static void BendDimActivateDrawingView(ModelDoc2 swModel, View view)
+        {
+            try
+            {
+                if (view == null || string.IsNullOrEmpty(view.Name))
+                    return;
+                if (swModel is DrawingDoc drawingDoc)
+                    drawingDoc.ActivateView(view.Name);
+            }
+            catch
+            {
+                // ignored
+            }
+        }
+
+        /// <summary>AddDimension2 前须已退出草图编辑；否则 SW 弹「所选的草图对此操作无效」。</summary>
+        static bool EnsureExitedSketchForAddDimension(ModelDoc2 swModel, out string failReason)
+        {
+            failReason = "";
+            ExitDrawingSketchIfActive(swModel);
+            try
+            {
+                if (swModel.SketchManager.ActiveSketch != null)
+                {
+                    failReason = "AddDimension2前仍处草图编辑(ActiveSketch非空)";
+                    return false;
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return true;
+        }
+
         static List<SketchPoint> CollectSketchPointsFromSketch(Sketch sketch)
         {
             var list = new List<SketchPoint>();
@@ -557,6 +593,7 @@ namespace tools
             }
 
             ExitDrawingSketchIfActive(swModel);
+            BendDimActivateDrawingView(swModel, view);
             swModel.ClearSelection2(true);
             var selMgr = (SelectionMgr)swModel.SelectionManager;
             SketchLine? sketchLineA = null;
@@ -622,6 +659,15 @@ namespace tools
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
+                    return false;
+                }
+
+                if (!EnsureExitedSketchForAddDimension(swModel, out failReason))
+                    return false;
+
+                if (selMgr.GetSelectedObjectCount2(-1) < 2)
+                {
+                    failReason = "草图线段未选中(Select4)";
                     return false;
                 }
 
@@ -699,6 +745,7 @@ namespace tools
             };
 
             ExitDrawingSketchIfActive(swModel);
+            BendDimActivateDrawingView(swModel, view);
             swModel.ClearSelection2(true);
             var selMgr = (SelectionMgr)swModel.SelectionManager;
             SketchLine? sketchLineA = null;
@@ -780,6 +827,15 @@ namespace tools
                     return false;
                 }
 
+                if (!EnsureExitedSketchForAddDimension(swModel, out failReason))
+                    return false;
+
+                if (selMgr.GetSelectedObjectCount2(-1) < 2)
+                {
+                    failReason = "草图线段未选中(Select4)";
+                    return false;
+                }
+
                 DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
                 swModel.ClearSelection2(true);
                 if (added == null)
@@ -833,6 +889,7 @@ namespace tools
         {
             failReason = "";
             ExitDrawingSketchIfActive(swModel);
+            BendDimActivateDrawingView(swModel, view);
             swModel.ClearSelection2(true);
             var selMgr = (SelectionMgr)swModel.SelectionManager;
 
@@ -975,12 +1032,17 @@ namespace tools
                     return false;
                 }
 
+                if (!EnsureExitedSketchForAddDimension(swModel, out failReason))
+                    return false;
+
                 DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
                 if (added == null)
                 {
                     swModel.ClearSelection2(true);
                     SelectSketchPointInView(spB, false, selData);
                     SelectSketchPointInView(spA, true, selData);
+                    if (!EnsureExitedSketchForAddDimension(swModel, out failReason))
+                        return false;
                     added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
                 }
 

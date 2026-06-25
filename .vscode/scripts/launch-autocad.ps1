@@ -23,10 +23,13 @@ if (-not $acadExe) {
     exit 1
 }
 
+$resolvePidScript = Join-Path $PSScriptRoot 'resolve-autocad-pid.ps1'
+
 $running = Get-Process -Name acad -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($running) {
     Write-Host "AutoCAD already running (PID $($running.Id))."
-    exit 0
+    & $resolvePidScript
+    exit $LASTEXITCODE
 }
 
 Write-Host "Starting AutoCAD: $acadExe"
@@ -38,7 +41,8 @@ for ($i = 0; $i -lt 90; $i++) {
     if ($running) {
         Write-Host "AutoCAD started (PID $($running.Id)). Waiting for plugin host..."
         Start-Sleep -Seconds 5
-        exit 0
+        & $resolvePidScript
+        exit $LASTEXITCODE
     }
 }
 
