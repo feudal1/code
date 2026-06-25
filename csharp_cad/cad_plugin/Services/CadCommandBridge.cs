@@ -206,30 +206,13 @@ internal static class CadCommandBridge
         if (key.Equals("COPYFILE", StringComparison.OrdinalIgnoreCase)
             || key.Equals("copyfile", StringComparison.OrdinalIgnoreCase))
         {
-            try
+            copy_file_to_clipboard.Result result = copy_file_to_clipboard.Run();
+            if (result.Success)
             {
-                Document? doc = Application.DocumentManager.MdiActiveDocument;
-                if (doc == null)
-                {
-                    return Fail("没有活动文档");
-                }
-
-                doc.Database.SaveAs(doc.Name, DwgVersion.Current);
-                string filePath = doc.Name;
-                if (!File.Exists(filePath))
-                {
-                    return Fail($"文件不存在: {filePath}");
-                }
-
-                var fileList = new System.Collections.Specialized.StringCollection();
-                fileList.Add(filePath);
-                System.Windows.Forms.Clipboard.SetFileDropList(fileList);
-                return Ok($"已复制到剪贴板: {Path.GetFileName(filePath)}");
+                return Ok($"已复制到剪贴板: {Path.GetFileName(result.FilePath)}");
             }
-            catch (Exception ex)
-            {
-                return Fail(ex.Message);
-            }
+
+            return Fail(result.ErrorMessage ?? "copyfile 失败");
         }
 
         if (key.Equals("open_dwg", StringComparison.OrdinalIgnoreCase))

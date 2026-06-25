@@ -136,6 +136,176 @@ namespace tools
                     return null;
                 }
 
+                private static bool IsFlatPatternSuppressed(Feature feat)
+                {
+                    try
+                    {
+                        return feat.IsSuppressed();
+                    }
+                    catch
+                    {
+                        return false;
+                    }
+                }
+
+                /// <summary>遍历零件顶层与各实体特征树中的全部 FlatPattern（按特征名去重）。</summary>
+                private static IEnumerable<Feature> EnumerateAllFlatPatternFeatures(ModelDoc2 swModel)
+                {
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
+                    Feature? top = (Feature?)swModel.FirstFeature();
+                    while (top != null)
+                    {
+                        if (string.Equals(top.GetTypeName2(), "FlatPattern", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string key = top.Name ?? string.Empty;
+                            if (seen.Add(key))
+                            {
+                                yield return top;
+                            }
+                        }
+
+                        top = (Feature?)top.GetNextFeature();
+                    }
+
+                    var bodys = ((PartDoc)swModel).GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                    if (bodys == null)
+                    {
+                        yield break;
+                    }
+
+                    foreach (object bodyObj in bodys)
+                    {
+                        if (bodyObj is not Body2 body)
+                        {
+                            continue;
+                        }
+
+                        if (body.GetFeatures() is not object[] bodyFeatures)
+                        {
+                            continue;
+                        }
+
+                        foreach (object fo in bodyFeatures)
+                        {
+                            if (fo is not Feature cand)
+                            {
+                                continue;
+                            }
+
+                            if (!string.Equals(cand.GetTypeName2(), "FlatPattern", StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+
+                            string key = cand.Name ?? string.Empty;
+                            if (seen.Add(key))
+                            {
+                                yield return cand;
+                            }
+                        }
+                    }
+                }
+
+                /// <summary>抑制单个 FlatPattern；SetSuppression 无效时回退 SelectByID2 + EditSuppress2。</summary>
+                private static bool TrySuppressFlatPatternFeature(ModelDoc2 swModel, Feature feat)
+                {
+                    if (feat == null)
+                    {
+                        return false;
+                    }
+
+                    string featName = feat.Name ?? string.Empty;
+                    try
+                    {
+                        if (IsFlatPatternSuppressed(feat))
+                        {
+                            return true;
+                        }
+
+                        feat.SetSuppression((int)swFeatureSuppressionAction_e.swSuppressFeature);
+                        if (IsFlatPatternSuppressed(feat))
+                        {
+                            return true;
+                        }
+
+                        if (!string.IsNullOrEmpty(featName))
+                        {
+                            swModel.ClearSelection2(true);
+                            bool selected = swModel.Extension.SelectByID2(
+                                featName,
+                                "BODYFEATURE",
+                                0,
+                                0,
+                                0,
+                                false,
+                                0,
+                                null,
+                                0);
+                            if (selected)
+                            {
+                                swModel.EditSuppress2();
+                            }
+                        }
+
+                        return IsFlatPatternSuppressed(feat);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine(
+                            $"exportdwg2_body: FlatPattern「{featName}」抑制失败: {ex.Message}");
+                        return false;
+                    }
+                }
+
+                /// <summary>导出结束后压回全部仍处于展开状态的 FlatPattern，并重建模型。</summary>
+                private static void SuppressAllFlatPatternFeatures(ModelDoc2 swModel, string? label)
+                {
+                    int suppressed = 0;
+                    int failed = 0;
+                    foreach (Feature feat in EnumerateAllFlatPatternFeatures(swModel))
+                    {
+                        if (IsFlatPatternSuppressed(feat))
+                        {
+                            continue;
+                        }
+
+                        if (TrySuppressFlatPatternFeature(swModel, feat))
+                        {
+                            suppressed++;
+                        }
+                        else
+                        {
+                            failed++;
+                        }
+                    }
+
+                    if (suppressed == 0 && failed == 0)
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        swModel.EditRebuild3();
+                    }
+                    catch (Exception exRebuild)
+                    {
+                        Debug.WriteLine($"exportdwg2_body: 折叠后 EditRebuild3 失败: {exRebuild.Message}");
+                    }
+
+                    try
+                    {
+                        swModel.ClearSelection2(true);
+                    }
+                    catch
+                    {
+                    }
+
+                    string partLabel = string.IsNullOrWhiteSpace(label) ? partname : label.Trim();
+                    Console.WriteLine(
+                        $"exportdwg2_body: 「{partLabel}」导出后折叠 FlatPattern：成功 {suppressed}，失败 {failed}");
+                }
+
                 /// <summary>按实体特征或零件级特征树导出单个平板型式；<paramref name="featureScope"/> 非空时用于解析板厚。</summary>
                 private static void ExportFlatPattern(
                     ModelDoc2 swModel,
@@ -241,17 +411,19 @@ namespace tools
                     {
                         if (flatPatternWasUnsuppressed)
                         {
-                            try
+                            Feature? flatToSuppress = FindFlatPatternFeature(
+                                swModel,
+                                bodyIndex,
+                                flatPatternFeatureName);
+                            if (flatToSuppress == null)
                             {
-                                Feature? flatToSuppress = FindFlatPatternFeature(
-                                    swModel,
-                                    bodyIndex,
-                                    flatPatternFeatureName);
-                                flatToSuppress?.SetSuppression((int)swFeatureSuppressionAction_e.swSuppressFeature);
+                                Console.WriteLine(
+                                    $"exportdwg2_body: 「{partname}_{nameSuffix}」导出后无法定位 FlatPattern「{flatPatternFeatureName}」以折叠，将在 run 结束时重试。");
                             }
-                            catch (Exception exSup)
+                            else if (!TrySuppressFlatPatternFeature(swModel, flatToSuppress))
                             {
-                                Debug.WriteLine($"exportdwg2_body: 导出后折叠 FlatPattern 失败: {exSup.Message}");
+                                Console.WriteLine(
+                                    $"exportdwg2_body: 「{partname}_{nameSuffix}」FlatPattern「{flatPatternFeatureName}」折叠失败，将在 run 结束时重试。");
                             }
 
                             try
@@ -318,6 +490,8 @@ namespace tools
         /// </param>
         static public int run(ModelDoc2 swModel, string? rootFolderName = null, string? outputBaseDirectoryOverride = null)
         {
+            bool shouldFoldFlatPatternsAfterExport = false;
+            int prepChanged = 0;
             try
             {
                 successcount = 0;
@@ -392,9 +566,10 @@ namespace tools
                     return 0;
                 }
 
-                clear_thread_hole_near_countersink.Run(swModel, partname, "exportdwg2_body");
-                compress_chamfer_features.Run(swModel, partname, "exportdwg2_body");
-                flat_pattern_export_sketch_filter.Run(swModel, partname, "exportdwg2_body");
+                prepChanged += clear_thread_hole_near_countersink.Run(swModel, partname, "exportdwg2_body");
+                prepChanged += compress_chamfer_features.Run(swModel, partname, "exportdwg2_body");
+                prepChanged += flat_pattern_export_sketch_filter.Run(swModel, partname, "exportdwg2_body");
+                shouldFoldFlatPatternsAfterExport = true;
 
                 // 每导出一个实体后模型会重建；勿复用首次 GetBodies2 的 Body2 引用，否则易出现 RPC_E_DISCONNECTED。
                 int bodyCount = bodysInitial.Length;
@@ -441,8 +616,44 @@ namespace tools
                 Console.WriteLine($"发生错误: {ex.Message}");
                 Console.WriteLine("提示：请确保 SolidWorks 正在运行。");
             }
+            finally
+            {
+                if (shouldFoldFlatPatternsAfterExport)
+                {
+                    SuppressAllFlatPatternFeatures(swModel, partname);
+                }
+            }
+
+            if (prepChanged > 0)
+            {
+                TrySavePartAfterExportPrep(swModel, partname);
+            }
 
             return successcount;
+        }
+
+        private static void TrySavePartAfterExportPrep(ModelDoc2 swModel, string? partLabel)
+        {
+            string path = swModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                Console.WriteLine(
+                    $"exportdwg2_body: 「{partLabel ?? swModel.GetTitle()}」导出前置修改未写盘（零件未保存到磁盘）。");
+                return;
+            }
+
+            if (PartCustomProperties.TrySavePartSilent(swModel, out string? warn))
+            {
+                Console.WriteLine($"exportdwg2_body: 「{partLabel ?? Path.GetFileNameWithoutExtension(path)}」导出前置修改已保存");
+                if (!string.IsNullOrEmpty(warn))
+                {
+                    Console.WriteLine($"exportdwg2_body: 保存警告 — {warn}");
+                }
+            }
+            else
+            {
+                Console.WriteLine($"exportdwg2_body: 保存失败 — {warn ?? "未知错误"}");
+            }
         }
 
         private static string BuildOutputRootFolderName(string? rootFolderName, string? currentDirectory)

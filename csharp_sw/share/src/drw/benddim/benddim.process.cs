@@ -1431,6 +1431,12 @@ static int ProcessBendNode(
                     return false;
                 }
 
+                if (!EnsureExitedSketchForAddDimension(swModel, out failReason))
+                {
+                    swModel.ClearSelection2(true);
+                    return false;
+                }
+
                 DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
                 if (!TryFinalizeInnerArcPointToPlaneDimension(
                         swModel, added, finalizeExpectedM, expectedDistM, logTag, x, y, out failReason,
@@ -2049,6 +2055,7 @@ static int ProcessBendNode(
             sketchPoint = null;
             failReason = "";
             ExitDrawingSketchIfActive(swModel);
+            BendDimActivateDrawingView(swModel, view);
             swModel.ClearSelection2(true);
 
             try

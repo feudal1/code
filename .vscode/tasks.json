@@ -102,6 +102,79 @@
             }
         },
         {
+            "label": "SW插件: 编译并热重载",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "sw-plugin: reload"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": false
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "SW插件: 热重载（deploy staging，不编译）",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/reload-sw-plugin.ps1",
+                "-SkipBuild"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "SW插件: 桥接触发 reload_plugin",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/sw-bridge-reload-plugin.ps1"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "Git: commit a & push",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-Command",
+                "git add -A; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git commit -m a; git push; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
             "label": "sw-plugin: build and reload",
             "type": "shell",
             "command": "powershell",
@@ -118,6 +191,85 @@
                 "panel": "shared",
                 "showReuseMessage": false
             }
+        },
+        {
+            "label": "cad-plugin: build",
+            "type": "process",
+            "command": "dotnet",
+            "args": [
+                "build",
+                "${workspaceFolder}/csharp_cad/cad_plugin/cad_plugin.csproj",
+                "-c",
+                "Debug",
+                "/property:GenerateFullPaths=true",
+                "/consoleloggerparameters:NoSummary;ForceNoAlign"
+            ],
+            "group": "build",
+            "problemMatcher": "$msCompile",
+            "presentation": {
+                "reveal": "silent",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "cad-plugin: launch AutoCAD",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/launch-autocad.ps1"
+            ],
+            "options": {
+                "env": {
+                    "AUTOCAD_EXE": "${config:autocad.exePath}"
+                }
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "cad-plugin: resolve pid",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/resolve-autocad-pid.ps1"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "cad-plugin: build and launch",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "cad-plugin: build",
+                "cad-plugin: launch AutoCAD"
+            ],
+            "problemMatcher": []
+        },
+        {
+            "label": "cad-plugin: build and resolve pid",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "cad-plugin: build",
+                "cad-plugin: resolve pid"
+            ],
+            "problemMatcher": []
         }
     ]
 }
