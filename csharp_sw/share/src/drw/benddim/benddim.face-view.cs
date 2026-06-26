@@ -147,14 +147,23 @@ namespace tools
             return true;
         }
 
-        static string FormatFacePairProjectionLog(Face faceA, Face faceB, double[]? bendAxis)
+        static string FormatFacePairProjectionLog(
+            Face faceA,
+            Face faceB,
+            double[]? bendAxis,
+            BendNode? nodeA = null,
+            BendNode? nodeB = null)
         {
             if (!TryGetFacePairNormalAxisPositionDistanceM(faceA, faceB, out var d))
                 return "";
 
-            string la = FormatFaceNormalAxisPositionLabel(faceA);
-            string lb = FormatFaceNormalAxisPositionLabel(faceB);
-            return $" · 法向位置 {la}↔{lb} 面距{d * 1000:F1}mm";
+            string la = FormatFaceArcMidRelativeLabel(nodeA, faceA);
+            if (string.IsNullOrEmpty(la))
+                la = FormatFaceNormalAxisPositionLabel(faceA);
+            string lb = FormatFaceArcMidRelativeLabel(nodeB, faceB);
+            if (string.IsNullOrEmpty(lb))
+                lb = FormatFaceNormalAxisPositionLabel(faceB);
+            return $" · 弧相对 {la}↔{lb} 面距{d * 1000:F1}mm";
         }
 
         static bool IsInterNodeMeasureValueOccupied(Face? faceA, Face? faceB, double faceDistM)

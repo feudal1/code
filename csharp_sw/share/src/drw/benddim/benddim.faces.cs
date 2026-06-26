@@ -57,7 +57,111 @@ namespace tools
             return hosts;
         }
 
-        /// <summary>外圆柱一级引出的二级面：须为平面，且不得与本节点任一一级面共面（跨弧传播到的邻接大面实为一级面/节点间面）。</summary>
+        /// <summary>外圆柱一级引出的二级面：平面或圆柱邻面；平面不得与本节点任一一级面共面。</summary>
+        static bool IsOuterSecondaryFace(BendNode node, Face face, Face sourceFirstFace)
+        {
+            if (face == null || sourceFirstFace == null)
+                return false;
+            if (!IsOuterCylinderFirstLevelFace(node, sourceFirstFace))
+                return false;
+
+            Surface surf;
+            try
+            {
+                surf = (Surface)face.GetSurface();
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (surf.IsPlane())
+                return !IsSamePlaneAsAnyFirstLevel(node, face);
+
+            if (surf.IsCylinder())
+            {
+                if (node.OuterCylinderFace != null &&
+                    (IsSameFace(face, node.OuterCylinderFace) ||
+                     CylinderFacesMatch(face, node.OuterCylinderFace)))
+                    return false;
+                if (node.InnerCylinderFace != null &&
+                    (IsSameFace(face, node.InnerCylinderFace) ||
+                     CylinderFacesMatch(face, node.InnerCylinderFace)))
+                    return false;
+                return true;
+            }
+
+            return false;
+        }
+
+        static bool AreSameSecondaryFace(Face? a, Face? b)
+        {
+            if (a == null || b == null)
+                return false;
+            if (IsSameFace(a, b))
+                return true;
+
+            Surface sa;
+            Surface sb;
+            try
+            {
+                sa = (Surface)a.GetSurface();
+                sb = (Surface)b.GetSurface();
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (sa.IsPlane() && sb.IsPlane())
+                return FacesAreGeometricallySamePlane(a, b);
+            if (sa.IsCylinder() && sb.IsCylinder())
+                return CylinderFacesMatch(a, b);
+            return false;
+        }
+
+        static string SecondaryFaceLevelLabel(Face face)
+        {
+            try
+            {
+                if (((Surface)face.GetSurface()).IsCylinder())
+                    return "弧二级";
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return "二级面";
+        }
+
+        /// <summary>外圆柱一级 ∥ 轴棱邻面：平面或圆柱即二级，不再经弧面传播。</summary>
+        static bool TryResolveAdjacentSecondaryFace(
+            Face sourceFirstFace,
+            Face? adjacentFace,
+            out Face? resolvedFace)
+        {
+            resolvedFace = null;
+            if (adjacentFace == null || adjacentFace == sourceFirstFace)
+                return false;
+
+            Surface surf;
+            try
+            {
+                surf = (Surface)adjacentFace.GetSurface();
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (!surf.IsPlane() && !surf.IsCylinder())
+                return false;
+
+            resolvedFace = adjacentFace;
+            return true;
+        }
+
         static bool IsSamePlaneAsAnyFirstLevel(BendNode node, Face face)
         {
             if (face == null || node.FirstLevelFaces == null)
@@ -233,9 +337,16 @@ namespace tools
             }
 
             Console.WriteLine(
-                $"[benddim] 一级—二级面距下限 {_crossBendStepMinDistM * 1000:F2} mm（无上限；同轴平行面用法向位置 |Δ坐标|）"
+                $"[benddim] 一级—二级噪声下限 {_crossBendStepMinDistM * 1000:F2} mm · 台阶标注下限 {GetNodeInternalPrimarySecondaryMinDistM() * 1000:F2} mm（2×板厚；无上限；同轴平行面用法向位置 |Δ坐标|）"
                 + (thickMm > 0.5 ? $" · 板厚 {thickMm:F2} mm" : "（未读到板厚，用默认下限）"));
         }
+
+        /// <summary>节点内一级—二级台阶面距下限：2×板厚（替代外 R+0.5 mm 贴弧噪声带）。</summary>
+        static double GetNodeInternalPrimarySecondaryMinDistM() =>
+            Math.Max(0.0008, _crossBendTargetThicknessM * 2.0);
+
+        static bool IsNodeInternalPrimarySecondaryStepDistM(double dM) =>
+            dM >= GetNodeInternalPrimarySecondaryMinDistM();
         static bool IsSameFirstLevelFace(Face a, Face b)
         {
             if (a == null || b == null)
@@ -633,7 +744,7 @@ namespace tools
             Console.WriteLine(
                 $"[benddim 三级面无候选] {nodeCtx} · 外一级 {FormatOuterFirstFaceAreaMm2(firstFace)} mm² · 本折弯三级面扫描 {diagScanned} 个"
                 + $" · 同侧来源:{diagSameSide} · 内弧改外一级失败:{diagInnerArcSubstitute}"
-                + $" · 面距<{_crossBendStepMinDistM * 1000:F2}mm:{diagTooClose}"
+                + $" · 面距<{GetNodeInternalPrimarySecondaryMinDistM() * 1000:F2}mm:{diagTooClose}"
                 + $" · 不平行:{diagNotParallel}{nearPart}");
             int n = 0;
             foreach (var item in secondaryFaces)
@@ -741,6 +852,12 @@ namespace tools
                 return false;
             }
 
+            if (!AreNodeInternalFirstSecondaryFacesOppositeArcRelativeSide(node, firstFace, secFace))
+            {
+                diagSameSide++;
+                return false;
+            }
+
             var pairKey = GetFacePairKey(firstFace, secFace, CrossArcFirstSecondaryLevel);
             if (dimensionedPairs.Contains(pairKey))
             {
@@ -759,7 +876,7 @@ namespace tools
                     diagNearestParallelDistMm = dMm;
             }
 
-            if (dist < _crossBendStepMinDistM)
+            if (dist < GetNodeInternalPrimarySecondaryMinDistM())
             {
                 diagTooClose++;
                 return false;
@@ -803,7 +920,7 @@ namespace tools
             {
                 if (!ArePlanesParallelWithinTolerance(outerFirstFace, c.secFace, ParallelPlaneToleranceDeg))
                     continue;
-                if (c.dist < _crossBendStepMinDistM)
+                if (c.dist < GetNodeInternalPrimarySecondaryMinDistM())
                     continue;
                 parallel.Add(c);
             }
@@ -850,10 +967,10 @@ namespace tools
                 return candidates;
 
             var eligible = candidates
-                .Where(c => c.dist >= _crossBendStepMinDistM)
+                .Where(c => c.dist >= GetNodeInternalPrimarySecondaryMinDistM())
                 .ToList();
             if (eligible.Count == 0)
-                eligible = candidates.Where(c => c.dist >= _crossBendStepMinDistM).ToList();
+                eligible = candidates.Where(c => c.dist >= GetNodeInternalPrimarySecondaryMinDistM()).ToList();
             if (eligible.Count == 0)
                 return candidates;
 
@@ -881,10 +998,12 @@ namespace tools
             {
                 if (!IsPropagatedOppositeArcStepSecondaryItem(node, outerFirst, sec))
                     continue;
+                if (!AreNodeInternalFirstSecondaryFacesOppositeArcRelativeSide(node, outerFirst, sec.face))
+                    continue;
 
                 double score = GetCrossArcOuterToSecondaryFaceDistM(
                     outerFirst, sec.face, sec.sourceFirstFace, node.Axis);
-                if (score < _crossBendStepMinDistM)
+                if (score < GetNodeInternalPrimarySecondaryMinDistM())
                     continue;
                 if (!found || score > bestScore)
                 {
@@ -1371,80 +1490,6 @@ namespace tools
             var dy = skA[1] - skB[1];
             return Math.Sqrt(dx * dx + dy * dy);
         }
-        static bool TryResolvePlaneSecondaryFaceThroughCylinder(
-            Face sourceFirstFace,
-            Face? adjacentFace,
-            double[] axis,
-            out Face? resolvedPlane,
-            out Face? bridgeArcFace,
-            HashSet<Face>? visited = null)
-        {
-            resolvedPlane = null;
-            bridgeArcFace = null;
-            if (adjacentFace == null || adjacentFace == sourceFirstFace)
-                return false;
-
-            visited ??= new HashSet<Face>(new ReferenceEqualityComparer<Face>());
-            if (!visited.Add(adjacentFace))
-                return false;
-
-            Surface surf;
-            try
-            {
-                surf = (Surface)adjacentFace.GetSurface();
-            }
-            catch
-            {
-                return false;
-            }
-
-            if (surf.IsPlane())
-            {
-                resolvedPlane = adjacentFace;
-                return true;
-            }
-
-            if (!surf.IsCylinder())
-                return false;
-
-            foreach (Edge e in (object[])adjacentFace.GetEdges())
-            {
-                var c = (Curve)e.GetCurve();
-                if (!c.IsLine())
-                    continue;
-
-                var lineParams = (double[])c.LineParams;
-                var edgeDir = new[] { lineParams[3], lineParams[4], lineParams[5] };
-                if (!IsParallel(edgeDir, axis))
-                    continue;
-
-                foreach (Face f in (object[])e.GetTwoAdjacentFaces())
-                {
-                    if (f == null || f == adjacentFace)
-                        continue;
-                    if (TryResolvePlaneSecondaryFaceThroughCylinder(
-                            sourceFirstFace, f, axis, out var plane, out var bridge, visited))
-                    {
-                        resolvedPlane = plane;
-                        bridgeArcFace = bridge ?? adjacentFace;
-                        return true;
-                    }
-                }
-            }
-
-            return false;
-        }
-
-        static Face? ResolvePlaneSecondaryFaceThroughCylinder(
-            Face sourceFirstFace,
-            Face? adjacentFace,
-            double[] axis,
-            HashSet<Face>? visited = null) =>
-            TryResolvePlaneSecondaryFaceThroughCylinder(
-                sourceFirstFace, adjacentFace, axis, out var plane, out _, visited)
-                ? plane
-                : null;
-
         static int CollectFirstLevelFacesFromCylinder(Face cylFace, double[] axis, List<Face> firstLevelFaces, List<Face>? sourceFacesCollector = null)
         {
             int parallelCount = 0;

@@ -272,6 +272,44 @@ namespace tools
             return $"{sign}{axis}@{faceMm:F1}(弧{arcMm:F1})";
         }
 
+        /// <summary>
+        /// 节点间外一级：两面的弧相对方向须相反（同轴、相对各自内弧中点 ± 不同）。
+        /// 正=面坐标 &lt; 弧中点；两面同号表示同侧，不标节点间面距。
+        /// </summary>
+        static bool AreInterNodeOuterFirstFacesOppositeArcRelativeSide(
+            BendNode? nodeA,
+            Face faceA,
+            BendNode? nodeB,
+            Face faceB)
+        {
+            if (faceA == null || faceB == null)
+                return false;
+            if (nodeA != null && nodeB != null &&
+                TryGetFaceArcMidRelativeAxisPosition(nodeA, faceA, out var axisA, out var signA, out _) &&
+                TryGetFaceArcMidRelativeAxisPosition(nodeB, faceB, out var axisB, out var signB, out _) &&
+                axisA == axisB)
+                return signA != signB;
+
+            return !AreParallelPlaneNormalsSameDirection(faceA, faceB);
+        }
+
+        /// <summary>
+        /// 节点内一级—二级：外一级与二级须相对同一折弯内弧中点异侧（同轴、± 不同）。
+        /// 正=面坐标 &lt; 弧中点；两面同号（如均为 -1y）不配对。
+        /// </summary>
+        static bool AreNodeInternalFirstSecondaryFacesOppositeArcRelativeSide(
+            BendNode? node,
+            Face outerFirst,
+            Face secFace)
+        {
+            if (node == null || outerFirst == null || secFace == null)
+                return false;
+            if (!TryGetFaceArcMidRelativeAxisPosition(node, outerFirst, out var axisA, out var signA, out _) ||
+                !TryGetFaceArcMidRelativeAxisPosition(node, secFace, out var axisB, out var signB, out _))
+                return false;
+            return axisA == axisB && signA != signB;
+        }
+
         /// <summary>可视化：相对折弯内弧中点的方向 + 面坐标 + 弧中点坐标；无节点时回退法向轴位置。</summary>
         static string FormatFaceVisualDetailLabel(BendNode? node, Face? face)
         {

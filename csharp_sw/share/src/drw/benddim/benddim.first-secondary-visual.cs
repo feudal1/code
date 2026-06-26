@@ -79,7 +79,8 @@ namespace tools
             if (nodes == null || nodes.Count == 0)
                 return;
 
-            var pairs = CollectFirstSecondaryVisualPairs(nodes, graphEdges, swApp, view);
+            var pairs = CollectFirstSecondaryVisualPairs(
+                nodes, graphEdges, interNodeReservations, swApp, view);
             List<BendInterNodeVisualPair>? interPairs = null;
             if (swApp != null && view != null &&
                 interNodeReservations != null && interNodeReservations.Count > 0)
@@ -200,6 +201,7 @@ namespace tools
         static List<BendFirstSecondaryVisualPair> CollectFirstSecondaryVisualPairs(
             List<BendNode> nodes,
             List<BendEdge> graphEdges,
+            List<BendDimInterNodeFaceReservation>? interNodeReservations = null,
             ISldWorks? swApp = null,
             View? view = null)
         {
@@ -210,6 +212,11 @@ namespace tools
                 var node = nodes[nodeIndex];
                 var axis = node.Axis;
                 if (axis == null)
+                    continue;
+
+                // 与 ProcessBendNodeDimensions 一致：轴不⊥图面时不标一二级，可视化也不展示预期配对
+                if (_bendDimModelToViewXform != null &&
+                    !IsBendAxisPerpendicularToDrawingViewPlane(axis, _bendDimModelToViewXform))
                     continue;
 
                 string nodeLabel = FormatBendNodeContext(node, nodeIndex);
@@ -223,7 +230,7 @@ namespace tools
                 }
 
                 CollectCrossArcFirstSecondaryVisualPairs(
-                    node, nodeIndex, nodeLabel, secondaryFaces, pairs, swApp, view);
+                    node, nodeIndex, nodeLabel, secondaryFaces, pairs, interNodeReservations, swApp, view);
             }
 
             return pairs;
@@ -236,6 +243,7 @@ namespace tools
             string nodeLabel,
             List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaryFaces,
             List<BendFirstSecondaryVisualPair> pairs,
+            List<BendDimInterNodeFaceReservation>? interNodeReservations,
             ISldWorks? swApp,
             View? view)
         {
@@ -263,9 +271,18 @@ namespace tools
                     ref diagInnerArcSubstitute, ref diagNearestParallelDistMm, ref candidates,
                     requireOppositeArcSource: true);
 
+                candidates = candidates
+                    .Where(c => !ShouldSkipNodeInternalShorterThanInterNodeReservation(
+                        nodeIndex, firstFace, c.dist, null, interNodeReservations, c.secFace))
+                    .ToList();
+
                 if (candidates.Count == 0)
                 {
-                    if (TrySelectFarthestPropagatedOppositeArcSecondary(node, firstFace, secondaryFaces, out var farthestSec))
+                    if (TrySelectFarthestPropagatedOppositeArcSecondary(node, firstFace, secondaryFaces, out var farthestSec) &&
+                        !ShouldSkipNodeInternalShorterThanInterNodeReservation(
+                            nodeIndex, firstFace,
+                            FaceToFaceDistance(firstFace, farthestSec.face, axis, innerFirstToSecond: true),
+                            null, interNodeReservations, farthestSec.face))
                     {
                         double distM = GetCrossArcOuterToSecondaryFaceDistM(
                             firstFace, farthestSec.face, farthestSec.sourceFirstFace, axis);
@@ -282,7 +299,10 @@ namespace tools
                 if (candidates.Count == 0)
                 {
                     if (TrySelectFarthestPropagatedOppositeArcSecondary(node, firstFace, secondaryFaces, out var farthestSec) &&
-                        !IsNodeInternalNormalPositionPairPlaced(nodeIndex, firstFace, farthestSec.face))
+                        !ShouldSkipNodeInternalShorterThanInterNodeReservation(
+                            nodeIndex, firstFace,
+                            FaceToFaceDistance(firstFace, farthestSec.face, axis, innerFirstToSecond: true),
+                            null, interNodeReservations, farthestSec.face))
                     {
                         double distM = GetCrossArcOuterToSecondaryFaceDistM(
                             firstFace, farthestSec.face, farthestSec.sourceFirstFace, axis);
@@ -300,13 +320,12 @@ namespace tools
 
                 foreach (var cand in candidates)
                 {
-                    if (IsNodeInternalNormalPositionPairPlaced(nodeIndex, firstFace, cand.secFace))
-                        continue;
-
+                    // 可视化在标注完成后收集：勿用 IsNodeInternalNormalPositionPairPlaced 排除已成功标注的配对
+                    double distM = GetNodeInternalAnnotationDistM(firstFace, cand.secFace, cand.dist, axis);
                     TryAddFirstSecondaryVisualPair(
                         pairs, node, nodeIndex, nodeLabel, firstFace, cand.secFace, axis, swApp, view,
                         secondaryLevel: cand.level, secondaryFaces: secondaryFaces,
-                        expectedDistMOverride: cand.dist);
+                        expectedDistMOverride: distM);
                 }
             }
         }
@@ -423,10 +442,13 @@ namespace tools
             detailLabel.Length > 0 ? $"{areaMm2:F0}({detailLabel})" : $"{areaMm2:F0}";
 
         static string FormatFirstSecondaryVisualPairLabel(BendFirstSecondaryVisualPair pair) =>
-            $"{pair.NodeLabel} · {pair.FirstFaceRole}→{pair.SecondaryLevel}";
+            $"{pair.NodeLabel} · {pair.FirstFaceRole}→{pair.SecondaryLevel} · {FormatFirstSecondaryVisualDistLabel(pair)}";
 
         static string FormatFirstSecondaryVisualDistLabel(BendFirstSecondaryVisualPair pair) =>
-            $"{pair.ExpectedDistMm:F1} mm";
+            $"面距{pair.ExpectedDistMm:F1} mm";
+
+        static string FormatFirstSecondaryVisualPairSummaryLine(BendFirstSecondaryVisualPair pair) =>
+            $"  · {pair.FirstFaceRole}→{pair.SecondaryLevel} · {FormatFirstSecondaryVisualDistLabel(pair)}";
 
         static void TryAddFirstSecondaryVisualPair(
             List<BendFirstSecondaryVisualPair> pairs,
@@ -443,6 +465,8 @@ namespace tools
             double? expectedDistMOverride = null)
         {
             if (outerFirst == null || secFace == null)
+                return;
+            if (!AreNodeInternalFirstSecondaryFacesOppositeArcRelativeSide(node, outerFirst, secFace))
                 return;
 
             double expectedDistM;

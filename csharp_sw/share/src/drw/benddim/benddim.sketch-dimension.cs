@@ -2096,10 +2096,10 @@ namespace tools
                     ShouldSkipNodeInternalShorterThanInterNodeReservation(
                         nodeIndex, outerFirst, gateDist,
                         nodeInternalCtx.InterNodeUsedOuterFirstByNode,
-                        nodeInternalCtx.InterNodeFaceReservations))
+                        nodeInternalCtx.InterNodeFaceReservations, faceB))
                 {
                     failReason = DescribeInterNodeReservationSkipReason(
-                        nodeIndex, outerFirst, gateDist, nodeInternalCtx.InterNodeFaceReservations)
+                        nodeIndex, outerFirst, gateDist, nodeInternalCtx.InterNodeFaceReservations, faceB)
                         ?? "节点间占用面距内";
                     return false;
                 }

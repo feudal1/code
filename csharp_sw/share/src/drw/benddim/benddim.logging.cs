@@ -865,29 +865,26 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
             if (adjacentFace == null)
                 return "邻面空";
             var adjBrief = $"{GetFaceSurfaceKindBrief(adjacentFace)} {GetFaceAreaMm2(adjacentFace):F2}mm²";
-            if (!TryResolvePlaneSecondaryFaceThroughCylinder(
-                    sourceFirstFace, adjacentFace, axis, out var resolved, out var bridge, null))
-                return $"传播未得平面 · 邻={adjBrief}";
+            if (!TryResolveAdjacentSecondaryFace(sourceFirstFace, adjacentFace, out var resolved))
+                return $"非平面/圆柱邻面 · 邻={adjBrief}";
 
             if (resolved == null)
-                return $"传播空 · 邻={adjBrief}";
+                return $"邻面空 · 邻={adjBrief}";
 
-            var resBrief = $"平面 {GetFaceAreaMm2(resolved):F2}mm²";
+            var resBrief = $"{GetFaceSurfaceKindBrief(resolved)} {GetFaceAreaMm2(resolved):F2}mm²";
             if (IsFaceBelowBendDimMinArea(resolved))
                 return $"→{resBrief} · 面积<{BendDimMinFaceAreaMm2:F1}mm²剔除";
-            if (!IsOuterPlaneSecondaryFace(node, resolved, sourceFirstFace))
+            if (!IsOuterSecondaryFace(node, resolved, sourceFirstFace))
             {
                 if (IsSamePlaneAsAnyFirstLevel(node, resolved))
                     return $"→{resBrief} · 与本节点一级共面(非二级)";
-                return $"→{resBrief} · 非外二级平面";
+                return $"→{resBrief} · 非外二级邻面";
             }
 
-            if (bridge != null)
-                return $"→{resBrief} · 经{GetFaceSurfaceKindBrief(bridge)}传播 · 可作二级";
             return $"→{resBrief} · 可作二级";
         }
 
-        /// <summary>打印各一级面外轮廓（及 ≥500mm 非外环长边）及二级传播诊断。</summary>
+        /// <summary>打印各一级面外轮廓（及 ≥500mm 非外环长边）及二级邻面诊断。</summary>
         static void LogFirstLevelFaceOuterLoopEdges(
             Feature bendFeat,
             BendNode node,

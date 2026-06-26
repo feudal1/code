@@ -22,17 +22,17 @@ namespace tools
             AddBendDimensionsForView(swApp, swModel, debugView);
         }
 
-        /// <summary>对指定视图执行 1016 标折弯尺寸（newdrw 等自动化出图调用，无需预先选中视图）。</summary>
-        public static void runForView(SldWorks swApp, ModelDoc2 drawingModel, View view)
+        /// <summary>对指定视图执行 1016 标折弯尺寸（newdrw 等自动化出图调用，无需预先选中视图）。返回成功标注的尺寸个数。</summary>
+        public static int runForView(SldWorks swApp, ModelDoc2 drawingModel, View view)
         {
             if (swApp == null || drawingModel == null || view == null)
             {
                 Console.WriteLine("[benddim] 参数无效，跳过折弯尺寸标注。");
-                return;
+                return 0;
             }
 
             // 自动化/热重载转发入口：不再重复 stale slot 检测，避免旧 core 转发时无限递归
-            AddBendDimensionsForViewCore(swApp, drawingModel, view);
+            return AddBendDimensionsForViewCore(swApp, drawingModel, view);
         }
 
         static void AddBendDimensionsForView(ISldWorks swApp, ModelDoc2 swModel, View debugView)
@@ -55,38 +55,39 @@ namespace tools
         /// <item>禁止新增：业务尺寸的固定 mm 上限/带宽常量（见 benddim_rule.md「设计约束」）。</item>
         /// </list>
         /// </summary>
-        static void AddBendDimensionsForViewCore(ISldWorks swApp, ModelDoc2 swModel, View debugView)
+        static int AddBendDimensionsForViewCore(ISldWorks swApp, ModelDoc2 swModel, View debugView)
         {
             if (IsRunningStaleCoreSlot(out string staleDetail))
             {
                 Console.WriteLine(staleDetail);
                 Console.WriteLine(
                     "[benddim] 拒绝在旧 core 执行标注；请完全退出 SolidWorks 后重开，或执行 reload_plugin 后再点一次。");
-                return;
+                return 0;
             }
 
             bool restoreInputDimValOnCreate = false;
             bool prevInputDimValOnCreate = false;
+            int totalDimensions = 0;
             try
             {
                 if (debugView == null)
                 {
                     Console.WriteLine("[benddim] 视图为空。");
-                    return;
+                    return 0;
                 }
 
                 // 从工程图视图解析钣金零件及装配作用域组件
                 if (!TryResolvePartModelForBendDim(debugView, out var partModel, out var viewScopeComponent, out var resolveFail))
                 {
                     Console.WriteLine(resolveFail);
-                    return;
+                    return 0;
                 }
 
                 // 转为 PartDoc，供 GetBodies2 遍历实体与折弯特征
                 if (!TryGetPartDocFromModel(partModel, out var partDoc))
                 {
                     Console.WriteLine("无法将引用模型作为零件文档访问（GetBodies2）");
-                    return;
+                    return 0;
                 }
 
                 // 重置本命令可见边调试 dump 计数
@@ -121,7 +122,7 @@ namespace tools
                 ExitDrawingSketchIfActive(swModel);
 
                 int count = 0;
-                int totalDimensions = 0;
+                totalDimensions = 0;
                 double textStaggerM = 0;
                 var reasonStats = new Dictionary<string, int>();
 
@@ -243,7 +244,8 @@ namespace tools
                     SaveBendDimArtifactVisualizations(swApp, debugView, bendNodes, graphEdges, interNodeFaceReservations);
                 } // ActivateViewReferencedPartConfiguration
 
-                Console.WriteLine($"[benddim] 视图[{debugView.Name}] 折弯尺寸标注完成");
+                Console.WriteLine($"[benddim] 视图[{debugView.Name}] 折弯尺寸标注完成，共 {totalDimensions} 个尺寸");
+                return totalDimensions;
             }
             catch (OperationCanceledException)
             {
@@ -252,6 +254,7 @@ namespace tools
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Console.WriteLine($"错误: {ex.Message}");
+                return 0;
             }
             finally
             {
@@ -297,6 +300,7 @@ namespace tools
                     // ignored
                 }
             }
+
         }
     }
 }

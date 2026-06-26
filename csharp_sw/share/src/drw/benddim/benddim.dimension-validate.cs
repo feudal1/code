@@ -457,7 +457,7 @@ namespace tools
             _placedNodeInternalNormalPositionPairKeys.Add(key);
         }
 
-        /// <summary>节点内草图线—线：同法向位置对已标，或法向与节点间占用一致且面距≤节点间面距则跳过。</summary>
+        /// <summary>节点内草图线—线：同法向位置对已标，或法向轴与节点间占用一致（x/y/z 不分 ±）且面距≤节点间面距则跳过。</summary>
         static bool ShouldSkipNodeInternalSketchLineLineDimension(
             Face outerFirstFace,
             Face secondaryFace,
@@ -476,7 +476,7 @@ namespace tools
                 : lineSepM;
             return ShouldSkipNodeInternalShorterThanInterNodeReservation(
                 nodeIndex, outerFirstFace, faceDist,
-                ctx.InterNodeUsedOuterFirstByNode, ctx.InterNodeFaceReservations);
+                ctx.InterNodeUsedOuterFirstByNode, ctx.InterNodeFaceReservations, secondaryFace);
         }
 
         static bool IsMeasureValueBucketOccupied(double measuredM)
