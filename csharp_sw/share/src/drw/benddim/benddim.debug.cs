@@ -16,6 +16,148 @@ namespace tools
         static void ResetBendDimSelectByRayDebug()
         {
             _selectByRayProbes.Clear();
+            BendDimSelectByRayVisualScope.Reset();
+        }
+
+        /// <summary>标注尝试期间绑定 SelectByRay 探针到折弯图节点或图边（仅实际 SW SelectByRay 调用会记录）。</summary>
+        sealed class BendDimSelectByRayVisualScope : IDisposable
+        {
+            readonly BendDimSelectByRayVisualScope? _previous;
+            public int NodeIndex { get; }
+            public string EdgeCtx { get; }
+            public string LogTag { get; set; }
+
+            BendDimSelectByRayVisualScope(
+                int nodeIndex,
+                string edgeCtx,
+                string logTag,
+                BendDimSelectByRayVisualScope? previous)
+            {
+                NodeIndex = nodeIndex;
+                EdgeCtx = edgeCtx ?? "";
+                LogTag = logTag ?? "";
+                _previous = previous;
+            }
+
+            static BendDimSelectByRayVisualScope? _current;
+
+            public static BendDimSelectByRayVisualScope? Current => _current;
+
+            public static void Reset()
+            {
+                _current = null;
+            }
+
+            public static BendDimSelectByRayVisualScope Push(int nodeIndex = -1, string edgeCtx = "", string logTag = "")
+            {
+                var scope = new BendDimSelectByRayVisualScope(nodeIndex, edgeCtx, logTag, _current);
+                _current = scope;
+                return scope;
+            }
+
+            public static void SetLogTag(string logTag)
+            {
+                if (_current != null)
+                    _current.LogTag = logTag ?? "";
+            }
+
+            public void Dispose()
+            {
+                if (_current == this)
+                    _current = _previous;
+            }
+        }
+
+        static bool IsActualSelectByRayProbe(BendDimSelectByRayProbe probe) =>
+            probe != null &&
+            !string.IsNullOrEmpty(probe.RayTag) &&
+            !probe.RayTag.StartsWith("候选·", StringComparison.Ordinal);
+
+        static (Dictionary<int, List<BendDimSelectByRayProbe>> ByNode, Dictionary<string, List<BendDimSelectByRayProbe>> ByEdge)
+            BuildSelectByRayProbeVisualIndex()
+        {
+            var byNode = new Dictionary<int, List<BendDimSelectByRayProbe>>();
+            var byEdge = new Dictionary<string, List<BendDimSelectByRayProbe>>();
+            foreach (var probe in _selectByRayProbes.Where(IsActualSelectByRayProbe))
+            {
+                if (!string.IsNullOrEmpty(probe.EdgeCtx))
+                {
+                    if (!byEdge.TryGetValue(probe.EdgeCtx, out var edgeList))
+                        byEdge[probe.EdgeCtx] = edgeList = new List<BendDimSelectByRayProbe>();
+                    edgeList.Add(probe);
+                    continue;
+                }
+
+                if (probe.NodeIndex >= 0)
+                {
+                    if (!byNode.TryGetValue(probe.NodeIndex, out var nodeList))
+                        byNode[probe.NodeIndex] = nodeList = new List<BendDimSelectByRayProbe>();
+                    nodeList.Add(probe);
+                }
+            }
+
+            return (byNode, byEdge);
+        }
+
+        static string FormatSelectByRaySheetPoint(BendDimSelectByRayProbe probe)
+        {
+            if (double.IsNaN(probe.SheetX))
+                return "—";
+            return $"({probe.SheetX * 1000:F0},{probe.SheetY * 1000:F0})";
+        }
+
+        static string FormatSelectByRayProbePairCoords(
+            BendDimSelectByRayProbe first,
+            BendDimSelectByRayProbe? second = null) =>
+            second == null
+                ? FormatSelectByRaySheetPoint(first)
+                : $"{FormatSelectByRaySheetPoint(first)}{FormatSelectByRaySheetPoint(second)}";
+
+        /// <summary>按调用顺序两两成对（双边建尺一次 SelectByRay×2）；不去重，允许坐标叠加。</summary>
+        static List<string> FormatSelectByRayProbePairLines(IReadOnlyList<BendDimSelectByRayProbe> probes)
+        {
+            var lines = new List<string>();
+            if (probes == null || probes.Count == 0)
+                return lines;
+
+            for (int i = 0; i < probes.Count; i += 2)
+            {
+                var a = probes[i];
+                var b = i + 1 < probes.Count ? probes[i + 1] : null;
+                string tag = !string.IsNullOrEmpty(a.LogTag)
+                    ? a.LogTag
+                    : (!string.IsNullOrEmpty(a.Context) ? a.Context : a.RayTag);
+                bool ok = a.SelectOk && (b == null || b.SelectOk);
+                lines.Add($"SelectByRay {(ok ? "OK" : "FAIL")} · {tag} · {FormatSelectByRayProbePairCoords(a, b)}");
+            }
+
+            return lines;
+        }
+
+        static string FormatSelectByRayProbeVisualLine(BendDimSelectByRayProbe probe)
+        {
+            string tag = !string.IsNullOrEmpty(probe.LogTag)
+                ? probe.LogTag
+                : (!string.IsNullOrEmpty(probe.Context) ? probe.Context : probe.RayTag);
+            return $"SelectByRay {(probe.SelectOk ? "OK" : "FAIL")} · {tag}/{probe.RayTag} · {FormatSelectByRaySheetPoint(probe)}";
+        }
+
+        static string FormatSelectByRayVisualSummary(IReadOnlyList<BendDimSelectByRayProbe> probes)
+        {
+            if (probes == null || probes.Count == 0)
+                return "";
+
+            var pairCoords = new List<string>();
+            for (int i = 0; i < probes.Count; i += 2)
+            {
+                var a = probes[i];
+                var b = i + 1 < probes.Count ? probes[i + 1] : null;
+                pairCoords.Add(FormatSelectByRayProbePairCoords(a, b));
+            }
+
+            int pairCount = pairCoords.Count;
+            int rayCount = probes.Count;
+            return $" · SelectByRay×{pairCount}({rayCount}次) " + string.Join(" · ", pairCoords);
         }
 
         static void ResetBendDimNonParallelEdgeMidpointDebug()
@@ -688,9 +830,11 @@ namespace tools
             double docZ,
             string rayTag,
             bool selectOk,
-            string context)
+            string context,
+            int nodeIndex = -1)
         {
-            if (!BendDimDebugDrawSelectByRayPoints || model3 == null || model3.Length < 3)
+            if ((!BendDimDebugDrawSelectByRayPoints && !BendDimExportSelectByRayVisualization) ||
+                model3 == null || model3.Length < 3)
                 return;
 
             double sheetX = double.NaN;
@@ -702,9 +846,21 @@ namespace tools
                 sheetY = sy;
             }
 
+            var scope = BendDimSelectByRayVisualScope.Current;
+            string edgeCtx = scope?.EdgeCtx ?? "";
+            string logTag = scope?.LogTag ?? "";
+            int resolvedNode = nodeIndex;
+            if (resolvedNode < 0 && scope != null && scope.NodeIndex >= 0)
+                resolvedNode = scope.NodeIndex;
+            if (!string.IsNullOrEmpty(edgeCtx))
+                resolvedNode = -1;
+
             _selectByRayProbes.Add(new BendDimSelectByRayProbe
             {
                 Index = _selectByRayProbes.Count + 1,
+                NodeIndex = resolvedNode,
+                EdgeCtx = edgeCtx,
+                LogTag = logTag,
                 Model = new[] { model3[0], model3[1], model3[2] },
                 DocX = docX,
                 DocY = docY,

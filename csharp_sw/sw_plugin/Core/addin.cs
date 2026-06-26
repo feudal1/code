@@ -191,11 +191,16 @@ namespace SolidWorksAddinStudy
                 SynchronizationContext.SetSynchronizationContext(mainSynchronizationContext);
             }
 
+            EscCancelKeyboardHook.Install(swApp);
             if (escCancelMessageFilter == null)
             {
                 escCancelMessageFilter = new EscCancelMessageFilter(swApp);
                 Application.AddMessageFilter(escCancelMessageFilter);
             }
+
+            CommandCancelProbe.IsCancelRequested = () => CommandCancelManager.IsCancelRequested;
+            CommandCancelProbe.ResetCancelRequested = CommandCancelManager.Reset;
+            CommandCancelProbe.PollEscapeIfListening = CommandCancelManager.PollEscapeIfListening;
 
             StartCommandBridgeServer();
             PluginRuntimeLog.EnsureConsoleMirroring();
@@ -355,6 +360,7 @@ namespace SolidWorksAddinStudy
             PopupMenuCleanup();
 
             CleanupPluginControlHost();
+            EscCancelKeyboardHook.Uninstall();
             if (escCancelMessageFilter != null)
             {
                 Application.RemoveMessageFilter(escCancelMessageFilter);

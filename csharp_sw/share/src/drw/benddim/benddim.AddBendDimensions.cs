@@ -100,9 +100,9 @@ namespace tools
                 _placedMeasureValueBuckets = new HashSet<int>();
                 _interNodeAttemptedMeasures = new List<(double distM, double areaAMm2, double areaBMm2)>();
                 _interNodePlacedFacePairKeys = new HashSet<string>();
-                _placedNodeInternalLineLineAreaPairKeys = new HashSet<string>();
-                // 预取视图可见折线缓存（FindVisibleEdge 用）
-                PrepareViewPolylineCacheForBendDim(debugView);
+                _placedNodeInternalNormalPositionPairKeys = new HashSet<string>();
+                if (!BendDimSelectByRayOnly)
+                    PrepareViewPolylineCacheForBendDim(debugView);
                 // 统一工程图注释字高
                 ApplyGlobalAnnotationTextHeight(partModel);
                 // 解析跨折弯台阶最小间距阈值
@@ -138,11 +138,15 @@ namespace tools
                     // 遍历 Body 的特征找折弯（须与工程图视图同一引用配置，否则展开图坐标对不上）
                     foreach (Body2 body in (object[])partDoc.GetBodies2((int)swBodyType_e.swSolidBody, false))
                     {
+                        BendDimThrowIfCancelRequested("折弯图构建");
+
                         foreach (Feature feat in (object[])body.GetFeatures())
                         {
                             var subFeat = (Feature)feat.GetFirstSubFeature();
                             while (subFeat != null)
                             {
+                                BendDimThrowIfCancelRequested("折弯节点扫描");
+
                                 // 识别线性钣金折弯子特征
                                 if (IsLinearSheetMetalBendSubFeature(subFeat))
                                 {
@@ -165,7 +169,7 @@ namespace tools
                                             AddReason(reasonStats, "节点构建失败", subFeat.Name);
                                         }
                                     }
-                                    catch (Exception ex)
+                                    catch (Exception ex) when (ex is not OperationCanceledException)
                                     {
                                         Console.WriteLine($"折弯特征 {subFeat.Name} 处理失败，已跳过: {ex.Message}");
                                         // 记录节点构建异常
@@ -190,6 +194,8 @@ namespace tools
                         // 调试：收集并在视图上绘制面棱中点
                         BendDimCollectFaceEdgeMidpointsDebug(swApp, debugView, xformData, bendNodes, graphEdges);
 
+                    BendDimThrowIfCancelRequested("节点间标注前");
+
                     // 优先节点间（约 90° 外圆柱一级面—一级面）；占用按折弯节点记账，仅阻塞本节点内跨折弯一级—二级
                     totalDimensions += ProcessGraphEdges(
                         swApp, swModel, debugView, xformData, bendNodes, graphEdges, ref textStaggerM,
@@ -199,6 +205,8 @@ namespace tools
 
                     for (int nodeIndex = 0; nodeIndex < bendNodes.Count; nodeIndex++)
                     {
+                        BendDimThrowIfCancelRequested($"节点内标注 {nodeIndex + 1}/{bendNodes.Count}");
+
                         var node = bendNodes[nodeIndex];
                         try
                         {
@@ -211,7 +219,7 @@ namespace tools
                             if (dimCount > 0)
                                 count++;
                         }
-                        catch (Exception ex)
+                        catch (Exception ex) when (ex is not OperationCanceledException)
                         {
                             string nodeName = node.BendFeature?.Name ?? "未知折弯";
                             Console.WriteLine($"折弯节点 {nodeName} 标注失败，已跳过: {ex.Message}");
@@ -219,6 +227,8 @@ namespace tools
                             AddReason(reasonStats, "节点内处理异常", FormatBendNodeContext(node, nodeIndex));
                         }
                     }
+
+                    BendDimThrowIfCancelRequested("内弧中点标注前");
 
                     var graphArcMidKeys = new HashSet<string>();
                     // 图边内弧中点标注（非平行棱中点距）
@@ -235,7 +245,11 @@ namespace tools
 
                 Console.WriteLine($"[benddim] 视图[{debugView.Name}] 折弯尺寸标注完成");
             }
-            catch (Exception ex)
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Console.WriteLine($"错误: {ex.Message}");
             }

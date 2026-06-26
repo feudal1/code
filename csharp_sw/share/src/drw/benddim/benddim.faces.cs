@@ -233,7 +233,7 @@ namespace tools
             }
 
             Console.WriteLine(
-                $"[benddim] 一级—二级面距下限 {_crossBendStepMinDistM * 1000:F2} mm（无上限；采用 BREP 面距分解 Pick 值，不假定固定台阶深）"
+                $"[benddim] 一级—二级面距下限 {_crossBendStepMinDistM * 1000:F2} mm（无上限；同轴平行面用法向位置 |Δ坐标|）"
                 + (thickMm > 0.5 ? $" · 板厚 {thickMm:F2} mm" : "（未读到板厚，用默认下限）"));
         }
         static bool IsSameFirstLevelFace(Face a, Face b)
@@ -445,41 +445,11 @@ namespace tools
             planeAcuteDeg = AcuteAngleBetweenPlanesDegrees(new[] { nAx, nAy, nAz }, new[] { nBx, nBy, nBz });
             parallel = planeAcuteDeg <= ParallelPlaneToleranceDeg;
 
-            if (TryGetFaceInteriorPoint(faceB, out var pb) && pb != null &&
-                TryPointToPlaneDistanceM(faceA, pb, out var dBtoA))
-                dPerp = dBtoA;
-            if (TryGetFaceInteriorPoint(faceA, out var pa) && pa != null &&
-                TryPointToPlaneDistanceM(faceB, pa, out var dAtoB))
-                dPerp = double.IsNaN(dPerp) ? dAtoB : Math.Min(dPerp, dAtoB);
-
-            if (parallel)
+            if (TryGetFacePairNormalAxisPositionDistanceM(faceA, faceB, out var dNorm))
             {
-                dAlongBend = TryParallelPlaneInPlaneSeparationM(faceA, faceB, axis);
-                dInPlane = MaxInPlaneProjectionGapBetweenFacesM(faceA, faceB);
-                dMinVtx = MinVertexSeparationBetweenFacesM(faceA, faceB);
+                dPerp = dNorm;
+                dPicked = dNorm;
             }
-
-            dPicked = PickParallelPlaneFaceDistanceM(dPerp, dAlongBend, dInPlane, dMinVtx, parallel);
-        }
-
-        static double ComputePairStepDistanceM(Face faceA, Face secFace, double[] axis)
-        {
-            GetParallelPlaneDistanceBreakdownM(
-                faceA, secFace, axis,
-                out var dPerp, out var dAlongBend, out var dInPlane, out var dMinVtx, out var dPicked, out var parallel, out _);
-
-            double chosen = RefineParallelOppositeStepDistanceM(
-                faceA, secFace, axis, parallel,
-                dPerp, dAlongBend, dInPlane, dMinVtx, dPicked);
-
-            if (chosen < _crossBendStepMinDistM)
-            {
-                double alt = Math.Max(Math.Max(dAlongBend, dInPlane), 0);
-                if (alt >= _crossBendStepMinDistM)
-                    chosen = alt;
-            }
-
-            return chosen;
         }
 
         static double ComputeCrossArcOuterToSecondaryDistanceM(
@@ -488,42 +458,19 @@ namespace tools
             Face? sourceFirst,
             double[] axis)
         {
-            GetParallelPlaneDistanceBreakdownM(
-                outerFirst, secFace, axis,
-                out var dPerp, out _, out _, out _, out _, out var outerParallel, out _);
+            // 优先法向位置 |Δ坐标|：钣金平行外表面 SW 法向常同向，仍有台阶距（如 6574↔331）。
+            if (TryGetFacePairNormalAxisPositionDistanceM(outerFirst, secFace, out var d))
+                return d;
 
-            // 平行面台阶：法向距即一级—二级深（如 8986 z=0 ↔ 147 z=-50 → 50 mm），勿用 Pick 跨距/⊥棱长
-            if (outerParallel && !double.IsNaN(dPerp) && dPerp >= _crossBendStepMinDistM &&
-                !IsPlateThicknessScaleDistanceM(dPerp))
-                return dPerp;
+            if (AreParallelPlaneNormalsSameDirection(outerFirst, secFace))
+                return 0;
 
-            double chosen = ComputePairStepDistanceM(outerFirst, secFace, axis);
+            if (sourceFirst != null && !IsSameFirstLevelFace(outerFirst, sourceFirst) &&
+                TryGetFacePairNormalAxisPositionDistanceM(sourceFirst, secFace, out var fromSource) &&
+                fromSource >= _crossBendStepMinDistM)
+                return fromSource;
 
-            // 仅当本外一级↔二级不可靠时，才借用传播来源一级↔二级的台阶距（勿在 firstFace=8986 时误用 2501↔147 的 114 mm）
-            if (sourceFirst != null && !IsSameFirstLevelFace(outerFirst, sourceFirst))
-            {
-                double fromSource = ComputePairStepDistanceM(sourceFirst, secFace, axis);
-                if (fromSource < _crossBendStepMinDistM || IsPlateThicknessScaleDistanceM(fromSource))
-                {
-                    double pick = FaceToFaceDistance(sourceFirst, secFace, axis, innerFirstToSecond: false);
-                    if (pick >= _crossBendStepMinDistM && pick > fromSource)
-                        fromSource = pick;
-                }
-
-                double slack = GetDimensionMatchSlackM(Math.Max(chosen, fromSource));
-                bool disagree = chosen >= _crossBendStepMinDistM &&
-                                fromSource >= _crossBendStepMinDistM &&
-                                Math.Abs(chosen - fromSource) > slack;
-                bool outerUnreliable =
-                    !outerParallel ||
-                    chosen < _crossBendStepMinDistM ||
-                    IsPlateThicknessScaleDistanceM(chosen) ||
-                    disagree;
-                if (outerUnreliable && fromSource >= _crossBendStepMinDistM)
-                    chosen = fromSource;
-            }
-
-            return chosen;
+            return 0;
         }
 
         static bool IsStepBandDistanceM(double dM) =>
@@ -561,8 +508,6 @@ namespace tools
             var kept = new List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>();
             foreach (var c in candidates)
             {
-                if (IsFacePairUsedInInterNodeMeasure(outerFirst, c.secFace))
-                    continue;
                 if (!TryGetSecondaryPropagationForResolvedFace(
                         node, outerFirst, c.secFace, c.sourceFirstFace, secondaryFaces,
                         out var propagated, out var bridge))
@@ -576,27 +521,6 @@ namespace tools
             return kept;
         }
 
-        static double SelectCrossArcStepDistanceM(
-            double dPerpStrict,
-            double dPicked,
-            double dAlongBend,
-            double dInPlane,
-            double dMinVtx)
-        {
-            if (dPicked > 1e-9)
-                return dPicked;
-
-            double picked = PickParallelPlaneFaceDistanceM(
-                dPerpStrict, dAlongBend, dInPlane, dMinVtx, parallel: true);
-            if (picked > 1e-9)
-                return picked;
-
-            var vals = new[] { dPerpStrict, dAlongBend, dInPlane, dMinVtx }
-                .Where(v => !double.IsNaN(v) && v > 1e-9)
-                .ToList();
-            return vals.Count > 0 ? vals.Max() : 0;
-        }
-
         static void LogCrossArcDistanceBreakdown(
             string tag,
             Face outerFirst,
@@ -608,33 +532,19 @@ namespace tools
             if (!BendDimVerboseLog)
                 return;
 
-            GetParallelPlaneDistanceBreakdownM(
-                outerFirst, secFace, axis,
-                out var dPerp, out var dBend, out var dInPl, out var dVtx, out var dPick, out var parallel, out var angDeg);
+            string labelA = FormatFaceVisualDetailLabel(null, outerFirst);
+            string labelB = FormatFaceVisualDetailLabel(null, secFace);
+            bool parallel = ArePlanesParallelWithinTolerance(outerFirst, secFace, ParallelPlaneToleranceDeg);
 
             Console.WriteLine(
-                $"[benddim 三级面距分解·{tag}] 外一级 {FormatOuterFirstFaceAreaMm2(outerFirst)} mm² ↔ 三级面 {FormatOuterFirstFaceAreaMm2(secFace)} mm²"
-                + $" · 两面锐角 {angDeg:F2}° · 平行:{parallel}");
-            Console.WriteLine(
-                $"  ①法向距 dPerp = {dPerp * 1000:F2} mm（FaceToFace innerFirstToSecond=true；旧日志「面距 244.9」即此项）");
-            Console.WriteLine(
-                $"  ②沿折弯/测量方向间隙 dAlongBend = {dBend * 1000:F2} mm（TryParallelPlaneInPlaneSeparationM）");
-            Console.WriteLine(
-                $"  ③面内投影最大间隙 dInPlane = {dInPl * 1000:F2} mm（MaxInPlaneProjectionGapBetweenFacesM）");
-            Console.WriteLine(
-                $"  ④顶点最小 3D 距 dMinVtx = {dVtx * 1000:F2} mm（MinVertexSeparationBetweenFacesM）");
-            Console.WriteLine(
-                $"  ⑤Pick 合并 dPicked = {dPick * 1000:F2} mm（PickParallelPlaneFaceDistanceM，非 inner 法向）");
-            Console.WriteLine(
-                $"  → 本次标注采用面距 = {chosenDistM * 1000:F2} mm（BREP 分解 Pick，不假定固定台阶深）");
+                $"[benddim 三级面距·{tag}] 外一级 {FormatOuterFirstFaceAreaMm2(outerFirst)} mm²({labelA}) ↔ 三级面 {FormatOuterFirstFaceAreaMm2(secFace)} mm²({labelB})"
+                + $" · 平行:{parallel} · 法向位置面距 {chosenDistM * 1000:F2} mm");
 
-            if (sourceFirst != null)
+            if (sourceFirst != null &&
+                TryGetFacePairNormalAxisPositionDistanceM(sourceFirst, secFace, out var fromSource))
             {
-                GetParallelPlaneDistanceBreakdownM(
-                    sourceFirst, secFace, axis,
-                    out var sp, out var sb, out var si, out var sv, out var sk, out _, out _);
                 Console.WriteLine(
-                    $"  来源一级 {FormatOuterFirstFaceAreaMm2(sourceFirst)} mm²—二级：法向 {sp * 1000:F2} mm，沿折弯 {sb * 1000:F2} mm，面内 {si * 1000:F2} mm，顶点 {sv * 1000:F2} mm，Pick {sk * 1000:F2} mm");
+                    $"  来源一级 {FormatOuterFirstFaceAreaMm2(sourceFirst)} mm²—二级：法向位置 {fromSource * 1000:F2} mm");
             }
         }
 
@@ -917,28 +827,16 @@ namespace tools
             return kept;
         }
 
-        /// <summary>节点内一级—二级：沿外一级到二级的台阶距，越大离折弯越远。</summary>
-        static double GetSecondaryDistanceFromBendM(
-            BendNode node,
+        /// <summary>外一级—二级面距：同轴平行面法向位置坐标差。</summary>
+        static double GetCrossArcOuterToSecondaryFaceDistM(
             Face outerFirst,
             Face secFace,
+            Face? sourceFirst,
             double[]? axis)
         {
             if (outerFirst == null || secFace == null)
                 return 0;
-
-            double step = FaceToFaceDistance(outerFirst, secFace, axis, innerFirstToSecond: true);
-            if (step > 1e-6)
-                return step;
-
-            if (node.OuterCylinderFace != null)
-            {
-                double fromCyl = FaceToFaceDistance(node.OuterCylinderFace, secFace, axis, innerFirstToSecond: false);
-                if (fromCyl > 1e-6)
-                    return fromCyl;
-            }
-
-            return 0;
+            return ComputeCrossArcOuterToSecondaryDistanceM(outerFirst, secFace, sourceFirst, axis);
         }
 
         static List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>
@@ -951,14 +849,21 @@ namespace tools
             if (candidates.Count <= 1)
                 return candidates;
 
-            var best = candidates
-                .OrderByDescending(c => GetSecondaryDistanceFromBendM(node, outerFirst, c.secFace, axis))
-                .ThenByDescending(c => c.dist)
+            var eligible = candidates
+                .Where(c => c.dist >= _crossBendStepMinDistM)
+                .ToList();
+            if (eligible.Count == 0)
+                eligible = candidates.Where(c => c.dist >= _crossBendStepMinDistM).ToList();
+            if (eligible.Count == 0)
+                return candidates;
+
+            var best = eligible
+                .OrderByDescending(c => c.dist)
                 .ThenByDescending(c => GetFaceAreaMm2(c.secFace))
                 .First();
 
             Console.WriteLine(
-                $"  [一级—二级] 二级候选 {candidates.Count} 个，仅保留离折弯最远 · " +
+                $"  [一级—二级] 二级候选 {candidates.Count} 个，仅保留面距最大 · " +
                 $"面距≈{best.dist * 1000:F1}mm · 二级 {FormatOuterFirstFaceAreaMm2(best.secFace)} mm²");
             return new List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)> { best };
         }
@@ -977,7 +882,10 @@ namespace tools
                 if (!IsPropagatedOppositeArcStepSecondaryItem(node, outerFirst, sec))
                     continue;
 
-                double score = GetSecondaryDistanceFromBendM(node, outerFirst, sec.face, node.Axis);
+                double score = GetCrossArcOuterToSecondaryFaceDistM(
+                    outerFirst, sec.face, sec.sourceFirstFace, node.Axis);
+                if (score < _crossBendStepMinDistM)
+                    continue;
                 if (!found || score > bestScore)
                 {
                     bestScore = score;
@@ -1026,181 +934,28 @@ namespace tools
         }
         static double FaceToFaceDistance(Face faceA, Face faceB, double[]? bendAxis = null, bool innerFirstToSecond = false)
         {
-            bool aPlane = ((Surface)faceA.GetSurface()).IsPlane();
-            bool bPlane = ((Surface)faceB.GetSurface()).IsPlane();
+            if (faceA == null || faceB == null)
+                return 0;
 
-            if (aPlane && bPlane)
-            {
-                double dPerp = double.NaN;
-                if (TryGetFaceInteriorPoint(faceB, out var pb) && pb != null &&
-                    TryPointToPlaneDistanceM(faceA, pb, out var dBtoA))
-                    dPerp = dBtoA;
-                if (TryGetFaceInteriorPoint(faceA, out var pa) && pa != null &&
-                    TryPointToPlaneDistanceM(faceB, pa, out var dAtoB))
-                    dPerp = double.IsNaN(dPerp) ? dAtoB : Math.Min(dPerp, dAtoB);
+            if (TryGetFacePairNormalAxisPositionDistanceM(faceA, faceB, out var d))
+                return d;
 
-                bool parallel = ArePlanesParallelWithinTolerance(faceA, faceB, ParallelPlaneToleranceDeg);
+            if (innerFirstToSecond && AreParallelPlaneNormalsSameDirection(faceA, faceB))
+                return 0;
 
-                // 节点内外一级—二级：标注面距 = 两平行面法向间距（台阶），不用板长 536/568
-                if (innerFirstToSecond && parallel && !double.IsNaN(dPerp))
-                    return dPerp;
-
-                double dIn = TryParallelPlaneInPlaneSeparationM(faceA, faceB, bendAxis);
-                double dInPlane = parallel && dPerp < CoplanarPlanePerpTolM
-                    ? MaxInPlaneProjectionGapBetweenFacesM(faceA, faceB)
-                    : 0;
-                double dMinVtx = parallel && dPerp < CoplanarPlanePerpTolM
-                    ? MinVertexSeparationBetweenFacesM(faceA, faceB)
-                    : 0;
-
-                return PickParallelPlaneFaceDistanceM(dPerp, dIn, dInPlane, dMinVtx, parallel);
-            }
-
-            var ra = GetFaceRepresentativePoint(faceA);
-            var rb = GetFaceRepresentativePoint(faceB);
-            if (ra == null || rb == null) return 0;
-            return Distance3D(ra, rb);
-        }
-        static void CollectStepBandFaceDistanceComponents(
-            double dPerp,
-            double dAlong,
-            double dInPlane,
-            double dMinVtx,
-            List<double> dest)
-        {
-            if (IsStepBandDistanceM(dPerp)) dest.Add(dPerp);
-            if (IsStepBandDistanceM(dAlong)) dest.Add(dAlong);
-            if (IsStepBandDistanceM(dInPlane)) dest.Add(dInPlane);
-            if (IsStepBandDistanceM(dMinVtx)) dest.Add(dMinVtx);
-        }
-        static double SelectPreferredInterNodeStepDistanceM(
-            double dPerp,
-            double dAlong,
-            double dInPlane,
-            double dMinVtx,
-            double dPicked)
-        {
-            static void AddSpan(double d, List<double> dest)
-            {
-                if (IsInterNodeSpanPreferDistanceM(d) || IsStepBandDistanceM(d))
-                    dest.Add(d);
-            }
-
-            // 板长向顶点跨距 ≥80 mm 且大于法向/台阶 Pick：优先标腿长（如法向 80 mm、顶点 160/440 mm）
-            if (dMinVtx >= InterNodeLargeVtxSpanMinM &&
-                !double.IsNaN(dPerp) &&
-                dMinVtx > dPerp + 0.005)
-                return dMinVtx;
-
-            if (!double.IsNaN(dPerp) && dPerp < InterNodeSmallPerpMaxM)
-            {
-                // 法向 ~10 mm、顶点跨距较大：标板长向跨距，勿用法向 10 mm
-                if (dMinVtx >= InterNodeLargeVtxSpanMinM &&
-                    dMinVtx > dPerp + 0.005)
-                    return dMinVtx;
-
-                var span = new List<double>();
-                AddSpan(dAlong, span);
-                AddSpan(dInPlane, span);
-                AddSpan(dMinVtx, span);
-                AddSpan(dPicked, span);
-                if (span.Count > 0)
-                    return span.OrderByDescending(d => d).First();
-            }
-
-            var inBand = new List<double>();
-            CollectStepBandFaceDistanceComponents(dPerp, dAlong, dInPlane, dMinVtx, inBand);
-            if (inBand.Count > 0)
-                return inBand.OrderByDescending(d => d).First();
-
-            var preferSpan = new List<double>();
-            AddSpan(dAlong, preferSpan);
-            AddSpan(dInPlane, preferSpan);
-            AddSpan(dMinVtx, preferSpan);
-            if (preferSpan.Count > 0)
-                return preferSpan.OrderByDescending(d => d).First();
-
-            {
-                double step = SelectCrossArcStepDistanceM(dPerp, dPicked, dAlong, dInPlane, dMinVtx);
-                if (IsStepBandDistanceM(step) || IsInterNodeSpanPreferDistanceM(step))
-                    return step;
-            }
-
-            return dPicked > 1e-9 ? dPicked : double.NaN;
-        }
-        static double FaceToFaceDistanceInterNode(Face faceA, Face faceB, double[]? bendAxis)
-        {
-            GetParallelPlaneDistanceBreakdownM(
-                faceA, faceB, bendAxis,
-                out var dPerp, out var dAlong, out var dInPlane, out var dMinVtx, out var dPicked, out var parallel, out _);
-
-            if (!parallel)
-                return FaceToFaceDistance(faceA, faceB, bendAxis);
-
-            double chosen = SelectPreferredInterNodeStepDistanceM(
-                faceA, faceB, bendAxis, dPerp, dAlong, dInPlane, dMinVtx, dPicked);
-            if (!double.IsNaN(chosen) && chosen > 1e-9)
-                return chosen;
-
-            return FaceToFaceDistance(faceA, faceB, bendAxis);
+            return 0;
         }
 
-        /// <summary>节点间标注：主 Pick 失败后按 BREP 分解依次重试（如顶点 160 mm、台阶 25 mm）。</summary>
+        static double FaceToFaceDistanceInterNode(Face faceA, Face faceB, double[]? bendAxis) =>
+            FaceToFaceDistance(faceA, faceB, bendAxis);
+
+        /// <summary>节点间标注：法向位置面距（同轴平行面 |Δ坐标|）。</summary>
         static List<double> CollectInterNodeDistanceTryOrderM(Face faceA, Face faceB, double[]? bendAxis)
         {
             var order = new List<double>();
-            GetParallelPlaneDistanceBreakdownM(
-                faceA, faceB, bendAxis,
-                out var dPerp, out var dAlong, out var dInPlane, out var dMinVtx, out var dPicked, out var parallel, out _);
-
-            void TryAdd(double d)
-            {
-                if (double.IsNaN(d) || d < _crossBendStepMinDistM)
-                    return;
-                foreach (var existing in order)
-                {
-                    double slack = GetDimensionMatchSlackM(Math.Max(existing, d));
-                    if (Math.Abs(existing - d) <= slack)
-                        return;
-                }
-
+            double d = FaceToFaceDistanceInterNode(faceA, faceB, bendAxis);
+            if (d >= _crossBendStepMinDistM)
                 order.Add(d);
-            }
-
-            if (!parallel)
-            {
-                double single = FaceToFaceDistance(faceA, faceB, bendAxis);
-                TryAdd(single);
-                return order;
-            }
-
-            bool obliquePreferNormal = ShouldPreferPairNormalOverObliqueVertexSpan(
-                faceA, faceB, dPerp, dMinVtx, dAlong, dInPlane, out _);
-
-            TryAdd(SelectPreferredInterNodeStepDistanceM(
-                faceA, faceB, bendAxis, dPerp, dAlong, dInPlane, dMinVtx, dPicked));
-
-            if (TryComputeFacePairParallelMeasure(faceA, faceB, bendAxis, out var pairMeasure) &&
-                !double.IsNaN(pairMeasure.DVtxOnPairNormal) &&
-                IsStepBandDistanceM(pairMeasure.DVtxOnPairNormal) &&
-                pairMeasure.DVtxOnPairNormal + 0.005 < dPerp)
-                TryAdd(pairMeasure.DVtxOnPairNormal);
-
-            if (!obliquePreferNormal)
-            {
-                if (dMinVtx >= InterNodeLargeVtxSpanMinM)
-                    TryAdd(dMinVtx);
-                else if (IsStepBandDistanceM(dMinVtx))
-                    TryAdd(dMinVtx);
-            }
-
-            if (IsStepBandDistanceM(dPerp) && !obliquePreferNormal)
-                TryAdd(dPerp);
-            if (IsStepBandDistanceM(dAlong))
-                TryAdd(dAlong);
-            if (IsStepBandDistanceM(dInPlane))
-                TryAdd(dInPlane);
-
             return order;
         }
 
@@ -1394,39 +1149,10 @@ namespace tools
             if (faceA == null || faceB == null)
                 return 0;
 
-            if (ArePlanesParallelWithinTolerance(faceA, faceB, ParallelPlaneToleranceDeg))
-                return FaceToFaceDistance(faceA, faceB, bendAxis);
+            if (TryGetFacePairNormalAxisPositionDistanceM(faceA, faceB, out var d))
+                return d;
 
-            double dMinVtx = MinVertexSeparationBetweenFacesM(faceA, faceB);
-            double dInPlane = MaxInPlaneProjectionGapBetweenFacesM(faceA, faceB);
-
-            double dPerp = double.NaN;
-            if (TryGetFaceInteriorPoint(faceB, out var pb) && pb != null &&
-                TryPointToPlaneDistanceM(faceA, pb, out var dBtoA))
-                dPerp = dBtoA;
-            if (TryGetFaceInteriorPoint(faceA, out var pa) && pa != null &&
-                TryPointToPlaneDistanceM(faceB, pa, out var dAtoB))
-                dPerp = double.IsNaN(dPerp) ? dAtoB : Math.Min(dPerp, dAtoB);
-
-            double dAlong = TryParallelPlaneInPlaneSeparationM(faceA, faceB, bendAxis);
-
-            // 面内最大投影间隙可达 141mm+，非折弯开口标注距
-            const double maxInPlaneOpeningM = 0.12;
-            if (dInPlane > maxInPlaneOpeningM)
-                dInPlane = 0;
-            if (dAlong > maxInPlaneOpeningM)
-                dAlong = 0;
-
-            // 非平行（如边线折弯 2823↔1996）：顶点最小距常为共棱噪声(~0.37mm)，开口距取面内/沿折弯/法向较大者
-            double alongOpening = Math.Max(dInPlane, dAlong);
-            if (!double.IsNaN(dPerp) && dPerp > alongOpening && dPerp <= maxInPlaneOpeningM)
-                alongOpening = dPerp;
-            if (alongOpening > 0.005)
-                return alongOpening;
-            if (dMinVtx > 0.005)
-                return dMinVtx;
-
-            return FaceToFaceDistance(faceA, faceB, bendAxis);
+            return 0;
         }
         static bool TryEstimateInnerInnerEdgeEdgeDistanceM(
             ISldWorks swApp,

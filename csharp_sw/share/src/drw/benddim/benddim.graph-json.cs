@@ -75,7 +75,7 @@ namespace tools
                 File.WriteAllText(outPath, json);
                 Console.WriteLine($"折弯图已保存: {outPath}");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Console.WriteLine($"保存折弯图JSON失败: {ex.Message}");
             }
@@ -256,8 +256,8 @@ struct PerpEdgeMid { public Edge Edge; public double[] Mid; public double Len; p
 
         static double StepDistanceBetweenEdgeMidsM(Face firstFace, Face secondaryFace, double[] midA, double[] midB, bool parallel)
         {
-            if (parallel && TryPointToPlaneDistanceM(firstFace, midB, out var dPerp) && dPerp > 1e-9) return dPerp;
-            if (parallel && TryPointToPlaneDistanceM(secondaryFace, midA, out dPerp) && dPerp > 1e-9) return dPerp;
+            if (parallel && TryGetFacePairNormalAxisPositionDistanceM(firstFace, secondaryFace, out var d))
+                return d;
             return Distance3D(midA, midB);
         }
 

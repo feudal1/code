@@ -159,7 +159,7 @@ namespace tools
                 message = args[0]?.ToString() ?? "";
                 return ok;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 message = ex.Message;
                 return false;
@@ -274,7 +274,7 @@ namespace tools
 
                 return false;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 message = ex.Message;
                 return false;
@@ -649,7 +649,7 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
             {
                 File.WriteAllText(logPath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Emit($"[benddim] 写入原因统计文件失败: {ex.Message}");
             }
@@ -992,6 +992,45 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
             }
         }
 
+        static bool TrySelectAtProjectedDrawingPoint(
+            ModelDoc2 drawingDoc,
+            ISldWorks swApp,
+            View view,
+            double docX,
+            double docY,
+            double[] model3ForDebug,
+            bool append,
+            out string failDetail,
+            string rayTag = "投影中点",
+            string debugContext = "面点")
+        {
+            return TrySelectByRayAtDocPoint(
+                drawingDoc, docX, docY, 0, 0, 0, -1, append, out failDetail,
+                swApp, view, model3ForDebug, rayTag, debugContext);
+        }
+
+        /// <summary>棱 ModelToView 投影为线时，在端点投影中点处单次 SelectByRay（Z=0，-Z）。</summary>
+        static bool TrySelectEdgeByProjectedMidpoint(
+            ModelDoc2 swModel,
+            ISldWorks swApp,
+            View view,
+            Edge edge,
+            bool append,
+            out string failDetail)
+        {
+            failDetail = "";
+            if (!IsEdgeLineVisibleInDrawingView(
+                    swApp, view, edge, out var docX, out var docY, out _, out var modelMid))
+            {
+                failDetail = "棱在视图上投影为点（方向∥视图法向）";
+                return false;
+            }
+
+            return TrySelectAtProjectedDrawingPoint(
+                swModel, swApp, view, docX, docY, modelMid, append, out failDetail,
+                "棱投影中点", "棱投影中点");
+        }
+
         static bool TrySelectDrawingEdgeInView(
             ModelDoc2 swModel,
             View view,
@@ -1014,7 +1053,7 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
                 ((Entity)drawingEdge).Select4(append, selData);
                 return true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failDetail = "Select4可见边异常: " + ex.Message;
                 return false;
@@ -1043,15 +1082,29 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
                 return false;
             }
 
+            if (TrySelectEdgeByProjectedMidpoint(swModel, swApp, view, modelEdge, append, out failDetail))
+                return true;
+
             var vis = FindVisibleEdge(swApp, view, modelEdge);
+            if (vis != null &&
+                TryGetEdgeMidpointModel(modelEdge, out var modelMid) && modelMid != null &&
+                TryGetEdgeMidpointModel(vis, out var visMid) && visMid != null)
+            {
+                double sep3d = Distance3D(modelMid, visMid);
+                if (sep3d > VisibleEdgeModelMidpointMaxSepM)
+                {
+                    Console.WriteLine(
+                        $"[benddim 可见边] 2D匹配棱与模型棱3D中点偏离 {sep3d * 1000:F1}mm（限{VisibleEdgeModelMidpointMaxSepM * 1000:F1}），改用投影中点 · " +
+                        $"模型mm({modelMid[0] * 1000:F1},{modelMid[1] * 1000:F1},{modelMid[2] * 1000:F1})");
+                    vis = null;
+                }
+            }
+
             if (vis != null)
                 return TrySelectDrawingEdgeInView(swModel, view, vis, append, out failDetail);
 
-            if (IsEdgeEdgeOnInDrawingView(swApp, view, modelEdge) &&
-                TrySelectEdgeOnAnchorByRay(swModel, swApp, view, modelEdge, hostFace, append, out failDetail))
-                return true;
-
-            return TrySelectEdgeOnAnchorByRay(swModel, swApp, view, modelEdge, hostFace, append, out failDetail);
+            failDetail = failDetail.Length > 0 ? failDetail : "指定棱在视图上投影为点且无可见边";
+            return false;
         }
 
         static bool TrySelectEdgeOnFaceForDimension(
@@ -1077,25 +1130,24 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
                 return false;
             }
 
-            if (bendAxis != null && IsEdgeParallelToBendAxis(modelEdge, bendAxis))
-                return TrySelectNonParallelEdgeOnFaceForDimension(
-                    swApp, swModel, view, hostFace, bendAxis, append, out failDetail);
-
-            var vis = FindVisibleEdge(swApp, view, modelEdge);
-            if (vis != null)
-                return TrySelectDrawingEdgeInView(swModel, view, vis, append, out failDetail);
-
-            if (IsEdgeEdgeOnInDrawingView(swApp, view, modelEdge) &&
-                TrySelectEdgeOnAnchorByRay(swModel, swApp, view, modelEdge, hostFace, append, out failDetail))
+            if (TrySelectEdgeByProjectedMidpoint(swModel, swApp, view, modelEdge, append, out failDetail))
                 return true;
 
-            if (!TryGetEdgeMidpointModel(modelEdge, out var mid) || mid == null)
+            var vis = FindVisibleEdge(swApp, view, modelEdge);
+            if (vis != null && TrySelectDrawingEdgeInView(swModel, view, vis, append, out failDetail))
+                return true;
+
+            if (bendAxis != null && IsEdgeParallelToBendAxis(modelEdge, bendAxis))
             {
-                failDetail = "棱中点无效";
-                return false;
+                double[]? preferNear = null;
+                if (TryGetEdgeMidpointModel(modelEdge, out var midPrefer) && midPrefer != null)
+                    preferNear = midPrefer;
+                return TrySelectNonParallelEdgeOnFaceForDimension(
+                    swApp, swModel, view, hostFace, bendAxis, append, out failDetail, preferNear);
             }
 
-            return TrySelectModelPointOnFaceByRay(swModel, swApp, view, mid, hostFace, append, out failDetail);
+            failDetail = failDetail.Length > 0 ? failDetail : "棱在视图上不可标注（投影为点且无可见边）";
+            return false;
         }
         static bool TrySelectNonParallelEdgeOnFaceForDimension(
             ISldWorks swApp,
@@ -1145,6 +1197,9 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
 
             foreach (var (e2, vis, _, _) in alts)
             {
+                if (TrySelectEdgeByProjectedMidpoint(swModel, swApp, view, e2, append, out failDetail))
+                    return true;
+
                 if (vis)
                 {
                     var drawingEdge = FindVisibleEdge(swApp, view, e2);
@@ -1152,12 +1207,9 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
                         TrySelectDrawingEdgeInView(swModel, view, drawingEdge, append, out failDetail))
                         return true;
                 }
-
-                if (TrySelectEdgeOnAnchorByRay(swModel, swApp, view, e2, hostFace, append, out failDetail))
-                    return true;
             }
 
-            failDetail = "面上无与折弯轴不平行的可用棱";
+            failDetail = "面上无在视图可投影为线的⊥折弯轴棱";
             return false;
         }
         static bool TrySelectEdgeOnAnchorByRay(
@@ -1170,16 +1222,14 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
             out string failDetail)
         {
             failDetail = "";
-            if (!TryGetEdgeMidpointModel(modelEdge, out var mid) || mid == null)
-            {
-                failDetail = "棱中点无效";
-                return false;
-            }
-
-            if (TrySelectModelPointOnFaceByRay(drawingDoc, swApp, view, mid, hostFace, append, out failDetail))
+            if (TrySelectEdgeByProjectedMidpoint(drawingDoc, swApp, view, modelEdge, append, out failDetail))
                 return true;
 
-            failDetail = failDetail.Length > 0 ? failDetail : "棱中点SelectByRay失败";
+            var vis = FindVisibleEdge(swApp, view, modelEdge);
+            if (vis != null)
+                return TrySelectDrawingEdgeInView(drawingDoc, view, vis, append, out failDetail);
+
+            failDetail = failDetail.Length > 0 ? failDetail : "棱投影为点且无可见边";
             return false;
         }
         static bool TrySelectModelPointOnFaceByRay(
@@ -1195,35 +1245,15 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
             if (TrySnapModelPointOntoFacePlane(hostFace, model3, out var onPlane) && onPlane != null)
                 pick = onPlane;
 
-            if (TrySelectModelPointByRayInDrawing(
-                    drawingDoc, swApp, view, pick, append, out failDetail, debugContext: "面点"))
-                return true;
-
-            if (!TryGetPlaneUnitNormal(hostFace, out var nx, out var ny, out var nz))
+            if (!TryModelPointToDrawingDocSpace(swApp, view, pick, out var docX, out var docY, out _))
+            {
+                failDetail = "模型点到图纸坐标失败";
                 return false;
+            }
 
-            double bias = BendDimFaceRayNormalBiasM;
-            double[] pos = {
-                pick[0] + nx * bias,
-                pick[1] + ny * bias,
-                pick[2] + nz * bias };
-            if (TrySelectModelPointByRayInDrawing(
-                    drawingDoc, swApp, view, pos, append, out failDetail,
-                    logFailures: false, debugContext: "面点·法向+"))
-                return true;
-
-            double[] neg = {
-                pick[0] - nx * bias,
-                pick[1] - ny * bias,
-                pick[2] - nz * bias };
-            if (TrySelectModelPointByRayInDrawing(
-                    drawingDoc, swApp, view, neg, append, out failDetail, debugContext: "面点·法向-"))
-                return true;
-
-            double bias2 = bias * 3.0;
-            double[] pos2 = { pick[0] + nx * bias2, pick[1] + ny * bias2, pick[2] + nz * bias2 };
-            return TrySelectModelPointByRayInDrawing(
-                drawingDoc, swApp, view, pos2, append, out failDetail, debugContext: "面点·法向++");
+            return TrySelectAtProjectedDrawingPoint(
+                drawingDoc, swApp, view, docX, docY, pick, append, out failDetail,
+                "面点投影", "面点");
         }
 
     }

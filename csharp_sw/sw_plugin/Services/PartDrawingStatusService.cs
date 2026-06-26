@@ -60,11 +60,13 @@ namespace SolidWorksAddinStudy.Services
             var refreshSessionSw = Stopwatch.StartNew();
             try
             {
+                CommandCancelManager.ThrowIfCancellationRequested();
                 PerfTimingLog.BeginSession("refresh_part_drawing_status", assemblyPath);
                 var refreshSw = Stopwatch.StartNew();
                 List<TaskPaneBomPartRow>? rows =
                     asm2bom.CollectPartRowsForTaskPaneAsync(swApp, assemblyModel).GetAwaiter().GetResult();
                 refreshSw.Stop();
+                CommandCancelManager.ThrowIfCancellationRequested();
                 PerfTimingLog.WriteRow(
                     "refresh_bom_collect",
                     totalMs: refreshSw.ElapsedMilliseconds,
@@ -81,6 +83,7 @@ namespace SolidWorksAddinStudy.Services
                 PipeStepExportService.ExportOutcome pipeStepOutcome =
                     PipeStepExportService.ExportFromAssembly(swApp, assemblyModel);
                 pipeStepSw.Stop();
+                CommandCancelManager.ThrowIfCancellationRequested();
                 PerfTimingLog.WriteRow(
                     "refresh_pipe_step_export",
                     totalMs: pipeStepSw.ElapsedMilliseconds,
@@ -93,6 +96,7 @@ namespace SolidWorksAddinStudy.Services
 
                 foreach (TaskPaneBomPartRow r in rows)
                 {
+                    CommandCancelManager.ThrowIfCancellationRequested();
                     partInfoList.Add(
                         new PartStatusInfo(
                             r.PartName ?? string.Empty,
@@ -149,6 +153,13 @@ namespace SolidWorksAddinStudy.Services
                 outcome.WorkflowSummary = workflowSummary ?? string.Empty;
                 refreshSessionSw.Stop();
                 PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds);
+                return outcome;
+            }
+            catch (OperationCanceledException)
+            {
+                outcome.ErrorMessage = "任务已中止";
+                refreshSessionSw.Stop();
+                PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: "cancelled");
                 return outcome;
             }
             catch (Exception ex)

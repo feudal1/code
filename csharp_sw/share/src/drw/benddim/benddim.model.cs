@@ -280,7 +280,7 @@ namespace tools
                         // ignored
                     }
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     Console.WriteLine($"[benddim] 切换配置失败: {ex.Message}");
                 }
@@ -309,7 +309,7 @@ namespace tools
                     _model.ShowConfiguration2(_restoreName);
                     Console.WriteLine($"[benddim] 已恢复零件配置「{_restoreName}」");
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     Console.WriteLine($"[benddim] 恢复配置失败: {ex.Message}");
                 }
@@ -328,7 +328,7 @@ namespace tools
                     (int)swUserPreferenceTextFormat_e.swDetailingAnnotationTextFormat, 0, myTextFormat);
                 Console.WriteLine($"全局注释文字高度设置为 0.0035，结果: {boolstatus}");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Console.WriteLine($"设置全局注释文字高度失败：{ex.Message}");
             }

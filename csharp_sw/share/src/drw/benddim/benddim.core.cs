@@ -14,7 +14,7 @@ namespace tools
     public partial class benddim
     {
         // 设计约束见 AddBendDimensionsForViewCore 文档与 benddim_rule.md「设计约束」：
-        // 业务面距/线—线禁止固定 mm 上限带；面距用 BREP Pick，线—线用 ExpectedFaceDistM 容差。
+        // 业务面距/线—线禁止固定 mm 上限带；面距用同轴法向位置 |Δ坐标|，线—线用 ExpectedFaceDistM 容差。
 
         const double RightAngleSkipToleranceDeg = 1.0;
         const double BendAngleNear90DegTolDeg = 10.0;
@@ -41,12 +41,33 @@ namespace tools
                 Console.WriteLine(message);
         }
 
+        /// <summary>Esc / cancel_current_command：立即终止整个 benddim（向上抛 <see cref="OperationCanceledException"/>）。</summary>
+        static void BendDimThrowIfCancelRequested(string phase)
+        {
+            if (!CommandCancelProbe.CancelRequested)
+            {
+                return;
+            }
+
+            Console.WriteLine($"[benddim] 用户请求中断，终止折弯标注（{phase}）");
+            throw new OperationCanceledException($"用户取消（Esc）：{phase}");
+        }
+
         /// <summary>约 90° 节点间外一级：禁止建草图点/草图双点（允许线—线、棱 SelectByRay、边—边）。</summary>
         static bool BendDimLogTagForbidsInterNodeSketchPoints(string logTag) =>
             !string.IsNullOrEmpty(logTag) &&
             (logTag.StartsWith("节点间", StringComparison.Ordinal) ||
              logTag.StartsWith("边—边回退·平行面点—点", StringComparison.Ordinal));
         public const bool BendDimDebugDrawSelectByRayPoints = false;
+        /// <summary>每次标注结束导出 SelectByRay / 棱锚点图纸坐标 SVG（与 BendDimDebugDrawSelectByRayPoints 独立）。</summary>
+        public const bool BendDimExportSelectByRayVisualization = true;
+        /// <summary>棱在视图投影为线时优先 ModelToView 投影中点选点；否则 Select4 可见边。</summary>
+        public const bool BendDimSelectByRayOnly = false;
+        /// <summary>棱方向经 ModelToView 后在视图 XY 的最小占比；低于此视为投影为点（∥视图法向）。</summary>
+        const double EdgeViewProjectionMinXYFraction = 0.02;
+        const double EdgeViewProjectionMinSheetLenM = 1e-6;
+        /// <summary>FindVisibleEdge 2D 匹配时，可见边与模型边 3D 中点最大允许偏差（对称件防镜像误配）。</summary>
+        const double VisibleEdgeModelMidpointMaxSepM = 0.005;
         public const bool BendDimDebugDrawNonParallelEdgeMidpoints = false;
         public const bool BendDimDebugDrawFaceEdgeMidpoints = false;
 
@@ -84,6 +105,10 @@ namespace tools
         sealed class BendDimSelectByRayProbe
         {
             public int Index;
+            public int NodeIndex = -1;
+            /// <summary>节点间图边上下文（如 #1:边线折弯10 ↔ #3:边线折弯12）；非空时探针只显示在图边上。</summary>
+            public string EdgeCtx = "";
+            public string LogTag = "";
             public double[] Model = Array.Empty<double>();
             public double DocX;
             public double DocY;
@@ -132,11 +157,10 @@ namespace tools
         const double VisibleEdgeSheet2DLenAbsFloorM = 0.00035;
         const double VisibleEdgeEdgeOnSheetLenMaxM = 0.00035;
         const double VisibleEdgeEdgeOnModelLenMinM = 0.01;
-        const double BendDimSelectByRayTolM = 0.0001;
-        const double BendDimSelectByRayOriginZBiasM = 0.001;
-        const double BendDimFaceRayNormalBiasM = 0.0005;
+        const double BendDimSelectByRayTolM = 1e-7;
         const double BendDimMeasureRelTol = 0.12;
-        const double BendDimMeasureMaxDeviationM = 0.0001;
+        /// <summary>SelectByRay 建尺实测与法向面距校验容差（0.0001 mm）。</summary>
+        const double BendDimMeasureMaxDeviationM = 1e-7;
         const double BendDimMeasureMaxDeviationRelative = 0.01;
         const double BendDimMeasureMaxDeviationLargeFloorM = 0.004;
         const double BendDimMeasureMaxDeviationSmallFloorM = 0.0005;
@@ -180,8 +204,8 @@ namespace tools
         /// <summary>节点间已成功标注的面 Face 对（HashCode 键），勿仅用面积对去重（对称件左右折弯面积相同）。</summary>
         static HashSet<string>? _interNodePlacedFacePairKeys;
         const string InterNodeOuterFirstFacePairLevel = "节点间外圆柱非连接一级面";
-        /// <summary>节点内草图线—线：按面积对全局去重（Face 引用跨节点不同但几何相同）。</summary>
-        static HashSet<string>? _placedNodeInternalLineLineAreaPairKeys;
+        /// <summary>节点内一级—二级：同折弯节点内两平面法向位置标签对已标则跳过（如 -1z@0.0↔1z@-40.0）。</summary>
+        static HashSet<string>? _placedNodeInternalNormalPositionPairKeys;
         const string InnerArcPointSecondaryDedupeLevel = "内弧中点二级";
         const string InnerArcPointOuterTertiaryDedupeLevel = "内弧中点外三级";
         const string BendDimAttemptedPairSuffix = "|已尝试";
@@ -221,6 +245,8 @@ namespace tools
             public string EdgeCtx = "";
             public double DistM;
             public double AreaMm2;
+            /// <summary>主法向位置标签（如 -1z@0.0）；节点内一二级按法向+面距与节点间占用对齐。</summary>
+            public string NormalLabel = "";
         }
 
         sealed class BendDimNodeInternalLineLineContext

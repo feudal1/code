@@ -344,6 +344,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("assemblyFaceCount", NullValueHandling = NullValueHandling.Ignore)]
         public int? AssemblyFaceCount { get; set; }
 
+        /// <summary><c>get_selected_face_normals</c>：当前选择集中各面的法向信息。</summary>
+        [JsonProperty("selectedFaceNormals", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeSelectedFaceNormalRow>? SelectedFaceNormals { get; set; }
+
         /// <summary>BOM 导出历史行（<c>read_bom_export_history_latest</c>）。</summary>
         [JsonProperty("bomExportHistoryEntries", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeBomExportHistoryEntry>? BomExportHistoryEntries { get; set; }
@@ -619,6 +623,39 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("innerLoopCount", NullValueHandling = NullValueHandling.Ignore)]
         public int? InnerLoopCount { get; set; }
+    }
+
+    internal sealed class BridgeSelectedFaceNormalRow
+    {
+        [JsonProperty("selectionIndex")]
+        public int SelectionIndex { get; set; }
+
+        [JsonProperty("surfaceType")]
+        public string SurfaceType { get; set; } = "";
+
+        [JsonProperty("areaMm2")]
+        public double AreaMm2 { get; set; }
+
+        [JsonProperty("normalModel")]
+        public double[] NormalModel { get; set; } = Array.Empty<double>();
+
+        [JsonProperty("normalAssembly")]
+        public double[] NormalAssembly { get; set; } = Array.Empty<double>();
+
+        [JsonProperty("dominantNormalAxis", NullValueHandling = NullValueHandling.Ignore)]
+        public string? DominantNormalAxis { get; set; }
+
+        [JsonProperty("pointOnFaceModelMm", NullValueHandling = NullValueHandling.Ignore)]
+        public double[]? PointOnFaceModelMm { get; set; }
+
+        [JsonProperty("pointOnFaceAssemblyMm", NullValueHandling = NullValueHandling.Ignore)]
+        public double[]? PointOnFaceAssemblyMm { get; set; }
+
+        [JsonProperty("componentName", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ComponentName { get; set; }
+
+        [JsonProperty("componentPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ComponentPath { get; set; }
     }
 
     internal sealed class BridgeAssemblyFaceComponentRow
@@ -954,12 +991,17 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "refresh_part_drawing_status", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(rawAction, "refresh_model_and_workflow", StringComparison.OrdinalIgnoreCase))
             {
-                return RefreshPartDrawingStatusBridge();
+                return RefreshPartDrawingStatusBridge(request);
             }
 
             if (string.Equals(rawAction, "read_part_drawing_status_latest", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadPartDrawingStatusLatestBridge();
+            }
+
+            if (string.Equals(rawAction, "get_selected_face_normals", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => GetSelectedFaceNormalsBridge());
             }
 
             if (string.Equals(rawAction, "list_assembly_part_file_paths", StringComparison.OrdinalIgnoreCase))
@@ -1102,6 +1144,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "ping", StringComparison.OrdinalIgnoreCase))
             {
                 return BridgeResponse.Ok("pong");
+            }
+
+            if (string.Equals(rawAction, "cancel_current_command", StringComparison.OrdinalIgnoreCase))
+            {
+                return CancelCurrentCommandBridge();
             }
 
             if (string.Equals(rawAction, "list_commands", StringComparison.OrdinalIgnoreCase))
@@ -2419,6 +2466,57 @@ namespace SolidWorksAddinStudy
             };
         }
 
+        private BridgeResponse GetSelectedFaceNormalsBridge()
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            ModelDoc2? doc = app.ActiveDoc as ModelDoc2;
+            if (doc == null)
+            {
+                return BridgeResponse.Fail("没有活动文档");
+            }
+
+            int docType = doc.GetType();
+            if (docType != (int)swDocumentTypes_e.swDocPART
+                && docType != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("请在零件或装配体文档中选中面后再调用");
+            }
+
+            var snaps = SelectedFaceNormalReader.Collect(app, doc);
+            if (snaps.Count == 0)
+            {
+                return BridgeResponse.Fail("当前选择集中没有面，请先在图形区选中一个或多个面");
+            }
+
+            var rows = snaps.Select(s => new BridgeSelectedFaceNormalRow
+            {
+                SelectionIndex = s.SelectionIndex,
+                SurfaceType = s.SurfaceType,
+                AreaMm2 = s.AreaMm2,
+                NormalModel = s.NormalModel,
+                NormalAssembly = s.NormalAssembly,
+                DominantNormalAxis = s.DominantNormalAxis,
+                PointOnFaceModelMm = s.PointOnFaceModelMm,
+                PointOnFaceAssemblyMm = s.PointOnFaceAssemblyMm,
+                ComponentName = s.ComponentName,
+                ComponentPath = s.ComponentPath
+            }).ToList();
+
+            string docPath = doc.GetPathName()?.Trim() ?? "";
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已读取 {rows.Count} 个选中面的法向",
+                ActiveDocumentPath = string.IsNullOrEmpty(docPath) ? null : docPath,
+                SelectedFaceNormals = rows
+            };
+        }
+
         private BridgeResponse ListPartEquationsBridge(BridgeRequest? request)
         {
             string rawPath = ResolvePartDocumentPathFromRequest(request);
@@ -2803,46 +2901,87 @@ namespace SolidWorksAddinStudy
             };
         }
 
+        /// <summary>请求中止当前可取消命令（与 Esc / <see cref="CommandCancelManager"/> 同源）。</summary>
+        private static BridgeResponse CancelCurrentCommandBridge()
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            CommandCancelManager.RequestCancel(app, force: true);
+            return BridgeResponse.Ok("已请求中止当前任务");
+        }
+
         /// <summary>
         /// 在 SolidWorks STA 主线程上调用 <see cref="PartDrawingStatusService"/>；持久化不依赖任务窗格。
         /// </summary>
-        private BridgeResponse RefreshPartDrawingStatusBridge()
+        private BridgeResponse RefreshPartDrawingStatusBridge(BridgeRequest? request = null)
         {
             return RunOnMainThread(() =>
             {
-                SldWorks? app = GetSwApp();
-                if (app == null)
+                try
                 {
-                    return BridgeResponse.Fail("SolidWorks 未连接");
+                    CommandCancelManager.Reset();
+                    SldWorks? app = GetSwApp();
+                    if (app == null)
+                    {
+                        return BridgeResponse.Fail("SolidWorks 未连接");
+                    }
+
+                    string asmHint = (
+                        request?.AssemblyPath
+                        ?? request?.BoundAssemblyPath
+                        ?? string.Empty).Trim();
+                    if (string.IsNullOrEmpty(asmHint))
+                    {
+                        asmHint = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? "";
+                    }
+                    if (string.IsNullOrEmpty(asmHint)
+                        && PartDrawingStatusPublisher.TryReadLatestParts(out string cachedAsm, out _, out _))
+                    {
+                        asmHint = cachedAsm?.Trim() ?? "";
+                    }
+
+                    ModelDoc2? doc = PartDrawingAssemblySelection.TryResolveAssemblyForRefresh(
+                        app,
+                        string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                        out string resolveErr);
+                    if (doc == null)
+                    {
+                        return BridgeResponse.Fail(
+                            string.IsNullOrEmpty(resolveErr)
+                                ? "没有打开的文档"
+                                : resolveErr);
+                    }
+
+                    PartDrawingRefreshOutcome outcome = PartDrawingStatusService.RefreshFromAssemblyModel(app, doc);
+                    if (!outcome.Ok)
+                    {
+                        return BridgeResponse.Fail(outcome.ErrorMessage);
+                    }
+
+                    var bridgeRows = outcome.Parts.Select(ToBridgePartDrawingRow).ToList();
+
+                    string msg = $"已刷新 {bridgeRows.Count} 条零件出图状态";
+                    if (!string.IsNullOrEmpty(outcome.WorkflowSummary))
+                    {
+                        msg += $"；{outcome.WorkflowSummary}";
+                    }
+
+                    return new BridgeResponse
+                    {
+                        Success = true,
+                        Message = msg,
+                        AssemblyPath = outcome.AssemblyPath,
+                        PartDrawingRows = bridgeRows
+                    };
                 }
-
-                ModelDoc2 doc = (ModelDoc2)app.ActiveDoc;
-                if (doc == null)
+                catch (OperationCanceledException)
                 {
-                    return BridgeResponse.Fail("没有打开的文档");
+                    return BridgeResponse.Fail("任务已中止");
                 }
-
-                PartDrawingRefreshOutcome outcome = PartDrawingStatusService.RefreshFromAssemblyModel(app, doc);
-                if (!outcome.Ok)
-                {
-                    return BridgeResponse.Fail(outcome.ErrorMessage);
-                }
-
-                var bridgeRows = outcome.Parts.Select(ToBridgePartDrawingRow).ToList();
-
-                string msg = $"已刷新 {bridgeRows.Count} 条零件出图状态";
-                if (!string.IsNullOrEmpty(outcome.WorkflowSummary))
-                {
-                    msg += $"；{outcome.WorkflowSummary}";
-                }
-
-                return new BridgeResponse
-                {
-                    Success = true,
-                    Message = msg,
-                    AssemblyPath = outcome.AssemblyPath,
-                    PartDrawingRows = bridgeRows
-                };
             });
         }
 
@@ -3546,6 +3685,8 @@ namespace SolidWorksAddinStudy
             {
                 case "ping":
                     return BridgeResponse.Ok("pong");
+                case "cancel_current_command":
+                    return CancelCurrentCommandBridge();
                 case "list_commands":
                     return new BridgeResponse
                     {
@@ -3645,7 +3786,7 @@ namespace SolidWorksAddinStudy
                     return SetBoundAssemblyBridge(request);
                 case "refresh_part_drawing_status":
                 case "refresh_model_and_workflow":
-                    return RefreshPartDrawingStatusBridge();
+                    return RefreshPartDrawingStatusBridge(request);
                 case "read_part_drawing_status_latest":
                     return ReadPartDrawingStatusLatestBridge();
                 case "read_mate_annotations_latest":
@@ -3694,6 +3835,8 @@ namespace SolidWorksAddinStudy
                     return SetPartQuantityBridge(request);
                 case "list_part_equations":
                     return ListPartEquationsBridge(request);
+                case "get_selected_face_normals":
+                    return GetSelectedFaceNormalsBridge();
                 case "apply_part_equation":
                     return ApplyPartEquationBridge(request);
                 case "reload_plugin":
@@ -3829,7 +3972,7 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "refresh_part_drawing_status", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(actionName, "refresh_model_and_workflow", StringComparison.OrdinalIgnoreCase))
             {
-                return RefreshPartDrawingStatusBridge();
+                return RefreshPartDrawingStatusBridge(request);
             }
 
             if (string.Equals(actionName, "read_part_drawing_status_latest", StringComparison.OrdinalIgnoreCase))
@@ -3900,6 +4043,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "list_part_equations", StringComparison.OrdinalIgnoreCase))
             {
                 return ListPartEquationsBridge(request);
+            }
+
+            if (string.Equals(actionName, "get_selected_face_normals", StringComparison.OrdinalIgnoreCase))
+            {
+                return GetSelectedFaceNormalsBridge();
             }
 
             if (string.Equals(actionName, "apply_part_equation", StringComparison.OrdinalIgnoreCase))
@@ -4069,6 +4217,11 @@ namespace SolidWorksAddinStudy
                 },
                 new BridgeActionInfo
                 {
+                    Name = "cancel_current_command",
+                    Description = "请求中止当前可取消的 SolidWorks 批量命令（与 Esc 同源；刷新模型、批量导出等）"
+                },
+                new BridgeActionInfo
+                {
                     Name = "refresh_part_drawing_status",
                     Description = "从当前装配体 BOM 刷新零件出图状态，自动导出管件 STEP（按 BOM 数量），并同步钣金/管件流程"
                 },
@@ -4131,6 +4284,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "list_part_equations",
                     Description = "打开 .sldprt 并列出全局变量方程式（参数 documentPath；可选 keyword 过滤变量名/值）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "get_selected_face_normals",
+                    Description = "读取当前活动零件/装配体选择集中各面的法向、主方向轴、面积与参考点（需先在 SW 中选中面）"
                 },
                 new BridgeActionInfo
                 {
@@ -4460,6 +4618,13 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "get_selected_face_normals",
+                    Description = "读取当前活动文档选择集中各面的法向、主方向轴与参考点（需先在 SW 中选中面）",
+                    InputSchema = McpObjectSchema("无参数；使用当前活动零件或装配体与现有选择集")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "apply_part_equation",
                     Description = "打开零件并修改全局变量方程式；可写绝对值或 delta；未指定变量时尝试用文件名前缀数值匹配",
                     InputSchema = McpObjectSchema(
@@ -4713,7 +4878,7 @@ namespace SolidWorksAddinStudy
                 }
                 case "refresh_part_drawing_status":
                 case "refresh_model_and_workflow":
-                    return WithSwChatToolLog(name, RefreshPartDrawingStatusBridge());
+                    return WithSwChatToolLog(name, RefreshPartDrawingStatusBridge(request));
                 case "read_part_drawing_status_latest":
                     return WithSwChatToolLog(name, ReadPartDrawingStatusLatestBridge());
                 case "read_part_drawing_dimensions":
@@ -4930,6 +5095,8 @@ namespace SolidWorksAddinStudy
                     var sub = new BridgeRequest { DocumentPath = docPath, Keyword = kw };
                     return WithSwChatToolLog(name, ListPartEquationsBridge(sub));
                 }
+                case "get_selected_face_normals":
+                    return WithSwChatToolLog(name, GetSelectedFaceNormalsBridge());
                 case "apply_part_equation":
                 {
                     string docPath = (
@@ -4969,6 +5136,8 @@ namespace SolidWorksAddinStudy
                 }
                 case "reload_plugin":
                     return WithSwChatToolLog(name, ReloadPluginBridge());
+                case "cancel_current_command":
+                    return WithSwChatToolLog(name, CancelCurrentCommandBridge());
                 case "get_plugin_host_info":
                     return WithSwChatToolLog(name, GetPluginHostInfoBridge());
             }

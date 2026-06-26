@@ -438,6 +438,144 @@ namespace SolidWorksAddinStudy.Services
             return TryResolveAssemblyModel(app, preferredAssemblyFullPath, activateIfNeeded: true, out error);
         }
 
+        /// <summary>
+        /// 刷新 BOM / 出图状态：在 <see cref="TryResolveOpenAssembly"/> 基础上，若装配体未打开则尝试静默打开磁盘文件。
+        /// </summary>
+        public static ModelDoc2? TryResolveAssemblyForRefresh(
+            SldWorks app,
+            string? preferredAssemblyFullPath,
+            out string error)
+        {
+            string hint = preferredAssemblyFullPath?.Trim() ?? "";
+            if (string.IsNullOrEmpty(hint))
+            {
+                hint = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? "";
+            }
+
+            ModelDoc2? open = TryResolveOpenAssembly(
+                app,
+                string.IsNullOrEmpty(hint) ? null : hint,
+                out error);
+            if (open != null)
+            {
+                return open;
+            }
+
+            if (!string.IsNullOrEmpty(hint)
+                && hint.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)
+                && File.Exists(hint))
+            {
+                ModelDoc2? opened = TryOpenAssemblySilent(app, hint, out string openErr);
+                if (opened != null)
+                {
+                    error = "";
+                    return opened;
+                }
+
+                error = string.IsNullOrEmpty(openErr)
+                    ? $"无法打开装配体：{hint}"
+                    : openErr;
+                return null;
+            }
+
+            if (string.IsNullOrEmpty(hint))
+            {
+                open = TryResolveOpenAssembly(app, null, out error);
+                if (open != null)
+                {
+                    return open;
+                }
+
+                error = "没有打开的文档；请在 SolidWorks 中打开已保存的装配体，或在页面已有装配体路径时重试。";
+            }
+
+            return null;
+        }
+
+        private static ModelDoc2? TryOpenAssemblySilent(SldWorks app, string assemblyFullPath, out string error)
+        {
+            error = "";
+            string fullPath = Path.GetFullPath(assemblyFullPath.Trim());
+            if (!File.Exists(fullPath))
+            {
+                error = "装配体文件不存在";
+                return null;
+            }
+
+            try
+            {
+                ModelDoc2? existing = FindOpenAssemblyByPath(app, fullPath);
+                if (existing != null)
+                {
+                    TryEnsureAssemblyActive(app, existing, fullPath);
+                    return existing;
+                }
+
+                int openErrors = 0;
+                int openWarnings = 0;
+                ModelDoc2? opened = app.OpenDoc6(
+                        fullPath,
+                        (int)swDocumentTypes_e.swDocASSEMBLY,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                        "",
+                        ref openErrors,
+                        ref openWarnings)
+                    as ModelDoc2;
+                if (opened == null)
+                {
+                    error = $"打开装配体失败 errors={openErrors}, warnings={openWarnings}";
+                    return null;
+                }
+
+                TryEnsureAssemblyActive(app, opened, fullPath);
+                return opened;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartDrawingAssemblySelection.TryOpenAssemblySilent: {ex.Message}");
+                error = $"打开装配体失败: {ex.Message}";
+                return null;
+            }
+        }
+
+        private static ModelDoc2? FindOpenAssemblyByPath(SldWorks app, string fullPath)
+        {
+            if (string.IsNullOrWhiteSpace(fullPath))
+            {
+                return null;
+            }
+
+            try
+            {
+                object[] docs = (object[])app.GetDocuments();
+                if (docs == null)
+                {
+                    return null;
+                }
+
+                foreach (object d in docs)
+                {
+                    var md = d as ModelDoc2;
+                    if (md == null || md.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        continue;
+                    }
+
+                    string p = md.GetPathName()?.Trim() ?? "";
+                    if (string.Equals(p, fullPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return md;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartDrawingAssemblySelection.FindOpenAssemblyByPath: {ex.Message}");
+            }
+
+            return null;
+        }
+
         private static ModelDoc2? TryResolveAssemblyModel(
             SldWorks app,
             string? preferredAssemblyFullPath,
@@ -446,44 +584,6 @@ namespace SolidWorksAddinStudy.Services
         {
             error = "";
             string bound = preferredAssemblyFullPath?.Trim() ?? "";
-
-            ModelDoc2? FindOpenAssemblyByPath(string fullPath)
-            {
-                if (string.IsNullOrWhiteSpace(fullPath))
-                {
-                    return null;
-                }
-
-                try
-                {
-                    object[] docs = (object[])app.GetDocuments();
-                    if (docs == null)
-                    {
-                        return null;
-                    }
-
-                    foreach (object d in docs)
-                    {
-                        var md = d as ModelDoc2;
-                        if (md == null || md.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-                        {
-                            continue;
-                        }
-
-                        string p = md.GetPathName()?.Trim() ?? "";
-                        if (string.Equals(p, fullPath, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return md;
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"TryResolveAssemblyModel: {ex.Message}");
-                }
-
-                return null;
-            }
 
             if (!string.IsNullOrEmpty(bound))
             {
@@ -497,7 +597,7 @@ namespace SolidWorksAddinStudy.Services
                     }
                 }
 
-                ModelDoc2? boundAsm = FindOpenAssemblyByPath(bound);
+                ModelDoc2? boundAsm = FindOpenAssemblyByPath(app, bound);
                 if (boundAsm != null)
                 {
                     if (activateIfNeeded)

@@ -75,6 +75,217 @@ namespace tools
 
             return TryGetPointOnPlane(face, out point);
         }
+
+        static double GetModelPointAxisCoordMm(double[] pt, char axis) =>
+            axis == 'x' ? pt[0] * 1000.0 : axis == 'y' ? pt[1] * 1000.0 : pt[2] * 1000.0;
+
+        static double GetModelPointAxisCoordM(double[] pt, char axis) =>
+            axis == 'x' ? pt[0] : axis == 'y' ? pt[1] : pt[2];
+
+        /// <summary>折弯圆弧中点（内弧棱中点）；失败则退回圆柱轴心。</summary>
+        static bool TryGetBendArcMidpointModel(BendNode? node, out double[]? arcMid)
+        {
+            arcMid = null;
+            if (node == null)
+                return false;
+            if (node.InnerCylinderFace != null &&
+                TryGetInnerBendArcMidpointModel(node.InnerCylinderFace, out arcMid) &&
+                arcMid != null)
+                return true;
+            if (node.Center != null && node.Center.Length >= 3)
+            {
+                arcMid = new[] { node.Center[0], node.Center[1], node.Center[2] };
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>平面法向主分量轴（±x/±y/±z），轴由 SW PlaneParams 决定。</summary>
+        static bool TryGetPlaneDominantNormalAxis(Face face, out char axis, out int normalSign)
+        {
+            axis = 'x';
+            normalSign = 0;
+            if (!TryGetPlaneUnitNormal(face, out var nx, out var ny, out var nz))
+                return false;
+
+            double ax = Math.Abs(nx);
+            double ay = Math.Abs(ny);
+            double az = Math.Abs(nz);
+            if (ax >= ay && ax >= az)
+            {
+                axis = 'x';
+                normalSign = nx < -1e-6 ? -1 : (nx > 1e-6 ? 1 : 0);
+            }
+            else if (ay >= ax && ay >= az)
+            {
+                axis = 'y';
+                normalSign = ny < -1e-6 ? -1 : (ny > 1e-6 ? 1 : 0);
+            }
+            else
+            {
+                axis = 'z';
+                normalSign = nz < -1e-6 ? -1 : (nz > 1e-6 ? 1 : 0);
+            }
+
+            return normalSign != 0;
+        }
+
+        /// <summary>平面主法向轴（±x/±y/±z）及面上代表点在该轴坐标（mm）。</summary>
+        static bool TryGetPlaneDominantNormalAxisPosition(
+            Face face,
+            out char axis,
+            out int normalSign,
+            out double positionMm)
+        {
+            axis = 'x';
+            normalSign = 0;
+            positionMm = 0;
+            if (!TryGetPlaneDominantNormalAxis(face, out axis, out normalSign))
+                return false;
+            if (!TryGetFaceInteriorPoint(face, out var pt) || pt == null)
+                return false;
+
+            positionMm = GetModelPointAxisCoordMm(pt, axis);
+            return true;
+        }
+
+        static string FormatFaceNormalAxisPositionLabel(Face? face)
+        {
+            if (face == null || !TryGetPlaneDominantNormalAxisPosition(face, out var axis, out var sign, out var posMm))
+                return "";
+            return $"{sign}{axis}@{posMm:F1}";
+        }
+
+        /// <summary>两平面主法向同轴且平行时，面距 = |法向位置坐标差|（米）。</summary>
+        static bool TryGetFacePairNormalAxisPositionDistanceM(Face faceA, Face faceB, out double distM)
+        {
+            distM = 0;
+            if (faceA == null || faceB == null)
+                return false;
+            if (!((Surface)faceA.GetSurface()).IsPlane() || !((Surface)faceB.GetSurface()).IsPlane())
+                return false;
+            if (!ArePlanesParallelWithinTolerance(faceA, faceB, ParallelPlaneToleranceDeg))
+                return false;
+            if (!TryGetPlaneDominantNormalAxisPosition(faceA, out var axisA, out _, out var posAMm) ||
+                !TryGetPlaneDominantNormalAxisPosition(faceB, out var axisB, out _, out var posBMm))
+                return false;
+            if (axisA != axisB)
+                return false;
+
+            distM = Math.Abs(posAMm - posBMm) / 1000.0;
+            return distM > 1e-9;
+        }
+
+        static bool TryPickArcRelativeAxisByCoordinateDelta(
+            double[] pt,
+            double[] arcMid,
+            out char axis,
+            out int directionSign,
+            out double positionMm)
+        {
+            axis = 'x';
+            directionSign = 0;
+            positionMm = 0;
+            double dx = pt[0] - arcMid[0];
+            double dy = pt[1] - arcMid[1];
+            double dz = pt[2] - arcMid[2];
+
+            char bestAxis = 'x';
+            double bestAbsDelta = -1;
+            void Consider(char ax, double delta)
+            {
+                double ad = Math.Abs(delta);
+                if (ad > bestAbsDelta)
+                {
+                    bestAbsDelta = ad;
+                    bestAxis = ax;
+                }
+            }
+
+            Consider('x', dx);
+            Consider('y', dy);
+            Consider('z', dz);
+            if (bestAbsDelta < 1e-9)
+                return false;
+
+            axis = bestAxis;
+            double delta = axis == 'x' ? dx : axis == 'y' ? dy : dz;
+            directionSign = delta > 0 ? 1 : -1;
+            positionMm = GetModelPointAxisCoordMm(pt, axis);
+            return true;
+        }
+
+        /// <summary>
+        /// 方向轴：SW 平面法向主分量；正=面坐标 &lt; 弧中点坐标（面50、弧55 → 1x@50(弧55)）。
+        /// </summary>
+        static bool TryGetFaceArcMidRelativeAxisPosition(
+            BendNode? node,
+            Face face,
+            out char axis,
+            out int directionSign,
+            out double facePositionMm,
+            out double arcMidPositionMm)
+        {
+            axis = 'x';
+            directionSign = 0;
+            facePositionMm = 0;
+            arcMidPositionMm = 0;
+            if (face == null || node == null)
+                return false;
+            if (!TryGetBendArcMidpointModel(node, out var arcMid) || arcMid == null)
+                return false;
+            if (!TryGetFaceInteriorPoint(face, out var pt) || pt == null)
+                return false;
+
+            if (!TryGetPlaneDominantNormalAxis(face, out axis, out _))
+            {
+                if (!TryPickArcRelativeAxisByCoordinateDelta(pt, arcMid, out axis, out directionSign, out facePositionMm))
+                    return false;
+                arcMidPositionMm = GetModelPointAxisCoordMm(arcMid, axis);
+                return true;
+            }
+
+            double faceCoordM = GetModelPointAxisCoordM(pt, axis);
+            double arcCoordM = GetModelPointAxisCoordM(arcMid, axis);
+            facePositionMm = faceCoordM * 1000.0;
+            arcMidPositionMm = arcCoordM * 1000.0;
+            directionSign = faceCoordM < arcCoordM ? 1 : -1;
+            return true;
+        }
+
+        static bool TryGetFaceArcMidRelativeAxisPosition(
+            BendNode? node,
+            Face face,
+            out char axis,
+            out int directionSign,
+            out double positionMm) =>
+            TryGetFaceArcMidRelativeAxisPosition(
+                node, face, out axis, out directionSign, out positionMm, out _);
+
+        static string FormatFaceArcMidRelativeLabel(BendNode? node, Face? face)
+        {
+            if (node == null || face == null ||
+                !TryGetFaceArcMidRelativeAxisPosition(
+                    node, face, out var axis, out var sign, out var faceMm, out var arcMm))
+                return "";
+            return $"{sign}{axis}@{faceMm:F1}(弧{arcMm:F1})";
+        }
+
+        /// <summary>可视化：相对折弯内弧中点的方向 + 面坐标 + 弧中点坐标；无节点时回退法向轴位置。</summary>
+        static string FormatFaceVisualDetailLabel(BendNode? node, Face? face)
+        {
+            if (face == null)
+                return "";
+            if (node != null)
+            {
+                string arc = FormatFaceArcMidRelativeLabel(node, face);
+                if (arc.Length > 0)
+                    return arc;
+            }
+            return FormatFaceNormalAxisPositionLabel(face);
+        }
+
         const double CoplanarPlanePerpTolM = 0.002;
         const double FaceDistPreferInPlaneOverPerpMarginM = 0.02;
         /// <summary>台阶带面距分量噪声下限（5 mm）；无 mm 上限，大跨距由 BREP Pick 决定。</summary>
@@ -762,102 +973,11 @@ namespace tools
             if (faceA == null || faceB == null)
                 return false;
 
-            GetParallelPlaneDistanceBreakdownM(
-                faceA, faceB, bendAxis,
-                out var dPerp, out var dAlong, out var dInPlane, out var dMinVtx, out var dPicked, out var parallel, out _);
-
-            if (!parallel)
+            if (!ArePlanesParallelWithinTolerance(faceA, faceB, ParallelPlaneToleranceDeg))
                 return false;
 
             if (!TryOrientPlaneNormalTowardFace(faceA, faceB, out var normal))
                 return false;
-
-            double refD = referenceDistM > 1e-9 ? referenceDistM : dPicked;
-            double slack = refD > 1e-6 ? GetDimensionMatchSlackM(refD) : 1e-4;
-            if (refD >= 0.015)
-                slack = Math.Max(slack, 0.002);
-
-            bool Matches(double d) => !double.IsNaN(d) && d > 1e-9 && Math.Abs(d - refD) <= slack;
-
-            double dInBend = bendAxis != null ? TryParallelPlaneInPlaneSeparationM(faceA, faceB, bendAxis) : 0;
-
-            // 节点间 ~30 mm：ref 与顶点跨距一致时沿顶点方向量，勿落回面内 2 mm 导致拾取校验失败
-            if (Matches(dMinVtx) &&
-                TryGetMinVertexSeparationUnitDirection(faceA, faceB, out var vtxDir, out _) &&
-                vtxDir != null)
-            {
-                unitDir = vtxDir;
-                return true;
-            }
-
-            // 与节点间面距一致：先匹配沿折弯/面内分量，再匹配法向（避免 ref=50 却用法向校 101 mm）
-            if (Matches(dAlong) && bendAxis != null && TryNormalize3(bendAxis, out var axDir))
-            {
-                unitDir = axDir;
-                return true;
-            }
-
-            if (bendAxis != null &&
-                TryGetBendMeasureDirectionInPlane(faceA, bendAxis, out var dimDir) &&
-                dimDir != null &&
-                Matches(dInBend) &&
-                TryNormalize3(dimDir, out var bendInPlaneDir))
-            {
-                if (TryGetFaceInteriorPoint(faceB, out var probeB) && probeB != null &&
-                    TryGetFaceInteriorPoint(faceA, out var probeA) && probeA != null)
-                {
-                    double along = Dot3(Subtract3(probeA, probeB), bendInPlaneDir);
-                    if (along < 0)
-                        bendInPlaneDir = new[] { -bendInPlaneDir[0], -bendInPlaneDir[1], -bendInPlaneDir[2] };
-                }
-
-                unitDir = bendInPlaneDir;
-                return true;
-            }
-
-            if (Matches(dInPlane) &&
-                MaxInPlaneProjectionGapBetweenFacesM(faceA, faceB, out var inPlaneDir) > 1e-9 &&
-                inPlaneDir != null && TryNormalize3(inPlaneDir, out var ipDir))
-            {
-                unitDir = ipDir;
-                return true;
-            }
-
-            if (Matches(dPerp))
-            {
-                unitDir = normal;
-                return true;
-            }
-
-            if (Matches(dPicked))
-            {
-                if (IsStepBandDistanceM(dPerp) || (!double.IsNaN(dPerp) && dPerp > 1e-9 &&
-                    (double.IsNaN(dAlong) || dPerp >= dAlong) &&
-                    (dInPlane < 1e-9 || dPerp >= dInPlane)))
-                {
-                    unitDir = normal;
-                    return true;
-                }
-
-                double span = Math.Max(dAlong, Math.Max(dInPlane, dMinVtx));
-                if (Math.Abs(span - refD) <= slack)
-                {
-                    if (dAlong >= dInPlane - 1e-9 && dAlong >= dMinVtx - 1e-9 &&
-                        bendAxis != null && TryNormalize3(bendAxis, out axDir))
-                    {
-                        unitDir = axDir;
-                        return true;
-                    }
-
-                    if (dInPlane > 1e-9 &&
-                        MaxInPlaneProjectionGapBetweenFacesM(faceA, faceB, out inPlaneDir) > 1e-9 &&
-                        inPlaneDir != null && TryNormalize3(inPlaneDir, out ipDir))
-                    {
-                        unitDir = ipDir;
-                        return true;
-                    }
-                }
-            }
 
             unitDir = normal;
             return true;
@@ -991,125 +1111,6 @@ namespace tools
             gapUnitDir = new[] { vx, vy, vz };
             return gv;
         }
-        static double PickParallelPlaneFaceDistanceM(
-            double dPerp,
-            double dInBend,
-            double dInPlaneGap,
-            double dMinVertex,
-            bool parallel)
-        {
-            double dSpan = Math.Max(dInBend, dInPlaneGap);
-
-            if (!double.IsNaN(dPerp) && dPerp > 1e-9)
-            {
-                if (parallel && dSpan > dPerp + FaceDistPreferInPlaneOverPerpMarginM)
-                    return dSpan;
-                if (parallel && dPerp < CoplanarPlanePerpTolM && dSpan > dPerp + 1e-9)
-                    return Math.Max(dSpan, dMinVertex);
-                if (dSpan > dPerp + FaceDistPreferInPlaneOverPerpMarginM)
-                    return dSpan;
-                return Math.Max(dPerp, dSpan);
-            }
-
-            if (dSpan > 1e-9)
-                return dSpan;
-            return dMinVertex > 1e-9 ? dMinVertex : 0;
-        }
-
-        static List<double> CollectPerpBendAxisEdgeLengthsM(
-            Face face,
-            double[]? bendAxis,
-            double maxLenM = 0.12)
-        {
-            var list = new List<double>();
-            if (face == null || bendAxis == null)
-                return list;
-            foreach (Edge e in (object[])face.GetEdges())
-            {
-                if (!EdgeIsAdjacentToFace(e, face) ||
-                    !TryGetEdgeLineEndpointsModel(e, out _, out _, out var len))
-                    continue;
-                if (IsEdgeParallelToBendAxis(e, bendAxis))
-                    continue;
-                if (len < _crossBendStepMinDistM || len > maxLenM)
-                    continue;
-                list.Add(len);
-            }
-
-            return list;
-        }
-
-        static double RefineParallelOppositeStepDistanceM(
-            Face outerFirst,
-            Face secFace,
-            double[] axis,
-            bool parallel,
-            double dPerp,
-            double dAlongBend,
-            double dInPlane,
-            double dMinVtx,
-            double dPicked)
-        {
-            double picked = dPicked > 1e-9
-                ? dPicked
-                : PickParallelPlaneFaceDistanceM(dPerp, dAlongBend, dInPlane, dMinVtx, parallel);
-
-            if (!parallel)
-            {
-                // 两面约 90° 时 dPerp 为点—面最短距，常为板厚/Z 向碎差（如 3.2 mm），非台阶深
-                if (IsAbout90DegreesBetweenPlanes(outerFirst, secFace, ParallelPlaneToleranceDeg) &&
-                    IsPlateThicknessScaleDistanceM(picked))
-                    return 0;
-                return picked;
-            }
-
-            // 平行面台阶：Pick/顶点/面内分量常为跨折弯跨距，严格法向距才是本节点一级—二级
-            if (!double.IsNaN(dPerp) && dPerp >= _crossBendStepMinDistM)
-            {
-                double span = Math.Max(Math.Max(dAlongBend, dInPlane), dMinVtx);
-                if (picked > dPerp + FaceDistPreferInPlaneOverPerpMarginM ||
-                    span > dPerp + FaceDistPreferInPlaneOverPerpMarginM)
-                {
-                    // 法向距为板厚量级（如 3.25 mm）而跨距更大时，dPerp 是贴弧/共面碎差，非台阶深
-                    if (!(IsPlateThicknessScaleDistanceM(dPerp) && span > dPerp + FaceDistPreferInPlaneOverPerpMarginM))
-                        return dPerp;
-                }
-            }
-
-            var edgeLens = CollectPerpBendAxisEdgeLengthsM(outerFirst, axis, double.PositiveInfinity)
-                .Concat(CollectPerpBendAxisEdgeLengthsM(secFace, axis, double.PositiveInfinity))
-                .Where(l => l >= _crossBendStepMinDistM)
-                .Distinct()
-                .OrderBy(l => l)
-                .ToList();
-
-            // 法向距偏短而面上有更长的 ⊥ 折弯轴棱：采 ⊥ 棱长（相对 dPerp/picked，非固定 mm）
-            var stepEdges = edgeLens.Where(l =>
-                l > picked * 1.15 && (!double.IsNaN(dPerp) ? l > dPerp + 1e-6 : true)).ToList();
-            if (stepEdges.Count > 0)
-            {
-                // ⊥ 棱长若明显大于顶点最小距，多为外一级面宽（如 53.5），非一级—二级台阶线距（如 ~40）
-                if (IsStepBandDistanceM(dMinVtx) &&
-                    stepEdges[0] > dMinVtx + GetDimensionMatchSlackM(dMinVtx))
-                {
-                    double fallback = !double.IsNaN(dPerp) && dPerp >= _crossBendStepMinDistM
-                        ? Math.Max(dPerp, dMinVtx)
-                        : dMinVtx;
-                    return fallback;
-                }
-
-                return stepEdges[0];
-            }
-
-            double spanAlong = Math.Max(dAlongBend, dInPlane);
-            if (spanAlong > picked + FaceDistPreferInPlaneOverPerpMarginM)
-                return spanAlong;
-
-            if (edgeLens.Count > 0 && picked < _crossBendStepMinDistM * 2)
-                return edgeLens[0];
-
-            return picked;
-        }
 
         static bool IsAbout90DegreesBetweenPlanes(Face planeA, Face planeB, double tolDeg)
         {
@@ -1125,6 +1126,18 @@ namespace tools
             double acute = AcuteAngleBetweenPlanesDegrees(new[] { ax, ay, az }, new[] { bx, by, bz });
             return acute <= tolDeg;
         }
+
+        /// <summary>平行面单位法向同向（dot&gt;0）：间距多为板厚/贴弧碎差，非相向台阶，一级—二级不标。</summary>
+        static bool AreParallelPlaneNormalsSameDirection(Face planeA, Face planeB)
+        {
+            if (!ArePlanesParallelWithinTolerance(planeA, planeB, ParallelPlaneToleranceDeg))
+                return false;
+            if (!TryGetPlaneUnitNormal(planeA, out var ax, out var ay, out var az) ||
+                !TryGetPlaneUnitNormal(planeB, out var bx, out var by, out var bz))
+                return false;
+            double dot = ax * bx + ay * by + az * bz;
+            return dot > 0.05;
+        }
         static bool TryGetEdgeProjectionLengths(
             ISldWorks swApp,
             View view,
@@ -1139,6 +1152,54 @@ namespace tools
                 !TryModelPointToSheetXY(swApp, view, p1, out var x1, out var y1))
                 return false;
             lenSheet2dM = Distance2D(x0, y0, x1, y1);
+            return true;
+        }
+
+        /// <summary>
+        /// 棱端点经 ModelToView 后，方向在视图 XY 内有分量（非 ∥视图法向 Z）→ 投影为线段而非点。
+        /// 返回图纸/doc 空间端点投影中点与 2D 跨度。
+        /// </summary>
+        static bool IsEdgeLineVisibleInDrawingView(
+            ISldWorks swApp,
+            View view,
+            Edge edge,
+            out double docMidX,
+            out double docMidY,
+            out double sheetSpan2dM,
+            out double[] modelMid)
+        {
+            docMidX = docMidY = sheetSpan2dM = 0;
+            modelMid = Array.Empty<double>();
+            if (!TryGetEdgeLineEndpointsModel(edge, out var p0, out var p1, out var lenModelM))
+                return false;
+            if (lenModelM < 1e-9)
+                return false;
+            if (!TryModelPointToDrawingDocSpace(swApp, view, p0, out var x0, out var y0, out var z0) ||
+                !TryModelPointToDrawingDocSpace(swApp, view, p1, out var x1, out var y1, out var z1))
+                return false;
+
+            double dx = x1 - x0;
+            double dy = y1 - y0;
+            double dz = z1 - z0;
+            double lenXY = Math.Sqrt(dx * dx + dy * dy);
+            double lenView = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+            if (lenView < 1e-9)
+                return false;
+
+            double xyFrac = lenXY / lenView;
+            if (lenXY < EdgeViewProjectionMinSheetLenM &&
+                xyFrac < EdgeViewProjectionMinXYFraction)
+                return false;
+
+            docMidX = (x0 + x1) * 0.5;
+            docMidY = (y0 + y1) * 0.5;
+            sheetSpan2dM = lenXY;
+            modelMid = new[]
+            {
+                (p0[0] + p1[0]) * 0.5,
+                (p0[1] + p1[1]) * 0.5,
+                (p0[2] + p1[2]) * 0.5
+            };
             return true;
         }
         static bool IsEdgeEdgeOnInDrawingView(ISldWorks swApp, View view, Edge edge)
