@@ -27,7 +27,7 @@ namespace tools
 
         sealed class BendGraphLayoutState
         {
-            public List<(int index, int width, int height, List<string> lines, List<BendFirstSecondaryVisualPair> pairs)> NodeBoxes = new();
+            public List<(int index, int width, int height, List<string> lines, List<BendFirstSecondaryVisualPair> pairs, List<string> rayLines)> NodeBoxes = new();
             public Dictionary<int, PointF> Positions = new();
             public Dictionary<int, PointF> CenterAnchors = new();
             public List<BendDimInterNodeFaceReservation> InterNodeReservations = new();
@@ -115,36 +115,48 @@ namespace tools
             {
                 var lines = BuildBendGraphNodeLines(nodes[i], i);
                 if (nodes[i].Axis != null &&
-                    _bendDimModelToViewXform != null &&
-                    IsBendAxisPerpendicularToDrawingViewPlane(nodes[i].Axis, _bendDimModelToViewXform))
+                    _bendDimModelToViewXform != null)
                 {
-                    layout.BendAxisAlongViewZ.Add(i);
-                    lines.Insert(1, "折弯轴→视图Z（⊥图面，可标）");
+                    if (IsBendAxisPerpendicularToDrawingViewPlane(nodes[i].Axis, _bendDimModelToViewXform))
+                    {
+                        layout.BendAxisAlongViewZ.Add(i);
+                        lines.Insert(1, "折弯轴→视图Z（⊥图面，可标）");
+                    }
+                    else
+                    {
+                        lines.Insert(1, "折弯轴不⊥图面（跳过一二级标注）");
+                    }
                 }
 
-                var nodePairs = firstSecondaryPairs?
-                    .Where(p => p.NodeIndex == i)
-                    .OrderBy(p => p.OuterFirstAreaMm2)
-                    .ThenByDescending(p => p.ExpectedDistMm)
-                    .ToList() ?? new List<BendFirstSecondaryVisualPair>();
+                var nodePairs = layout.BendAxisAlongViewZ.Contains(i)
+                    ? firstSecondaryPairs?
+                        .Where(p => p.NodeIndex == i)
+                        .OrderBy(p => p.OuterFirstAreaMm2)
+                        .ThenByDescending(p => p.ExpectedDistMm)
+                        .ToList() ?? new List<BendFirstSecondaryVisualPair>()
+                    : new List<BendFirstSecondaryVisualPair>();
 
                 if (nodePairs.Count > 0)
                     lines.Add($"一级—二级预期 {nodePairs.Count} 组");
 
                 layout.SelectByRayProbesByNode.TryGetValue(i, out var nodeRays);
                 nodeRays ??= new List<BendDimSelectByRayProbe>();
+                var rayLines = new List<string>();
                 if (nodeRays.Count > 0)
                 {
                     foreach (var pairLine in FormatSelectByRayProbePairLines(nodeRays))
-                        lines.Add(pairLine);
+                        rayLines.Add(pairLine);
                 }
 
                 int pairBlockH = nodePairs.Count > 0
                     ? BendGraphVisualLineHeightPx + nodePairs.Count * BendGraphVisualPairRowHeightPx + 8
                     : 0;
-                int h = BendGraphVisualNodePadPx * 2 + lines.Count * BendGraphVisualLineHeightPx + pairBlockH;
+                int h = BendGraphVisualNodePadPx * 2
+                    + lines.Count * BendGraphVisualLineHeightPx
+                    + pairBlockH
+                    + rayLines.Count * BendGraphVisualLineHeightPx;
                 maxNodeH = Math.Max(maxNodeH, h);
-                layout.NodeBoxes.Add((i, BendGraphVisualNodeWidthPx, h, lines, nodePairs));
+                layout.NodeBoxes.Add((i, BendGraphVisualNodeWidthPx, h, lines, nodePairs, rayLines));
             }
 
             BuildBendGraphLayoutEqualSpacing(layout, nodes, graphEdges, maxNodeH);
@@ -616,6 +628,8 @@ namespace tools
                         continue;
                     if (!ArePlanesParallelWithinTolerance(fa, fb, ParallelPlaneToleranceDeg))
                         continue;
+                    if (!AreInterNodeOuterFirstFacesOppositeArcRelativeSide(nodeA, fa, nodeB, fb))
+                        continue;
                     faceA = fa;
                     faceB = fb;
                     distM = FaceToFaceDistanceInterNode(fa, fb, nodeA.Axis);
@@ -709,6 +723,9 @@ namespace tools
             using (var linePen = new Pen(Color.FromArgb(220, 38, 38), 1.5f))
             {
                 g.DrawString("外一级 mm²·法向", headerFont, firstBrush, leftX, headerY);
+                var distHeaderSize = g.MeasureString("面距", headerFont);
+                g.DrawString("面距", headerFont, distBrush,
+                    (leftX + rightX - distHeaderSize.Width) * 0.5f, headerY);
                 g.DrawString(rightColHeader, headerFont, secBrush, rightX - 120, headerY);
 
                 for (int i = 0; i < pairs.Count; i++)
@@ -723,7 +740,7 @@ namespace tools
                         p.OuterFirstAreaMm2, p.FirstFaceNormalLabel);
                     string secLabel = FormatFirstSecondaryVisualFaceColumnLabel(
                         p.SecondaryAreaMm2, p.SecondaryNormalLabel);
-                    string distLabel = $"{p.ExpectedDistMm:F1}mm";
+                    string distLabel = FormatFirstSecondaryVisualDistLabel(p);
                     using (var rowFont = CreateBendGraphFont(10f))
                     {
                         g.DrawString(firstLabel, rowFont, firstBrush, leftX, cy - 10);
@@ -827,7 +844,21 @@ namespace tools
                             ty += BendGraphVisualLineHeightPx;
                         }
 
-                        DrawBendGraphVisualPairBlock(g, rect, ty, box.pairs, "二级 mm²");
+                        if (box.pairs.Count > 0)
+                            ty = DrawBendGraphVisualPairBlock(g, rect, ty, box.pairs, "二级 mm²");
+
+                        if (box.rayLines.Count > 0)
+                        {
+                            using (var rayFont = CreateBendGraphFont(9f))
+                            using (var rayBrush = new SolidBrush(Color.FromArgb(100, 116, 139)))
+                            {
+                                foreach (var rayLine in box.rayLines)
+                                {
+                                    g.DrawString(rayLine, rayFont, rayBrush, rect.X + BendGraphVisualNodePadPx, ty);
+                                    ty += BendGraphVisualLineHeightPx;
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -880,12 +911,12 @@ namespace tools
 
         static PointF CenterOfNodeBox(
             PointF topLeft,
-            (int index, int width, int height, List<string> lines, List<BendFirstSecondaryVisualPair> pairs) box) =>
+            (int index, int width, int height, List<string> lines, List<BendFirstSecondaryVisualPair> pairs, List<string> rayLines) box) =>
             new PointF(topLeft.X + box.width * 0.5f, topLeft.Y + box.height * 0.5f);
 
         static RectangleF NodeBoxRect(
             PointF topLeft,
-            (int index, int width, int height, List<string> lines, List<BendFirstSecondaryVisualPair> pairs) box) =>
+            (int index, int width, int height, List<string> lines, List<BendFirstSecondaryVisualPair> pairs, List<string> rayLines) box) =>
             new RectangleF(topLeft.X, topLeft.Y, box.width, box.height);
 
         const float BendGraphEdgeRouteClearancePx = 18f;
@@ -1175,10 +1206,14 @@ namespace tools
 
             float leftX = posX + BendGraphVisualNodePadPx + 4;
             float rightX = posX + boxWidth - BendGraphVisualNodePadPx - 4;
+            float headerY = pairTop + 14;
+            float headerMidX = (leftX + rightX) * 0.5f;
             sb.AppendLine(
-                $"<text x=\"{leftX:F1}\" y=\"{pairTop + 14:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"12\" fill=\"#2563eb\">外一级 mm²·法向</text>");
+                $"<text x=\"{leftX:F1}\" y=\"{headerY:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"12\" fill=\"#2563eb\">外一级 mm²·法向</text>");
             sb.AppendLine(
-                $"<text x=\"{rightX - 120:F1}\" y=\"{pairTop + 14:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"12\" fill=\"#ea580c\">{EscapeSvgText(rightColHeader)}</text>");
+                $"<text x=\"{headerMidX:F1}\" y=\"{headerY:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"12\" fill=\"#b91c1c\">面距</text>");
+            sb.AppendLine(
+                $"<text x=\"{rightX - 120:F1}\" y=\"{headerY:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"12\" fill=\"#ea580c\">{EscapeSvgText(rightColHeader)}</text>");
 
             for (int pi = 0; pi < pairs.Count; pi++)
             {
@@ -1195,7 +1230,7 @@ namespace tools
                     $"<text x=\"{rx:F1}\" y=\"{cy - 2:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"12\" fill=\"#ea580c\">{EscapeSvgText(FormatFirstSecondaryVisualFaceColumnLabel(p.SecondaryAreaMm2, p.SecondaryNormalLabel))}</text>");
                 float mx = (lx + rx) * 0.5f;
                 sb.AppendLine(
-                    $"<text x=\"{mx:F1}\" y=\"{cy - 10:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"12\" fill=\"#b91c1c\">{p.ExpectedDistMm:F1}mm</text>");
+                    $"<text x=\"{mx:F1}\" y=\"{cy - 10:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"12\" fill=\"#b91c1c\">{EscapeSvgText(FormatFirstSecondaryVisualDistLabel(p))}</text>");
             }
 
             return pairTop + BendGraphVisualLineHeightPx + pairs.Count * BendGraphVisualPairRowHeightPx + 8;
@@ -1278,8 +1313,15 @@ namespace tools
                     ty += BendGraphVisualLineHeightPx;
                 }
 
-                float pairTop = ty + 4;
-                AppendBendGraphVisualPairBlockSvg(sb, pos.X, box.width, pairTop, box.pairs, "二级 mm²");
+                if (box.pairs.Count > 0)
+                    ty = AppendBendGraphVisualPairBlockSvg(sb, pos.X, box.width, ty + 4, box.pairs, "二级 mm²");
+
+                foreach (var rayLine in box.rayLines)
+                {
+                    sb.AppendLine(
+                        $"<text x=\"{pos.X + BendGraphVisualNodePadPx:F1}\" y=\"{ty:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"11\" fill=\"#64748b\">{EscapeSvgText(rayLine)}</text>");
+                    ty += BendGraphVisualLineHeightPx;
+                }
             }
 
             foreach (var (label, position, angleDeg) in edgeLabelEntries)

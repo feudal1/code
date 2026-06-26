@@ -733,7 +733,7 @@ namespace tools
 
         /// <summary>
         /// 计算与 <see cref="run"/> 中 BOM 行更新一致的零件类别与规格尺寸字符串（不含写回数量等其它副作用）。
-        /// 类别：切割清单已识别钣金时优先判为钣金件；仅当标注/文档明确为「管件」「机加件」时才覆盖钣金推断。
+        /// 类别：切割清单已识别钣金时优先判为钣金件；标注/文档明确为「管件」「机加件」「外购件」时可覆盖钣金推断。
         /// 非钣金时仍可读拓扑库或「文档类别」等自定义属性补全类别。
         /// </summary>
         /// <param name="allowMaterialPropertyWrite">为 true 时，在识别到钣金厚度后可能写入「材料」自定义属性（与导出流程一致）。</param>
@@ -751,10 +751,10 @@ namespace tools
 
             string partLogName = string.IsNullOrWhiteSpace(logPartName) ? (partDoc.GetTitle() ?? "") : logPartName;
 
-            // 标注/文档指定的「机加件」「管件」等优先于切割清单钣金推断
+            // 标注/文档指定的「机加件」「管件」「外购件」等优先于切割清单钣金推断
             bool materialPropertyWriteAllowed = allowMaterialPropertyWrite;
             if (TryResolveForcedBomCategory(partDoc, out string forcedCategoryEarly)
-                && (IsMachiningPartCategory(forcedCategoryEarly) || IsPipePartCategory(forcedCategoryEarly)))
+                && IsUserForcedCategoryOverSheetMetal(forcedCategoryEarly))
             {
                 materialPropertyWriteAllowed = false;
             }
@@ -858,10 +858,10 @@ namespace tools
             double? nonSheetMinDim = null;
 
             bool hasForcedCategory = TryResolveForcedBomCategory(partDoc, out string forcedCategory);
-            bool forcedPipeOrMachining = hasForcedCategory
-                && (IsMachiningPartCategory(forcedCategory) || IsPipePartCategory(forcedCategory));
+            bool forcedUserCategoryOverSheetMetal = hasForcedCategory
+                && IsUserForcedCategoryOverSheetMetal(forcedCategory);
 
-            if (forcedPipeOrMachining)
+            if (forcedUserCategoryOverSheetMetal)
             {
                 categoryStr = forcedCategory;
                 FillPartDimensionDisplayForCategory(
@@ -1111,7 +1111,7 @@ namespace tools
             return false;
         }
 
-        /// <summary>拓扑库用户「零件类别」或零件文件自定义属性；非钣金时用于补全类别，管件/机加件可覆盖切割清单。</summary>
+        /// <summary>拓扑库用户「零件类别」或零件文件自定义属性；非钣金时用于补全类别，管件/机加件/外购件可覆盖切割清单。</summary>
         private static bool TryResolveForcedBomCategory(ModelDoc2 partDoc, out string bomCategory)
         {
             if (TryResolveBomCategoryFromUserTopologyLabel(partDoc, out bomCategory))
@@ -1381,6 +1381,12 @@ namespace tools
         /// <summary>与 BOM「类别」列、外购件标注一致。</summary>
         public static bool IsPurchasedPartCategory(string? category) =>
             string.Equals((category ?? string.Empty).Trim(), "外购件", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>用户标注或文档属性指定的类别可覆盖切割清单钣金推断。</summary>
+        private static bool IsUserForcedCategoryOverSheetMetal(string? category) =>
+            IsMachiningPartCategory(category)
+            || IsPipePartCategory(category)
+            || IsPurchasedPartCategory(category);
 
         /// <summary>零件 BOM「尺寸」列：一律使用实体并集包围盒（钣金亦不用展开尺寸）。</summary>
         public static string ResolveBomPartBoundingBoxDimensionForPartBom(BomPartCategoryResolution resolution)

@@ -178,46 +178,8 @@ namespace tools
 
               // 1016 折弯尺寸：两个展开视图（中断时跳过剩余折弯标注，继续总长宽/保存）
               bool skipRemainingBendDim = false;
-              if (view2 != null)
-              {
-                  if (CommandCancelProbe.CancelRequested)
-                  {
-                      skipRemainingBendDim = true;
-                      Console.WriteLine("[newdrw] 已请求中断，跳开展开视图1折弯尺寸标注");
-                  }
-                  else
-                  {
-                      try
-                      {
-                          benddim.runForView(swApp, swModel, view2);
-                      }
-                      catch (OperationCanceledException)
-                      {
-                          skipRemainingBendDim = true;
-                          Console.WriteLine("[newdrw] 折弯尺寸已中止");
-                      }
-                  }
-              }
-
-              if (view3 != null)
-              {
-                  if (skipRemainingBendDim)
-                  {
-                      Console.WriteLine("[newdrw] 已跳开展开视图2折弯尺寸标注");
-                  }
-                  else
-                  {
-                      try
-                      {
-                          benddim.runForView(swApp, swModel, view3);
-                      }
-                      catch (OperationCanceledException)
-                      {
-                          skipRemainingBendDim = true;
-                          Console.WriteLine("[newdrw] 折弯尺寸已中止");
-                      }
-                  }
-              }
+              RunUnfoldViewBendDimOrOverallSize(swApp, swModel, view2, "展开视图1", ref skipRemainingBendDim);
+              RunUnfoldViewBendDimOrOverallSize(swApp, swModel, view3, "展开视图2", ref skipRemainingBendDim);
 
               if (skipRemainingBendDim)
               {
@@ -292,6 +254,42 @@ namespace tools
             {
                 Console.WriteLine(
                     $"打标草图基准面与固定面不一致：已自动 FlipView 翻转 {flipped} 个平板型式视图");
+            }
+        }
+
+        /// <summary>展开视图：先 1016 折弯尺寸；若一个都没标出来则 1040 总长宽。</summary>
+        static void RunUnfoldViewBendDimOrOverallSize(
+            SldWorks swApp, ModelDoc2 swModel, View? view, string viewLabel, ref bool skipRemainingBendDim)
+        {
+            if (view == null)
+                return;
+
+            if (skipRemainingBendDim)
+            {
+                Console.WriteLine($"[newdrw] 已跳过{viewLabel}折弯尺寸标注");
+                return;
+            }
+
+            if (CommandCancelProbe.CancelRequested)
+            {
+                skipRemainingBendDim = true;
+                Console.WriteLine($"[newdrw] 已请求中断，跳过{viewLabel}折弯尺寸标注");
+                return;
+            }
+
+            try
+            {
+                int dimCount = benddim.runForView(swApp, swModel, view);
+                if (dimCount == 0)
+                {
+                    Console.WriteLine($"[newdrw] {viewLabel}未标出折弯尺寸，改标总长宽");
+                    AddSizeDimensionForDrawing.runForView(swApp, swModel, view);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                skipRemainingBendDim = true;
+                Console.WriteLine("[newdrw] 折弯尺寸已中止");
             }
         }
 

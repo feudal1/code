@@ -124,7 +124,7 @@ static int ProcessBendNode(
                 candidates = candidates
                     .Where(c => !ShouldSkipNodeInternalShorterThanInterNodeReservation(
                         nodeIndex, firstFace, c.dist,
-                        interNodeUsedOuterFirstByNode, interNodeFaceReservations))
+                        interNodeUsedOuterFirstByNode, interNodeFaceReservations, c.secFace))
                     .ToList();
 
                 if (candidates.Count == 0)
@@ -137,7 +137,7 @@ static int ProcessBendNode(
                         !ShouldSkipNodeInternalShorterThanInterNodeReservation(
                             nodeIndex, firstFace,
                             FaceToFaceDistance(firstFace, farthestSec.face, axis, innerFirstToSecond: true),
-                            interNodeUsedOuterFirstByNode, interNodeFaceReservations))
+                            interNodeUsedOuterFirstByNode, interNodeFaceReservations, farthestSec.face))
                     {
                         nodeInternalLineLineCtx.OuterFirstFace = firstFace;
                         nodeInternalLineLineCtx.ExpectedFaceDistM = GetNodeInternalAnnotationDistM(
@@ -184,7 +184,7 @@ static int ProcessBendNode(
                             !ShouldSkipNodeInternalShorterThanInterNodeReservation(
                                 nodeIndex, firstFace,
                                 FaceToFaceDistance(firstFace, farthestSec.face, axis, innerFirstToSecond: true),
-                                interNodeUsedOuterFirstByNode, interNodeFaceReservations))
+                                interNodeUsedOuterFirstByNode, interNodeFaceReservations, farthestSec.face))
                         {
                             nodeInternalLineLineCtx.OuterFirstFace = firstFace;
                             nodeInternalLineLineCtx.ExpectedFaceDistM = GetNodeInternalAnnotationDistM(
@@ -237,10 +237,10 @@ static int ProcessBendNode(
 
                     if (ShouldSkipNodeInternalShorterThanInterNodeReservation(
                             nodeIndex, firstFace, cand.dist,
-                            interNodeUsedOuterFirstByNode, interNodeFaceReservations))
+                            interNodeUsedOuterFirstByNode, interNodeFaceReservations, cand.secFace))
                     {
                         lastBlockReason = DescribeInterNodeReservationSkipReason(
-                            nodeIndex, firstFace, cand.dist, interNodeFaceReservations)
+                            nodeIndex, firstFace, cand.dist, interNodeFaceReservations, cand.secFace)
                             ?? "节点间占用面距内";
                         AddReason(reasonStats, "一级—二级_跳过节点间占用面距内", nodeCtx);
                         BendDimLogVerbose(
@@ -267,7 +267,15 @@ static int ProcessBendNode(
                         ArePlanesParallelWithinTolerance(firstFace, cand.secFace, ParallelPlaneToleranceDeg);
                     bool bend90 = BendNodeIsAbout90Degrees(node);
                     bool stepBandOpposite = IsCrossArcOppositeSecondarySource(node, firstFace, cand.sourceFirstFace) &&
-                        (parallelOk ? IsStepBandDistanceM(cand.dist) : true);
+                        (parallelOk ? IsNodeInternalPrimarySecondaryStepDistM(cand.dist) : true);
+
+                    double measureDedupeCheckM = annExpectedDistM > 1e-6 ? annExpectedDistM : cand.dist;
+                    if (IsMeasureValueBucketOccupied(measureDedupeCheckM))
+                    {
+                        lastBlockReason = $"同测量值{measureDedupeCheckM * 1000:F1}mm本命令已建尺寸";
+                        AddReason(reasonStats, "三级面_跳过同测量值已标", nodeCtx);
+                        continue;
+                    }
 
                     // 约 90°：优先外一级⊥棱 SelectByRay（实测≈40 mm）；勿标 BREP 内一级面距≈37 mm
                     if (bend90 && stepBandOpposite)
@@ -276,7 +284,7 @@ static int ProcessBendNode(
                         if (TryAddHiddenEdgesMidpointsPointToPointDimension(
                             swApp, swModel, view, firstFace, edgeCandidates1, cand.secFace, edgeCandidates2,
                             annExpectedDistM, ref textStaggerM, out var outerPerpRayFail,
-                            skipGlobalMeasureDedup: true, bendAxis: axis, allowParallelPlaneFallback: false,
+                            skipGlobalMeasureDedup: false, bendAxis: axis, allowParallelPlaneFallback: false,
                             logTag: "一级—二级·外一级⊥棱中点SelectByRay"))
                     {
                         dimensionedPairs.Add(cand.pairKey);
@@ -580,12 +588,14 @@ static int ProcessBendNode(
 
                     double faceDist = GetCrossArcOuterToSecondaryFaceDistM(
                         outer, item.face, item.sourceFirstFace, axis);
-                    if (faceDist < _crossBendStepMinDistM)
+                    if (faceDist < GetNodeInternalPrimarySecondaryMinDistM())
                         continue;
 
                     if (ShouldSkipNodeInternalShorterThanInterNodeReservation(
                             nodeIndex, outer, faceDist,
-                            ctx.InterNodeUsedOuterFirstByNode, ctx.InterNodeFaceReservations))
+                            ctx.InterNodeUsedOuterFirstByNode, ctx.InterNodeFaceReservations, item.face))
+                        continue;
+                    if (!AreNodeInternalFirstSecondaryFacesOppositeArcRelativeSide(node, outer, item.face))
                         continue;
 
                     bool stepLike = IsStepBandDistanceM(faceDist) ||
@@ -689,32 +699,44 @@ static int ProcessBendNode(
             return false;
         }
 
-        /// <summary>混合边非 90° 侧：本折弯真实二级面（剔邻接 90° 一级面；含内弧一级传播）。</summary>
+        /// <summary>混合边非 90° 侧：本折弯真实二级面（剔邻接 90° 一级面；含内弧一级邻面）。</summary>
         static List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>
             CollectMixedNon90LocalSecondaryFaces(
-                BendNode non90Node,
-                int non90Idx,
-                BendNode ninetyNode,
-                Face? connectedNon90Face)
+            BendNode non90Node,
+            int non90Idx,
+            BendNode ninetyNode,
+            Face? connectedNon90Face)
         {
             var list = new List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>();
 
-            void TryAdd(Face? secFace, Face? sourceFirst, Face? bridge, string tag)
+            void TryAdd(Face? secFace, Face? sourceFirst, string tag)
             {
-                if (secFace == null || sourceFirst == null || !((Surface)secFace.GetSurface()).IsPlane())
+                if (secFace == null || sourceFirst == null)
+                    return;
+
+                Surface surf;
+                try
+                {
+                    surf = (Surface)secFace.GetSurface();
+                }
+                catch
+                {
+                    return;
+                }
+
+                if (!surf.IsPlane() && !surf.IsCylinder())
                     return;
                 if (IsFaceBelowBendDimMinArea(secFace))
                     return;
                 if (IsMixedEdgeFaceOnNeighborBend(secFace, ninetyNode))
                     return;
-                if (list.Any(x =>
-                        IsSameFace(x.face, secFace) || FacesAreGeometricallySamePlane(x.face, secFace)))
+                if (list.Any(x => AreSameSecondaryFace(x.face, secFace)))
                     return;
-                list.Add((secFace, tag, sourceFirst, bridge));
+                list.Add((secFace, tag, sourceFirst, null));
             }
 
             foreach (var item in non90Node.SecondaryFaces)
-                TryAdd(item.face, item.sourceFirstFace, item.bridgeArcFace, item.level);
+                TryAdd(item.face, item.sourceFirstFace, item.level);
 
             var axis = non90Node.Axis;
             if (axis == null)
@@ -740,10 +762,13 @@ static int ProcessBendNode(
 
                     foreach (Face adj in (object[])e.GetTwoAdjacentFaces())
                     {
-                        if (!TryResolvePlaneSecondaryFaceThroughCylinder(
-                                innerFirst, adj, axis, out var resolved, out var bridgeArc))
+                        if (!TryResolveAdjacentSecondaryFace(innerFirst, adj, out var resolved) ||
+                            resolved == null)
                             continue;
-                        TryAdd(resolved, innerFirst, bridgeArc, "内弧一级引出二级");
+                        TryAdd(resolved, innerFirst,
+                            SecondaryFaceLevelLabel(resolved) == "弧二级"
+                                ? "内弧一级引出弧二级"
+                                : "内弧一级引出二级");
                     }
                 }
             }
@@ -769,8 +794,10 @@ static int ProcessBendNode(
         static void TryAddInterNodeParallelFacePairCandidates(
             List<(Face faceA, Face faceB, string pairKey, double dist)> pairCandidates,
             HashSet<string> dimensionedPairs,
+            BendNode nodeA,
             Face faceA,
             Face? skipFaceA,
+            BendNode nodeB,
             Face faceB,
             Face? skipFaceB,
             double[]? axisA,
@@ -792,6 +819,9 @@ static int ProcessBendNode(
                 return;
 
             if (!ArePlanesParallelWithinTolerance(faceA, faceB, ParallelPlaneToleranceDeg))
+                return;
+
+            if (!AreInterNodeOuterFirstFacesOppositeArcRelativeSide(nodeA, faceA, nodeB, faceB))
                 return;
 
             double dist = FaceToFaceDistanceInterNode(faceA, faceB, axisA);
@@ -1647,6 +1677,8 @@ static int ProcessBendNode(
                         continue;
                     if (!IsCrossArcOppositeSecondarySource(node, outerFirst, item.sourceFirstFace))
                         continue;
+                    if (!AreNodeInternalFirstSecondaryFacesOppositeArcRelativeSide(node, outerFirst, tertiaryFace))
+                        continue;
                     if (IsSameFace(tertiaryFace, outerFirst) || FacesIntersect(tertiaryFace, outerFirst))
                         continue;
                     if (seen.Contains(tertiaryFace))
@@ -1909,7 +1941,9 @@ static int ProcessBendNode(
                     foreach (var faceB in nodeBOuterFaces)
                     {
                         TryAddInterNodeParallelFacePairCandidates(
-                            pairCandidates, dimensionedPairs, faceA, connectedFaceA, faceB, connectedFaceB,
+                            pairCandidates, dimensionedPairs,
+                            nodes[edge.NodeA], faceA, connectedFaceA,
+                            nodes[edge.NodeB], faceB, connectedFaceB,
                             axisA, "节点间外圆柱非连接一级面");
                     }
                 }
@@ -1973,10 +2007,30 @@ static int ProcessBendNode(
                             continue;
                         }
 
+                        if (IsOuterFirstFaceAlreadyUsedInInterNode(
+                                interNodeUsedOuterFirstByNode, interNodeFaceReservations,
+                                edge.NodeA, candidate.faceA))
+                        {
+                            lastInterFail = "节点A外一级面已参与节点间标注";
+                            AddReason(reasonStats, "节点间_跳过_节点A外一级已占用", edgeCtx);
+                            continue;
+                        }
+
+                        if (IsOuterFirstFaceAlreadyUsedInInterNode(
+                                interNodeUsedOuterFirstByNode, interNodeFaceReservations,
+                                edge.NodeB, candidate.faceB))
+                        {
+                            lastInterFail = "节点B外一级面已参与节点间标注";
+                            AddReason(reasonStats, "节点间_跳过_节点B外一级已占用", edgeCtx);
+                            continue;
+                        }
+
                         string innerTag = InterNodeCandidateUsesInnerArc(candidate) ? "·含内弧一级" : "";
                         Console.WriteLine(
                             $"[benddim 节点间面距] {edgeCtx}{innerTag} · A={areaA:F2} B={areaB:F2} mm² · 采用={candidate.dist * 1000:F2} mm"
-                            + FormatFacePairProjectionLog(candidate.faceA, candidate.faceB, axisA));
+                            + FormatFacePairProjectionLog(
+                                candidate.faceA, candidate.faceB, axisA,
+                                nodes[edge.NodeA], nodes[edge.NodeB]));
 
                         var spanAugment = new List<Face>();
                         spanAugment.AddRange(nodeAOuterFaces);
