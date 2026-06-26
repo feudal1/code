@@ -176,11 +176,53 @@ namespace tools
                       swApp, partdoc, view4);
               }
 
-              // 1016 折弯尺寸：两个展开视图
+              // 1016 折弯尺寸：两个展开视图（中断时跳过剩余折弯标注，继续总长宽/保存）
+              bool skipRemainingBendDim = false;
               if (view2 != null)
-                  benddim.runForView(swApp, swModel, view2);
+              {
+                  if (CommandCancelProbe.CancelRequested)
+                  {
+                      skipRemainingBendDim = true;
+                      Console.WriteLine("[newdrw] 已请求中断，跳开展开视图1折弯尺寸标注");
+                  }
+                  else
+                  {
+                      try
+                      {
+                          benddim.runForView(swApp, swModel, view2);
+                      }
+                      catch (OperationCanceledException)
+                      {
+                          skipRemainingBendDim = true;
+                          Console.WriteLine("[newdrw] 折弯尺寸已中止");
+                      }
+                  }
+              }
+
               if (view3 != null)
-                  benddim.runForView(swApp, swModel, view3);
+              {
+                  if (skipRemainingBendDim)
+                  {
+                      Console.WriteLine("[newdrw] 已跳开展开视图2折弯尺寸标注");
+                  }
+                  else
+                  {
+                      try
+                      {
+                          benddim.runForView(swApp, swModel, view3);
+                      }
+                      catch (OperationCanceledException)
+                      {
+                          skipRemainingBendDim = true;
+                          Console.WriteLine("[newdrw] 折弯尺寸已中止");
+                      }
+                  }
+              }
+
+              if (skipRemainingBendDim)
+              {
+                  CommandCancelProbe.ConsumeSoftSkip("newdrw 折弯尺寸");
+              }
 
               // 1040 总长宽：平板型式
               if (view4 != null)

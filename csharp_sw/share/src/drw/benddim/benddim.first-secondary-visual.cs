@@ -19,11 +19,11 @@ namespace tools
         const int BendFsVisualPaddingPx = 32;
         const int BendFsVisualMinCanvasW = 1200;
         const int BendFsVisualMinCanvasH = 900;
-        const int BendFsPairRowHeightPx = 80;
-        const int BendFsPairTitleBandPx = 44;
-        const int BendFsPairBottomPadPx = 32;
-        const int BendFsPairSideInsetPx = 56;
-        const float BendFsPairDimHalfLenPx = 56f;
+        const int BendFsPairRowHeightPx = 110;
+        const int BendFsPairTitleBandPx = 52;
+        const int BendFsPairBottomPadPx = 40;
+        const int BendFsPairSideInsetPx = 64;
+        const float BendFsPairDimHalfLenPx = 72f;
         /// <summary>等距坐标：仅合并浮点重复的端点（mm），不合并几何上相近的不同层级。</summary>
         const double BendFsEqualSpacingDedupeMm = 0.01;
 
@@ -35,6 +35,8 @@ namespace tools
             public string SecondaryLevel = "";
             public double OuterFirstAreaMm2;
             public double SecondaryAreaMm2;
+            public string FirstFaceNormalLabel = "";
+            public string SecondaryNormalLabel = "";
             public double ExpectedDistMm;
             public bool Parallel;
             public double SheetAx = double.NaN;
@@ -59,6 +61,8 @@ namespace tools
             public double DistMm;
             public double FaceAAreaMm2;
             public double FaceBAreaMm2;
+            public string FaceANormalLabel = "";
+            public string FaceBNormalLabel = "";
             public double SheetAx = double.NaN;
             public double SheetAy = double.NaN;
             public double SheetBx = double.NaN;
@@ -76,41 +80,26 @@ namespace tools
                 return;
 
             var pairs = CollectFirstSecondaryVisualPairs(nodes, graphEdges, swApp, view);
+            List<BendInterNodeVisualPair>? interPairs = null;
+            if (swApp != null && view != null &&
+                interNodeReservations != null && interNodeReservations.Count > 0)
+            {
+                interPairs = CollectInterNodeVisualPairs(
+                    nodes, graphEdges, interNodeReservations, swApp, view);
+            }
+
             try
             {
                 SaveBendGraphVisualization(
-                    nodes, graphEdges, pairs, interNodeReservations, swApp, view);
+                    nodes, graphEdges, pairs, interNodeReservations, interPairs, swApp, view);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Console.WriteLine($"保存折弯图可视化失败: {ex.Message}");
             }
 
-            if (swApp == null || view == null)
-                return;
-
-            try
-            {
-                SaveBendFirstSecondarySheetVisualization(swApp, view, pairs);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"保存节点内一级—二级标注可视化失败: {ex.Message}");
-            }
-
-            if (interNodeReservations == null || interNodeReservations.Count == 0)
-                return;
-
-            try
-            {
-                var interPairs = CollectInterNodeVisualPairs(
-                    nodes, graphEdges, interNodeReservations, swApp, view);
-                SaveInterNodeSheetVisualization(swApp, view, interPairs, graphEdges.Count);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"保存节点间标注可视化失败: {ex.Message}");
-            }
+            if (BendDimExportSelectByRayVisualization)
+                BendDimLogSelectByRayProbeTable();
         }
 
         static List<BendInterNodeVisualPair> CollectInterNodeVisualPairs(
@@ -151,7 +140,9 @@ namespace tools
                     NodeB = edge.NodeB,
                     DistMm = pickA.DistM * 1000.0,
                     FaceAAreaMm2 = pickA.AreaMm2,
-                    FaceBAreaMm2 = pickB.AreaMm2
+                    FaceBAreaMm2 = pickB.AreaMm2,
+                    FaceANormalLabel = FormatFaceVisualDetailLabel(nodes[edge.NodeA], pickA.Face),
+                    FaceBNormalLabel = FormatFaceVisualDetailLabel(nodes[edge.NodeB], pickB.Face)
                 };
 
                 TryResolveVisualPairSheetAnchors(
@@ -231,15 +222,15 @@ namespace tools
                     continue;
                 }
 
-                CollectNodeInternalOuterPlaneSecondaryVisualPairs(
+                CollectCrossArcFirstSecondaryVisualPairs(
                     node, nodeIndex, nodeLabel, secondaryFaces, pairs, swApp, view);
             }
 
             return pairs;
         }
 
-        /// <summary>节点内一级—二级可视化：仅本折弯外二级平面；跨弧传播属节点间，不在此收集。</summary>
-        static void CollectNodeInternalOuterPlaneSecondaryVisualPairs(
+        /// <summary>约 90° 节点：与标注流程一致的跨弧一级—二级预期配对。</summary>
+        static void CollectCrossArcFirstSecondaryVisualPairs(
             BendNode node,
             int nodeIndex,
             string nodeLabel,
@@ -252,37 +243,70 @@ namespace tools
             if (axis == null)
                 return;
 
-            var outerSecondary = GetOuterPlaneSecondaryFaces(node);
-            if (outerSecondary.Count == 0)
-                return;
+            var emptyDimensionedPairs = new HashSet<string>();
+            var emptyReasonStats = new Dictionary<string, int>();
 
             foreach (var firstFace in GetNodeInternalOuterFirstHostFaces(node, nodeIndex, node.FirstLevelFaces))
             {
-                foreach (var item in outerSecondary)
-                {
-                    if (item.sourceFirstFace == null)
-                        continue;
-                    if (!IsSameFirstLevelFace(item.sourceFirstFace, firstFace) &&
-                        !IsSameFace(item.sourceFirstFace, firstFace) &&
-                        !FacesAreGeometricallySamePlane(item.sourceFirstFace, firstFace))
-                        continue;
-                    if (IsFacePairUsedInInterNodeMeasure(firstFace, item.face))
-                        continue;
+                var candidates = new List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)>();
+                int diagScanned = 0;
+                int diagTooClose = 0;
+                int diagTooFar = 0;
+                int diagNotParallel = 0;
+                int diagSameSide = 0;
+                int diagInnerArcSubstitute = 0;
+                double? diagNearestParallelDistMm = null;
 
-                    string? level = null;
-                    foreach (var sec in secondaryFaces)
+                CollectCrossArcSecondaryCandidatesOnNode(
+                    node, firstFace, axis, secondaryFaces, nodeLabel, emptyDimensionedPairs, emptyReasonStats,
+                    ref diagScanned, ref diagTooClose, ref diagTooFar, ref diagNotParallel, ref diagSameSide,
+                    ref diagInnerArcSubstitute, ref diagNearestParallelDistMm, ref candidates,
+                    requireOppositeArcSource: true);
+
+                if (candidates.Count == 0)
+                {
+                    if (TrySelectFarthestPropagatedOppositeArcSecondary(node, firstFace, secondaryFaces, out var farthestSec))
                     {
-                        if (IsSameFace(sec.face, item.face) ||
-                            FacesAreGeometricallySamePlane(sec.face, item.face))
-                        {
-                            level = sec.level;
-                            break;
-                        }
+                        double distM = GetCrossArcOuterToSecondaryFaceDistM(
+                            firstFace, farthestSec.face, farthestSec.sourceFirstFace, axis);
+                        TryAddFirstSecondaryVisualPair(
+                            pairs, node, nodeIndex, nodeLabel, firstFace, farthestSec.face, axis, swApp, view,
+                            secondaryLevel: farthestSec.level, secondaryFaces: secondaryFaces,
+                            expectedDistMOverride: distM);
                     }
 
+                    continue;
+                }
+
+                candidates = FilterNodeInternalFirstSecondaryCandidates(node, firstFace, secondaryFaces, candidates);
+                if (candidates.Count == 0)
+                {
+                    if (TrySelectFarthestPropagatedOppositeArcSecondary(node, firstFace, secondaryFaces, out var farthestSec) &&
+                        !IsNodeInternalNormalPositionPairPlaced(nodeIndex, firstFace, farthestSec.face))
+                    {
+                        double distM = GetCrossArcOuterToSecondaryFaceDistM(
+                            firstFace, farthestSec.face, farthestSec.sourceFirstFace, axis);
+                        TryAddFirstSecondaryVisualPair(
+                            pairs, node, nodeIndex, nodeLabel, firstFace, farthestSec.face, axis, swApp, view,
+                            secondaryLevel: farthestSec.level, secondaryFaces: secondaryFaces,
+                            expectedDistMOverride: distM);
+                    }
+
+                    continue;
+                }
+
+                candidates = FilterCrossArcSecondariesByStepBand(firstFace, candidates);
+                candidates = KeepOnlyFarthestCrossArcSecondaryCandidate(node, firstFace, axis, candidates);
+
+                foreach (var cand in candidates)
+                {
+                    if (IsNodeInternalNormalPositionPairPlaced(nodeIndex, firstFace, cand.secFace))
+                        continue;
+
                     TryAddFirstSecondaryVisualPair(
-                        pairs, node, nodeIndex, nodeLabel, firstFace, item.face, axis, swApp, view,
-                        secondaryLevel: level, secondaryFaces: secondaryFaces);
+                        pairs, node, nodeIndex, nodeLabel, firstFace, cand.secFace, axis, swApp, view,
+                        secondaryLevel: cand.level, secondaryFaces: secondaryFaces,
+                        expectedDistMOverride: cand.dist);
                 }
             }
         }
@@ -395,6 +419,9 @@ namespace tools
             return level;
         }
 
+        static string FormatFirstSecondaryVisualFaceColumnLabel(double areaMm2, string detailLabel) =>
+            detailLabel.Length > 0 ? $"{areaMm2:F0}({detailLabel})" : $"{areaMm2:F0}";
+
         static string FormatFirstSecondaryVisualPairLabel(BendFirstSecondaryVisualPair pair) =>
             $"{pair.NodeLabel} · {pair.FirstFaceRole}→{pair.SecondaryLevel}";
 
@@ -413,16 +440,15 @@ namespace tools
             View? view,
             string? secondaryLevel = null,
             List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>? secondaryFaces = null,
-            double brepDistM = 0)
+            double? expectedDistMOverride = null)
         {
             if (outerFirst == null || secFace == null)
                 return;
 
-            double brep = brepDistM > 1e-6
-                ? brepDistM
-                : FaceToFaceDistance(outerFirst, secFace, axis, innerFirstToSecond: true);
-            double expectedDistM = GetNodeInternalAnnotationDistM(outerFirst, secFace, brep, axis);
-            if (expectedDistM <= 1e-6)
+            double expectedDistM;
+            if (expectedDistMOverride.HasValue && expectedDistMOverride.Value > 1e-9)
+                expectedDistM = expectedDistMOverride.Value;
+            else if (!TryGetFacePairNormalAxisPositionDistanceM(outerFirst, secFace, out expectedDistM))
                 return;
 
             double oArea = GetFaceAreaMm2(outerFirst);
@@ -441,6 +467,8 @@ namespace tools
                 SecondaryLevel = ResolveSecondaryTopologyLevel(secondaryLevel, secFace, secondaryFaces),
                 OuterFirstAreaMm2 = oArea,
                 SecondaryAreaMm2 = sArea,
+                FirstFaceNormalLabel = FormatFaceVisualDetailLabel(node, outerFirst),
+                SecondaryNormalLabel = FormatFaceVisualDetailLabel(node, secFace),
                 ExpectedDistMm = expectedDistM * 1000.0,
                 Parallel = ArePlanesParallelWithinTolerance(outerFirst, secFace, ParallelPlaneToleranceDeg)
             };
@@ -690,6 +718,8 @@ namespace tools
                     SecondaryLevel = p.SecondaryLevel,
                     OuterFirstAreaMm2 = p.OuterFirstAreaMm2,
                     SecondaryAreaMm2 = p.SecondaryAreaMm2,
+                    FirstFaceNormalLabel = p.FirstFaceNormalLabel,
+                    SecondaryNormalLabel = p.SecondaryNormalLabel,
                     ExpectedDistMm = p.ExpectedDistMm,
                     Parallel = p.Parallel
                 };
@@ -918,8 +948,12 @@ namespace tools
                         g.DrawString(label, labelFont, dimPen.Brush, mid.X, mid.Y);
                         g.DrawString(distLabel, labelFont, dimPen.Brush,
                             labelMid.X - distSize.Width * 0.5f, labelMid.Y + 4f);
-                        g.DrawString(p.FirstFaceRole, labelFont, firstBrush, a.X + 8, a.Y - 14);
-                        g.DrawString(p.SecondaryLevel, labelFont, secBrush, b.X - 8, b.Y - 14,
+                        g.DrawString(
+                            FormatFirstSecondaryVisualFaceColumnLabel(p.OuterFirstAreaMm2, p.FirstFaceNormalLabel),
+                            labelFont, firstBrush, a.X + 8, a.Y - 14);
+                        g.DrawString(
+                            FormatFirstSecondaryVisualFaceColumnLabel(p.SecondaryAreaMm2, p.SecondaryNormalLabel),
+                            labelFont, secBrush, b.X - 8, b.Y - 14,
                             new StringFormat { Alignment = StringAlignment.Far });
                     }
                 }
@@ -973,9 +1007,9 @@ namespace tools
                 sb.AppendLine(
                     $"<text x=\"{labelMid.X:F1}\" y=\"{labelMid.Y + 14:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"11\" font-weight=\"600\" fill=\"#dc2626\">{EscapeSvgText(distLabel)}</text>");
                 sb.AppendLine(
-                    $"<text x=\"{a.X + 8:F1}\" y=\"{a.Y - 8:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"10\" fill=\"#2563eb\">{EscapeSvgText(p.FirstFaceRole)}</text>");
+                    $"<text x=\"{a.X + 8:F1}\" y=\"{a.Y - 8:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"10\" fill=\"#2563eb\">{EscapeSvgText(FormatFirstSecondaryVisualFaceColumnLabel(p.OuterFirstAreaMm2, p.FirstFaceNormalLabel))}</text>");
                 sb.AppendLine(
-                    $"<text x=\"{b.X - 8:F1}\" y=\"{b.Y - 8:F1}\" text-anchor=\"end\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"10\" fill=\"#ea580c\">{EscapeSvgText(p.SecondaryLevel)}</text>");
+                    $"<text x=\"{b.X - 8:F1}\" y=\"{b.Y - 8:F1}\" text-anchor=\"end\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"10\" fill=\"#ea580c\">{EscapeSvgText(FormatFirstSecondaryVisualFaceColumnLabel(p.SecondaryAreaMm2, p.SecondaryNormalLabel))}</text>");
             }
 
             sb.AppendLine("</svg>");
@@ -1040,7 +1074,9 @@ namespace tools
                         }
 
                         g.DrawString(label, labelFont, dimPen.Brush, mid.X, mid.Y);
-                        g.DrawString(p.EdgeCtx, labelFont, titleBrush, a.X + 6, a.Y - 14);
+                        g.DrawString(
+                            $"{p.EdgeCtx} · {FormatFirstSecondaryVisualFaceColumnLabel(p.FaceAAreaMm2, p.FaceANormalLabel)}",
+                            labelFont, titleBrush, a.X + 6, a.Y - 14);
                     }
                 }
             }
@@ -1093,7 +1129,7 @@ namespace tools
                 sb.AppendLine(
                     $"<text x=\"{mx:F1}\" y=\"{my:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"11\" fill=\"#c05621\">{EscapeSvgText($"{p.DistMm:F1} mm")}</text>");
                 sb.AppendLine(
-                    $"<text x=\"{a.X + 6:F1}\" y=\"{a.Y - 8:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"10\" fill=\"#1a202c\">{EscapeSvgText(p.EdgeCtx)}</text>");
+                    $"<text x=\"{a.X + 6:F1}\" y=\"{a.Y - 8:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"10\" fill=\"#1a202c\">{EscapeSvgText($"{p.EdgeCtx} · {FormatFirstSecondaryVisualFaceColumnLabel(p.FaceAAreaMm2, p.FaceANormalLabel)}")}</text>");
             }
 
             sb.AppendLine("</svg>");

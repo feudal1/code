@@ -132,7 +132,7 @@ static bool FeatureDefinesOneBendData(Feature feat)
             if (Math.Abs(angDeg - 90.0) <= BendAngleNear90DegTolDeg)
             {
                 Console.WriteLine(
-                    $"折弯「{bendFeat.Name}」角度≈90°（{angDeg:F1}°，容差±{BendAngleNear90DegTolDeg:F0}°）：本折弯内弧二级面不标；外圆柱一级—另一侧二级面边—边（BREP 面距，优先图边共用外一级）；节点间外圆柱非连接一级面边—边；不使用内弧中心标注");
+                    $"折弯「{bendFeat.Name}」角度≈90°（{angDeg:F1}°，容差±{BendAngleNear90DegTolDeg:F0}°）：本折弯内弧二级面不标；外圆柱一级—另一侧二级面边—边（法向位置面距，优先图边共用外一级）；节点间外圆柱非连接一级面边—边；不使用内弧中心标注");
                 return;
             }
 
@@ -490,7 +490,16 @@ static bool FeatureDefinesOneBendData(Feature feat)
 
         static double GetFaceAreaMm2(Face face) => face == null ? 0 : face.GetArea() * 1000000;
 
-        /// <summary>同节点内：外一级面积+二级面积配对去重（对称双外一级同面积只标一次；2501↔147 与 8986↔147 不同键）。</summary>
+        static string FormatFaceAreaWithNormalAxisLabel(BendNode? node, Face? face)
+        {
+            if (face == null)
+                return "?";
+            double area = GetFaceAreaMm2(face);
+            string detail = FormatFaceVisualDetailLabel(node, face);
+            return detail.Length > 0 ? $"{area:F0}({detail})" : $"{area:F0}";
+        }
+
+        /// <summary>同节点内：外一级与二级面积摘要（仅调试/可视化索引）。</summary>
         static string GetNodeInternalFirstSecondaryAttemptKey(Face outerFirst, Face secFace)
         {
             double o = GetFaceAreaMm2(outerFirst);
@@ -653,6 +662,7 @@ static bool FeatureDefinesOneBendData(Feature feat)
             GetOrCreateInterNodeUsedFacesForNode(byNode, nodeIndex).Add(face);
             string edgeCtx = FormatGraphEdgeContext(nodes, edge);
             double areaMm2 = face.GetArea() * 1000000;
+            string normalLabel = FormatFaceNormalAxisPositionLabel(face);
             reservations.Add(new BendDimInterNodeFaceReservation
             {
                 NodeIndex = nodeIndex,
@@ -660,10 +670,12 @@ static bool FeatureDefinesOneBendData(Feature feat)
                 PartnerNodeIndex = partnerNodeIndex,
                 EdgeCtx = edgeCtx,
                 DistM = distM,
-                AreaMm2 = areaMm2
+                AreaMm2 = areaMm2,
+                NormalLabel = normalLabel
             });
+            string normalPart = string.IsNullOrEmpty(normalLabel) ? "" : $" · 法向 {normalLabel}";
             Console.WriteLine(
-                $"[benddim 节点间占用] {FormatBendNodeContext(nodes[nodeIndex], nodeIndex)} · 外一级面 {areaMm2:F2} mm² · 节点间 {edgeCtx} · 面距 {distM * 1000:F2} mm · 对面 {FormatBendNodeContext(nodes[partnerNodeIndex], partnerNodeIndex)}");
+                $"[benddim 节点间占用] {FormatBendNodeContext(nodes[nodeIndex], nodeIndex)} · 外一级面 {areaMm2:F2} mm²{normalPart} · 节点间 {edgeCtx} · 面距 {distM * 1000:F2} mm · 对面 {FormatBendNodeContext(nodes[partnerNodeIndex], partnerNodeIndex)}");
         }
 
         static bool IsOuterFirstFaceUsedInInterNodeOnBend(
@@ -681,6 +693,21 @@ static bool FeatureDefinesOneBendData(Feature feat)
             return FacesAreGeometricallySamePlane(reserved, candidate);
         }
 
+        static bool FaceMatchesInterNodeReservationFace(
+            BendDimInterNodeFaceReservation res,
+            Face? candidate)
+        {
+            if (candidate == null)
+                return false;
+            if (IsSameOuterFirstFaceForInterNodeReservation(res.Face, candidate))
+                return true;
+            if (string.IsNullOrEmpty(res.NormalLabel))
+                return false;
+            string candidateLabel = FormatFaceNormalAxisPositionLabel(candidate);
+            return !string.IsNullOrEmpty(candidateLabel) &&
+                   string.Equals(candidateLabel, res.NormalLabel, StringComparison.Ordinal);
+        }
+
         static bool TryGetInterNodeReservationForFace(
             List<BendDimInterNodeFaceReservation> reservations,
             int nodeIndex,
@@ -691,7 +718,7 @@ static bool FeatureDefinesOneBendData(Feature feat)
             {
                 if (res.NodeIndex != nodeIndex)
                     continue;
-                if (!IsSameOuterFirstFaceForInterNodeReservation(res.Face, face))
+                if (!FaceMatchesInterNodeReservationFace(res, face))
                     continue;
                 reservation = res;
                 return true;
@@ -709,7 +736,7 @@ static bool FeatureDefinesOneBendData(Feature feat)
             reservations != null &&
             TryGetInterNodeReservationForFace(reservations, nodeIndex, face, out _);
 
-        /// <summary>节点间已标外一级：本节点内一级—二级面距≤节点间面距则跳过，更大则保留。</summary>
+        /// <summary>节点间已标外一级（按 Face 或法向位置标签）：本节点内一级—二级面距≤节点间面距则跳过，更大则保留。</summary>
         static bool ShouldSkipNodeInternalShorterThanInterNodeReservation(
             int nodeIndex,
             Face? face,
@@ -726,6 +753,19 @@ static bool FeatureDefinesOneBendData(Feature feat)
 
             double slack = GetDimensionMatchSlackM(Math.Max(res.DistM, candidateDistM));
             return candidateDistM <= res.DistM + slack;
+        }
+
+        static string? DescribeInterNodeReservationSkipReason(
+            int nodeIndex,
+            Face face,
+            double candidateDistM,
+            List<BendDimInterNodeFaceReservation>? reservations)
+        {
+            if (!TryGetInterNodeReservationForFace(reservations ?? new List<BendDimInterNodeFaceReservation>(), nodeIndex, face, out var res))
+                return null;
+            string label = FormatFaceNormalAxisPositionLabel(face);
+            string normalPart = string.IsNullOrEmpty(label) ? "" : $"法向 {label} · ";
+            return $"{normalPart}节点间面距 {res.DistM * 1000:F2} mm ≥ 候选 {candidateDistM * 1000:F2} mm（{res.EdgeCtx}）";
         }
 
         static bool TryGetInterNodeReservationDistM(
@@ -769,14 +809,17 @@ static bool FeatureDefinesOneBendData(Feature feat)
                 return;
             }
 
-            Console.WriteLine($"[benddim 节点间占用] 汇总（共 {reservations.Count} 条，按折弯节点分组；本节点内一级—二级面距≤节点间面距则跳过）：");
+            Console.WriteLine($"[benddim 节点间占用] 汇总（共 {reservations.Count} 条，按折弯节点分组；法向一致且一级—二级面距≤节点间面距则跳过）：");
             foreach (var g in reservations.GroupBy(r => r.NodeIndex).OrderBy(x => x.Key))
             {
                 var node = nodes[g.Key];
                 Console.WriteLine($"  {FormatBendNodeContext(node, g.Key)}：");
                 foreach (var r in g)
+                {
+                    string normalPart = string.IsNullOrEmpty(r.NormalLabel) ? "" : $" · {r.NormalLabel}";
                     Console.WriteLine(
-                        $"    外一级 {r.AreaMm2:F2} mm² ← {r.EdgeCtx}，面距 {r.DistM * 1000:F2} mm，对面 #{r.PartnerNodeIndex} {nodes[r.PartnerNodeIndex].BendFeature?.Name ?? "?"}");
+                        $"    外一级 {r.AreaMm2:F2} mm²{normalPart} ← {r.EdgeCtx}，面距 {r.DistM * 1000:F2} mm，对面 #{r.PartnerNodeIndex} {nodes[r.PartnerNodeIndex].BendFeature?.Name ?? "?"}");
+                }
             }
         }
 static double AcuteAngleBetweenPlanesDegrees(double[] n1, double[] n2)

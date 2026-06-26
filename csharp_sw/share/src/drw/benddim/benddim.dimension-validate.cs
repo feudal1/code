@@ -105,7 +105,7 @@ namespace tools
                 Console.WriteLine(
                     $"[benddim 已建尺寸] {context} · {measureStr} · 文字「{textJoined}」{typeStr}{nameStr}{placeStr}");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Console.WriteLine($"[benddim 已建尺寸] {context} · 读取尺寸内容失败: {ex.Message}");
             }
@@ -157,6 +157,16 @@ namespace tools
             else if (referenceM < 0.05)
                 slack = Math.Max(slack, BendDimMeasureMaxDeviationSmallFloorM);
             return slack;
+        }
+
+        /// <summary>SelectByRay 建尺：实测须与法向位置面距一致，容差 0.0001 mm（勿用相对容差）。</summary>
+        static double GetSelectByRayFaceDistanceSlackM() => BendDimMeasureMaxDeviationM;
+
+        static bool IsSelectByRayFaceDistanceMatch(double measuredM, double expectedM)
+        {
+            if (expectedM <= 1e-6 || double.IsNaN(measuredM) || measuredM <= 0)
+                return true;
+            return Math.Abs(measuredM - expectedM) <= GetSelectByRayFaceDistanceSlackM();
         }
 
         static bool IsDistanceNearExpectedM(double dM, double expectedM) =>
@@ -303,10 +313,14 @@ namespace tools
             if (faceDistM <= 1e-6 || double.IsNaN(separationM) || separationM <= 0)
                 return true;
 
-            double slack = GetDimensionMatchSlackM(faceDistM);
             if (interNodePair)
-                slack = Math.Max(slack, 0.002);
+            {
+                double d3 = Distance3D(pointA, pointB);
+                separationM = d3;
+                return IsSelectByRayFaceDistanceMatch(d3, faceDistM);
+            }
 
+            double slack = GetDimensionMatchSlackM(faceDistM);
             if (Math.Abs(separationM - faceDistM) <= slack)
                 return true;
 
@@ -331,95 +345,27 @@ namespace tools
                 return true;
             }
 
-            // 节点间外一级：顶点 3D 跨距与 FaceToFaceDistanceInterNode 常差 0.02 mm，投影分量可能误为板厚
-            if (interNodePair)
-            {
-                double d3 = Distance3D(pointA, pointB);
-                if (Math.Abs(d3 - faceDistM) <= slack)
-                {
-                    separationM = d3;
-                    return true;
-                }
-            }
-
             return false;
         }
 
-        /// <summary>约 90° 非平行一级—二级：BREP 面距不参与标注硬校验（棱线距/实测为准）。</summary>
+        /// <summary>约 90° 非平行一级—二级：无法向位置面距时不参与硬校验。</summary>
         static double GetNodeInternalBrepGateDistM(Face outerFirst, Face secFace, double brepCandDistM)
         {
-            if (brepCandDistM <= 1e-6)
-                return 0;
-            if (!ArePlanesParallelWithinTolerance(outerFirst, secFace, ParallelPlaneToleranceDeg))
-                return 0;
-            return brepCandDistM;
+            if (TryGetFacePairNormalAxisPositionDistanceM(outerFirst, secFace, out var d))
+                return d;
+            return 0;
         }
 
-        /// <summary>
-        /// 节点内一级—二级标注期望距：平行面时法向距≈内一级面距(如 37 mm)，顶点跨距≈外一级(如 40 mm)，取外一级侧。
-        /// </summary>
+        /// <summary>节点内一级—二级标注期望距：同轴平行面用法向位置坐标差。</summary>
         static double GetNodeInternalAnnotationDistM(
             Face outerFirst,
             Face secFace,
             double brepCandDistM,
             double[]? axis)
         {
-            if (outerFirst == null || secFace == null)
-                return 0;
-            if (!ArePlanesParallelWithinTolerance(outerFirst, secFace, ParallelPlaneToleranceDeg))
-                return brepCandDistM;
-
-            GetParallelPlaneDistanceBreakdownM(
-                outerFirst, secFace, axis,
-                out var dPerp, out var dAlong, out var dInPlane, out var dMinVtx, out var dPick, out _, out _);
-
-            double pick = brepCandDistM > 1e-6 ? brepCandDistM : dPick;
-            if (ShouldPreferPairNormalOverObliqueVertexSpan(
-                    outerFirst, secFace, dPerp, dMinVtx, dAlong, dInPlane, out var dOnNormal) &&
-                !double.IsNaN(dOnNormal) &&
-                dOnNormal >= _crossBendStepMinDistM)
-                return dOnNormal;
-
-            if (dMinVtx > 1e-6 && dPerp > 1e-6 &&
-                dMinVtx > dPerp + 0.005 &&
-                IsStepBandDistanceM(dMinVtx))
-                return dMinVtx;
-
-            return GetNodeInternalBrepGateDistM(outerFirst, secFace, pick);
-        }
-
-        static bool BendDimTrustAnchorOverUnreliableBrepFaceDistance(
-            double brepDistM,
-            double anchorSepM,
-            double measuredM)
-        {
-            if (brepDistM <= 1e-5 || anchorSepM <= 1e-5)
-                return false;
-            if (!IsStepBandDistanceM(anchorSepM))
-                return false;
-            if (!IsDimensionValuePlausible(measuredM, anchorSepM, out _))
-                return false;
-            double slack = GetDimensionMatchSlackM(Math.Max(brepDistM, anchorSepM));
-            return Math.Abs(brepDistM - anchorSepM) > slack;
-        }
-
-        /// <summary>BREP Pick 离谱但实测处于台阶带：信任 SW 实测（如约 50 mm 台阶）。</summary>
-        static bool BendDimTrustMeasuredStepOverUnreliableBrep(
-            double brepDistM,
-            double measuredM,
-            double anchorSepM = 0)
-        {
-            if (brepDistM <= 1e-5 || !IsStepBandDistanceM(measuredM))
-                return false;
-
-            // 锚点/棱中点与 BREP 一致但 SW 实测离谱：勿信实测（边—边误选长棱可标出 ~1570 mm）
-            if (anchorSepM > 1e-5 &&
-                IsDimensionValuePlausible(anchorSepM, brepDistM, out _) &&
-                !IsDimensionValuePlausible(measuredM, anchorSepM, out _))
-                return false;
-
-            double slack = GetDimensionMatchSlackM(Math.Max(brepDistM, measuredM));
-            return Math.Abs(brepDistM - measuredM) > slack;
+            if (TryGetFacePairNormalAxisPositionDistanceM(outerFirst, secFace, out var d))
+                return d;
+            return 0;
         }
 
         static int GetMeasureValueBucket(double measuredM) =>
@@ -480,33 +426,38 @@ namespace tools
             return _interNodePlacedFacePairKeys.Contains(key);
         }
 
-        static string GetSortedAreaPairKeyMm2(double areaAMm2, double areaBMm2)
+        /// <summary>节点内：两平面主法向位置标签对（排序后）+ 节点索引；无法解析法向位置时不参与去重。</summary>
+        static string? TryGetNodeInternalNormalPositionPairKey(int nodeIndex, Face faceA, Face faceB)
         {
-            if (areaAMm2 > areaBMm2)
-                (areaAMm2, areaBMm2) = (areaBMm2, areaAMm2);
-            return $"{areaAMm2:F2}|{areaBMm2:F2}";
+            if (nodeIndex < 0 || faceA == null || faceB == null)
+                return null;
+            string la = FormatFaceNormalAxisPositionLabel(faceA);
+            string lb = FormatFaceNormalAxisPositionLabel(faceB);
+            if (string.IsNullOrEmpty(la) || string.IsNullOrEmpty(lb))
+                return null;
+            if (string.Compare(la, lb, StringComparison.Ordinal) > 0)
+                (la, lb) = (lb, la);
+            return $"{nodeIndex}|{la}|{lb}";
         }
 
-        /// <summary>节点内草图线—线面积对去重：须含折弯节点索引，图边共用外一级（如 129↔9）各节点各标一次。</summary>
-        static string GetNodeInternalLineLineAreaPairKey(int nodeIndex, Face faceA, Face faceB) =>
-            $"{nodeIndex}|{GetSortedAreaPairKeyMm2(GetFaceAreaMm2(faceA), GetFaceAreaMm2(faceB))}";
-
-        static bool IsNodeInternalLineLineAreaPairPlaced(int nodeIndex, Face faceA, Face faceB)
+        static bool IsNodeInternalNormalPositionPairPlaced(int nodeIndex, Face faceA, Face faceB)
         {
-            if (_placedNodeInternalLineLineAreaPairKeys == null)
-                return false;
-            return _placedNodeInternalLineLineAreaPairKeys.Contains(
-                GetNodeInternalLineLineAreaPairKey(nodeIndex, faceA, faceB));
+            string? key = TryGetNodeInternalNormalPositionPairKey(nodeIndex, faceA, faceB);
+            return key != null &&
+                   _placedNodeInternalNormalPositionPairKeys != null &&
+                   _placedNodeInternalNormalPositionPairKeys.Contains(key);
         }
 
-        static void RecordNodeInternalLineLineAreaPair(int nodeIndex, Face faceA, Face faceB)
+        static void RecordNodeInternalNormalPositionPair(int nodeIndex, Face faceA, Face faceB)
         {
-            _placedNodeInternalLineLineAreaPairKeys ??= new HashSet<string>();
-            _placedNodeInternalLineLineAreaPairKeys.Add(
-                GetNodeInternalLineLineAreaPairKey(nodeIndex, faceA, faceB));
+            string? key = TryGetNodeInternalNormalPositionPairKey(nodeIndex, faceA, faceB);
+            if (key == null)
+                return;
+            _placedNodeInternalNormalPositionPairKeys ??= new HashSet<string>();
+            _placedNodeInternalNormalPositionPairKeys.Add(key);
         }
 
-        /// <summary>节点内草图线—线：勿重复节点间已标面距/面积对。</summary>
+        /// <summary>节点内草图线—线：同法向位置对已标，或法向与节点间占用一致且面距≤节点间面距则跳过。</summary>
         static bool ShouldSkipNodeInternalSketchLineLineDimension(
             Face outerFirstFace,
             Face secondaryFace,
@@ -514,20 +465,17 @@ namespace tools
             BendDimNodeInternalLineLineContext? ctx)
         {
             int nodeIndex = ctx?.NodeIndex ?? -1;
-            if (IsNodeInternalLineLineAreaPairPlaced(nodeIndex, outerFirstFace, secondaryFace))
+            if (IsNodeInternalNormalPositionPairPlaced(nodeIndex, outerFirstFace, secondaryFace))
                 return true;
 
-            if (IsFacePairUsedInInterNodeMeasure(outerFirstFace, secondaryFace))
-                return true;
-
-            if (lineSepM > 1e-9 && TertiaryMatchesInterNodeAttempt(outerFirstFace, secondaryFace, lineSepM))
-                return true;
-
-            if (ctx == null || lineSepM <= 1e-9)
+            if (ctx == null)
                 return false;
 
+            double faceDist = !double.IsNaN(ctx.ExpectedFaceDistM) && ctx.ExpectedFaceDistM > 1e-6
+                ? ctx.ExpectedFaceDistM
+                : lineSepM;
             return ShouldSkipNodeInternalShorterThanInterNodeReservation(
-                ctx.NodeIndex, outerFirstFace, lineSepM,
+                nodeIndex, outerFirstFace, faceDist,
                 ctx.InterNodeUsedOuterFirstByNode, ctx.InterNodeFaceReservations);
         }
 
@@ -580,13 +528,18 @@ namespace tools
             Console.WriteLine("[benddim] 警告: 误建尺寸未能撤销/删除，请手动删除图纸上残留尺寸");
             return false;
         }
-        /// <summary>节点间 SelectByRay/棱中点直接建尺：无可靠期望面距时跳过校验；边—边可见、草图线—线仍须校验实测。</summary>
+        /// <summary>节点间 SelectByRay/棱中点直接建尺：实测须与 BREP 面距一致（0.0001 mm）；边—边可见、草图线—线走各自校验。</summary>
         static bool BendDimIsInterNodeDirectPlaceLogTag(string logTag) =>
             !string.IsNullOrEmpty(logTag) &&
             logTag.StartsWith("节点间·", StringComparison.Ordinal) &&
             logTag.IndexOf("边—边", StringComparison.Ordinal) < 0 &&
             logTag.IndexOf("可见", StringComparison.Ordinal) < 0 &&
             logTag.IndexOf("线—线", StringComparison.Ordinal) < 0;
+
+        /// <summary>凡 SelectByRay 建尺：实测须与传入的 BREP 期望面距一致（0.0001 mm），勿用棱线距/锚点距放宽。</summary>
+        static bool BendDimIsSelectByRayStrictFaceDistanceLogTag(string logTag) =>
+            !string.IsNullOrEmpty(logTag) &&
+            logTag.IndexOf("SelectByRay", StringComparison.Ordinal) >= 0;
 
         /// <summary>节点内/约90°节点间草图线—线：只校验 SW 实测与两棱线距一致，不算法向面距期望。</summary>
         static bool BendDimIsNodeInternalLineLineLogTag(string logTag) =>
@@ -699,14 +652,15 @@ namespace tools
                 return false;
             }
 
-            if (BendDimIsInterNodeDirectPlaceLogTag(logTag))
+            if (BendDimIsSelectByRayStrictFaceDistanceLogTag(logTag))
             {
                 if (expectedDistM > 1e-5 &&
-                    TryGetDisplayDimensionSystemValueM(added, out var interMeasuredM) &&
-                    !IsDimensionValuePlausible(interMeasuredM, expectedDistM, out var whyInter))
+                    TryGetDisplayDimensionSystemValueM(added, out var rayMeasuredM) &&
+                    !IsSelectByRayFaceDistanceMatch(rayMeasuredM, expectedDistM))
                 {
                     bool reverted = TryRevertErroneousDimension(drawingDoc, added);
-                    failReason = $"测量{interMeasuredM * 1000:F1}mm与两面距{expectedDistM * 1000:F1}mm不符({whyInter})";
+                    failReason =
+                        $"测量{rayMeasuredM * 1000:F1}mm与两面距{expectedDistM * 1000:F1}mm不符(限{GetSelectByRayFaceDistanceSlackM() * 1000:F1}mm)";
                     Console.WriteLine(
                         $"[benddim {logTag}] 已丢弃: {failReason}" +
                         (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
@@ -714,14 +668,27 @@ namespace tools
                 }
 
                 if (registerUniqueMeasure &&
-                    TryGetDisplayDimensionSystemValueM(added, out var interMeasuredM2) &&
-                    !TryRegisterUniqueMeasureForContext(interMeasuredM2, out failReason))
+                    TryGetDisplayDimensionSystemValueM(added, out var rayMeasuredM2))
                 {
-                    bool reverted = TryRevertErroneousDimension(drawingDoc, added);
-                    Console.WriteLine(
-                        $"[benddim {logTag}] 已丢弃: {failReason}" +
-                        (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
-                    return false;
+                    if (BendDimIsInterNodeDirectPlaceLogTag(logTag))
+                    {
+                        if (!TryRegisterUniqueMeasureForContext(rayMeasuredM2, out failReason))
+                        {
+                            bool reverted = TryRevertErroneousDimension(drawingDoc, added);
+                            Console.WriteLine(
+                                $"[benddim {logTag}] 已丢弃: {failReason}" +
+                                (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
+                            return false;
+                        }
+                    }
+                    else if (!TryRegisterUniqueMeasureValue(rayMeasuredM2, out failReason))
+                    {
+                        bool reverted = TryRevertErroneousDimension(drawingDoc, added);
+                        Console.WriteLine(
+                            $"[benddim {logTag}] 已丢弃: {failReason}" +
+                            (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
+                        return false;
+                    }
                 }
 
                 LogCreatedDisplayDimension(added, logTag, leaderSheetX, leaderSheetY);
@@ -774,16 +741,7 @@ namespace tools
                 bool okAnchor = anchorSeparationM <= 1e-5 ||
                                 IsDimensionValuePlausible(measuredM, anchorSeparationM, out _);
 
-                // 有明确期望面距时，必须匹配期望；勿因锚点距与测量同为板厚 1.8mm 而误保留
-                if (expectedDistM > 1e-5 && !okExpected &&
-                    (BendDimTrustAnchorOverUnreliableBrepFaceDistance(expectedDistM, anchorSeparationM, measuredM) ||
-                     BendDimTrustMeasuredStepOverUnreliableBrep(expectedDistM, measuredM, anchorSeparationM)))
-                {
-                    okExpected = true;
-                    Console.WriteLine(
-                        $"[benddim {logTag}] BREP面距{expectedDistM * 1000:F1}mm与实测{measuredM * 1000:F1}mm分歧，采用实测");
-                }
-
+                // 有明确期望面距时，必须匹配期望
                 if (expectedDistM > 1e-5 && !okExpected)
                 {
                     bool reverted = TryRevertErroneousDimension(drawingDoc, added);

@@ -482,7 +482,7 @@ namespace tools
                 swModel.SketchManager.InsertSketch(false);
                 return drawnCount > 0;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failReason = ex.Message;
                 return false;
@@ -690,7 +690,7 @@ namespace tools
                 dimensionOk = true;
                 return true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failReason = ex.Message;
                 return false;
@@ -856,7 +856,7 @@ namespace tools
                 dimensionOk = true;
                 return true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failReason = ex.Message;
                 return false;
@@ -1065,7 +1065,7 @@ namespace tools
 
                 return true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failReason = ex.Message;
                 return false;
@@ -1181,7 +1181,7 @@ namespace tools
 
                 return true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failReason = ex.Message;
                 return false;
@@ -1456,7 +1456,9 @@ namespace tools
             failReason = "";
             bool interNodeDirect = BendDimIsInterNodeDirectPlaceLogTag(logTag);
             var rankedPairs = new List<(Edge ea, Edge eb, double midSep, double sepErr)>();
-            double slack = expectedDistM > 1e-6 ? GetDimensionMatchSlackM(expectedDistM) : BendDimMeasureMaxDeviationM;
+            double slack = expectedDistM > 1e-6
+                ? (interNodeDirect ? GetSelectByRayFaceDistanceSlackM() : GetDimensionMatchSlackM(expectedDistM))
+                : BendDimMeasureMaxDeviationM;
 
             foreach (var ea in edgeCandidatesA)
             {
@@ -1474,7 +1476,9 @@ namespace tools
                             continue;
                     }
 
-                    double sepErr = interNodeDirect ? 0 : Math.Abs(midSep - expectedDistM);
+                    double sepErr = Math.Abs(midSep - expectedDistM);
+                    if (interNodeDirect && expectedDistM > 1e-6 && sepErr > slack)
+                        continue;
                     rankedPairs.Add((ea, eb, midSep, sepErr));
                 }
             }
@@ -1616,10 +1620,7 @@ namespace tools
             if (orderedA.Count == 0 || orderedB.Count == 0)
                 return false;
 
-            double slack = expectedDistM > 1e-6 ? GetDimensionMatchSlackM(expectedDistM) : BendDimMeasureMaxDeviationM;
-            double pairSlack = expectedDistM >= InterNodeLargeVtxSpanMinM
-                ? Math.Max(slack, 0.015)
-                : slack;
+            double slack = GetSelectByRayFaceDistanceSlackM();
             double bestErr = double.MaxValue;
             Edge? bestEa = null;
             Edge? bestEb = null;
@@ -1654,7 +1655,7 @@ namespace tools
                     }
 
                     double err = Math.Abs(sepM - expectedDistM);
-                    if (err > pairSlack)
+                    if (err > slack)
                         continue;
                     if (err < bestErr)
                     {
@@ -1763,7 +1764,7 @@ namespace tools
                     $"  [{logTag}] 已用⊥棱中点SelectByRay两点（面距≈{expectedDistM * 1000:F1}mm，棱中点距≈{anchorSep * 1000:F1}mm）");
                 return true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failReason = ex.Message;
                 return false;
@@ -2069,6 +2070,7 @@ namespace tools
             BendDimNodeInternalLineLineContext? nodeInternalCtx = null)
         {
             failReason = "";
+            BendDimThrowIfCancelRequested("草图线—线");
             if (bendAxis == null)
             {
                 failReason = "无折弯轴";
@@ -2078,11 +2080,29 @@ namespace tools
             var outerFirst = nodeInternalCtx?.OuterFirstFace ?? faceA;
             int nodeIndex = nodeInternalCtx?.NodeIndex ?? -1;
             if (nodeInternalCtx != null &&
-                (IsNodeInternalLineLineAreaPairPlaced(nodeIndex, outerFirst, faceB) ||
-                 IsFacePairUsedInInterNodeMeasure(outerFirst, faceB)))
+                IsNodeInternalNormalPositionPairPlaced(nodeIndex, outerFirst, faceB))
             {
-                failReason = "与节点间已标面距/面积对重复";
+                failReason = "同法向位置面对本节点已标注";
                 return false;
+            }
+
+            if (nodeInternalCtx != null)
+            {
+                double gateDist = !double.IsNaN(nodeInternalCtx.ExpectedFaceDistM) &&
+                                  nodeInternalCtx.ExpectedFaceDistM > 1e-6
+                    ? nodeInternalCtx.ExpectedFaceDistM
+                    : 0;
+                if (gateDist > 1e-6 &&
+                    ShouldSkipNodeInternalShorterThanInterNodeReservation(
+                        nodeIndex, outerFirst, gateDist,
+                        nodeInternalCtx.InterNodeUsedOuterFirstByNode,
+                        nodeInternalCtx.InterNodeFaceReservations))
+                {
+                    failReason = DescribeInterNodeReservationSkipReason(
+                        nodeIndex, outerFirst, gateDist, nodeInternalCtx.InterNodeFaceReservations)
+                        ?? "节点间占用面距内";
+                    return false;
+                }
             }
 
             var linesA = CollectFaceLineEdgesForPairing(
@@ -2141,9 +2161,8 @@ namespace tools
                     Console.WriteLine($"  [线—线] 画棱入草图失败：{drawFail}");
                 failReason = pairs.Count == 0 &&
                              nodeInternalCtx != null &&
-                             (IsNodeInternalLineLineAreaPairPlaced(nodeIndex, outerFirst, faceB) ||
-                              IsFacePairUsedInInterNodeMeasure(outerFirst, faceB))
-                    ? "与节点间已标面距/面积对重复"
+                             IsNodeInternalNormalPositionPairPlaced(nodeIndex, outerFirst, faceB)
+                    ? "同法向位置面对本节点已标注"
                     : "两面无平行棱对可标线—线";
                 return false;
             }
@@ -2164,7 +2183,7 @@ namespace tools
                         ref textStaggerM, out var attemptFail, logTag: logTag,
                         registerUniqueMeasure: !skipGlobalMeasureDedup, bendAxis: bendAxis))
                 {
-                    RecordNodeInternalLineLineAreaPair(nodeIndex, outerFirst, faceB);
+                    RecordNodeInternalNormalPositionPair(nodeIndex, outerFirst, faceB);
                     LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB, pickA, pickB, lineSepM);
                     Console.WriteLine(
                         $"  [{logTag}] 草图线—线（A L={pickA.LenM * 1000:F1}mm ↔ B L={pickB.LenM * 1000:F1}mm · 两线距≈{lineSepM * 1000:F1}mm）");
@@ -2176,9 +2195,10 @@ namespace tools
                     TryAddExplicitEdgeLineLineDimension(
                         swApp, swModel, view, faceA, pickA.Edge, faceB, pickB.Edge, lineSepM,
                         ref textStaggerM, out edgeRayFail, logTag,
-                        skipGlobalMeasureDedup: skipGlobalMeasureDedup, bendAxis: bendAxis))
+                        skipGlobalMeasureDedup: skipGlobalMeasureDedup, bendAxis: bendAxis,
+                        nodeIndex: nodeInternalCtx?.NodeIndex ?? -1))
                 {
-                    RecordNodeInternalLineLineAreaPair(nodeIndex, outerFirst, faceB);
+                    RecordNodeInternalNormalPositionPair(nodeIndex, outerFirst, faceB);
                     LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB, pickA, pickB, lineSepM);
                     return true;
                 }
@@ -2189,15 +2209,8 @@ namespace tools
             }
 
             string? rayFail = null;
+            // SelectByRay 回退始终用 BREP 面距校验（0.1 mm）；勿把首个平行棱线距（如 536 mm）当作期望
             double rayExpectedM = expectedFaceDistM;
-            if (nodeInternalCtx != null && pairs.Count > 0 && !double.IsNaN(expectedFaceDistM) &&
-                expectedFaceDistM > 1e-6)
-            {
-                double bestSep = pairs[0].sep;
-                double slack = GetNodeInternalSpanStepLineMatchSlackM(expectedFaceDistM, bestSep);
-                if (Math.Abs(bestSep - expectedFaceDistM) > slack)
-                    rayExpectedM = bestSep;
-            }
 
             if (nodeInternalCtx != null && bendAxis != null &&
                 !double.IsNaN(rayExpectedM) && rayExpectedM > 1e-6 &&
@@ -2205,7 +2218,7 @@ namespace tools
                     swApp, swModel, view, faceA, faceB, linesA, linesB, rayExpectedM, bendAxis,
                     ref textStaggerM, out rayFail, skipGlobalMeasureDedup, logTag))
             {
-                RecordNodeInternalLineLineAreaPair(nodeIndex, outerFirst, faceB);
+                RecordNodeInternalNormalPositionPair(nodeIndex, outerFirst, faceB);
                 Console.WriteLine(
                     $"  [{logTag}] 草图线—线失败后已用 SelectByRay（面距≈{rayExpectedM * 1000:F1}mm）");
                 return true;
@@ -2424,7 +2437,7 @@ namespace tools
                 swModel.ClearSelection2(true);
                 return true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failReason = ex.Message;
                 return false;
@@ -2501,7 +2514,7 @@ namespace tools
                 swModel.ClearSelection2(true);
                 return ok;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failReason = ex.Message;
                 return false;
@@ -2588,19 +2601,7 @@ namespace tools
 
             Edge visEdge2 = null;
             Edge modelEdge2Fallback = null;
-            foreach (var e2 in edgeCandidates2)
-            {
-                if (IsEdgeEdgeOnInDrawingView(swApp, view, e2))
-                    continue;
-                visEdge2 = FindVisibleEdge(swApp, view, e2);
-                if (visEdge2 != null)
-                {
-                    modelEdge2Fallback = e2;
-                    break;
-                }
-            }
-
-            if (visEdge2 == null)
+            if (BendDimSelectByRayOnly)
             {
                 foreach (var e2 in edgeCandidates2)
                 {
@@ -2610,6 +2611,33 @@ namespace tools
                         continue;
                     modelEdge2Fallback = e2;
                     break;
+                }
+            }
+            else
+            {
+                foreach (var e2 in edgeCandidates2)
+                {
+                    if (IsEdgeEdgeOnInDrawingView(swApp, view, e2))
+                        continue;
+                    visEdge2 = FindVisibleEdge(swApp, view, e2);
+                    if (visEdge2 != null)
+                    {
+                        modelEdge2Fallback = e2;
+                        break;
+                    }
+                }
+
+                if (visEdge2 == null)
+                {
+                    foreach (var e2 in edgeCandidates2)
+                    {
+                        if (IsEdgeEdgeOnInDrawingView(swApp, view, e2))
+                            continue;
+                        if (!IsEdgeUsableForDrawingDimensionAnchor(swApp, view, e2, allowEdgeOnInView: true))
+                            continue;
+                        modelEdge2Fallback = e2;
+                        break;
+                    }
                 }
             }
 
@@ -2708,6 +2736,15 @@ namespace tools
                 ? Distance3D(leaderA, visMid)
                 : GetAnchorSeparationForFaceDistanceCheck(
                     swApp, view, leaderA, visMid, mFaceA, mFaceB, bendAxisForMeasure, expectedDistM);
+            if (interNodeDirect &&
+                expectedDistM > 1e-6 &&
+                !IsSelectByRayFaceDistanceMatch(anchorSepM, expectedDistM))
+            {
+                failReason =
+                    $"锚点距{anchorSepM * 1000:F1}mm与期望面距{expectedDistM * 1000:F1}mm不符(限{GetSelectByRayFaceDistanceSlackM() * 1000:F1}mm)";
+                return false;
+            }
+
             if (!interNodeDirect &&
                 !AreModelPointsPlausibleForHiddenFallback(
                     leaderA, visMid, expectedDistM, out anchorSepM, swApp, view,
@@ -2748,11 +2785,14 @@ namespace tools
                     return false;
 
                 bool okVisible;
-                if (visibleDrawingEdge != null)
-                    okVisible = TrySelectDrawingEdgeInView(swModel, view, visibleDrawingEdge, true, out failReason);
-                else
+                if (visibleFaceModelEdge != null)
                     okVisible = TrySelectEdgeOnFaceForDimension(
                         swApp, swModel, view, visibleFace, visibleFaceModelEdge, true, out failReason);
+                else if (visibleDrawingEdge != null)
+                    okVisible = TrySelectEdgeOnFaceForDimension(
+                        swApp, swModel, view, visibleFace, visibleDrawingEdge, true, out failReason);
+                else
+                    okVisible = false;
                 if (!okVisible)
                 {
                     swModel.ClearSelection2(true);
@@ -2781,7 +2821,7 @@ namespace tools
                 swModel.ClearSelection2(true);
                 return true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failReason = ex.Message;
                 return false;
@@ -2886,13 +2926,6 @@ namespace tools
                     allowParallelPlaneFallback: false,
                     logTag: "节点间·外一级⊥棱中点SelectByRay"))
                 return true;
-
-            // SelectByRay 因重复测量值丢弃时，勿再边—边可见回退（易误选长棱标出错误大跨距）
-            if (!skipGlobalMeasureDedup && IsMeasureValueOccupiedForContext(faceDistM))
-            {
-                failReason = $"面距{faceDistM * 1000:F1}mm已在本命令标注，跳过后续回退";
-                return false;
-            }
 
             if (TryAddEdgeEdgeDrawingDimensionBetweenFaces(
                     swApp, swModel, view, face1, face2,
@@ -3007,6 +3040,8 @@ namespace tools
             // 节点间：须用与圆柱轴不平行的棱中点 SelectByRay（勿顶点/草图点，尺寸才不平行）
             if (interNodeOuterFirst)
             {
+                using (BendDimSelectByRayVisualScope.Push(-1, interNodeDebugCtx ?? "", $"节点间·{level}"))
+                {
                 string dbgCtx = interNodeDebugCtx ?? "外一级";
                 _interNodeDedupeFaceContext = (face1, face2);
                 try
@@ -3052,6 +3087,7 @@ namespace tools
                 finally
                 {
                     _interNodeDedupeFaceContext = null;
+                }
                 }
             }
 

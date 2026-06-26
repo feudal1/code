@@ -343,6 +343,21 @@ namespace tools
 
                         if (!endpointsMatch) continue;
 
+                        var modelMid = new[]
+                        {
+                            (m0[0] + m1[0]) * 0.5,
+                            (m0[1] + m1[1]) * 0.5,
+                            (m0[2] + m1[2]) * 0.5
+                        };
+                        var visMid = new[]
+                        {
+                            (v0[0] + v1[0]) * 0.5,
+                            (v0[1] + v1[1]) * 0.5,
+                            (v0[2] + v1[2]) * 0.5
+                        };
+                        if (Distance3D(modelMid, visMid) > VisibleEdgeModelMidpointMaxSepM)
+                            continue;
+
                         double d0 = Distance2D(msx0, msy0, vsx0, vsy0) + Distance2D(msx1, msy1, vsx1, vsy1);
                         double d1 = Distance2D(msx0, msy0, vsx1, vsy1) + Distance2D(msx1, msy1, vsx0, vsy0);
                         double score = Math.Min(d0, d1);
@@ -427,6 +442,21 @@ namespace tools
                         double midVy = (by0 + by1) * 0.5;
                         double midDist = Distance2D(midMx, midMy, midVx, midVy);
                         if (midDist > midTol) continue;
+
+                        var modelMid = new[]
+                        {
+                            (m0[0] + m1[0]) * 0.5,
+                            (m0[1] + m1[1]) * 0.5,
+                            (m0[2] + m1[2]) * 0.5
+                        };
+                        var visMid = new[]
+                        {
+                            (v0[0] + v1[0]) * 0.5,
+                            (v0[1] + v1[1]) * 0.5,
+                            (v0[2] + v1[2]) * 0.5
+                        };
+                        if (Distance3D(modelMid, visMid) > VisibleEdgeModelMidpointMaxSepM)
+                            continue;
 
                         if (midDist < bestMid)
                         {
@@ -626,7 +656,7 @@ namespace tools
                         Console.WriteLine(
                             $"[benddim 可见边] 视图原为显示模式 {prevMode}，已临时切换为 HLV 以读取 GetPolylines7");
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     Console.WriteLine($"[benddim 可见边] 临时切换 HLV 失败: {ex.Message}");
                 }
@@ -900,7 +930,7 @@ namespace tools
 
                 Console.WriteLine("[benddim 可见边] 后续其它模型边若仍匹配失败，仅打一行摘要，不再重复整表。");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Console.WriteLine("[benddim 可见边] 列举失败: " + ex.Message);
             }

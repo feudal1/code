@@ -1656,6 +1656,108 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1069, "选中边inter/outer", "选中边：以面积较大相邻面的 Loop2.IsOuter 判断 outer 或 inter", "get_selected_edge_bend_role", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void GetSelectedEdgeBendRoleCommand()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2? swModel = swApp.ActiveDoc as ModelDoc2;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开零件或装配体文档");
+                return;
+            }
+
+            int docType = swModel.GetType();
+            if (docType != (int)swDocumentTypes_e.swDocPART
+                && docType != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("本命令仅在零件或装配体窗口中可用");
+                return;
+            }
+
+            if (!SelectedEdgeBendRoleReader.TryAnalyzeFromSelection(swModel, out var report, out var error))
+            {
+                swApp.SendMsgToUser(error ?? "无法分析选中边");
+                return;
+            }
+
+            foreach (string line in report.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                Debug.WriteLine(line);
+                Console.WriteLine(line);
+            }
+
+            swApp.SendMsgToUser(report);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"选中边 inter/outer 失败：{ex.Message}");
+            swApp?.SendMsgToUser($"选中边 inter/outer 失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1068, "选中面法向", "读取当前选择集中各面的法向、主方向轴、面积与参考点", "get_selected_face_normals", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void GetSelectedFaceNormalsCommand()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2? swModel = swApp.ActiveDoc as ModelDoc2;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开零件或装配体文档");
+                return;
+            }
+
+            int docType = swModel.GetType();
+            if (docType != (int)swDocumentTypes_e.swDocPART
+                && docType != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("本命令仅在零件或装配体窗口中可用");
+                return;
+            }
+
+            var rows = SelectedFaceNormalReader.Collect(swApp, swModel);
+            if (rows.Count == 0)
+            {
+                swApp.SendMsgToUser("请先在图形区选中一个或多个面");
+                return;
+            }
+
+            string summary = SelectedFaceNormalReader.FormatSummary(rows);
+            Debug.WriteLine(summary);
+            Console.WriteLine(summary);
+            swApp.SendMsgToUser(summary);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"选中面法向失败：{ex.Message}");
+            swApp?.SendMsgToUser($"选中面法向失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1011, "导出BOM（装配体）", "导出装配体层级BOM到Excel（仅装配体项）；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_assembly", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void Asm2bom()
     {
@@ -3229,7 +3331,6 @@ using SolidWorksAddinStudy.Services;
 
             // 调用 benddim 标折弯尺寸
             benddim.AddBendDimensions(swApp);
-            
             Debug.WriteLine("折弯尺寸标注完成");
         }
         catch (OperationCanceledException)
@@ -3240,6 +3341,10 @@ using SolidWorksAddinStudy.Services;
         {
             Debug.WriteLine($"AddBendDimensions failed: {ex.Message}");
             swApp?.SendMsgToUser($"AddBendDimensions failed: {ex.Message}");
+        }
+        finally
+        {
+            EndCancelableCommand();
         }
     }
 
@@ -3705,16 +3810,23 @@ using SolidWorksAddinStudy.Services;
     {
         try
         {
+            StartCancelableCommand();
             if (swApp == null)
             {
                 Debug.WriteLine("SolidWorks 未初始化");
                 return;
             }
 
-            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            ModelDoc2 swModel = PartDrawingAssemblySelection.TryResolveAssemblyForRefresh(
+                swApp,
+                null,
+                out string resolveErr);
             if (swModel == null)
             {
-                swApp.SendMsgToUser("没有打开的文档");
+                swApp.SendMsgToUser(
+                    string.IsNullOrEmpty(resolveErr)
+                        ? "没有打开的文档"
+                        : resolveErr);
                 return;
             }
 
@@ -3735,6 +3847,10 @@ using SolidWorksAddinStudy.Services;
                 ? $"已刷新 {outcome.Parts.Count} 条零件出图状态。"
                 : $"已刷新 {outcome.Parts.Count} 条；{outcome.WorkflowSummary}";
             swApp.SendMsgToUser(tip);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
         }
         catch (Exception ex)
         {
@@ -4307,8 +4423,13 @@ using SolidWorksAddinStudy.Services;
 
     private void StartCancelableCommand()
     {
-        CommandCancelManager.Reset();
+        CommandCancelManager.ArmCancelListening();
         CommandCancelManager.ThrowIfCancellationRequested();
+    }
+
+    private void EndCancelableCommand()
+    {
+        CommandCancelManager.DisarmCancelListening();
     }
 
     /// <summary>子装配体磁盘路径 → 组件（用于优先 <see cref="Component2.GetModelDoc2"/>，避免重复静默打开）。</summary>
