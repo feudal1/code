@@ -204,8 +204,11 @@ namespace tools
         /// <summary>节点间已成功标注的面 Face 对（HashCode 键），勿仅用面积对去重（对称件左右折弯面积相同）。</summary>
         static HashSet<string>? _interNodePlacedFacePairKeys;
         const string InterNodeOuterFirstFacePairLevel = "节点间外圆柱非连接一级面";
-        /// <summary>节点内一级—二级：同折弯节点内两平面法向位置标签对已标则跳过（如 -1z@0.0↔1z@-40.0）。</summary>
+        /// <summary>同轴折弯轴一级—二级：两平面法向位置标签对已标则跳过（如 -1z@0.0↔1z@-40.0）。</summary>
         static HashSet<string>? _placedNodeInternalNormalPositionPairKeys;
+        /// <summary>两折弯圆柱轴平行且共线时的最大线距（米）。</summary>
+        const double CoaxialBendAxisMaxLineOffsetM = 0.001;
+        static Dictionary<int, int>? _coaxialBendAxisGroupRepByNodeIndex;
         const string InnerArcPointSecondaryDedupeLevel = "内弧中点二级";
         const string InnerArcPointOuterTertiaryDedupeLevel = "内弧中点外三级";
         const string BendDimAttemptedPairSuffix = "|已尝试";

@@ -426,7 +426,7 @@ namespace tools
             return _interNodePlacedFacePairKeys.Contains(key);
         }
 
-        /// <summary>节点内：两平面主法向位置标签对（排序后）+ 节点索引；无法解析法向位置时不参与去重。</summary>
+        /// <summary>同轴折弯轴：两平面主法向位置标签对（排序后）+ 折弯轴同轴组；无法解析法向位置时不参与去重。</summary>
         static string? TryGetNodeInternalNormalPositionPairKey(int nodeIndex, Face faceA, Face faceB)
         {
             if (nodeIndex < 0 || faceA == null || faceB == null)
@@ -437,7 +437,8 @@ namespace tools
                 return null;
             if (string.Compare(la, lb, StringComparison.Ordinal) > 0)
                 (la, lb) = (lb, la);
-            return $"{nodeIndex}|{la}|{lb}";
+            int axisGroupRep = GetCoaxialBendAxisGroupRep(nodeIndex);
+            return $"{axisGroupRep}|{la}|{lb}";
         }
 
         static bool IsNodeInternalNormalPositionPairPlaced(int nodeIndex, Face faceA, Face faceB)
@@ -457,7 +458,7 @@ namespace tools
             _placedNodeInternalNormalPositionPairKeys.Add(key);
         }
 
-        /// <summary>节点内草图线—线：同法向位置对已标，或法向轴与节点间占用一致（x/y/z 不分 ±）且面距≤节点间面距则跳过。</summary>
+        /// <summary>节点内草图线—线：同轴折弯上同法向位置对已标，或法向轴与节点间占用一致（x/y/z 不分 ±）且面距≤节点间面距则跳过。</summary>
         static bool ShouldSkipNodeInternalSketchLineLineDimension(
             Face outerFirstFace,
             Face secondaryFace,

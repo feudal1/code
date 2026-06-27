@@ -94,6 +94,12 @@ namespace tools
                      }
 
                      ReportPanelBendDimCheck(swApp, existingDrawing);
+                     PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, existingDrawing, assemblyPath);
+                     PartCustomProperties.TrySavePartSilent(existingDrawing, out string? drwPropSaveWarn);
+                     if (!string.IsNullOrWhiteSpace(drwPropSaveWarn))
+                     {
+                         Console.WriteLine($"工程图属性同步后保存: {drwPropSaveWarn}");
+                     }
                      PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw", assemblyPath);
                      return;
                  }
@@ -216,6 +222,7 @@ namespace tools
            swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
               Console.WriteLine("swDxfVersion:R2000");
                swModel.EditRebuild3();
+              PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, swModel, assemblyPath);
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");
               PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw", assemblyPath);
@@ -303,7 +310,7 @@ namespace tools
             int flipped = panel_bend_dim_check.TryFixPanelBendShangByFlippingViews(swApp, drawingModel);
             if (flipped > 0)
             {
-                Console.WriteLine($"面板折弯含「上」：已自动翻转 {flipped} 个工程图视图");
+                Console.WriteLine($"面板/翻板折弯含「上」：已自动翻转 {flipped} 个工程图视图");
             }
         }
 

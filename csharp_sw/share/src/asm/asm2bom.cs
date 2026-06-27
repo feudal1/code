@@ -284,7 +284,7 @@ namespace tools
             {
                 foreach (object bodyObj in bodiesObj)
                 {
-                    if (bodyObj is Body2 body && BodyHasSheetMetalFeature(body))
+                    if (bodyObj is Body2 body && IsSheetMetalFoldedSolidBody(body))
                     {
                         sheetMetalBodies.Add(body);
                     }
@@ -370,6 +370,93 @@ namespace tools
             return false;
         }
 
+        private static bool IsSketchLikeFeatureTypeName(string? typeName)
+        {
+            if (string.IsNullOrWhiteSpace(typeName))
+            {
+                return false;
+            }
+
+            if (string.Equals(typeName, "ProfileFeature", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "3DProfileFeature", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "Sketch", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return typeName.IndexOf("Sketch", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool TryGetBodyLastFeature(Body2 body, out Feature lastFeature)
+        {
+            lastFeature = null!;
+            object[]? features = body.GetFeatures() as object[];
+            if (features == null || features.Length == 0)
+            {
+                return false;
+            }
+
+            if (features[features.Length - 1] is Feature feature)
+            {
+                lastFeature = feature;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 钣金 BOM / 切割清单对齐：特征树末特征非 FlatPattern、非草图，且含 SheetMetal。
+        /// 与 exportdwg2_body 的展开实体（末特征 FlatPattern）相对；实体名取 <see cref="Body2.Name"/>。
+        /// </summary>
+        private static bool IsSheetMetalFoldedSolidBody(Body2 body)
+        {
+            if (!BodyHasSheetMetalFeature(body) || !TryGetBodyLastFeature(body, out Feature lastFeature))
+            {
+                return false;
+            }
+
+            string lastType = lastFeature.GetTypeName2() ?? "";
+            if (string.Equals(lastType, "FlatPattern", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return !IsSketchLikeFeatureTypeName(lastType);
+        }
+
+        private static List<Body2> CollectSheetMetalFoldedSolidBodies(PartDoc part)
+        {
+            var list = new List<Body2>();
+            if (part == null)
+            {
+                return list;
+            }
+
+            try
+            {
+                object[]? partBodies = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                if (partBodies == null || partBodies.Length == 0)
+                {
+                    return list;
+                }
+
+                foreach (object bodyObj in partBodies)
+                {
+                    if (bodyObj is Body2 body && IsSheetMetalFoldedSolidBody(body))
+                    {
+                        list.Add(body);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"CollectSheetMetalFoldedSolidBodies GetBodies2: {ex.Message}");
+            }
+
+            return list;
+        }
+
         private readonly struct SheetMetalCutListProps
         {
             public string DimensionDisplay { get; }
@@ -411,124 +498,58 @@ namespace tools
             BodyFolder swBodyFolder = (BodyFolder)cutListFolder.GetSpecificFeature2();
             CutListProperties.PrepareCutListFolder(swBodyFolder);
 
-            Body2[]? allBodies = null;
-            try
-            {
-                object[]? partBodies = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
-                if (partBodies != null && partBodies.Length > 0)
-                {
-                    allBodies = new Body2[partBodies.Length];
-                    for (int i = 0; i < partBodies.Length; i++)
-                    {
-                        allBodies[i] = (Body2)partBodies[i];
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"BuildSheetMetalCutListPropsByBodyName GetBodies2: {ex.Message}");
-            }
-
-            Body2[]? folderBodies = null;
-            try
-            {
-                object[]? bodyObjs = swBodyFolder.GetBodies() as object[];
-                if (bodyObjs != null && bodyObjs.Length > 0)
-                {
-                    folderBodies = new Body2[bodyObjs.Length];
-                    for (int bi = 0; bi < bodyObjs.Length; bi++)
-                    {
-                        folderBodies[bi] = (Body2)bodyObjs[bi];
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"BuildSheetMetalCutListPropsByBodyName BodyFolder.GetBodies: {ex.Message}");
-            }
+            List<Body2> foldedSheetMetalBodies = CollectSheetMetalFoldedSolidBodies(part);
 
             var pending = new List<(Body2? linkedBody, string dimensionStr, double blankAreaMm2, bool hasBlankArea, double thicknessMm)>();
-            int subfeatIndex = 0;
+            int sheetMetalCutListOrdinal = 0;
             Feature subfeat = (Feature)cutListFolder.GetFirstSubFeature();
             while (subfeat != null)
             {
-                Body2? linkedBody = folderBodies != null && subfeatIndex < folderBodies.Length
-                    ? folderBodies[subfeatIndex]
-                    : null;
-                if (linkedBody == null && allBodies != null)
-                {
-                    string cutListKey = NormalizeCutListFeatureName(subfeat.Name);
-                    foreach (Body2 candidate in allBodies)
-                    {
-                        string bn = candidate.Name?.Trim() ?? "";
-                        if (string.IsNullOrEmpty(bn))
-                        {
-                            continue;
-                        }
-
-                        if (BodyNameMatchesCutListKey(bn, cutListKey)
-                            || BodyNameMatchesCutListKey(bn, subfeat.Name?.Trim() ?? ""))
-                        {
-                            linkedBody = candidate;
-                            break;
-                        }
-                    }
-                }
-
                 if (!CutListProperties.TryReadItemMeasurements(subfeat.CustomPropertyManager, out CutListItemMeasurements meas)
                     || !meas.IsSheetMetal)
                 {
-                    subfeatIndex++;
                     subfeat = (Feature)subfeat.GetNextSubFeature();
                     continue;
                 }
 
-                if (linkedBody == null && allBodies != null)
+                Body2? linkedBody = null;
+                string cutListKey = NormalizeCutListFeatureName(subfeat.Name);
+                string subfeatName = subfeat.Name?.Trim() ?? "";
+                foreach (Body2 candidate in foldedSheetMetalBodies)
                 {
-                    int smBodyIndex = 0;
-                    foreach (Body2 candidate in allBodies)
+                    string bn = candidate.Name?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(bn))
                     {
-                        if (!BodyHasSheetMetalFeature(candidate))
-                        {
-                            continue;
-                        }
-
-                        if (smBodyIndex == subfeatIndex)
-                        {
-                            linkedBody = candidate;
-                            break;
-                        }
-
-                        smBodyIndex++;
+                        continue;
                     }
+
+                    if (BodyNameMatchesCutListKey(bn, cutListKey)
+                        || BodyNameMatchesCutListKey(bn, subfeatName))
+                    {
+                        linkedBody = candidate;
+                        break;
+                    }
+                }
+
+                if (linkedBody == null && sheetMetalCutListOrdinal < foldedSheetMetalBodies.Count)
+                {
+                    linkedBody = foldedSheetMetalBodies[sheetMetalCutListOrdinal];
                 }
 
                 string dimensionStr = CutListProperties.FormatSheetMetalDimensionDisplay(meas, FormatDimension);
                 pending.Add((linkedBody, dimensionStr, meas.BlankBoundingBoxArea, meas.HasBlankBoundingBoxArea, meas.SheetMetalThickness));
 
-                subfeatIndex++;
+                sheetMetalCutListOrdinal++;
                 subfeat = (Feature)subfeat.GetNextSubFeature();
-            }
-
-            var sheetMetalBodies = new List<Body2>();
-            if (allBodies != null)
-            {
-                foreach (Body2 b in allBodies)
-                {
-                    if (BodyHasSheetMetalFeature(b))
-                    {
-                        sheetMetalBodies.Add(b);
-                    }
-                }
             }
 
             for (int pi = 0; pi < pending.Count; pi++)
             {
                 (Body2? linkedBody, string dimensionStr, double blankAreaMm2, bool hasBlankArea, double thicknessMm) item = pending[pi];
                 Body2? body = item.linkedBody;
-                if (body == null && pi < sheetMetalBodies.Count)
+                if (body == null && pi < foldedSheetMetalBodies.Count)
                 {
-                    body = sheetMetalBodies[pi];
+                    body = foldedSheetMetalBodies[pi];
                 }
 
                 if (body == null || string.IsNullOrWhiteSpace(body.Name))
@@ -591,13 +612,17 @@ namespace tools
                 return rows;
             }
 
+            var sheetMetalBodies = new List<Body2>();
             foreach (object bodyObj in bodiesObj)
             {
-                if (bodyObj is not Body2 body || !BodyHasSheetMetalFeature(body))
+                if (bodyObj is Body2 body && IsSheetMetalFoldedSolidBody(body))
                 {
-                    continue;
+                    sheetMetalBodies.Add(body);
                 }
+            }
 
+            foreach (Body2 body in sheetMetalBodies)
+            {
                 string entityName = body.Name?.Trim() ?? "";
                 if (string.IsNullOrEmpty(entityName))
                 {
@@ -2336,6 +2361,7 @@ namespace tools
                 List<string> suspectedUnconvertedSheetMetalParts = new List<string>();
                 int materialPropWriteCount = 0;
                 int quantityPropWriteCount = 0;
+                int assemblyPropWriteCount = 0;
 
                 // 根据导出类型选择 BOM 类型
                 bool DetailedCutList=false;
@@ -2787,15 +2813,23 @@ namespace tools
 
                                     if (!taskPaneCollectionMode || writePartCustomPropertiesInTaskPaneMode)
                                     {
-                                        partDoc.DeleteCustomInfo2("", "数量");
+                                        partDoc.DeleteCustomInfo2("", PartCustomProperties.QuantityPropertyName);
                                         int accumulatedCount = partCountDict.ContainsKey(partname) ? partCountDict[partname] : itemcount;
-                                        bool result = partDoc.AddCustomInfo2("数量", (int)swCustomInfoType_e.swCustomInfoText, accumulatedCount.ToString());
+                                        bool result = partDoc.AddCustomInfo2(
+                                            PartCustomProperties.QuantityPropertyName,
+                                            (int)swCustomInfoType_e.swCustomInfoText,
+                                            accumulatedCount.ToString());
                                         if (result)
                                         {
                                             quantityPropWriteCount++;
                                         }
 
                                         Console.WriteLine($"添加数量自定义信息结果: {result},partcount:{accumulatedCount},partname:{partname}");
+
+                                        if (PartCustomProperties.TrySetBelongingAssembly(partDoc, fullPath, out _))
+                                        {
+                                            assemblyPropWriteCount++;
+                                        }
                                     }
 
                                     foreach (var update in pendingUpdates)
@@ -2982,7 +3016,7 @@ namespace tools
                 }
                 
                 Console.WriteLine($"\n=== BOM导出完成 ===");
-                Console.WriteLine($"属性写入统计: 材料 {materialPropWriteCount} 项, 数量 {quantityPropWriteCount} 项");
+                Console.WriteLine($"属性写入统计: 材料 {materialPropWriteCount} 项, 数量 {quantityPropWriteCount} 项, 所属装配体 {assemblyPropWriteCount} 项");
                 Console.WriteLine($"总耗时: {stopwatch.ElapsedMilliseconds}ms ({stopwatch.Elapsed.TotalSeconds:F2}秒)");
                 return 0;
             }
@@ -6141,11 +6175,22 @@ namespace tools
                     return true;
                 }
 
+                if (Directory.Exists(engUnderPart)
+                    && Directory.GetFiles(engUnderPart, baseName + "_*.dwg").Length > 0)
+                {
+                    return true;
+                }
+
                 if (Directory.Exists(engUnderPart))
                 {
                     foreach (string sub in Directory.GetDirectories(engUnderPart))
                     {
                         if (File.Exists(Path.Combine(sub, baseName + ".dwg")))
+                        {
+                            return true;
+                        }
+
+                        if (Directory.GetFiles(sub, baseName + "_*.dwg").Length > 0)
                         {
                             return true;
                         }
@@ -6166,11 +6211,22 @@ namespace tools
                         return true;
                     }
 
+                    if (Directory.Exists(engUnderAsm)
+                        && Directory.GetFiles(engUnderAsm, baseName + "_*.dwg").Length > 0)
+                    {
+                        return true;
+                    }
+
                     if (Directory.Exists(engUnderAsm))
                     {
                         foreach (string sub in Directory.GetDirectories(engUnderAsm))
                         {
                             if (File.Exists(Path.Combine(sub, baseName + ".dwg")))
+                            {
+                                return true;
+                            }
+
+                            if (Directory.GetFiles(sub, baseName + "_*.dwg").Length > 0)
                             {
                                 return true;
                             }

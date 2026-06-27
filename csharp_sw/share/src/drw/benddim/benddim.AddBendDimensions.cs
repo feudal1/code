@@ -185,6 +185,7 @@ namespace tools
 
                     // 按图邻接关系生成折弯边
                     var graphEdges = BuildBendEdges(bendNodes);
+                    BuildCoaxialBendAxisGroupReps(bendNodes);
                     PruneCrossArcFirstLevelFromSecondaryFaces(bendNodes, graphEdges);
                     PopulateBendNodesFaceViewFrames(bendNodes);
                     Console.WriteLine($"折弯图构建完成：节点={bendNodes.Count}，边={graphEdges.Count}");
