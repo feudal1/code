@@ -2648,6 +2648,8 @@ using SolidWorksAddinStudy.Services;
         int missingDrwCount = 0;
         int failedCount = 0;
         HashSet<string> processedDrwPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string assemblyPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+        Dictionary<string, int> partPathQuantityMap = asm2bom.BuildPartPathQuantityMap();
 
         bool prevCommandInProgress = swApp.CommandInProgress;
         swApp.CommandInProgress = true;
@@ -2696,6 +2698,21 @@ using SolidWorksAddinStudy.Services;
 
                 try
                 {
+                    string qtyKey;
+                    try
+                    {
+                        qtyKey = Path.GetFullPath(partPath);
+                    }
+                    catch
+                    {
+                        qtyKey = partPath;
+                    }
+
+                    int quantity = partPathQuantityMap.TryGetValue(qtyKey, out int mappedQty)
+                        ? mappedQty
+                        : (bomPart?.Quantity > 0 ? bomPart.Quantity : 1);
+                    PartCustomProperties.SyncDrawingCustomPropertiesForBatchExport(
+                        drwModel, assemblyPath, quantity);
                     // 与单文档「drw2dwg」一致：优先装配体目录，否则引用模型（零件）已保存路径所在目录；勿固定用当前装配体文件夹，否则会与在零件侧导出路径不一致。
                     string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(drwModel, out _);
                     drw2dwg.run(drwModel, swApp, dwgRootOverride);
@@ -2969,21 +2986,50 @@ using SolidWorksAddinStudy.Services;
                     Console.WriteLine($"正在导出DWG...");
                     string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out _);
                     string exportedDwgPath = drw2dwg.run(swModel, swApp, dwgRootOverride);
-                    if (!string.IsNullOrEmpty(exportedDwgPath) && File.Exists(exportedDwgPath))
+                    IReadOnlyList<string> dwgPathsToCopy = drw2dwg.LastExportedPaths;
+                    if (dwgPathsToCopy.Count == 0
+                        && drw2dwg.TryFindAllExistingDwgFiles(swModel, out IReadOnlyList<string> existingPaths, dwgRootOverride))
                     {
-                        filePath = exportedDwgPath;
-                        Console.WriteLine($"导出DWG成功: {filePath}");
-                        UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
+                        dwgPathsToCopy = existingPaths;
                     }
-                    else
+
+                    if (dwgPathsToCopy.Count > 0)
                     {
-                        const string failHint =
-                            "导出 DWG 失败或未更新（常见原因：目标 DWG 已在 CAD 中打开被占用）。请关闭占用程序后重试 copyfile。";
-                        Console.WriteLine(failHint);
-                        Debug.WriteLine(failHint);
-                        swApp?.SendMsgToUser(failHint);
+                        UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
+                        if (!TryCopyFilePathsToClipboard(dwgPathsToCopy, out string? clipboardError))
+                        {
+                            string copyFailHint = string.IsNullOrWhiteSpace(clipboardError)
+                                ? "复制 DWG 到剪贴板失败。"
+                                : $"复制 DWG 到剪贴板失败：{clipboardError}";
+                            Console.WriteLine(copyFailHint);
+                            Debug.WriteLine(copyFailHint);
+                            swApp?.SendMsgToUser(copyFailHint);
+                            return;
+                        }
+
+                        var names = dwgPathsToCopy
+                            .Select(Path.GetFileName)
+                            .Where(name => !string.IsNullOrWhiteSpace(name))
+                            .ToList();
+                        string drwOkMsg = dwgPathsToCopy.Count == 1
+                            ? $"已将文件复制到剪贴板: {names[0]}\n完整路径: {dwgPathsToCopy[0]}"
+                            : $"已将 {dwgPathsToCopy.Count} 个 DWG 复制到剪贴板:\n{string.Join("\n", names)}";
+                        Console.WriteLine(drwOkMsg);
+                        Debug.WriteLine(drwOkMsg);
                         return;
                     }
+
+                    const string failHint =
+                        "导出 DWG 失败或未更新（常见原因：目标 DWG 已在 CAD 中打开被占用）。请关闭占用程序后重试 copyfile。";
+                    Console.WriteLine(failHint);
+                    Debug.WriteLine(failHint);
+                    if (!string.IsNullOrEmpty(exportedDwgPath))
+                    {
+                        Debug.WriteLine($"drw2dwg.run 返回: {exportedDwgPath}");
+                    }
+
+                    swApp?.SendMsgToUser(failHint);
+                    return;
                 }
                 catch (Exception ex)
                 {

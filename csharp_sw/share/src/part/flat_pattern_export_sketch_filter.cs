@@ -5,11 +5,14 @@ using SolidWorks.Interop.swconst;
 
 namespace tools
 {
-    /// <summary>展开 DWG 导出前隐藏非「打标」草图（隐藏后保持，不恢复）。</summary>
+    /// <summary>展开 DWG 导出前：有「打标」草图时确保其可见并启用 IncludeSketches；隐藏其余草图（隐藏后保持，不恢复）。</summary>
     public static class flat_pattern_export_sketch_filter
     {
         private const int MaxFeatureWalkSteps = 50_000;
         private const string MarkingSketchName = "打标";
+
+        /// <summary>ExportToDWG SheetMetalOptions：IncludeSketches（仅含「打标」草图时叠加）。</summary>
+        public const int IncludeSketchesExportOption = 8;
 
         /// <summary>零件是否存在名为「打标」的草图特征。</summary>
         public static bool HasMarkingSketch(ModelDoc2 swModel)
@@ -186,6 +189,8 @@ namespace tools
                 ? "flat_pattern_export_sketch_filter"
                 : logPrefix.Trim();
             int hidden = 0;
+            int shown = 0;
+            bool hasMarkingSketch = HasMarkingSketch(swModel);
 
             WalkPartFeatures(swModel, feat =>
             {
@@ -203,13 +208,38 @@ namespace tools
                 }
             });
 
+            if (hasMarkingSketch)
+            {
+                WalkPartFeatures(swModel, feat =>
+                {
+                    if (TryShowMarkingSketch(swModel, feat))
+                    {
+                        shown++;
+                    }
+                });
+
+                WalkBodyFeatures(swModel, feat =>
+                {
+                    if (TryShowMarkingSketch(swModel, feat))
+                    {
+                        shown++;
+                    }
+                });
+            }
+
             if (hidden > 0)
             {
                 Console.WriteLine(
                     $"{prefix}: 「{label}」已隐藏 {hidden} 个非「{MarkingSketchName}」草图（导出展开前置）");
             }
 
-            return hidden;
+            if (shown > 0)
+            {
+                Console.WriteLine(
+                    $"{prefix}: 「{label}」已显示 {shown} 个「{MarkingSketchName}」草图（导出展开前置）");
+            }
+
+            return hidden + shown;
         }
 
         private static bool IsSketchFeature(Feature feat)
@@ -277,6 +307,43 @@ namespace tools
                 }
             });
             return found;
+        }
+
+        private static bool TryShowMarkingSketch(ModelDoc2 swModel, Feature feat)
+        {
+            if (!IsSketchFeature(feat) || !IsMarkingSketch(feat))
+            {
+                return false;
+            }
+
+            try
+            {
+                if (feat.Visible != (int)swVisibilityState_e.swVisibilityStateHide)
+                {
+                    return false;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+
+            try
+            {
+                if (!TrySelectSketchFeature(swModel, feat))
+                {
+                    return false;
+                }
+
+                swModel.UnBlankRefGeom();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(
+                    $"flat_pattern_export_sketch_filter: 草图「{feat.Name}」显示失败: {ex.Message}");
+                return false;
+            }
         }
 
         private static bool TryHideNonMarkingSketch(ModelDoc2 swModel, Feature feat)

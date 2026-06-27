@@ -9,9 +9,13 @@ using SolidWorks.Interop.swconst;
 
 namespace tools
 {
-    /// <summary>AI / 钣金流程：写入零件自定义属性「材料」「数量」，并可应用设计树材质（如 SUS201）。</summary>
+    /// <summary>AI / 钣金流程：写入零件自定义属性「材料」「数量」「所属装配体」，并可应用设计树材质（如 SUS201）。</summary>
     public static class PartCustomProperties
     {
+        public const string MaterialPropertyName = "材料";
+        public const string QuantityPropertyName = "数量";
+        public const string BelongingAssemblyPropertyName = "所属装配体";
+
         private static readonly string[] Sus201MaterialNameCandidates =
         {
             "sus201",
@@ -72,9 +76,121 @@ namespace tools
             appliedQuantity = quantity < 1 ? 1 : quantity;
             return TryWriteCustomInfoText(
                 partDoc,
-                "数量",
+                QuantityPropertyName,
                 appliedQuantity.ToString(CultureInfo.InvariantCulture),
                 out errorMessage);
+        }
+
+        public static bool TrySetBelongingAssembly(
+            ModelDoc2 partDoc,
+            string assemblyPath,
+            out string? errorMessage)
+        {
+            errorMessage = null;
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                errorMessage = "不是零件文档";
+                return false;
+            }
+
+            string assemblyName = NormalizeAssemblyPropertyValue(assemblyPath);
+            if (assemblyName.Length == 0)
+            {
+                errorMessage = "assemblyPath 不能为空";
+                return false;
+            }
+
+            return TryWriteCustomInfoText(partDoc, BelongingAssemblyPropertyName, assemblyName, out errorMessage);
+        }
+
+        /// <summary>
+        /// 批量导出工程图：用 BOM 数量与装配体名称直接写入工程图，不打开零件。
+        /// 材料优先用 <paramref name="material"/>；否则在工程图已加载引用模型时只读「材料」。
+        /// </summary>
+        public static void SyncDrawingCustomPropertiesForBatchExport(
+            ModelDoc2 drawingDoc,
+            string? assemblyPathFallback,
+            int quantity,
+            string? material = null)
+        {
+            if (drawingDoc == null || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return;
+            }
+
+            string materialValue = (material ?? string.Empty).Trim();
+            if (materialValue.Length == 0
+                && drw2dwg.TryGetReferencedDocument(drawingDoc, out ModelDoc2 refDoc))
+            {
+                materialValue = ReadMaterialCustomProperty(refDoc);
+            }
+
+            if (materialValue.Length > 0)
+            {
+                TryWriteCustomInfoText(drawingDoc, MaterialPropertyName, materialValue, out _);
+            }
+
+            string assemblyName = NormalizeAssemblyPropertyValue(assemblyPathFallback);
+            if (assemblyName.Length > 0)
+            {
+                TryWriteCustomInfoText(drawingDoc, BelongingAssemblyPropertyName, assemblyName, out _);
+            }
+
+            int qty = quantity > 0 ? quantity : 1;
+            TryWriteCustomInfoText(
+                drawingDoc,
+                QuantityPropertyName,
+                qty.ToString(CultureInfo.InvariantCulture),
+                out _);
+
+            TrySavePartSilent(drawingDoc, out string? saveWarn);
+            if (!string.IsNullOrWhiteSpace(saveWarn))
+            {
+                Console.WriteLine($"工程图属性同步后保存: {saveWarn}");
+            }
+        }
+
+        /// <summary>
+        /// 将零件文档的「材料」「所属装配体」「数量」同步到工程图文档自定义属性（newdrw 出图用）。
+        /// </summary>
+        public static void SyncPartCustomPropertiesToDrawing(
+            ModelDoc2 partDoc,
+            ModelDoc2 drawingDoc,
+            string? assemblyPathFallback = null)
+        {
+            if (partDoc == null || drawingDoc == null
+                || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return;
+            }
+
+            string material = ReadMaterialCustomProperty(partDoc);
+            if (material.Length > 0)
+            {
+                TryWriteCustomInfoText(drawingDoc, MaterialPropertyName, material, out _);
+            }
+
+            string assemblyName = ReadBelongingAssemblyCustomProperty(partDoc);
+            if (assemblyName.Length == 0)
+            {
+                assemblyName = NormalizeAssemblyPropertyValue(assemblyPathFallback);
+            }
+            else
+            {
+                assemblyName = NormalizeAssemblyPropertyValue(assemblyName);
+            }
+
+            if (assemblyName.Length > 0)
+            {
+                TryWriteCustomInfoText(drawingDoc, BelongingAssemblyPropertyName, assemblyName, out _);
+            }
+
+            int quantity = ReadQuantityCustomProperty(partDoc);
+            TryWriteCustomInfoText(
+                drawingDoc,
+                QuantityPropertyName,
+                quantity.ToString(CultureInfo.InvariantCulture),
+                out _);
         }
 
         /// <summary>
@@ -123,7 +239,7 @@ namespace tools
                 return true;
             }
 
-            if (!TryWriteCustomInfoText(partDoc, "材料", spec, out errorMessage))
+            if (!TryWriteCustomInfoText(partDoc, MaterialPropertyName, spec, out errorMessage))
             {
                 return false;
             }
@@ -176,7 +292,7 @@ namespace tools
             {
                 try
                 {
-                    string raw = partDoc.GetCustomInfoValue(scope, "材料")?.Trim() ?? string.Empty;
+                    string raw = partDoc.GetCustomInfoValue(scope, MaterialPropertyName)?.Trim() ?? string.Empty;
                     if (raw.Length > 0)
                     {
                         return raw;
@@ -202,7 +318,7 @@ namespace tools
             {
                 try
                 {
-                    string raw = partDoc.GetCustomInfoValue(scope, "数量")?.Trim() ?? string.Empty;
+                    string raw = partDoc.GetCustomInfoValue(scope, QuantityPropertyName)?.Trim() ?? string.Empty;
                     if (int.TryParse(raw, out int qty) && qty > 0)
                     {
                         return qty;
@@ -215,6 +331,52 @@ namespace tools
             }
 
             return 1;
+        }
+
+        public static string ReadBelongingAssemblyCustomProperty(ModelDoc2 partDoc)
+        {
+            if (partDoc == null)
+            {
+                return string.Empty;
+            }
+
+            foreach (string scope in new[] { string.Empty, "Default" })
+            {
+                try
+                {
+                    string raw = partDoc.GetCustomInfoValue(scope, BelongingAssemblyPropertyName)?.Trim() ?? string.Empty;
+                    if (raw.Length > 0)
+                    {
+                        return raw;
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+
+            return string.Empty;
+        }
+
+        /// <summary>自定义属性「所属装配体」只存装配体名称，不带磁盘绝对路径。</summary>
+        private static string NormalizeAssemblyPropertyValue(string? assemblyPathOrName)
+        {
+            string trimmed = (assemblyPathOrName ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                string name = Path.GetFileNameWithoutExtension(trimmed);
+                return string.IsNullOrWhiteSpace(name) ? trimmed : name;
+            }
+            catch
+            {
+                return trimmed;
+            }
         }
 
         private static string NormalizeMaterialSpec(string raw)

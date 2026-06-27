@@ -2082,7 +2082,7 @@ namespace tools
             if (nodeInternalCtx != null &&
                 IsNodeInternalNormalPositionPairPlaced(nodeIndex, outerFirst, faceB))
             {
-                failReason = "同法向位置面对本节点已标注";
+                failReason = "同法向位置面在同轴折弯已标注";
                 return false;
             }
 
@@ -2162,7 +2162,7 @@ namespace tools
                 failReason = pairs.Count == 0 &&
                              nodeInternalCtx != null &&
                              IsNodeInternalNormalPositionPairPlaced(nodeIndex, outerFirst, faceB)
-                    ? "同法向位置面对本节点已标注"
+                    ? "同法向位置面在同轴折弯已标注"
                     : "两面无平行棱对可标线—线";
                 return false;
             }

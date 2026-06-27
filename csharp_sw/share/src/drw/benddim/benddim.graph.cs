@@ -55,6 +55,55 @@ namespace tools
             }
             return edges;
         }
+
+        static bool AreBendAxesCoaxial(BendNode? a, BendNode? b)
+        {
+            if (a == null || b == null)
+                return false;
+            if (a.Axis == null || b.Axis == null || a.Center == null || b.Center == null)
+                return false;
+            if (!IsParallel(a.Axis, b.Axis))
+                return false;
+            return PointToAxisDistance(a.Center, b.Center, b.Axis) <= CoaxialBendAxisMaxLineOffsetM &&
+                   PointToAxisDistance(b.Center, a.Center, a.Axis) <= CoaxialBendAxisMaxLineOffsetM;
+        }
+
+        static void BuildCoaxialBendAxisGroupReps(List<BendNode> nodes)
+        {
+            _coaxialBendAxisGroupRepByNodeIndex = new Dictionary<int, int>();
+            var reps = new List<int>();
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                int rep = -1;
+                foreach (int r in reps)
+                {
+                    if (AreBendAxesCoaxial(nodes[i], nodes[r]))
+                    {
+                        rep = r;
+                        break;
+                    }
+                }
+
+                if (rep < 0)
+                {
+                    rep = i;
+                    reps.Add(i);
+                }
+
+                _coaxialBendAxisGroupRepByNodeIndex[i] = rep;
+            }
+        }
+
+        static int GetCoaxialBendAxisGroupRep(int nodeIndex)
+        {
+            if (nodeIndex < 0)
+                return nodeIndex;
+            if (_coaxialBendAxisGroupRepByNodeIndex != null &&
+                _coaxialBendAxisGroupRepByNodeIndex.TryGetValue(nodeIndex, out var rep))
+                return rep;
+            return nodeIndex;
+        }
+
 static bool FeatureDefinesOneBendData(Feature feat)
         {
             try

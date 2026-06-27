@@ -20,7 +20,7 @@ namespace tools
         private  static string fullPath = "";
         private static string partname = "";
         private  static double[] dataAlignment=new double[12];
-        /// <summary>钣金展开 ExportToDWG 选项：几何体(1) + 成型工具(64)。</summary>
+        /// <summary>钣金展开 ExportToDWG 选项：几何体(1) + 成型工具(64)；有「打标」草图时再叠加 IncludeSketches(8)。</summary>
         private const int SheetMetalExportOptions = 1 + 64;
         private  static int options;
         private static int successcount = 0;
@@ -534,7 +534,13 @@ namespace tools
                 dataAlignment[9] = 1.0;
                 dataAlignment[10] = 0.0;
                 dataAlignment[11] = 0.0;
-                 options = SheetMetalExportOptions;
+                options = SheetMetalExportOptions;
+                if (flat_pattern_export_sketch_filter.HasMarkingSketch(swModel))
+                {
+                    options |= flat_pattern_export_sketch_filter.IncludeSketchesExportOption;
+                    Console.WriteLine(
+                        $"exportdwg2_body: 「{partname}」含「打标」草图，ExportToDWG 启用 IncludeSketches");
+                }
 
                 var partdoc = (PartDoc)swModel;
                 var bodysInitial = partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];

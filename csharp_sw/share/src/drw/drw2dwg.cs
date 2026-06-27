@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -9,18 +10,21 @@ namespace tools
 {
     public class drw2dwg
     {
+        /// <summary>最近一次 <see cref="run"/> 成功导出的全部 DWG 路径（多图纸时有多条）。</summary>
+        public static IReadOnlyList<string> LastExportedPaths { get; private set; } = Array.Empty<string>();
+
         /// <param name="dwgOutputRootModelDirectoryOverride">非空时 DWG 写到该目录下的「钣金\工程图」等（与主装配体 .sldasm 同文件夹）；空则按工程图 .slddrw 所在目录解析。</param>
         static public string run(ModelDoc2 swModel, SldWorks swApp, string? dwgOutputRootModelDirectoryOverride = null)
         {
+            LastExportedPaths = Array.Empty<string>();
             if (swApp == null)
             {
                 Console.WriteLine("错误：SolidWorks 应用对象为空。");
                 return string.Empty;
             }
-            
-           
+
             string fullpath = swModel.GetPathName();
-           
+
             string? directory = Path.GetDirectoryName(fullpath);
             if (string.IsNullOrEmpty(directory))
             {
@@ -29,54 +33,29 @@ namespace tools
             }
             Debug.WriteLine($"正在转换Drw为DWG。{fullpath}");
             // 设置自定义映射文件（须从 core slot 解析，热重载后 Assembly.Location 为空）
-            if (swApp != null)
+            string? mapFilePath = asm2bom.ResolveDxfMappingFilePath();
+            if (!string.IsNullOrWhiteSpace(mapFilePath) && File.Exists(mapFilePath))
             {
-                string? mapFilePath = asm2bom.ResolveDxfMappingFilePath();
-              
-                if (!string.IsNullOrWhiteSpace(mapFilePath) && File.Exists(mapFilePath))
-                {
-                    Debug.WriteLine($"已设置自定义映射文件。{mapFilePath}");
-                    swApp.SetUserPreferenceStringListValue(
-                        (int)swUserPreferenceStringListValue_e.swDxfMappingFiles, 
-                        mapFilePath);
-                }
-                else
-                {
-                    Debug.WriteLine($"错误：无法找到自定义映射文件。{mapFilePath ?? "(插件 core slot 未解析)"}");
-                }
+                Debug.WriteLine($"已设置自定义映射文件。{mapFilePath}");
+                swApp.SetUserPreferenceStringListValue(
+                    (int)swUserPreferenceStringListValue_e.swDxfMappingFiles,
+                    mapFilePath);
+            }
+            else
+            {
+                Debug.WriteLine($"错误：无法找到自定义映射文件。{mapFilePath ?? "(插件 core slot 未解析)"}");
             }
 
-    
-
-          
-           var drawingDoc = (DrawingDoc)swModel;
-        // if(File.Exists(slddrt))
-        // {
-        //     bool status = drawingDoc.SetupSheet5("图纸1", 12, 12, 1, 2, true, slddrt, 0.297, 0.21, "默认", true);
-        //    Console.WriteLine($"SetupSheet5 status: {status}");
-        // }
-        
-            var swSheet = drawingDoc.IGetCurrentSheet() as Sheet;
-            if (swSheet == null)
+            var drawingDoc = (DrawingDoc)swModel;
+            object[]? sheetNames = drawingDoc.GetSheetNames() as object[];
+            if (sheetNames == null || sheetNames.Length == 0)
             {
-                Console.WriteLine("错误：当前工程图没有活动图纸。");
+                Console.WriteLine("错误：工程图没有图纸页。");
                 return string.Empty;
             }
 
-            var swViews = swSheet.GetViews() as object[];
-            if (swViews == null || swViews.Length < 2)
-            {
-                Console.WriteLine("错误：当前图纸视图不足，无法识别引用模型。");
-                return string.Empty;
-            }
-
-            var baseView = swViews[1] as SolidWorks.Interop.sldworks.View;
-            var partDoc = baseView?.ReferencedDocument;
-            if (partDoc == null)
-            {
-                Console.WriteLine("错误：当前工程图未找到引用模型。");
-                return string.Empty;
-            }
+            string originalSheetName = drawingDoc.IGetCurrentSheet()?.GetName()?.Trim() ?? string.Empty;
+            bool exportEachSheetSeparately = sheetNames.Length > 1;
 
             if (panel_bend_dim_check.TryGetPanelBendDimShangError(swModel, out string panelBendDimError))
             {
@@ -88,16 +67,131 @@ namespace tools
             {
                 panel_bend_dim_check.ReportError(swApp, viewCountError);
             }
-            
-            swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfOutputNoScale, 1); 
-            
-            Debug.WriteLine($"{partDoc.GetPathName()}, ref type:{partDoc.GetType()}");
-            string dwgFileName = DwgOutputPaths.GetDrawingDwgFilePath(fullpath, partDoc, dwgOutputRootModelDirectoryOverride);
+
+            swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfOutputNoScale, 1);
+            if (exportEachSheetSeparately)
+            {
+                swApp.SetUserPreferenceIntegerValue(
+                    (int)swUserPreferenceIntegerValue_e.swDxfMultiSheetOption,
+                    (int)swDxfMultisheet_e.swDxfActiveSheetOnly);
+            }
+
+            var exportedPaths = new List<string>(sheetNames.Length);
+            string? preferredReturnPath = null;
+
+            foreach (object sheetObj in sheetNames)
+            {
+                string sheetName = sheetObj?.ToString()?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(sheetName))
+                {
+                    continue;
+                }
+
+                drawingDoc.ActivateSheet(sheetName);
+                if (!TryGetReferencedDocumentFromCurrentSheet(drawingDoc, out ModelDoc2 partDoc))
+                {
+                    Console.WriteLine($"错误：图纸「{sheetName}」视图不足或未找到引用模型，跳过。");
+                    if (exportEachSheetSeparately)
+                    {
+                        RestoreActiveSheet(drawingDoc, originalSheetName);
+                        return string.Empty;
+                    }
+
+                    continue;
+                }
+
+                string? sheetSuffix = exportEachSheetSeparately ? sheetName : null;
+                Debug.WriteLine($"{partDoc.GetPathName()}, ref type:{partDoc.GetType()}, sheet:{sheetName}");
+                string dwgFileName = DwgOutputPaths.GetDrawingDwgFilePath(
+                    fullpath,
+                    partDoc,
+                    dwgOutputRootModelDirectoryOverride,
+                    sheetSuffix);
+                if (!TrySaveActiveSheetAsDwg(swModel, dwgFileName, out string saveError))
+                {
+                    Console.WriteLine(saveError);
+                    RestoreActiveSheet(drawingDoc, originalSheetName);
+                    return string.Empty;
+                }
+
+                exportedPaths.Add(dwgFileName);
+                if (sheetName.Equals(originalSheetName, StringComparison.Ordinal))
+                {
+                    preferredReturnPath = dwgFileName;
+                }
+            }
+
+            RestoreActiveSheet(drawingDoc, originalSheetName);
+
+            if (exportedPaths.Count == 0)
+            {
+                Console.WriteLine("错误：未导出任何 DWG。");
+                return string.Empty;
+            }
+
+            LastExportedPaths = exportedPaths;
+            string returnPath = preferredReturnPath ?? exportedPaths[exportedPaths.Count - 1];
+            if (exportEachSheetSeparately)
+            {
+                Console.WriteLine($"已导出 {exportedPaths.Count} 个工程图 DWG（多图纸分别导出）。");
+            }
+
+            return returnPath;
+        }
+
+        static bool TryGetReferencedDocumentFromCurrentSheet(DrawingDoc drawingDoc, out ModelDoc2 referencedDocument)
+        {
+            referencedDocument = null;
+            if (drawingDoc.IGetCurrentSheet() is not Sheet swSheet)
+            {
+                return false;
+            }
+
+            object[]? swViews = swSheet.GetViews() as object[];
+            if (swViews == null || swViews.Length < 2)
+            {
+                return false;
+            }
+
+            for (int viewIndex = 1; viewIndex < swViews.Length; viewIndex++)
+            {
+                if (swViews[viewIndex] is SolidWorks.Interop.sldworks.View view
+                    && view.ReferencedDocument is ModelDoc2 refDoc)
+                {
+                    referencedDocument = refDoc;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        static void RestoreActiveSheet(DrawingDoc drawingDoc, string originalSheetName)
+        {
+            if (string.IsNullOrWhiteSpace(originalSheetName))
+            {
+                return;
+            }
+
+            try
+            {
+                drawingDoc.ActivateSheet(originalSheetName);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"drw2dwg: 恢复活动图纸失败: {ex.Message}");
+            }
+        }
+
+        static bool TrySaveActiveSheetAsDwg(ModelDoc2 swModel, string dwgFileName, out string errorMessage)
+        {
+            errorMessage = string.Empty;
             string? outputfile = Path.GetDirectoryName(dwgFileName);
             if (!string.IsNullOrEmpty(outputfile) && !Directory.Exists(outputfile))
             {
                 Directory.CreateDirectory(outputfile);
             }
+
             DateTime? previousWriteUtc = null;
             if (File.Exists(dwgFileName))
             {
@@ -113,7 +207,8 @@ namespace tools
                 }
             }
 
-            int errors = 0, warnings = 0;
+            int errors = 0;
+            int warnings = 0;
             bool result = swModel.SaveAs4(
                 dwgFileName,
                 (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
@@ -123,15 +218,15 @@ namespace tools
 
             if (!result)
             {
-                Console.WriteLine(
-                    $"错误：工程图导出 DWG 失败（SaveAs4=false，errors={errors}，warnings={warnings}）: {dwgFileName}");
-                return string.Empty;
+                errorMessage =
+                    $"错误：工程图导出 DWG 失败（SaveAs4=false，errors={errors}，warnings={warnings}）: {dwgFileName}";
+                return false;
             }
 
             if (!File.Exists(dwgFileName))
             {
-                Console.WriteLine($"错误：导出后未找到 DWG 文件: {dwgFileName}");
-                return string.Empty;
+                errorMessage = $"错误：导出后未找到 DWG 文件: {dwgFileName}";
+                return false;
             }
 
             if (previousWriteUtc.HasValue)
@@ -139,14 +234,14 @@ namespace tools
                 DateTime afterWriteUtc = File.GetLastWriteTimeUtc(dwgFileName);
                 if (afterWriteUtc <= previousWriteUtc.Value.AddSeconds(1))
                 {
-                    Console.WriteLine(
-                        $"错误：DWG 未更新（文件可能被占用）。请关闭已打开该 DWG 的程序后重试: {dwgFileName}");
-                    return string.Empty;
+                    errorMessage =
+                        $"错误：DWG 未更新（文件可能被占用）。请关闭已打开该 DWG 的程序后重试: {dwgFileName}";
+                    return false;
                 }
             }
 
             Console.WriteLine($"已导出工程图 DWG: {dwgFileName}");
-            return dwgFileName;
+            return true;
         }
 
         /// <summary>
@@ -224,7 +319,84 @@ namespace tools
                 return false;
             }
 
-            return DwgOutputPaths.TryResolveExistingDrawingDwgPath(fullpath, refDoc, out dwgPath, dwgOutputRootModelDirectoryOverride);
+            string? sheetSuffix = null;
+            object[]? sheetNames = drawingDoc.GetSheetNames() as object[];
+            if (sheetNames != null && sheetNames.Length > 1)
+            {
+                sheetSuffix = swSheet.GetName()?.Trim();
+            }
+
+            return DwgOutputPaths.TryResolveExistingDrawingDwgPath(
+                fullpath,
+                refDoc,
+                out dwgPath,
+                dwgOutputRootModelDirectoryOverride,
+                sheetSuffix);
+        }
+
+        /// <summary>查找工程图对应的全部已存在 DWG（多图纸时返回各 sheet 后缀文件）。</summary>
+        public static bool TryFindAllExistingDwgFiles(
+            ModelDoc2 swModel,
+            out IReadOnlyList<string> dwgPaths,
+            string? dwgOutputRootModelDirectoryOverride = null)
+        {
+            dwgPaths = Array.Empty<string>();
+            string fullpath = swModel?.GetPathName() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(fullpath))
+            {
+                return false;
+            }
+
+            var drawingDoc = (DrawingDoc)swModel;
+            object[]? sheetNames = drawingDoc.GetSheetNames() as object[];
+            if (sheetNames == null || sheetNames.Length <= 1)
+            {
+                if (!TryFindExistingDwgFile(swModel, out string singlePath, dwgOutputRootModelDirectoryOverride)
+                    || string.IsNullOrWhiteSpace(singlePath))
+                {
+                    return false;
+                }
+
+                dwgPaths = new[] { singlePath };
+                return true;
+            }
+
+            string originalSheetName = drawingDoc.IGetCurrentSheet()?.GetName()?.Trim() ?? string.Empty;
+            var found = new List<string>(sheetNames.Length);
+            foreach (object sheetObj in sheetNames)
+            {
+                string sheetName = sheetObj?.ToString()?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(sheetName))
+                {
+                    continue;
+                }
+
+                drawingDoc.ActivateSheet(sheetName);
+                if (!TryGetReferencedDocumentFromCurrentSheet(drawingDoc, out ModelDoc2 refDoc))
+                {
+                    continue;
+                }
+
+                if (DwgOutputPaths.TryResolveExistingDrawingDwgPath(
+                        fullpath,
+                        refDoc,
+                        out string sheetPath,
+                        dwgOutputRootModelDirectoryOverride,
+                        sheetName)
+                    && !string.IsNullOrWhiteSpace(sheetPath))
+                {
+                    found.Add(sheetPath);
+                }
+            }
+
+            RestoreActiveSheet(drawingDoc, originalSheetName);
+            if (found.Count == 0)
+            {
+                return false;
+            }
+
+            dwgPaths = found;
+            return true;
         }
 
         /// <summary>

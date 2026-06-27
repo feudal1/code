@@ -8,7 +8,7 @@ using View = SolidWorks.Interop.sldworks.View;
 namespace tools
 {
     /// <summary>
-    /// 钣金面板件工程图：折弯尺寸标注线上不得出现「上」字（应使用「下」等）。
+    /// 钣金面板/翻板件工程图：折弯尺寸标注线上不得出现「上」字（应使用「下」等）。
     /// </summary>
     public static class panel_bend_dim_check
     {
@@ -19,10 +19,11 @@ namespace tools
         const string DrawingViewNameChinese = "工程图视图";
 
         const string PanelNameMarker = "面板";
+        const string FlipPlateNameMarker = "翻板";
         const string ForbiddenCalloutChar = "上";
 
         /// <summary>
-        /// 若引用零件为钣金且名称含「面板」，仅扫描名称含 Drawing View / 工程图视图的视图中的尺寸文字。
+        /// 若引用零件为钣金且名称含「面板」或「翻板」，仅扫描名称含 Drawing View / 工程图视图的视图中的尺寸文字。
         /// </summary>
         public static bool TryGetPanelBendDimShangError(ModelDoc2 drawingModel, out string errorMessage)
         {
@@ -59,14 +60,14 @@ namespace tools
             }
 
             errorMessage =
-                $"零件「{partDisplayName}」为钣金面板件：Drawing View/工程图视图中折弯标注不得含「{ForbiddenCalloutChar}」字（共 {offenders.Count} 处）。\n"
+                $"零件「{partDisplayName}」为钣金面板/翻板件：Drawing View/工程图视图中折弯标注不得含「{ForbiddenCalloutChar}」字（共 {offenders.Count} 处）。\n"
                 + "请检查工程图视图中的折弯注解（Note）或尺寸文字，将「上」改为「下」或删除后再继续。\n"
                 + preview;
             return true;
         }
 
         /// <summary>
-        /// 展开 DWG 导出成功后：若零件名称含「面板」，返回亮面提醒文案；否则为空。
+        /// 展开 DWG 导出成功后：若零件名称含「面板」或「翻板」，返回亮面提醒文案；否则为空。
         /// </summary>
         public static string TryGetPanelBrightFaceExportReminder(ModelDoc2 partModel)
         {
@@ -81,7 +82,8 @@ namespace tools
             }
 
             string partDisplayName = GetPartDisplayName(partModel);
-            return $"零件「{partDisplayName}」名称含「{PanelNameMarker}」，请注意亮面。";
+            string marker = GetPanelLikeNameMarker(partModel);
+            return $"零件「{partDisplayName}」名称含「{marker}」，请注意亮面。";
         }
 
         public static void ReportError(SldWorks swApp, string errorMessage)
@@ -103,7 +105,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 面板钣金件：平板型式视图中折弯注释全部为「上」时，用 <see cref="View.FlipView"/> 翻转视图（仅 flat-pattern 有效）。
+        /// 面板/翻板钣金件：平板型式视图中折弯注释全部为「上」时，用 <see cref="View.FlipView"/> 翻转视图（仅 flat-pattern 有效）。
         /// </summary>
         /// <returns>成功翻转的视图数量。</returns>
         public static int TryFixPanelBendShangByFlippingViews(SldWorks swApp, ModelDoc2 drawingModel)
@@ -139,7 +141,7 @@ namespace tools
             }
 
             Console.WriteLine(
-                $"[panel_bend_dim_check] 面板件平板型式折弯注释全为「{ForbiddenCalloutChar}」：准备 FlipView 翻转 {viewsToFlip.Count} 个视图");
+                $"[panel_bend_dim_check] 面板/翻板件平板型式折弯注释全为「{ForbiddenCalloutChar}」：准备 FlipView 翻转 {viewsToFlip.Count} 个视图");
             int flipped = 0;
             foreach ((string sheetName, View view) in viewsToFlip)
             {
@@ -522,8 +524,31 @@ namespace tools
 
         static bool PartNameContainsPanel(ModelDoc2 partModel)
         {
+            return TryGetPanelLikeNameMarker(partModel, out _);
+        }
+
+        static bool TryGetPanelLikeNameMarker(ModelDoc2 partModel, out string marker)
+        {
+            marker = string.Empty;
             string name = GetPartDisplayName(partModel);
-            return name.IndexOf(PanelNameMarker, StringComparison.Ordinal) >= 0;
+            if (name.IndexOf(PanelNameMarker, StringComparison.Ordinal) >= 0)
+            {
+                marker = PanelNameMarker;
+                return true;
+            }
+
+            if (name.IndexOf(FlipPlateNameMarker, StringComparison.Ordinal) >= 0)
+            {
+                marker = FlipPlateNameMarker;
+                return true;
+            }
+
+            return false;
+        }
+
+        static string GetPanelLikeNameMarker(ModelDoc2 partModel)
+        {
+            return TryGetPanelLikeNameMarker(partModel, out string marker) ? marker : PanelNameMarker;
         }
 
         static string GetPartDisplayName(ModelDoc2 partModel)

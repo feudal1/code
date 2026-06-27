@@ -230,8 +230,8 @@ static int ProcessBendNode(
 
                     if (IsNodeInternalNormalPositionPairPlaced(nodeIndex, firstFace, cand.secFace))
                     {
-                        lastBlockReason = "同法向位置面对本节点已标注";
-                        AddReason(reasonStats, "三级面_跳过同法向位置已标", nodeCtx);
+                        lastBlockReason = "同法向位置面在同轴折弯已标注";
+                        AddReason(reasonStats, "三级面_跳过同轴法向位置已标", nodeCtx);
                         continue;
                     }
 

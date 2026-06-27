@@ -167,7 +167,12 @@ namespace tools
         }
 
         /// <summary>当前规则下工程图 DWG 的完整路径（不含兼容旧目录）。</summary>
-        public static string GetDrawingDwgFilePath(string drawingFullPath, ModelDoc2 referencedDocument, string? outputRootModelDirectoryOverride = null)
+        /// <param name="sheetNameSuffix">多图纸分别导出时在文件名后追加的 sheet 名称（会自动清理非法字符）。</param>
+        public static string GetDrawingDwgFilePath(
+            string drawingFullPath,
+            ModelDoc2 referencedDocument,
+            string? outputRootModelDirectoryOverride = null,
+            string? sheetNameSuffix = null)
         {
             string? dir = Path.GetDirectoryName(drawingFullPath);
             if (string.IsNullOrEmpty(dir))
@@ -177,21 +182,49 @@ namespace tools
 
             string folder = ResolveDrawingDwgOutputDirectory(dir, referencedDocument, outputRootModelDirectoryOverride);
             string baseName = Path.GetFileNameWithoutExtension(drawingFullPath);
+            if (!string.IsNullOrWhiteSpace(sheetNameSuffix))
+            {
+                baseName += "_" + SanitizeDrawingDwgFileNamePart(sheetNameSuffix);
+            }
+
             return Path.Combine(folder, baseName + ".dwg");
         }
 
         /// <summary>查找已存在的工程图 DWG：先试当前规则路径，再兼容旧版「工程图\板厚或 sus 前缀\」。</summary>
-        public static bool TryResolveExistingDrawingDwgPath(string drawingFullPath, ModelDoc2 referencedDocument, out string dwgPath, string? outputRootModelDirectoryOverride = null)
+        public static bool TryResolveExistingDrawingDwgPath(
+            string drawingFullPath,
+            ModelDoc2 referencedDocument,
+            out string dwgPath,
+            string? outputRootModelDirectoryOverride = null,
+            string? sheetNameSuffix = null)
         {
-            dwgPath = GetDrawingDwgFilePath(drawingFullPath, referencedDocument, outputRootModelDirectoryOverride);
+            dwgPath = GetDrawingDwgFilePath(
+                drawingFullPath,
+                referencedDocument,
+                outputRootModelDirectoryOverride,
+                sheetNameSuffix);
             if (!string.IsNullOrEmpty(dwgPath) && File.Exists(dwgPath))
             {
                 return true;
             }
 
+            if (!string.IsNullOrWhiteSpace(sheetNameSuffix))
+            {
+                string legacy = GetDrawingDwgFilePath(drawingFullPath, referencedDocument, outputRootModelDirectoryOverride);
+                if (!string.IsNullOrEmpty(legacy) && File.Exists(legacy))
+                {
+                    dwgPath = legacy;
+                    return true;
+                }
+            }
+
             if (!string.IsNullOrWhiteSpace(outputRootModelDirectoryOverride))
             {
-                string alt = GetDrawingDwgFilePath(drawingFullPath, referencedDocument, null);
+                string alt = GetDrawingDwgFilePath(
+                    drawingFullPath,
+                    referencedDocument,
+                    null,
+                    sheetNameSuffix);
                 if (!string.IsNullOrEmpty(alt) && File.Exists(alt))
                 {
                     dwgPath = alt;
@@ -269,9 +302,58 @@ namespace tools
                 return false;
             }
 
-            return TryResolveExistingDrawingDwgPath(primaryDrw, modelDoc, out string dwgPath, dwgOutputRootModelDirectoryOverride)
+            if (TryResolveExistingDrawingDwgPath(primaryDrw, modelDoc, out string dwgPath, dwgOutputRootModelDirectoryOverride)
                 && !string.IsNullOrEmpty(dwgPath)
-                && File.Exists(dwgPath);
+                && File.Exists(dwgPath))
+            {
+                return true;
+            }
+
+            return AnySheetSuffixedDrawingDwgExists(primaryDrw, modelDoc, dwgOutputRootModelDirectoryOverride);
+        }
+
+        /// <summary>多图纸分别导出时，匹配「工程图名_sheet名.dwg」是否已存在。</summary>
+        public static bool AnySheetSuffixedDrawingDwgExists(
+            string drawingFullPath,
+            ModelDoc2 referencedDocument,
+            string? outputRootModelDirectoryOverride = null)
+        {
+            string? dir = Path.GetDirectoryName(drawingFullPath);
+            string baseName = Path.GetFileNameWithoutExtension(drawingFullPath);
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(baseName))
+            {
+                return false;
+            }
+
+            string folder = ResolveDrawingDwgOutputDirectory(dir, referencedDocument, outputRootModelDirectoryOverride);
+            if (Directory.Exists(folder) && Directory.GetFiles(folder, baseName + "_*.dwg").Length > 0)
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(outputRootModelDirectoryOverride))
+            {
+                string altFolder = ResolveDrawingDwgOutputDirectory(dir, referencedDocument, null);
+                if (!string.Equals(folder, altFolder, StringComparison.OrdinalIgnoreCase)
+                    && Directory.Exists(altFolder)
+                    && Directory.GetFiles(altFolder, baseName + "_*.dwg").Length > 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static string SanitizeDrawingDwgFileNamePart(string value)
+        {
+            string cleaned = (value ?? string.Empty).Trim();
+            foreach (char invalid in Path.GetInvalidFileNameChars())
+            {
+                cleaned = cleaned.Replace(invalid, '_');
+            }
+
+            return cleaned.Trim();
         }
 
         private static DwgOutputPathSettings LoadSettings()
