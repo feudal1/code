@@ -1410,6 +1410,12 @@ namespace tools
         static bool IsAngularValuePlausibleDeg(double measuredDeg, double expectedDeg, out string why)
         {
             why = "";
+            if (measuredDeg > 180.0 + InnerInnerAngleMatchSlackDeg)
+            {
+                why = $"测量{measuredDeg:F1}°超过180°";
+                return false;
+            }
+
             if (double.IsNaN(expectedDeg) || expectedDeg <= 0)
                 return true;
 
@@ -1417,8 +1423,7 @@ namespace tools
             var candidates = new[]
             {
                 expectedDeg,
-                180.0 - expectedDeg,
-                360.0 - expectedDeg
+                180.0 - expectedDeg
             };
             foreach (var exp in candidates)
             {
@@ -1559,44 +1564,52 @@ namespace tools
                     !TryGetEdgeDrawingAnchorModel(swApp, view, eb, out var midEb) || midEb == null)
                     continue;
 
-                ExitDrawingSketchIfActive(swModel);
-                swModel.ClearSelection2(true);
-
-                if (!TrySelectEdgeOnFaceForDimension(swApp, swModel, view, faceA, ea, false, out var failA, axis))
+                for (int appendTry = 0; appendTry < 2; appendTry++)
                 {
-                    lastFail = $"A棱SelectByRay:{failA}";
-                    swModel.ClearSelection2(true);
-                    continue;
-                }
+                    bool aAppend = appendTry == 1;
+                    bool bAppend = appendTry == 0;
 
-                if (!TrySelectEdgeOnFaceForDimension(swApp, swModel, view, faceB, eb, true, out var failB, axis))
-                {
-                    lastFail = $"B棱SelectByRay:{failB}";
+                    ExitDrawingSketchIfActive(swModel);
                     swModel.ClearSelection2(true);
-                    continue;
-                }
 
-                if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, midEa, midEb, ref textStaggerM, out var x, out var y))
-                {
-                    lastFail = "尺寸放置点(图纸坐标)计算失败";
+                    if (!TrySelectEdgeOnFaceForDimension(swApp, swModel, view, faceA, ea, aAppend, out var failA, axis))
+                    {
+                        lastFail = $"A棱SelectByRay:{failA}";
+                        swModel.ClearSelection2(true);
+                        break;
+                    }
+
+                    if (!TrySelectEdgeOnFaceForDimension(swApp, swModel, view, faceB, eb, bAppend, out var failB, axis))
+                    {
+                        lastFail = $"B棱SelectByRay:{failB}";
+                        swModel.ClearSelection2(true);
+                        break;
+                    }
+
+                    if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
+                            swApp, view, midEa, midEb, ref textStaggerM, out var x, out var y))
+                    {
+                        lastFail = "尺寸放置点(图纸坐标)计算失败";
+                        swModel.ClearSelection2(true);
+                        break;
+                    }
+
+                    var added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
+                    if (FinalizeCreatedAngularDimension(
+                            swModel, added, expectedAngleDeg, "节点内一级面间·角度", x, y, out lastFail,
+                            registerUniqueMeasure: false))
+                    {
+                        swModel.ClearSelection2(true);
+                        Console.WriteLine(
+                            $"  [一级面间·角度] SelectByRay棱中点已创建（期望≈{expectedAngleDeg:F1}°，棱夹角误差≈{angErr:F1}°）");
+                        failReason = "";
+                        return true;
+                    }
+
                     swModel.ClearSelection2(true);
-                    continue;
+                    if (lastFail == null || !lastFail.Contains("超过180°"))
+                        break;
                 }
-
-                var added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
-                if (FinalizeCreatedAngularDimension(
-                        swModel, added, expectedAngleDeg, "节点内一级面间·角度", x, y, out lastFail,
-                        registerUniqueMeasure: false))
-                {
-                    swModel.ClearSelection2(true);
-                    Console.WriteLine(
-                        $"  [一级面间·角度] SelectByRay棱中点已创建（期望≈{expectedAngleDeg:F1}°，棱夹角误差≈{angErr:F1}°）");
-                    failReason = "";
-                    return true;
-                }
-
-                swModel.ClearSelection2(true);
             }
 
             failReason = lastFail ?? "棱中点SelectByRay角度标注均未成功";

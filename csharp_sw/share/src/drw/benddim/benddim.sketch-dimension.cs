@@ -17,30 +17,7 @@ namespace tools
         {
             try
             {
-                try
-                {
-                    swModel.SketchManager.AddToDB = false;
-                }
-                catch
-                {
-                    // ignored
-                }
-
-                // 非 90° 走「视图草图建点」路径时，若未完全退出编辑草图或 AddToDB 残留为 true，后续边到边 AddDimension2 会全部失败
-                for (int i = 0; i < 6; i++)
-                {
-                    try
-                    {
-                        if (swModel.SketchManager.ActiveSketch == null)
-                            break;
-                        swModel.SketchManager.InsertSketch(false);
-                    }
-                    catch
-                    {
-                        break;
-                    }
-                }
-
+                BendDimExitSketchEditPreservingSelection(swModel, null, 0, out _);
                 try
                 {
                     swModel.ClearSelection2(true);
@@ -53,6 +30,136 @@ namespace tools
             catch
             {
                 // ignored
+            }
+        }
+
+        /// <summary>
+        /// 退出草图编辑态但不主动 ClearSelection；工程图视图 InsertSketch(false) 后 ActiveSketch 仍可能非空，不代表仍在编辑。
+        /// </summary>
+        static bool BendDimExitSketchEditPreservingSelection(
+            ModelDoc2 swModel,
+            View? view,
+            int minSelectedCount,
+            out string failReason)
+        {
+            failReason = "";
+            try
+            {
+                swModel.SketchManager.AddToDB = false;
+            }
+            catch
+            {
+                // ignored
+            }
+
+            if (view != null)
+                BendDimActivateDrawingView(swModel, view);
+
+            int selBefore = 0;
+            try
+            {
+                selBefore = ((SelectionMgr)swModel.SelectionManager).GetSelectedObjectCount2(-1);
+            }
+            catch
+            {
+                // ignored
+            }
+
+            for (int i = 0; i < 8; i++)
+            {
+                try
+                {
+                    if (swModel.SketchManager.ActiveSketch == null)
+                        break;
+                    swModel.SketchManager.InsertSketch(false);
+                }
+                catch
+                {
+                    break;
+                }
+            }
+
+            if (minSelectedCount <= 0)
+                return true;
+
+            int selAfter = 0;
+            try
+            {
+                selAfter = ((SelectionMgr)swModel.SelectionManager).GetSelectedObjectCount2(-1);
+            }
+            catch
+            {
+                // ignored
+            }
+
+            if (selAfter < minSelectedCount && selBefore >= minSelectedCount)
+            {
+                failReason = $"退出草图后选择丢失({selAfter}<{minSelectedCount})";
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>视图已有草图时用 AddToDB 建点/线，避免无谓 InsertSketch(true) 残留编辑态。</summary>
+        static bool BendDimEnsureViewSketchReady(
+            ModelDoc2 swModel,
+            View view,
+            out Sketch? vSketch,
+            out bool enteredEdit,
+            out string failReason)
+        {
+            vSketch = null;
+            enteredEdit = false;
+            failReason = "";
+            if (string.IsNullOrEmpty(view.Name) ||
+                !swModel.Extension.SelectByID2(view.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0))
+            {
+                failReason = "无法选中工程图视图以插入草图";
+                return false;
+            }
+
+            vSketch = view.GetSketch() as Sketch;
+            if (vSketch != null)
+                return true;
+
+            swModel.SketchManager.InsertSketch(true);
+            enteredEdit = true;
+            vSketch = view.GetSketch() as Sketch;
+            if (vSketch == null)
+            {
+                failReason = "无法创建或取得视图草图";
+                return false;
+            }
+
+            return true;
+        }
+
+        static void BendDimFinishViewSketchEntityCreate(ModelDoc2 swModel, View view, bool enteredEdit)
+        {
+            try
+            {
+                swModel.SketchManager.AddToDB = false;
+            }
+            catch
+            {
+                // ignored
+            }
+
+            if (enteredEdit)
+            {
+                try
+                {
+                    swModel.SketchManager.InsertSketch(false);
+                }
+                catch
+                {
+                    // ignored
+                }
+            }
+            else
+            {
+                BendDimExitSketchEditPreservingSelection(swModel, view, 0, out _);
             }
         }
 
@@ -71,25 +178,16 @@ namespace tools
             }
         }
 
-        /// <summary>AddDimension2 前须已退出草图编辑；否则 SW 弹「所选的草图对此操作无效」。</summary>
-        static bool EnsureExitedSketchForAddDimension(ModelDoc2 swModel, out string failReason)
+        /// <summary>AddDimension2 前须已退出草图编辑；工程图 ActiveSketch 非空不等于仍在编辑态。</summary>
+        static bool EnsureExitedSketchForAddDimension(
+            ModelDoc2 swModel,
+            out string failReason,
+            View? view = null,
+            int minSelectedCount = 0)
         {
             failReason = "";
-            ExitDrawingSketchIfActive(swModel);
-            try
-            {
-                if (swModel.SketchManager.ActiveSketch != null)
-                {
-                    failReason = "AddDimension2前仍处草图编辑(ActiveSketch非空)";
-                    return false;
-                }
-            }
-            catch
-            {
-                // ignored
-            }
-
-            return true;
+            BendDimExitSketchEditPreservingSelection(swModel, view, minSelectedCount, out failReason);
+            return string.IsNullOrEmpty(failReason);
         }
 
         static List<SketchPoint> CollectSketchPointsFromSketch(Sketch sketch)
@@ -662,7 +760,7 @@ namespace tools
                     return false;
                 }
 
-                if (!EnsureExitedSketchForAddDimension(swModel, out failReason))
+                if (!EnsureExitedSketchForAddDimension(swModel, out failReason, view, minSelectedCount: 2))
                     return false;
 
                 if (selMgr.GetSelectedObjectCount2(-1) < 2)
@@ -827,7 +925,7 @@ namespace tools
                     return false;
                 }
 
-                if (!EnsureExitedSketchForAddDimension(swModel, out failReason))
+                if (!EnsureExitedSketchForAddDimension(swModel, out failReason, view, minSelectedCount: 2))
                     return false;
 
                 if (selMgr.GetSelectedObjectCount2(-1) < 2)
@@ -902,8 +1000,12 @@ namespace tools
                     return false;
                 }
 
-                var fingerprintsBefore = GetSketchPointFingerprints((Sketch)view.GetSketch());
-                swModel.SketchManager.InsertSketch(true);
+                if (!BendDimEnsureViewSketchReady(swModel, view, out var vSketch, out var enteredEdit, out failReason) ||
+                    vSketch == null)
+                    return false;
+
+                var fingerprintsBefore = GetSketchPointFingerprints(vSketch);
+                Sketch? activeSk = enteredEdit ? swModel.SketchManager.ActiveSketch as Sketch : null;
 
                 if (!TryModelPointToDrawingViewSketchLocal(
                         swApp, view, swModel, modelA, out var skA, out var tfA))
@@ -947,14 +1049,16 @@ namespace tools
 
                 swModel.SketchManager.AddToDB = false;
 
-                Sketch? activeSk = null;
-                try
+                if (activeSk == null && enteredEdit)
                 {
-                    activeSk = (Sketch)swModel.SketchManager.ActiveSketch;
-                }
-                catch
-                {
-                    // ignored
+                    try
+                    {
+                        activeSk = swModel.SketchManager.ActiveSketch as Sketch;
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
                 }
 
                 SketchPoint? spA = ResolveCreatedSketchPointWhileSketchActive(
@@ -965,9 +1069,9 @@ namespace tools
                     : ResolveCreatedSketchPointWhileSketchActive(
                         activeSk, fingerprintsBefore, skB, retB, null, SketchPointPickSketchSpaceTolM);
 
-                swModel.SketchManager.InsertSketch(false);
+                BendDimFinishViewSketchEntityCreate(swModel, view, enteredEdit);
 
-                var vSketch = (Sketch)view.GetSketch();
+                vSketch = view.GetSketch() as Sketch;
                 if (vSketch == null)
                 {
                     failReason = "退出草图后无法取视图草图";
@@ -1032,7 +1136,7 @@ namespace tools
                     return false;
                 }
 
-                if (!EnsureExitedSketchForAddDimension(swModel, out failReason))
+                if (!EnsureExitedSketchForAddDimension(swModel, out failReason, view, minSelectedCount: 2))
                     return false;
 
                 DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
@@ -1041,7 +1145,7 @@ namespace tools
                     swModel.ClearSelection2(true);
                     SelectSketchPointInView(spB, false, selData);
                     SelectSketchPointInView(spA, true, selData);
-                    if (!EnsureExitedSketchForAddDimension(swModel, out failReason))
+                    if (!EnsureExitedSketchForAddDimension(swModel, out failReason, view, minSelectedCount: 2))
                         return false;
                     added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
                 }

@@ -3851,7 +3851,7 @@ using SolidWorksAddinStudy.Services;
     /// <summary>
     /// 装配体出图流程：与 HTTP 桥 <c>refresh_part_drawing_status</c> 同源（<see cref="PartDrawingStatusService"/>），不依赖任务窗格。
     /// </summary>
-    [SolidWorksAddinStudy.Command(1028, "刷新模型", "刷新 BOM 出图状态、导出管件 STEP 与导入 BOM，并同步 AppData 流程 XML", "refresh_model_and_workflow", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false)]
+    [SolidWorksAddinStudy.Command(1028, "刷新模型", "刷新 BOM 出图状态并同步 AppData 流程 XML（管件 STEP 请用「导出STEP（方管）」）", "refresh_model_and_workflow", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false)]
     private void ToolbarRefreshPartDrawingStatus()
     {
         try

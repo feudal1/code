@@ -1454,7 +1454,7 @@ static int ProcessBendNode(
                     return false;
                 }
 
-                if (!EnsureExitedSketchForAddDimension(swModel, out failReason))
+                if (!EnsureExitedSketchForAddDimension(swModel, out failReason, view, minSelectedCount: 2))
                 {
                     swModel.ClearSelection2(true);
                     return false;
@@ -2107,8 +2107,12 @@ static int ProcessBendNode(
                     return false;
                 }
 
-                var fingerprintsBefore = GetSketchPointFingerprints((Sketch)view.GetSketch());
-                swModel.SketchManager.InsertSketch(true);
+                if (!BendDimEnsureViewSketchReady(swModel, view, out var vSketch, out var enteredEdit, out failReason) ||
+                    vSketch == null)
+                    return false;
+
+                var fingerprintsBefore = GetSketchPointFingerprints(vSketch);
+                Sketch? activeSk = enteredEdit ? swModel.SketchManager.ActiveSketch as Sketch : null;
 
                 if (!TryModelPointToDrawingViewSketchLocal(
                         swApp, view, swModel, modelM, out var skCoords, out var tfArc))
@@ -2137,22 +2141,24 @@ static int ProcessBendNode(
 
                 swModel.SketchManager.AddToDB = false;
 
-                Sketch? activeSk = null;
-                try
+                if (activeSk == null && enteredEdit)
                 {
-                    activeSk = (Sketch)swModel.SketchManager.ActiveSketch;
-                }
-                catch
-                {
-                    // ignored
+                    try
+                    {
+                        activeSk = swModel.SketchManager.ActiveSketch as Sketch;
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
                 }
 
                 SketchPoint? resolved = ResolveCreatedSketchPointWhileSketchActive(
                     activeSk, fingerprintsBefore, skCoords, retPt, null, SketchPointPickSketchSpaceTolM);
 
-                swModel.SketchManager.InsertSketch(false);
+                BendDimFinishViewSketchEntityCreate(swModel, view, enteredEdit);
 
-                var vSketch = (Sketch)view.GetSketch();
+                vSketch = view.GetSketch() as Sketch;
                 if (vSketch == null)
                 {
                     failReason = "退出草图后无法取视图草图";
