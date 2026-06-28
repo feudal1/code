@@ -4223,12 +4223,12 @@ namespace SolidWorksAddinStudy
                 new BridgeActionInfo
                 {
                     Name = "refresh_part_drawing_status",
-                    Description = "从当前装配体 BOM 刷新零件出图状态，自动导出管件 STEP（按 BOM 数量），并同步钣金/管件流程"
+                    Description = "从当前装配体 BOM 刷新零件出图状态，并同步钣金/管件/机加流程（管件 STEP 不自动导出，请用 export_step_square_tube）"
                 },
                 new BridgeActionInfo
                 {
                     Name = "refresh_model_and_workflow",
-                    Description = "与 refresh_part_drawing_status 相同：刷新出图、导出管件 STEP 并写流程 work_projects.xml"
+                    Description = "与 refresh_part_drawing_status 相同：刷新出图并写流程 work_projects.xml（不自动导出管件 STEP）"
                 },
                 new BridgeActionInfo
                 {
@@ -4558,14 +4558,14 @@ namespace SolidWorksAddinStudy
                 new BridgeMcpToolInfo
                 {
                     Name = "refresh_part_drawing_status",
-                    Description = "从当前装配体 BOM 刷新零件出图状态，自动导出管件 STEP（按 BOM 数量），并同步钣金/管件流程",
+                    Description = "从当前装配体 BOM 刷新零件出图状态，并同步钣金/管件/机加流程（管件 STEP 不自动导出，请用 export_step_square_tube）",
                     InputSchema = McpNoArgsSchema("")
                 });
             tools.Add(
                 new BridgeMcpToolInfo
                 {
                     Name = "refresh_model_and_workflow",
-                    Description = "与 refresh_part_drawing_status 相同：刷新出图、导出管件 STEP 并更新 AppData 中 work_projects.xml",
+                    Description = "与 refresh_part_drawing_status 相同：刷新出图并更新 AppData 中 work_projects.xml（不自动导出管件 STEP）",
                     InputSchema = McpNoArgsSchema("")
                 });
             tools.Add(
