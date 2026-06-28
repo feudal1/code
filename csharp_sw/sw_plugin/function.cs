@@ -3469,6 +3469,38 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1070, "攻牙孔规格圆弧", "选中视图或视图中零件：在攻牙孔位置绘制规格直径圆弧（M4→Ø4 mm）；已有圆弧数等于实际螺纹数则跳过", "draw_tap_hole_spec_arcs", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+    private void DrawTapHoleSpecArcs()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开工程图");
+                return;
+            }
+
+            threadhol_dim.DrawTapHoleSpecDiameterArcsFromDrawingSelection(swApp);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"DrawTapHoleSpecArcs failed: {ex.Message}");
+            swApp?.SendMsgToUser($"攻牙孔规格圆弧失败: {ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1060, "选中视图折弯线端点检查", "选中视图：折弯线端点须被零件可见几何线穿过，否则弹窗提示", "check_selected_view_bend_line_endpoint", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
     private void CheckSelectedViewBendLineEndpoint()
     {

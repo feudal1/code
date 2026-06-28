@@ -100,6 +100,19 @@ namespace tools
         }
 
         /// <summary>
+        /// 零件是否存在螺纹/孔向导/装饰螺纹等目标特征（与 <see cref="TargetFeatureTypeNames"/> 一致）。
+        /// </summary>
+        public static bool PartHasThreadHoleTargetFeatures(ModelDoc2 partModel)
+        {
+            if (partModel is not PartDoc partDoc)
+                return false;
+
+            var candidates = new List<Feature>();
+            CollectTargetFeaturesFromPart(partDoc, candidates);
+            return candidates.Count > 0;
+        }
+
+        /// <summary>
         /// 在工程图中根据当前选择标注螺纹/孔直径：可选中「视图」或「零件/组件」（装配体图内点选零件）；亦支持通过面/边选择解析到零件实例。
         /// 螺纹特征由 <see cref="TargetFeatureTypeNames"/> / <see cref="MatchTypeNameContainsThread"/> 筛选；几何优先来自特征面（孔向导等），装饰螺纹则补充 <c>CosmeticThreadFeatureData.Edge</c>。
         /// </summary>

@@ -177,6 +177,10 @@ namespace tools
                   FixPanelBendDimIfNeeded(swApp, swModel);
                   threadhol_dim.OnlyPrintFeatureTypeNames = false;
                   threadhol_dim.DimensionThreadHolesForDrawingView(swApp, view4);
+                  if (threadhol_dim.PartHasThreadHoleTargetFeatures(partdoc))
+                  {
+                      threadhol_dim.DrawTapHoleSpecDiameterArcsForDrawingView(swApp, view4);
+                  }
                   selected_view_note_text_size.runForView(swApp, swModel, view4);
                   flat_pattern_bend_count_check.WarnIfFlatPatternViewBendAnnotationsShort(
                       swApp, partdoc, view4);
