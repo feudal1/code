@@ -94,6 +94,7 @@ namespace tools
                      }
 
                      ReportPanelBendDimCheck(swApp, existingDrawing);
+                     drawing_process_flow.ApplyToDrawing(swApp, partdoc, existingDrawing, assemblyPath, insertDrawingNotes: false);
                      PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, existingDrawing, assemblyPath);
                      PartCustomProperties.TrySavePartSilent(existingDrawing, out string? drwPropSaveWarn);
                      if (!string.IsNullOrWhiteSpace(drwPropSaveWarn))
@@ -176,11 +177,8 @@ namespace tools
                   FixFlatPatternViewOrientationIfNeeded(swApp, swModel, partdoc);
                   FixPanelBendDimIfNeeded(swApp, swModel);
                   threadhol_dim.OnlyPrintFeatureTypeNames = false;
+                  // 1031 内含攻牙时先跑 1070（规格圆弧）再标注孔直径
                   threadhol_dim.DimensionThreadHolesForDrawingView(swApp, view4);
-                  if (threadhol_dim.PartHasThreadHoleTargetFeatures(partdoc))
-                  {
-                      threadhol_dim.DrawTapHoleSpecDiameterArcsForDrawingView(swApp, view4);
-                  }
                   selected_view_note_text_size.runForView(swApp, swModel, view4);
                   flat_pattern_bend_count_check.WarnIfFlatPatternViewBendAnnotationsShort(
                       swApp, partdoc, view4);
@@ -226,6 +224,7 @@ namespace tools
            swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
               Console.WriteLine("swDxfVersion:R2000");
                swModel.EditRebuild3();
+              drawing_process_flow.ApplyToDrawing(swApp, partdoc, swModel, assemblyPath, insertDrawingNotes: true);
               PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, swModel, assemblyPath);
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");

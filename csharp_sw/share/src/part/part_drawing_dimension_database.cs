@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Data.SQLite;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -11,7 +13,10 @@ namespace tools
     {
         public long Id { get; set; }
         public string PartName { get; set; } = "";
+        /// <summary>页面「零件路径」列：工程图导出的 DWG 完整路径。</summary>
         public string FilePath { get; set; } = "";
+        /// <summary>零件 .sldprt 完整路径（缩略图与去重键）。</summary>
+        public string? PartPath { get; set; }
         public string? DrwPath { get; set; }
         public string Category { get; set; } = "";
         public string SpecDimension { get; set; } = "";
@@ -24,12 +29,20 @@ namespace tools
         /// <summary>BOM「材质」列展示（如 不锈钢 3、铁 2.75）。</summary>
         public string MaterialDisplay { get; set; } = "";
         public byte[]? ThumbnailPng { get; set; }
+        /// <summary>库中是否有非空 thumbnail_png（列表查询不加载 BLOB）。</summary>
+        public bool HasThumbnail { get; set; }
         public string Source { get; set; } = "";
         public string CreatedAt { get; set; } = "";
         /// <summary>BOM/零件自定义属性「数量」；缺省为 1。</summary>
         public int Quantity { get; set; } = 1;
         /// <summary>调用 newdrw 时所在的装配体完整路径（右键从装配体出图时有值）。</summary>
         public string? AssemblyPath { get; set; }
+        /// <summary>人工勾选：是否已切割（页面第三列；出图 upsert 不覆盖）。</summary>
+        public bool IsCut { get; set; }
+        /// <summary>是否喷漆件（出图时解析；向量库可补全 is_painted）。</summary>
+        public bool IsPainted { get; set; }
+        /// <summary>喷漆颜色（零件/喷漆装配体自定义属性「喷漆颜色」等）。</summary>
+        public string PaintColor { get; set; } = "";
     }
 
     /// <summary>
@@ -39,8 +52,13 @@ namespace tools
     public class PartDrawingDimensionDatabase
     {
         public static readonly string DefaultDbPath = @"E:\my_data\part_drawing_dimensions.db";
+        public const int AutoBackupRetentionCount = 14;
+        private static readonly TimeSpan AutoBackupIntervalBeforeWrite = TimeSpan.FromHours(1);
+        private static readonly TimeSpan AutoBackupIntervalOnOpen = TimeSpan.FromHours(24);
+        private static readonly object AutoBackupLock = new object();
 
         private readonly string _connectionString;
+        private readonly string _dbPath;
 
         public PartDrawingDimensionDatabase(string? dbPath = null)
         {
@@ -51,9 +69,128 @@ namespace tools
                 Directory.CreateDirectory(dir);
             }
 
+            _dbPath = path;
             _connectionString = $"Data Source={path};Version=3;";
+            TryAutoBackup(AutoBackupIntervalOnOpen);
             InitializeDatabase();
             UpgradeDatabase();
+        }
+
+        /// <summary>
+        /// 将当前库备份到同目录 <c>part_drawing_dimensions_backups</c>，保留最近
+        /// <see cref="AutoBackupRetentionCount"/> 份。
+        /// </summary>
+        public static string GetBackupDirectory(string dbPath)
+        {
+            string? dir = Path.GetDirectoryName(dbPath);
+            if (string.IsNullOrEmpty(dir))
+            {
+                dir = Path.GetDirectoryName(DefaultDbPath) ?? @"E:\my_data";
+            }
+
+            return Path.Combine(dir, "part_drawing_dimensions_backups");
+        }
+
+        private static bool ShouldAutoBackup(string backupDir, TimeSpan minInterval)
+        {
+            if (!Directory.Exists(backupDir))
+            {
+                return true;
+            }
+
+            FileInfo? latest = Directory
+                .GetFiles(backupDir, "part_drawing_dimensions_*.db")
+                .Select(f => new FileInfo(f))
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .FirstOrDefault();
+            if (latest == null)
+            {
+                return true;
+            }
+
+            return DateTime.UtcNow - latest.LastWriteTimeUtc >= minInterval;
+        }
+
+        private static void PruneAutoBackups(string backupDir, int keepCount)
+        {
+            if (!Directory.Exists(backupDir) || keepCount < 1)
+            {
+                return;
+            }
+
+            foreach (FileInfo stale in Directory
+                         .GetFiles(backupDir, "part_drawing_dimensions_*.db")
+                         .Select(f => new FileInfo(f))
+                         .OrderByDescending(f => f.LastWriteTimeUtc)
+                         .Skip(keepCount))
+            {
+                try
+                {
+                    stale.Delete();
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"PruneAutoBackups 删除失败 {stale.FullName}: {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>使用 SQLite 在线备份 API，避免直接复制正在写入的 .db 文件。</summary>
+        public static bool TryAutoBackup(string dbPath, TimeSpan minInterval, out string? backupPath)
+        {
+            backupPath = null;
+            if (string.IsNullOrWhiteSpace(dbPath) || !File.Exists(dbPath))
+            {
+                return false;
+            }
+
+            if (new FileInfo(dbPath).Length <= 0)
+            {
+                return false;
+            }
+
+            string backupDir = GetBackupDirectory(dbPath);
+            lock (AutoBackupLock)
+            {
+                if (!ShouldAutoBackup(backupDir, minInterval))
+                {
+                    return false;
+                }
+
+                try
+                {
+                    Directory.CreateDirectory(backupDir);
+                    string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+                    backupPath = Path.Combine(backupDir, $"part_drawing_dimensions_{stamp}.db");
+
+                    using var source = new SQLiteConnection($"Data Source={dbPath};Version=3;");
+                    source.Open();
+                    using var dest = new SQLiteConnection($"Data Source={backupPath};Version=3;");
+                    dest.Open();
+                    source.BackupDatabase(dest, "main", "main", -1, null, 0);
+
+                    PruneAutoBackups(backupDir, AutoBackupRetentionCount);
+                    Console.WriteLine($"[part_drawing_dimensions] 已自动备份 -> {backupPath}");
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    backupPath = null;
+                    Debug.WriteLine($"TryAutoBackup 失败: {ex.Message}");
+                    Console.WriteLine($"[part_drawing_dimensions] 自动备份失败: {ex.Message}");
+                    return false;
+                }
+            }
+        }
+
+        private void TryAutoBackup(TimeSpan minInterval)
+        {
+            TryAutoBackup(_dbPath, minInterval, out _);
+        }
+
+        private void TryAutoBackupBeforeWrite()
+        {
+            TryAutoBackup(AutoBackupIntervalBeforeWrite);
         }
 
         private void InitializeDatabase()
@@ -153,6 +290,29 @@ namespace tools
         }
 
         /// <summary>旧库补列/补索引；须在写入前调用（旧库上 Init 不能对尚不存在的列建索引）。</summary>
+        private static void MigrateLegacyPartPaths(SQLiteConnection connection)
+        {
+            if (!ColumnExists(connection, "part_path"))
+            {
+                return;
+            }
+
+            try
+            {
+                using var copy = new SQLiteCommand(@"
+                    UPDATE part_drawing_dimensions
+                    SET part_path = file_path
+                    WHERE (part_path IS NULL OR part_path = '')
+                      AND lower(file_path) LIKE '%.sldprt'", connection);
+                copy.ExecuteNonQuery();
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"MigrateLegacyPartPaths 失败: {ex.Message}");
+            }
+        }
+
+        /// <summary>旧库补列/补索引；须在写入前调用（旧库上 Init 不能对尚不存在的列建索引）。</summary>
         private static void EnsureSchema(SQLiteConnection connection)
         {
             EnsureColumnExists(
@@ -179,6 +339,24 @@ namespace tools
                 connection,
                 "material_display",
                 "ALTER TABLE part_drawing_dimensions ADD COLUMN material_display TEXT");
+            EnsureColumnExists(
+                connection,
+                "is_cut",
+                "ALTER TABLE part_drawing_dimensions ADD COLUMN is_cut INTEGER NOT NULL DEFAULT 0");
+            EnsureColumnExists(
+                connection,
+                "part_path",
+                "ALTER TABLE part_drawing_dimensions ADD COLUMN part_path TEXT");
+            EnsureColumnExists(
+                connection,
+                "paint_color",
+                "ALTER TABLE part_drawing_dimensions ADD COLUMN paint_color TEXT");
+            EnsureColumnExists(
+                connection,
+                "is_painted",
+                "ALTER TABLE part_drawing_dimensions ADD COLUMN is_painted INTEGER NOT NULL DEFAULT 0");
+
+            MigrateLegacyPartPaths(connection);
 
             if (ColumnExists(connection, "assembly_path"))
             {
@@ -202,10 +380,13 @@ namespace tools
         /// <summary>按 <see cref="PartDrawingDimensionRecord.FilePath"/> 去重：已存在则覆盖，否则插入。</summary>
         public long Upsert(PartDrawingDimensionRecord record)
         {
+            TryAutoBackupBeforeWrite();
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             EnsureSchema(connection);
             bool hasAssemblyPath = ColumnExists(connection, "assembly_path");
+            bool hasPartPath = ColumnExists(connection, "part_path");
+            bool hasPaintCols = ColumnExists(connection, "paint_color");
 
             string filePath = (record.FilePath ?? "").Trim();
             if (string.IsNullOrWhiteSpace(filePath))
@@ -224,6 +405,39 @@ namespace tools
 
             record.FilePath = filePath;
 
+            string? partPath = (record.PartPath ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                partPath = null;
+            }
+            else
+            {
+                try
+                {
+                    partPath = Path.GetFullPath(partPath);
+                }
+                catch
+                {
+                    // 保留原路径
+                }
+
+                record.PartPath = partPath;
+            }
+
+            if (hasPartPath && !string.IsNullOrWhiteSpace(partPath))
+            {
+                using var delLegacy = new SQLiteCommand(@"
+                    DELETE FROM part_drawing_dimensions
+                    WHERE file_path != @file_path
+                      AND (
+                          part_path = @part_path
+                          OR ((part_path IS NULL OR part_path = '') AND file_path = @part_path)
+                      )", connection);
+                delLegacy.Parameters.AddWithValue("@file_path", filePath);
+                delLegacy.Parameters.AddWithValue("@part_path", partPath);
+                delLegacy.ExecuteNonQuery();
+            }
+
             string insertCols = "part_name, file_path, drw_path, category, spec_dimension, unfolded_dimension, surface_area, thickness_mm, is_stainless, material_display, thumbnail_png, quantity, source, created_at";
             string insertVals = "@part_name, @file_path, @drw_path, @category, @spec_dimension, @unfolded_dimension, @surface_area, @thickness_mm, @is_stainless, @material_display, @thumbnail_png, @quantity, @source, @created_at";
             string updateSet = @"
@@ -240,12 +454,27 @@ namespace tools
                 quantity = excluded.quantity,
                 source = excluded.source,
                 created_at = excluded.created_at";
+            if (hasPartPath)
+            {
+                insertCols = "part_name, file_path, part_path, drw_path, category, spec_dimension, unfolded_dimension, surface_area, thickness_mm, is_stainless, material_display, thumbnail_png, quantity, source, created_at";
+                insertVals = "@part_name, @file_path, @part_path, @drw_path, @category, @spec_dimension, @unfolded_dimension, @surface_area, @thickness_mm, @is_stainless, @material_display, @thumbnail_png, @quantity, @source, @created_at";
+                updateSet += @",
+                part_path = excluded.part_path";
+            }
             if (hasAssemblyPath)
             {
                 insertCols = "part_name, file_path, drw_path, category, spec_dimension, unfolded_dimension, surface_area, thickness_mm, is_stainless, material_display, thumbnail_png, quantity, assembly_path, source, created_at";
                 insertVals = "@part_name, @file_path, @drw_path, @category, @spec_dimension, @unfolded_dimension, @surface_area, @thickness_mm, @is_stainless, @material_display, @thumbnail_png, @quantity, @assembly_path, @source, @created_at";
                 updateSet += @",
                 assembly_path = excluded.assembly_path";
+            }
+            if (hasPaintCols)
+            {
+                insertCols += ", paint_color, is_painted";
+                insertVals += ", @paint_color, @is_painted";
+                updateSet += @",
+                paint_color = excluded.paint_color,
+                is_painted = excluded.is_painted";
             }
 
             string sql = $@"
@@ -259,6 +488,10 @@ namespace tools
             using var cmd = new SQLiteCommand(sql, connection);
             cmd.Parameters.AddWithValue("@part_name", record.PartName ?? "");
             cmd.Parameters.AddWithValue("@file_path", filePath);
+            if (hasPartPath)
+            {
+                cmd.Parameters.AddWithValue("@part_path", (object?)partPath ?? DBNull.Value);
+            }
             cmd.Parameters.AddWithValue("@drw_path", (object?)record.DrwPath ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@category", record.Category ?? "");
             cmd.Parameters.AddWithValue("@spec_dimension", record.SpecDimension ?? "");
@@ -282,6 +515,11 @@ namespace tools
             if (hasAssemblyPath)
             {
                 cmd.Parameters.AddWithValue("@assembly_path", (object?)record.AssemblyPath ?? DBNull.Value);
+            }
+            if (hasPaintCols)
+            {
+                cmd.Parameters.AddWithValue("@paint_color", (object?)record.PaintColor ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@is_painted", record.IsPainted ? 1 : 0);
             }
             cmd.Parameters.AddWithValue("@source", record.Source ?? "");
             cmd.Parameters.AddWithValue("@created_at", string.IsNullOrWhiteSpace(record.CreatedAt)
@@ -317,7 +555,10 @@ namespace tools
             SQLiteDataReader reader,
             bool hasAssemblyPath,
             bool hasThicknessCols,
-            bool hasMaterialDisplayCol)
+            bool hasMaterialDisplayCol,
+            bool hasIsCutCol = false,
+            bool hasPartPathCol = false,
+            bool hasPaintCols = false)
         {
             static string Str(SQLiteDataReader r, string col) =>
                 r.IsDBNull(r.GetOrdinal(col)) ? "" : r.GetString(r.GetOrdinal(col));
@@ -370,11 +611,55 @@ namespace tools
                 }
             }
 
+            bool isCut = false;
+            if (hasIsCutCol)
+            {
+                int isCutOrd = reader.GetOrdinal("is_cut");
+                if (!reader.IsDBNull(isCutOrd))
+                {
+                    isCut = reader.GetInt32(isCutOrd) != 0;
+                }
+            }
+
+            bool hasThumbnail = false;
+            try
+            {
+                int hasThumbOrd = reader.GetOrdinal("has_thumbnail");
+                if (!reader.IsDBNull(hasThumbOrd))
+                {
+                    hasThumbnail = reader.GetInt32(hasThumbOrd) != 0;
+                }
+            }
+            catch
+            {
+                // 旧查询未带 has_thumbnail
+            }
+
+            bool isPainted = false;
+            string paintColor = "";
+            if (hasPaintCols)
+            {
+                int isPaintedOrd = reader.GetOrdinal("is_painted");
+                if (!reader.IsDBNull(isPaintedOrd))
+                {
+                    isPainted = reader.GetInt32(isPaintedOrd) != 0;
+                }
+
+                int paintColorOrd = reader.GetOrdinal("paint_color");
+                if (!reader.IsDBNull(paintColorOrd))
+                {
+                    paintColor = reader.GetString(paintColorOrd) ?? "";
+                }
+            }
+
             return new PartDrawingDimensionRecord
             {
                 Id = reader.GetInt64(reader.GetOrdinal("id")),
                 PartName = Str(reader, "part_name"),
                 FilePath = Str(reader, "file_path"),
+                PartPath = hasPartPathCol && !reader.IsDBNull(reader.GetOrdinal("part_path"))
+                    ? reader.GetString(reader.GetOrdinal("part_path"))
+                    : null,
                 DrwPath = OptStr(reader, "drw_path"),
                 Category = Str(reader, "category"),
                 SpecDimension = Str(reader, "spec_dimension"),
@@ -389,10 +674,48 @@ namespace tools
                 AssemblyPath = hasAssemblyPath && !reader.IsDBNull(reader.GetOrdinal("assembly_path"))
                     ? reader.GetString(reader.GetOrdinal("assembly_path"))
                     : null,
+                IsCut = isCut,
+                HasThumbnail = hasThumbnail,
+                IsPainted = isPainted,
+                PaintColor = paintColor,
             };
         }
 
-        private static string BuildRecentSearchClause(bool hasAssemblyPath, bool hasMaterialDisplayCol = true)
+        /// <summary>查询结果用喷漆件向量库（拓扑注册时同步写入）补全 is_painted。</summary>
+        public static void EnrichPaintFromVectorStore(IList<PartDrawingDimensionRecord> rows)
+        {
+            if (rows == null || rows.Count == 0)
+            {
+                return;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
+            if (paintedNameSet.Count == 0)
+            {
+                return;
+            }
+
+            foreach (PartDrawingDimensionRecord row in rows)
+            {
+                if (row.IsPainted)
+                {
+                    continue;
+                }
+
+                string lookupPath = !string.IsNullOrWhiteSpace(row.PartPath) ? row.PartPath! : row.PartName;
+                if (PaintedPartVectorStore.IsFileMarkedAsPainted(lookupPath, paintedNameSet))
+                {
+                    row.IsPainted = true;
+                }
+            }
+        }
+
+        private static string BuildRecentSearchClause(
+            bool hasAssemblyPath,
+            bool hasMaterialDisplayCol = true,
+            bool hasPartPathCol = false,
+            bool hasPaintCols = false)
         {
             string clause = @"
                 WHERE part_name LIKE @q COLLATE NOCASE
@@ -401,6 +724,11 @@ namespace tools
                    OR spec_dimension LIKE @q COLLATE NOCASE
                    OR unfolded_dimension LIKE @q COLLATE NOCASE
                    OR source LIKE @q COLLATE NOCASE";
+            if (hasPartPathCol)
+            {
+                clause += @"
+                   OR part_path LIKE @q COLLATE NOCASE";
+            }
             if (hasMaterialDisplayCol)
             {
                 clause += @"
@@ -410,6 +738,11 @@ namespace tools
             {
                 clause += @"
                    OR assembly_path LIKE @q COLLATE NOCASE";
+            }
+            if (hasPaintCols)
+            {
+                clause += @"
+                   OR paint_color LIKE @q COLLATE NOCASE";
             }
 
             return clause;
@@ -425,10 +758,18 @@ namespace tools
             bool hasAssemblyPath = ColumnExists(connection, "assembly_path");
             bool hasThicknessCols = ColumnExists(connection, "thickness_mm");
             bool hasMaterialDisplayCol = ColumnExists(connection, "material_display");
+            bool hasIsCutCol = ColumnExists(connection, "is_cut");
+            bool hasPartPathCol = ColumnExists(connection, "part_path");
+            bool hasPaintCols = ColumnExists(connection, "paint_color");
 
             string selectCols = @"
                 id, part_name, file_path, drw_path, category, spec_dimension,
-                unfolded_dimension, surface_area, source, created_at, quantity";
+                unfolded_dimension, surface_area, source, created_at, quantity,
+                (CASE WHEN thumbnail_png IS NOT NULL AND length(thumbnail_png) > 0 THEN 1 ELSE 0 END) AS has_thumbnail";
+            if (hasPartPathCol)
+            {
+                selectCols += ", part_path";
+            }
             if (hasThicknessCols)
             {
                 selectCols += ", thickness_mm, is_stainless";
@@ -441,6 +782,14 @@ namespace tools
             {
                 selectCols += ", assembly_path";
             }
+            if (hasIsCutCol)
+            {
+                selectCols += ", is_cut";
+            }
+            if (hasPaintCols)
+            {
+                selectCols += ", paint_color, is_painted";
+            }
 
             string sql = $@"
                 SELECT {selectCols}
@@ -449,7 +798,7 @@ namespace tools
             string q = (search ?? "").Trim();
             if (!string.IsNullOrEmpty(q))
             {
-                sql += BuildRecentSearchClause(hasAssemblyPath, hasMaterialDisplayCol);
+                sql += BuildRecentSearchClause(hasAssemblyPath, hasMaterialDisplayCol, hasPartPathCol, hasPaintCols);
                 cmd.Parameters.AddWithValue("@q", $"%{q}%");
             }
 
@@ -461,9 +810,10 @@ namespace tools
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
-                rows.Add(ReadRecentRow(reader, hasAssemblyPath, hasThicknessCols, hasMaterialDisplayCol));
+                rows.Add(ReadRecentRow(reader, hasAssemblyPath, hasThicknessCols, hasMaterialDisplayCol, hasIsCutCol, hasPartPathCol, hasPaintCols));
             }
 
+            EnrichPaintFromVectorStore(rows);
             return rows;
         }
 
@@ -475,6 +825,7 @@ namespace tools
                 return false;
             }
 
+            TryAutoBackupBeforeWrite();
             int safeQty = quantity < 1 ? 1 : quantity;
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
@@ -486,7 +837,27 @@ namespace tools
             return cmd.ExecuteNonQuery() > 0;
         }
 
-        /// <summary>按零件路径取最近一条非空缩略图（new_drw 等复用，避免重复 SaveBMP）。</summary>
+        /// <summary>更新单条记录「是否已切割」（供 TS 页面人工勾选）。</summary>
+        public bool UpdateIsCut(long id, bool isCut)
+        {
+            if (id <= 0)
+            {
+                return false;
+            }
+
+            TryAutoBackupBeforeWrite();
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            EnsureSchema(connection);
+            using var cmd = new SQLiteCommand(
+                "UPDATE part_drawing_dimensions SET is_cut = @is_cut WHERE id = @id",
+                connection);
+            cmd.Parameters.AddWithValue("@is_cut", isCut ? 1 : 0);
+            cmd.Parameters.AddWithValue("@id", id);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+
+        /// <summary>按零件 .sldprt 路径取最近一条非空缩略图（new_drw 等复用，避免重复 SaveBMP）。</summary>
         public byte[]? TryGetLatestThumbnailByFilePath(string filePath)
         {
             string normalized = (filePath ?? "").Trim();
@@ -495,17 +866,59 @@ namespace tools
                 return null;
             }
 
-            normalized = Path.GetFullPath(normalized);
+            try
+            {
+                normalized = Path.GetFullPath(normalized);
+            }
+            catch
+            {
+                // 保留原路径
+            }
+
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            EnsureSchema(connection);
+            bool hasPartPathCol = ColumnExists(connection, "part_path");
+
+            string whereClause = hasPartPathCol
+                ? "(part_path = @file_path OR file_path = @file_path)"
+                : "file_path = @file_path";
+
+            using var cmd = new SQLiteCommand($@"
+                SELECT thumbnail_png
+                FROM part_drawing_dimensions
+                WHERE {whereClause}
+                  AND thumbnail_png IS NOT NULL
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1", connection);
+            cmd.Parameters.AddWithValue("@file_path", normalized);
+            object? value = cmd.ExecuteScalar();
+            if (value == null || value == DBNull.Value)
+            {
+                return null;
+            }
+
+            byte[] bytes = (byte[])value;
+            return bytes.Length > 0 ? bytes : null;
+        }
+
+        /// <summary>按记录 id 读取缩略图 PNG BLOB。</summary>
+        public byte[]? TryGetThumbnailPngById(long id)
+        {
+            if (id <= 0)
+            {
+                return null;
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(@"
                 SELECT thumbnail_png
                 FROM part_drawing_dimensions
-                WHERE file_path = @file_path
+                WHERE id = @id
                   AND thumbnail_png IS NOT NULL
-                ORDER BY created_at DESC, id DESC
                 LIMIT 1", connection);
-            cmd.Parameters.AddWithValue("@file_path", normalized);
+            cmd.Parameters.AddWithValue("@id", id);
             object? value = cmd.ExecuteScalar();
             if (value == null || value == DBNull.Value)
             {
@@ -526,10 +939,17 @@ namespace tools
             bool hasAssemblyPath = ColumnExists(connection, "assembly_path");
             bool hasThicknessCols = ColumnExists(connection, "thickness_mm");
             bool hasMaterialDisplayCol = ColumnExists(connection, "material_display");
+            bool hasIsCutCol = ColumnExists(connection, "is_cut");
+            bool hasPartPathCol = ColumnExists(connection, "part_path");
+            bool hasPaintCols = ColumnExists(connection, "paint_color");
 
             string selectCols = @"
                 id, part_name, file_path, drw_path, category, spec_dimension,
                 unfolded_dimension, surface_area, source, created_at, thumbnail_png, quantity";
+            if (hasPartPathCol)
+            {
+                selectCols += ", part_path";
+            }
             if (hasThicknessCols)
             {
                 selectCols += ", thickness_mm, is_stainless";
@@ -542,6 +962,14 @@ namespace tools
             {
                 selectCols += ", assembly_path";
             }
+            if (hasIsCutCol)
+            {
+                selectCols += ", is_cut";
+            }
+            if (hasPaintCols)
+            {
+                selectCols += ", paint_color, is_painted";
+            }
 
             string sql = $@"
                 SELECT {selectCols}
@@ -550,7 +978,7 @@ namespace tools
             string q = (search ?? "").Trim();
             if (!string.IsNullOrEmpty(q))
             {
-                sql += BuildRecentSearchClause(hasAssemblyPath, hasMaterialDisplayCol);
+                sql += BuildRecentSearchClause(hasAssemblyPath, hasMaterialDisplayCol, hasPartPathCol, hasPaintCols);
                 cmd.Parameters.AddWithValue("@q", $"%{q}%");
             }
 
@@ -569,11 +997,12 @@ namespace tools
                     thumb = (byte[])reader.GetValue(thumbOrd);
                 }
 
-                var row = ReadRecentRow(reader, hasAssemblyPath, hasThicknessCols, hasMaterialDisplayCol);
+                var row = ReadRecentRow(reader, hasAssemblyPath, hasThicknessCols, hasMaterialDisplayCol, hasIsCutCol, hasPartPathCol, hasPaintCols);
                 row.ThumbnailPng = thumb;
                 rows.Add(row);
             }
 
+            EnrichPaintFromVectorStore(rows);
             return rows;
         }
     }
@@ -698,6 +1127,62 @@ namespace tools
             return candidate;
         }
 
+        /// <summary>解析工程图 DWG 输出路径（已存在则取实际路径，否则取规则路径）。</summary>
+        private static string ResolveRecordedDwgPath(
+            ModelDoc2 partDoc,
+            string partFilePath,
+            string? drwPath,
+            string? assemblyPath)
+        {
+            string? dwgOutputRootOverride = null;
+            string? normalizedAssembly = NormalizeAssemblyPath(assemblyPath);
+            if (!string.IsNullOrWhiteSpace(normalizedAssembly))
+            {
+                dwgOutputRootOverride = Path.GetDirectoryName(normalizedAssembly);
+            }
+
+            string? normalizedDrwPath = null;
+            if (!string.IsNullOrWhiteSpace(drwPath))
+            {
+                normalizedDrwPath = File.Exists(drwPath) || drwPath.EndsWith(".slddrw", StringComparison.OrdinalIgnoreCase)
+                    ? Path.GetFullPath(drwPath)
+                    : drwPath.Trim();
+            }
+            else
+            {
+                string? partDir = Path.GetDirectoryName(partFilePath);
+                string partBase = Path.GetFileNameWithoutExtension(partFilePath);
+                if (!string.IsNullOrEmpty(partDir) && !string.IsNullOrEmpty(partBase))
+                {
+                    normalizedDrwPath = Path.Combine(partDir, partBase + ".slddrw");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(normalizedDrwPath))
+            {
+                if (DwgOutputPaths.TryResolveExistingDrawingDwgPath(
+                        normalizedDrwPath,
+                        partDoc,
+                        out string existingDwg,
+                        dwgOutputRootOverride)
+                    && !string.IsNullOrWhiteSpace(existingDwg))
+                {
+                    return existingDwg;
+                }
+
+                string computed = DwgOutputPaths.GetDrawingDwgFilePath(
+                    normalizedDrwPath,
+                    partDoc,
+                    dwgOutputRootOverride);
+                if (!string.IsNullOrWhiteSpace(computed))
+                {
+                    return computed;
+                }
+            }
+
+            return partFilePath;
+        }
+
         public static void Record(
             SldWorks? swApp,
             ModelDoc2 partDoc,
@@ -740,6 +1225,13 @@ namespace tools
                         : drwPath.Trim();
                 }
 
+                string? resolvedAssemblyPath = NormalizeAssemblyPath(assemblyPath) ?? TryResolveOpenAssemblyPath(swApp);
+                string recordedFilePath = ResolveRecordedDwgPath(
+                    partDoc,
+                    filePath,
+                    normalizedDrwPath,
+                    resolvedAssemblyPath);
+
                 byte[]? thumbnailPng = Db.TryGetLatestThumbnailByFilePath(filePath);
                 string thumbnailSource = thumbnailPng != null ? "沿用已有" : "无";
                 if (thumbnailPng == null
@@ -756,10 +1248,16 @@ namespace tools
                     ? resolution.SheetMetalThicknessMm
                     : null;
 
+                drawing_process_flow.PartPaintInfo paintInfo = drawing_process_flow.ResolvePaintInfo(
+                    swApp,
+                    partDoc,
+                    resolvedAssemblyPath);
+
                 var row = new PartDrawingDimensionRecord
                 {
                     PartName = partName,
-                    FilePath = filePath,
+                    FilePath = recordedFilePath,
+                    PartPath = filePath,
                     DrwPath = normalizedDrwPath,
                     Category = resolution.Category ?? "",
                     SpecDimension = resolution.DimensionDisplay ?? "",
@@ -770,7 +1268,9 @@ namespace tools
                     MaterialDisplay = resolution.MaterialDisplay ?? "",
                     ThumbnailPng = thumbnailPng,
                     Quantity = ResolvePartQuantity(partDoc),
-                    AssemblyPath = NormalizeAssemblyPath(assemblyPath) ?? TryResolveOpenAssemblyPath(swApp),
+                    AssemblyPath = resolvedAssemblyPath,
+                    IsPainted = paintInfo.IsPainted,
+                    PaintColor = paintInfo.PaintColor ?? "",
                     Source = source ?? "",
                     CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                 };
@@ -778,7 +1278,7 @@ namespace tools
                 long id = Db.Upsert(row);
                 string massText = PartDrawingDimensionDatabase.FormatMassDisplay(row);
                 Console.WriteLine(
-                    $"[part_drawing_dimensions] 已写入（覆盖同路径） #{id} @ {row.CreatedAt}: {partName} | 数量={row.Quantity} | 规格={row.SpecDimension} | 展开={row.UnfoldedDimension} | 表面积={surfaceArea?.ToString() ?? "—"} | 板厚={thicknessMm?.ToString("F2") ?? "—"} | 材质={(!string.IsNullOrWhiteSpace(row.MaterialDisplay) ? row.MaterialDisplay : "—")} | 质量={(!string.IsNullOrEmpty(massText) ? massText + "kg" : "—")} | 装配体={(string.IsNullOrWhiteSpace(row.AssemblyPath) ? "—" : row.AssemblyPath)} | 缩略图={(thumbnailPng != null ? $"{thumbnailPng.Length}B({thumbnailSource})" : "无")} | 来源={source}");
+                    $"[part_drawing_dimensions] 已写入（覆盖同路径） #{id} @ {row.CreatedAt}: {partName} | DWG={recordedFilePath} | 数量={row.Quantity} | 规格={row.SpecDimension} | 展开={row.UnfoldedDimension} | 表面积={surfaceArea?.ToString() ?? "—"} | 板厚={thicknessMm?.ToString("F2") ?? "—"} | 材质={(!string.IsNullOrWhiteSpace(row.MaterialDisplay) ? row.MaterialDisplay : "—")} | 喷漆={(!string.IsNullOrWhiteSpace(row.PaintColor) ? row.PaintColor : row.IsPainted ? "喷漆" : "—")} | 质量={(!string.IsNullOrEmpty(massText) ? massText + "kg" : "—")} | 装配体={(string.IsNullOrWhiteSpace(row.AssemblyPath) ? "—" : row.AssemblyPath)} | 缩略图={(thumbnailPng != null ? $"{thumbnailPng.Length}B({thumbnailSource})" : "无")} | 来源={source}");
             }
             catch (Exception ex)
             {

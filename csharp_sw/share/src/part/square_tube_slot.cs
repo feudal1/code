@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -109,6 +110,10 @@ namespace tools
 
 	private const double SlotPatchFaceAreaMaxMm2 = 110.0;
 
+	private const double MaxWallThicknessFromPartNameMm = 20.0;
+
+	private const double TypicalSquareTubeWallMaxMm = 5.0;
+
 	private const double SlotConnectorLengthMm = 10.0;
 
 	private const double SlotThicknessInwardExtraMm = 1.0;
@@ -133,6 +138,23 @@ namespace tools
 	private static double SlotCutSpanMm()
 	{
 		return 12.0;
+	}
+
+	private static double ResolveSlotPatchFaceNominalMm2(MatingPair mating)
+	{
+		if (mating.OverlapAreaMm2 >= MinOverlapAreaMm2)
+		{
+			return mating.OverlapAreaMm2;
+		}
+		return SlotPatchFaceAreaNominalMm2;
+	}
+
+	private static void GetSlotPatchFaceAreaRange(double nominalMm2, out double minMm2, out double maxMm2)
+	{
+		double scaleMin = SlotPatchFaceAreaMinMm2 / SlotPatchFaceAreaNominalMm2;
+		double scaleMax = SlotPatchFaceAreaMaxMm2 / SlotPatchFaceAreaNominalMm2;
+		minMm2 = Math.Max(MinNoiseFaceAreaMm2, nominalMm2 * scaleMin);
+		maxMm2 = Math.Min(MaxEndFaceAreaMm2, nominalMm2 * scaleMax);
 	}
 
 	private static string PathHint(string path)
@@ -176,7 +198,7 @@ namespace tools
 			swApp.SendMsgToUser(error3 ?? "无法解析宿主零件面。");
 			return false;
 		}
-		if (!TryGetWallThicknessMm(hostPartDoc, hostPartFace, mating.Host, out double thicknessMm, out string error4))
+		if (!TryGetWallThicknessMm(hostPartDoc, hostPartFace, mating.Host, mating.Tool, out double thicknessMm, out string error4))
 		{
 			swApp.SendMsgToUser(error4 ?? "无法取得壁厚。");
 			return false;
@@ -290,8 +312,8 @@ namespace tools
 		int num = CollectPlanarFaceEntries(math, pickA, list);
 		int num2 = CollectPlanarFaceEntries(math, pickB, list2);
 		Log($"扫描候选面：A={list.Count} B={list2.Count}（忽略 A={num} B={num2}）");
-		LogFaceInventory("A", list);
-		LogFaceInventory("B", list2);
+		LogFaceInventory(math, "A", list);
+		LogFaceInventory(math, "B", list2);
 		if (TryFindCoplanarMatingPair(math, list, list2, pickA, pickB, out MatingPair mating2, out string rejectReason))
 		{
 			Log($"共面配对：宿主侧≈{mating2.HostFace.GetArea() * 1000000.0:F0}mm² 插入端≈{mating2.ToolFace.GetArea() * 1000000.0:F0}mm² 重叠≈{mating2.OverlapAreaMm2:F1}mm²");
@@ -359,7 +381,7 @@ namespace tools
 		}
 	}
 
-	private static void LogFaceInventory(string tag, List<CoplanarFaceEntry> entries)
+	private static void LogFaceInventory(MathUtility math, string tag, List<CoplanarFaceEntry> entries)
 	{
 		if (entries.Count == 0)
 		{
@@ -371,8 +393,27 @@ namespace tools
 			select x)
 		{
 			string text = ClassifyTubeFaceRole(item.Pick, item.Face, item.AreaMm2);
-			Log($"  候选面{tag} {text} 面积={item.AreaMm2:F1} mm² {FormatFacePlaneDiagnostic(item)}");
+			string text2 = FormatFacePlaneDiagnostic(item);
+			if (ShouldLogDiagnosticFaceBounds(item.AreaMm2) && TryGetFaceAsmBoundsMm(math, item.Pick, item.Face, out double minXm, out double minYm, out double minZm, out double maxXm, out double maxYm, out double maxZm))
+			{
+				text2 = text2 + " " + FormatAsmBoundsBoxMm(minXm, minYm, minZm, maxXm, maxYm, maxZm);
+			}
+			Log($"  候选面{tag} {text} 面积={item.AreaMm2:F1} mm² {text2}");
 		}
+	}
+
+	private static bool ShouldLogDiagnosticFaceBounds(double areaMm2)
+	{
+		if (areaMm2 >= 28000.0 && areaMm2 <= 35000.0)
+		{
+			return true;
+		}
+		return areaMm2 >= 130.0 && areaMm2 <= 220.0;
+	}
+
+	private static string FormatAsmBoundsBoxMm(double minXm, double minYm, double minZm, double maxXm, double maxYm, double maxZm)
+	{
+		return $"包围盒[装配] x=[{minXm:F1},{maxXm:F1}] y=[{minYm:F1},{maxYm:F1}] z=[{minZm:F1},{maxZm:F1}]";
 	}
 
 	private static string FormatFacePlaneDiagnostic(CoplanarFaceEntry entry)
@@ -807,13 +848,18 @@ namespace tools
 		return true;
 	}
 
-	private static bool TryGetWallThicknessMm(ModelDoc2 hostPartDoc, Face2 hostPartFace, BodyPick host, out double thicknessMm, out string? error)
+	private static bool TryGetWallThicknessMm(ModelDoc2 hostPartDoc, Face2 hostPartFace, BodyPick host, BodyPick tool, out double thicknessMm, out string? error)
 	{
 		thicknessMm = 0.0;
 		error = null;
 		if (TryParseThicknessFromPartName(hostPartDoc.GetTitle(), out thicknessMm))
 		{
-			Log($"壁厚={thicknessMm:F2} mm（来源=零件名）");
+			Log($"壁厚={thicknessMm:F2} mm（来源=宿主零件名）");
+			return true;
+		}
+		if (TryParseThicknessFromPartName(tool.PartDoc.GetTitle(), out thicknessMm))
+		{
+			Log($"壁厚={thicknessMm:F2} mm（来源=工具零件名）");
 			return true;
 		}
 		thicknessMm = get_thickness.run(hostPartDoc);
@@ -823,6 +869,16 @@ namespace tools
 			return true;
 		}
 		Body2 body = TryFindPartBodyForFace(hostPartDoc, host.Component, host.Body, hostPartFace);
+		if (body != null && TryInferWallThicknessFromBodyLineEdges(body, out thicknessMm))
+		{
+			Log($"壁厚={thicknessMm:F2} mm（来源=宿主方管线边）");
+			return true;
+		}
+		if (TryInferWallThicknessFromBodyLineEdges(tool.Body, out thicknessMm))
+		{
+			Log($"壁厚={thicknessMm:F2} mm（来源=工具方管线边）");
+			return true;
+		}
 		if (body != null && TryGetWallThicknessFromParallelFaces(body, hostPartFace, out thicknessMm))
 		{
 			Log($"壁厚={thicknessMm:F2} mm（来源=平行内侧面）");
@@ -874,7 +930,7 @@ namespace tools
 			if (!(num2 > -0.95) && TryGetFaceCenter(item, out double[] c2))
 			{
 				double num3 = Math.Abs(SignedPlaneDistance(c2, c, n));
-				if (num3 > 0.0005 && num3 < 0.02 && num3 < num)
+				if (num3 > 0.0005 && num3 <= TypicalSquareTubeWallMaxMm / 1000.0 && num3 < num)
 				{
 					num = num3;
 				}
@@ -888,6 +944,83 @@ namespace tools
 		return false;
 	}
 
+	private static bool TryInferWallThicknessFromBodyLineEdges(Body2 body, out double thicknessMm)
+	{
+		thicknessMm = 0.0;
+		List<double> lengths = new List<double>();
+		foreach (Face2 face in EnumerateBodyFaces(body))
+		{
+			CollectTypicalSquareTubeWallLineLengths(face, lengths);
+		}
+		return TryPickSmallestRepeatedLineLength(lengths, out thicknessMm);
+	}
+
+	private static bool TryInferWallThicknessFromFaceLineEdges(Face2 face, out double thicknessMm)
+	{
+		thicknessMm = 0.0;
+		List<double> lengths = new List<double>();
+		CollectTypicalSquareTubeWallLineLengths(face, lengths);
+		return TryPickSmallestRepeatedLineLength(lengths, out thicknessMm);
+	}
+
+	private static bool TryInferWallThicknessFromPatchFaces(Face2 faceA, Face2 faceB, out double thicknessMm)
+	{
+		thicknessMm = 0.0;
+		bool okA = TryInferWallThicknessFromFaceLineEdges(faceA, out double thickA);
+		bool okB = TryInferWallThicknessFromFaceLineEdges(faceB, out double thickB);
+		if (okA && okB)
+		{
+			thicknessMm = (Math.Abs(thickA - thickB) <= 0.25) ? ((thickA + thickB) * 0.5) : Math.Min(thickA, thickB);
+			return true;
+		}
+		if (okA)
+		{
+			thicknessMm = thickA;
+			return true;
+		}
+		if (okB)
+		{
+			thicknessMm = thickB;
+			return true;
+		}
+		return false;
+	}
+
+	private static void CollectTypicalSquareTubeWallLineLengths(Face2 face, List<double> lengths)
+	{
+		foreach (Edge edge in EnumerateFaceEdges(face))
+		{
+			if (edge.GetCurve() is Curve curve && curve.IsLine())
+			{
+				double lenMm = GetEdgeLengthMeters(edge) * 1000.0;
+				if (lenMm >= 1.0 && lenMm <= TypicalSquareTubeWallMaxMm)
+				{
+					lengths.Add(Math.Round(lenMm, 2));
+				}
+			}
+		}
+	}
+
+	private static bool TryPickSmallestRepeatedLineLength(List<double> lengths, out double thicknessMm)
+	{
+		thicknessMm = 0.0;
+		if (lengths.Count == 0)
+		{
+			return false;
+		}
+		List<(double lenMm, int count)> grouped = (from g in lengths.GroupBy((double l) => l)
+			where g.Count() >= 2
+			orderby g.Key
+			select (lenMm: g.Key, count: g.Count())).ToList();
+		if (grouped.Count > 0)
+		{
+			thicknessMm = grouped[0].lenMm;
+			return true;
+		}
+		thicknessMm = lengths.Min();
+		return thicknessMm >= 1.0;
+	}
+
 	private static bool TryParseThicknessFromPartName(string? title, out double thicknessMm)
 	{
 		thicknessMm = 0.0;
@@ -895,7 +1028,7 @@ namespace tools
 		{
 			return false;
 		}
-		string text = title.Trim();
+		string text = StripPartTitleExtension(title.Trim());
 		int num = text.IndexOf('x');
 		if (num < 0)
 		{
@@ -904,7 +1037,7 @@ namespace tools
 		if (num > 0)
 		{
 			string s = text.Substring(0, num).Trim();
-			if (double.TryParse(s, out var result) && result > 0.05 && result < 20.0)
+			if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var result) && result > 0.05 && result <= MaxWallThicknessFromPartNameMm)
 			{
 				thicknessMm = result;
 				return true;
@@ -919,13 +1052,55 @@ namespace tools
 		{
 			return false;
 		}
-		string text2 = text.Substring(num2 + 1);
-		int num3 = text2.IndexOf('.');
-		if (num3 >= 0)
+		string afterLastX = text.Substring(num2 + 1).Trim();
+		if (!TryParseLeadingNumber(afterLastX, out thicknessMm))
 		{
-			text2 = text2.Substring(0, num3);
+			return false;
 		}
-		return double.TryParse(text2, out thicknessMm) && thicknessMm > 0.1;
+		if (thicknessMm > MaxWallThicknessFromPartNameMm)
+		{
+			return false;
+		}
+		int xCount = text.Count(c => c == 'x' || c == 'X');
+		if (xCount >= 2 && thicknessMm > 50.0)
+		{
+			return false;
+		}
+		return thicknessMm > 0.1;
+	}
+
+	private static string StripPartTitleExtension(string title)
+	{
+		int dot = title.LastIndexOf('.');
+		if (dot <= 0 || dot >= title.Length - 1)
+		{
+			return title;
+		}
+		string ext = title.Substring(dot + 1);
+		if (ext.Length <= 5 && ext.ToLowerInvariant().IndexOf('x') < 0 && ext.All(char.IsLetter))
+		{
+			return title.Substring(0, dot);
+		}
+		return title;
+	}
+
+	private static bool TryParseLeadingNumber(string text, out double value)
+	{
+		value = 0.0;
+		if (string.IsNullOrEmpty(text))
+		{
+			return false;
+		}
+		int end = 0;
+		while (end < text.Length && (char.IsDigit(text[end]) || text[end] == '.'))
+		{
+			end++;
+		}
+		if (end == 0)
+		{
+			return false;
+		}
+		return double.TryParse(text.Substring(0, end), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
 	}
 
 	private static bool TryCreateSlotCut(ISldWorks swApp, MathUtility math, ModelDoc2 hostPartDoc, Face2 hostPartFace, MatingPair mating, double thicknessMm, out string? error)
@@ -945,10 +1120,17 @@ namespace tools
 		}
 		if (!TryCollectCoplanarSlotPatchFaces(math, mating, c, n, out Face2 faceA, out Face2 faceB, out string error2))
 		{
-			error = error2 ?? "未找到两个共面贴片端面（面积约 75 mm²）。";
+			error = error2 ?? "未找到两个共面贴片端面。";
 			return false;
 		}
-		if (!TryGetTwoThicknessLinesOnFace(math, mating, faceA, c, n, thicknessMm, out var line, out var line2) || !TryGetTwoThicknessLinesOnFace(math, mating, faceB, c, n, thicknessMm, out var line3, out var line4))
+		if (TryInferWallThicknessFromPatchFaces(faceA, faceB, out double inferredMm)
+			&& Math.Abs(inferredMm - thicknessMm) > 0.05)
+		{
+			Log($"壁厚修正: {thicknessMm:F2} → {inferredMm:F2} mm（来源=贴片端面边长）");
+			thicknessMm = inferredMm;
+		}
+		if (!TryGetTwoThicknessLinesOnFace(math, mating, faceA, c, n, thicknessMm, out var line, out var line2)
+			|| !TryGetTwoThicknessLinesOnFace(math, mating, faceB, c, n, thicknessMm, out var line3, out var line4))
 		{
 			error = "无法从两个贴片端面各取得两根板厚长度的边。";
 			return false;
@@ -1019,11 +1201,13 @@ namespace tools
 		faceA = null;
 		faceB = null;
 		error = null;
+		double nominalMm2 = ResolveSlotPatchFaceNominalMm2(mating);
+		GetSlotPatchFaceAreaRange(nominalMm2, out double minAreaMm2, out double maxAreaMm2);
 		List<(Face2, double, double)> list = new List<(Face2, double, double)>();
 		foreach (Face2 item2 in EnumerateBodyFaces(mating.Tool.Body))
 		{
 			double num = item2.GetArea() * 1000000.0;
-			if (num < 45.0 || num > 110.0 || !TryGetPlanarUnitNormal(item2, out double[] vHostLocal) || !TryGetFaceCenter(item2, out double[] pHostLocal))
+			if (num < minAreaMm2 || num > maxAreaMm2 || !TryGetPlanarUnitNormal(item2, out double[] vHostLocal) || !TryGetFaceCenter(item2, out double[] pHostLocal))
 			{
 				continue;
 			}
@@ -1034,7 +1218,7 @@ namespace tools
 				double num2 = Math.Abs(SignedPlaneDistance(pHostLocal, hostOrigin, hostNormal)) * 1000.0;
 				if (!(num2 > 0.55))
 				{
-					double item = Math.Abs(num - 75.0);
+					double item = Math.Abs(num - nominalMm2);
 					list.Add((item2, num, item));
 				}
 			}
@@ -1049,11 +1233,11 @@ namespace tools
 				list2.Add(h);
 			}
 		}
-		Log($"贴片端面候选（共面≈75mm²）: {list2.Count} 个" + ((list2.Count > 0) ? (" [" + string.Join(", ", from x in list2.Take(4)
+		Log($"贴片端面候选（共面≈{nominalMm2:F0}mm²，范围 {minAreaMm2:F0}–{maxAreaMm2:F0}）: {list2.Count} 个" + ((list2.Count > 0) ? (" [" + string.Join(", ", from x in list2.Take(4)
 			select $"{x.Item2:F1}mm²") + "]") : ""));
 		if (list2.Count < 2)
 		{
-			error = $"未找到两个共面贴片端面（需要面积约 {75.0:F0} mm²，当前 {list2.Count} 个）。";
+			error = $"未找到两个共面贴片端面（需要面积约 {nominalMm2:F0} mm²，当前 {list2.Count} 个）。";
 			return false;
 		}
 		faceA = list2[0].Item1;
@@ -1323,8 +1507,9 @@ namespace tools
 		double vHi = vToolMax + expandM;
 		double[] poA = OffsetAlong(po, perp, vLo - Dot3(po, perp));
 		double[] poB = OffsetAlong(po, perp, vHi - Dot3(po, perp));
-		double[] piA = OffsetAlong(piInner, perp, vLo - Dot3(piInner, perp));
-		double[] piB = OffsetAlong(piInner, perp, vHi - Dot3(piInner, perp));
+		// 内角从外角沿壁厚方向偏移，避免 perp 对齐时消掉壁厚分量
+		double[] piA = OffsetAlong(poA, inwardThick, cutThickM);
+		double[] piB = OffsetAlong(poB, inwardThick, cutThickM);
 		corners = new[] { piA, poA, poB, piB };
 		Log($"矩形锚点 po={FormatModelPointMm(po)} pi={FormatModelPointMm(pi)} piInner={FormatModelPointMm(piInner)} uOuter≈{uOuter * 1000:F2} wPo≈{Dot3(po, inwardThick) * 1000:F2} wInMin≈{wInMin * 1000:F2}mm vSlot≈[{vLo * 1000:F1},{vHi * 1000:F1}]mm");
 		return true;
@@ -1927,6 +2112,38 @@ namespace tools
 		};
 		double num9 = Math.Max((num8 - num7) * 0.05, 0.001);
 		return Math.Abs(num6 - num7) < num9 || Math.Abs(num6 - num8) < num9;
+	}
+
+	private static bool TryGetFaceAsmBoundsMm(MathUtility math, BodyPick pick, Face2 face, out double minXm, out double minYm, out double minZm, out double maxXm, out double maxYm, out double maxZm)
+	{
+		minXm = (minYm = (minZm = double.PositiveInfinity));
+		maxXm = (maxYm = (maxZm = double.NegativeInfinity));
+		bool any = false;
+		foreach (Edge item in EnumerateFaceEdges(face))
+		{
+			if (TryGetEdgeEndPoints(item, out double[] p, out double[] p2))
+			{
+				TransformPoint(math, pick, p, out p);
+				TransformPoint(math, pick, p2, out p2);
+				AddPointToAsmBoundsMm(p, ref minXm, ref minYm, ref minZm, ref maxXm, ref maxYm, ref maxZm);
+				AddPointToAsmBoundsMm(p2, ref minXm, ref minYm, ref minZm, ref maxXm, ref maxYm, ref maxZm);
+				any = true;
+			}
+		}
+		return any && minXm <= maxXm && minYm <= maxYm && minZm <= maxZm;
+	}
+
+	private static void AddPointToAsmBoundsMm(double[] p, ref double minXm, ref double minYm, ref double minZm, ref double maxXm, ref double maxYm, ref double maxZm)
+	{
+		double val = p[0] * 1000.0;
+		double val2 = p[1] * 1000.0;
+		double val3 = p[2] * 1000.0;
+		minXm = Math.Min(minXm, val);
+		maxXm = Math.Max(maxXm, val);
+		minYm = Math.Min(minYm, val2);
+		maxYm = Math.Max(maxYm, val2);
+		minZm = Math.Min(minZm, val3);
+		maxZm = Math.Max(maxZm, val3);
 	}
 
 	private static bool TryProjectFaceBoundsMm(MathUtility math, BodyPick pick, Face2 face, double[] planeOrigin, double[] planeNormal, out double minU, out double maxU, out double minV, out double maxV)

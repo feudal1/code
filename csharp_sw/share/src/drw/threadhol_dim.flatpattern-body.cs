@@ -199,6 +199,387 @@ namespace tools
             return list;
         }
 
+        /// <summary>
+        /// 多实体零件：仅返回当前工程图视图中可见的 FlatPattern 展开实体（用户可能只显示其中一个实体）。
+        /// </summary>
+        static List<Body2> GetFlatPatternBodiesForView(
+            View view,
+            ModelDoc2 partModel,
+            Component2? restrictComp,
+            ISldWorks? swApp = null)
+        {
+            var allFlat = GetSheetMetalFlatPatternBodies(partModel);
+            if (allFlat.Count <= 1)
+                return allFlat;
+
+            var visibleBodies = CollectVisibleSolidBodiesInView(view, restrictComp);
+            if (visibleBodies.Count == 0)
+            {
+                if (swApp != null)
+                {
+                    var byOutline = FilterFlatPatternBodiesByViewOutline(swApp, view, allFlat);
+                    if (byOutline.Count > 0 && byOutline.Count < allFlat.Count)
+                    {
+                        Console.WriteLine(
+                            "[threadhol_dim] 视图未解析到可见实体（GetVisibleEntities Face），"
+                            + $"按图纸范围匹配 FlatPattern 实体 {byOutline.Count}/{allFlat.Count} 个：");
+                        foreach (Body2 body in byOutline)
+                            Console.WriteLine($"  · {DescribeBodyForViewFilterLog(body)}");
+                        return byOutline;
+                    }
+                }
+
+                Console.WriteLine(
+                    "[threadhol_dim] 视图未解析到可见实体（GetVisibleEntities Face），"
+                    + $"使用全部 FlatPattern 实体 {allFlat.Count} 个");
+                return allFlat;
+            }
+
+            var filtered = FilterFlatPatternBodiesByVisible(allFlat, visibleBodies);
+            if (filtered.Count == 0)
+            {
+                Console.WriteLine(
+                    "[threadhol_dim] 可见实体与 FlatPattern 实体无交集，使用全部 FlatPattern 实体");
+                return allFlat;
+            }
+
+            if (filtered.Count < allFlat.Count)
+            {
+                Console.WriteLine(
+                    $"[threadhol_dim] 视图可见 FlatPattern 实体 {filtered.Count}/{allFlat.Count} 个：");
+                foreach (Body2 body in filtered)
+                    Console.WriteLine($"  · {DescribeBodyForViewFilterLog(body)}");
+            }
+
+            return filtered;
+        }
+
+        static bool TryGetViewSheetOutline(
+            View view,
+            out double xMin,
+            out double yMin,
+            out double xMax,
+            out double yMax)
+        {
+            xMin = yMin = xMax = yMax = 0;
+            try
+            {
+                var o = (double[])view.GetOutline();
+                if (o == null || o.Length < 4)
+                    return false;
+                xMin = Math.Min(o[0], o[2]);
+                xMax = Math.Max(o[0], o[2]);
+                yMin = Math.Min(o[1], o[3]);
+                yMax = Math.Max(o[1], o[3]);
+                return xMax > xMin && yMax > yMin;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static bool IsSheetPointInsideViewOutline(
+            double sheetX,
+            double sheetY,
+            double xMin,
+            double yMin,
+            double xMax,
+            double yMax,
+            double marginM)
+        {
+            return sheetX >= xMin - marginM
+                && sheetX <= xMax + marginM
+                && sheetY >= yMin - marginM
+                && sheetY <= yMax + marginM;
+        }
+
+        static IEnumerable<double[]> BodyBoxSamplePointsM(
+            double xminMm,
+            double yminMm,
+            double zminMm,
+            double xmaxMm,
+            double ymaxMm,
+            double zmaxMm)
+        {
+            double cx = (xminMm + xmaxMm) * 0.0005;
+            double cy = (yminMm + ymaxMm) * 0.0005;
+            double cz = (zminMm + zmaxMm) * 0.0005;
+            yield return new[] { cx, cy, cz };
+
+            foreach (double x in new[] { xminMm * 0.001, xmaxMm * 0.001 })
+            {
+                foreach (double y in new[] { yminMm * 0.001, ymaxMm * 0.001 })
+                {
+                    foreach (double z in new[] { zminMm * 0.001, zmaxMm * 0.001 })
+                        yield return new[] { x, y, z };
+                }
+            }
+        }
+
+        static bool BodyProjectsIntoViewOutline(
+            ISldWorks swApp,
+            View view,
+            Body2 body,
+            double xMin,
+            double yMin,
+            double xMax,
+            double yMax,
+            double marginM)
+        {
+            if (!TryGetBodyBoxMm(body, out var bx0, out var by0, out var bz0, out var bx1, out var by1, out var bz1))
+                return false;
+
+            foreach (double[] model3 in BodyBoxSamplePointsM(bx0, by0, bz0, bx1, by1, bz1))
+            {
+                if (!TryModelPointToSheetXY(swApp, view, model3, out var sx, out var sy))
+                    continue;
+                if (IsSheetPointInsideViewOutline(sx, sy, xMin, yMin, xMax, yMax, marginM))
+                    return true;
+            }
+
+            return false;
+        }
+
+        static List<Body2> FilterFlatPatternBodiesByViewOutline(
+            ISldWorks swApp,
+            View view,
+            IReadOnlyList<Body2> flatBodies)
+        {
+            var matched = new List<Body2>();
+            if (flatBodies == null || flatBodies.Count == 0)
+                return matched;
+
+            if (!TryGetViewSheetOutline(view, out var xMin, out var yMin, out var xMax, out var yMax))
+                return matched;
+
+            const double marginM = 0.002;
+            foreach (Body2 body in flatBodies)
+            {
+                if (BodyProjectsIntoViewOutline(swApp, view, body, xMin, yMin, xMax, yMax, marginM))
+                    matched.Add(body);
+            }
+
+            return matched;
+        }
+
+        static string GetBodyDisplayName(Body2 body)
+        {
+            try
+            {
+                string name = body.Name ?? "";
+                if (!string.IsNullOrWhiteSpace(name))
+                    return name.Trim();
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return string.Empty;
+        }
+
+        static string DescribeBodyForViewFilterLog(Body2 body)
+        {
+            string name = GetBodyDisplayName(body);
+            if (string.IsNullOrWhiteSpace(name))
+                name = "(未命名)";
+            return $"{name} · {DescribeBodyLastFeatureTypeName(body)}";
+        }
+
+        static List<Body2> FilterFlatPatternBodiesByVisible(
+            IReadOnlyList<Body2> flatBodies,
+            IReadOnlyList<Body2> visibleBodies)
+        {
+            var filtered = new List<Body2>();
+            var visibleNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var visibleFlatFeatNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (Body2 visible in visibleBodies)
+            {
+                string name = GetBodyDisplayName(visible);
+                if (!string.IsNullOrWhiteSpace(name))
+                    visibleNames.Add(name);
+
+                if (TryGetBodyFlatPatternFeatureName(visible, out string? flatFeatName)
+                    && !string.IsNullOrWhiteSpace(flatFeatName))
+                {
+                    visibleFlatFeatNames.Add(flatFeatName);
+                }
+            }
+
+            foreach (Body2 flat in flatBodies)
+            {
+                if (BodyMatchesVisibleSet(flat, visibleBodies, visibleNames, visibleFlatFeatNames))
+                    filtered.Add(flat);
+            }
+
+            return filtered;
+        }
+
+        static bool BodyMatchesVisibleSet(
+            Body2 flat,
+            IReadOnlyList<Body2> visibleBodies,
+            HashSet<string> visibleNames,
+            HashSet<string> visibleFlatFeatNames)
+        {
+            foreach (Body2 visible in visibleBodies)
+            {
+                if (ReferenceEquals(flat, visible))
+                    return true;
+            }
+
+            string flatName = GetBodyDisplayName(flat);
+            if (!string.IsNullOrWhiteSpace(flatName) && visibleNames.Contains(flatName))
+                return true;
+
+            if (TryGetBodyFlatPatternFeatureName(flat, out string? flatFeatName)
+                && !string.IsNullOrWhiteSpace(flatFeatName)
+                && visibleFlatFeatNames.Contains(flatFeatName))
+            {
+                return true;
+            }
+
+            foreach (Body2 visible in visibleBodies)
+            {
+                if (!TryGetBodyBoxMm(flat, out var fx0, out var fy0, out var fz0, out var fx1, out var fy1, out var fz1)
+                    || !TryGetBodyBoxMm(visible, out var vx0, out var vy0, out var vz0, out var vx1, out var vy1, out var vz1))
+                {
+                    continue;
+                }
+
+                if (BodyBoxesOverlapMm(fx0, fy0, fz0, fx1, fy1, fz1, vx0, vy0, vz0, vx1, vy1, vz1))
+                    return true;
+            }
+
+            return false;
+        }
+
+        static bool BodyBoxesOverlapMm(
+            double ax0, double ay0, double az0, double ax1, double ay1, double az1,
+            double bx0, double by0, double bz0, double bx1, double by1, double bz1)
+        {
+            const double tol = 0.5;
+            return ax1 >= bx0 - tol && bx1 >= ax0 - tol
+                && ay1 >= by0 - tol && by1 >= ay0 - tol
+                && az1 >= bz0 - tol && bz1 >= az0 - tol;
+        }
+
+        static bool TryGetBodyFlatPatternFeatureName(Body2 body, out string? flatPatternFeatureName)
+        {
+            flatPatternFeatureName = null;
+            try
+            {
+                if (body.GetFeatures() is not object[] features || features.Length == 0)
+                    return false;
+                if (features[features.Length - 1] is not Feature last)
+                    return false;
+                if (!string.Equals(last.GetTypeName2(), "FlatPattern", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                flatPatternFeatureName = last.Name?.Trim();
+                return !string.IsNullOrWhiteSpace(flatPatternFeatureName);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>从视图可见面反查实体；零件图 comp 可能为 null，须对 null 调 GetVisibleEntities。</summary>
+        static List<Body2> CollectVisibleSolidBodiesInView(View view, Component2? restrictComp)
+        {
+            var bodies = new List<Body2>();
+            var seen = new List<Body2>();
+
+            void TryCollectFromComponent(Component2? comp)
+            {
+                if (restrictComp != null && comp != null && !ComponentSubtreeContains(comp, restrictComp))
+                    return;
+
+                object[]? visibleFaces;
+                try
+                {
+                    visibleFaces = (object[])view.GetVisibleEntities(
+                        comp, (int)swViewEntityType_e.swViewEntityType_Face);
+                }
+                catch
+                {
+                    return;
+                }
+
+                if (visibleFaces == null)
+                    return;
+
+                foreach (object obj in visibleFaces)
+                {
+                    if (obj is not Face2 face)
+                        continue;
+
+                    Body2? body = null;
+                    try
+                    {
+                        body = face.GetBody() as Body2;
+                    }
+                    catch
+                    {
+                        body = null;
+                    }
+
+                    if (body == null || ContainsBodyReference(seen, body))
+                        continue;
+
+                    seen.Add(body);
+                    bodies.Add(body);
+                }
+            }
+
+            object[]? comps = null;
+            try
+            {
+                comps = (object[])view.GetVisibleComponents();
+            }
+            catch
+            {
+                comps = null;
+            }
+
+            if (comps == null || comps.Length == 0)
+            {
+                TryCollectFromComponent(null);
+                return bodies;
+            }
+
+            foreach (Component2 comp in comps)
+            {
+                if (comp == null)
+                    TryCollectFromComponent(null);
+                else
+                    TryCollectFromComponent(comp);
+            }
+
+            return bodies;
+        }
+
+        static bool ContainsBodyReference(List<Body2> seen, Body2 body)
+        {
+            foreach (Body2 existing in seen)
+            {
+                if (ReferenceEquals(existing, body))
+                    return true;
+
+                string a = GetBodyDisplayName(existing);
+                string b = GetBodyDisplayName(body);
+                if (!string.IsNullOrWhiteSpace(a)
+                    && !string.IsNullOrWhiteSpace(b)
+                    && string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         static int TryEnsureFlatPatternFeaturesUnsuppressed(ModelDoc2 partModel)
         {
             int n = 0;

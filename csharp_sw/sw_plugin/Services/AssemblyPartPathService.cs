@@ -100,6 +100,7 @@ namespace SolidWorksAddinStudy.Services
                     AddBomRows(bomRows, seenPaths, rows, partNameFilter: keyword);
                     AddBomRowsByPathKeyword(bomRows, seenPaths, rows, keyword);
                     TryAddSubassemblyFromMatchedPathFolders(rows, seenPaths, keyword);
+                    AddSubassemblyRowsFromComponentTree(assemblyModel, seenPaths, rows, keyword);
                     return true;
                 }
 
@@ -138,6 +139,11 @@ namespace SolidWorksAddinStudy.Services
                         continue;
                     }
 
+                    if (filterMode == "subassembly")
+                    {
+                        continue;
+                    }
+
                     if (!path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
@@ -152,8 +158,14 @@ namespace SolidWorksAddinStudy.Services
                     TryAddFileRow(rows, seenPaths, path, comp, bomByPath, partTypeFallback: "");
                 }
 
+                if (filterMode == "both")
+                {
+                    AddBomRows(bomRows, seenPaths, rows, partNameFilter: keyword);
+                }
+
                 AddBomRowsByPathKeyword(bomRows, seenPaths, rows, keyword);
                 TryAddSubassemblyFromMatchedPathFolders(rows, seenPaths, keyword);
+                AddSubassemblyRowsFromComponentTree(assemblyModel, seenPaths, rows, keyword);
 
                 return true;
             }
@@ -291,6 +303,34 @@ namespace SolidWorksAddinStudy.Services
                         PartType = "组合件",
                         Quantity = string.Empty,
                         PartPath = asmPath,
+                        DrawingPath = drwPath,
+                        HasDrawing = drwPath.Length > 0
+                    });
+            }
+        }
+
+        private static void AddSubassemblyRowsFromComponentTree(
+            ModelDoc2 assemblyModel,
+            HashSet<string> seenPaths,
+            List<AssemblyPartFileInfo> rows,
+            string keyword)
+        {
+            foreach (string path in AssemblyComponentKeywordScope.CollectMatchingSubassemblyPaths(assemblyModel, keyword))
+            {
+                if (!seenPaths.Add(path))
+                {
+                    continue;
+                }
+
+                string partName = Path.GetFileNameWithoutExtension(path);
+                string drwPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(path);
+                rows.Add(
+                    new AssemblyPartFileInfo
+                    {
+                        PartName = partName,
+                        PartType = "组合件",
+                        Quantity = string.Empty,
+                        PartPath = path,
                         DrawingPath = drwPath,
                         HasDrawing = drwPath.Length > 0
                     });

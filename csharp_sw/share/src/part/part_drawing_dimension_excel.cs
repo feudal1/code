@@ -62,6 +62,7 @@ namespace tools
                     "数量",
                     "质量(kg)",
                     "材质",
+                    "喷漆颜色",
                     "展开尺寸",
                     "表面积",
                     "类别",
@@ -77,12 +78,13 @@ namespace tools
                 sheet.SetColumnWidth(2, 8 * 256);
                 sheet.SetColumnWidth(3, 16 * 256);
                 sheet.SetColumnWidth(4, 14 * 256);
-                sheet.SetColumnWidth(5, 16 * 256);
-                sheet.SetColumnWidth(6, 10 * 256);
-                sheet.SetColumnWidth(7, 12 * 256);
-                sheet.SetColumnWidth(8, 20 * 256);
-                sheet.SetColumnWidth(9, 12 * 256);
-                sheet.SetColumnWidth(10, 48 * 256);
+                sheet.SetColumnWidth(5, 12 * 256);
+                sheet.SetColumnWidth(6, 16 * 256);
+                sheet.SetColumnWidth(7, 10 * 256);
+                sheet.SetColumnWidth(8, 12 * 256);
+                sheet.SetColumnWidth(9, 20 * 256);
+                sheet.SetColumnWidth(10, 12 * 256);
+                sheet.SetColumnWidth(11, 48 * 256);
 
                 ICellStyle centered = wb.CreateCellStyle();
                 centered.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
@@ -114,12 +116,13 @@ namespace tools
                     SetCell(dataRow, 2, row.Quantity.ToString(CultureInfo.InvariantCulture), centered);
                     SetCell(dataRow, 3, PartDrawingDimensionDatabase.FormatMassDisplay(row), centered);
                     SetCell(dataRow, 4, row.MaterialDisplay, centered);
-                    SetCell(dataRow, 5, row.UnfoldedDimension, centered);
-                    SetCell(dataRow, 6, row.SurfaceArea?.ToString() ?? "", centered);
-                    SetCell(dataRow, 7, row.Category, centered);
-                    SetCell(dataRow, 8, row.CreatedAt, centered);
-                    SetCell(dataRow, 9, row.Source, centered);
-                    SetCell(dataRow, 10, row.AssemblyPath, centered);
+                    SetCell(dataRow, 5, FormatPaintDisplay(row), centered);
+                    SetCell(dataRow, 6, row.UnfoldedDimension, centered);
+                    SetCell(dataRow, 7, row.SurfaceArea?.ToString() ?? "", centered);
+                    SetCell(dataRow, 8, row.Category, centered);
+                    SetCell(dataRow, 9, row.CreatedAt, centered);
+                    SetCell(dataRow, 10, row.Source, centered);
+                    SetCell(dataRow, 11, row.AssemblyPath, centered);
 
                     if (row.ThumbnailPng != null && row.ThumbnailPng.Length > 0
                         && TryEmbedPngBytes(wb, drawing, dataRow, thumbCol0: 0, excelRow0, row.ThumbnailPng))
@@ -154,6 +157,16 @@ namespace tools
             ICell cell = row.CreateCell(col);
             cell.SetCellValue(text ?? "");
             cell.CellStyle = style;
+        }
+
+        private static string FormatPaintDisplay(PartDrawingDimensionRecord row)
+        {
+            if (!string.IsNullOrWhiteSpace(row.PaintColor))
+            {
+                return row.PaintColor.Trim();
+            }
+
+            return row.IsPainted ? "喷漆" : "";
         }
 
         private static bool TryEmbedPngBytes(

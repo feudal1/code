@@ -24,7 +24,7 @@ namespace tools
         /// <summary>为 true 时仅打印特征 TypeName2 统计与明细，不创建尺寸。</summary>
         public static bool OnlyPrintFeatureTypeNames = false;
 
-        /// <summary>为 true 时在标注流程末尾保存可见线与螺纹孔圆边调试图（threadhol_dim_debug.png/svg）。</summary>
+        /// <summary>为 true 时在标注流程末尾保存可见线与螺纹孔圆边调试图（PNG/SVG 写入当前 core slot 目录）。</summary>
         public static bool SaveThreadHoleDebugVisualization = true;
 
         /// <summary>为 true 时，TypeName2 包含子串 "thread"（忽略大小写）的特征也视为目标（便于覆盖本地化名称）。</summary>
@@ -101,6 +101,7 @@ namespace tools
 
         /// <summary>
         /// 零件是否存在螺纹/孔向导/装饰螺纹等目标特征（与 <see cref="TargetFeatureTypeNames"/> 一致）。
+        /// 宽匹配，供工程图标注扫描候选；工艺流程「攻牙」请用 <see cref="PartHasTapHoleProcessStep"/>。
         /// </summary>
         public static bool PartHasThreadHoleTargetFeatures(ModelDoc2 partModel)
         {
@@ -110,6 +111,91 @@ namespace tools
             var candidates = new List<Feature>();
             CollectTargetFeaturesFromPart(partDoc, candidates);
             return candidates.Count > 0;
+        }
+
+        /// <summary>
+        /// 工艺流程是否含「攻牙」：装饰螺纹、孔向导名称含 M 规格、或 TypeName=Thread。
+        /// 已压缩/抑制的特征不计入；普通孔向导（无 M）与 TypeName 宽匹配不计入；
+        /// <paramref name="acceptedSources"/> / <paramref name="rejectedCandidates"/> 供日志追溯。
+        /// </summary>
+        public static bool PartHasTapHoleProcessStep(
+            ModelDoc2 partModel,
+            List<string>? acceptedSources = null,
+            List<string>? rejectedCandidates = null)
+        {
+            acceptedSources?.Clear();
+            rejectedCandidates?.Clear();
+
+            if (partModel is not PartDoc partDoc)
+                return false;
+
+            var candidates = new List<Feature>();
+            CollectTargetFeaturesFromPart(partDoc, candidates);
+            if (candidates.Count == 0)
+                return false;
+
+            bool hasTap = false;
+            foreach (Feature feat in candidates)
+            {
+                if (TryDescribeTapHoleProcessStepFeature(feat, out string? accepted, out string? rejected))
+                {
+                    hasTap = true;
+                    acceptedSources?.Add(accepted!);
+                }
+                else if (rejected != null)
+                {
+                    rejectedCandidates?.Add(rejected);
+                }
+            }
+
+            return hasTap;
+        }
+
+        static bool TryDescribeTapHoleProcessStepFeature(
+            Feature feat,
+            out string? accepted,
+            out string? rejected)
+        {
+            accepted = null;
+            rejected = null;
+
+            string typeName = feat.GetTypeName2() ?? string.Empty;
+            string featureName = feat.Name ?? string.Empty;
+
+            if (SafeIsFeatureSuppressed(feat))
+            {
+                rejected = $"{typeName} · {featureName}（已压缩/抑制，不计入攻牙）";
+                return false;
+            }
+
+            if (IsCosmeticThreadType(feat))
+            {
+                accepted = $"CosmeticThread · {featureName}";
+                return true;
+            }
+
+            if (IsHoleLikeThreadSourceFeature(feat))
+            {
+                string? callout = TryParseThreadCalloutFromHoleLikeFeature(feat);
+                if (!string.IsNullOrWhiteSpace(callout))
+                {
+                    accepted = $"HoleWzd · {featureName} → {callout}";
+                    return true;
+                }
+
+                rejected =
+                    $"HoleWzd · {featureName}（TypeName={typeName}，名称无 M 规格，非攻牙）";
+                return false;
+            }
+
+            if (string.Equals(typeName, "Thread", StringComparison.OrdinalIgnoreCase))
+            {
+                accepted = $"Thread · {featureName}";
+                return true;
+            }
+
+            rejected = $"{typeName} · {featureName}（宽匹配候选，非攻牙）";
+            return false;
         }
 
         /// <summary>
@@ -194,6 +280,9 @@ namespace tools
                     return;
                 }
 
+                var partModel = (ModelDoc2)partDoc;
+                bool tapHoleFlow = PartHasTapHoleProcessStep(partModel);
+
                 var candidates = new List<Feature>();
                 CollectTargetFeaturesFromPart(partDoc, candidates);
 
@@ -205,7 +294,6 @@ namespace tools
 
                 Console.WriteLine($"[threadhol_dim] 匹配到 {candidates.Count} 个候选特征，开始收集圆边…");
 
-                var partModel = (ModelDoc2)partDoc;
                 double textStagger = 0;
                 int ok = 0;
                 int fail = 0;
@@ -213,8 +301,54 @@ namespace tools
 
                 List<(Edge ModelEdge, string? ThreadCalloutDisplay)> circleDimTargets;
                 bool dimFromVisibleEdgeSource = false;
+                List<(double[] CenterModel, string? Callout, SketchArc Arc)> drawnTapHoleArcs = new();
 
-                if (UseVisibleEdgeThreadHoleSource)
+                if (tapHoleFlow)
+                {
+                    Console.WriteLine("[threadhol_dim] 攻牙流程：先执行攻牙孔规格圆弧（1070），再标注螺纹孔（1031）…");
+                    drawnTapHoleArcs = DrawTapHoleSpecDiameterArcsCore(
+                        swApp, swModel, view, partDoc, restrictComp, manageCommandInProgress: false);
+                }
+
+                if (tapHoleFlow)
+                {
+                    using (ActivateViewReferencedPartConfiguration(partModel, view, restrictComp))
+                    {
+                        if (ViewNeedsFlatPatternConfiguration(view))
+                        {
+                            TryEnsureFlatPatternFeaturesUnsuppressed(partModel);
+                            try
+                            {
+                                partModel.EditRebuild3();
+                            }
+                            catch
+                            {
+                                // ignored
+                            }
+                        }
+
+                        circleDimTargets = BuildAllTapHoleArcDimTargets(
+                            swApp, view, partModel, candidates, restrictComp);
+                        circleDimTargets = FilterTapHoleArcDimTargetsForDrawingView(
+                            swApp, view, circleDimTargets);
+                    }
+
+                    // 与 1070 绘制一致：在零件配置恢复后再匹配/标注，避免展开配置下 ModelToView 投影偏差
+                    Console.WriteLine(
+                        $"[threadhol_dim] 攻牙孔 {circleDimTargets.Count} 个，标注视图草图规格圆弧（1070 产物）…");
+                    ok += DimensionThreadHoleTargets(
+                        swApp, swModel, drawingDoc, view, partDoc, partModel, candidates, restrictComp,
+                        circleDimTargets, dimFromVisibleEdgeSource: false,
+                        ref textStagger, ref fail, preferSketchArcDimension: true,
+                        drawnTapHoleArcs: drawnTapHoleArcs);
+
+                    if (SaveThreadHoleDebugVisualization)
+                    {
+                        SaveThreadHoleDebugVisualizationImage(
+                            swApp, partModel, view, restrictComp, candidates, circleDimTargets);
+                    }
+                }
+                else if (UseVisibleEdgeThreadHoleSource)
                 {
                     circleDimTargets = BuildThreadHoleDimTargetsFromVisibleEdges(
                         swApp, view, partModel, candidates, restrictComp);
@@ -229,7 +363,7 @@ namespace tools
                     circleDimTargets = new List<(Edge ModelEdge, string? ThreadCalloutDisplay)>();
                 }
 
-                if (dimFromVisibleEdgeSource)
+                if (!tapHoleFlow && dimFromVisibleEdgeSource)
                 {
                     Console.WriteLine($"[threadhol_dim] 去重后模型圆边 {circleDimTargets.Count} 条（来源：视图可见边）");
                     ok += DimensionThreadHoleTargets(
@@ -243,7 +377,7 @@ namespace tools
                             swApp, partModel, view, restrictComp, candidates, circleDimTargets);
                     }
                 }
-                else
+                else if (!tapHoleFlow)
                 {
                     using (ActivatePartConfiguration(
                         partModel,
@@ -262,7 +396,7 @@ namespace tools
                             }
                         }
 
-                        var flatBodies = GetSheetMetalFlatPatternBodies(partModel);
+                        var flatBodies = GetFlatPatternBodiesForView(view, partModel, restrictComp, swApp);
                         circleDimTargets = flatBodies.Count > 0
                             ? BuildThreadHoleCircleDimTargetsForFlatPattern(partModel, candidates, flatBodies)
                             : BuildThreadHoleCircleDimTargets(partModel, candidates);
@@ -324,15 +458,28 @@ namespace tools
             List<(Edge ModelEdge, string? ThreadCalloutDisplay)> circleDimTargets,
             bool dimFromVisibleEdgeSource,
             ref double textStaggerM,
-            ref int fail)
+            ref int fail,
+            bool preferSketchArcDimension = false,
+            List<(double[] CenterModel, string? Callout, SketchArc Arc)>? drawnTapHoleArcs = null)
         {
             int ok = 0;
+            bool anyHoleLike = false;
+            foreach (var f in candidates)
+            {
+                if (IsHoleLikeThreadSourceFeature(f))
+                {
+                    anyHoleLike = true;
+                    break;
+                }
+            }
 
-            if (!dimFromVisibleEdgeSource)
+            if (!dimFromVisibleEdgeSource && !preferSketchArcDimension)
             {
                 foreach (var feat in candidates)
                 {
                     if (!IsCosmeticThreadType(feat))
+                        continue;
+                    if (anyHoleLike)
                         continue;
                     if (TryHasUsableCosmeticThreadDefinitionCircleEdge(partModel, feat))
                         continue;
@@ -348,6 +495,42 @@ namespace tools
                         Console.WriteLine($"[threadhol_dim] 装饰螺纹 CTHREAD 捷径未成功: {feat.Name}（可对照宏中 SelectByID2 全名字符串）");
                     }
                 }
+            }
+
+            if (preferSketchArcDimension)
+            {
+                var specCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var target in circleDimTargets)
+                {
+                    string key = NormalizeTapHoleSpecKey(target.ThreadCalloutDisplay);
+                    specCounts[key] = specCounts.TryGetValue(key, out int n) ? n + 1 : 1;
+                }
+
+                var dimmedSpecs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var t in circleDimTargets)
+                {
+                    string specKey = NormalizeTapHoleSpecKey(t.ThreadCalloutDisplay);
+                    if (dimmedSpecs.Contains(specKey))
+                        continue;
+
+                    string displayLabel = FormatGroupedTapHoleCallout(specCounts[specKey], t.ThreadCalloutDisplay);
+                    if (TryAddTapHoleSketchArcDiameterDimension(
+                            swApp, swModel, drawingDoc, view, t.ModelEdge, t.ThreadCalloutDisplay, ref textStaggerM,
+                            drawnTapHoleArcs, displayLabel))
+                    {
+                        dimmedSpecs.Add(specKey);
+                        ok++;
+                        Console.WriteLine(
+                            $"[threadhol_dim] 草图圆弧标注成功: {displayLabel}（同规格 {specCounts[specKey]} 处取 1）");
+                    }
+                    else
+                    {
+                        fail++;
+                        LogCircleSkip(t.ModelEdge, "视图草图规格圆弧未匹配或 AddDimension2 失败");
+                    }
+                }
+
+                return ok;
             }
 
             foreach (var t in circleDimTargets)
@@ -1490,6 +1673,12 @@ namespace tools
             if (MatchTypeNameContainsThread && tn.IndexOf("thread", StringComparison.OrdinalIgnoreCase) >= 0)
                 return true;
             return false;
+        }
+
+        static bool SafeIsFeatureSuppressed(Feature feat)
+        {
+            try { return feat.IsSuppressed(); }
+            catch { return false; }
         }
 
         static void CollectTargetFeaturesFromPart(PartDoc partDoc, List<Feature> sink)

@@ -1584,9 +1584,6 @@ namespace tools
         /// <summary>横向扫描 BOM 表列标题时的上限（SolidWorks 返回无效列索引时会抛异常，用 continue 跳过而非 break）。</summary>
         private const int BomTableMaxColumnScan = 64;
 
-        /// <summary>与 BOM 一同导出的模型截图子目录名（位于当前装配体文件所在文件夹下）。</summary>
-        private const string BomThumbnailSubfolderName = "(缩略图)";
-
         /// <summary>BOM 导出 Excel 缩略图嵌入最大像素宽/高（影响行高）。</summary>
         private const int BomExcelThumbnailMaxWidthPx = 120;
         private const int BomExcelThumbnailMaxHeightPx = 72;
@@ -2210,7 +2207,7 @@ namespace tools
         /// <param name="pardoc">导出类型：钣金件下料/钣金件工程图/钣金件(同下料)/管件/装配体/装配体层级表/零件</param>
         /// <param name="exportExcel">是否导出并打开Excel（默认true）</param>
         /// <param name="embedThumbnailsInExcel">
-        /// 为 <c>true</c> 时在写出 Excel 前会先按当前 BOM 清单向装配体目录「(缩略图)」<strong>补充缺失</strong>的 PNG（与 <see cref="TryExportBomThumbnailsFromCachedBom"/> 行为一致：已有文件跳过），再嵌入首列「缩略图」；仍无法生成的行对应格留空。
+        /// 为 <c>true</c> 时在写出 Excel 前会先按当前 BOM 清单向 <see cref="BomThumbnailPaths"/> data 目录<strong>补充缺失</strong>的 PNG（与 <see cref="TryExportBomThumbnailsFromCachedBom"/> 行为一致：已有文件跳过），再嵌入首列「缩略图」；仍无法生成的行对应格留空。
         /// 为 <c>false</c> 时不插图，仅导出表格。
         /// </param>
         static public async Task<int> run(
@@ -2915,21 +2912,21 @@ namespace tools
                 bool bomExcelWriteOk = true;
 
                 // 只在需要导出 Excel 时保存：从 TableAnnotation 读单元格用 NPOI 写 xlsx，不调用 BomTableAnnotation.SaveAsExcel。
-                // embedThumbnailsInExcel 为 true 时：写出前先 ExportBomModelThumbnails 补充「(缩略图)」缺失 PNG（与单独命令 1036 同源），再嵌入首列。
+                // embedThumbnailsInExcel 为 true 时：写出前先 ExportBomModelThumbnails 补充 data 目录缺失 PNG（与单独命令 1036 同源），再嵌入首列。
                 if (exportExcel)
                 {
-                    string thumbDirUnderAsm = Path.Combine(assemblyDirectory, BomThumbnailSubfolderName);
+                    string thumbDirForData = BomThumbnailPaths.GetOrCreateThumbnailDirectoryForAssembly(fullPath);
                     if (!taskPaneCollectionMode && embedThumbnailsInExcel)
                     {
-                        Console.WriteLine("=== BOM：写出 Excel 前补充缺失缩略图（「(缩略图)」目录，已有 PNG 跳过）===");
+                        Console.WriteLine($"=== BOM：写出 Excel 前补充缺失缩略图（{thumbDirForData}，已有 PNG 跳过）===");
                         ExportBomModelThumbnails(swApp, fullPath, bomPartsForExport.Values, skipExistingThumbnailFiles: true);
                     }
 
                     string? thumbDirForExcel = taskPaneCollectionMode
                         ? null
-                        : (embedThumbnailsInExcel ? thumbDirUnderAsm : null);
+                        : (embedThumbnailsInExcel ? thumbDirForData : null);
                     Console.WriteLine(embedThumbnailsInExcel
-                        ? "=== BOM：开始写入 Excel（首列缩略图：嵌入「(缩略图)」下匹配 PNG；生成失败则该格留空）==="
+                        ? "=== BOM：开始写入 Excel（首列缩略图：嵌入 data 目录下匹配 PNG；生成失败则该格留空）==="
                         : "=== BOM：开始写入 Excel（不含缩略图插图，仅表格）===");
                     Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? expansionsForExcel = sheetMetalSplitByEntity && sheetMetalExcelRowExpansions.Count > 0
                         ? sheetMetalExcelRowExpansions
@@ -2946,7 +2943,8 @@ namespace tools
                         bomPartsForExport.Values,
                         expansionsForExcel,
                         assemblyTitleForExcel,
-                        out string? writeErr);
+                        out string? writeErr,
+                        assemblyFullPath: fullPath);
                     if (!bomExcelWriteOk)
                     {
                         swApp.SendMsgToUser2(
@@ -3261,7 +3259,7 @@ namespace tools
         /// </summary>
         /// <param name="skipExistingThumbnailFiles">为 <c>true</c> 时若目标 PNG 已存在则不再导出（缩短 BOM 导出耗时）。</param>
         /// <param name="hierarchicalAssemblyMode">装配体层级表：子项 .sldprt / .sldasm 缩略图，按路径去重。</param>
-        /// <param name="sharedExistingThumbnailDirectories">合并导出等场景：其它装配体段「(缩略图)」目录中已有同名 PNG 时也视为已存在。</param>
+        /// <param name="sharedExistingThumbnailDirectories">合并导出等场景：其它装配体段 data 缩略图目录中已有同名 PNG 时也视为已存在。</param>
         private static void ExportBomModelThumbnails(
             SldWorks swApp,
             string assemblyFullPath,
@@ -3275,20 +3273,14 @@ namespace tools
                 return;
             }
 
-            string? assemblyDirectory = Path.GetDirectoryName(assemblyFullPath);
-            if (string.IsNullOrEmpty(assemblyDirectory))
-            {
-                return;
-            }
-
-            string thumbDir = Path.Combine(assemblyDirectory, BomThumbnailSubfolderName);
+            string thumbDir;
             try
             {
-                Directory.CreateDirectory(thumbDir);
+                thumbDir = BomThumbnailPaths.GetOrCreateThumbnailDirectoryForAssembly(assemblyFullPath);
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"创建缩略图目录失败：{thumbDir}，{ex.Message}");
+                Console.WriteLine($"创建缩略图目录失败：{ex.Message}");
                 return;
             }
 
@@ -3430,7 +3422,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 按 <see cref="GetLastBomParts"/> 缓存向装配体目录「(缩略图)」导出 PNG。与 <see cref="run"/> 在写 Excel 前补充缺失缩略图的逻辑同源；本命令用于仅补图、不整表重导 Excel。
+        /// 按 <see cref="GetLastBomParts"/> 缓存向 <see cref="BomThumbnailPaths"/> data 目录导出 PNG。与 <see cref="run"/> 在写 Excel 前补充缺失缩略图的逻辑同源；本命令用于仅补图、不整表重导 Excel。
         /// </summary>
         /// <param name="overwriteExisting">为 <c>false</c> 时已存在的同名 PNG 跳过；为 <c>true</c> 时全部重新导出。</param>
         /// <returns>是否已开始导出（装配体、缓存、清单有效）。</returns>
@@ -4996,7 +4988,7 @@ namespace tools
 
             if (exportExcel)
             {
-                string thumbDirUnderAsm = Path.Combine(assemblyDirectory, BomThumbnailSubfolderName);
+                string thumbDirForData = BomThumbnailPaths.GetOrCreateThumbnailDirectoryForAssembly(fullPath);
                 if (!taskPaneCollectionMode && embedThumbnailsInExcel)
                 {
                     Console.WriteLine("=== 层级 BOM：写出 Excel 前补充缺失缩略图（已有 PNG 跳过，SaveBMP→PNG）===");
@@ -5009,7 +5001,7 @@ namespace tools
 
                 string? thumbDirForExcel = taskPaneCollectionMode
                     ? null
-                    : (embedThumbnailsInExcel ? thumbDirUnderAsm : null);
+                    : (embedThumbnailsInExcel ? thumbDirForData : null);
 
                 bomExcelWriteOk = TryWriteTopLevelAssemblyBomExcel(
                     swApp,
@@ -5020,7 +5012,8 @@ namespace tools
                     bomPartsForExport.Values,
                     dwgFileCache,
                     out string? writeErr,
-                    dwgAssemblyDirectory: assemblyDirectory);
+                    dwgAssemblyDirectory: assemblyDirectory,
+                    assemblyFullPath: fullPath);
 
                 if (!bomExcelWriteOk)
                 {
@@ -5294,7 +5287,7 @@ namespace tools
 
             if (exportExcel)
             {
-                string thumbDirUnderAsm = Path.Combine(assemblyDirectory, BomThumbnailSubfolderName);
+                string thumbDirForData = BomThumbnailPaths.GetOrCreateThumbnailDirectoryForAssembly(fullPath);
                 if (!taskPaneCollectionMode && embedThumbnailsInExcel)
                 {
                     Console.WriteLine("=== 零件 BOM：写出 Excel 前补充缺失缩略图（已有 PNG 跳过，SaveBMP→PNG）===");
@@ -5307,7 +5300,7 @@ namespace tools
 
                 string? thumbDirForExcel = taskPaneCollectionMode
                     ? null
-                    : (embedThumbnailsInExcel ? thumbDirUnderAsm : null);
+                    : (embedThumbnailsInExcel ? thumbDirForData : null);
 
                 bomExcelWriteOk = TryWritePaintUnitPartBomExcel(
                     swApp,
@@ -5316,7 +5309,8 @@ namespace tools
                     excelpath,
                     thumbDirForExcel,
                     bomPartsForExport.Values,
-                    out string? writeErr);
+                    out string? writeErr,
+                    assemblyFullPath: fullPath);
 
                 if (!bomExcelWriteOk)
                 {
@@ -5356,7 +5350,8 @@ namespace tools
             string excelPath,
             string? thumbnailDirectory,
             IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
-            out string? failureReason)
+            out string? failureReason,
+            string? assemblyFullPath = null)
         {
             failureReason = null;
             if (rows == null || rows.Count == 0 || string.IsNullOrWhiteSpace(excelPath))
@@ -5451,7 +5446,8 @@ namespace tools
                         excelRow0,
                         row.PartName,
                         thumbnailDirectory,
-                        thumbnailExportFallback);
+                        thumbnailExportFallback,
+                        assemblyFullPath: assemblyFullPath);
 
                     EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
                 }
@@ -5637,7 +5633,6 @@ namespace tools
                         .ToList();
 
                     string? thumbDir = null;
-                    string? asmDir = Path.GetDirectoryName(fullPath);
                     if (embedThumbnailsInExcel)
                     {
                         Console.WriteLine(
@@ -5648,26 +5643,20 @@ namespace tools
                             partsForThisAssembly,
                             skipExistingThumbnailFiles: true,
                             sharedExistingThumbnailDirectories: sharedThumbnailDirectories);
-                        if (!string.IsNullOrEmpty(asmDir))
+                        thumbDir = BomThumbnailPaths.GetOrCreateThumbnailDirectoryForAssembly(fullPath);
+                        bool alreadyListed = false;
+                        foreach (string existing in sharedThumbnailDirectories)
                         {
-                            thumbDir = Path.Combine(asmDir, BomThumbnailSubfolderName);
-                            if (Directory.Exists(thumbDir))
+                            if (string.Equals(existing, thumbDir, StringComparison.OrdinalIgnoreCase))
                             {
-                                bool alreadyListed = false;
-                                foreach (string existing in sharedThumbnailDirectories)
-                                {
-                                    if (string.Equals(existing, thumbDir, StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        alreadyListed = true;
-                                        break;
-                                    }
-                                }
-
-                                if (!alreadyListed)
-                                {
-                                    sharedThumbnailDirectories.Add(thumbDir);
-                                }
+                                alreadyListed = true;
+                                break;
                             }
+                        }
+
+                        if (!alreadyListed)
+                        {
+                            sharedThumbnailDirectories.Add(thumbDir);
                         }
                     }
 
@@ -5681,8 +5670,9 @@ namespace tools
                         thumbDir,
                         partsForThisAssembly,
                         dwgFileCache,
-                        asmDir,
-                        assemblySetCount));
+                        Path.GetDirectoryName(fullPath),
+                        assemblySetCount,
+                        fullPath));
                     Console.WriteLine(
                         assemblySetCount > 0
                             ? $"层级 BOM 合并：已采集「{assemblyDisplayName}」×{assemblySetCount}套，{topRows.Count} 个喷漆件子项。"
@@ -5761,6 +5751,7 @@ namespace tools
             public IEnumerable<BomPartExportInfo> ThumbnailExportFallback { get; }
             public Dictionary<string, bool> DwgFileCache { get; }
             public string? DwgAssemblyDirectory { get; }
+            public string? AssemblyFullPath { get; }
 
             public TopLevelAssemblyBomSection(
                 string assemblyDisplayName,
@@ -5769,7 +5760,8 @@ namespace tools
                 IEnumerable<BomPartExportInfo> thumbnailExportFallback,
                 Dictionary<string, bool> dwgFileCache,
                 string? dwgAssemblyDirectory = null,
-                int assemblySetCount = 0)
+                int assemblySetCount = 0,
+                string? assemblyFullPath = null)
             {
                 AssemblyDisplayName = assemblyDisplayName ?? "";
                 AssemblySetCount = assemblySetCount;
@@ -5778,6 +5770,7 @@ namespace tools
                 ThumbnailExportFallback = thumbnailExportFallback ?? Array.Empty<BomPartExportInfo>();
                 DwgFileCache = dwgFileCache ?? new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
                 DwgAssemblyDirectory = dwgAssemblyDirectory;
+                AssemblyFullPath = assemblyFullPath;
             }
         }
 
@@ -5912,7 +5905,8 @@ namespace tools
                             row.DisplayName,
                             section.ThumbnailDirectory,
                             section.ThumbnailExportFallback,
-                            otherThumbDirs);
+                            otherThumbDirs,
+                            section.AssemblyFullPath);
 
                         EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
                     }
@@ -5953,7 +5947,8 @@ namespace tools
             IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
             Dictionary<string, bool> dwgFileCache,
             out string? failureReason,
-            string? dwgAssemblyDirectory = null)
+            string? dwgAssemblyDirectory = null,
+            string? assemblyFullPath = null)
         {
             failureReason = null;
             if (topRows == null || topRows.Count == 0 || string.IsNullOrWhiteSpace(excelPath))
@@ -6035,7 +6030,8 @@ namespace tools
                         excelRow0,
                         row.DisplayName,
                         thumbnailDirectory,
-                        thumbnailExportFallback);
+                        thumbnailExportFallback,
+                        assemblyFullPath: assemblyFullPath);
 
                     EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
                 }
@@ -6790,7 +6786,7 @@ namespace tools
             return groups;
         }
 
-        /// <summary>从「(缩略图)」目录嵌入 SaveBMP 已保存的 PNG（不用 GetPreviewBitmapFile）。</summary>
+        /// <summary>从 data / 旧版「(缩略图)」目录嵌入 SaveBMP 已保存的 PNG（不用 GetPreviewBitmapFile）。</summary>
         private static bool TryEmbedTopLevelRowThumbnailFromSavedPng(
             XSSFWorkbook wb,
             IDrawing drawingPatriarch,
@@ -6799,13 +6795,15 @@ namespace tools
             string displayName,
             string? thumbnailDirectory,
             IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
-            IReadOnlyList<string>? additionalThumbnailDirectories = null)
+            IReadOnlyList<string>? additionalThumbnailDirectories = null,
+            string? assemblyFullPath = null)
         {
             List<string> thumbSearchDirs = BuildHierarchicalThumbnailSearchDirectories(
                 displayName,
                 thumbnailDirectory,
                 thumbnailExportFallback,
-                additionalThumbnailDirectories);
+                additionalThumbnailDirectories,
+                assemblyFullPath);
             if (thumbSearchDirs.Count == 0)
             {
                 return false;
@@ -6830,7 +6828,7 @@ namespace tools
                 $"层级 BOM 嵌入缩略图失败（{displayName}）");
         }
 
-        /// <summary>按零件号查找模型路径，按需导出 PNG（SaveBMP 优先）到「(缩略图)」目录。</summary>
+        /// <summary>按零件号查找模型路径，按需导出 PNG（SaveBMP 优先）到 data 缩略图目录。</summary>
         private static string? TryResolveHierarchicalThumbnailPngOnDemand(
             SldWorks? swApp,
             string partName,
@@ -6869,64 +6867,32 @@ namespace tools
             return null;
         }
 
-        private static string? TryResolveHierarchicalThumbnailDirectory(
-            string displayName,
-            string? preferredDirectory,
-            IEnumerable<BomPartExportInfo>? thumbnailExportFallback)
-        {
-            if (!string.IsNullOrWhiteSpace(preferredDirectory))
-            {
-                return preferredDirectory;
-            }
-
-            BomPartExportInfo? info = FindBomPartExportInfoByDisplayName(displayName, thumbnailExportFallback);
-            string modelPath = info?.PartPath?.Trim() ?? "";
-            if (string.IsNullOrEmpty(modelPath))
-            {
-                return null;
-            }
-
-            string? modelDir = Path.GetDirectoryName(modelPath);
-            if (string.IsNullOrEmpty(modelDir))
-            {
-                return null;
-            }
-
-            return Path.Combine(modelDir, BomThumbnailSubfolderName);
-        }
-
         private static List<string> BuildHierarchicalThumbnailSearchDirectories(
             string displayName,
             string? preferredDirectory,
             IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
-            IReadOnlyList<string>? additionalThumbnailDirectories)
+            IReadOnlyList<string>? additionalThumbnailDirectories,
+            string? assemblyFullPath = null)
         {
             var dirs = new List<string>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            void AddUnique(string? dir)
+            BomPartExportInfo? info = FindBomPartExportInfoByDisplayName(displayName, thumbnailExportFallback);
+            string modelPath = info?.PartPath?.Trim() ?? "";
+            string? assemblyForSearch = assemblyFullPath;
+            if (string.IsNullOrWhiteSpace(assemblyForSearch)
+                && !string.IsNullOrEmpty(modelPath)
+                && string.Equals(Path.GetExtension(modelPath), ".sldasm", StringComparison.OrdinalIgnoreCase))
             {
-                if (string.IsNullOrWhiteSpace(dir))
-                {
-                    return;
-                }
-
-                string trimmed = dir.Trim();
-                if (seen.Add(trimmed))
-                {
-                    dirs.Add(trimmed);
-                }
+                assemblyForSearch = modelPath;
             }
 
-            AddUnique(preferredDirectory);
-            if (additionalThumbnailDirectories != null)
-            {
-                foreach (string dir in additionalThumbnailDirectories)
-                {
-                    AddUnique(dir);
-                }
-            }
-
-            AddUnique(TryResolveHierarchicalThumbnailDirectory(displayName, null, thumbnailExportFallback));
+            BomThumbnailPaths.AppendSearchDirectories(
+                dirs,
+                seen,
+                preferredDirectory,
+                assemblyForSearch,
+                modelPath,
+                additionalThumbnailDirectories);
             return dirs;
         }
 
@@ -6979,7 +6945,9 @@ namespace tools
                 return false;
             }
 
-            string fallbackDir = thumbSearchDirs[thumbSearchDirs.Count - 1];
+            string writeDir = !string.IsNullOrWhiteSpace(thumbnailDirectory)
+                ? thumbnailDirectory.Trim()
+                : thumbSearchDirs[0];
             string? imgPath;
             if (regenerateThumbnailsOnEmbed)
             {
@@ -6987,7 +6955,7 @@ namespace tools
                     swApp,
                     displayName,
                     thumbnailExportFallback,
-                    fallbackDir);
+                    writeDir);
             }
             else
             {
@@ -7001,7 +6969,7 @@ namespace tools
                         swApp,
                         displayName,
                         thumbnailExportFallback,
-                        fallbackDir);
+                        writeDir);
                 }
             }
 
@@ -7244,7 +7212,8 @@ namespace tools
             IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
             Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? sheetMetalRowExpansions,
             string? assemblyDisplayName,
-            out string? failureReason)
+            out string? failureReason,
+            string? assemblyFullPath = null)
         {
             failureReason = null;
 
@@ -7305,9 +7274,40 @@ namespace tools
                 excelRowIndex++;
 
                 Dictionary<string, string>? thumbNormKeyToPath = null;
-                if (!string.IsNullOrWhiteSpace(thumbnailDirectory) && Directory.Exists(thumbnailDirectory))
+                var thumbSearchDirs = new List<string>();
+                BomThumbnailPaths.AppendSearchDirectories(
+                    thumbSearchDirs,
+                    null,
+                    thumbnailDirectory,
+                    assemblyFullPath,
+                    modelFullPath: null);
+                foreach (string searchDir in thumbSearchDirs)
                 {
-                    thumbNormKeyToPath = BuildThumbnailNormKeyToPathIndex(thumbnailDirectory);
+                    if (string.IsNullOrWhiteSpace(searchDir) || !Directory.Exists(searchDir))
+                    {
+                        continue;
+                    }
+
+                    Dictionary<string, string> partial = BuildThumbnailNormKeyToPathIndex(searchDir);
+                    if (partial.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    if (thumbNormKeyToPath == null)
+                    {
+                        thumbNormKeyToPath = partial;
+                    }
+                    else
+                    {
+                        foreach (KeyValuePair<string, string> kv in partial)
+                        {
+                            if (!thumbNormKeyToPath.ContainsKey(kv.Key))
+                            {
+                                thumbNormKeyToPath[kv.Key] = kv.Value;
+                            }
+                        }
+                    }
                 }
 
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
@@ -7537,7 +7537,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 将「(缩略图)」目录下与 BOM 零件名对应的图片写入 Excel。SolidWorks <c>SaveAsExcel</c> 产物请使用 <see cref="BomExcelThumbnailPlacement.SolidWorksSaveAsExcelAppendLastColumn"/>；自行生成的表格使用 <see cref="BomExcelThumbnailPlacement.StandaloneWorkbookFirstColumn"/>。
+        /// 将 data / 旧版「(缩略图)」目录下与 BOM 零件名对应的图片写入 Excel。SolidWorks <c>SaveAsExcel</c> 产物请使用 <see cref="BomExcelThumbnailPlacement.SolidWorksSaveAsExcelAppendLastColumn"/>；自行生成的表格使用 <see cref="BomExcelThumbnailPlacement.StandaloneWorkbookFirstColumn"/>。
         /// </summary>
         /// <returns>是否已成功插入「缩略图」列并保存文件。</returns>
         public static bool TryEmbedBomThumbnailsIntoExcel(string excelPath, string thumbnailDirectory, BomExcelThumbnailPlacement placement, out string? failureReason)
