@@ -84,7 +84,7 @@ namespace tools
                     LogConfigurationSolidBodyBoxes(partModel, new[] { holeCfg }, "解除FlatPattern抑制后");
                 }
 
-                var flatBodies = GetSheetMetalFlatPatternBodies(partModel);
+                var flatBodies = GetFlatPatternBodiesForView(view, partModel, restrictComp, swApp);
                 Console.WriteLine(
                     $"[threadhol_dim] 配置「{holeCfg}」SheetMetal+FlatPattern 实体 {flatBodies.Count} 个");
 
@@ -369,83 +369,42 @@ namespace tools
             var merged = new List<(Edge ModelEdge, string? ThreadCalloutDisplay)>();
             var seenEdges = new List<Edge>();
             var seenHoleCallout = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            object[]? comps;
-            try
-            {
-                comps = (object[])view.GetVisibleComponents();
-            }
-            catch
-            {
-                comps = null;
-            }
-
-            if (comps == null)
-                return merged;
-
             int scanned = 0;
             int matched = 0;
 
-            foreach (Component2 comp in comps)
+            foreach (Edge visEdge in EnumerateVisibleCircleEdges(view, restrictComp))
             {
-                if (comp == null)
-                    continue;
-                if (restrictComp != null && !ComponentSubtreeContains(comp, restrictComp))
+                scanned++;
+                if (ContainsEdgeByReference(seenEdges, visEdge))
                     continue;
 
-                object[]? visibleEdges;
-                try
+                if (!TryResolveThreadHoleOwnerFromVisibleEdge(partModel, visEdge, candidates, out var owner))
+                    continue;
+
+                matched++;
+                seenEdges.Add(visEdge);
+
+                string? callout = ReplaceHoleWizardDiameterTextWithThreadLabel
+                    ? TryParseThreadCalloutFromHoleLikeFeature(owner)
+                    : null;
+
+                if (IsHoleLikeThreadSourceFeature(owner) && !string.IsNullOrWhiteSpace(callout))
                 {
-                    visibleEdges = (object[])view.GetVisibleEntities(
-                        comp, (int)swViewEntityType_e.swViewEntityType_Edge);
+                    if (seenHoleCallout.Contains(callout))
+                        continue;
+                    seenHoleCallout.Add(callout);
                 }
-                catch
+
+                string? threadDisplay = callout;
+                if (IsHoleLikeThreadSourceFeature(owner) && !string.IsNullOrWhiteSpace(callout))
                 {
-                    continue;
+                    int qty = CountHoleQuantityFromDecorativeCosmeticThreadLine(owner, candidates);
+                    if (qty > 1)
+                        threadDisplay = $"{qty}-{callout}";
                 }
 
-                if (visibleEdges == null)
-                    continue;
-
-                foreach (object obj in visibleEdges)
-                {
-                    if (obj is not Edge visEdge)
-                        continue;
-                    if (!IsNearFullCircleEdge(visEdge, out _))
-                        continue;
-
-                    scanned++;
-                    if (ContainsEdgeByReference(seenEdges, visEdge))
-                        continue;
-
-                    if (!TryResolveThreadHoleOwnerFromVisibleEdge(partModel, visEdge, candidates, out var owner))
-                        continue;
-
-                    matched++;
-                    seenEdges.Add(visEdge);
-
-                    string? callout = ReplaceHoleWizardDiameterTextWithThreadLabel
-                        ? TryParseThreadCalloutFromHoleLikeFeature(owner)
-                        : null;
-
-                    if (IsHoleLikeThreadSourceFeature(owner) && !string.IsNullOrWhiteSpace(callout))
-                    {
-                        if (seenHoleCallout.Contains(callout))
-                            continue;
-                        seenHoleCallout.Add(callout);
-                    }
-
-                    string? threadDisplay = callout;
-                    if (IsHoleLikeThreadSourceFeature(owner) && !string.IsNullOrWhiteSpace(callout))
-                    {
-                        int qty = CountHoleQuantityFromDecorativeCosmeticThreadLine(owner, candidates);
-                        if (qty > 1)
-                            threadDisplay = $"{qty}-{callout}";
-                    }
-
-                    LogVisibleEdgeThreadMatch(visEdge, owner, threadDisplay);
-                    merged.Add((visEdge, threadDisplay));
-                }
+                LogVisibleEdgeThreadMatch(visEdge, owner, threadDisplay);
+                merged.Add((visEdge, threadDisplay));
             }
 
             Console.WriteLine(
@@ -835,38 +794,49 @@ namespace tools
             }
             catch
             {
+                comps = null;
+            }
+
+            if (comps == null || comps.Length == 0)
+            {
+                foreach (Edge edge in EnumerateVisibleCircleEdgesForComponent(view, null, restrictComp))
+                    yield return edge;
                 yield break;
             }
 
-            if (comps == null)
-                yield break;
-
             foreach (Component2 comp in comps)
             {
-                if (comp == null)
-                    continue;
-                if (restrictComp != null && !ComponentSubtreeContains(comp, restrictComp))
-                    continue;
+                foreach (Edge edge in EnumerateVisibleCircleEdgesForComponent(view, comp, restrictComp))
+                    yield return edge;
+            }
+        }
 
-                object[]? visibleEdges;
-                try
-                {
-                    visibleEdges = (object[])view.GetVisibleEntities(
-                        comp, (int)swViewEntityType_e.swViewEntityType_Edge);
-                }
-                catch
-                {
-                    continue;
-                }
+        static IEnumerable<Edge> EnumerateVisibleCircleEdgesForComponent(
+            View view,
+            Component2? comp,
+            Component2? restrictComp)
+        {
+            if (restrictComp != null && comp != null && !ComponentSubtreeContains(comp, restrictComp))
+                yield break;
 
-                if (visibleEdges == null)
-                    continue;
+            object[]? visibleEdges;
+            try
+            {
+                visibleEdges = (object[])view.GetVisibleEntities(
+                    comp, (int)swViewEntityType_e.swViewEntityType_Edge);
+            }
+            catch
+            {
+                yield break;
+            }
 
-                foreach (object obj in visibleEdges)
-                {
-                    if (obj is Edge e && IsNearFullCircleEdge(e, out _))
-                        yield return e;
-                }
+            if (visibleEdges == null)
+                yield break;
+
+            foreach (object obj in visibleEdges)
+            {
+                if (obj is Edge e && IsNearFullCircleEdge(e, out _))
+                    yield return e;
             }
         }
 

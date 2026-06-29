@@ -486,7 +486,6 @@ namespace SolidWorksAddinStudy.Services
 
 
             string successMessage = BuildSuccessMessage(partName, bodyIds.Count, storedFunctional, storedBase);
-            TryAppendPaintedPartMark(path, ref successMessage);
 
             result = new PartTopologyRegistrationResult
 
@@ -517,48 +516,6 @@ namespace SolidWorksAddinStudy.Services
             };
 
             return true;
-
-        }
-
-
-
-        /// <summary>拓扑注册成功后同步写入喷漆件向量库（失败不阻断注册）。</summary>
-
-        private static void TryAppendPaintedPartMark(string filePath, ref string successMessage)
-
-        {
-
-            try
-
-            {
-
-                PaintedPartVectorStore.Initialize();
-
-                if (PaintedPartVectorStore.TryMarkByFilePath(filePath, out string paintMsg))
-
-                {
-
-                    successMessage = successMessage + System.Environment.NewLine + paintMsg;
-
-                    return;
-
-                }
-
-
-
-                successMessage = successMessage + System.Environment.NewLine + "喷漆件标注未写入：" + paintMsg;
-
-            }
-
-            catch (Exception ex)
-
-            {
-
-                Debug.WriteLine($"TryAppendPaintedPartMark: {ex.Message}");
-
-                successMessage = successMessage + System.Environment.NewLine + $"喷漆件标注失败：{ex.Message}";
-
-            }
 
         }
 

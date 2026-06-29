@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 
 namespace tools
 {
@@ -58,7 +59,15 @@ namespace tools
                 }
             }
 
-            if (subassemblyHit && !partHit)
+            if (subassemblyHit && partHit)
+            {
+                scopeKeyword = partKeyword;
+                filterMode = "both";
+                scopePrefixes = BuildScopePrefixesForKeyword(raw, scopeKeyword);
+                return;
+            }
+
+            if (subassemblyHit)
             {
                 scopeKeyword = partKeyword;
                 partKeyword = "";
@@ -241,6 +250,46 @@ namespace tools
             {
                 return "";
             }
+        }
+
+        /// <summary>从装配体组件树采集名称含 <paramref name="keyword"/> 的子装配体磁盘路径（去重；不含 BOM 扁平零件）。</summary>
+        public static List<string> CollectMatchingSubassemblyPaths(ModelDoc2 assemblyModel, string keyword)
+        {
+            var paths = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string kw = keyword?.Trim() ?? string.Empty;
+            if (assemblyModel == null || kw.Length == 0)
+            {
+                return paths;
+            }
+
+            if (assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return paths;
+            }
+
+            var asmDoc = (AssemblyDoc)assemblyModel;
+            object[] rawComponents = (asmDoc.GetComponents(false) as object[]) ?? Array.Empty<object>();
+            foreach (object obj in rawComponents)
+            {
+                if (obj is not Component2 comp || comp.IsSuppressed())
+                {
+                    continue;
+                }
+
+                string path = SafeComponentPath(comp);
+                if (!IsSubassemblyPath(path) || !SubassemblyOwnNameMatches(comp, path, kw))
+                {
+                    continue;
+                }
+
+                if (seen.Add(path))
+                {
+                    paths.Add(path);
+                }
+            }
+
+            return paths;
         }
     }
 }

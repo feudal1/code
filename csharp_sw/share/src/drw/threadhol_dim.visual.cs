@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -70,7 +71,8 @@ namespace tools
             View view,
             List<Feature> candidates,
             string targetConfigName,
-            string configTag)
+            string configTag,
+            Component2? restrictComp = null)
         {
             var list = new List<(Polyline2D Poly, CircleMarker2D Marker)>();
             if (string.IsNullOrWhiteSpace(targetConfigName))
@@ -101,7 +103,9 @@ namespace tools
                     }
                 }
 
-                var flatBodies = isFlatCfg ? GetSheetMetalFlatPatternBodies(partModel) : new List<Body2>();
+                var flatBodies = isFlatCfg
+                    ? GetFlatPatternBodiesForView(view, partModel, restrictComp, swApp)
+                    : new List<Body2>();
                 var targets = isFlatCfg && flatBodies.Count > 0
                     ? BuildThreadHoleCircleDimTargetsForFlatPattern(partModel, candidates, flatBodies)
                     : BuildThreadHoleCircleDimTargets(partModel, candidates);
@@ -201,14 +205,14 @@ namespace tools
                     && !string.Equals(foldedCfg, flatCfg, StringComparison.OrdinalIgnoreCase))
                 {
                     foldedConfigHoles = CollectHoleCirclePolylinesInConfiguration(
-                        swApp, partModel, view, candidates, foldedCfg, "折叠");
+                        swApp, partModel, view, candidates, foldedCfg, "折叠", restrictComp);
                 }
 
                 if (!string.IsNullOrWhiteSpace(holeCfg))
                 {
                     string refTag = flatPatternView ? "展开FlatPattern实体" : "孔圆基准";
                     flatConfigHoles = CollectHoleCirclePolylinesInConfiguration(
-                        swApp, partModel, view, candidates, holeCfg, refTag);
+                        swApp, partModel, view, candidates, holeCfg, refTag, restrictComp);
                 }
 
                 var modelTargets = new List<(Polyline2D Poly, CircleMarker2D Marker, Edge? MatchedVisEdge)>();
@@ -351,40 +355,53 @@ namespace tools
                 return segments;
             }
 
-            if (comps == null)
+            if (comps == null || comps.Length == 0)
+            {
+                TryAddVisibleStraightSegmentSheet2DFromComponent(
+                    swApp, view, null, restrictComp, segments);
                 return segments;
+            }
 
             foreach (Component2 comp in comps)
             {
-                if (comp == null)
-                    continue;
-                if (restrictComp != null && !ComponentSubtreeContains(comp, restrictComp))
-                    continue;
-
-                object[]? visibleEdges;
-                try
-                {
-                    visibleEdges = (object[])view.GetVisibleEntities(
-                        comp, (int)swViewEntityType_e.swViewEntityType_Edge);
-                }
-                catch
-                {
-                    continue;
-                }
-
-                if (visibleEdges == null)
-                    continue;
-
-                foreach (object obj in visibleEdges)
-                {
-                    if (obj is not Edge edge)
-                        continue;
-
-                    TryAddVisibleStraightSegmentSheet2D(swApp, view, edge, segments);
-                }
+                TryAddVisibleStraightSegmentSheet2DFromComponent(
+                    swApp, view, comp, restrictComp, segments);
             }
 
             return segments;
+        }
+
+        static void TryAddVisibleStraightSegmentSheet2DFromComponent(
+            ISldWorks swApp,
+            View view,
+            Component2? comp,
+            Component2? restrictComp,
+            List<LineSeg2D> segments)
+        {
+            if (restrictComp != null && comp != null && !ComponentSubtreeContains(comp, restrictComp))
+                return;
+
+            object[]? visibleEdges;
+            try
+            {
+                visibleEdges = (object[])view.GetVisibleEntities(
+                    comp, (int)swViewEntityType_e.swViewEntityType_Edge);
+            }
+            catch
+            {
+                return;
+            }
+
+            if (visibleEdges == null)
+                return;
+
+            foreach (object obj in visibleEdges)
+            {
+                if (obj is not Edge edge)
+                    continue;
+
+                TryAddVisibleStraightSegmentSheet2D(swApp, view, edge, segments);
+            }
         }
 
         static void TryAddVisibleStraightSegmentSheet2D(
@@ -440,42 +457,53 @@ namespace tools
                 return list;
             }
 
-            if (comps == null)
+            if (comps == null || comps.Length == 0)
+            {
+                TryAddVisibleCirclePolylinesFromComponent(swApp, view, null, restrictComp, list);
                 return list;
+            }
 
             foreach (Component2 comp in comps)
             {
-                if (comp == null)
-                    continue;
-                if (restrictComp != null && !ComponentSubtreeContains(comp, restrictComp))
-                    continue;
-
-                object[]? visibleEdges;
-                try
-                {
-                    visibleEdges = (object[])view.GetVisibleEntities(
-                        comp, (int)swViewEntityType_e.swViewEntityType_Edge);
-                }
-                catch
-                {
-                    continue;
-                }
-
-                if (visibleEdges == null)
-                    continue;
-
-                foreach (object obj in visibleEdges)
-                {
-                    if (obj is not Edge edge)
-                        continue;
-                    if (!TryEdgeToSheetPolyline(swApp, view, edge, out var poly, out var marker))
-                        continue;
-                    poly.Label = $"vis R={marker.RadiusSheetM * 1000:F2}";
-                    list.Add(poly);
-                }
+                TryAddVisibleCirclePolylinesFromComponent(swApp, view, comp, restrictComp, list);
             }
 
             return list;
+        }
+
+        static void TryAddVisibleCirclePolylinesFromComponent(
+            ISldWorks swApp,
+            View view,
+            Component2? comp,
+            Component2? restrictComp,
+            List<Polyline2D> list)
+        {
+            if (restrictComp != null && comp != null && !ComponentSubtreeContains(comp, restrictComp))
+                return;
+
+            object[]? visibleEdges;
+            try
+            {
+                visibleEdges = (object[])view.GetVisibleEntities(
+                    comp, (int)swViewEntityType_e.swViewEntityType_Edge);
+            }
+            catch
+            {
+                return;
+            }
+
+            if (visibleEdges == null)
+                return;
+
+            foreach (object obj in visibleEdges)
+            {
+                if (obj is not Edge edge)
+                    continue;
+                if (!TryEdgeToSheetPolyline(swApp, view, edge, out var poly, out var marker))
+                    continue;
+                poly.Label = $"vis R={marker.RadiusSheetM * 1000:F2}";
+                list.Add(poly);
+            }
         }
 
         static bool TryEdgeToSheetPolyline(
@@ -926,36 +954,79 @@ namespace tools
             return Math.Sqrt(dx * dx + dy * dy);
         }
 
+        /// <summary>Loader 模式写 core/active.txt 指向的 slot；非 Loader 回退插件目录下 threadhol_dim_debug 子文件夹。</summary>
         static string GetThreadHolDebugOutputDirectory()
         {
+            if (TryGetActiveCoreSlotDirectory(out string slotDir))
+                return slotDir;
+
+            string baseDir = asm2bom.ResolvePluginOutputDirectory() ?? AppContext.BaseDirectory;
+            if (IsCoreSlotDirectory(baseDir))
+                return baseDir;
+
+            return Path.Combine(baseDir, "threadhol_dim_debug");
+        }
+
+        static bool IsCoreSlotDirectory(string dir)
+            => !string.IsNullOrWhiteSpace(dir)
+               && dir.IndexOf(
+                   $"{Path.DirectorySeparatorChar}core{Path.DirectorySeparatorChar}",
+                   StringComparison.OrdinalIgnoreCase) >= 0;
+
+        static bool TryGetActiveCoreSlotDirectory(out string slotDirectory)
+        {
+            slotDirectory = "";
             try
             {
-                var loc = typeof(threadhol_dim).Assembly.Location;
-                if (!string.IsNullOrEmpty(loc))
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
                 {
-                    var asmDir = Path.GetDirectoryName(loc);
-                    if (!string.IsNullOrEmpty(asmDir))
-                    {
-                        var fromSwPlugin = Path.GetFullPath(Path.Combine(
-                            asmDir, "..", "..", "..", "..", "share", "src", "drw"));
-                        if (Directory.Exists(fromSwPlugin))
-                            return fromSwPlugin;
+                    if (!string.Equals(asm.GetName().Name, "sw_plugin", StringComparison.OrdinalIgnoreCase))
+                        continue;
 
-                        var fromShare = Path.GetFullPath(Path.Combine(
-                            asmDir, "..", "..", "..", "src", "drw"));
-                        if (Directory.Exists(fromShare))
-                            return fromShare;
+                    var hotReloadType = asm.GetType(
+                        "SolidWorksAddinStudy.Services.PluginHotReload",
+                        throwOnError: false);
+                    var method = hotReloadType?.GetMethod(
+                        "TryGetActiveSlotDirectory",
+                        BindingFlags.Public | BindingFlags.Static);
+                    if (method == null)
+                        continue;
+
+                    object?[] args = { null };
+                    if (method.Invoke(null, args) is true
+                        && args[0] is string dir
+                        && !string.IsNullOrWhiteSpace(dir))
+                    {
+                        slotDirectory = dir;
+                        return true;
                     }
                 }
+
+                string pluginDir = asm2bom.ResolvePluginOutputDirectory() ?? AppContext.BaseDirectory;
+                string? coreRoot = Path.GetDirectoryName(
+                    pluginDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (string.IsNullOrWhiteSpace(coreRoot))
+                    return false;
+
+                string activeFile = Path.Combine(coreRoot, "active.txt");
+                if (!File.Exists(activeFile))
+                    return false;
+
+                string activeSlot = File.ReadAllText(activeFile).Trim();
+                if (string.IsNullOrWhiteSpace(activeSlot))
+                    return false;
+
+                string fallbackDir = Path.Combine(coreRoot, activeSlot);
+                if (!Directory.Exists(fallbackDir))
+                    return false;
+
+                slotDirectory = fallbackDir;
+                return true;
             }
             catch
             {
-                // ignored
+                return false;
             }
-
-            return Path.Combine(
-                asm2bom.ResolvePluginOutputDirectory() ?? AppContext.BaseDirectory,
-                "threadhol_dim_debug");
         }
     }
 }

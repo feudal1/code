@@ -140,6 +140,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("quantity")]
         public int? Quantity { get; set; }
 
+        /// <summary><c>update_part_drawing_dimension_is_cut</c>：是否已切割。</summary>
+        [JsonProperty("isCut")]
+        public bool? IsCut { get; set; }
+
         /// <summary><c>set_part_material</c>：材质规格（如 201、SUS201、SUS 2.00、SPPC 3.00；可带前缀「材料」）。</summary>
         [JsonProperty("material")]
         public string Material { get; set; } = "";
@@ -180,6 +184,14 @@ namespace SolidWorksAddinStudy
         /// <summary><c>list_assembly_face_semantics</c>：仅扫描实例路径含该关键字的子装配体下零件（如 593.5装配中间杆）。</summary>
         [JsonProperty("scopeComponentKeyword")]
         public string ScopeComponentKeyword { get; set; } = "";
+
+        /// <summary><c>mark_painted_part</c> / <c>mark_painted_parts_batch</c>：喷漆颜色（如 RAL7001灰色、7001、喷漆7001）。</summary>
+        [JsonProperty("paintColor")]
+        public string PaintColor { get; set; } = "";
+
+        /// <summary><c>mark_painted_parts_batch</c>：仅标注 .sldasm（默认 true）。</summary>
+        [JsonProperty("onlySubAssemblies")]
+        public bool? OnlySubAssemblies { get; set; }
     }
 
     internal sealed class BridgeResponse
@@ -220,6 +232,10 @@ namespace SolidWorksAddinStudy
         /// <summary><c>list_assembly_part_file_paths</c>：装配体 BOM 各零件的 SLDPRT/SLDASM 与同级 SLDDRW 磁盘路径。</summary>
         [JsonProperty("assemblyPartFileRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeAssemblyPartFileRow>? AssemblyPartFileRows { get; set; }
+
+        /// <summary><c>mark_painted_part</c> / <c>mark_painted_parts_batch</c>：喷漆标注结果行。</summary>
+        [JsonProperty("paintedPartRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgePaintedPartRow>? PaintedPartRows { get; set; }
 
         /// <summary>仅读缓存 <c>part_drawing_status_latest.json</c> 时的更新时间（毫秒时间戳）。</summary>
         [JsonProperty("partDrawingSnapshotUpdatedAt", NullValueHandling = NullValueHandling.Ignore)]
@@ -367,6 +383,10 @@ namespace SolidWorksAddinStudy
         /// <summary><c>export_part_drawing_dimensions_bom_excel</c>：已写入的 Excel 路径。</summary>
         [JsonProperty("partDrawingDimensionExportPath", NullValueHandling = NullValueHandling.Ignore)]
         public string? PartDrawingDimensionExportPath { get; set; }
+
+        /// <summary><c>read_part_drawing_dimension_thumbnail</c>：PNG Base64。</summary>
+        [JsonProperty("partDrawingDimensionThumbnailBase64", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PartDrawingDimensionThumbnailBase64 { get; set; }
 
         /// <summary><c>export_assembly_refresh_records_excel</c>：已写入的 Excel 路径。</summary>
         [JsonProperty("assemblyRefreshRecordExportPath", NullValueHandling = NullValueHandling.Ignore)]
@@ -524,6 +544,30 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("hasDrawing")]
         public bool HasDrawing { get; set; }
+    }
+
+    internal sealed class BridgePaintedPartRow
+    {
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("documentPath")]
+        public string DocumentPath { get; set; } = "";
+
+        [JsonProperty("partType")]
+        public string PartType { get; set; } = "";
+
+        [JsonProperty("success")]
+        public bool Success { get; set; }
+
+        [JsonProperty("message")]
+        public string Message { get; set; } = "";
+
+        [JsonProperty("isPainted")]
+        public bool IsPainted { get; set; }
+
+        [JsonProperty("paintColor")]
+        public string PaintColor { get; set; } = "";
     }
 
     internal sealed class BridgeRegisteredMateEntityRow
@@ -715,6 +759,9 @@ namespace SolidWorksAddinStudy
         [JsonProperty("filePath")]
         public string FilePath { get; set; } = "";
 
+        [JsonProperty("partPath")]
+        public string? PartPath { get; set; }
+
         [JsonProperty("drwPath")]
         public string? DrwPath { get; set; }
 
@@ -751,8 +798,20 @@ namespace SolidWorksAddinStudy
         [JsonProperty("quantity")]
         public int Quantity { get; set; } = 1;
 
+        [JsonProperty("isCut")]
+        public bool IsCut { get; set; }
+
         [JsonProperty("assemblyPath")]
         public string? AssemblyPath { get; set; }
+
+        [JsonProperty("hasThumbnail")]
+        public bool HasThumbnail { get; set; }
+
+        [JsonProperty("isPainted")]
+        public bool IsPainted { get; set; }
+
+        [JsonProperty("paintColor")]
+        public string PaintColor { get; set; } = "";
     }
 
     internal sealed class BridgeTopologyPartCategoryRow
@@ -1009,6 +1068,16 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
             }
 
+            if (string.Equals(rawAction, "mark_painted_part", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => MarkPaintedPartBridge(request));
+            }
+
+            if (string.Equals(rawAction, "mark_painted_parts_batch", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => MarkPaintedPartsBatchBridge(request));
+            }
+
             if (string.Equals(rawAction, "list_assembly_face_semantics", StringComparison.OrdinalIgnoreCase))
             {
                 string kw = (request?.Keyword ?? request?.Search ?? request?.Query ?? string.Empty).Trim();
@@ -1124,6 +1193,16 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "update_part_drawing_dimension_quantity", StringComparison.OrdinalIgnoreCase))
             {
                 return UpdatePartDrawingDimensionQuantityBridge(request);
+            }
+
+            if (string.Equals(rawAction, "update_part_drawing_dimension_is_cut", StringComparison.OrdinalIgnoreCase))
+            {
+                return UpdatePartDrawingDimensionIsCutBridge(request);
+            }
+
+            if (string.Equals(rawAction, "read_part_drawing_dimension_thumbnail", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadPartDrawingDimensionThumbnailBridge(request);
             }
 
             if (string.Equals(rawAction, "export_assembly_refresh_records_excel", StringComparison.OrdinalIgnoreCase))
@@ -1332,6 +1411,138 @@ namespace SolidWorksAddinStudy
                 Message = msg,
                 AssemblyPath = assemblyPath,
                 AssemblyPartFileRows = bridgeRows
+            };
+        }
+
+        private BridgeResponse MarkPaintedPartBridge(BridgeRequest request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string documentPath = ResolvePaintDocumentPathFromRequest(request);
+            string paintColor = (request?.PaintColor ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(documentPath))
+            {
+                return BridgeResponse.Fail("documentPath / partPath 不能为空");
+            }
+
+            if (!PaintedPartBridgeService.TryMarkDocument(
+                    app,
+                    documentPath,
+                    paintColor,
+                    out PaintedPartBridgeMarkResult markResult,
+                    out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "标注喷漆件失败");
+            }
+
+            var row = ToBridgePaintedPartRow(markResult);
+            return new BridgeResponse
+            {
+                Success = markResult.Success,
+                Message = markResult.Message,
+                PaintedPartRows = new List<BridgePaintedPartRow> { row }
+            };
+        }
+
+        private BridgeResponse MarkPaintedPartsBatchBridge(BridgeRequest request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            string keyword = (
+                request?.Keyword
+                ?? request?.Search
+                ?? request?.Query
+                ?? string.Empty).Trim();
+            string paintColor = (request?.PaintColor ?? string.Empty).Trim();
+            bool onlySubAssemblies = request?.OnlySubAssemblies ?? true;
+
+            ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            if (assemblyModel == null)
+            {
+                return BridgeResponse.Fail(resolveErr);
+            }
+
+            List<string>? explicitPaths = request?.DocumentPaths?
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Select(p => p.Trim())
+                .ToList();
+
+            if (!PaintedPartBridgeService.TryMarkAssemblyTargets(
+                    app,
+                    assemblyModel,
+                    keyword,
+                    paintColor,
+                    onlySubAssemblies,
+                    explicitPaths,
+                    out string assemblyPath,
+                    out List<PaintedPartBridgeMarkResult> results,
+                    out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "批量标注喷漆件失败");
+            }
+
+            var rows = results.Select(ToBridgePaintedPartRow).ToList();
+            int ok = rows.Count(r => r.Success);
+            int fail = rows.Count - ok;
+            string msg = fail == 0
+                ? $"已标注 {ok} 个喷漆件（颜色 {PaintedPartMarkHelper.NormalizePaintColorInput(paintColor)}）"
+                : $"喷漆标注完成：成功 {ok}，失败 {fail}（颜色 {PaintedPartMarkHelper.NormalizePaintColorInput(paintColor)}）";
+
+            return new BridgeResponse
+            {
+                Success = ok > 0,
+                Message = msg,
+                AssemblyPath = assemblyPath,
+                PaintedPartRows = rows
+            };
+        }
+
+        private static string ResolvePaintDocumentPathFromRequest(BridgeRequest? request)
+        {
+            foreach (string candidate in new[]
+            {
+                request?.DocumentPath ?? string.Empty,
+                request?.PartPath ?? string.Empty,
+                request?.ComponentPath ?? string.Empty,
+                request?.Argument ?? string.Empty
+            })
+            {
+                string path = candidate.Trim();
+                if (path.Length > 0)
+                {
+                    return path;
+                }
+            }
+
+            return string.Empty;
+        }
+
+        private static BridgePaintedPartRow ToBridgePaintedPartRow(PaintedPartBridgeMarkResult result)
+        {
+            return new BridgePaintedPartRow
+            {
+                PartName = result.PartName ?? string.Empty,
+                DocumentPath = result.DocumentPath ?? string.Empty,
+                PartType = result.PartType ?? string.Empty,
+                Success = result.Success,
+                Message = result.Message ?? string.Empty,
+                IsPainted = result.IsPainted,
+                PaintColor = result.PaintColor ?? string.Empty
             };
         }
 
@@ -2295,6 +2506,7 @@ namespace SolidWorksAddinStudy
                         Id = r.Id,
                         PartName = r.PartName ?? "",
                         FilePath = r.FilePath ?? "",
+                        PartPath = r.PartPath,
                         DrwPath = r.DrwPath,
                         Category = r.Category ?? "",
                         SpecDimension = r.SpecDimension ?? "",
@@ -2307,7 +2519,11 @@ namespace SolidWorksAddinStudy
                         Source = r.Source ?? "",
                         CreatedAt = r.CreatedAt ?? "",
                         Quantity = r.Quantity < 1 ? 1 : r.Quantity,
+                        IsCut = r.IsCut,
                         AssemblyPath = r.AssemblyPath,
+                        HasThumbnail = r.HasThumbnail,
+                        IsPainted = r.IsPainted,
+                        PaintColor = r.PaintColor ?? "",
                     })
                     .ToList();
 
@@ -2347,6 +2563,65 @@ namespace SolidWorksAddinStudy
                 Message = $"已更新 #{id} 数量为 {safeQty}",
                 PartDrawingDimensionDbPath = PartDrawingDimensionDatabase.DefaultDbPath,
             };
+        }
+
+        private static BridgeResponse UpdatePartDrawingDimensionIsCutBridge(BridgeRequest? request)
+        {
+            long id = request?.RecordId ?? 0;
+            if (id <= 0)
+            {
+                return BridgeResponse.Fail("recordId 无效");
+            }
+
+            if (!request!.IsCut.HasValue)
+            {
+                return BridgeResponse.Fail("isCut 不能为空");
+            }
+
+            bool isCut = request.IsCut.Value;
+            var db = new PartDrawingDimensionDatabase();
+            if (!db.UpdateIsCut(id, isCut))
+            {
+                return BridgeResponse.Fail($"未找到 id={id} 的出图尺寸记录");
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已更新 #{id} 是否已切割为 {(isCut ? "是" : "否")}",
+                PartDrawingDimensionDbPath = PartDrawingDimensionDatabase.DefaultDbPath,
+            };
+        }
+
+        private static BridgeResponse ReadPartDrawingDimensionThumbnailBridge(BridgeRequest? request)
+        {
+            long id = request?.RecordId ?? 0;
+            if (id <= 0)
+            {
+                return BridgeResponse.Fail("recordId 无效");
+            }
+
+            try
+            {
+                var db = new PartDrawingDimensionDatabase();
+                byte[]? png = db.TryGetThumbnailPngById(id);
+                if (png == null || png.Length == 0)
+                {
+                    return BridgeResponse.Fail($"id={id} 无缩略图");
+                }
+
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok",
+                    PartDrawingDimensionThumbnailBase64 = Convert.ToBase64String(png),
+                    PartDrawingDimensionDbPath = PartDrawingDimensionDatabase.DefaultDbPath,
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"读取缩略图失败: {ex.Message}");
+            }
         }
 
         private static string ResolvePartDocumentPathFromRequest(BridgeRequest? request)
@@ -3829,6 +4104,10 @@ namespace SolidWorksAddinStudy
                     return ExportPartDrawingDimensionsBomExcelBridge(request);
                 case "update_part_drawing_dimension_quantity":
                     return UpdatePartDrawingDimensionQuantityBridge(request);
+                case "update_part_drawing_dimension_is_cut":
+                    return UpdatePartDrawingDimensionIsCutBridge(request);
+                case "read_part_drawing_dimension_thumbnail":
+                    return ReadPartDrawingDimensionThumbnailBridge(request);
                 case "set_part_material":
                     return SetPartMaterialBridge(request);
                 case "set_part_quantity":
@@ -3985,6 +4264,16 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
             }
 
+            if (string.Equals(actionName, "mark_painted_part", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => MarkPaintedPartBridge(request));
+            }
+
+            if (string.Equals(actionName, "mark_painted_parts_batch", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => MarkPaintedPartsBatchBridge(request));
+            }
+
             if (string.Equals(actionName, "list_assembly_face_semantics", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => ListAssemblyFaceSemanticsBridge(request));
@@ -4028,6 +4317,16 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "update_part_drawing_dimension_quantity", StringComparison.OrdinalIgnoreCase))
             {
                 return UpdatePartDrawingDimensionQuantityBridge(request);
+            }
+
+            if (string.Equals(actionName, "update_part_drawing_dimension_is_cut", StringComparison.OrdinalIgnoreCase))
+            {
+                return UpdatePartDrawingDimensionIsCutBridge(request);
+            }
+
+            if (string.Equals(actionName, "read_part_drawing_dimension_thumbnail", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadPartDrawingDimensionThumbnailBridge(request);
             }
 
             if (string.Equals(actionName, "set_part_material", StringComparison.OrdinalIgnoreCase))
@@ -4239,6 +4538,16 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "list_assembly_part_file_paths",
                     Description = "从已打开装配体 BOM 列出各零件 SLDPRT/SLDASM 与同级 SLDDRW 完整路径（可选 assemblyPath、keyword 过滤零件名）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "mark_painted_part",
+                    Description = "标注单个零件/子装配体为喷漆件：写入向量库并设置文档「喷漆颜色」（documentPath；paintColor 如 RAL7001灰色、7001、喷漆7001）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "mark_painted_parts_batch",
+                    Description = "批量标注喷漆件：按 keyword 过滤装配体 BOM 中的子装配体（默认 onlySubAssemblies=true）；或 documentPaths 显式列表；paintColor 必填"
                 },
                 new BridgeActionInfo
                 {
@@ -4662,6 +4971,29 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "mark_painted_part",
+                    Description = "标注单个零件或子装配体为喷漆件（向量库 + 文档自定义属性「喷漆颜色」；不弹窗）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.documentPath、paintColor 必填",
+                        ("documentPath", "string", ".sldprt 或 .sldasm 完整路径"),
+                        ("paintColor", "string", "RAL7001灰色、7001、喷漆7001 等"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "mark_painted_parts_batch",
+                    Description = "批量标注喷漆件：按名称关键字过滤子装配体（默认 onlySubAssemblies=true）或 documentPaths 显式列表",
+                    InputSchema = McpObjectSchema(
+                        "arguments.paintColor 必填；keyword 或 documentPaths 二选一",
+                        ("assemblyPath", "string", "已打开装配体完整路径（缺省当前活动装配体）"),
+                        ("keyword", "string", "名称子串过滤，如 焊接"),
+                        ("paintColor", "string", "RAL7001灰色、7001、喷漆7001 等"),
+                        ("onlySubAssemblies", "boolean", "仅 .sldasm，默认 true"),
+                        ("documentPaths", "array", "显式 .sldprt/.sldasm 路径列表（与 keyword 二选一）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "list_assembly_face_semantics",
                     Description = "扫描装配体各零件配合候选面（faceRoleSummary + guessedRole/面索引）",
                     InputSchema = McpObjectSchema(
@@ -4923,6 +5255,74 @@ namespace SolidWorksAddinStudy
                         Query = kw
                     };
                     return WithSwChatToolLog(name, ListAssemblyPartFilePathsBridge(sub));
+                }
+                case "mark_painted_part":
+                {
+                    string docPath = (
+                        request.DocumentPath
+                        ?? request.PartPath
+                        ?? args?["documentPath"]?.ToString()
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string paintColor = (
+                        request.PaintColor
+                        ?? args?["paintColor"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest
+                    {
+                        DocumentPath = docPath,
+                        PartPath = docPath,
+                        PaintColor = paintColor
+                    };
+                    return WithSwChatToolLog(name, MarkPaintedPartBridge(sub));
+                }
+                case "mark_painted_parts_batch":
+                {
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string kw = (
+                        request.Keyword
+                        ?? request.Search
+                        ?? request.Query
+                        ?? args?["keyword"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string paintColor = (
+                        request.PaintColor
+                        ?? args?["paintColor"]?.ToString()
+                        ?? string.Empty).Trim();
+                    bool? onlySub = request.OnlySubAssemblies;
+                    if (args?["onlySubAssemblies"] != null
+                        && bool.TryParse(args["onlySubAssemblies"]!.ToString(), out bool parsedOnlySub))
+                    {
+                        onlySub = parsedOnlySub;
+                    }
+
+                    List<string>? docPaths = null;
+                    if (request.DocumentPaths != null && request.DocumentPaths.Count > 0)
+                    {
+                        docPaths = request.DocumentPaths;
+                    }
+                    else if (args?["documentPaths"] is JArray arr)
+                    {
+                        docPaths = arr
+                            .Select(t => t?.ToString()?.Trim() ?? string.Empty)
+                            .Where(p => p.Length > 0)
+                            .ToList();
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        AssemblyPath = ap,
+                        Keyword = kw,
+                        Search = kw,
+                        Query = kw,
+                        PaintColor = paintColor,
+                        OnlySubAssemblies = onlySub,
+                        DocumentPaths = docPaths
+                    };
+                    return WithSwChatToolLog(name, MarkPaintedPartsBatchBridge(sub));
                 }
                 case "list_assembly_face_semantics":
                 {

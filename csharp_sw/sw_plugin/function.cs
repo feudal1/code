@@ -543,6 +543,7 @@ using SolidWorksAddinStudy.Services;
 
             // 创建新工程图（K 检查与修正折弯 K 在 New_drw.run 内，无论工程图是否已存在均会执行）
             New_drw.run(swApp, swModel);
+            PartDrawingStatusSync.AfterHasSlddrwCreated(partPath);
             
             Debug.WriteLine("工程图已创建");
         }
@@ -576,10 +577,15 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
+            string partPath = swModel.GetPathName()?.Trim() ?? string.Empty;
       
             
             // 创建新工程图
             New_drw_cnc.run(swApp, swModel);
+            if (!string.IsNullOrWhiteSpace(partPath))
+            {
+                PartDrawingStatusSync.AfterHasSlddrwCreated(partPath);
+            }
             
             Debug.WriteLine("工程图已创建");
         }
@@ -1153,7 +1159,13 @@ using SolidWorksAddinStudy.Services;
                     New_drw.run(app ?? swApp, model, assemblyPath);
                     CloseOpenDrawingForPart(app ?? swApp, partPath);
                     string drwPath = Path.ChangeExtension(partPath, ".slddrw");
-                    return !string.IsNullOrEmpty(drwPath) && File.Exists(drwPath) ? 1 : 0;
+                    if (!string.IsNullOrEmpty(drwPath) && File.Exists(drwPath))
+                    {
+                        PartDrawingStatusSync.AfterHasSlddrwCreated(partPath, assemblyPath);
+                        return 1;
+                    }
+
+                    return 0;
                 },
                 sheetMetalPartsOnly: true,
                 discardPartFileChangesOnClose: false,
@@ -1758,7 +1770,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1011, "导出BOM（装配体）", "导出装配体层级BOM到Excel（仅装配体项）；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_assembly", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1011, "导出BOM（装配体）", "导出装配体层级BOM到Excel（仅装配体项）；写表前自动在 data 目录补充缺失 PNG再嵌入首列", "export_bom_assembly", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void Asm2bom()
     {
         try
@@ -1792,7 +1804,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1012, "导出BOM（零件）", "导出装配体中的全部零件BOM到Excel；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1012, "导出BOM（零件）", "导出装配体中的全部零件BOM到Excel；写表前自动在 data 目录补充缺失 PNG再嵌入首列", "export_bom_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void Part2bom()
     {
         try
@@ -1826,7 +1838,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1021, "导出BOM（方管）", "仅导出装配体中的管件BOM到Excel；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1021, "导出BOM（方管）", "仅导出装配体中的管件BOM到Excel；写表前自动在 data 目录补充缺失 PNG再嵌入首列", "export_bom_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void Tube2bom()
     {
         try
@@ -1860,7 +1872,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1061, "导出BOM（机加）", "仅导出装配体中的机加件BOM到Excel；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_machining", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1061, "导出BOM（机加）", "仅导出装配体中的机加件BOM到Excel；写表前自动在 data 目录补充缺失 PNG再嵌入首列", "export_bom_machining", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void Machining2bom()
     {
         try
@@ -1894,7 +1906,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1022, "导出BOM（钣金工程图）", "仅导出装配体中的钣金件BOM到Excel（一行/零件），文件名为「装配体名_工程图.xlsx」；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_sheet_drawing", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1022, "导出BOM（钣金工程图）", "仅导出装配体中的钣金件BOM到Excel（一行/零件），文件名为「装配体名_工程图.xlsx」；写表前自动在 data 目录补充缺失 PNG再嵌入首列", "export_bom_sheet_drawing", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void SheetMetalDrawing2bom()
     {
         try
@@ -1928,7 +1940,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1045, "导出喷漆bom", "首行当前装配体名称；其下递归列出喷漆件：钣金非不锈钢默认纳入，装配体需向量库标注（标注后不展开子项）；未标注子装配体继续向下找；输出「钣金\\装配体名_喷漆.xlsx」；写表前自动在「(缩略图)」补充缺失PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1045, "导出喷漆bom", "首行当前装配体名称；其下递归列出喷漆件：钣金非不锈钢默认纳入，装配体需向量库标注（标注后不展开子项）；未标注子装配体继续向下找；输出「钣金\\装配体名_喷漆.xlsx」；写表前自动在 data 目录补充缺失 PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmHierarchicalBom()
     {
         try
@@ -2087,7 +2099,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1044, "导出BOM（钣金下料）", "仅导出装配体中的钣金件BOM到Excel（一行/实体，多实体零件拆行），文件名为「装配体名_下料.xlsx」；写表前自动在「(缩略图)」补充缺失PNG再嵌入首列", "export_bom_sheet_blanking", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1044, "导出BOM（钣金下料）", "仅导出装配体中的钣金件BOM到Excel（一行/实体，多实体零件拆行），文件名为「装配体名_下料.xlsx」；写表前自动在 data 目录补充缺失 PNG再嵌入首列", "export_bom_sheet_blanking", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void SheetMetalBlanking2bom()
     {
         try
@@ -2121,7 +2133,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1036, "生成BOM缩略图", "按上次 BOM 清单向「(缩略图)」导出缺失的 PNG（已有跳过）；导出 BOM 写 Excel 时已自动执行同源补图。无缓存请先导出 BOM", "export_bom_thumbnails", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1036, "生成BOM缩略图", "按上次 BOM 清单向 E:\\my_data\\bom_thumbnails 导出缺失 PNG（已有跳过）；导出 BOM 写 Excel 时已自动执行同源补图。无缓存请先导出 BOM", "export_bom_thumbnails", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void ExportBomThumbnailsOnly()
     {
         try
@@ -2161,7 +2173,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1037, "强制重新生成BOM缩略图", "按上次 BOM 清单覆盖「(缩略图)」下全部 PNG。无缓存请先导出 BOM", "force_regenerate_bom_thumbnails", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1037, "强制重新生成BOM缩略图", "按上次 BOM 清单覆盖 E:\\my_data\\bom_thumbnails 下全部 PNG。无缓存请先导出 BOM", "force_regenerate_bom_thumbnails", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void ForceRegenerateBomThumbnailsOnly()
     {
         try
@@ -2183,7 +2195,7 @@ using SolidWorksAddinStudy.Services;
 
             if (asm2bom.TryExportBomThumbnailsFromCachedBom(swApp, swModel, overwriteExisting: true, out string? err))
             {
-                swApp.SendMsgToUser("已强制重新生成「(缩略图)」目录下全部 PNG，详见输出窗口。");
+                swApp.SendMsgToUser("已强制重新生成 data 目录下全部 BOM 缩略图 PNG，详见输出窗口。");
             }
             else
             {
@@ -3469,6 +3481,38 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1071, "生成工艺流程", "按零件特征与喷漆标注更新零件/工程图「工艺流程」自定义属性（与 newdrw 同源；注释文本仅 newdrw 首次出图插入）", "apply_process_flow", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
+    private void ApplyProcessFlow()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                BridgeAutomationContext.NotifyUser(swApp, "请先打开零件或工程图文档");
+                return;
+            }
+
+            drawing_process_flow.run(swApp, swModel);
+        }
+        catch (OperationCanceledException)
+        {
+            BridgeAutomationContext.NotifyUser(swApp, "命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"ApplyProcessFlow failed: {ex.Message}");
+            BridgeAutomationContext.NotifyUser(swApp, $"生成工艺流程失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1070, "攻牙孔规格圆弧", "选中视图或视图中零件：在攻牙孔位置绘制规格直径圆弧（M4→Ø4 mm）；已有圆弧数等于实际螺纹数则跳过", "draw_tap_hole_spec_arcs", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
     private void DrawTapHoleSpecArcs()
     {
@@ -4057,7 +4101,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1049, "标注为喷漆件", "将当前已保存的零件或装配体文档名写入喷漆件向量库（Ollama 嵌入）", "mark_painted_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1049, "添加喷漆信息", "写入喷漆件向量库并设置文档「喷漆颜色」（与右键「喷漆」菜单同源）", "mark_painted_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void MarkPaintedPart()
     {
         try
@@ -4077,9 +4121,13 @@ using SolidWorksAddinStudy.Services;
             }
 
             PaintedPartVectorStore.Initialize();
-            if (!PaintedPartVectorStore.TryMarkDocumentAsPaintedPart(swModel, out string msg))
+            if (!PaintedPartMarkHelper.TryMarkDocumentWithPaintColorPrompt(swApp, swModel, out string msg))
             {
-                swApp.SendMsgToUser(msg);
+                if (!string.Equals(msg, "已取消", StringComparison.Ordinal))
+                {
+                    swApp.SendMsgToUser(msg);
+                }
+
                 return;
             }
 
@@ -4164,7 +4212,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1051, "删除喷漆件标注", "从喷漆件向量库删除当前已保存零件/装配体的记录", "delete_painted_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1051, "清除喷漆信息", "从喷漆件向量库删除记录（与右键「喷漆」菜单同源）", "delete_painted_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void DeletePaintedPart()
     {
         try
@@ -4204,7 +4252,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1035, "删除报错配合", "重建装配体后删除特征树中带重建错误的配合（GetErrorCode2≠0）", "delete_broken_mates", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1035, "删除报错配合", "重建装配体后删除根装配体及子装配体中带重建错误的配合（GetErrorCode2≠0）", "delete_broken_mates", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void DeleteBrokenMates()
     {
         try
@@ -4229,9 +4277,9 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            int deleted = tools.delete_broken_mates.Run(swModel);
+            int deleted = tools.delete_broken_mates.Run(swApp, swModel);
             string msg = deleted == 0
-                ? "未发现带重建错误的配合（请先查看特征树是否确有报错配合）。"
+                ? "未发现带重建错误的配合（请先查看特征树是否确有报错配合）。详细扫描日志见插件输出窗口。"
                 : $"已删除 {deleted} 个报错配合。";
             swApp.SendMsgToUser(msg);
             Debug.WriteLine(msg);

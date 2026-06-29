@@ -581,6 +581,187 @@ namespace SolidWorksAddinStudy.Services
         }
 
         /// <summary>
+        /// newdrw / new_drw_cnc 成功后：将匹配行的 SLDDRW 列标为「有SLDDRW」并写入 drawingPath。
+        /// </summary>
+        public static bool TryApplyHasSlddrwFromPart(
+            string partFullPath,
+            string? assemblyFullPathHint,
+            out long updatedAtMs,
+            out List<PartStatusInfo> parts)
+        {
+            updatedAtMs = 0;
+            parts = new List<PartStatusInfo>();
+
+            string path = (partFullPath ?? string.Empty).Trim();
+            if (path.Length == 0)
+            {
+                return false;
+            }
+
+            string drwPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(path);
+            if (drwPath.Length == 0)
+            {
+                return false;
+            }
+
+            string partName = Path.GetFileNameWithoutExtension(path) ?? string.Empty;
+            return TryPatchMatchedRows(
+                assemblyFullPathHint,
+                partName,
+                path,
+                row =>
+                {
+                    bool rowChanged = false;
+                    if (!string.Equals(EffectiveHasSlddrw(row), "有SLDDRW", StringComparison.Ordinal))
+                    {
+                        row.HasSlddrw = "有SLDDRW";
+                        row.HasDrwLegacy = null;
+                        rowChanged = true;
+                    }
+
+                    if (!string.Equals(row.DrawingPath ?? string.Empty, drwPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        row.DrawingPath = drwPath;
+                        rowChanged = true;
+                    }
+
+                    return rowChanged;
+                },
+                out updatedAtMs,
+                out parts);
+        }
+
+        /// <summary>
+        /// 标注零件类别成功后：更新 JSON 中匹配行的 PartType（按 partPath 优先，其次 partName）。
+        /// </summary>
+        public static bool TryApplyPartType(
+            string partFullPath,
+            string partName,
+            string partType,
+            string? assemblyFullPathHint,
+            out long updatedAtMs,
+            out List<PartStatusInfo> parts)
+        {
+            updatedAtMs = 0;
+            parts = new List<PartStatusInfo>();
+
+            string type = (partType ?? string.Empty).Trim();
+            if (type.Length == 0)
+            {
+                return false;
+            }
+
+            string path = (partFullPath ?? string.Empty).Trim();
+            string name = (partName ?? string.Empty).Trim();
+            if (name.Length == 0 && path.Length > 0)
+            {
+                name = Path.GetFileNameWithoutExtension(path) ?? string.Empty;
+            }
+
+            if (name.Length == 0)
+            {
+                return false;
+            }
+
+            return TryPatchMatchedRows(
+                assemblyFullPathHint,
+                name,
+                path,
+                row =>
+                {
+                    if (string.Equals((row.PartType ?? string.Empty).Trim(), type, StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+
+                    row.PartType = type;
+                    return true;
+                },
+                out updatedAtMs,
+                out parts);
+        }
+
+        private static bool TryPatchMatchedRows(
+            string? assemblyFullPathHint,
+            string partName,
+            string partFullPath,
+            Func<PartDrawingStatusPartDto, bool> patchRow,
+            out long updatedAtMs,
+            out List<PartStatusInfo> parts)
+        {
+            updatedAtMs = 0;
+            parts = new List<PartStatusInfo>();
+
+            string targetAsm = (assemblyFullPathHint ?? string.Empty).Trim();
+            string targetName = (partName ?? string.Empty).Trim();
+            string pathKey = PartStatusProjectStore.GetPartMarkKey(partFullPath, targetName);
+            if (targetName.Length == 0 && pathKey.Length == 0)
+            {
+                return false;
+            }
+
+            lock (FileLock)
+            {
+                try
+                {
+                    if (!File.Exists(LatestJsonPath))
+                    {
+                        return false;
+                    }
+
+                    string text = File.ReadAllText(LatestJsonPath, Encoding.UTF8);
+                    PartDrawingStatusFileDto? dto = JsonConvert.DeserializeObject<PartDrawingStatusFileDto>(text);
+                    if (dto?.Parts == null || dto.Parts.Count == 0)
+                    {
+                        return false;
+                    }
+
+                    string fileAsm = (dto.AssemblyPath ?? string.Empty).Trim();
+                    if (fileAsm.Length > 0 && targetAsm.Length > 0
+                        && !string.Equals(fileAsm, targetAsm, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+
+                    bool changed = false;
+                    foreach (PartDrawingStatusPartDto row in dto.Parts)
+                    {
+                        if (row == null)
+                        {
+                            continue;
+                        }
+
+                        if (!PartRowMatchesMarkTarget(row, targetName, pathKey))
+                        {
+                            continue;
+                        }
+
+                        if (patchRow(row))
+                        {
+                            changed = true;
+                        }
+                    }
+
+                    if (!changed)
+                    {
+                        return TryReadLatestParts(out _, out updatedAtMs, out parts);
+                    }
+
+                    dto.UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    string json = JsonConvert.SerializeObject(dto, Formatting.Indented);
+                    File.WriteAllText(LatestJsonPath, json, Encoding.UTF8);
+                    updatedAtMs = dto.UpdatedAt;
+                    return TryReadLatestParts(out _, out _, out parts);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"PartDrawingStatusPublisher.TryPatchMatchedRows: {ex.Message}");
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>
         /// 更新助手 JSON 中单个零件的用户标记；成功时返回更新后的完整列表。
         /// </summary>
         public static bool TryApplyPartMarked(

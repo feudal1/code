@@ -355,6 +355,9 @@ namespace SolidWorksAddinStudy
 
               add_name2info.run(targetPart);
               New_drw.run(swApp, targetPart, assemblyPath);
+              PartDrawingStatusSync.AfterHasSlddrwCreated(
+                  targetPart.GetPathName()?.Trim() ?? string.Empty,
+                  assemblyPath);
           }
           catch (Exception ex)
           {
@@ -373,6 +376,9 @@ namespace SolidWorksAddinStudy
                   return;
 
               New_drw_cnc.run(swApp, targetPart, assemblyPath);
+              PartDrawingStatusSync.AfterHasSlddrwCreated(
+                  targetPart.GetPathName()?.Trim() ?? string.Empty,
+                  assemblyPath);
           }
           catch (Exception ex)
           {
@@ -1097,7 +1103,13 @@ namespace SolidWorksAddinStudy
           }
 
           PaintedPartVectorStore.Initialize();
-          return PaintedPartVectorStore.TryMarkByFilePath(filePath, out message);
+          if (swApp == null)
+          {
+              message = "SolidWorks 未初始化";
+              return false;
+          }
+
+          return PaintedPartMarkHelper.TryMarkWithPaintColorPrompt(swApp, filePath, out message);
       }
 
       private bool TryDeletePaintedPartForContextSelection(out string message)
@@ -1113,14 +1125,18 @@ namespace SolidWorksAddinStudy
           return PaintedPartVectorStore.TryDeleteByFilePath(filePath, out message);
       }
 
-      [SolidWorksAddinStudy.Command(2002, "标注为喷漆件", "按选中组件路径与文档名写入喷漆件向量库（不打开目标文档、不注册拓扑）", "mark_painted_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2002, "添加喷漆信息", "写入喷漆件向量库并设置文档「喷漆颜色」（不打开目标文档、不注册拓扑）", "mark_painted_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string MarkPaintedPartMenuCore()
       {
           try
           {
               if (!TryMarkPaintedPartForContextSelection(out string msg))
               {
-                  swApp?.SendMsgToUser(msg);
+                  if (!string.Equals(msg, "已取消", StringComparison.Ordinal))
+                  {
+                      swApp?.SendMsgToUser(msg);
+                  }
+
                   return msg;
               }
 
@@ -1136,7 +1152,7 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2011, "删除喷漆件标注", "按选中组件路径从喷漆件向量库删除记录（不打开目标文档）", "delete_painted_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2011, "清除喷漆信息", "从喷漆件向量库删除记录并清除文档「喷漆颜色」（不打开目标文档）", "delete_painted_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string DeletePaintedPartMenuCore()
       {
           try
@@ -1159,7 +1175,7 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2015, "注册拓扑零件", "零件：注册拓扑并同步标注喷漆件；子装配体：仅标注喷漆件（写入向量库，不打开目标文档）", "register_topology_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2015, "注册拓扑零件", "将当前选中零件注册到拓扑库（基础型材/功能构件）；喷漆请用「喷漆 → 添加喷漆信息」", "register_topology_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string RegisterTopologyPartFromContextMenu()
       {
           try
@@ -1179,15 +1195,9 @@ namespace SolidWorksAddinStudy
               if (TryResolvePaintTargetPathFromContextSelection(out string paintTargetPath, out string paintPathErr)
                   && paintTargetPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
               {
-                  if (!TryMarkPaintedPartForContextSelection(out string asmPaintMsg))
-                  {
-                      swApp.SendMsgToUser(asmPaintMsg);
-                      return asmPaintMsg;
-                  }
-
-                  Debug.WriteLine(asmPaintMsg);
-                  swApp.SendMsgToUser(asmPaintMsg);
-                  return asmPaintMsg;
+                  const string asmMsg = "注册拓扑仅适用于零件；子装配体请使用「喷漆 → 添加喷漆信息」";
+                  swApp.SendMsgToUser(asmMsg);
+                  return asmMsg;
               }
 
               if (!TryGetTargetPartFromContextSelection(out var targetPart) || targetPart == null)
@@ -1367,6 +1377,13 @@ namespace SolidWorksAddinStudy
 
           string result = $"已标注{normalized}: {displayName}，Body 数={labeledCount}";
           Debug.WriteLine(result);
+
+          string? activeAssemblyPath = TryGetActiveAssemblyPathForRecording();
+          PartDrawingStatusSync.AfterPartTypeMarked(
+              labeledFullPath,
+              displayName,
+              normalized,
+              activeAssemblyPath);
 
           if (!string.IsNullOrWhiteSpace(labeledFullPath))
           {
@@ -1859,16 +1876,17 @@ namespace SolidWorksAddinStudy
                 ["new_drw_menu"] = ("", 0, 0),
 
                 ["register_topology_part_menu"] = ("拓扑库", 1, 0),
-                ["mark_painted_part_menu"] = ("拓扑库", 1, 1),
-                ["query_current_part_category_type"] = ("拓扑库", 1, 2),
-                ["mark_part_category"] = ("拓扑库", 1, 3),
-                ["mark_square_tube"] = ("拓扑库", 1, 4),
-                ["mark_machining_part"] = ("拓扑库", 1, 5),
-                ["delete_part_category_label"] = ("拓扑库", 1, 6),
-                ["mark_other_part"] = ("拓扑库", 1, 7),
-                ["mark_purchased_part"] = ("拓扑库", 1, 8),
-                ["mark_part_for_deletion"] = ("拓扑库", 1, 9),
-                ["delete_painted_part_menu"] = ("拓扑库", 1, 10),
+                ["query_current_part_category_type"] = ("拓扑库", 1, 1),
+                ["mark_part_category"] = ("拓扑库", 1, 2),
+                ["mark_square_tube"] = ("拓扑库", 1, 3),
+                ["mark_machining_part"] = ("拓扑库", 1, 4),
+                ["delete_part_category_label"] = ("拓扑库", 1, 5),
+                ["mark_other_part"] = ("拓扑库", 1, 6),
+                ["mark_purchased_part"] = ("拓扑库", 1, 7),
+                ["mark_part_for_deletion"] = ("拓扑库", 1, 8),
+
+                ["mark_painted_part_menu"] = ("喷漆", 2, 0),
+                ["delete_painted_part_menu"] = ("喷漆", 2, 1),
 
                 ["new_drw_cnc_menu"] = ("工程图", 3, 0),
                 ["asmnewdrw_menu"] = ("工程图", 3, 1),
