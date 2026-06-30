@@ -254,6 +254,101 @@ namespace tools
         public static string ReadPaintColorFromModel(ModelDoc2? model, string? referencedConfiguration = null)
             => TryGetPaintColorFromModel(model, referencedConfiguration);
 
+        /// <summary>
+        /// 零件工程图是否含焊接工艺：优先读「工艺流程」自定义属性；未写入时按 <see cref="BuildContext"/> 判定。
+        /// </summary>
+        public static bool HasWeldingProcessStep(
+            SldWorks? swApp,
+            ModelDoc2 partDoc,
+            ModelDoc2? drawingDoc = null,
+            string? assemblyPath = null)
+        {
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return false;
+            }
+
+            if (TryReadProcessFlowProperty(partDoc, drawingDoc, out string processFlowValue)
+                && ProcessFlowValueContainsWelding(processFlowValue))
+            {
+                return true;
+            }
+
+            if (swApp == null)
+            {
+                return false;
+            }
+
+            ProcessFlowContext ctx = BuildContext(swApp, partDoc, assemblyPath);
+            return ctx.Steps.Contains("焊接");
+        }
+
+        static bool TryReadProcessFlowProperty(
+            ModelDoc2 partDoc,
+            ModelDoc2? drawingDoc,
+            out string processFlowValue)
+        {
+            processFlowValue = string.Empty;
+            foreach (ModelDoc2? doc in new[] { drawingDoc, partDoc })
+            {
+                if (doc == null)
+                {
+                    continue;
+                }
+
+                string raw = TryGetProcessFlowCustomProperty(doc);
+                if (raw.Length > 0)
+                {
+                    processFlowValue = raw;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        static string TryGetProcessFlowCustomProperty(ModelDoc2 model)
+        {
+            foreach (string scope in new[] { string.Empty, "Default" })
+            {
+                try
+                {
+                    string raw = model.GetCustomInfoValue(scope, ProcessFlowPropertyName)?.Trim() ?? string.Empty;
+                    if (raw.Length > 0)
+                    {
+                        return raw;
+                    }
+                }
+                catch
+                {
+                    // ignored
+                }
+            }
+
+            return string.Empty;
+        }
+
+        static bool ProcessFlowValueContainsWelding(string processFlowValue)
+        {
+            string value = processFlowValue?.Trim() ?? string.Empty;
+            if (value.Length == 0)
+            {
+                return false;
+            }
+
+            foreach (string step in value.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string trimmed = step.Trim();
+                if (trimmed.Equals("焊接", StringComparison.Ordinal)
+                    || trimmed.StartsWith("焊接", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         /// <summary>解析零件喷漆状态与颜色（零件自定义属性 + 喷漆装配体祖先，与工艺流程注释同源）。</summary>
         public static PartPaintInfo ResolvePaintInfo(
             SldWorks swApp,

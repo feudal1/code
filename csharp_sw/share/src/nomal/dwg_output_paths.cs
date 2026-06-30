@@ -13,6 +13,8 @@ namespace tools
         public string FallbackRootName { get; set; } = "钣金";
         public string LegacyTestRootFolder { get; set; } = "测试";
         public string WeldmentFolder { get; set; } = "焊接图";
+        /// <summary>含焊接工艺的零件工程图 DWG 额外输出目录（与「钣金」根目录同级，非其子目录）。</summary>
+        public string WeldingProcessFolder { get; set; } = "焊接";
         public string CncFolder { get; set; } = "CNC";
         public string EngineeringFolder { get; set; } = "工程图";
         public string SheetMetalFolder { get; set; } = "下料";
@@ -181,6 +183,38 @@ namespace tools
             }
 
             string folder = ResolveDrawingDwgOutputDirectory(dir, referencedDocument, outputRootModelDirectoryOverride);
+            string baseName = Path.GetFileNameWithoutExtension(drawingFullPath);
+            if (!string.IsNullOrWhiteSpace(sheetNameSuffix))
+            {
+                baseName += "_" + SanitizeDrawingDwgFileNamePart(sheetNameSuffix);
+            }
+
+            return Path.Combine(folder, baseName + ".dwg");
+        }
+
+        /// <summary>
+        /// 含焊接工艺的零件工程图 DWG 额外输出路径：与 <see cref="ResolveOutputRoot"/> 的「钣金」根目录同级（例如 …\焊接\xxx.dwg）。
+        /// </summary>
+        public static string GetWeldingProcessDrawingDwgFilePath(
+            string drawingFullPath,
+            string? outputRootModelDirectoryOverride = null,
+            string? sheetNameSuffix = null)
+        {
+            string? dir = Path.GetDirectoryName(drawingFullPath);
+            if (string.IsNullOrEmpty(dir))
+            {
+                return string.Empty;
+            }
+
+            string rootModelDir = !string.IsNullOrWhiteSpace(outputRootModelDirectoryOverride)
+                ? outputRootModelDirectoryOverride.Trim()
+                : dir;
+            var pathSettings = Get();
+            string folder = Path.Combine(
+                rootModelDir,
+                string.IsNullOrWhiteSpace(pathSettings.WeldingProcessFolder)
+                    ? "焊接"
+                    : pathSettings.WeldingProcessFolder.Trim());
             string baseName = Path.GetFileNameWithoutExtension(drawingFullPath);
             if (!string.IsNullOrWhiteSpace(sheetNameSuffix))
             {
@@ -389,6 +423,7 @@ namespace tools
             loaded.FallbackRootName = NormalizeOrDefault(loaded.FallbackRootName, defaults.FallbackRootName);
             loaded.LegacyTestRootFolder = NormalizeOrDefault(loaded.LegacyTestRootFolder, defaults.LegacyTestRootFolder);
             loaded.WeldmentFolder = NormalizeOrDefault(loaded.WeldmentFolder, defaults.WeldmentFolder);
+            loaded.WeldingProcessFolder = NormalizeOrDefault(loaded.WeldingProcessFolder, defaults.WeldingProcessFolder);
             loaded.CncFolder = NormalizeOrDefault(loaded.CncFolder, defaults.CncFolder);
             loaded.EngineeringFolder = NormalizeOrDefault(loaded.EngineeringFolder, defaults.EngineeringFolder);
             loaded.SheetMetalFolder = NormalizeOrDefault(loaded.SheetMetalFolder, defaults.SheetMetalFolder);
