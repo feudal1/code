@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -14,6 +15,33 @@ namespace tools
             public string AsmPath { get; set; } = string.Empty;
             public string Configuration { get; set; } = string.Empty;
             public bool FromSelectedSubAssembly { get; set; }
+
+            /// <summary>写入工程图「所属装配体」：在已打开装配体树中向上解析到的顶层装配体路径。</summary>
+            public string BelongingAssemblyPath { get; set; } = string.Empty;
+        }
+
+        /// <summary>当前活动、已保存装配体文档的完整路径；非装配体或未保存时返回 null。</summary>
+        public static string? TryGetActiveSavedAssemblyPath(ModelDoc2? assemblyDoc)
+        {
+            if (assemblyDoc == null || assemblyDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return null;
+            }
+
+            string path = assemblyDoc.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                return null;
+            }
+
+            try
+            {
+                return Path.GetFullPath(path);
+            }
+            catch
+            {
+                return path;
+            }
         }
 
         public static bool TryResolve(
@@ -53,7 +81,15 @@ namespace tools
                     Configuration = subConfig!,
                     FromSelectedSubAssembly = true,
                 };
+                target.BelongingAssemblyPath = TryResolveBelongingAssemblyPath(
+                        swApp, activeAssembly, target)
+                    ?? string.Empty;
                 Console.WriteLine($"目标装配体：选中的子装配体「{subLabel}」→ {subPath}");
+                if (!string.IsNullOrWhiteSpace(target.BelongingAssemblyPath))
+                {
+                    Console.WriteLine($"所属装配体（顶层）：{target.BelongingAssemblyPath}");
+                }
+
                 return true;
             }
 
@@ -76,8 +112,189 @@ namespace tools
                 Configuration = swApp.GetActiveConfigurationName(activePath) ?? string.Empty,
                 FromSelectedSubAssembly = false,
             };
+            target.BelongingAssemblyPath = TryResolveBelongingAssemblyPath(
+                    swApp, activeAssembly, target)
+                ?? activePath;
             Console.WriteLine($"目标装配体：当前装配体 {activePath}");
+            if (!string.IsNullOrWhiteSpace(target.BelongingAssemblyPath)
+                && !PathsEqual(target.BelongingAssemblyPath, activePath))
+            {
+                Console.WriteLine($"所属装配体（顶层）：{target.BelongingAssemblyPath}");
+            }
+
             return true;
+        }
+
+        /// <summary>
+        /// 1008 工程图「所属装配体」：从当前活动装配体文档出发，在已打开装配体中向上找到顶层（可能跨多级）。
+        /// 不读缓存；若更高层装配体未打开，则停在当前能解析到的最高层。
+        /// </summary>
+        public static string? TryResolveBelongingAssemblyPath(
+            SldWorks swApp,
+            ModelDoc2 activeAssembly,
+            AssemblyDrawingTarget target)
+        {
+            string? startPath = TryGetActiveSavedAssemblyPath(activeAssembly);
+            if (string.IsNullOrWhiteSpace(startPath))
+            {
+                startPath = TryNormalizeExistingAssemblyPath(target.AsmPath);
+            }
+
+            if (string.IsNullOrWhiteSpace(startPath))
+            {
+                return null;
+            }
+
+            return TryResolveTopmostOpenAssemblyPath(swApp, startPath);
+        }
+
+        static string? TryResolveTopmostOpenAssemblyPath(SldWorks swApp, string startAssemblyPath)
+        {
+            string? start = TryNormalizeExistingAssemblyPath(startAssemblyPath);
+            if (swApp == null || start == null)
+            {
+                return start;
+            }
+
+            Dictionary<string, string> parentByChild = BuildDirectParentMapAmongOpenAssemblies(swApp);
+            string? current = start;
+            string? top = start;
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            while (current != null && visited.Add(current))
+            {
+                top = current;
+                if (!parentByChild.TryGetValue(current, out string? parentPath))
+                {
+                    break;
+                }
+
+                current = TryNormalizeExistingAssemblyPath(parentPath);
+            }
+
+            return top;
+        }
+
+        static Dictionary<string, string> BuildDirectParentMapAmongOpenAssemblies(SldWorks swApp)
+        {
+            var parentByChild = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (swApp == null)
+            {
+                return parentByChild;
+            }
+
+            List<(ModelDoc2 Doc, string Path)> openAssemblies = CollectOpenSavedAssemblies(swApp);
+            var openPathSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach ((ModelDoc2 _, string path) in openAssemblies)
+            {
+                openPathSet.Add(path);
+            }
+
+            foreach ((ModelDoc2 assemblyDoc, string parentPath) in openAssemblies)
+            {
+                object[]? comps = GetTopLevelComponents((AssemblyDoc)assemblyDoc);
+                if (comps == null)
+                {
+                    continue;
+                }
+
+                foreach (object compObj in comps)
+                {
+                    if (compObj is not Component2 comp || !IsSubAssemblyComponent(comp))
+                    {
+                        continue;
+                    }
+
+                    string? childPath = TryNormalizeExistingAssemblyPath(ResolveComponentAssemblyPath(comp));
+                    if (childPath == null || !openPathSet.Contains(childPath))
+                    {
+                        continue;
+                    }
+
+                    if (!parentByChild.ContainsKey(childPath))
+                    {
+                        parentByChild[childPath] = parentPath;
+                    }
+                }
+            }
+
+            return parentByChild;
+        }
+
+        static List<(ModelDoc2 Doc, string Path)> CollectOpenSavedAssemblies(SldWorks swApp)
+        {
+            var result = new List<(ModelDoc2, string)>();
+            if (swApp?.GetDocuments() is not object[] docs)
+            {
+                return result;
+            }
+
+            foreach (object docObj in docs)
+            {
+                if (docObj is not ModelDoc2 assemblyDoc
+                    || assemblyDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    continue;
+                }
+
+                string? path = TryNormalizeExistingAssemblyPath(assemblyDoc.GetPathName());
+                if (path != null)
+                {
+                    result.Add((assemblyDoc, path));
+                }
+            }
+
+            return result;
+        }
+
+        static string? TryNormalizeExistingAssemblyPath(string? assemblyPath)
+        {
+            string trimmed = assemblyPath?.Trim() ?? string.Empty;
+            if (trimmed.Length == 0 || !File.Exists(trimmed))
+            {
+                return null;
+            }
+
+            try
+            {
+                return Path.GetFullPath(trimmed);
+            }
+            catch
+            {
+                return trimmed;
+            }
+        }
+
+        static object[]? GetTopLevelComponents(AssemblyDoc assemblyDoc)
+        {
+            try
+            {
+                return assemblyDoc.GetComponents(true) as object[];
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static bool PathsEqual(string left, string right)
+        {
+            if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right))
+            {
+                return false;
+            }
+
+            try
+            {
+                return string.Equals(
+                    Path.GetFullPath(left.Trim()),
+                    Path.GetFullPath(right.Trim()),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return string.Equals(left.Trim(), right.Trim(), StringComparison.OrdinalIgnoreCase);
+            }
         }
 
         static bool TryResolveSelectedSubAssembly(

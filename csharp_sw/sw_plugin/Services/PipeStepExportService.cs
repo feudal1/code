@@ -32,7 +32,8 @@ namespace SolidWorksAddinStudy.Services
             string assemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty;
             string? asmParentDir = Path.GetDirectoryName(assemblyPath);
             string assemblyBaseName = Path.GetFileNameWithoutExtension(assemblyPath);
-            Dictionary<string, int> pathToQuantity = asm2bom.BuildPartPathQuantityMap();
+            var assemblyDoc = (AssemblyDoc)assemblyModel;
+            Dictionary<string, int> pathToQuantity = asm2bom.BuildUnsuppressedPartPathQuantityMap(assemblyDoc);
             Dictionary<string, string> pathToPartName = BuildPartPathDisplayNameMap();
             var importRows = new List<pipe_step_batch_import_bom_excel.Row>();
 

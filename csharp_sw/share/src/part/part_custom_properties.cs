@@ -103,6 +103,30 @@ namespace tools
             return TryWriteCustomInfoText(partDoc, BelongingAssemblyPropertyName, assemblyName, out errorMessage);
         }
 
+        /// <summary>将「所属装配体」写入工程图自定义属性（装配体工程图 1008 等）。</summary>
+        public static void SyncBelongingAssemblyToDrawing(
+            ModelDoc2 drawingDoc,
+            string? assemblyPathFallback)
+        {
+            if (drawingDoc == null || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return;
+            }
+
+            string assemblyName = NormalizeAssemblyPropertyValue(assemblyPathFallback);
+            if (assemblyName.Length == 0)
+            {
+                return;
+            }
+
+            TryWriteCustomInfoText(drawingDoc, BelongingAssemblyPropertyName, assemblyName, out _);
+            TrySavePartSilent(drawingDoc, out string? saveWarn);
+            if (!string.IsNullOrWhiteSpace(saveWarn))
+            {
+                Console.WriteLine($"工程图所属装配体同步后保存: {saveWarn}");
+            }
+        }
+
         /// <summary>
         /// 批量导出工程图：用 BOM 数量与装配体名称直接写入工程图，不打开零件。
         /// 材料优先用 <paramref name="material"/>；否则在工程图已加载引用模型时只读「材料」。

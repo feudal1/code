@@ -107,7 +107,15 @@ namespace tools
 
                 int skippedFromBomCategory = 0;
                 int skippedExistingDrawing = 0;
+                int skippedSuppressed = 0;
                 string? assemblyTitleForClose = swModel.GetTitle();
+                HashSet<string>? unsuppressedPartPaths = null;
+                if (pipePartsOnly && swModel is AssemblyDoc assemblyForPipeFilter)
+                {
+                    unsuppressedPartPaths = new HashSet<string>(
+                        asm2bom.BuildUnsuppressedPartPathQuantityMap(assemblyForPipeFilter).Keys,
+                        StringComparer.OrdinalIgnoreCase);
+                }
 
                 // 存储需要处理的零件信息：零件路径 -> 零件名称
                 Dictionary<string, string> partsToProcess = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -196,6 +204,19 @@ namespace tools
                         }
                     }
 
+                    if (pipePartsOnly
+                        && unsuppressedPartPaths != null
+                        && !unsuppressedPartPaths.Contains(resolvedPath))
+                    {
+                        skippedSuppressed++;
+                        PerfTimingLog.WriteRow(
+                            "part_skip_suppressed",
+                            partName,
+                            totalMs: 0,
+                            note: "装配体中该零件无未压缩实例");
+                        continue;
+                    }
+
                     if (partsToProcess.TryGetValue(resolvedPath, out string? alreadyQueuedName))
                     {
                         if (!string.Equals(alreadyQueuedName, partName, StringComparison.OrdinalIgnoreCase))
@@ -220,6 +241,11 @@ namespace tools
                     Console.WriteLine($"已有 SLDDRW 跳过 {skippedExistingDrawing} 个零件（未 OpenDoc）");
                 }
 
+                if (skippedSuppressed > 0)
+                {
+                    Console.WriteLine($"压缩（抑制）组件跳过 {skippedSuppressed} 个零件（未 OpenDoc）");
+                }
+
                 Console.WriteLine($"筛选后共需处理 {partsToProcess.Count} 个零件");
                 
                 if (partsToProcess.Count == 0)
@@ -230,7 +256,7 @@ namespace tools
                 
                 int processedCount = 0;
                 int totalCount = partsToProcess.Count;
-                int bomQueueTotal = totalCount + skippedFromBomCategory + skippedExistingDrawing;
+                int bomQueueTotal = totalCount + skippedFromBomCategory + skippedExistingDrawing + skippedSuppressed;
                 var batchSw = Stopwatch.StartNew();
                 long totalOpenMs = 0;
                 long totalCategoryMs = 0;
@@ -240,7 +266,7 @@ namespace tools
                 long totalActivateMs = 0;
                 long totalCloseDocMs = 0;
                 int sheetMetalProcessed = 0;
-                int skippedNonSheetMetal = skippedFromBomCategory + skippedExistingDrawing;
+                int skippedNonSheetMetal = skippedFromBomCategory + skippedExistingDrawing + skippedSuppressed;
                 bool useFastDiscardClose = discardPartFileChangesOnClose;
                 var pendingCloses = new List<PendingPartClose>();
 

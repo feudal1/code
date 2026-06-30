@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Text;
@@ -79,11 +80,166 @@ namespace tools
 
         private static void OpenInRunningCaxa(string dwgFileName)
         {
+            if (!EnsureCaxaBridgeReady(out string ensureError))
+            {
+                string bridgeUrl = ResolveCaxaBridgeUrl();
+                ShowOpenFailure(
+                    $"通过 CAXA 打开失败：{ensureError}\n\n请确认 CAXA 已启动且已 CRXLOAD mycaxa.crx，命令桥地址：{bridgeUrl}");
+                return;
+            }
+
             if (!TryOpenViaCaxaBridge(dwgFileName, out string error))
             {
                 string bridgeUrl = ResolveCaxaBridgeUrl();
                 ShowOpenFailure(
                     $"通过 CAXA 打开失败：{error}\n\n请确认 CAXA 已启动且已 CRXLOAD mycaxa.crx，命令桥地址：{bridgeUrl}");
+            }
+        }
+
+        /// <summary>
+        /// CAXA 未运行时自动启动 CDRAFT_M.exe，并等待 mycaxa 命令桥就绪。
+        /// </summary>
+        private static bool EnsureCaxaBridgeReady(out string error)
+        {
+            error = string.Empty;
+            if (TryPingCaxaBridge())
+            {
+                return true;
+            }
+
+            bool caxaWasRunning = IsCaxaProcessRunning();
+            if (!caxaWasRunning)
+            {
+                if (!TryLaunchCaxa(out error))
+                {
+                    return false;
+                }
+
+                Console.WriteLine("opendwg: CAXA 未运行，已自动启动，等待命令桥就绪…");
+            }
+            else
+            {
+                Console.WriteLine("opendwg: CAXA 已运行但命令桥未就绪，等待 mycaxa.crx 加载…");
+            }
+
+            if (WaitForCaxaBridgeReady(TimeSpan.FromSeconds(120), out error))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(error))
+            {
+                error = caxaWasRunning
+                    ? "CAXA 命令桥超时未就绪"
+                    : "CAXA 已启动但命令桥超时未就绪";
+            }
+
+            return false;
+        }
+
+        private static bool IsCaxaProcessRunning()
+        {
+            return Process.GetProcessesByName("CDRAFT_M").Length > 0;
+        }
+
+        private static string? ResolveCaxaExe()
+        {
+            string? fromEnv = System.Environment.GetEnvironmentVariable("CAXA_EXE");
+            string[] candidates =
+            {
+                fromEnv ?? string.Empty,
+                @"D:\my_programs\2015\bin64\CDRAFT_M.exe",
+            };
+
+            foreach (string candidate in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(candidate))
+                {
+                    continue;
+                }
+
+                string path = candidate.Trim();
+                if (File.Exists(path))
+                {
+                    return Path.GetFullPath(path);
+                }
+            }
+
+            return null;
+        }
+
+        private static bool TryLaunchCaxa(out string error)
+        {
+            error = string.Empty;
+            if (IsCaxaProcessRunning())
+            {
+                return true;
+            }
+
+            string? caxaExe = ResolveCaxaExe();
+            if (string.IsNullOrEmpty(caxaExe))
+            {
+                error = "未找到 CAXA 可执行文件。请设置环境变量 CAXA_EXE 或安装到 D:\\my_programs\\2015\\bin64\\CDRAFT_M.exe。";
+                return false;
+            }
+
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = caxaExe,
+                    UseShellExecute = true,
+                });
+                Console.WriteLine($"opendwg: 已启动 CAXA：{caxaExe}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = $"启动 CAXA 失败：{ex.Message}";
+                return false;
+            }
+        }
+
+        private static bool WaitForCaxaBridgeReady(TimeSpan timeout, out string error)
+        {
+            error = string.Empty;
+            DateTime deadline = DateTime.UtcNow + timeout;
+            while (DateTime.UtcNow < deadline)
+            {
+                if (TryPingCaxaBridge())
+                {
+                    return true;
+                }
+
+                System.Threading.Thread.Sleep(1000);
+            }
+
+            error = $"等待 CAXA 命令桥超时（{timeout.TotalSeconds:0} 秒）";
+            return false;
+        }
+
+        private static bool TryPingCaxaBridge()
+        {
+            string url = ResolveCaxaBridgeUrl() + "/";
+
+            try
+            {
+                using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+                var payload = new JObject { ["action"] = "ping" };
+                using var content = new StringContent(payload.ToString(), Encoding.UTF8, "application/json");
+                var response = client.PostAsync(url, content).GetAwaiter().GetResult();
+                if (!response.IsSuccessStatusCode)
+                {
+                    return false;
+                }
+
+                string body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                JObject? result = JObject.Parse(body);
+                return result["success"]?.Value<bool>() ?? false;
+            }
+            catch
+            {
+                return false;
             }
         }
 

@@ -660,7 +660,6 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
            
-            // 创建新装配体工程图
             Asm_new_drw.run(swApp, swModel);
         }
         catch (OperationCanceledException)
