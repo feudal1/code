@@ -1407,14 +1407,23 @@ namespace tools
             return false;
         }
 
+        /// <summary>SW 角度尺寸偶发返回优角（如 225°）；归一化到 [0,180] 再与期望锐/钝角比对。</summary>
+        static double NormalizeDisplayAngleDeg(double measuredDeg)
+        {
+            if (double.IsNaN(measuredDeg))
+                return measuredDeg;
+            double a = measuredDeg;
+            while (a < 0)
+                a += 360.0;
+            while (a > 180.0 + 1e-6)
+                a = 360.0 - a;
+            return a;
+        }
+
         static bool IsAngularValuePlausibleDeg(double measuredDeg, double expectedDeg, out string why)
         {
             why = "";
-            if (measuredDeg > 180.0 + InnerInnerAngleMatchSlackDeg)
-            {
-                why = $"测量{measuredDeg:F1}°超过180°";
-                return false;
-            }
+            measuredDeg = NormalizeDisplayAngleDeg(measuredDeg);
 
             if (double.IsNaN(expectedDeg) || expectedDeg <= 0)
                 return true;
@@ -1423,10 +1432,13 @@ namespace tools
             var candidates = new[]
             {
                 expectedDeg,
-                180.0 - expectedDeg
+                180.0 - expectedDeg,
+                NormalizeDisplayAngleDeg(expectedDeg)
             };
             foreach (var exp in candidates)
             {
+                if (double.IsNaN(exp) || exp <= 0)
+                    continue;
                 if (Diff(measuredDeg, exp) <= InnerInnerAngleMatchSlackDeg)
                     return true;
             }
@@ -1454,7 +1466,7 @@ namespace tools
 
             if (TryGetDisplayDimensionSystemValueM(added, out var measuredRad))
             {
-                double measuredDeg = measuredRad * 180.0 / Math.PI;
+                double measuredDeg = NormalizeDisplayAngleDeg(measuredRad * 180.0 / Math.PI);
                 if (!double.IsNaN(expectedAngleDeg) && expectedAngleDeg > 0 &&
                     !IsAngularValuePlausibleDeg(measuredDeg, expectedAngleDeg, out var why))
                 {

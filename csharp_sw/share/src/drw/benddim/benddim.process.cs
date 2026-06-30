@@ -962,21 +962,13 @@ static int ProcessBendNode(
                 Console.WriteLine(
                     $"[benddim 节点间混合内弧点—邻接外一级] {edgeCtx} · 外一级 {areaMm2:F2} mm² · 法向距≈{planeDist * 1000:F2} mm");
 
+                // 邻接外一级：期望为法向面距，不用斜棱优先（易拾取 ∥ 折弯轴长棱 ~620 mm）
                 bool placed = TryAddInnerArcSketchPointToPlaneFacePoint(
                     swApp, swModel, view, arcModelM, innerFirst, outerFirst, planeDist, ninetyNode.Axis,
                     ref textStaggerM, out lastFail, InterNodeMixedInnerArcToOuterFirstLogTag,
-                    finalizeAgainstPlaneNormal: false,
-                    finalizeDistanceOverrideM: null,
-                    preferSlantEdgePick: true);
-                if (!placed)
-                {
-                    placed = TryAddInnerArcSketchPointToPlaneFacePoint(
-                        swApp, swModel, view, arcModelM, innerFirst, outerFirst, planeDist, ninetyNode.Axis,
-                        ref textStaggerM, out lastFail, InterNodeMixedInnerArcToOuterFirstLogTag,
-                        finalizeAgainstPlaneNormal: false,
-                        finalizeDistanceOverrideM: planeDist,
-                        preferSlantEdgePick: false);
-                }
+                    finalizeAgainstPlaneNormal: true,
+                    finalizeDistanceOverrideM: planeDist,
+                    preferSlantEdgePick: false);
 
                 if (!placed)
                 {
@@ -1170,9 +1162,35 @@ static int ProcessBendNode(
                     return false;
                 }
 
+                double expectedNormalM = brepExpectedDistM > 1e-6 ? brepExpectedDistM : planeNormalDistHintM;
+                if (expectedNormalM > 0.02 &&
+                    measuredM > expectedNormalM * 2.5 + GetDimensionMatchSlackM(expectedNormalM))
+                {
+                    bool reverted = TryRevertErroneousDimension(swModel, added);
+                    failReason =
+                        $"实测{measuredM * 1000:F1}mm相对法向距{expectedNormalM * 1000:F1}mm过大(斜棱/长棱拾取异常)";
+                    Console.WriteLine(
+                        $"[benddim {logTag}] 已丢弃: {failReason}" +
+                        (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
+                    return false;
+                }
+
+                if (expectedNormalM > 1e-6 &&
+                    !IsDimensionValuePlausible(measuredM, expectedNormalM, out var normalWhy))
+                {
+                    bool reverted = TryRevertErroneousDimension(swModel, added);
+                    failReason =
+                        $"测量{measuredM * 1000:F1}mm与法向面距{expectedNormalM * 1000:F1}mm不符({normalWhy})";
+                    Console.WriteLine(
+                        $"[benddim {logTag}] 已丢弃: {failReason}" +
+                        (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
+                    return false;
+                }
+
+                double anchorM = anchorPointDistM > 1e-6 ? anchorPointDistM : expectedNormalM;
                 return FinalizeCreatedDimension(
-                    swModel, added, measuredM, logTag, leaderSheetX, leaderSheetY, out failReason,
-                    anchorSeparationM: measuredM, registerUniqueMeasure: false);
+                    swModel, added, expectedNormalM, logTag, leaderSheetX, leaderSheetY, out failReason,
+                    anchorSeparationM: anchorM, registerUniqueMeasure: false);
             }
 
             if ((logTag == IntraNodeInnerArcToOuterTertiaryLogTag ||
@@ -1214,7 +1232,8 @@ static int ProcessBendNode(
             bool append,
             out string failDetail,
             out double[]? anchorModelUsed,
-            bool preferSlantEdgePick = true)
+            bool preferSlantEdgePick = true,
+            bool preferLongerSlantEdge = false)
         {
             anchorModelUsed = pickPref;
             failDetail = "";
@@ -1223,7 +1242,7 @@ static int ProcessBendNode(
                 bendAxis != null &&
                 TrySelectNonParallelEdgeOnFaceForDimension(
                     swApp, swModel, view, targetFace, bendAxis, append, out failDetail,
-                    preferNearModel: pickPref))
+                    preferNearModel: pickPref, preferLongerSlantEdge: preferLongerSlantEdge))
                 return true;
 
             if (TrySelectModelPointOnFaceByRay(swModel, swApp, view, pickPref, targetFace, append, out failDetail))
@@ -1350,6 +1369,10 @@ static int ProcessBendNode(
             BendDimThrowIfCancelRequested("草图点—面");
             bool slantEdgePick = preferSlantEdgePick ??
                 (logTag == IntraNodeInnerArcToSecondaryLogTag);
+            bool preferLongerSlantEdge = slantEdgePick &&
+                (logTag == InterNodeMixedInnerArcToSecondaryLogTag ||
+                 logTag == IntraNodeInnerArcToSecondaryLogTag) &&
+                expectedDistM > 0.05;
             if (arcModelM == null || arcModelM.Length < 3 || targetFace == null ||
                 !((Surface)targetFace.GetSurface()).IsPlane())
             {
@@ -1402,7 +1425,8 @@ static int ProcessBendNode(
 
                 if (!TrySelectInnerArcPointToPlaneTarget(
                         swApp, swModel, view, targetFace, onTarget, bendAxis, true, out failReason,
-                        out var pickAnchor, preferSlantEdgePick: slantEdgePick))
+                        out var pickAnchor, preferSlantEdgePick: slantEdgePick,
+                        preferLongerSlantEdge: preferLongerSlantEdge))
                 {
                     swModel.ClearSelection2(true);
                     return false;

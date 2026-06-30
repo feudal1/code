@@ -639,7 +639,7 @@ using SolidWorksAddinStudy.Services;
             swApp?.SendMsgToUser($"工程图dwg打开失败：{ex.Message}");
         }
     }
-    [SolidWorksAddinStudy.Command(1008, "新建装配体工程图", "为当前装配体创建工程图并添加视图和 BOM 表", "asmnewdrw", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1008, "新建装配体工程图", "为当前装配体创建工程图并添加视图和 BOM 表；选中子装配体时对该子装配体出图", "asmnewdrw", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmNewDrw()
     {
         try

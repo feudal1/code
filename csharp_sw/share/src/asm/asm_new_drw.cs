@@ -9,8 +9,9 @@ using View = SolidWorks.Interop.sldworks.View;
 namespace tools
 {
     /// <summary>
-    /// 装配体工程图（1008）：总装配体一张 *等轴侧 主视图 + 缩进 BOM + 自动球标。
-    /// 与焊接图（1054）不同：1054 为总装配体主视图 + 各一级子装配体子视图；本命令仅用当前装配体。
+    /// 装配体工程图（1008）：*等轴侧 主视图 + 缩进 BOM + 自动球标。
+    /// 默认对当前装配体出图；在装配体中选中子装配体时对该子装配体出图。
+    /// 与焊接图（1054）不同：1054 为总装配体主视图 + 各一级子装配体子视图。
     /// </summary>
     public class Asm_new_drw
     {
@@ -22,18 +23,19 @@ namespace tools
         {
             try
             {
-                if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                if (!asm_drawing_target.TryResolve(swApp, swModel, out var target, out string? resolveError))
                 {
-                    Console.WriteLine("错误：当前文档不是装配体");
+                    Console.WriteLine($"错误：{resolveError}");
+                    if (!string.IsNullOrWhiteSpace(resolveError))
+                    {
+                        try { swApp.SendMsgToUser(resolveError); } catch { }
+                    }
+
                     return;
                 }
 
-                string asmPath = swModel.GetPathName()?.Trim() ?? string.Empty;
-                if (string.IsNullOrWhiteSpace(asmPath) || !File.Exists(asmPath))
-                {
-                    Console.WriteLine("错误：装配体尚未保存到磁盘，请先保存。");
-                    return;
-                }
+                string asmPath = target.AsmPath;
+                ModelDoc2 asmDoc = target.AsmDoc;
 
                 string drwpath = Path.ChangeExtension(asmPath, ".slddrw");
 
@@ -76,7 +78,7 @@ namespace tools
                 swModel.ClearSelection2(true);
                 swModel.EditRebuild3();
 
-                string configuration = swApp.GetActiveConfigurationName(asmPath);
+                string configuration = target.Configuration;
                 var scaleRatio = (double)mainView.ScaleDecimal;
                 string? bomTemplatePath = asm2bom.ResolveBomTableTemplatePath();
                 if (string.IsNullOrEmpty(bomTemplatePath))
@@ -116,6 +118,8 @@ namespace tools
 
                 swModel.EditRebuild3();
                 drawingDoc.ActivateSheet("图纸 1");
+                drawing_process_flow.ApplyPaintColorToAssemblyDrawing(asmDoc, swModel);
+
                 swApp.SetUserPreferenceIntegerValue(
                     (int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
                 Console.WriteLine("swDxfVersion:R2000");

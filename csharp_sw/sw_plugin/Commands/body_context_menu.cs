@@ -83,7 +83,7 @@ namespace SolidWorksAddinStudy
           CreateDrawingFromSelectedPartWithNewFlow();
       }
 
-      [SolidWorksAddinStudy.Command(2019, "新建装配体工程图", "为当前装配体创建工程图并添加视图和 BOM 表（同工具栏命令 1008）", "asmnewdrw_menu", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2019, "新建装配体工程图", "为当前装配体创建工程图并添加视图和 BOM 表；选中子装配体时对该子装配体出图（同工具栏命令 1008）", "asmnewdrw_menu", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string AsmNewDrwFromContextMenu()
       {
           if (swApp == null)
@@ -648,6 +648,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("delete_painted_part_menu");
       }
 
+      public string query_painted_part_menu()
+      {
+          return ExecuteContextMenuCommand("query_painted_part_menu");
+      }
+
       public string query_current_part_category_type()
       {
           return ExecuteContextMenuCommand("query_current_part_category_type");
@@ -656,6 +661,113 @@ namespace SolidWorksAddinStudy
       public string copy_current_sldprt_menu()
       {
           return ExecuteContextMenuCommand("copy_current_sldprt_menu");
+      }
+
+      public string open_part_folder_menu()
+      {
+          return ExecuteContextMenuCommand("open_part_folder_menu");
+      }
+
+      [SolidWorksAddinStudy.Command(2022, "打开零件文件夹", "在资源管理器中打开当前或选中零件/子装配体所在目录", "open_part_folder_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+      private string OpenPartFolderFromContextMenu()
+      {
+          if (!TryResolveDocFolderPathFromContextSelection(out string filePath, out string err))
+          {
+              return err ?? "失败";
+          }
+
+          string folder = Path.GetDirectoryName(filePath) ?? string.Empty;
+          if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
+          {
+              swApp?.SendMsgToUser("无法定位文档所在文件夹");
+              return "无法定位文件夹";
+          }
+
+          try
+          {
+              Process.Start(new ProcessStartInfo
+              {
+                  FileName = folder,
+                  UseShellExecute = true
+              });
+              Debug.WriteLine($"已打开文档文件夹: {folder}");
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"打开文档文件夹失败: {ex.Message}");
+              swApp?.SendMsgToUser($"打开文件夹失败: {ex.Message}");
+              return ex.Message;
+          }
+
+          return "ok";
+      }
+
+      /// <summary>
+      /// 右键菜单：解析当前或选中组件对应的已保存 .sldprt / .sldasm 路径，不打开目标文档。
+      /// 装配体中无选中时回退到当前装配体文件所在目录。
+      /// </summary>
+      private bool TryResolveDocFolderPathFromContextSelection(out string filePath, out string errorMessage)
+      {
+          filePath = string.Empty;
+          errorMessage = null;
+
+          if (swApp == null)
+          {
+              errorMessage = "SolidWorks 未初始化";
+              return false;
+          }
+
+          var activeModel = (ModelDoc2)swApp.ActiveDoc;
+          if (activeModel == null)
+          {
+              swApp.SendMsgToUser("请先打开一个文档");
+              errorMessage = "没有打开的文档";
+              return false;
+          }
+
+          if (activeModel.GetType() == (int)swDocumentTypes_e.swDocPART)
+          {
+              filePath = activeModel.GetPathName()?.Trim() ?? string.Empty;
+              if (string.IsNullOrEmpty(filePath))
+              {
+                  swApp.SendMsgToUser("当前零件尚未保存，请先保存");
+                  errorMessage = "零件未保存";
+                  return false;
+              }
+
+              return true;
+          }
+
+          if (activeModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+          {
+              swApp.SendMsgToUser("请在零件或装配体中使用此命令");
+              errorMessage = "文档类型不支持";
+              return false;
+          }
+
+          var swSelMgr = (SelectionMgr)activeModel.SelectionManager;
+          int n = swSelMgr.GetSelectedObjectCount2(-1);
+          if (n > 0)
+          {
+              return TryResolvePaintTargetPathFromContextSelection(out filePath, out errorMessage);
+          }
+
+          filePath = activeModel.GetPathName()?.Trim() ?? string.Empty;
+          if (string.IsNullOrEmpty(filePath))
+          {
+              swApp.SendMsgToUser("当前装配体尚未保存，请先保存");
+              errorMessage = "装配体未保存";
+              return false;
+          }
+
+          if (!filePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+          {
+              swApp.SendMsgToUser("当前文档不是已保存的装配体");
+              errorMessage = "不是装配体文件";
+              return false;
+          }
+
+          return true;
       }
 
       /// <summary>
@@ -1125,6 +1237,24 @@ namespace SolidWorksAddinStudy
           return PaintedPartVectorStore.TryDeleteByFilePath(filePath, out message);
       }
 
+      private bool TryQueryPaintedPartForContextSelection(out string message)
+      {
+          message = string.Empty;
+          if (!TryResolvePaintTargetPathFromContextSelection(out string filePath, out string err))
+          {
+              message = err ?? "查询失败";
+              return false;
+          }
+
+          if (swApp == null)
+          {
+              message = "SolidWorks 未初始化";
+              return false;
+          }
+
+          return PaintedPartMarkHelper.TryQueryPaintInfo(swApp, filePath, out message);
+      }
+
       [SolidWorksAddinStudy.Command(2002, "添加喷漆信息", "写入喷漆件向量库并设置文档「喷漆颜色」（不打开目标文档、不注册拓扑）", "mark_painted_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string MarkPaintedPartMenuCore()
       {
@@ -1148,6 +1278,29 @@ namespace SolidWorksAddinStudy
           {
               Debug.WriteLine($"右键标注喷漆件失败：{ex.Message}");
               swApp?.SendMsgToUser($"右键标注喷漆件失败：{ex.Message}");
+              return ex.Message;
+          }
+      }
+
+      [SolidWorksAddinStudy.Command(2023, "查询喷漆信息", "查询选中零件/子装配体的喷漆件库标注与文档「喷漆颜色」（不打开目标文档）", "query_painted_part_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string QueryPaintedPartMenuCore()
+      {
+          try
+          {
+              if (!TryQueryPaintedPartForContextSelection(out string msg))
+              {
+                  swApp?.SendMsgToUser(msg);
+                  return msg;
+              }
+
+              Debug.WriteLine(msg);
+              swApp?.SendMsgToUser(msg);
+              return msg;
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"右键查询喷漆信息失败：{ex.Message}");
+              swApp?.SendMsgToUser($"右键查询喷漆信息失败：{ex.Message}");
               return ex.Message;
           }
       }
@@ -1870,6 +2023,10 @@ namespace SolidWorksAddinStudy
         /// 右键菜单分组与排序（LocalizedName → 子菜单名 / 组序 / 组内序）。
         /// PopupItemName 用 <c>组名@显示名</c> 折叠为子菜单；组名为空则顶层显示。
         /// </summary>
+        /// <summary>图形区空白处（selectType -1）也显示的右键项。</summary>
+        private static readonly HashSet<string> ContextMenuIncludeBlankSelection =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         private static readonly Dictionary<string, (string Group, int GroupOrder, int ItemOrder)> ContextMenuPlacements =
             new Dictionary<string, (string Group, int GroupOrder, int ItemOrder)>(StringComparer.OrdinalIgnoreCase)
             {
@@ -1886,7 +2043,8 @@ namespace SolidWorksAddinStudy
                 ["mark_part_for_deletion"] = ("拓扑库", 1, 8),
 
                 ["mark_painted_part_menu"] = ("喷漆", 2, 0),
-                ["delete_painted_part_menu"] = ("喷漆", 2, 1),
+                ["query_painted_part_menu"] = ("喷漆", 2, 1),
+                ["delete_painted_part_menu"] = ("喷漆", 2, 2),
 
                 ["new_drw_cnc_menu"] = ("工程图", 3, 0),
                 ["asmnewdrw_menu"] = ("工程图", 3, 1),
@@ -1894,6 +2052,7 @@ namespace SolidWorksAddinStudy
                 ["export_selected_to_step"] = ("导出", 4, 0),
                 ["exportdwg_menu"] = ("导出", 4, 1),
                 ["copy_current_sldprt_menu"] = ("导出", 4, 2),
+                ["open_part_folder_menu"] = ("导出", 4, 3),
 
                 ["check_k_factor"] = ("钣金", 5, 0),
                 ["fix_bends_kcheck_menu"] = ("钣金", 5, 1),
@@ -2091,6 +2250,11 @@ namespace SolidWorksAddinStudy
                 {
                     swApp.AddMenuPopupItem3(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
                 }
+
+                if (ContextMenuIncludeBlankSelection.Contains(callbackName))
+                {
+                    swApp.AddMenuPopupItem3(docType, addinCookieID, -1, menuText, callbackName, "", "", "");
+                }
             }
         }
 
@@ -2118,6 +2282,11 @@ namespace SolidWorksAddinStudy
                 foreach (int selectType in selectTypes)
                 {
                     RemoveContextMenuPopupItems(docType, selectType, menuText, callbackName);
+                }
+
+                if (ContextMenuIncludeBlankSelection.Contains(callbackName))
+                {
+                    RemoveContextMenuPopupItems(docType, -1, menuText, callbackName);
                 }
             }
         }

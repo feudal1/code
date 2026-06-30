@@ -184,8 +184,7 @@ namespace tools
                     : null;
 
                 var drawing = (DrawingDoc)drawingDoc;
-                drawing.ActivateSheet(string.Empty);
-                drawingDoc.ClearSelection2(true);
+                ActivateDrawingSheetSpace(drawing, drawingDoc);
 
                 RemoveManagedSheetNotes(drawingDoc, drawing);
                 InsertOrReplaceSheetNote(drawingDoc, processFlowNoteText, NoteAnchorX, ProcessFlowNoteY);
@@ -267,6 +266,78 @@ namespace tools
                 IsPainted = ctx.HasPaint,
                 PaintColor = ctx.PaintColor?.Trim() ?? string.Empty,
             };
+        }
+
+        /// <summary>解析装配体是否为喷漆件及喷漆颜色（向量库 + 文档「喷漆颜色」）。</summary>
+        public static AssemblyPaintInfo ResolveAssemblyPaintInfo(ModelDoc2 asmDoc)
+        {
+            string asmPath = asmDoc?.GetPathName()?.Trim() ?? string.Empty;
+            PaintedPartVectorStore.Initialize();
+            bool inVectorStore = !string.IsNullOrWhiteSpace(asmPath)
+                && PaintedPartVectorStore.TryIsPaintedPart(asmPath, out bool isPainted)
+                && isPainted;
+            string paintColor = ReadPaintColorFromModel(asmDoc).Trim();
+            return new AssemblyPaintInfo
+            {
+                IsPainted = inVectorStore,
+                PaintColor = paintColor,
+            };
+        }
+
+        /// <summary>
+        /// 装配体工程图（1008）：若为喷漆件，写入工程图「喷漆颜色」并在 sheet 左上角插入喷漆注释（与 newdrw 注释样式一致）。
+        /// </summary>
+        public static void ApplyPaintColorToAssemblyDrawing(
+            ModelDoc2 asmDoc,
+            ModelDoc2 drawingDoc,
+            bool insertDrawingNote = true)
+        {
+            if (asmDoc == null || drawingDoc == null
+                || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return;
+            }
+
+            AssemblyPaintInfo paintInfo = ResolveAssemblyPaintInfo(asmDoc);
+            if (!paintInfo.IsPainted)
+            {
+                Console.WriteLine("[process_flow] 装配体非喷漆件，跳过喷漆注释。");
+                return;
+            }
+
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(paintInfo.PaintColor))
+                {
+                    PartCustomProperties.TryWriteCustomInfoText(
+                        asmDoc,
+                        PaintColorPropertyName,
+                        paintInfo.PaintColor,
+                        out _);
+                    PartCustomProperties.TryWriteCustomInfoText(
+                        drawingDoc,
+                        PaintColorPropertyName,
+                        paintInfo.PaintColor,
+                        out _);
+                }
+
+                if (!insertDrawingNote)
+                {
+                    Console.WriteLine(
+                        $"[process_flow] 装配体喷漆颜色属性={paintInfo.PaintColor?.Trim() ?? string.Empty}");
+                    return;
+                }
+
+                string paintNoteText = BuildPaintNoteText(paintInfo.PaintColor);
+                var drawing = (DrawingDoc)drawingDoc;
+                ActivateDrawingSheetSpace(drawing, drawingDoc);
+                InsertOrReplaceSheetNote(drawingDoc, paintNoteText, NoteAnchorX, PaintNoteY);
+                Console.WriteLine($"[process_flow] 装配体工程图 {paintNoteText}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[process_flow] 装配体喷漆注释失败：{ex.Message}");
+            }
         }
 
         internal static ProcessFlowContext BuildContext(
@@ -745,6 +816,22 @@ namespace tools
             return string.Empty;
         }
 
+        /// <summary>切换到图纸坐标系（非活动视图），InsertNote 才会落在 sheet 上。</summary>
+        static void ActivateDrawingSheetSpace(DrawingDoc drawing, ModelDoc2 drawingDoc)
+        {
+            drawing.ActivateSheet(string.Empty);
+            try
+            {
+                drawing.ActivateView(string.Empty);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[process_flow] ActivateView(\"\") 失败：{ex.Message}");
+            }
+
+            drawingDoc.ClearSelection2(true);
+        }
+
         static void RemoveManagedSheetNotes(ModelDoc2 drawingDoc, DrawingDoc drawing)
         {
             Sheet? sheet = drawing.GetCurrentSheet() as Sheet;
@@ -754,12 +841,25 @@ namespace tools
             }
 
             object[]? views = sheet.GetViews() as object[];
-            if (views == null || views.Length == 0 || views[0] is not View sheetView)
+            if (views == null || views.Length == 0)
             {
                 return;
             }
 
-            object[]? annotations = sheetView.GetAnnotations() as object[];
+            foreach (object viewObj in views)
+            {
+                if (viewObj is View view)
+                {
+                    RemoveManagedNotesFromView(drawingDoc, view);
+                }
+            }
+
+            drawingDoc.ClearSelection2(true);
+        }
+
+        static void RemoveManagedNotesFromView(ModelDoc2 drawingDoc, View view)
+        {
+            object[]? annotations = view.GetAnnotations() as object[];
             if (annotations == null)
             {
                 return;
@@ -799,8 +899,6 @@ namespace tools
                     Console.WriteLine($"[process_flow] 删除旧注释失败：{ex.Message}");
                 }
             }
-
-            drawingDoc.ClearSelection2(true);
         }
 
         static bool IsManagedProcessFlowNote(string text)
@@ -820,6 +918,11 @@ namespace tools
 
         static void InsertOrReplaceSheetNote(ModelDoc2 drawingDoc, string text, double x, double y)
         {
+            if (drawingDoc is DrawingDoc drawing)
+            {
+                ActivateDrawingSheetSpace(drawing, drawingDoc);
+            }
+
             object? noteObj = drawingDoc.InsertNote(text);
             if (noteObj is not Note note)
             {
@@ -922,6 +1025,12 @@ namespace tools
         }
 
         public sealed class PartPaintInfo
+        {
+            public bool IsPainted { get; set; }
+            public string PaintColor { get; set; } = string.Empty;
+        }
+
+        public sealed class AssemblyPaintInfo
         {
             public bool IsPainted { get; set; }
             public string PaintColor { get; set; } = string.Empty;
