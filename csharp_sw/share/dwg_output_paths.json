@@ -3,6 +3,7 @@
   "FallbackRootName": "钣金",
   "LegacyTestRootFolder": "测试",
   "WeldmentFolder": "焊接图",
+  "WeldingProcessFolder": "焊接",
   "CncFolder": "CNC",
   "EngineeringFolder": "工程图",
   "SheetMetalFolder": "下料",

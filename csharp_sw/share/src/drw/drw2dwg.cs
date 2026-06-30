@@ -115,6 +115,18 @@ namespace tools
                 }
 
                 exportedPaths.Add(dwgFileName);
+                if (partDoc.GetType() == (int)swDocumentTypes_e.swDocPART
+                    && drawing_process_flow.HasWeldingProcessStep(swApp, partDoc, swModel)
+                    && TryCopyToWeldingProcessFolder(
+                        dwgFileName,
+                        fullpath,
+                        dwgOutputRootModelDirectoryOverride,
+                        sheetSuffix,
+                        out string weldingCopyPath))
+                {
+                    exportedPaths.Add(weldingCopyPath);
+                }
+
                 if (sheetName.Equals(originalSheetName, StringComparison.Ordinal))
                 {
                     preferredReturnPath = dwgFileName;
@@ -242,6 +254,49 @@ namespace tools
 
             Console.WriteLine($"已导出工程图 DWG: {dwgFileName}");
             return true;
+        }
+
+        static bool TryCopyToWeldingProcessFolder(
+            string sourceDwgPath,
+            string drawingFullPath,
+            string? outputRootModelDirectoryOverride,
+            string? sheetNameSuffix,
+            out string weldingDwgPath)
+        {
+            weldingDwgPath = DwgOutputPaths.GetWeldingProcessDrawingDwgFilePath(
+                drawingFullPath,
+                outputRootModelDirectoryOverride,
+                sheetNameSuffix);
+            if (string.IsNullOrWhiteSpace(weldingDwgPath))
+            {
+                return false;
+            }
+
+            if (string.Equals(
+                    Path.GetFullPath(sourceDwgPath),
+                    Path.GetFullPath(weldingDwgPath),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            try
+            {
+                string? outputDir = Path.GetDirectoryName(weldingDwgPath);
+                if (!string.IsNullOrEmpty(outputDir) && !Directory.Exists(outputDir))
+                {
+                    Directory.CreateDirectory(outputDir);
+                }
+
+                File.Copy(sourceDwgPath, weldingDwgPath, overwrite: true);
+                Console.WriteLine($"已额外复制到焊接目录: {weldingDwgPath}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"警告：复制到焊接目录失败: {weldingDwgPath} — {ex.Message}");
+                return false;
+            }
         }
 
         /// <summary>
