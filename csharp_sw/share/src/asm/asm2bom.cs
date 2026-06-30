@@ -758,7 +758,8 @@ namespace tools
 
         /// <summary>
         /// 计算与 <see cref="run"/> 中 BOM 行更新一致的零件类别与规格尺寸字符串（不含写回数量等其它副作用）。
-        /// 类别：切割清单已识别钣金时优先判为钣金件；标注/文档明确为「管件」「机加件」「外购件」时可覆盖钣金推断。
+        /// 类别：切割清单已识别钣金且板厚不超过 <see cref="MachiningDefaultMinPlateThicknessMm"/> mm 时判为钣金件；
+        /// 板厚超过该阈值默认判为机加件；标注/文档明确为「管件」「机加件」「外购件」时可覆盖钣金推断。
         /// 非钣金时仍可读拓扑库或「文档类别」等自定义属性补全类别。
         /// </summary>
         /// <param name="allowMaterialPropertyWrite">为 true 时，在识别到钣金厚度后可能写入「材料」自定义属性（与导出流程一致）。</param>
@@ -913,15 +914,38 @@ namespace tools
                     dimensionStr = unfoldedDimensionStr;
                 }
 
-                categoryStr = "钣金件";
-
-                Debug.WriteLine($"钣金件 '{partLogName}' 规格尺寸(GetBodyBox): {dimensionStr}, 展开尺寸: {unfoldedDimensionStr}, 类别: {categoryStr}");
+                if (IsMachiningByDefaultPlateThickness(thickness))
+                {
+                    categoryStr = "机加件";
+                    Debug.WriteLine(
+                        $"机加件(板厚>{MachiningDefaultMinPlateThicknessMm}mm) '{partLogName}' 规格尺寸: {dimensionStr}, 板厚: {thickness:F2}mm");
+                }
+                else
+                {
+                    categoryStr = "钣金件";
+                    Debug.WriteLine(
+                        $"钣金件 '{partLogName}' 规格尺寸(GetBodyBox): {dimensionStr}, 展开尺寸: {unfoldedDimensionStr}, 类别: {categoryStr}");
+                }
             }
             else if (isSheetMetal)
             {
-                PartDimensionHelper.GetPartDimensions(part);
-                dimensionStr = "000";
-                categoryStr = "钣金件展开错误";
+                if (IsMachiningByDefaultPlateThickness(thickness))
+                {
+                    var dimensions = PartDimensionHelper.GetPartDimensions(part);
+                    double[] dims = new double[] { dimensions.length, dimensions.width, dimensions.height };
+                    Array.Sort(dims);
+                    nonSheetMinDim = dims[0];
+                    dimensionStr = $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
+                    categoryStr = "机加件";
+                    Debug.WriteLine(
+                        $"机加件(板厚>{MachiningDefaultMinPlateThicknessMm}mm) '{partLogName}' 尺寸: {dimensionStr}, 板厚: {thickness:F2}mm");
+                }
+                else
+                {
+                    PartDimensionHelper.GetPartDimensions(part);
+                    dimensionStr = "000";
+                    categoryStr = "钣金件展开错误";
+                }
             }
             else if (hasForcedCategory)
             {
@@ -1399,6 +1423,13 @@ namespace tools
         public static bool IsPipePartCategory(string? category) =>
             string.Equals((category ?? string.Empty).Trim(), "管件", StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>板厚超过此值（mm）时默认归入机加件，不再按钣金件处理。</summary>
+        public const double MachiningDefaultMinPlateThicknessMm = 8.0;
+
+        /// <summary>板厚严格大于 <see cref="MachiningDefaultMinPlateThicknessMm"/> mm 时视为机加件默认规则。</summary>
+        public static bool IsMachiningByDefaultPlateThickness(double thicknessMm) =>
+            thicknessMm > MachiningDefaultMinPlateThicknessMm + 1e-9;
+
         /// <summary>与 BOM「类别」列、机加专项导出一致。</summary>
         public static bool IsMachiningPartCategory(string? category) =>
             string.Equals((category ?? string.Empty).Trim(), "机加件", StringComparison.OrdinalIgnoreCase);
@@ -1508,6 +1539,115 @@ namespace tools
             {
                 return path.Trim();
             }
+        }
+
+        /// <summary>组件自身或任一父级被压缩（抑制）时，不应计入 BOM 导出与方管 STEP。</summary>
+        private static bool IsComponentEffectivelySuppressed(Component2? component)
+        {
+            Component2? cur = component;
+            while (cur != null)
+            {
+                try
+                {
+                    if (cur.IsSuppressed())
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                    return true;
+                }
+
+                try
+                {
+                    cur = cur.GetParent() as Component2;
+                }
+                catch
+                {
+                    break;
+                }
+            }
+
+            return false;
+        }
+
+        private static string? TryGetComponentPartPath(Component2 component)
+        {
+            if (component == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                string path = component.GetPathName()?.Trim() ?? string.Empty;
+                if (!string.IsNullOrEmpty(path))
+                {
+                    return path;
+                }
+            }
+            catch
+            {
+                // ignore
+            }
+
+            try
+            {
+                return (component.GetModelDoc2() as ModelDoc2)?.GetPathName()?.Trim();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>仅统计装配体中未压缩的 .sldprt 实例数量（同路径累加），供方管 STEP 导入 BOM 数量列。</summary>
+        public static Dictionary<string, int> BuildUnsuppressedPartPathQuantityMap(AssemblyDoc assembly)
+        {
+            var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (assembly == null)
+            {
+                return result;
+            }
+
+            object[]? allComponents = assembly.GetComponents(false) as object[];
+            if (allComponents == null)
+            {
+                return result;
+            }
+
+            foreach (object compObj in allComponents)
+            {
+                if (compObj is not Component2 comp || IsComponentEffectivelySuppressed(comp))
+                {
+                    continue;
+                }
+
+                string? path = TryGetComponentPartPath(comp);
+                if (string.IsNullOrWhiteSpace(path)
+                    || !path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string key = NormalizePartPathKey(path);
+                if (string.IsNullOrEmpty(key))
+                {
+                    continue;
+                }
+
+                if (result.TryGetValue(key, out int existing))
+                {
+                    result[key] = existing + 1;
+                }
+                else
+                {
+                    result[key] = 1;
+                }
+            }
+
+            return result;
         }
 
         /// <summary>
@@ -2565,6 +2705,16 @@ namespace tools
                                 }
 
                                 targetComponent = foundComponent;
+                                if (IsComponentEffectivelySuppressed(targetComponent))
+                                {
+                                    Console.WriteLine($"跳过压缩（抑制）组件: row={i}, part={partname}");
+                                    bool deleted = swTableAnnotation.DeleteRow2(i, false);
+                                    Console.WriteLine($"删除压缩组件行: row={i}, part={partname}, result={deleted}");
+                                    currentRowCount--;
+                                    i--;
+                                    continue;
+                                }
+
                                 if (filterSheetMetal || filterTube || filterMachining || filterPart)
                                 {
                                     TryResolveLightweightComponentForBomFilter(targetComponent);
@@ -6279,6 +6429,11 @@ namespace tools
         /// </summary>
         private static void RegisterComponentForBomMap(Dictionary<string, Component2> componentMap, Component2 component)
         {
+            if (IsComponentEffectivelySuppressed(component))
+            {
+                return;
+            }
+
             string componentName = NormalizeComponentLeafNameForBomMatch(component.Name2);
             if (string.IsNullOrEmpty(componentName))
             {
@@ -6304,6 +6459,11 @@ namespace tools
             Dictionary<string, BomPartExportInfo> bomPartsForExport)
         {
             if (component == null || string.IsNullOrWhiteSpace(displayName))
+            {
+                return;
+            }
+
+            if (IsComponentEffectivelySuppressed(component))
             {
                 return;
             }
@@ -9297,6 +9457,11 @@ namespace tools
 
             string title = partDoc.GetTitle() ?? string.Empty;
             if (title.Length > 0 && title.Contains("机加"))
+            {
+                return true;
+            }
+
+            if (IsMachiningByDefaultPlateThickness(get_thickness.run(partDoc)))
             {
                 return true;
             }

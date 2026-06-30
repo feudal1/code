@@ -19,7 +19,7 @@ namespace tools
         private const double MainViewX = 0.23;
         private const double MainViewY = 0.18;
 
-        static public void run(SldWorks swApp, ModelDoc2 swModel)
+        static public void run(SldWorks swApp, ModelDoc2 swModel, string? belongingAssemblyPathOverride = null)
         {
             try
             {
@@ -36,6 +36,13 @@ namespace tools
 
                 string asmPath = target.AsmPath;
                 ModelDoc2 asmDoc = target.AsmDoc;
+                string? belongingAssemblyPath = belongingAssemblyPathOverride;
+                if (string.IsNullOrWhiteSpace(belongingAssemblyPath))
+                {
+                    belongingAssemblyPath = string.IsNullOrWhiteSpace(target.BelongingAssemblyPath)
+                        ? null
+                        : target.BelongingAssemblyPath;
+                }
 
                 string drwpath = Path.ChangeExtension(asmPath, ".slddrw");
 
@@ -43,6 +50,14 @@ namespace tools
                 {
                     Console.WriteLine($"工程图已存在，直接打开：{drwpath}");
                     swApp.OpenDoc(drwpath, (int)swDocumentTypes_e.swDocDRAWING);
+                    var existingDrawing = (ModelDoc2)swApp.ActiveDoc;
+                    if (existingDrawing != null)
+                    {
+                        PartCustomProperties.SyncBelongingAssemblyToDrawing(existingDrawing, belongingAssemblyPath);
+                        drawing_process_flow.ApplyPaintColorToAssemblyDrawing(
+                            asmDoc, existingDrawing, insertDrawingNote: false);
+                    }
+
                     return;
                 }
 
@@ -119,6 +134,7 @@ namespace tools
                 swModel.EditRebuild3();
                 drawingDoc.ActivateSheet("图纸 1");
                 drawing_process_flow.ApplyPaintColorToAssemblyDrawing(asmDoc, swModel);
+                PartCustomProperties.SyncBelongingAssemblyToDrawing(swModel, belongingAssemblyPath);
 
                 swApp.SetUserPreferenceIntegerValue(
                     (int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
