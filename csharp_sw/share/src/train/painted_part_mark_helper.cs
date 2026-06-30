@@ -196,6 +196,42 @@ namespace tools
             }
         }
 
+        /// <summary>查询喷漆信息：喷漆件向量库标注状态 + 文档自定义属性「喷漆颜色」。</summary>
+        public static bool TryQueryPaintInfo(SldWorks swApp, string filePath, out string message)
+        {
+            message = string.Empty;
+            if (swApp == null)
+            {
+                message = "SolidWorks 未初始化";
+                return false;
+            }
+
+            string normalizedPath = filePath?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(normalizedPath))
+            {
+                message = "文件路径为空";
+                return false;
+            }
+
+            string documentName = Path.GetFileNameWithoutExtension(normalizedPath);
+            if (string.IsNullOrEmpty(documentName))
+            {
+                message = "无法解析文档名";
+                return false;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            bool inVectorStore = PaintedPartVectorStore.TryIsPaintedPart(normalizedPath, out bool isPainted)
+                && isPainted;
+            string paintColor = TryReadExistingPaintColor(swApp, normalizedPath);
+
+            string vectorStatus = inVectorStore ? "已标注" : "未标注";
+            string colorDisplay = string.IsNullOrWhiteSpace(paintColor) ? "(空)" : paintColor.Trim();
+            message =
+                $"{documentName}{System.Environment.NewLine}喷漆件库: {vectorStatus}{System.Environment.NewLine}喷漆颜色: {colorDisplay}";
+            return true;
+        }
+
         private static bool TryWritePaintColorToDocument(
             SldWorks swApp,
             string filePath,

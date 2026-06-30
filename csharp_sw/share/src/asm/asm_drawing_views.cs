@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using View = SolidWorks.Interop.sldworks.View;
 
 namespace tools
@@ -24,6 +25,7 @@ namespace tools
                 View? view = drawingDoc.CreateDrawViewFromModelView3(modelPath, viewName, x, y, 0);
                 if (view != null)
                 {
+                    ApplyTangentEdgesVisible(view);
                     Console.WriteLine($"已创建斜二测视图（{viewName}）模型={Path.GetFileName(modelPath)}");
                     return view;
                 }
@@ -49,6 +51,7 @@ namespace tools
                 View? view = drawingDoc.CreateDrawViewFromModelView3(modelPath, viewName, x, y, 0);
                 if (view != null)
                 {
+                    ApplyTangentEdgesVisible(view);
                     Console.WriteLine($"已创建装配体主视图（{viewName}）模型={Path.GetFileName(modelPath)}");
                     return view;
                 }
@@ -57,6 +60,15 @@ namespace tools
             Console.WriteLine(
                 $"错误：装配体主视图创建失败，模型={Path.GetFileName(modelPath)}，已尝试：*等轴侧 / *等轴测 / *Isometric");
             return null;
+        }
+
+        /// <summary>新建视图后显示切边（相切边），避免继承模板/模型视图的「隐藏」默认。</summary>
+        private static void ApplyTangentEdgesVisible(View view)
+        {
+            int before = view.GetDisplayTangentEdges2();
+            view.SetDisplayTangentEdges2((int)swDisplayTangentEdges_e.swTangentEdgesVisible);
+            Console.WriteLine(
+                $"视图 {view.Name} 切边显示：{before} -> {(int)swDisplayTangentEdges_e.swTangentEdgesVisible}");
         }
 
         private const double AssemblyMainViewScaleMultiplier = 1.5;

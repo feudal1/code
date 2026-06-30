@@ -8842,9 +8842,39 @@ namespace tools
             return TryExportBomThumbnailViaPreviewBitmapFile(swApp, info, documentPath, pngOutPath);
         }
 
+        /// <summary>SaveBMP 缩略图：统一切换到等轴测（<c>ShowNamedView2</c> + <see cref="swStandardViews_e.swIsometricView"/>）。</summary>
+        private static void TryApplyBomThumbnailIsometricView(ModelDoc2 workDoc)
+        {
+            if (workDoc == null)
+            {
+                return;
+            }
+
+            string[] viewNames =
+            {
+                "*等轴测",
+                "*等轴侧",
+                "*Isometric",
+            };
+
+            int stdView = (int)swStandardViews_e.swIsometricView;
+            foreach (string viewName in viewNames)
+            {
+                try
+                {
+                    workDoc.ShowNamedView2(viewName, stdView);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"BOM 缩略图 ShowNamedView2({viewName}): {ex.Message}");
+                }
+            }
+        }
+
         /// <summary>
         /// <see cref="ModelDoc2.SaveBMP"/>（<see cref="IModelDoc2"/>）：第二个、第三个参数为 0 时使用图形窗口尺寸；返回 <c>false</c> 表示未生成文件。
-        /// 导出前对当前模型 <see cref="ModelDoc2.ViewZoomtofit2"/> 以居中适配视觉。
+        /// 导出前先 <see cref="TryApplyBomThumbnailIsometricView"/>，再 <see cref="ModelDoc2.ViewZoomtofit2"/> 居中适配。
         /// 需打开并激活文档；若为本函数打开的文档会在结束时<strong>不保存</strong>快速关闭（<see cref="fast_document_close.CloseWithoutSave"/>）；若文档此前已打开则导出结束后设 <c>Visible=false</c>。
         /// </summary>
         private static bool TryExportBomThumbnailViaSaveBmp(SldWorks swApp, BomPartExportInfo info, string documentPath, string pngOutPath)
@@ -8964,6 +8994,8 @@ namespace tools
 
                 try
                 {
+                    TryApplyBomThumbnailIsometricView(workDoc);
+
                     try
                     {
                         workDoc.ViewZoomtofit2();

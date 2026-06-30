@@ -1154,7 +1154,8 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
             double[] bendAxis,
             bool append,
             out string failDetail,
-            double[]? preferNearModel = null)
+            double[]? preferNearModel = null,
+            bool preferLongerSlantEdge = false)
         {
             failDetail = "";
             var alts = new List<(Edge e, bool vis, bool edgeOn, double len)>();
@@ -1185,6 +1186,9 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
                     if (nearCmp != 0)
                         return nearCmp;
                 }
+
+                if (preferLongerSlantEdge)
+                    return b.len.CompareTo(a.len);
 
                 if (preferNearModel != null)
                     return a.len.CompareTo(b.len);
