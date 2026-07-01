@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 
 namespace tools
 {
@@ -74,6 +75,39 @@ namespace tools
             }
 
             swApp?.SendMsgToUser2(message, icon, buttons);
+        }
+
+        /// <summary>是/否确认；抑制弹窗时返回 <paramref name="defaultWhenSuppressed"/> 并将说明写入 pending。</summary>
+        public static bool AskUserYesNo(
+            SldWorks? swApp,
+            string message,
+            int icon,
+            bool defaultWhenSuppressed = false)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+            {
+                return defaultWhenSuppressed;
+            }
+
+            Console.WriteLine(message);
+            if (SuppressUserDialogs)
+            {
+                string suppressedNote = defaultWhenSuppressed
+                    ? $"{message}\n（桥接抑制弹窗：默认继续）"
+                    : $"{message}\n（桥接抑制弹窗：已停止出图；如需选择请 allowSolidWorksDialogs 或手动执行）";
+                (_pendingUserMessages ??= new List<string>()).Add(suppressedNote);
+                return defaultWhenSuppressed;
+            }
+
+            try
+            {
+                int result = swApp!.SendMsgToUser2(message, icon, (int)swMessageBoxBtn_e.swMbYesNo);
+                return result == (int)swMessageBoxResult_e.swMbHitYes;
+            }
+            catch
+            {
+                return defaultWhenSuppressed;
+            }
         }
 
         private sealed class SuppressScope : IDisposable

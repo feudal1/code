@@ -18,6 +18,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using System.Drawing.Drawing2D;
 
@@ -815,6 +816,7 @@ namespace tools
                 CutListProperties.PrepareCutListFolder(swBodyFolder);
 
                 Feature subfeat = (Feature)cutListFolder.GetFirstSubFeature();
+                var sheetMetalThicknessesForMaterial = new List<double>();
 
                 while (subfeat != null)
                 {
@@ -840,39 +842,24 @@ namespace tools
                         thickness = meas.SheetMetalThickness;
                         isSheetMetal = true;
 
-                        if (meas.SheetMetalThickness > 0.1 && materialPropertyWriteAllowed)
+                        if (meas.SheetMetalThickness > 0.1)
                         {
-                            string material = "SPPC " + thickness.ToString("F2");
-                            string materialdataname = "";
-                            string materialConfig = targetComponent?.ReferencedConfiguration ?? "";
-                            if (string.IsNullOrWhiteSpace(materialConfig))
-                            {
-                                materialConfig = "Default";
-                            }
-
-                            string materialname = part.GetMaterialPropertyName2(materialConfig, out materialdataname) ?? string.Empty;
-                            if (string.IsNullOrWhiteSpace(materialname) && !string.Equals(materialConfig, "Default", StringComparison.OrdinalIgnoreCase))
-                            {
-                                materialname = part.GetMaterialPropertyName2("Default", out materialdataname) ?? string.Empty;
-                            }
-
-                            if (IsStainlessMaterial(materialname) || IsStainlessMaterial(materialdataname))
-                            {
-                                material = "SUS " + thickness.ToString("F2");
-                            }
-
-                            partDoc.DeleteCustomInfo2("", "材料");
-                            bool materialResult = partDoc.AddCustomInfo2("材料", (int)swCustomInfoType_e.swCustomInfoText, material);
-                            if (materialResult)
-                            {
-                                materialWrites++;
-                            }
-
-                            Console.WriteLine($"添加材料自定义信息结果: {materialResult},partname:{partLogName},material:{material}");
+                            sheetMetalThicknessesForMaterial.Add(meas.SheetMetalThickness);
                         }
                     }
 
                     subfeat = (Feature)subfeat.GetNextSubFeature();
+                }
+
+                if (materialPropertyWriteAllowed && sheetMetalThicknessesForMaterial.Count > 0)
+                {
+                    TryWriteSheetMetalMaterialCustomProperty(
+                        partDoc,
+                        part,
+                        targetComponent,
+                        sheetMetalThicknessesForMaterial,
+                        partLogName,
+                        ref materialWrites);
                 }
             }
 
@@ -1443,6 +1430,27 @@ namespace tools
             IsMachiningPartCategory(category)
             || IsPipePartCategory(category)
             || IsPurchasedPartCategory(category);
+
+        /// <summary>
+        /// 零件实体 <see cref="Body2.GetBodyBox"/> 并集规格（长×宽×厚升序，毫米；与 BOM 规格尺寸格式一致）。
+        /// </summary>
+        public static string FormatPartSolidBodiesUnionBoxDisplay(PartDoc part)
+        {
+            if (part == null)
+            {
+                return "";
+            }
+
+            (double length, double width, double height) = PartDimensionHelper.GetPartDimensions(part);
+            double[] dims = { length, width, height };
+            if (dims[0] <= 0 && dims[1] <= 0 && dims[2] <= 0)
+            {
+                return "";
+            }
+
+            Array.Sort(dims);
+            return $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
+        }
 
         /// <summary>零件 BOM「尺寸」列：一律使用实体并集包围盒（钣金亦不用展开尺寸）。</summary>
         public static string ResolveBomPartBoundingBoxDimensionForPartBom(BomPartCategoryResolution resolution)
@@ -9429,7 +9437,8 @@ namespace tools
             }
         }
 
-        static private bool IsStainlessMaterial(string materialText)
+        /// <summary>设计树材质名/自定义属性是否应视为不锈钢（AISI 仅识别已知不锈钢牌号，10xx 等碳钢不算）。</summary>
+        public static bool IsStainlessMaterial(string materialText)
         {
             if (string.IsNullOrWhiteSpace(materialText))
             {
@@ -9437,10 +9446,102 @@ namespace tools
             }
 
             string normalized = materialText.Trim().ToLowerInvariant();
-            return normalized.Contains("不锈钢")
+            if (normalized.Contains("不锈钢")
                 || normalized.Contains("sus")
-                || normalized.Contains("stainless")
-                || normalized.Contains("aisi");
+                || normalized.Contains("stainless"))
+            {
+                return true;
+            }
+
+            if (normalized.Contains("aisi"))
+            {
+                return IsKnownAisiStainlessGrade(normalized);
+            }
+
+            return false;
+        }
+
+        /// <summary>AISI 10xx（如 1045）为碳钢；3xx/201/202/430 等为不锈钢；未识别牌号默认非不锈钢。</summary>
+        private static bool IsKnownAisiStainlessGrade(string normalized)
+        {
+            if (Regex.IsMatch(normalized, @"aisi\s*10\d{2}"))
+            {
+                return false;
+            }
+
+            if (Regex.IsMatch(normalized, @"aisi\s*20[12]"))
+            {
+                return true;
+            }
+
+            if (Regex.IsMatch(normalized, @"aisi\s*3\d{2}"))
+            {
+                return true;
+            }
+
+            if (Regex.IsMatch(normalized, @"aisi\s*43[01]") || Regex.IsMatch(normalized, @"aisi\s*440"))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void TryWriteSheetMetalMaterialCustomProperty(
+            ModelDoc2 partDoc,
+            PartDoc part,
+            Component2? targetComponent,
+            IEnumerable<double> thicknessesMm,
+            string partLogName,
+            ref int materialWrites)
+        {
+            var distinctThicknesses = thicknessesMm
+                .Where(t => t > 0.1)
+                .Select(t => Math.Round(t, 2))
+                .Distinct()
+                .OrderBy(t => t)
+                .ToList();
+            if (distinctThicknesses.Count == 0)
+            {
+                return;
+            }
+
+            string prefix = ResolveSheetMetalMaterialPrefix(part, targetComponent);
+            string material = string.Join(
+                "+",
+                distinctThicknesses.Select(t => prefix + FormatDimension(t)));
+
+            partDoc.DeleteCustomInfo2("", "材料");
+            bool materialResult = partDoc.AddCustomInfo2("材料", (int)swCustomInfoType_e.swCustomInfoText, material);
+            if (materialResult)
+            {
+                materialWrites++;
+            }
+
+            Console.WriteLine($"添加材料自定义信息结果: {materialResult},partname:{partLogName},material:{material}");
+        }
+
+        private static string ResolveSheetMetalMaterialPrefix(PartDoc part, Component2? targetComponent)
+        {
+            string materialConfig = targetComponent?.ReferencedConfiguration?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(materialConfig))
+            {
+                materialConfig = "Default";
+            }
+
+            string materialName = part.GetMaterialPropertyName2(materialConfig, out string materialDataName) ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(materialName)
+                && !string.Equals(materialConfig, "Default", StringComparison.OrdinalIgnoreCase))
+            {
+                materialName = part.GetMaterialPropertyName2("Default", out materialDataName) ?? string.Empty;
+            }
+
+            if (IsStainlessMaterial(materialName) || IsStainlessMaterial(materialDataName))
+            {
+                return "SUS ";
+            }
+
+            return "SPPC ";
         }
 
         static private bool IsMachiningPart(ModelDoc2 partDoc)

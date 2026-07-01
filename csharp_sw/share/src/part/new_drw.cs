@@ -53,7 +53,10 @@ namespace tools
 
                 // 与 BOM 一致：识别钣金厚度后写入零件「材料」自定义属性（SPPC/SUS + 厚度）
                 var bomCat = asm2bom.ComputeBomStylePartCategory(partdoc, null, allowMaterialPropertyWrite: true, partname);
-                checkk_factor.AlertNonStainlessIntegerPlateThicknessForNewDrw(swApp, partdoc);
+                if (!checkk_factor.ConfirmNonStainlessIntegerPlateThicknessForNewDrw(swApp, partdoc))
+                {
+                    return;
+                }
 
                 string drwpath;
                 try

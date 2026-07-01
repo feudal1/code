@@ -147,12 +147,12 @@ public class checkk_factor
         return true;
     }
 
-    /// <summary>new_drw 出图前：非不锈钢钣金遇整数板厚时弹窗提示。</summary>
-    public static void AlertNonStainlessIntegerPlateThicknessForNewDrw(SldWorks swApp, ModelDoc2 swModel)
+    /// <summary>new_drw 出图前：非不锈钢钣金遇整数板厚时询问是否继续出图。true=继续，false=停止。</summary>
+    public static bool ConfirmNonStainlessIntegerPlateThicknessForNewDrw(SldWorks swApp, ModelDoc2 swModel)
     {
         if (swApp == null || swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
         {
-            return;
+            return true;
         }
 
         var alerts = new HashSet<string>(StringComparer.Ordinal);
@@ -193,16 +193,23 @@ public class checkk_factor
 
         if (alerts.Count == 0)
         {
-            return;
+            return true;
         }
 
-        string popupText = string.Join("\n", alerts);
+        string popupText = string.Join("\n", alerts)
+            + "\n\n是否继续出图？\n「是」继续出图　「否」停止出图";
         Console.WriteLine("new_drw 板厚提醒：" + popupText);
-        BridgeAutomationContext.NotifyUser2(
+        bool continueDrawing = BridgeAutomationContext.AskUserYesNo(
             swApp,
             popupText,
             (int)swMessageBoxIcon_e.swMbWarning,
-            (int)swMessageBoxBtn_e.swMbOk);
+            defaultWhenSuppressed: false);
+        if (!continueDrawing)
+        {
+            Console.WriteLine("new_drw：用户选择停止出图（板厚无对应规格）。");
+        }
+
+        return continueDrawing;
     }
 
 
@@ -934,19 +941,10 @@ internal static class Type4BendTable
 
     private static bool MaterialTextIsStainless(string text)
     {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return false;
-        }
-
-        string normalized = text.Trim().ToLowerInvariant();
-        return normalized.Contains("不锈钢")
-            || normalized.Contains("sus")
-            || normalized.Contains("stainless")
-            || normalized.Contains("aisi");
+        return asm2bom.IsStainlessMaterial(text);
     }
 
-    private static bool TryGetDeductionForTableThickness(double tableThicknessMm, out double deductionMm)
+    public static bool TryGetDeductionForTableThickness(double tableThicknessMm, out double deductionMm)
     {
         deductionMm = 0;
         if (!EnsureLoaded() || _rows == null || _rows.Count == 0)
@@ -968,7 +966,24 @@ internal static class Type4BendTable
 
     private static readonly object LoadLock = new();
     private static List<(double Thickness, double Deduction)>? _rows;
+    private static string? _description;
     private static bool _loadFailed;
+
+    /// <summary>返回已加载的全部表行（板厚 mm → 扣除 mm）。</summary>
+    public static bool TryGetAllRows(out IReadOnlyList<(double ThicknessMm, double DeductionMm)> rows)
+    {
+        rows = Array.Empty<(double, double)>();
+        if (!EnsureLoaded() || _rows == null || _rows.Count == 0)
+        {
+            return false;
+        }
+
+        rows = _rows.Select(r => (r.Thickness, r.Deduction)).ToList();
+        return true;
+    }
+
+    /// <summary>扣除表说明（来自 JSON description 字段）。</summary>
+    public static string GetTableDescription() => _description ?? string.Empty;
 
     /// <summary>零件板厚是否落在表的某一行的板厚上（非「仅最近邻」）。</summary>
     public static bool IsThicknessOnTable(double thicknessMm)
@@ -1065,6 +1080,7 @@ internal static class Type4BendTable
                     return false;
                 }
 
+                _description = root.Description ?? string.Empty;
                 _rows = root.Rows
                     .Select(r => (r.ThicknessMm, r.DeductionMm))
                     .OrderBy(t => t.ThicknessMm)
@@ -1082,6 +1098,7 @@ internal static class Type4BendTable
 
     private sealed class Type4TableJson
     {
+        [JsonProperty("description")] public string? Description { get; set; }
         [JsonProperty("rows")] public List<Type4RowJson>? Rows { get; set; }
     }
 
