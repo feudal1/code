@@ -76,6 +76,12 @@ namespace tools
                  {
                      Console.WriteLine($"工程图已存在，直接打开：{drwpath}");
                   swApp.OpenDoc(drwpath, (int)swDocumentTypes_e.swDocDRAWING);
+                     var existingDrawing = (ModelDoc2)swApp.ActiveDoc;
+                     if (docType == (int)swDocumentTypes_e.swDocPART && existingDrawing != null)
+                     {
+                         PartCustomProperties.SyncMaterialSpecificationToDrawing(partdoc, existingDrawing);
+                         PartCustomProperties.TrySavePartSilent(existingDrawing, out _);
+                     }
                      if (bomCat != null)
                      {
                          PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat.Value, drwpath, "new_drw_cnc", assemblyPath);
@@ -150,6 +156,11 @@ namespace tools
                 swModel.Extension.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingAutoInsertDowelSymbols,
                     0, false);
                swModel.EditRebuild3();
+
+              if (docType == (int)swDocumentTypes_e.swDocPART)
+              {
+                  PartCustomProperties.SyncMaterialSpecificationToDrawing(partdoc, swModel);
+              }
 
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");

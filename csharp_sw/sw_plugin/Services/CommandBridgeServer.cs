@@ -192,6 +192,10 @@ namespace SolidWorksAddinStudy
         /// <summary><c>mark_painted_parts_batch</c>：仅标注 .sldasm（默认 true）。</summary>
         [JsonProperty("onlySubAssemblies")]
         public bool? OnlySubAssemblies { get; set; }
+
+        /// <summary><c>lookup_type4_deduction</c>：查询板厚 (mm)；省略则返回完整扣除表。</summary>
+        [JsonProperty("thicknessMm")]
+        public double? ThicknessMm { get; set; }
     }
 
     internal sealed class BridgeResponse
@@ -438,6 +442,30 @@ namespace SolidWorksAddinStudy
         /// <summary><c>get_drawing_view_model_to_view_matrix</c>：ModelToViewTransform.ArrayData（16 元）。</summary>
         [JsonProperty("viewTransformArrayData", NullValueHandling = NullValueHandling.Ignore)]
         public List<double>? ViewTransformArrayData { get; set; }
+
+        /// <summary><c>lookup_type4_deduction</c>：Type=4 扣除表说明。</summary>
+        [JsonProperty("type4DeductionTableDescription", NullValueHandling = NullValueHandling.Ignore)]
+        public string? Type4DeductionTableDescription { get; set; }
+
+        /// <summary><c>lookup_type4_deduction</c>：完整表行或查询上下文。</summary>
+        [JsonProperty("type4DeductionRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeType4DeductionRow>? Type4DeductionRows { get; set; }
+
+        /// <summary><c>lookup_type4_deduction</c>：请求的板厚 (mm)。</summary>
+        [JsonProperty("queryThicknessMm", NullValueHandling = NullValueHandling.Ignore)]
+        public double? QueryThicknessMm { get; set; }
+
+        /// <summary><c>lookup_type4_deduction</c>：命中的表列板厚 (mm)。</summary>
+        [JsonProperty("type4TableThicknessMm", NullValueHandling = NullValueHandling.Ignore)]
+        public double? Type4TableThicknessMm { get; set; }
+
+        /// <summary><c>lookup_type4_deduction</c>：扣除值 (mm)。</summary>
+        [JsonProperty("type4DeductionMm", NullValueHandling = NullValueHandling.Ignore)]
+        public double? Type4DeductionMm { get; set; }
+
+        /// <summary><c>lookup_type4_deduction</c>：请求板厚是否落在表列上（非仅最近邻）。</summary>
+        [JsonProperty("type4ThicknessOnTable", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? Type4ThicknessOnTable { get; set; }
 
         public static BridgeResponse Ok(string message)
         {
@@ -748,6 +776,15 @@ namespace SolidWorksAddinStudy
         public bool Success { get; set; } = true;
     }
 
+    internal sealed class BridgeType4DeductionRow
+    {
+        [JsonProperty("thicknessMm")]
+        public double ThicknessMm { get; set; }
+
+        [JsonProperty("deductionMm")]
+        public double DeductionMm { get; set; }
+    }
+
     internal sealed class BridgePartDrawingDimensionRow
     {
         [JsonProperty("id")]
@@ -1056,6 +1093,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "read_part_drawing_status_latest", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadPartDrawingStatusLatestBridge();
+            }
+
+            if (string.Equals(rawAction, "lookup_type4_deduction", StringComparison.OrdinalIgnoreCase))
+            {
+                return LookupType4DeductionBridge(request);
             }
 
             if (string.Equals(rawAction, "get_selected_face_normals", StringComparison.OrdinalIgnoreCase))
@@ -2483,6 +2525,110 @@ namespace SolidWorksAddinStudy
                 BomExportHistoryEntries = rows,
                 BomExportHistoryUpdatedAt = dto.UpdatedAt
             };
+        }
+
+        /// <summary>
+        /// 查 Type=4 板厚→扣除表（type4_deduction_table.json）；不访问 SolidWorks。
+        /// </summary>
+        private static BridgeResponse LookupType4DeductionBridge(BridgeRequest? request)
+        {
+            if (!Type4BendTable.TryGetAllRows(out IReadOnlyList<(double ThicknessMm, double DeductionMm)> allRows)
+                || allRows.Count == 0)
+            {
+                return BridgeResponse.Fail("无法加载 type4_deduction_table.json（插件 core slot 未解析或文件缺失）");
+            }
+
+            var tableRows = allRows
+                .Select(r => new BridgeType4DeductionRow
+                {
+                    ThicknessMm = r.ThicknessMm,
+                    DeductionMm = r.DeductionMm
+                })
+                .ToList();
+
+            string description = Type4BendTable.GetTableDescription();
+            double? queryThickness = ResolveType4QueryThicknessMm(request);
+
+            if (!queryThickness.HasValue)
+            {
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok（完整 Type=4 扣除表）",
+                    Type4DeductionTableDescription = description,
+                    Type4DeductionRows = tableRows
+                };
+            }
+
+            double thicknessMm = queryThickness.Value;
+            var response = new BridgeResponse
+            {
+                Success = true,
+                QueryThicknessMm = thicknessMm,
+                Type4DeductionTableDescription = description,
+                Type4DeductionRows = tableRows
+            };
+
+            if (Type4BendTable.TryGetDeductionForTableThickness(thicknessMm, out double exactDeduction))
+            {
+                response.Type4TableThicknessMm = thicknessMm;
+                response.Type4DeductionMm = exactDeduction;
+                response.Type4ThicknessOnTable = true;
+                response.Message = $"板厚 {thicknessMm} mm 在表列上，扣除 {exactDeduction} mm";
+                return response;
+            }
+
+            if (!Type4BendTable.TryGetNearest(thicknessMm, out double nearestTableMm, out double nearestDeduction))
+            {
+                return BridgeResponse.Fail("扣除表查询失败");
+            }
+
+            response.Type4TableThicknessMm = nearestTableMm;
+            response.Type4DeductionMm = nearestDeduction;
+            response.Type4ThicknessOnTable = false;
+            response.Message =
+                $"板厚 {thicknessMm} mm 不在表列，最近邻表列 {nearestTableMm} mm → 扣除 {nearestDeduction} mm";
+            return response;
+        }
+
+        private static double? ResolveType4QueryThicknessMm(BridgeRequest? request)
+        {
+            if (request?.ThicknessMm.HasValue == true)
+            {
+                return request.ThicknessMm.Value;
+            }
+
+            JObject? args = request?.Arguments;
+            if (args?["thicknessMm"] != null
+                && double.TryParse(
+                    args["thicknessMm"]!.ToString(),
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double fromArgs))
+            {
+                return fromArgs;
+            }
+
+            string raw = (
+                request?.Argument
+                ?? request?.Keyword
+                ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(raw))
+            {
+                return null;
+            }
+
+            if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double invariant))
+            {
+                return invariant;
+            }
+
+            if (double.TryParse(raw, NumberStyles.Float, CultureInfo.CurrentCulture, out double localized))
+            {
+                return localized;
+            }
+
+            return null;
         }
 
         /// <summary>
@@ -4064,6 +4210,8 @@ namespace SolidWorksAddinStudy
                     return RefreshPartDrawingStatusBridge(request);
                 case "read_part_drawing_status_latest":
                     return ReadPartDrawingStatusLatestBridge();
+                case "lookup_type4_deduction":
+                    return LookupType4DeductionBridge(request);
                 case "read_mate_annotations_latest":
                     return ReadMateAnnotationsLatestBridge(request);
                 case "list_mate_annotation_templates":
@@ -4257,6 +4405,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "read_part_drawing_status_latest", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadPartDrawingStatusLatestBridge();
+            }
+
+            if (string.Equals(actionName, "lookup_type4_deduction", StringComparison.OrdinalIgnoreCase))
+            {
+                return LookupType4DeductionBridge(request);
             }
 
             if (string.Equals(actionName, "list_assembly_part_file_paths", StringComparison.OrdinalIgnoreCase))
@@ -4606,6 +4759,11 @@ namespace SolidWorksAddinStudy
                 },
                 new BridgeActionInfo
                 {
+                    Name = "lookup_type4_deduction",
+                    Description = "查 Type=4 板厚→扣除表 type4_deduction_table.json（参数 thicknessMm，如 2.75→4.6；省略则返回完整表；不访问 SolidWorks）"
+                },
+                new BridgeActionInfo
+                {
                     Name = "reload_plugin",
                     Description = "热重载业务 sw_plugin.dll（需 Loader 壳；deploy 新 slot 后调用）"
                 },
@@ -4943,6 +5101,15 @@ namespace SolidWorksAddinStudy
                         ("keyword", "string", "变量名/值过滤（可选）"),
                         ("equationValue", "string", "新值表达式，如 593.5"),
                         ("equationDelta", "number", "在现有值上加减，如 -4"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "lookup_type4_deduction",
+                    Description = "查 Type=4 钣金折弯扣除表（type4_deduction_table.json）；如板厚 2.75 mm 对应扣除 4.6 mm",
+                    InputSchema = McpObjectSchema(
+                        "arguments.thicknessMm 可选；省略则返回完整表",
+                        ("thicknessMm", "number", "板厚 mm，如 2.75、3、1.8"))
                 });
             tools.Add(
                 new BridgeMcpToolInfo
@@ -5533,6 +5700,22 @@ namespace SolidWorksAddinStudy
                         EquationDelta = delta
                     };
                     return WithSwChatToolLog(name, ApplyPartEquationBridge(sub));
+                }
+                case "lookup_type4_deduction":
+                {
+                    double? thickness = request.ThicknessMm;
+                    if (!thickness.HasValue && args?["thicknessMm"] != null
+                        && double.TryParse(
+                            args["thicknessMm"]!.ToString(),
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out double parsedThickness))
+                    {
+                        thickness = parsedThickness;
+                    }
+
+                    var sub = new BridgeRequest { ThicknessMm = thickness, Arguments = args };
+                    return WithSwChatToolLog(name, LookupType4DeductionBridge(sub));
                 }
                 case "reload_plugin":
                     return WithSwChatToolLog(name, ReloadPluginBridge());

@@ -13,6 +13,8 @@ namespace tools
     public static class PartCustomProperties
     {
         public const string MaterialPropertyName = "材料";
+        /// <summary>CNC 工程图（space 模板）：实体 GetBodyBox 并集规格，如 10x20x30。</summary>
+        public const string MaterialSpecificationPropertyName = "材料规格";
         public const string QuantityPropertyName = "数量";
         public const string BelongingAssemblyPropertyName = "所属装配体";
 
@@ -172,6 +174,27 @@ namespace tools
             {
                 Console.WriteLine($"工程图属性同步后保存: {saveWarn}");
             }
+        }
+
+        /// <summary>
+        /// CNC 工程图：将零件实体 GetBodyBox 并集规格写入工程图「材料规格」自定义属性。
+        /// </summary>
+        public static void SyncMaterialSpecificationToDrawing(ModelDoc2 partDoc, ModelDoc2 drawingDoc)
+        {
+            if (partDoc == null || drawingDoc == null
+                || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART
+                || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return;
+            }
+
+            string spec = asm2bom.FormatPartSolidBodiesUnionBoxDisplay((PartDoc)partDoc);
+            if (spec.Length == 0)
+            {
+                return;
+            }
+
+            TryWriteCustomInfoText(drawingDoc, MaterialSpecificationPropertyName, spec, out _);
         }
 
         /// <summary>

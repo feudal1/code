@@ -2997,11 +2997,16 @@ using SolidWorksAddinStudy.Services;
                     Console.WriteLine($"正在导出DWG...");
                     string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out _);
                     string exportedDwgPath = drw2dwg.run(swModel, swApp, dwgRootOverride);
-                    IReadOnlyList<string> dwgPathsToCopy = drw2dwg.LastExportedPaths;
-                    if (dwgPathsToCopy.Count == 0
-                        && drw2dwg.TryFindAllExistingDwgFiles(swModel, out IReadOnlyList<string> existingPaths, dwgRootOverride))
+                    // 仅复制主工程图 DWG（钣金\工程图）；不含 drw2dwg 为含焊接工艺零件额外写入的「焊接」目录副本
+                    IReadOnlyList<string> dwgPathsToCopy = Array.Empty<string>();
+                    if (drw2dwg.TryFindAllExistingDwgFiles(swModel, out IReadOnlyList<string> primaryPaths, dwgRootOverride)
+                        && primaryPaths.Count > 0)
                     {
-                        dwgPathsToCopy = existingPaths;
+                        dwgPathsToCopy = primaryPaths;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(exportedDwgPath))
+                    {
+                        dwgPathsToCopy = new[] { exportedDwgPath };
                     }
 
                     if (dwgPathsToCopy.Count > 0)
