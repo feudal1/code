@@ -3645,6 +3645,44 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1072, "上传标注到零件修改库", "将当前选中的尺寸标注（零件名 + 尺寸值）写入 E:\\my_data\\part_modifications.db", "upload_part_modification_dimension", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+    private string UploadPartModificationDimension()
+    {
+        try
+        {
+            if (swApp == null)
+            {
+                return "SolidWorks 未初始化";
+            }
+
+            ModelDoc2? swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开零件或工程图，并选中一个尺寸标注");
+                return "没有打开的文档";
+            }
+
+            if (!PartModificationRecorder.TryRecordFromSelectedAnnotation(
+                    swModel,
+                    "context_menu_annotation",
+                    out string msg))
+            {
+                swApp.SendMsgToUser(msg);
+                return msg;
+            }
+
+            Debug.WriteLine(msg);
+            swApp.SendMsgToUser(msg);
+            return msg;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"上传标注到零件修改库失败: {ex.Message}");
+            swApp?.SendMsgToUser($"上传标注到零件修改库失败: {ex.Message}");
+            return ex.Message;
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1024, "关闭并删除工程图", "关闭当前工程图并删除对应drw文件", "close_delete_drw", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
     private void CloseDeleteDrw()
     {
