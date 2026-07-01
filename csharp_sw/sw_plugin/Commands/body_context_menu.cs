@@ -2067,6 +2067,7 @@ namespace SolidWorksAddinStudy
                 ["dimension_bends"] = ("标注", 11, 0),
                 ["dimension_selected_view_overall_size"] = ("标注", 11, 1),
                 ["dimension_thread_holes"] = ("标注", 11, 2),
+                ["upload_part_modification_dimension"] = ("标注", 11, 3),
                 ["check_selected_view_bend_line_endpoint"] = ("检查", 12, 0),
                 ["check_selected_view_arc_bend_clearance"] = ("检查", 12, 1),
             };
@@ -2091,6 +2092,12 @@ namespace SolidWorksAddinStudy
 
         /// <summary>热重载时 SW 不会自动移除旧项，需循环 Remove 清掉历次重复注册。</summary>
         private const int MaxContextMenuDuplicateRemovals = 64;
+
+        /// <summary>须在选中尺寸标注（swSelDIMENSIONS）时出现的右键项。</summary>
+        private static readonly HashSet<string> ContextMenuDimensionSelectionCommands = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "upload_part_modification_dimension",
+        };
 
         /// <summary>
         /// 移除已注册的图形区右键菜单项（Disconnect 与再次 Initialize 前调用）。
@@ -2120,6 +2127,11 @@ namespace SolidWorksAddinStudy
                     if (docTypes.Contains((int)swDocumentTypes_e.swDocDRAWING))
                     {
                         UnregisterDrawingContextMenu(popupText, attr.LocalizedName);
+                    }
+
+                    if (ContextMenuDimensionSelectionCommands.Contains(attr.LocalizedName))
+                    {
+                        UnregisterDimensionContextMenu(popupText, attr.LocalizedName, docTypes);
                     }
                 }
             }
@@ -2160,6 +2172,11 @@ namespace SolidWorksAddinStudy
                     if (docTypes.Contains((int)swDocumentTypes_e.swDocDRAWING))
                     {
                         RegisterDrawingContextMenu(popupText, attr.LocalizedName);
+                    }
+
+                    if (ContextMenuDimensionSelectionCommands.Contains(attr.LocalizedName))
+                    {
+                        RegisterDimensionContextMenu(popupText, attr.LocalizedName, docTypes);
                     }
                 }
             }
@@ -2222,6 +2239,41 @@ namespace SolidWorksAddinStudy
             foreach (int selectType in selectTypes)
             {
                 RemoveContextMenuPopupItems(docType, selectType, menuText, callbackName);
+            }
+        }
+
+        /// <summary>零件 / 工程图：选中尺寸标注（swSelDIMENSIONS）时右键。</summary>
+        private void RegisterDimensionContextMenu(string menuText, string callbackName, int[] documentTypes)
+        {
+            int[] docTypes = documentTypes?.Where(t => t > 0).Distinct().ToArray() ?? Array.Empty<int>();
+            int[] selectTypes =
+            {
+                (int)swSelectType_e.swSelDIMENSIONS,
+            };
+
+            foreach (int docType in docTypes)
+            {
+                foreach (int selectType in selectTypes)
+                {
+                    swApp!.AddMenuPopupItem3(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
+                }
+            }
+        }
+
+        private void UnregisterDimensionContextMenu(string menuText, string callbackName, int[] documentTypes)
+        {
+            int[] docTypes = documentTypes?.Where(t => t > 0).Distinct().ToArray() ?? Array.Empty<int>();
+            int[] selectTypes =
+            {
+                (int)swSelectType_e.swSelDIMENSIONS,
+            };
+
+            foreach (int docType in docTypes)
+            {
+                foreach (int selectType in selectTypes)
+                {
+                    RemoveContextMenuPopupItems(docType, selectType, menuText, callbackName);
+                }
             }
         }
 
