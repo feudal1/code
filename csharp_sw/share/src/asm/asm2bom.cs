@@ -1236,6 +1236,124 @@ namespace tools
             }
         }
 
+        /// <summary>为已保存的零件或装配体写入「零件类别」文档属性（必要时静默打开、保存后关闭）。</summary>
+        public static bool TryWriteDocumentCategoryCustomPropertyByPath(
+            SldWorks swApp,
+            string filePath,
+            string categoryValue,
+            out string message)
+        {
+            message = string.Empty;
+            if (swApp == null)
+            {
+                message = "SolidWorks 未初始化";
+                return false;
+            }
+
+            string normalizedPath = filePath?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(normalizedPath))
+            {
+                message = "文件路径为空";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(categoryValue))
+            {
+                message = "类别不能为空";
+                return false;
+            }
+
+            bool openedHere = false;
+            ModelDoc2? model = TryGetAlreadyOpenModelByPath(swApp, normalizedPath);
+            if (model == null)
+            {
+                string ext = Path.GetExtension(normalizedPath);
+                int docType;
+                if (ext.Equals(".sldprt", StringComparison.OrdinalIgnoreCase))
+                {
+                    docType = (int)swDocumentTypes_e.swDocPART;
+                }
+                else if (ext.Equals(".sldasm", StringComparison.OrdinalIgnoreCase))
+                {
+                    docType = (int)swDocumentTypes_e.swDocASSEMBLY;
+                }
+                else
+                {
+                    message = "仅支持 .sldprt 或 .sldasm 文件";
+                    return false;
+                }
+
+                try
+                {
+                    int errors = 0;
+                    int warnings = 0;
+                    model = swApp.OpenDoc6(
+                        normalizedPath,
+                        docType,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                        string.Empty,
+                        ref errors,
+                        ref warnings) as ModelDoc2;
+                    openedHere = model != null;
+                }
+                catch (Exception ex)
+                {
+                    message = $"打开文档失败: {ex.Message}";
+                    return false;
+                }
+            }
+
+            if (model == null)
+            {
+                message = "无法打开目标文档";
+                return false;
+            }
+
+            if (!TryWritePartDocumentCategoryCustomProperty(model, categoryValue))
+            {
+                if (openedHere)
+                {
+                    fast_document_close.CloseWithoutSave(swApp, model, normalizedPath);
+                }
+
+                message = "写入文档「零件类别」失败";
+                return false;
+            }
+
+            try
+            {
+                int errors = 0;
+                int warnings = 0;
+                model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+            }
+            catch (Exception ex)
+            {
+                if (openedHere)
+                {
+                    fast_document_close.CloseWithoutSave(swApp, model, normalizedPath);
+                }
+
+                message = $"保存文档失败: {ex.Message}";
+                return false;
+            }
+
+            string displayName = Path.GetFileNameWithoutExtension(normalizedPath);
+            if (openedHere)
+            {
+                try
+                {
+                    swApp.CloseDoc(model.GetTitle());
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"关闭临时打开的文档失败：{ex.Message}");
+                }
+            }
+
+            message = displayName;
+            return true;
+        }
+
         private static void FillPartDimensionDisplayForCategory(
             PartDoc part,
             bool isSheetMetal,
@@ -1424,6 +1542,37 @@ namespace tools
         /// <summary>与 BOM「类别」列、外购件标注一致。</summary>
         public static bool IsPurchasedPartCategory(string? category) =>
             string.Equals((category ?? string.Empty).Trim(), "外购件", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>零件 BOM：文档属性标注为外购件的子装配体（不展开子件，单独一行）。</summary>
+        private static bool IsPurchasedAssemblyBomUnit(Component2 component, string? asmFilePath)
+        {
+            if (component == null
+                || string.IsNullOrWhiteSpace(asmFilePath)
+                || !asmFilePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+            if (doc == null || doc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return false;
+            }
+
+            return TryResolveBomCategoryFromPartDocumentCustomProperties(doc, out string cat)
+                && IsPurchasedPartCategory(cat);
+        }
+
+        /// <summary>零件 BOM：喷漆装配体或外购件装配体均单独成行、不展开子件。</summary>
+        private static bool IsPartBomStandaloneAssemblyUnit(
+            Component2 component,
+            string asmFilePath,
+            HashSet<string> paintedNameSet)
+        {
+            return PaintedPartVectorStore.IsFileMarkedAsPainted(asmFilePath, paintedNameSet)
+                || IsPurchasedAssemblyBomUnit(component, asmFilePath);
+        }
 
         /// <summary>用户标注或文档属性指定的类别可覆盖切割清单钣金推断。</summary>
         private static bool IsUserForcedCategoryOverSheetMetal(string? category) =>
@@ -4455,22 +4604,14 @@ namespace tools
         }
 
         /// <summary>
-        /// 喷漆/零件 BOM 钣金默认纳入：喷漆 BOM 仅非不锈钢；零件 BOM 可含不锈钢（<paramref name="includeStainlessSheetMetal"/>）。
+        /// 喷漆工艺流程 / 喷漆 BOM：SPCC/冷轧等非不锈钢钣金默认视为喷漆件。
+        /// 喷漆 BOM 仅非不锈钢；零件 BOM 可含不锈钢（<paramref name="includeStainlessSheetMetal"/>）。
         /// </summary>
-        private static bool IsDefaultPaintPartBySheetMetal(Component2 component, bool includeStainlessSheetMetal = false)
+        public static bool IsDefaultPaintSheetMetalPart(
+            ModelDoc2 partDoc,
+            Component2? component = null,
+            bool includeStainlessSheetMetal = false)
         {
-            if (component == null)
-            {
-                return false;
-            }
-
-            ModelDoc2? partDoc = component.GetModelDoc2() as ModelDoc2;
-            if (partDoc == null)
-            {
-                TryResolveLightweightComponentForBomFilter(component);
-                partDoc = component.GetModelDoc2() as ModelDoc2;
-            }
-
             if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
             {
                 return false;
@@ -4491,6 +4632,29 @@ namespace tools
             }
 
             return !IsStainlessSheetMetalPart(partDoc, component);
+        }
+
+        /// <summary>装配树节点：同 <see cref="IsDefaultPaintSheetMetalPart"/>。</summary>
+        private static bool IsDefaultPaintPartBySheetMetal(Component2 component, bool includeStainlessSheetMetal = false)
+        {
+            if (component == null)
+            {
+                return false;
+            }
+
+            ModelDoc2? partDoc = component.GetModelDoc2() as ModelDoc2;
+            if (partDoc == null)
+            {
+                TryResolveLightweightComponentForBomFilter(component);
+                partDoc = component.GetModelDoc2() as ModelDoc2;
+            }
+
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return false;
+            }
+
+            return IsDefaultPaintSheetMetalPart(partDoc, component, includeStainlessSheetMetal);
         }
 
         private static bool IsStainlessSheetMetalPart(ModelDoc2 partDoc, Component2? component)
@@ -4804,7 +4968,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 零件 BOM（1063）：全部 .sldprt 纳入；向量库标注的喷漆装配体只出一行、不展开子零件；未标注子装配体继续向下找。
+        /// 零件 BOM（1063）：全部 .sldprt 纳入；喷漆装配体或外购件装配体只出一行、不展开子零件；未标注子装配体继续向下找。
         /// </summary>
         private static List<TopLevelBomExportRow> BuildPartBomDescendantRowsFromTree(
             AssemblyDoc swAssembly,
@@ -4844,7 +5008,7 @@ namespace tools
             }
 
             Console.WriteLine(
-                $"零件 BOM：递归收集 {result.Count} 项（全部零件纳入；喷漆装配体不展开子件；向量库 {paintedNameSet.Count} 个文档名）。");
+                $"零件 BOM：递归收集 {result.Count} 项（全部零件纳入；喷漆/外购装配体不展开子件；向量库 {paintedNameSet.Count} 个文档名）。");
             return result;
         }
 
@@ -4891,7 +5055,7 @@ namespace tools
                 return;
             }
 
-            if (PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet))
+            if (IsPartBomStandaloneAssemblyUnit(component, partPath, paintedNameSet))
             {
                 RegisterTopLevelBomRowFromComponent(
                     component,
@@ -4926,7 +5090,7 @@ namespace tools
             }
         }
 
-        /// <summary>1063 专用：装配树递归收集零件 BOM 行（含未标注零件；喷漆装配体不展开子件）。</summary>
+        /// <summary>1063 专用：装配树递归收集零件 BOM 行（含未标注零件；喷漆/外购装配体不展开子件）。</summary>
         private static bool TryCollectPartBomDescendantRows(
             ModelDoc2 asmModel,
             string fullPath,
@@ -4949,7 +5113,7 @@ namespace tools
                 paintedNameSet);
             if (rows.Count > 0)
             {
-                Console.WriteLine("=== 零件 BOM：数据源 = 装配树（全部零件；喷漆装配体不展开子件）===");
+                Console.WriteLine("=== 零件 BOM：数据源 = 装配树（全部零件；喷漆/外购装配体不展开子件）===");
                 return true;
             }
 
@@ -5303,12 +5467,16 @@ namespace tools
 
             if (IsComponentSubAssembly(unitComp, resolveLightweight: true))
             {
+                string asmPath = unitComp.GetPathName()?.Trim() ?? "";
+                bool isPainted = !string.IsNullOrWhiteSpace(asmPath)
+                    && PaintedPartVectorStore.IsFileMarkedAsPainted(asmPath, paintedNameSet);
+                bool isPurchased = IsPurchasedAssemblyBomUnit(unitComp, asmPath);
                 row = new PaintUnitPartBomRow(
                     name,
                     qty,
                     ResolveComponentBoundingBoxDimensionDisplay(unitComp),
-                    "喷漆",
-                    "组合件",
+                    isPainted ? "喷漆" : "非喷漆",
+                    isPurchased ? "外购" : "组合件",
                     paintColor);
                 return true;
             }

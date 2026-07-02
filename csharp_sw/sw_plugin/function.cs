@@ -2212,7 +2212,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1013, "导出STEP（全部零件）", "将装配体中的全部零件批量导出为STEP", "export_step_all_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1013, "导出STEP（全部零件）", "将装配体中的全部零件批量导出为 STEP 并复制到剪贴板（可在资源管理器中粘贴）", "export_step_all_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmBatchStep()
     {
         try
@@ -2232,14 +2232,16 @@ using SolidWorksAddinStudy.Services;
                 swApp.SendMsgToUser("请先打开一个装配体文档");
                 return;
             }
-           
+
+            one2step.ClearLastExportedPaths();
             string? asmParentDir = Path.GetDirectoryName(swModel.GetPathName());
             asm2do.run(swApp, swModel, (model, app) =>
             {
                 CommandCancelManager.ThrowIfCancellationRequested();
                 return one2step.run(model, null, asmParentDir, app);
             });
-            
+
+            NotifyStepExportedToClipboard();
             Debug.WriteLine("装配体零件 STEP 导出完成");
         }
         catch (OperationCanceledException)
@@ -2253,7 +2255,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "各管件导出单个 STEP，并生成 #BatchImportNestPart 导入 BOM（数量在 Excel C 列）", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "各管件导出单个 STEP 并复制到剪贴板，并生成 #BatchImportNestPart 导入 BOM（数量在 Excel C 列）", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmSquareTubeStep()
     {
        
@@ -2276,6 +2278,7 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
+            one2step.ClearLastExportedPaths();
             PipeStepExportService.ExportOutcome outcome = PipeStepExportService.ExportFromAssembly(swApp, swModel);
             if (!string.IsNullOrWhiteSpace(outcome.ImportBomExcelPath))
             {
@@ -2285,7 +2288,8 @@ using SolidWorksAddinStudy.Services;
             {
                 Debug.WriteLine($"管件导入 BOM 未生成：{outcome.ImportBomError}");
             }
-            
+
+            NotifyStepExportedToClipboard();
             Debug.WriteLine("方管件 STEP 导出完成");
         }
         catch (OperationCanceledException)
@@ -2300,7 +2304,7 @@ using SolidWorksAddinStudy.Services;
        
     }
 
-    [SolidWorksAddinStudy.Command(1064, "导出管件装配体STEP", "隐藏装配体中非管件零件，将整个装配体导出为单个 STEP（输出在「方管」目录）", "export_pipe_assembly_step", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1064, "导出管件装配体STEP", "隐藏装配体中非管件零件，将整个装配体导出为单个 STEP（输出在「方管」目录）并复制到剪贴板", "export_pipe_assembly_step", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void ExportPipeAssemblyStep()
     {
         try
@@ -2332,6 +2336,7 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
+            one2step.ClearLastExportedPaths();
             int result = asm_pipe_assembly_step.run(swApp, swModel);
             if (result == 0)
             {
@@ -2339,6 +2344,7 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
+            NotifyStepExportedToClipboard();
             Debug.WriteLine("管件装配体 STEP 导出完成");
         }
         catch (OperationCanceledException)
@@ -2352,7 +2358,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1052, "导出STEP（所选SLDPRT）", "选择多个 .sldprt 批量导出 STEP，输出到各零件所在目录下「{文件夹名}step」子文件夹", "export_step_selected_sldprt", 0, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1052, "导出STEP（所选SLDPRT）", "选择多个 .sldprt 批量导出 STEP 到各零件目录下「{文件夹名}step」并复制到剪贴板", "export_step_selected_sldprt", 0, ShowOutputWindow = true)]
     private void ExportSelectedSldprtBatchStep()
     {
         try
@@ -2364,6 +2370,7 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
+            one2step.ClearLastExportedPaths();
             string[] selectedPaths;
             using (var dlg = new OpenFileDialog())
             {
@@ -2446,9 +2453,16 @@ using SolidWorksAddinStudy.Services;
                 swApp.CommandInProgress = prevCommandInProgress;
             }
 
-            string msg = $"STEP 导出完成：成功 {exported} 个，失败 {failed} 个。";
-            swApp.SendMsgToUser(msg);
-            Debug.WriteLine(msg);
+            if (exported > 0)
+            {
+                NotifyStepExportedToClipboard($"STEP 导出完成：成功 {exported} 个，失败 {failed} 个");
+            }
+            else
+            {
+                string msg = $"STEP 导出完成：成功 {exported} 个，失败 {failed} 个。";
+                swApp.SendMsgToUser(msg);
+                Debug.WriteLine(msg);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -2912,6 +2926,37 @@ using SolidWorksAddinStudy.Services;
         return originalPath;
     }
 
+    private void NotifyStepExportedToClipboard(string? prefixMessage = null)
+    {
+        IReadOnlyList<string> paths = one2step.LastExportedPaths;
+        if (paths.Count == 0)
+        {
+            if (!string.IsNullOrWhiteSpace(prefixMessage))
+            {
+                swApp?.SendMsgToUser(prefixMessage);
+            }
+
+            return;
+        }
+
+        if (!TryCopyFilePathsToClipboard(paths, out string? clipboardError))
+        {
+            string msg = string.IsNullOrWhiteSpace(prefixMessage)
+                ? $"已导出 {paths.Count} 个 STEP，但复制到剪贴板失败：{clipboardError}"
+                : $"{prefixMessage}，但复制到剪贴板失败：{clipboardError}";
+            swApp?.SendMsgToUser(msg);
+            return;
+        }
+
+        var names = paths
+            .Select(Path.GetFileName)
+            .Where(n => !string.IsNullOrEmpty(n));
+        string successMsg = string.IsNullOrWhiteSpace(prefixMessage)
+            ? $"已导出 {paths.Count} 个 STEP 并复制到剪贴板:\n{string.Join("\n", names)}"
+            : $"{prefixMessage}，已复制到剪贴板:\n{string.Join("\n", names)}";
+        swApp?.SendMsgToUser(successMsg);
+    }
+
     private static bool TryCopyFilePathsToClipboard(IReadOnlyList<string> paths, out string? errorMessage)
     {
         errorMessage = null;
@@ -2932,7 +2977,7 @@ using SolidWorksAddinStudy.Services;
 
         if (existing.Count == 0)
         {
-            errorMessage = "未找到已导出的 DWG 文件";
+            errorMessage = "未找到已导出的文件";
             return false;
         }
 

@@ -123,9 +123,10 @@ TS/Electron 侧封装见 `my_typescript/src/swMcpClient.ts`（`swBridgeRequest` 
 - 「用插件桥列出当前装配体所有零件和工程图路径」
 - 「`list_assembly_part_file_paths`，keyword 链条护板」
 - 「把所有名称带焊接的子装配体标注为喷漆 7001」→ `mark_painted_parts_batch`（`keyword` 焊接、`paintColor` 7001 或 RAL7001灰色）
+- 「按零件名查询/标注喷漆件」→ `assembly_part_by_name`（`partName`/`keyword`；查询时不传 `paintColor`；标注时传 `paintColor`）
 - 「先 `list_tools` 看有哪些 SW 命令，再执行导出 BOM」
 - 「读 `swCommandSkills.ts` 里和工程图相关的命令」
 
 ## 常见结构化动作（仅索引，完整列表以 `list_actions` 为准）
 
-`get_active_assembly_path` · `set_bound_assembly` · `refresh_part_drawing_status` · `read_part_drawing_status_latest` · **`list_assembly_part_file_paths`** · **`mark_painted_part`** · **`mark_painted_parts_batch`** · `select_part_drawing_row` · `create_variant` · `capture_assembly_equations` · **`list_part_equations`** · **`apply_part_equation`** · **`lookup_type4_deduction`** · **`reload_plugin`** · **`get_plugin_host_info`**
+`get_active_assembly_path` · `set_bound_assembly` · `refresh_part_drawing_status` · `read_part_drawing_status_latest` · **`list_assembly_part_file_paths`** · **`mark_painted_part`** · **`mark_painted_parts_batch`** · **`assembly_part_by_name`** · `select_part_drawing_row` · `create_variant` · `capture_assembly_equations` · **`list_part_equations`** · **`apply_part_equation`** · **`lookup_type4_deduction`** · **`calc_fixed_beam_mount_hole_length`** · **`reload_plugin`** · **`get_plugin_host_info`**

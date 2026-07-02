@@ -196,6 +196,33 @@ namespace tools
             }
         }
 
+        /// <summary>读取喷漆件向量库状态与文档「喷漆颜色」（供 HTTP 桥结构化返回）。</summary>
+        public static bool TryReadPaintInfo(
+            SldWorks swApp,
+            string filePath,
+            out bool inVectorStore,
+            out string paintColor)
+        {
+            inVectorStore = false;
+            paintColor = string.Empty;
+            if (swApp == null)
+            {
+                return false;
+            }
+
+            string normalizedPath = filePath?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(normalizedPath))
+            {
+                return false;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            inVectorStore = PaintedPartVectorStore.TryIsPaintedPart(normalizedPath, out bool isPainted)
+                && isPainted;
+            paintColor = TryReadExistingPaintColor(swApp, normalizedPath)?.Trim() ?? string.Empty;
+            return true;
+        }
+
         /// <summary>查询喷漆信息：喷漆件向量库标注状态 + 文档自定义属性「喷漆颜色」。</summary>
         public static bool TryQueryPaintInfo(SldWorks swApp, string filePath, out string message)
         {
@@ -220,10 +247,11 @@ namespace tools
                 return false;
             }
 
-            PaintedPartVectorStore.Initialize();
-            bool inVectorStore = PaintedPartVectorStore.TryIsPaintedPart(normalizedPath, out bool isPainted)
-                && isPainted;
-            string paintColor = TryReadExistingPaintColor(swApp, normalizedPath);
+            if (!TryReadPaintInfo(swApp, normalizedPath, out bool inVectorStore, out string paintColor))
+            {
+                message = "读取喷漆信息失败";
+                return false;
+            }
 
             string vectorStatus = inVectorStore ? "已标注" : "未标注";
             string colorDisplay = string.IsNullOrWhiteSpace(paintColor) ? "(空)" : paintColor.Trim();

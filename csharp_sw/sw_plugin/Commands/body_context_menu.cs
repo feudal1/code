@@ -397,7 +397,7 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("exportdwg_menu");
       }
 
-      [SolidWorksAddinStudy.Command(2003, "实体导出STEP", "导出当前选中实体为STEP", "export_selected_to_step", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2003, "实体导出STEP", "导出当前选中实体为 STEP 并复制到剪贴板（可在资源管理器中粘贴）", "export_selected_to_step", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string ExportSelectedToStepCore()
       {
           try
@@ -446,9 +446,16 @@ namespace SolidWorksAddinStudy
               // 导出前清空选择集，避免零件文档中“按当前选中面”仅导出局部几何
               swModel.ClearSelection2(true);
               clear_thread_hole_near_countersink.Run(swModel, partname, "body_context_menu");
+              one2step.ClearLastExportedPaths();
               int result = one2step.SaveStepAsAp214(swModel, outputPath, swApp);
               
               Debug.WriteLine($"STEP导出结果: {result}, 路径: {outputPath}");
+              if (one2step.LastExportedPaths.Count > 0)
+              {
+                  NotifyStepExportedToClipboard();
+                  return $"STEP文件已导出并复制到剪贴板: {outputPath}";
+              }
+
               swApp.SendMsgToUser($"STEP文件已导出到: {outputPath}");
               return $"STEP文件已导出: {outputPath}";
           }
@@ -1443,7 +1450,7 @@ namespace SolidWorksAddinStudy
           return MarkPartCategoryWithValue("其他");
       }
 
-      [SolidWorksAddinStudy.Command(2017, "标注为外购件", "将当前选中零件标注为外购件（写入拓扑库「零件类别」与 BOM 文档属性）", "mark_purchased_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2017, "标注为外购件", "将当前选中零件/子装配体标注为外购件（零件写入拓扑库与文档属性；装配体写入文档属性，零件 BOM 单独一行）", "mark_purchased_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string MarkPurchasedPartFromContextMenu()
       {
           return MarkPartCategoryWithValue("外购件");
@@ -1523,6 +1530,12 @@ namespace SolidWorksAddinStudy
               return msg;
           }
 
+          if (TryResolvePaintTargetPathFromContextSelection(out string targetPath, out _)
+              && targetPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+          {
+              return MarkAssemblyCategoryWithValue(targetPath, normalized);
+          }
+
           if (!TryAddTopologyUserLabelsForContextPart("零件类别", normalized, "右键手工标注", out int labeledCount, out string displayName, out string labeledFullPath, out string err))
           {
               return err;
@@ -1551,6 +1564,26 @@ namespace SolidWorksAddinStudy
           }
 
           swApp?.SendMsgToUser(result);
+          return result;
+      }
+
+      private string MarkAssemblyCategoryWithValue(string asmFilePath, string labelValue)
+      {
+          if (swApp == null)
+          {
+              return "SolidWorks 未初始化";
+          }
+
+          if (!asm2bom.TryWriteDocumentCategoryCustomPropertyByPath(swApp, asmFilePath, labelValue, out string displayName))
+          {
+              string err = string.IsNullOrWhiteSpace(displayName) ? "写入装配体文档属性失败" : displayName;
+              swApp.SendMsgToUser(err);
+              return err;
+          }
+
+          string result = $"已标注{labelValue}: {displayName}（装配体文档属性）";
+          Debug.WriteLine(result);
+          swApp.SendMsgToUser(result);
           return result;
       }
 
@@ -1665,6 +1698,12 @@ namespace SolidWorksAddinStudy
 
           if (!TryGetTargetPartFromContextSelection(out var targetPart) || targetPart == null)
           {
+              if (TryResolvePaintTargetPathFromContextSelection(out string asmPath, out _)
+                  && asmPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+              {
+                  return TryClearAssemblyCategoryDocumentProperty(asmPath, out displayPartName, out clearedCount, out errorMessage);
+              }
+
               swApp.SendMsgToUser("请先选中一个对象（面/实体/组件）");
               errorMessage = "未选中有效对象";
               return false;
@@ -1700,6 +1739,101 @@ namespace SolidWorksAddinStudy
           TrySavePartDocumentSilent(targetPart);
           displayPartName = Path.GetFileNameWithoutExtension(partPath);
           return true;
+      }
+
+      private bool TryClearAssemblyCategoryDocumentProperty(
+          string asmFilePath,
+          out string displayPartName,
+          out int clearedCount,
+          out string errorMessage)
+      {
+          clearedCount = 0;
+          displayPartName = Path.GetFileNameWithoutExtension(asmFilePath);
+          errorMessage = null;
+
+          if (swApp == null)
+          {
+              errorMessage = "SolidWorks 未初始化";
+              return false;
+          }
+
+          bool openedHere = false;
+          ModelDoc2? asmDoc = null;
+          try
+          {
+              asmDoc = swApp.GetOpenDocumentByName(asmFilePath) as ModelDoc2;
+              if (asmDoc == null)
+              {
+                  string fileName = Path.GetFileName(asmFilePath);
+                  if (!string.IsNullOrEmpty(fileName))
+                  {
+                      asmDoc = swApp.GetOpenDocumentByName(fileName) as ModelDoc2;
+                  }
+              }
+
+              if (asmDoc == null)
+              {
+                  int errors = 0;
+                  int warnings = 0;
+                  asmDoc = swApp.OpenDoc6(
+                      asmFilePath,
+                      (int)swDocumentTypes_e.swDocASSEMBLY,
+                      (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                      string.Empty,
+                      ref errors,
+                      ref warnings) as ModelDoc2;
+                  openedHere = asmDoc != null;
+              }
+
+              if (asmDoc == null)
+              {
+                  errorMessage = "无法打开装配体文档";
+                  return false;
+              }
+
+              foreach (string key in new[] { "文档类别", "零件类别", "类别" })
+              {
+                  try
+                  {
+                      string raw = asmDoc.GetCustomInfoValue("", key)?.Trim() ?? string.Empty;
+                      if (!string.IsNullOrEmpty(raw))
+                      {
+                          asmDoc.DeleteCustomInfo2("", key);
+                          clearedCount++;
+                      }
+                  }
+                  catch (Exception ex)
+                  {
+                      Debug.WriteLine($"清除装配体自定义属性 {key} 失败: {ex.Message}");
+                  }
+              }
+
+              if (clearedCount > 0)
+              {
+                  TrySavePartDocumentSilent(asmDoc);
+              }
+
+              return true;
+          }
+          catch (Exception ex)
+          {
+              errorMessage = $"清除装配体类别标注失败: {ex.Message}";
+              return false;
+          }
+          finally
+          {
+              if (openedHere && asmDoc != null)
+              {
+                  try
+                  {
+                      swApp.CloseDoc(asmDoc.GetTitle());
+                  }
+                  catch (Exception closeEx)
+                  {
+                      Debug.WriteLine($"关闭临时打开的装配体失败：{closeEx.Message}");
+                  }
+              }
+          }
       }
 
       /// <summary>

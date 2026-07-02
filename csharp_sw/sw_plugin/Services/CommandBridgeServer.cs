@@ -196,6 +196,10 @@ namespace SolidWorksAddinStudy
         /// <summary><c>lookup_type4_deduction</c>：查询板厚 (mm)；省略则返回完整扣除表。</summary>
         [JsonProperty("thicknessMm")]
         public double? ThicknessMm { get; set; }
+
+        /// <summary><c>calc_fixed_beam_mount_hole_length</c>：设计长度 (mm)，如 2700、2000。</summary>
+        [JsonProperty("designLengthMm")]
+        public double? DesignLengthMm { get; set; }
     }
 
     internal sealed class BridgeResponse
@@ -466,6 +470,18 @@ namespace SolidWorksAddinStudy
         /// <summary><c>lookup_type4_deduction</c>：请求板厚是否落在表列上（非仅最近邻）。</summary>
         [JsonProperty("type4ThicknessOnTable", NullValueHandling = NullValueHandling.Ignore)]
         public bool? Type4ThicknessOnTable { get; set; }
+
+        /// <summary><c>calc_fixed_beam_mount_hole_length</c>：规则说明。</summary>
+        [JsonProperty("fixedBeamMountHoleDescription", NullValueHandling = NullValueHandling.Ignore)]
+        public string? FixedBeamMountHoleDescription { get; set; }
+
+        /// <summary><c>calc_fixed_beam_mount_hole_length</c>：请求的设计长度 (mm)。</summary>
+        [JsonProperty("queryDesignLengthMm", NullValueHandling = NullValueHandling.Ignore)]
+        public double? QueryDesignLengthMm { get; set; }
+
+        /// <summary><c>calc_fixed_beam_mount_hole_length</c>：11 齿 / 14 齿计算结果。</summary>
+        [JsonProperty("fixedBeamMountHoleRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeFixedBeamMountHoleRow>? FixedBeamMountHoleRows { get; set; }
 
         public static BridgeResponse Ok(string message)
         {
@@ -785,6 +801,45 @@ namespace SolidWorksAddinStudy
         public double DeductionMm { get; set; }
     }
 
+    internal sealed class BridgeFixedBeamMountHoleRow
+    {
+        [JsonProperty("toothKey")]
+        public string ToothKey { get; set; } = "";
+
+        [JsonProperty("toothLabel")]
+        public string ToothLabel { get; set; } = "";
+
+        [JsonProperty("minAdjustmentMm")]
+        public double MinAdjustmentMm { get; set; }
+
+        [JsonProperty("maxAdjustmentMm")]
+        public double MaxAdjustmentMm { get; set; }
+
+        [JsonProperty("segmentCount")]
+        public int SegmentCount { get; set; }
+
+        [JsonProperty("pitchSpacingMm")]
+        public double PitchSpacingMm { get; set; }
+
+        [JsonProperty("adjustmentMm")]
+        public double AdjustmentMm { get; set; }
+
+        [JsonProperty("actualLengthMm")]
+        public double ActualLengthMm { get; set; }
+
+        [JsonProperty("edgeDistanceMm")]
+        public double EdgeDistanceMm { get; set; }
+
+        [JsonProperty("formula")]
+        public string Formula { get; set; } = "";
+
+        [JsonProperty("deltaFromDesignMm")]
+        public double DeltaFromDesignMm { get; set; }
+
+        [JsonProperty("reason")]
+        public string Reason { get; set; } = "";
+    }
+
     internal sealed class BridgePartDrawingDimensionRow
     {
         [JsonProperty("id")]
@@ -1100,6 +1155,11 @@ namespace SolidWorksAddinStudy
                 return LookupType4DeductionBridge(request);
             }
 
+            if (string.Equals(rawAction, "calc_fixed_beam_mount_hole_length", StringComparison.OrdinalIgnoreCase))
+            {
+                return CalcFixedBeamMountHoleLengthBridge(request);
+            }
+
             if (string.Equals(rawAction, "get_selected_face_normals", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => GetSelectedFaceNormalsBridge());
@@ -1118,6 +1178,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "mark_painted_parts_batch", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => MarkPaintedPartsBatchBridge(request));
+            }
+
+            if (string.Equals(rawAction, "assembly_part_by_name", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => AssemblyPartByNameBridge(request));
             }
 
             if (string.Equals(rawAction, "list_assembly_face_semantics", StringComparison.OrdinalIgnoreCase))
@@ -1551,6 +1616,94 @@ namespace SolidWorksAddinStudy
                 Message = msg,
                 AssemblyPath = assemblyPath,
                 PaintedPartRows = rows
+            };
+        }
+
+        /// <summary>
+        /// 按装配体 BOM 零件名称查询或标注喷漆件：无 <c>paintColor</c> 时只查询；有 <c>paintColor</c> 时写入向量库并设置文档「喷漆颜色」。
+        /// </summary>
+        private BridgeResponse AssemblyPartByNameBridge(BridgeRequest request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            string partName = (
+                request?.PartName
+                ?? request?.Keyword
+                ?? request?.Search
+                ?? request?.Query
+                ?? request?.Argument
+                ?? string.Empty).Trim();
+            string paintColor = (request?.PaintColor ?? string.Empty).Trim();
+            bool onlySubAssemblies = request?.OnlySubAssemblies ?? false;
+
+            ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            if (assemblyModel == null)
+            {
+                return BridgeResponse.Fail(resolveErr);
+            }
+
+            bool isMark = paintColor.Length > 0;
+            if (isMark)
+            {
+                if (!PaintedPartBridgeService.TryMarkByPartName(
+                        app,
+                        assemblyModel,
+                        partName,
+                        paintColor,
+                        onlySubAssemblies,
+                        out string assemblyPath,
+                        out List<PaintedPartBridgeMarkResult> markResults,
+                        out string? markErr))
+                {
+                    return BridgeResponse.Fail(markErr ?? "按名称标注喷漆件失败");
+                }
+
+                var rows = markResults.Select(ToBridgePaintedPartRow).ToList();
+                int ok = rows.Count(r => r.Success);
+                int fail = rows.Count - ok;
+                string msg = fail == 0
+                    ? $"已按名称「{partName}」标注 {ok} 个喷漆件（颜色 {PaintedPartMarkHelper.NormalizePaintColorInput(paintColor)}）"
+                    : $"按名称「{partName}」喷漆标注完成：成功 {ok}，失败 {fail}（颜色 {PaintedPartMarkHelper.NormalizePaintColorInput(paintColor)}）";
+
+                return new BridgeResponse
+                {
+                    Success = ok > 0,
+                    Message = msg,
+                    AssemblyPath = assemblyPath,
+                    PaintedPartRows = rows
+                };
+            }
+
+            if (!PaintedPartBridgeService.TryQueryByPartName(
+                    app,
+                    assemblyModel,
+                    partName,
+                    onlySubAssemblies,
+                    out string queryAssemblyPath,
+                    out List<PaintedPartBridgeMarkResult> queryResults,
+                    out string? queryErr))
+            {
+                return BridgeResponse.Fail(queryErr ?? "按名称查询零件失败");
+            }
+
+            var queryRows = queryResults.Select(ToBridgePaintedPartRow).ToList();
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已按名称「{partName}」查询到 {queryRows.Count} 个零件/子装配体",
+                AssemblyPath = queryAssemblyPath,
+                PaintedPartRows = queryRows
             };
         }
 
@@ -2589,6 +2742,115 @@ namespace SolidWorksAddinStudy
             response.Message =
                 $"板厚 {thicknessMm} mm 不在表列，最近邻表列 {nearestTableMm} mm → 扣除 {nearestDeduction} mm";
             return response;
+        }
+
+        /// <summary>
+        /// 固定梁实际长度（节距 95 mm；11 齿 / 14 齿；离边=调整量÷2）；不访问 SolidWorks。
+        /// </summary>
+        private static BridgeResponse CalcFixedBeamMountHoleLengthBridge(BridgeRequest? request)
+        {
+            string description = FixedBeamMountHole.Description;
+            double? queryDesignLength = ResolveFixedBeamDesignLengthMm(request);
+
+            if (!queryDesignLength.HasValue)
+            {
+                var profileRows = FixedBeamMountHole.Profiles
+                    .Select(p => new BridgeFixedBeamMountHoleRow
+                    {
+                        ToothKey = p.Key,
+                        ToothLabel = p.Label,
+                        MinAdjustmentMm = p.MinAdjustmentMm,
+                        MaxAdjustmentMm = p.MaxAdjustmentMm,
+                        PitchSpacingMm = FixedBeamMountHole.PitchSpacingMm
+                    })
+                    .ToList();
+
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok（固定梁规则；请传 designLengthMm 如 2700）",
+                    FixedBeamMountHoleDescription = description,
+                    FixedBeamMountHoleRows = profileRows
+                };
+            }
+
+            double designLengthMm = queryDesignLength.Value;
+            if (!FixedBeamMountHole.TryCalculate(designLengthMm, out IReadOnlyList<FixedBeamMountHole.CalcResult> results, out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "固定梁长度计算失败");
+            }
+
+            var rows = results
+                .Select(r => new BridgeFixedBeamMountHoleRow
+                {
+                    ToothKey = r.ToothKey,
+                    ToothLabel = r.ToothLabel,
+                    MinAdjustmentMm = r.MinAdjustmentMm,
+                    MaxAdjustmentMm = r.MaxAdjustmentMm,
+                    SegmentCount = r.SegmentCount,
+                    PitchSpacingMm = FixedBeamMountHole.PitchSpacingMm,
+                    AdjustmentMm = r.AdjustmentMm,
+                    ActualLengthMm = r.ActualLengthMm,
+                    EdgeDistanceMm = r.EdgeDistanceMm,
+                    Formula = r.Formula,
+                    DeltaFromDesignMm = r.DeltaFromDesignMm,
+                    Reason = r.Reason
+                })
+                .ToList();
+
+            string summary = string.Join(
+                "；",
+                rows.Select(r =>
+                    $"{r.ToothLabel} {r.Formula}，离边 {r.EdgeDistanceMm.ToString("0.##", CultureInfo.InvariantCulture)} mm"));
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"设计 {designLengthMm} mm → {summary}",
+                FixedBeamMountHoleDescription = description,
+                QueryDesignLengthMm = designLengthMm,
+                FixedBeamMountHoleRows = rows
+            };
+        }
+
+        private static double? ResolveFixedBeamDesignLengthMm(BridgeRequest? request)
+        {
+            if (request?.DesignLengthMm.HasValue == true)
+            {
+                return request.DesignLengthMm.Value;
+            }
+
+            JObject? args = request?.Arguments;
+            if (args?["designLengthMm"] != null
+                && double.TryParse(
+                    args["designLengthMm"]!.ToString(),
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double fromArgs))
+            {
+                return fromArgs;
+            }
+
+            string raw = (
+                request?.Argument
+                ?? request?.Keyword
+                ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(raw))
+            {
+                return null;
+            }
+
+            if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double invariant))
+            {
+                return invariant;
+            }
+
+            if (double.TryParse(raw, NumberStyles.Float, CultureInfo.CurrentCulture, out double localized))
+            {
+                return localized;
+            }
+
+            return null;
         }
 
         private static double? ResolveType4QueryThicknessMm(BridgeRequest? request)
@@ -4212,6 +4474,8 @@ namespace SolidWorksAddinStudy
                     return ReadPartDrawingStatusLatestBridge();
                 case "lookup_type4_deduction":
                     return LookupType4DeductionBridge(request);
+                case "calc_fixed_beam_mount_hole_length":
+                    return CalcFixedBeamMountHoleLengthBridge(request);
                 case "read_mate_annotations_latest":
                     return ReadMateAnnotationsLatestBridge(request);
                 case "list_mate_annotation_templates":
@@ -4412,6 +4676,11 @@ namespace SolidWorksAddinStudy
                 return LookupType4DeductionBridge(request);
             }
 
+            if (string.Equals(actionName, "calc_fixed_beam_mount_hole_length", StringComparison.OrdinalIgnoreCase))
+            {
+                return CalcFixedBeamMountHoleLengthBridge(request);
+            }
+
             if (string.Equals(actionName, "list_assembly_part_file_paths", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
@@ -4425,6 +4694,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "mark_painted_parts_batch", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => MarkPaintedPartsBatchBridge(request));
+            }
+
+            if (string.Equals(actionName, "assembly_part_by_name", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => AssemblyPartByNameBridge(request));
             }
 
             if (string.Equals(actionName, "list_assembly_face_semantics", StringComparison.OrdinalIgnoreCase))
@@ -4704,6 +4978,11 @@ namespace SolidWorksAddinStudy
                 },
                 new BridgeActionInfo
                 {
+                    Name = "assembly_part_by_name",
+                    Description = "按装配体 BOM 零件名称查询或标注喷漆件：partName/keyword 必填；无 paintColor 时只查询向量库与文档「喷漆颜色」；有 paintColor 时标注；onlySubAssemblies 默认 false"
+                },
+                new BridgeActionInfo
+                {
                     Name = "list_assembly_face_semantics",
                     Description = "扫描装配体各零件配合候选面（faceRoleSummary + guessedRole/面索引；keyword 可为零件名或子装配体名如 593.5装配中间杆；亦可显式 scopeComponentKeyword）"
                 },
@@ -4761,6 +5040,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "lookup_type4_deduction",
                     Description = "查 Type=4 板厚→扣除表 type4_deduction_table.json（参数 thicknessMm，如 2.75→4.6；省略则返回完整表；不访问 SolidWorks）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "calc_fixed_beam_mount_hole_length",
+                    Description = "固定梁实际长度：节距 95 mm；11 齿调整 65–95、14 齿 75–95；离边=调整量÷2（参数 designLengthMm，如 2700→2725/2735；不访问 SolidWorks）"
                 },
                 new BridgeActionInfo
                 {
@@ -5114,6 +5398,15 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "calc_fixed_beam_mount_hole_length",
+                    Description = "固定梁实际长度：节距 95 mm；11 齿调整 65–95、14 齿 75–95；离边=调整量÷2；如设计 2700→2735、离边 37.5",
+                    InputSchema = McpObjectSchema(
+                        "arguments.designLengthMm 必填（查询时）",
+                        ("designLengthMm", "number", "设计长度 mm，如 2700、2000"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "reload_plugin",
                     Description = "热重载 core 目录中新 slot 的业务 sw_plugin.dll（Loader 壳模式）",
                     InputSchema = McpObjectSchema("无参数；请先 deploy 新 slot 到 core/")
@@ -5157,6 +5450,19 @@ namespace SolidWorksAddinStudy
                         ("paintColor", "string", "RAL7001灰色、7001、喷漆7001 等"),
                         ("onlySubAssemblies", "boolean", "仅 .sldasm，默认 true"),
                         ("documentPaths", "array", "显式 .sldprt/.sldasm 路径列表（与 keyword 二选一）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "assembly_part_by_name",
+                    Description = "按装配体 BOM 零件名称查询或标注喷漆件：无 paintColor 只查询；有 paintColor 则标注",
+                    InputSchema = McpObjectSchema(
+                        "arguments.partName 或 keyword 必填；paintColor 可选",
+                        ("assemblyPath", "string", "已打开装配体完整路径（缺省当前活动装配体）"),
+                        ("partName", "string", "BOM 零件名称子串，如 链条护板"),
+                        ("keyword", "string", "同 partName"),
+                        ("paintColor", "string", "标注时必填：RAL7001灰色、7001、喷漆7001 等"),
+                        ("onlySubAssemblies", "boolean", "仅匹配子装配体，默认 false"))
                 });
             tools.Add(
                 new BridgeMcpToolInfo
@@ -5491,6 +5797,43 @@ namespace SolidWorksAddinStudy
                     };
                     return WithSwChatToolLog(name, MarkPaintedPartsBatchBridge(sub));
                 }
+                case "assembly_part_by_name":
+                {
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string partName = (
+                        request.PartName
+                        ?? request.Keyword
+                        ?? request.Search
+                        ?? request.Query
+                        ?? args?["partName"]?.ToString()
+                        ?? args?["keyword"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string paintColor = (
+                        request.PaintColor
+                        ?? args?["paintColor"]?.ToString()
+                        ?? string.Empty).Trim();
+                    bool? onlySub = request.OnlySubAssemblies;
+                    if (args?["onlySubAssemblies"] != null
+                        && bool.TryParse(args["onlySubAssemblies"]!.ToString(), out bool parsedOnlySub))
+                    {
+                        onlySub = parsedOnlySub;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        AssemblyPath = ap,
+                        PartName = partName,
+                        Keyword = partName,
+                        Search = partName,
+                        Query = partName,
+                        PaintColor = paintColor,
+                        OnlySubAssemblies = onlySub
+                    };
+                    return WithSwChatToolLog(name, AssemblyPartByNameBridge(sub));
+                }
                 case "list_assembly_face_semantics":
                 {
                     string ap = (
@@ -5716,6 +6059,22 @@ namespace SolidWorksAddinStudy
 
                     var sub = new BridgeRequest { ThicknessMm = thickness, Arguments = args };
                     return WithSwChatToolLog(name, LookupType4DeductionBridge(sub));
+                }
+                case "calc_fixed_beam_mount_hole_length":
+                {
+                    double? designLength = request.DesignLengthMm;
+                    if (!designLength.HasValue && args?["designLengthMm"] != null
+                        && double.TryParse(
+                            args["designLengthMm"]!.ToString(),
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out double parsedDesignLength))
+                    {
+                        designLength = parsedDesignLength;
+                    }
+
+                    var sub = new BridgeRequest { DesignLengthMm = designLength, Arguments = args };
+                    return WithSwChatToolLog(name, CalcFixedBeamMountHoleLengthBridge(sub));
                 }
                 case "reload_plugin":
                     return WithSwChatToolLog(name, ReloadPluginBridge());

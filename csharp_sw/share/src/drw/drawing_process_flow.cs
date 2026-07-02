@@ -349,7 +349,7 @@ namespace tools
             return false;
         }
 
-        /// <summary>解析零件喷漆状态与颜色（零件自定义属性 + 喷漆装配体祖先，与工艺流程注释同源）。</summary>
+        /// <summary>解析零件喷漆状态与颜色（零件自定义属性 + 喷漆装配体祖先 + SPCC/冷轧等非不锈钢钣金默认，与工艺流程注释同源）。</summary>
         public static PartPaintInfo ResolvePaintInfo(
             SldWorks swApp,
             ModelDoc2 partDoc,
@@ -480,12 +480,18 @@ namespace tools
                 partDoc,
                 assemblyPath,
                 out string ancestorPaintColor);
+            bool defaultSpccSheetMetalPaint = asm2bom.IsDefaultPaintSheetMetalPart(partDoc);
 
-            ctx.HasPaint = underPaintedAssembly;
+            ctx.HasPaint = underPaintedAssembly || defaultSpccSheetMetalPaint;
             ctx.PaintColor = TryGetPaintColorFromModel(partDoc);
             if (string.IsNullOrWhiteSpace(ctx.PaintColor))
             {
                 ctx.PaintColor = ancestorPaintColor?.Trim() ?? string.Empty;
+            }
+
+            if (defaultSpccSheetMetalPaint && !underPaintedAssembly)
+            {
+                Console.WriteLine("[process_flow] 喷漆判定: 是（SPCC/冷轧等非不锈钢钣金默认含喷漆工艺）");
             }
 
             bool needsWelding = bodyCount > 1 || underPaintedAssembly;
