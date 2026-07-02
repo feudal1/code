@@ -264,5 +264,197 @@ namespace SolidWorksAddinStudy.Services
 
             return paths;
         }
+
+        /// <summary>按装配体 BOM 零件名称查询路径与喷漆标注（不修改文档）。</summary>
+        public static bool TryQueryByPartName(
+            SldWorks swApp,
+            ModelDoc2 assemblyModel,
+            string partNameKeyword,
+            bool onlySubAssemblies,
+            out string assemblyPath,
+            out List<PaintedPartBridgeMarkResult> results,
+            out string? errorMessage)
+        {
+            assemblyPath = string.Empty;
+            results = new List<PaintedPartBridgeMarkResult>();
+            errorMessage = null;
+
+            if (!TryResolveTargetsByPartName(
+                    swApp,
+                    assemblyModel,
+                    partNameKeyword,
+                    onlySubAssemblies,
+                    out assemblyPath,
+                    out List<AssemblyPartFileInfo> targets,
+                    out errorMessage))
+            {
+                return false;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            foreach (AssemblyPartFileInfo target in targets)
+            {
+                string path = target.PartPath?.Trim() ?? string.Empty;
+                var row = new PaintedPartBridgeMarkResult
+                {
+                    PartName = target.PartName ?? Path.GetFileNameWithoutExtension(path),
+                    DocumentPath = path,
+                    PartType = target.PartType ?? string.Empty,
+                    Success = true,
+                };
+
+                if (PaintedPartMarkHelper.TryReadPaintInfo(swApp, path, out bool inVectorStore, out string paintColor))
+                {
+                    row.IsPainted = inVectorStore;
+                    row.PaintColor = paintColor;
+                    row.Message = inVectorStore
+                        ? $"喷漆件库已标注；喷漆颜色：{(string.IsNullOrWhiteSpace(paintColor) ? "(空)" : paintColor)}"
+                        : $"喷漆件库未标注；喷漆颜色：{(string.IsNullOrWhiteSpace(paintColor) ? "(空)" : paintColor)}";
+                }
+                else
+                {
+                    row.Message = "读取喷漆信息失败";
+                }
+
+                results.Add(row);
+            }
+
+            return true;
+        }
+
+        /// <summary>按装配体 BOM 零件名称解析路径并标注喷漆（向量库 + 文档「喷漆颜色」）。</summary>
+        public static bool TryMarkByPartName(
+            SldWorks swApp,
+            ModelDoc2 assemblyModel,
+            string partNameKeyword,
+            string paintColor,
+            bool onlySubAssemblies,
+            out string assemblyPath,
+            out List<PaintedPartBridgeMarkResult> results,
+            out string? errorMessage)
+        {
+            assemblyPath = string.Empty;
+            results = new List<PaintedPartBridgeMarkResult>();
+            errorMessage = null;
+
+            if (!TryResolveTargetsByPartName(
+                    swApp,
+                    assemblyModel,
+                    partNameKeyword,
+                    onlySubAssemblies,
+                    out assemblyPath,
+                    out List<AssemblyPartFileInfo> targets,
+                    out errorMessage))
+            {
+                return false;
+            }
+
+            string normalizedColor = PaintedPartMarkHelper.NormalizePaintColorInput(paintColor);
+            if (normalizedColor.Length == 0)
+            {
+                errorMessage = "paintColor 不能为空（如 RAL7001灰色、7001、喷漆7001）";
+                return false;
+            }
+
+            foreach (AssemblyPartFileInfo target in targets)
+            {
+                string path = target.PartPath?.Trim() ?? string.Empty;
+                if (!TryMarkDocument(swApp, path, normalizedColor, out PaintedPartBridgeMarkResult row, out _))
+                {
+                    row.PartName = target.PartName ?? Path.GetFileNameWithoutExtension(path);
+                    row.DocumentPath = path;
+                    row.PartType = target.PartType ?? string.Empty;
+                    row.PaintColor = normalizedColor;
+                }
+
+                results.Add(row);
+            }
+
+            return true;
+        }
+
+        private static bool TryResolveTargetsByPartName(
+            SldWorks swApp,
+            ModelDoc2 assemblyModel,
+            string partNameKeyword,
+            bool onlySubAssemblies,
+            out string assemblyPath,
+            out List<AssemblyPartFileInfo> targets,
+            out string? errorMessage)
+        {
+            assemblyPath = string.Empty;
+            targets = new List<AssemblyPartFileInfo>();
+            errorMessage = null;
+
+            if (swApp == null)
+            {
+                errorMessage = "SolidWorks 未连接";
+                return false;
+            }
+
+            if (assemblyModel == null || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                errorMessage = "当前文档不是装配体";
+                return false;
+            }
+
+            string keyword = (partNameKeyword ?? string.Empty).Trim();
+            if (keyword.Length == 0)
+            {
+                errorMessage = "partName / keyword 不能为空";
+                return false;
+            }
+
+            assemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(assemblyPath))
+            {
+                errorMessage = "请先保存装配体文件";
+                return false;
+            }
+
+            if (onlySubAssemblies)
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string path in AssemblyComponentKeywordScope.CollectMatchingSubassemblyPaths(
+                             assemblyModel,
+                             keyword))
+                {
+                    if (!seen.Add(path))
+                    {
+                        continue;
+                    }
+
+                    string partName = Path.GetFileNameWithoutExtension(path);
+                    targets.Add(
+                        new AssemblyPartFileInfo
+                        {
+                            PartName = partName,
+                            PartType = "组合件",
+                            PartPath = path,
+                        });
+                }
+            }
+            else if (!AssemblyPartPathService.TryCollectFromAssembly(
+                         swApp,
+                         assemblyModel,
+                         keyword,
+                         out _,
+                         out targets,
+                         out string collectErr))
+            {
+                errorMessage = collectErr;
+                return false;
+            }
+
+            if (targets.Count == 0)
+            {
+                errorMessage = onlySubAssemblies
+                    ? $"装配体中未找到名称含「{keyword}」的子装配体"
+                    : $"装配体中未找到名称含「{keyword}」的零件/子装配体";
+                return false;
+            }
+
+            return true;
+        }
     }
 }

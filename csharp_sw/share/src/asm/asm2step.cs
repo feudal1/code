@@ -1,10 +1,40 @@
 namespace tools;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using System.Collections.Generic;
+using System.Linq;
 public class one2step
 {
     /// <summary>STEP AP214（见 swUserPreferenceIntegerValue_e.swStepAP）。</summary>
     private const int StepAp214 = 214;
+
+    private static readonly List<string> _lastExportedPaths = new List<string>();
+
+    /// <summary>最近一次 STEP 导出成功写出的完整路径（按导出顺序，去重）。</summary>
+    public static IReadOnlyList<string> LastExportedPaths => _lastExportedPaths;
+
+    public static void ClearLastExportedPaths() => _lastExportedPaths.Clear();
+
+    private static void RecordExportedStepPath(string outputPath)
+    {
+        if (string.IsNullOrWhiteSpace(outputPath))
+        {
+            return;
+        }
+
+        string p = outputPath.Trim();
+        if (!File.Exists(p))
+        {
+            return;
+        }
+
+        if (_lastExportedPaths.Any(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        _lastExportedPaths.Add(p);
+    }
 
     /// <summary>
     /// BOM「类别」为管件，或文件名含「方管」时，STEP 落在主装配体目录下「方管」子文件夹（见 <paramref name="squareTubeAssemblyParentDirectory"/>）；否则为零件目录下「{文件夹名}钣金」。
@@ -219,7 +249,13 @@ public class one2step
         bool configurationDataApplied = TryApplyStepExportConfigurationDataPreference(swApp, out bool previousExportConfigurationData);
         try
         {
-            return swModel.SaveAs3(outputPath, 0, 2);
+            int result = swModel.SaveAs3(outputPath, 0, 2);
+            if (File.Exists(outputPath))
+            {
+                RecordExportedStepPath(outputPath);
+            }
+
+            return result;
         }
         finally
         {
