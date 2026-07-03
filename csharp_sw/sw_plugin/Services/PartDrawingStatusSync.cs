@@ -63,6 +63,29 @@ namespace SolidWorksAddinStudy.Services
             }
         }
 
+        /// <summary>newdrw 完成后写入质检摘要；<paramref name="checkError"/> 为空则清空 CheckError。</summary>
+        public static void AfterDrawingCheckIssue(
+            string partFullPath,
+            string? checkError,
+            string? assemblyPathHint = null)
+        {
+            string path = (partFullPath ?? string.Empty).Trim();
+            if (path.Length == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                string asm = ResolveAssemblyPath(assemblyPathHint);
+                PartDrawingStatusPublisher.TryApplyCheckError(path, checkError, asm, out _, out _);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartDrawingStatusSync.AfterDrawingCheckIssue: {ex.Message}");
+            }
+        }
+
         private static string ResolveAssemblyPath(string? assemblyPathHint)
         {
             string hint = (assemblyPathHint ?? string.Empty).Trim();

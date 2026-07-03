@@ -122,6 +122,9 @@
     <None Update="all_space_a4.DRWDOT">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Update="all_space_a4.slddrt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="space.DRWDOT">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

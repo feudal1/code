@@ -16,9 +16,10 @@ namespace tools
         public static bool WarnIfFlatPatternViewBendAnnotationsShort(
             SldWorks swApp,
             ModelDoc2 partModel,
-            View flatPatternView)
+            View flatPatternView,
+            string? scopeBodyName = null)
         {
-            if (TryGetFlatPatternBendAnnotationShortageError(partModel, flatPatternView, out string message))
+            if (TryGetFlatPatternBendAnnotationShortageError(partModel, flatPatternView, out string message, scopeBodyName))
             {
                 ReportWarning(swApp, message);
                 return true;
@@ -51,7 +52,14 @@ namespace tools
 
             foreach (View view in CollectFlatPatternDrawingViews(drawingModel))
             {
-                if (TryGetFlatPatternBendAnnotationShortageError(partModel, view, partBendCount, out string message))
+                int expectedBendCount = ResolveExpectedBendCount(partModel, view);
+                if (expectedBendCount <= 0)
+                {
+                    continue;
+                }
+
+                if (TryGetFlatPatternBendAnnotationShortageError(
+                        partModel, view, expectedBendCount, null, out string message))
                 {
                     ReportWarning(swApp, message);
                 }
@@ -61,18 +69,93 @@ namespace tools
         public static bool TryGetFlatPatternBendAnnotationShortageError(
             ModelDoc2 partModel,
             View flatPatternView,
-            out string warningMessage)
+            out string warningMessage,
+            string? scopeBodyName = null)
         {
             warningMessage = string.Empty;
-            int partBendCount = checkk_factor.CountSheetMetalBends(partModel);
+            int partBendCount = ResolveExpectedBendCount(partModel, flatPatternView, scopeBodyName);
             return TryGetFlatPatternBendAnnotationShortageError(
-                partModel, flatPatternView, partBendCount, out warningMessage);
+                partModel, flatPatternView, partBendCount, scopeBodyName, out warningMessage);
+        }
+
+        static int ResolveExpectedBendCount(
+            ModelDoc2 partModel,
+            View flatPatternView,
+            string? scopeBodyName = null)
+        {
+            if (!string.IsNullOrWhiteSpace(scopeBodyName))
+            {
+                string bodyName = scopeBodyName.Trim();
+                int bodyBendCount = checkk_factor.CountSheetMetalBendsForBody(partModel, bodyName);
+                Console.WriteLine(
+                    $"[flat_pattern_bend_count] 视图「{flatPatternView?.Name}」实体「{bodyName}」，"
+                    + $"期望折弯数 {bodyBendCount}（非整件 {checkk_factor.CountSheetMetalBends(partModel)}）");
+                return bodyBendCount;
+            }
+
+            if (TryGetSingleScopedBodyName(flatPatternView, out string bodyNameFromView))
+            {
+                int bodyBendCount = checkk_factor.CountSheetMetalBendsForBody(partModel, bodyNameFromView);
+                Console.WriteLine(
+                    $"[flat_pattern_bend_count] 视图「{flatPatternView.Name}」限定实体「{bodyNameFromView}」，"
+                    + $"期望折弯数 {bodyBendCount}（非整件 {checkk_factor.CountSheetMetalBends(partModel)}）");
+                return bodyBendCount;
+            }
+
+            if (flatPatternView != null
+                && TryIsFlatPatternDrawingView(flatPatternView)
+                && multi_body_sheet_metal_state.TryGetBodyNameForFlatPatternConfiguration(
+                    partModel, flatPatternView.ReferencedConfiguration, out string bodyFromConfig))
+            {
+                int bodyBendCount = checkk_factor.CountSheetMetalBendsForBody(partModel, bodyFromConfig);
+                Console.WriteLine(
+                    $"[flat_pattern_bend_count] 视图「{flatPatternView.Name}」配置「{flatPatternView.ReferencedConfiguration}」"
+                    + $"→ 实体「{bodyFromConfig}」，期望折弯数 {bodyBendCount}"
+                    + $"（非整件 {checkk_factor.CountSheetMetalBends(partModel)}）");
+                return bodyBendCount;
+            }
+
+            int solidBodyCount = multi_body_drawing_views.EnumSolidBodies(partModel).Count;
+            if (solidBodyCount > 1)
+            {
+                Console.WriteLine(
+                    $"[flat_pattern_bend_count] 视图「{flatPatternView?.Name}」多实体零件（{solidBodyCount} 个）"
+                    + "且无法解析限定实体，跳过整件折弯数比较");
+                return 0;
+            }
+
+            return checkk_factor.CountSheetMetalBends(partModel);
+        }
+
+        static bool TryGetSingleScopedBodyName(View view, out string bodyName)
+        {
+            bodyName = string.Empty;
+            try
+            {
+                if (view.GetBodiesCount() != 1)
+                {
+                    return false;
+                }
+
+                if (view.Bodies is object[] arr && arr.Length == 1 && arr[0] is Body2 body)
+                {
+                    bodyName = body.Name?.Trim() ?? string.Empty;
+                    return !string.IsNullOrWhiteSpace(bodyName);
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return false;
         }
 
         static bool TryGetFlatPatternBendAnnotationShortageError(
             ModelDoc2 partModel,
             View flatPatternView,
             int partBendCount,
+            string? scopeBodyName,
             out string warningMessage)
         {
             warningMessage = string.Empty;
@@ -87,17 +170,39 @@ namespace tools
             }
 
             int viewBendCount = CountBendCalloutAnnotations(flatPatternView);
+            string scopedBodyLabel = string.Empty;
+            if (!string.IsNullOrWhiteSpace(scopeBodyName))
+            {
+                scopedBodyLabel = scopeBodyName.Trim();
+            }
+            else if (TryGetSingleScopedBodyName(flatPatternView, out string fromView))
+            {
+                scopedBodyLabel = fromView;
+            }
+            else if (multi_body_sheet_metal_state.TryGetBodyNameForFlatPatternConfiguration(
+                         partModel, flatPatternView.ReferencedConfiguration, out string fromConfig))
+            {
+                scopedBodyLabel = fromConfig;
+            }
+
+            bool hasScopedBody = !string.IsNullOrWhiteSpace(scopedBodyLabel);
             if (viewBendCount >= partBendCount)
             {
+                string scopeNote = hasScopedBody
+                    ? $"实体「{scopedBodyLabel}」"
+                    : "零件";
                 Console.WriteLine(
-                    $"[flat_pattern_bend_count] 视图「{flatPatternView.Name}」折弯标注 {viewBendCount} ≥ 零件折弯 {partBendCount}（通过）");
+                    $"[flat_pattern_bend_count] 视图「{flatPatternView.Name}」折弯标注 {viewBendCount} ≥ {scopeNote}折弯 {partBendCount}（通过）");
                 return false;
             }
 
             string partDisplayName = GetPartDisplayName(partModel);
+            string bendCountLabel = hasScopedBody
+                ? $"实体「{scopedBodyLabel}」折弯数 {partBendCount}"
+                : $"零件折弯数 {partBendCount}";
             warningMessage =
                 $"零件「{partDisplayName}」平板型式视图「{flatPatternView.Name}」折弯标注 {viewBendCount} 条"
-                + $"（上/下 + 角度），少于零件折弯数 {partBendCount} 个。\n"
+                + $"（上/下 + 角度），少于{bendCountLabel} 个。\n"
                 + "可能展开视图未完全展开，请检查零件平板型式后再继续出图。";
             Console.WriteLine($"[flat_pattern_bend_count] {warningMessage.Replace("\n", " | ")}");
             return true;

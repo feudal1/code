@@ -11,6 +11,14 @@ namespace tools
         /// <summary>平板型式标注流程中打印各配置实体 GetBodyBox，便于确认是否为展开几何。</summary>
         public static bool LogConfigurationBodyBoxesForThreadHoleDim = false;
 
+        [ThreadStatic]
+        static string? s_flatPatternScopeBodyName;
+
+        internal static void SetFlatPatternScopeBodyName(string? bodyName)
+            => s_flatPatternScopeBodyName = string.IsNullOrWhiteSpace(bodyName) ? null : bodyName.Trim();
+
+        internal static string? GetFlatPatternScopeBodyName() => s_flatPatternScopeBodyName;
+
         static string ResolveHoleSheetMarkerConfiguration(
             ModelDoc2 partModel,
             View view,
@@ -212,6 +220,21 @@ namespace tools
             if (allFlat.Count <= 1)
                 return allFlat;
 
+            string? scopeName = GetFlatPatternScopeBodyName();
+            if (!string.IsNullOrWhiteSpace(scopeName))
+            {
+                var scoped = FilterFlatPatternBodiesByName(allFlat, scopeName);
+                if (scoped.Count > 0)
+                {
+                    Console.WriteLine(
+                        $"[threadhol_dim] 多实体 scope「{scopeName}」FlatPattern 实体 {scoped.Count} 个");
+                    return scoped;
+                }
+
+                Console.WriteLine(
+                    $"[threadhol_dim] scope「{scopeName}」未匹配 FlatPattern 实体，回退视图过滤");
+            }
+
             var visibleBodies = CollectVisibleSolidBodiesInView(view, restrictComp);
             if (visibleBodies.Count == 0)
             {
@@ -252,6 +275,63 @@ namespace tools
             }
 
             return filtered;
+        }
+
+        static List<Body2> FilterFlatPatternBodiesByName(IReadOnlyList<Body2> flatBodies, string bodyName)
+        {
+            var matched = new List<Body2>();
+            string target = bodyName.Trim();
+            foreach (Body2 body in flatBodies)
+            {
+                string name = GetBodyDisplayName(body);
+                if (string.Equals(name, target, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched.Add(body);
+                }
+            }
+
+            if (matched.Count > 0)
+            {
+                return matched;
+            }
+
+            string? fpFeatName = multi_body_sheet_metal_state.GetFlatPatternFeatureNameForBody(target);
+            if (string.IsNullOrWhiteSpace(fpFeatName))
+            {
+                return matched;
+            }
+
+            foreach (Body2 body in flatBodies)
+            {
+                if (BodyLastFeatureNameMatches(body, fpFeatName))
+                {
+                    matched.Add(body);
+                }
+            }
+
+            return matched;
+        }
+
+        static bool BodyLastFeatureNameMatches(Body2 body, string flatPatternFeatureName)
+        {
+            try
+            {
+                if (body.GetFeatures() is not object[] features || features.Length == 0)
+                {
+                    return false;
+                }
+
+                if (features[features.Length - 1] is not Feature last)
+                {
+                    return false;
+                }
+
+                return string.Equals(last.Name, flatPatternFeatureName, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         static bool TryGetViewSheetOutline(
@@ -580,8 +660,28 @@ namespace tools
             return false;
         }
 
-        static int TryEnsureFlatPatternFeaturesUnsuppressed(ModelDoc2 partModel)
+        static int TryEnsureFlatPatternFeaturesUnsuppressed(ModelDoc2 partModel, string? scopeBodyName = null)
         {
+            scopeBodyName ??= GetFlatPatternScopeBodyName();
+            if (!string.IsNullOrWhiteSpace(scopeBodyName))
+            {
+                bool ok = multi_body_sheet_metal_state.TryActivateBodyFlatPatternConfiguration(
+                    null, partModel, scopeBodyName, out _);
+                if (ok)
+                {
+                    try
+                    {
+                        partModel.EditRebuild3();
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
+                }
+
+                return ok ? 1 : 0;
+            }
+
             int n = 0;
             Feature? feat = (Feature?)partModel.FirstFeature();
             while (feat != null)

@@ -130,8 +130,8 @@ namespace tools
                 return false;
             }
 
-            plan.ScaleDenominator = targetDenom;
-            plan.RequiresScaleChange = Math.Abs(targetDenom - currentDenom) > Epsilon;
+            plan.ScaleDenominator = SnapScaleDenominator(targetDenom);
+            plan.RequiresScaleChange = RequiresMeaningfulScaleChange(currentDenom, plan.ScaleDenominator);
             plan.ModeDescription = DescribeMode(mode);
 
             if (!TryComputeSlotPlacements(layoutEntries, out Dictionary<ViewLayoutSlot, ViewSlotPlacement> placements, out reason))
@@ -150,6 +150,313 @@ namespace tools
                 + $"，{plan.Placements.Count} 个插入点已就绪。");
             return true;
         }
+
+        /// <summary>
+        /// 多实体「每实体一视图」：统一图纸比例，按网格落位（左对齐，避让保留区，不重叠）。
+        /// </summary>
+        public static bool TryLayoutIndependentViewGrid(
+            ModelDoc2 drawingModel,
+            DrawingDoc drawingDoc,
+            IReadOnlyList<View> views,
+            out string? reason)
+        {
+            reason = null;
+            if (drawingModel == null || drawingDoc == null || views == null || views.Count == 0)
+            {
+                reason = "参数无效。";
+                return false;
+            }
+
+            DrwViewLayoutConfig config = LoadConfig();
+            if (!TryGetSheetBounds(drawingDoc, config, out SheetBounds sheet))
+            {
+                reason = "无法读取图纸尺寸。";
+                return false;
+            }
+
+            double gapM = config.MinGapMm * Mm;
+            RectM usable = sheet.Usable;
+
+            if (!TryGetSheetScaleDenominator(drawingDoc, out double currentDenom))
+            {
+                currentDenom = ScaleDecimalToDenominator(views[0].ScaleDecimal);
+            }
+
+            var entries = new List<LayoutEntry>(views.Count);
+            foreach (View view in views)
+            {
+                if (!TryGetViewRect(view, out RectM rect))
+                {
+                    reason = $"视图 {view.Name} 无法读取外框。";
+                    return false;
+                }
+
+                entries.Add(new LayoutEntry(view, ViewLayoutSlot.BottomLeft, rect));
+            }
+
+            if (!TryPickMaximumFitForIndependentGrid(
+                    entries,
+                    config,
+                    gapM,
+                    usable,
+                    sheet,
+                    currentDenom,
+                    drawingDoc,
+                    drawingModel,
+                    views,
+                    out double targetDenom,
+                    out reason))
+            {
+                return false;
+            }
+
+            IReadOnlyList<RectM> reserved = BuildReservedZones(sheet, config, targetDenom);
+            if (!TryPlaceIndependentViewGrid(entries, gapM, usable, sheet, config, reserved))
+            {
+                reason = "多实体网格落位失败。";
+                return false;
+            }
+
+            if (!ApplyPlannedPositions(entries, drawingModel, out reason))
+            {
+                return false;
+            }
+
+            drawingModel.EditRebuild3();
+            Console.WriteLine(
+                $"[drw_layout] 多实体独立视图：{views.Count} 个，比例 {FormatScaleRatioLabel(targetDenom)}，已网格落位。");
+            return true;
+        }
+
+        static bool TryPickMaximumFitForIndependentGrid(
+            List<LayoutEntry> layoutEntries,
+            DrwViewLayoutConfig config,
+            double gapM,
+            RectM usable,
+            SheetBounds sheet,
+            double currentDenom,
+            DrawingDoc drawingDoc,
+            ModelDoc2 drawingModel,
+            IReadOnlyList<View> views,
+            out double bestDenom,
+            out string? reason)
+        {
+            bestDenom = currentDenom;
+            reason = null;
+
+            MeasureIndependentGridEnvelope(layoutEntries, gapM, out double gridW0, out double gridH0);
+            IReadOnlyList<RectM> reservedForEstimate = BuildReservedZones(sheet, config, currentDenom);
+            double edgeGapM = GetHorizontalEdgeGapM(config);
+            double rowBottomMin = GetGridBottomBaseY(usable, reservedForEstimate, usable.XMin + edgeGapM, usable.XMax - edgeGapM, gapM);
+            double availH = Math.Max(gapM, usable.YMax - edgeGapM - rowBottomMin);
+            double availW = Math.Max(gapM, usable.XMax - usable.XMin - 2 * edgeGapM);
+            double estimate = currentDenom * Math.Max(gridW0 / availW, gridH0 / availH);
+            estimate = Math.Max(0.2, estimate * 1.02);
+
+            double lo = 0.2;
+            double hi = Math.Max(estimate, currentDenom);
+            if (!TryTrialIndependentGridLayout(layoutEntries, currentDenom, hi, sheet, config, gapM, usable))
+            {
+                foreach (double denom in config.ScaleLadderDenominators.OrderBy(d => d).Where(d => d >= hi))
+                {
+                    if (TryTrialIndependentGridLayout(layoutEntries, currentDenom, denom, sheet, config, gapM, usable))
+                    {
+                        hi = denom;
+                        break;
+                    }
+                }
+
+                if (!TryTrialIndependentGridLayout(layoutEntries, currentDenom, hi, sheet, config, gapM, usable))
+                {
+                    reason = "[drw_layout] 多实体网格：所有 scaleLadderDenominators 均无法落位。";
+                    return false;
+                }
+            }
+
+            if (TryTrialIndependentGridLayout(layoutEntries, currentDenom, lo, sheet, config, gapM, usable))
+            {
+                bestDenom = lo;
+                return true;
+            }
+
+            bestDenom = hi;
+            for (int i = 0; i < 24 && hi - lo > 0.25; i++)
+            {
+                double mid = (lo + hi) * 0.5;
+                if (TryTrialIndependentGridLayout(layoutEntries, currentDenom, mid, sheet, config, gapM, usable))
+                {
+                    bestDenom = mid;
+                    hi = mid;
+                }
+                else
+                {
+                    lo = mid;
+                }
+            }
+
+            bestDenom = SnapScaleDenominator(bestDenom);
+            if (!RequiresMeaningfulScaleChange(currentDenom, bestDenom))
+            {
+                return true;
+            }
+
+            if (!ApplySheetScale(drawingDoc, drawingModel, views.ToList(), bestDenom))
+            {
+                reason = "设置图纸比例失败。";
+                return false;
+            }
+
+            if (!TryRebuildIndependentEntries(views, layoutEntries, out reason))
+            {
+                return false;
+            }
+
+            Console.WriteLine(
+                $"[drw_layout] 多实体比例：{FormatScaleRatioLabel(currentDenom)} → {FormatScaleRatioLabel(bestDenom)}");
+            return true;
+        }
+
+        static bool TryRebuildIndependentEntries(
+            IReadOnlyList<View> views,
+            List<LayoutEntry> layoutEntries,
+            out string? reason)
+        {
+            reason = null;
+            layoutEntries.Clear();
+            foreach (View view in views)
+            {
+                if (!TryGetViewRect(view, out RectM rect))
+                {
+                    reason = $"缩放后无法读取视图 {view.Name} 外框。";
+                    layoutEntries.Clear();
+                    return false;
+                }
+
+                layoutEntries.Add(new LayoutEntry(view, ViewLayoutSlot.BottomLeft, rect));
+            }
+
+            return true;
+        }
+
+        static bool TryTrialIndependentGridLayout(
+            IReadOnlyList<LayoutEntry> layoutEntries,
+            double currentDenom,
+            double trialDenom,
+            SheetBounds sheet,
+            DrwViewLayoutConfig config,
+            double gapM,
+            RectM usable)
+        {
+            IReadOnlyList<RectM> reserved = BuildReservedZones(sheet, config, trialDenom);
+            List<LayoutEntry> trial = BuildTrialLayoutEntries(layoutEntries, currentDenom, trialDenom);
+            return TryPlaceIndependentViewGrid(trial, gapM, usable, sheet, config, reserved)
+                   && ValidateLayoutEntriesNoOverlap(trial, gapM, usable, sheet, reserved, out _);
+        }
+
+        static void MeasureIndependentGridEnvelope(
+            IReadOnlyList<LayoutEntry> entries,
+            double gapM,
+            out double gridW,
+            out double gridH)
+        {
+            int n = entries.Count;
+            int cols = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(n)));
+            int rows = (int)Math.Ceiling(n / (double)cols);
+            var colWidths = new double[cols];
+            var rowHeights = new double[rows];
+
+            for (int i = 0; i < n; i++)
+            {
+                int col = i % cols;
+                int row = i / cols;
+                colWidths[col] = Math.Max(colWidths[col], entries[i].Rect.Width);
+                rowHeights[row] = Math.Max(rowHeights[row], entries[i].Rect.Height);
+            }
+
+            gridW = colWidths.Sum() + gapM * Math.Max(0, cols - 1);
+            gridH = rowHeights.Sum() + gapM * Math.Max(0, rows - 1);
+        }
+
+        static bool TryPlaceIndependentViewGrid(
+            List<LayoutEntry> entries,
+            double gapM,
+            RectM usable,
+            SheetBounds sheet,
+            DrwViewLayoutConfig config,
+            IReadOnlyList<RectM> reserved)
+        {
+            int n = entries.Count;
+            if (n == 0)
+            {
+                return false;
+            }
+
+            int cols = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(n)));
+            int rows = (int)Math.Ceiling(n / (double)cols);
+            var colWidths = new double[cols];
+            var rowHeights = new double[rows];
+
+            for (int i = 0; i < n; i++)
+            {
+                int col = i % cols;
+                int row = i / cols;
+                colWidths[col] = Math.Max(colWidths[col], entries[i].Rect.Width);
+                rowHeights[row] = Math.Max(rowHeights[row], entries[i].Rect.Height);
+            }
+
+            double gridW = colWidths.Sum() + gapM * Math.Max(0, cols - 1);
+            double gridH = rowHeights.Sum() + gapM * Math.Max(0, rows - 1);
+            double edgeGapM = GetHorizontalEdgeGapM(config);
+            double blockLeft = usable.XMin + edgeGapM;
+            double gridXMax = blockLeft + gridW;
+            double rowBottomMin = GetGridBottomBaseY(usable, reserved, blockLeft, gridXMax, gapM);
+            double rowBottomMax = usable.YMax - edgeGapM - gridH;
+            double rowBottom = rowBottomMax >= rowBottomMin - Epsilon
+                ? rowBottomMin + Math.Max(0, (rowBottomMax - rowBottomMin) * 0.5)
+                : rowBottomMin;
+
+            for (int col = 0; col < cols; col++)
+            {
+                double colLeft = blockLeft;
+                for (int c = 0; c < col; c++)
+                {
+                    colLeft += colWidths[c] + gapM;
+                }
+
+                double cursorY = rowBottom;
+                for (int row = 0; row < rows; row++)
+                {
+                    int idx = row * cols + col;
+                    if (idx >= n)
+                    {
+                        break;
+                    }
+
+                    LayoutEntry entry = entries[idx];
+                    double cx = colLeft + colWidths[col] * 0.5;
+                    double cy = cursorY + rowHeights[row] * 0.5;
+                    MoveEntryCenterTo(entry, cx, cy);
+                    cursorY += rowHeights[row] + gapM;
+                }
+            }
+
+            _ = sheet;
+            return true;
+        }
+
+        static bool RequiresMeaningfulScaleChange(double currentDenom, double targetDenom)
+        {
+            if (Math.Abs(targetDenom - currentDenom) <= Epsilon)
+            {
+                return false;
+            }
+
+            double relative = Math.Abs(targetDenom - currentDenom) / Math.Max(currentDenom, 0.01);
+            return relative > 0.008;
+        }
+
+        static double SnapScaleDenominator(double denom)
+            => Math.Round(denom, 2, MidpointRounding.AwayFromZero);
 
         /// <summary>将计划中的比例写入图纸属性，并令全部视图 UseSheetScale=true。</summary>
         public static bool TryApplyCreationPlanScale(
@@ -221,7 +528,7 @@ namespace tools
                 return false;
             }
 
-            if (IsSheetMetalFourViewLayout(layoutEntries))
+            if (UsesConstrainedGrid2x2Layout(layoutEntries))
             {
                 if (!TryGetSheetScaleDenominator(drawingDoc, out double currentDenom))
                 {
@@ -229,6 +536,14 @@ namespace tools
                 }
 
                 IReadOnlyList<RectM> reserved = BuildReservedZones(sheet, config, currentDenom);
+
+                if (ValidateLayoutEntriesNoOverlap(layoutEntries, gapM, usable, sheet, reserved, out _))
+                {
+                    Console.WriteLine("[drw_layout] 最终布局：创建计划落位已满足约束，跳过二次移动。");
+                    LogLayoutEntriesDetail("最终布局校验", layoutEntries, usable, config.MinGapMm, null);
+                    return true;
+                }
+
                 bool placed = TryApplyFinalSheetMetalLayout(
                     items,
                     layoutEntries,
@@ -242,13 +557,22 @@ namespace tools
 
                 if (!placed)
                 {
-                    Console.WriteLine($"[drw_layout] 最终布局失败：{reason}，回退左三右平板/统一网格。");
+                    Console.WriteLine($"[drw_layout] 最终布局失败：{reason}，保留创建计划落位。");
+                    TryRebuildLayoutEntries(items, layoutEntries, out _);
+                    LogLayoutEntriesDetail("最终布局校验", layoutEntries, usable, config.MinGapMm, null);
+                    ValidateLayout(
+                        items.Select(i => i.view).ToList(),
+                        gapM,
+                        usable,
+                        reserved,
+                        requireUsableContainment: false,
+                        out _,
+                        out _);
+                    return false;
                 }
-                else
-                {
-                    Console.WriteLine(
-                        $"[drw_layout] 最终布局：2×2 约束网格，比例 {FormatScaleRatioLabel(currentDenom)}。");
-                }
+
+                Console.WriteLine(
+                    $"[drw_layout] 最终布局：2×2 约束网格，比例 {FormatScaleRatioLabel(currentDenom)}。");
 
                 if (!ApplyPlannedPositions(layoutEntries, drawingModel, out reason))
                 {
@@ -610,7 +934,7 @@ namespace tools
             Console.WriteLine($"[drw_layout] 当前图纸比例 {FormatScaleRatioLabel(currentDenom)}，开始固定锚点比例试算…");
             LogLayoutEntriesDetail("探测外框（落位前）", layoutEntries, usable, config.MinGapMm, currentDenom);
 
-            if (IsSheetMetalFourViewLayout(layoutEntries))
+            if (UsesConstrainedGrid2x2Layout(layoutEntries))
             {
                 mode = LayoutMode.ConstrainedGrid;
                 if (!TryPickScaleForConstrainedGridLayout(
@@ -621,6 +945,7 @@ namespace tools
                         usable,
                         sheet,
                         currentDenom,
+                        IsSheetMetalFourViewLayout(layoutEntries),
                         applyScale,
                         drawingDoc,
                         drawingModel,
@@ -961,6 +1286,11 @@ namespace tools
                && FindSlot(entries, ViewLayoutSlot.TopLeft) != null
                && FindSlot(entries, ViewLayoutSlot.TopRight) != null;
 
+        /// <summary>四视图钣金，或三视图展开约束（view2↔Y / view3↔X）——均走 2×2 约束网格布局。</summary>
+        static bool UsesConstrainedGrid2x2Layout(IReadOnlyList<LayoutEntry> entries)
+            => IsSheetMetalFourViewLayout(entries)
+               || entries.Any(e => e.Constraint != ViewMoveConstraint.None);
+
         static void ClearAllConstraints(List<LayoutEntry> entries)
         {
             foreach (LayoutEntry entry in entries)
@@ -1177,7 +1507,7 @@ namespace tools
             bool silent,
             out string? reason)
         {
-            if (IsSheetMetalFourViewLayout(entries))
+            if (UsesConstrainedGrid2x2Layout(entries))
             {
                 return TryLayoutConstrainedGrid2x2(entries, gapM, usable, sheet, config, reserved, silent, out reason);
             }
@@ -1198,6 +1528,7 @@ namespace tools
             RectM usable,
             SheetBounds sheet,
             double currentDenom,
+            bool sheetMetalFourView,
             bool applyScale,
             DrawingDoc drawingDoc,
             ModelDoc2 drawingModel,
@@ -1214,7 +1545,7 @@ namespace tools
                     usable,
                     sheet,
                     currentDenom,
-                    sheetMetalFourView: true,
+                    sheetMetalFourView,
                     out double bestDenom,
                     out bool useLeftStack,
                     out string? pickReason))
@@ -1404,7 +1735,86 @@ namespace tools
         }
 
         /// <summary>
-        /// 2×2 约束网格：主视图左下，展开1右下，展开2左上；平板型式占右侧整列（与 L 同高区垂直居中，尽量贴右）。
+        /// 三视图 L 形（无平板）：按 drw_view_layout.json slotAnchorsMm 落位，避免小零件居中后左右留白过大。
+        /// </summary>
+        static bool TryLayoutConstrainedLGridAtSlotAnchors(
+            LayoutEntry main,
+            LayoutEntry? unfold1,
+            LayoutEntry? unfold2,
+            double gapM,
+            RectM usable,
+            SheetBounds sheet,
+            DrwViewLayoutConfig config,
+            IReadOnlyList<RectM> reserved,
+            bool silent,
+            out string? reason)
+        {
+            reason = null;
+            if (!TryGetSlotAnchorCenterM(config, ViewLayoutSlot.BottomLeft, out double mainCx, out double mainCy))
+            {
+                reason = "主视图锚点未配置。";
+                return false;
+            }
+
+            MoveEntryCenterTo(main, mainCx, mainCy);
+
+            if (unfold1 != null)
+            {
+                double cx = main.Rect.XMax + gapM + unfold1.Rect.Width * 0.5;
+                if (TryGetSlotAnchorCenterM(config, ViewLayoutSlot.BottomRight, out double anchorCx, out _))
+                {
+                    cx = anchorCx;
+                }
+
+                MoveEntryCenterTo(unfold1, cx, main.Rect.CenterY);
+            }
+
+            if (unfold2 != null)
+            {
+                double cy = main.Rect.YMax + gapM + unfold2.Rect.Height * 0.5;
+                if (TryGetSlotAnchorCenterM(config, ViewLayoutSlot.TopLeft, out _, out double anchorCy))
+                {
+                    cy = anchorCy;
+                }
+
+                MoveEntryCenterTo(unfold2, main.Rect.CenterX, cy);
+            }
+
+            var entries = new List<LayoutEntry> { main };
+            if (unfold1 != null)
+            {
+                entries.Add(unfold1);
+            }
+
+            if (unfold2 != null)
+            {
+                entries.Add(unfold2);
+            }
+
+            if (!ValidateLayoutEntriesNoOverlap(entries, gapM, usable, sheet, reserved, out reason))
+            {
+                return false;
+            }
+
+            if (!silent)
+            {
+                Console.WriteLine(
+                    $"[drw_layout] 约束 L 形网格（锚点落位）：主视图≈({main.Rect.CenterX / Mm:F0},{main.Rect.CenterY / Mm:F0}) mm"
+                    + (unfold1 != null
+                        ? $"，展开1≈({unfold1.Rect.CenterX / Mm:F0},{unfold1.Rect.CenterY / Mm:F0}) mm"
+                        : string.Empty)
+                    + (unfold2 != null
+                        ? $"，展开2≈({unfold2.Rect.CenterX / Mm:F0},{unfold2.Rect.CenterY / Mm:F0}) mm"
+                        : string.Empty)
+                    + "。");
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// 2×2 约束网格：主视图左下，展开1右下，展开2左上；平板型式占右侧整列（与 L 同高区垂直居中）。
+        /// 水平方向按 L+平板总宽居中，避免窄零件左右贴边时在中间留下过大空隙。
         /// </summary>
         static bool TryLayoutConstrainedGrid2x2(
             List<LayoutEntry> entries,
@@ -1430,6 +1840,22 @@ namespace tools
             LayoutEntry? unfold2 = FindSlot(entries, ViewLayoutSlot.TopLeft);
             LayoutEntry? flat = FindSlot(entries, ViewLayoutSlot.TopRight);
 
+            if (flat == null
+                && TryLayoutConstrainedLGridAtSlotAnchors(
+                    main,
+                    unfold1,
+                    unfold2,
+                    gapM,
+                    usable,
+                    sheet,
+                    config,
+                    reserved,
+                    silent,
+                    out reason))
+            {
+                return true;
+            }
+
             double leftColW = Math.Max(main.Rect.Width, unfold2?.Rect.Width ?? 0);
             double lShapeW = leftColW + (unfold1 != null ? gapM + unfold1.Rect.Width : 0);
             double lLeftStackH = main.Rect.Height + (unfold2 != null ? gapM + unfold2.Rect.Height : 0);
@@ -1437,16 +1863,17 @@ namespace tools
             double envelopeH = flat != null ? Math.Max(lShapeH, flat.Rect.Height) : lShapeH;
             double flatW = flat?.Rect.Width ?? 0;
 
-            // 左列（主视图+展开2）贴可绘区左界；平板右缘贴图幅右 minGap；仅展开1右移填满 L—平板间隙
-            double blockLeft = usable.XMin;
-            double flatCxMax = flat != null
-                ? sheet.SheetWidth - gapM - flat.Rect.Width * 0.5
-                : 0;
+            double edgeGapM = GetHorizontalEdgeGapM(config);
+            double totalW = flat != null ? lShapeW + gapM + flatW : lShapeW;
+            double blockLeft = ComputeCenteredBlockLeft(totalW, edgeGapM, usable, sheet, config, reserved);
             double gridXMin = blockLeft;
-            double gridXMax = flat != null
-                ? sheet.SheetWidth - gapM
-                : blockLeft + lShapeW;
-            double rowBottom = ComputeCenteredRowBottom(envelopeH, gapM, usable, sheet, reserved, gridXMin, gridXMax);
+            double gridXMax = blockLeft + totalW;
+            double rowBottomMin = GetGridBottomBaseY(usable, reserved, gridXMin, gridXMax, gapM);
+            double rowBottomMax = usable.YMax - gapM - envelopeH;
+            double rowBottom = rowBottomMax >= rowBottomMin - Epsilon
+                ? ComputeCenteredRowBottom(envelopeH, gapM, usable, sheet, reserved, gridXMin, gridXMax)
+                : rowBottomMin;
+            rowBottom = Math.Max(rowBottomMin, Math.Min(rowBottomMax, rowBottom));
 
             double lOffsetY = (envelopeH - lShapeH) * 0.5;
             double lBottom = rowBottom + lOffsetY;
@@ -1464,7 +1891,7 @@ namespace tools
 
             if (flat != null)
             {
-                double flatCx = flatCxMax;
+                double flatCx = blockLeft + lShapeW + gapM + flat.Rect.Width * 0.5;
                 double flatCy = rowBottom + envelopeH * 0.5;
                 double bandBottom = GetColumnStackBottom(
                     usable,
@@ -1480,21 +1907,17 @@ namespace tools
 
             if (unfold1 != null)
             {
-                double cxMin = main.Rect.XMax + gapM + unfold1.Rect.Width * 0.5;
-                double cxMax = flat != null
-                    ? flat.Rect.XMin - gapM - unfold1.Rect.Width * 0.5
-                    : cxMin;
-                if (flat != null && cxMax < cxMin - Epsilon)
+                double cx = blockLeft + leftColW + gapM + unfold1.Rect.Width * 0.5;
+                if (flat != null)
                 {
-                    reason = "展开1 与平板之间宽度不足（请缩小比例）。";
-                    return false;
+                    double cxMax = flat.Rect.XMin - gapM - unfold1.Rect.Width * 0.5;
+                    if (cxMax < cx - Epsilon)
+                    {
+                        reason = "展开1 与平板之间宽度不足（请缩小比例）。";
+                        return false;
+                    }
                 }
 
-                double maxInnerGapM = Math.Max(gapM, config.MaxGridGapMm * Mm);
-                double cxTarget = main.Rect.XMax + maxInnerGapM + unfold1.Rect.Width * 0.5;
-                double cx = cxMax >= cxMin - Epsilon
-                    ? Math.Max(cxMin, Math.Min(cxTarget, cxMax))
-                    : cxMin;
                 MoveEntryCenterTo(unfold1, cx, mainCy);
             }
 
@@ -1522,10 +1945,13 @@ namespace tools
                     ? (flat.Rect.XMin - lShapeRight) / Mm
                     : 0;
                 double flatRightMm = flat != null ? flat.Rect.XMax / Mm : 0;
+                double blockLeftMm = blockLeft / Mm;
+                double totalWMm = totalW / Mm;
                 Console.WriteLine(
-                    $"[drw_layout] 2×2 约束网格（L+右平板）：主视图≈({main.Rect.CenterX / Mm:F0},{main.Rect.CenterY / Mm:F0}) mm"
+                    $"[drw_layout] 2×2 约束网格（L+右平板，整块居中）：主视图≈({main.Rect.CenterX / Mm:F0},{main.Rect.CenterY / Mm:F0}) mm"
                     + flatPos
-                    + $"；图幅宽≈{sheet.SheetWidth / Mm:F0} mm，图框左≈{frameLeftMm:F1} mm，L内列≈{innerColGapMm:F1} mm，"
+                    + $"；图幅宽≈{sheet.SheetWidth / Mm:F0} mm，块左≈{blockLeftMm:F1} mm，总宽≈{totalWMm:F1} mm，"
+                    + $"图框左≈{frameLeftMm:F1} mm，L内列≈{innerColGapMm:F1} mm，"
                     + $"L—平板≈{lFlatGapMm:F1} mm，平板右缘≈{flatRightMm:F1} mm，图框右≈{frameRightMm:F1} mm。");
             }
 
@@ -2306,20 +2732,10 @@ namespace tools
                 return true;
             }
 
-            if (!TryRebuildLayoutEntries(items, layoutEntries, out reason))
-            {
-                return false;
-            }
-
-            ClearAllConstraints(layoutEntries);
-            TryUniformGridLayout(layoutEntries, gapM, config.MaxGridGapMm, usable, sheet, config, reserved, silent);
-            if (!ValidateLayoutEntriesNoOverlap(layoutEntries, gapM, usable, sheet, reserved, out reason))
-            {
-                return false;
-            }
-
-            reason = null;
-            return true;
+            // 约束网格失败时恢复当前实际外框，不回退统一网格（子视图投影会被拉乱导致重叠/出框）
+            TryRebuildLayoutEntries(items, layoutEntries, out _);
+            reason ??= "2×2 约束网格最终布局失败。";
+            return false;
         }
 
         static bool TryRebuildLayoutEntries(

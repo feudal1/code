@@ -84,7 +84,11 @@ namespace tools
         /// <summary>
         /// 在指定工程图视图上标注螺纹/孔直径（无需预先选中视图）。零件图平板展开视图等自动化出图场景使用。
         /// </summary>
-        public static void DimensionThreadHolesForDrawingView(ISldWorks swApp, View view, Component2? restrictComp = null)
+        public static void DimensionThreadHolesForDrawingView(
+            ISldWorks swApp,
+            View view,
+            Component2? restrictComp = null,
+            string? scopeBodyName = null)
         {
             if (view == null)
             {
@@ -106,7 +110,29 @@ namespace tools
                 return;
             }
 
-            DimensionThreadHolesCore(swApp, swModel, view, partDoc, restrictComp);
+            SetFlatPatternScopeBodyName(scopeBodyName);
+            string? scopeForRestore = string.IsNullOrWhiteSpace(scopeBodyName) ? null : scopeBodyName.Trim();
+            try
+            {
+                DimensionThreadHolesCore(swApp, swModel, view, partDoc, restrictComp);
+            }
+            finally
+            {
+                if (!string.IsNullOrWhiteSpace(scopeForRestore))
+                {
+                    multi_body_sheet_metal_state.PreparePartForBodyDrawing((ModelDoc2)partDoc, scopeForRestore);
+                    try
+                    {
+                        swModel.EditRebuild3();
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
+                }
+
+                SetFlatPatternScopeBodyName(null);
+            }
         }
 
         /// <summary>

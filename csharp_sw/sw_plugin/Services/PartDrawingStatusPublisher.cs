@@ -681,6 +681,46 @@ namespace SolidWorksAddinStudy.Services
                 out parts);
         }
 
+        /// <summary>
+        /// newdrw 质检未通过时：写入/清空匹配行的 CheckError（出图状态页红色展示）。
+        /// </summary>
+        public static bool TryApplyCheckError(
+            string partFullPath,
+            string? checkError,
+            string? assemblyFullPathHint,
+            out long updatedAtMs,
+            out List<PartStatusInfo> parts)
+        {
+            updatedAtMs = 0;
+            parts = new List<PartStatusInfo>();
+
+            string path = (partFullPath ?? string.Empty).Trim();
+            string name = path.Length > 0 ? Path.GetFileNameWithoutExtension(path) ?? string.Empty : string.Empty;
+            if (name.Length == 0 && path.Length == 0)
+            {
+                return false;
+            }
+
+            string error = (checkError ?? string.Empty).Trim();
+            return TryPatchMatchedRows(
+                assemblyFullPathHint,
+                name,
+                path,
+                row =>
+                {
+                    string current = (row.CheckError ?? string.Empty).Trim();
+                    if (string.Equals(current, error, StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+
+                    row.CheckError = error;
+                    return true;
+                },
+                out updatedAtMs,
+                out parts);
+        }
+
         private static bool TryPatchMatchedRows(
             string? assemblyFullPathHint,
             string partName,

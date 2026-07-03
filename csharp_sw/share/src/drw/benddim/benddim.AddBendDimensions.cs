@@ -68,6 +68,8 @@ namespace tools
 
             bool restoreInputDimValOnCreate = false;
             bool prevInputDimValOnCreate = false;
+            bool prevCommandInProgress = false;
+            bool restoreCommandInProgress = false;
             int totalDimensions = 0;
             try
             {
@@ -105,8 +107,8 @@ namespace tools
                 _placedNodeInternalNormalPositionPairKeys = new HashSet<string>();
                 if (!BendDimSelectByRayOnly)
                     PrepareViewPolylineCacheForBendDim(debugView);
-                // 统一工程图注释字高
-                ApplyGlobalAnnotationTextHeight(partModel);
+                // 统一工程图尺寸字高（须在 drawingModel 上设置，零件文档偏好不影响 AddDimension2）
+                ApplyDrawingDimensionTextHeight(swModel);
                 // 解析跨折弯台阶最小间距阈值
                 ResolveCrossBendStepMinDistM(partModel);
 
@@ -114,7 +116,9 @@ namespace tools
                 swApp.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate, false);
                 restoreInputDimValOnCreate = true;
 
+                prevCommandInProgress = swApp.CommandInProgress;
                 swApp.CommandInProgress = true;
+                restoreCommandInProgress = true;
 
                 var xformData = (double[])debugView.ModelToViewTransform.ArrayData;
                 ResetBendDimFaceViewState(xformData);
@@ -137,8 +141,15 @@ namespace tools
                 // 临时切换到视图引用配置，保证展开图坐标与工程图一致
                 using (ActivateViewReferencedPartConfiguration(partModel, debugView, viewScopeComponent))
                 {
+                    var scopedNames = TryGetViewScopedBodyNames(debugView);
+                    if (scopedNames.Count > 0)
+                    {
+                        Console.WriteLine(
+                            $"[benddim] 视图已限定实体：{string.Join("、", scopedNames)}，仅扫描这些实体的折弯。");
+                    }
+
                     // 遍历 Body 的特征找折弯（须与工程图视图同一引用配置，否则展开图坐标对不上）
-                    foreach (Body2 body in (object[])partDoc.GetBodies2((int)swBodyType_e.swSolidBody, false))
+                    foreach (Body2 body in EnumerateBendDimTargetBodies(debugView, partDoc))
                     {
                         BendDimThrowIfCancelRequested("折弯图构建");
 
@@ -251,6 +262,9 @@ namespace tools
                     }
                 } // ActivateViewReferencedPartConfiguration
 
+                if (totalDimensions > 0)
+                    ApplyViewDisplayDimensionTextHeight(swModel, debugView);
+
                 Console.WriteLine($"[benddim] 视图[{debugView.Name}] 折弯尺寸标注完成，共 {totalDimensions} 个尺寸");
                 return totalDimensions;
             }
@@ -298,13 +312,16 @@ namespace tools
                     }
                 }
 
-                try
+                if (restoreCommandInProgress)
                 {
-                    swApp.CommandInProgress = false;
-                }
-                catch
-                {
-                    // ignored
+                    try
+                    {
+                        swApp.CommandInProgress = prevCommandInProgress;
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
                 }
             }
 

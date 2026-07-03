@@ -63,6 +63,14 @@ namespace SolidWorksAddinStudy
         [JsonProperty("partName")]
         public string PartName { get; set; } = "";
 
+        /// <summary><c>run_part_drawing_newdrw</c>：多实体零件仅对指定 solid body 出图（实体名，如 圆角7）。</summary>
+        [JsonProperty("bodyName")]
+        public string BodyName { get; set; } = "";
+
+        /// <summary>多实体过滤关键字（实体名包含匹配）；与 bodyName 二选一。</summary>
+        [JsonProperty("bodyKeyword")]
+        public string BodyKeyword { get; set; } = "";
+
         /// <summary><c>set_part_drawing_mark</c>：true 标记 / false 取消标记。</summary>
         [JsonProperty("marked")]
         public bool? Marked { get; set; }
@@ -4075,9 +4083,22 @@ namespace SolidWorksAddinStudy
             try
             {
                 add_name2info.run(partDoc);
-                New_drw.run(app, partDoc, assemblyPathHint);
+                string? bodyName = string.IsNullOrWhiteSpace(request?.BodyName) ? null : request.BodyName.Trim();
+                string? bodyKeyword = string.IsNullOrWhiteSpace(request?.BodyKeyword)
+                    ? (string.IsNullOrWhiteSpace(request?.Keyword) ? null : request.Keyword.Trim())
+                    : request.BodyKeyword.Trim();
+                New_drw.run(app, partDoc, assemblyPathHint, bodyName: bodyName, bodyKeyword: bodyKeyword);
+                if (!string.IsNullOrWhiteSpace(New_drw.LastAbortReason))
+                {
+                    return BridgeResponse.Fail(New_drw.LastAbortReason);
+                }
+
                 string resolvedPartPath = partDoc.GetPathName()?.Trim() ?? partPath;
                 PartDrawingStatusSync.AfterHasSlddrwCreated(resolvedPartPath, assemblyPathHint);
+                PartDrawingStatusSync.AfterDrawingCheckIssue(
+                    resolvedPartPath,
+                    New_drw.LastCheckErrorForStatus,
+                    assemblyPathHint);
                 string partLabel = Path.GetFileNameWithoutExtension(resolvedPartPath);
                 return BridgeResponse.Ok($"newdrw 完成：{partLabel}");
             }
@@ -4699,9 +4720,11 @@ namespace SolidWorksAddinStudy
                 MateAnnotationPublisher.TrySelectTemplate(templateId, out _);
             }
 
+            TryPrepareAssemblyBeforeRegisteredCommand(request, commandName);
+
             if (request.UseAssemblyDwgOutput)
             {
-                using (PartDrawingExportOutputScope.Enter(TryGetActiveSavedAssemblyFullPath()))
+                using (PartDrawingExportOutputScope.Enter(TryGetAssemblyFullPathForBridge(request)))
                 using (MateAnnotationTemplateScope.Enter(templateId))
                 {
                     return ExecuteCommandByName(commandName);
@@ -4712,6 +4735,85 @@ namespace SolidWorksAddinStudy
             {
                 return ExecuteCommandByName(commandName);
             }
+        }
+
+        private static string? TryGetAssemblyFullPathForBridge(BridgeRequest? request)
+        {
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(asmHint))
+            {
+                asmHint = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? "";
+            }
+
+            if (string.IsNullOrEmpty(asmHint)
+                && PartDrawingStatusPublisher.TryReadLatestParts(out string cachedAsm, out _, out _))
+            {
+                asmHint = cachedAsm?.Trim() ?? "";
+            }
+
+            if (!string.IsNullOrEmpty(asmHint) && File.Exists(asmHint))
+            {
+                return asmHint;
+            }
+
+            return TryGetActiveSavedAssemblyFullPath();
+        }
+
+        private void TryPrepareAssemblyBeforeRegisteredCommand(BridgeRequest? request, string commandName)
+        {
+            if (!IsAssemblyOnlyRegisteredCommand(commandName))
+            {
+                return;
+            }
+
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return;
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            PartDrawingAssemblySelection.TryResolveAssemblyForBulkCommand(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out _);
+        }
+
+        private bool IsAssemblyOnlyRegisteredCommand(string commandName)
+        {
+            if (string.IsNullOrWhiteSpace(commandName))
+            {
+                return false;
+            }
+
+            MethodInfo? method = _commandRegistry.Values.FirstOrDefault(m =>
+            {
+                var attr = m.GetCustomAttribute<CommandAttribute>();
+                return attr != null
+                    && (string.Equals(attr.LocalizedName, commandName, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(attr.Name, commandName, StringComparison.OrdinalIgnoreCase));
+            });
+            if (method == null)
+            {
+                return false;
+            }
+
+            var cmdAttr = method.GetCustomAttribute<CommandAttribute>();
+            int[]? types = cmdAttr?.DocumentTypes;
+            if (types == null || types.Length == 0 || types.Contains(0))
+            {
+                return false;
+            }
+
+            return types.Contains((int)swDocumentTypes_e.swDocASSEMBLY)
+                && !types.Contains((int)swDocumentTypes_e.swDocPART)
+                && !types.Contains((int)swDocumentTypes_e.swDocDRAWING);
         }
 
         private bool TryExecuteCommandByIdWithOptionalAssemblyOutput(
@@ -4729,9 +4831,18 @@ namespace SolidWorksAddinStudy
                 MateAnnotationPublisher.TrySelectTemplate(templateId, out _);
             }
 
+            if (_commandRegistry.TryGetValue(commandId, out MethodInfo? method))
+            {
+                string? localized = method.GetCustomAttribute<CommandAttribute>()?.LocalizedName;
+                if (!string.IsNullOrWhiteSpace(localized))
+                {
+                    TryPrepareAssemblyBeforeRegisteredCommand(request, localized);
+                }
+            }
+
             if (request.UseAssemblyDwgOutput)
             {
-                using (PartDrawingExportOutputScope.Enter(TryGetActiveSavedAssemblyFullPath()))
+                using (PartDrawingExportOutputScope.Enter(TryGetAssemblyFullPathForBridge(request)))
                 using (MateAnnotationTemplateScope.Enter(templateId))
                 {
                     return TryExecuteCommandById(commandId, out errorMessage);

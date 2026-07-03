@@ -50,6 +50,18 @@ namespace tools
             if (!ViewNeedsFlatPatternConfiguration(view))
                 return refCfg;
 
+            string? scopeBody = GetFlatPatternScopeBodyName();
+            if (!string.IsNullOrWhiteSpace(scopeBody))
+            {
+                string? scopedCfg = multi_body_sheet_metal_state.GetFlatPatternConfigurationForBody(scopeBody);
+                if (!string.IsNullOrEmpty(scopedCfg))
+                {
+                    ThdLogVerbose(
+                        $"[threadhol_dim] 多实体 scope「{scopeBody.Trim()}」使用展开配置「{scopedCfg}」");
+                    return scopedCfg;
+                }
+            }
+
             if (IsFlatPatternSheetMetalConfigurationName(refCfg))
                 return refCfg;
 

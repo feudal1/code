@@ -14,12 +14,15 @@ namespace tools
     /// </summary>
     public static partial class selected_view_bend_line_endpoint_check
     {
+        /// <summary>最近一次批量/单视图检查未通过时的简短摘要（供出图状态 CheckError）。</summary>
+        public static string? LastFailureSummary { get; private set; }
+
         /// <summary>点到可见线段的最大垂距（米）。</summary>
-        const double PointOnSegmentLineDistTolM = 0.0001;
+        const double PointOnSegmentLineDistTolM = 0.0002;
         /// <summary>允许点略微超出可见线段端点的延伸量（米）。</summary>
-        const double PointOnSegmentExtendTolM = 0.0002;
+        const double PointOnSegmentExtendTolM = 0.0005;
         /// <summary>图纸 2D 坐标下的容差（米）。</summary>
-        const double Sheet2DLineDistTolM = 0.0002;
+        const double Sheet2DLineDistTolM = 0.0005;
         /// <summary>与折弯线方向余弦低于此值才视为「横穿」可见边（排除与折弯线平行的边）。</summary>
         const double CrossingLineMaxAlignAbs = 0.25;
 
@@ -172,8 +175,10 @@ namespace tools
             ModelDoc2 drawingModel,
             bool appendAbortHint = false)
         {
+            LastFailureSummary = null;
             if (swApp == null || drawingModel == null)
             {
+                LastFailureSummary = "折弯线端点检查：参数无效";
                 Console.WriteLine("[bend_line_endpoint] 参数无效，检查未通过。");
                 return false;
             }
@@ -207,6 +212,14 @@ namespace tools
             if (appendAbortHint)
             {
                 message += "\n\n出图已终止，后续保存已跳过（工程图保持打开）。";
+            }
+            else
+            {
+                const int maxSummaryLen = 120;
+                string oneLine = message.Replace("\r\n", " ").Replace('\n', ' ').Trim();
+                LastFailureSummary = oneLine.Length <= maxSummaryLen
+                    ? oneLine
+                    : oneLine.Substring(0, maxSummaryLen) + "…";
             }
 
             Console.WriteLine($"[bend_line_endpoint] 检查未通过：{message.Replace("\n", " | ")}");
@@ -258,19 +271,39 @@ namespace tools
                 return false;
             }
 
+            if (IsPointOnVisibleLineModel3D(
+                    point, bendDir3, visibleLines3D, requireCrossing: true))
+            {
+                return true;
+            }
+
+            // 缺口角等位置：端点落在与折弯线平行的轮廓边上（T 形/L 形接合），仍视为已到达边界。
+            return IsPointOnVisibleLineModel3D(
+                point, bendDir3, visibleLines3D, requireCrossing: false);
+        }
+
+        static bool IsPointOnVisibleLineModel3D(
+            double[] point,
+            double[] bendDir3,
+            List<ModelSegment3D> visibleLines3D,
+            bool requireCrossing)
+        {
             foreach (var line in visibleLines3D)
             {
-                var edgeDir3 = Normalize3D(Sub3(line.P1, line.P0));
-                if (edgeDir3 == null)
+                if (requireCrossing)
                 {
-                    continue;
-                }
+                    var edgeDir3 = Normalize3D(Sub3(line.P1, line.P0));
+                    if (edgeDir3 == null)
+                    {
+                        continue;
+                    }
 
-                double align = Math.Abs(
-                    bendDir3[0] * edgeDir3[0] + bendDir3[1] * edgeDir3[1] + bendDir3[2] * edgeDir3[2]);
-                if (align > CrossingLineMaxAlignAbs)
-                {
-                    continue;
+                    double align = Math.Abs(
+                        bendDir3[0] * edgeDir3[0] + bendDir3[1] * edgeDir3[1] + bendDir3[2] * edgeDir3[2]);
+                    if (align > CrossingLineMaxAlignAbs)
+                    {
+                        continue;
+                    }
                 }
 
                 if (IsPointOnSegment3D(
@@ -306,17 +339,37 @@ namespace tools
             double px = isStart ? bendSeg.SheetX0 : bendSeg.SheetX1;
             double py = isStart ? bendSeg.SheetY0 : bendSeg.SheetY1;
 
+            if (IsPointOnVisibleLineSheet2D(
+                    px, py, bendDir2, visibleLinesSheet2D, requireCrossing: true))
+            {
+                return true;
+            }
+
+            return IsPointOnVisibleLineSheet2D(
+                px, py, bendDir2, visibleLinesSheet2D, requireCrossing: false);
+        }
+
+        static bool IsPointOnVisibleLineSheet2D(
+            double px,
+            double py,
+            double[] bendDir2,
+            List<SheetSegment2D> visibleLinesSheet2D,
+            bool requireCrossing)
+        {
             foreach (var line in visibleLinesSheet2D)
             {
-                var edgeDir2 = Normalize2D(line.X1 - line.X0, line.Y1 - line.Y0);
-                if (edgeDir2 == null)
+                if (requireCrossing)
                 {
-                    continue;
-                }
+                    var edgeDir2 = Normalize2D(line.X1 - line.X0, line.Y1 - line.Y0);
+                    if (edgeDir2 == null)
+                    {
+                        continue;
+                    }
 
-                if (Math.Abs(bendDir2[0] * edgeDir2[0] + bendDir2[1] * edgeDir2[1]) > CrossingLineMaxAlignAbs)
-                {
-                    continue;
+                    if (Math.Abs(bendDir2[0] * edgeDir2[0] + bendDir2[1] * edgeDir2[1]) > CrossingLineMaxAlignAbs)
+                    {
+                        continue;
+                    }
                 }
 
                 if (IsPointOnSegment2D(

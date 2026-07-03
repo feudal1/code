@@ -902,6 +902,36 @@ namespace tools
             return bytes.Length > 0 ? bytes : null;
         }
 
+        /// <summary>按零件名取最近一条非空缩略图（路径未命中时的回退）。</summary>
+        public byte[]? TryGetLatestThumbnailByPartName(string partName)
+        {
+            string normalized = (partName ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(normalized))
+            {
+                return null;
+            }
+
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            EnsureSchema(connection);
+            using var cmd = new SQLiteCommand(@"
+                SELECT thumbnail_png
+                FROM part_drawing_dimensions
+                WHERE part_name = @part_name
+                  AND thumbnail_png IS NOT NULL
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1", connection);
+            cmd.Parameters.AddWithValue("@part_name", normalized);
+            object? value = cmd.ExecuteScalar();
+            if (value == null || value == DBNull.Value)
+            {
+                return null;
+            }
+
+            byte[] bytes = (byte[])value;
+            return bytes.Length > 0 ? bytes : null;
+        }
+
         /// <summary>按记录 id 读取缩略图 PNG BLOB。</summary>
         public byte[]? TryGetThumbnailPngById(long id)
         {
@@ -1234,7 +1264,11 @@ namespace tools
 
                 byte[]? thumbnailPng = Db.TryGetLatestThumbnailByFilePath(filePath);
                 string thumbnailSource = thumbnailPng != null ? "沿用已有" : "无";
+                bool allowRegenerateThumbnail =
+                    string.Equals(source, "new_drw", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(source, "new_drw_cnc", StringComparison.OrdinalIgnoreCase);
                 if (thumbnailPng == null
+                    && allowRegenerateThumbnail
                     && swApp != null
                     && asm2bom.TryExportPartThumbnailPngBytes(swApp, filePath, out byte[]? pngBytes)
                     && pngBytes != null

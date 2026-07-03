@@ -439,6 +439,32 @@ namespace SolidWorksAddinStudy.Services
         }
 
         /// <summary>
+        /// 装配体批量命令（asm2newdrw 等）：绑定路径 → 出图缓存 JSON → 已打开装配体，并激活。
+        /// </summary>
+        public static ModelDoc2? TryResolveAssemblyForBulkCommand(
+            SldWorks app,
+            string? preferredAssemblyFullPath,
+            out string error)
+        {
+            string hint = preferredAssemblyFullPath?.Trim() ?? "";
+            if (string.IsNullOrEmpty(hint))
+            {
+                hint = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? "";
+            }
+
+            if (string.IsNullOrEmpty(hint)
+                && PartDrawingStatusPublisher.TryReadLatestParts(out string cachedAsm, out _, out _))
+            {
+                hint = cachedAsm?.Trim() ?? "";
+            }
+
+            return TryResolveAssemblyForRefresh(
+                app,
+                string.IsNullOrEmpty(hint) ? null : hint,
+                out error);
+        }
+
+        /// <summary>
         /// 刷新 BOM / 出图状态：在 <see cref="TryResolveOpenAssembly"/> 基础上，若装配体未打开则尝试静默打开磁盘文件。
         /// </summary>
         public static ModelDoc2? TryResolveAssemblyForRefresh(

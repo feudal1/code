@@ -8,10 +8,8 @@ namespace tools
     public class selected_view_note_text_size
     {
         private const string BendNoteFontName = "宋体";
-        /// <summary>基准字高 3.5 mm（米）。</summary>
-        private const double BaseCharHeightM = 0.0035;
-        /// <summary>字高额外系数（3.5mm × 图纸比例 × 此系数）。</summary>
-        private const double HeightScaleCoeff = 3.0;
+        /// <summary>固定字高 2 mm（米），不随图纸比例变化。</summary>
+        private const double BaseCharHeightM = 0.002;
 
         public static void run(SldWorks swApp, ModelDoc2 swModel)
         {
@@ -76,15 +74,15 @@ namespace tools
                 }
 
                 double scaleRatio = TryGetViewScaleRatio(view);
-                double charHeightMeters = ComputeBendNoteCharHeightMeters(scaleRatio);
-                int charHeightPts = Math.Max(1, (int)Math.Round(charHeightMeters * 1000.0 / 25.4 * 72.0));
+                // CharHeightInPts / SetHeightInPoints 直接决定纸面显示，勿随视图比例放大
+                int charHeightPts = PaperCharHeightPts(BaseCharHeightM);
+                double charHeightMeters = BaseCharHeightM;
 
                 ApplyBendLineDocumentTextFormat(swModel, BendNoteFontName, charHeightMeters, charHeightPts);
 
                 Console.WriteLine(
                     $"开始处理视图[{view.Name}]折弯注释，注解总数：{annotations.Length}，"
-                    + $"图纸比例倍数={scaleRatio:G4}，系数={HeightScaleCoeff:G4}，"
-                    + $"目标字高：{charHeightMeters:F6}m ({charHeightMeters * 1000:F2}mm, {charHeightPts}pt，上限 {BaseCharHeightM * 1000:F1}mm)");
+                    + $"图纸比例倍数={scaleRatio:G4}，纸面字高={BaseCharHeightM * 1000:F1}mm({charHeightPts}pt)");
                 int successCount = 0;
                 int skipCount = 0;
                 int failCount = 0;
@@ -160,12 +158,9 @@ namespace tools
             }
         }
 
-        /// <summary>3.5 mm × 图纸比例倍数 × 系数，上限 3.5 mm。</summary>
-        static double ComputeBendNoteCharHeightMeters(double scaleRatio)
-        {
-            double scaled = BaseCharHeightM * scaleRatio * HeightScaleCoeff;
-            return Math.Min(scaled, BaseCharHeightM);
-        }
+        /// <summary>纸面字高（米）→ pt；SetHeightInPoints 与 CharHeightInPts 按纸面尺寸写入。</summary>
+        static int PaperCharHeightPts(double charHeightM) =>
+            Math.Max(1, (int)Math.Round(charHeightM * 1000.0 / 25.4 * 72.0));
 
         /// <summary>
         /// 视图 ScaleDecimal：≤1 为小数比例（1:5→0.2），&gt;1 为比例分母（1:5→5）。
@@ -209,9 +204,6 @@ namespace tools
             {
                 return ApplyBendLineNoteTextFormat(swModel, note, annotation, textFormat, charHeightMeters, charHeightPts, out rewriteNoteOk);
             }
-
-            annotation.ISetTextFormat(0, true, null);
-            annotation.SetTextFormat(-1, true, null);
 
             if (note != null)
             {
@@ -267,8 +259,6 @@ namespace tools
                 Console.WriteLine($"折弯线 Note SetHeight 失败：{ex.Message}");
             }
 
-            annotation.ISetTextFormat(0, true, null);
-            annotation.SetTextFormat(-1, true, null);
             bool formatOk = false;
             try
             {

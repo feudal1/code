@@ -257,8 +257,10 @@ namespace tools
             public BendNode? NodeB;
             public double[]? RefModelPoint;
             public bool PreferPairNormalView = true;
-            /// <summary>偏移沿测量法向，符号取朝向视图外框中心的一侧（非约 90° 一级面—一级面）。</summary>
+            /// <summary>偏移沿测量法向，符号取朝向视图外框中心的一侧。</summary>
             public bool OffsetTowardViewCenter;
+            /// <summary>参考点判侧（空侧外推）；未设时沿用固定 +1 法向偏移。</summary>
+            public bool UseSemanticOffsetSide;
 
             public static BendDimLeaderHint ForFaces(
                 Face? faceA,
@@ -288,18 +290,18 @@ namespace tools
                     PreferPairNormalView = false,
                 };
 
-            /// <summary>非约 90° 两内一级面交角尺寸：法向走棱连线，文字往视图中心偏。</summary>
-            public static BendDimLeaderHint ForInnerInnerFirstLevelPair(
-                Face? faceA,
-                Face? faceB,
-                BendNode? node = null) =>
+            /// <summary>非约 90° 内弧—二级：弧中点→二级，参考点判侧偏移。</summary>
+            public static BendDimLeaderHint ForNon90FirstSecondaryArcToTarget(
+                BendNode? node,
+                double[] arcMidModel,
+                Face? targetFace = null) =>
                 new BendDimLeaderHint
                 {
-                    FaceA = faceA,
-                    FaceB = faceB,
                     NodeA = node,
+                    FaceB = targetFace,
+                    RefModelPoint = arcMidModel,
                     PreferPairNormalView = false,
-                    OffsetTowardViewCenter = true,
+                    UseSemanticOffsetSide = true,
                 };
         }
 
