@@ -697,7 +697,7 @@ namespace tools
             var pruned = PruneFaceLineEdgesForPairing(raw, bendAxis, center, maxPer);
             if (raw.Count > pruned.Count)
             {
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"  [线—线棱裁剪] 面 {GetFaceAreaMm2(face):F2} mm² · {raw.Count}→{pruned.Count} 条" +
                     $"（≥{BendDimPairingMinEdgeLenM * 1000:F0} mm · 离折弯远优先 · 每向≤{maxPer}）");
             }
@@ -780,6 +780,11 @@ namespace tools
             FaceEdgeLineInfo? pickB = null,
             double pickLineSepM = 0)
         {
+            if (!BendDimVerboseLog)
+            {
+                return;
+            }
+
             int aPar = linesA.Count(l => l.ParallelToBendAxis);
             int bPar = linesB.Count(l => l.ParallelToBendAxis);
             Console.WriteLine(

@@ -21,6 +21,16 @@ namespace tools
     /// </summary>
     public static partial class threadhol_dim
     {
+        const bool ThreadholDimVerboseLog = false;
+
+        static void ThdLogVerbose(string message)
+        {
+            if (ThreadholDimVerboseLog)
+            {
+                Console.WriteLine(message);
+            }
+        }
+
         /// <summary>为 true 时仅打印特征 TypeName2 统计与明细，不创建尺寸。</summary>
         public static bool OnlyPrintFeatureTypeNames = false;
 
@@ -258,14 +268,17 @@ namespace tools
                 var lines = new List<string>();
                 WalkPartFeatureTree((Feature?)partDoc.FirstFeature(), typeCounts, lines, 0);
 
-                Console.WriteLine("========== [threadhol_dim] 关联零件中特征 TypeName2（去重统计）==========");
-                var sortedTypes = new List<string>(typeCounts.Keys);
-                sortedTypes.Sort(StringComparer.Ordinal);
-                foreach (var t in sortedTypes)
-                    Console.WriteLine($"  {t}  ×{typeCounts[t]}");
-                Console.WriteLine("========== [threadhol_dim] 明细（深度 前缀 TypeName2 · 名称）==========");
-                foreach (var line in lines)
-                    Console.WriteLine(line);
+                if (ThreadholDimVerboseLog)
+                {
+                    Console.WriteLine("========== [threadhol_dim] 关联零件中特征 TypeName2（去重统计）==========");
+                    var sortedTypes = new List<string>(typeCounts.Keys);
+                    sortedTypes.Sort(StringComparer.Ordinal);
+                    foreach (var t in sortedTypes)
+                        Console.WriteLine($"  {t}  ×{typeCounts[t]}");
+                    Console.WriteLine("========== [threadhol_dim] 明细（深度 前缀 TypeName2 · 名称）==========");
+                    foreach (var line in lines)
+                        Console.WriteLine(line);
+                }
 
                 if (OnlyPrintFeatureTypeNames)
                 {
@@ -305,7 +318,7 @@ namespace tools
 
                 if (tapHoleFlow)
                 {
-                    Console.WriteLine("[threadhol_dim] 攻牙流程：先执行攻牙孔规格圆弧（1070），再标注螺纹孔（1031）…");
+                    ThdLogVerbose("[threadhol_dim] 攻牙流程：先执行攻牙孔规格圆弧（1070），再标注螺纹孔（1031）…");
                     drawnTapHoleArcs = DrawTapHoleSpecDiameterArcsCore(
                         swApp, swModel, view, partDoc, restrictComp, manageCommandInProgress: false);
                 }
@@ -334,7 +347,7 @@ namespace tools
                     }
 
                     // 与 1070 绘制一致：在零件配置恢复后再匹配/标注，避免展开配置下 ModelToView 投影偏差
-                    Console.WriteLine(
+                    ThdLogVerbose(
                         $"[threadhol_dim] 攻牙孔 {circleDimTargets.Count} 个，标注视图草图规格圆弧（1070 产物）…");
                     ok += DimensionThreadHoleTargets(
                         swApp, swModel, drawingDoc, view, partDoc, partModel, candidates, restrictComp,
@@ -355,7 +368,7 @@ namespace tools
                     dimFromVisibleEdgeSource = circleDimTargets.Count > 0;
                     if (!dimFromVisibleEdgeSource)
                     {
-                        Console.WriteLine("[threadhol_dim] 可见圆边未匹配到螺纹/孔特征，回退特征面→可见边映射…");
+                        ThdLogVerbose("[threadhol_dim] 可见圆边未匹配到螺纹/孔特征，回退特征面→可见边映射…");
                     }
                 }
                 else
@@ -365,7 +378,7 @@ namespace tools
 
                 if (!tapHoleFlow && dimFromVisibleEdgeSource)
                 {
-                    Console.WriteLine($"[threadhol_dim] 去重后模型圆边 {circleDimTargets.Count} 条（来源：视图可见边）");
+                    ThdLogVerbose($"[threadhol_dim] 去重后模型圆边 {circleDimTargets.Count} 条（来源：视图可见边）");
                     ok += DimensionThreadHoleTargets(
                         swApp, swModel, drawingDoc, view, partDoc, partModel, candidates, restrictComp,
                         circleDimTargets, dimFromVisibleEdgeSource: true,
@@ -400,7 +413,7 @@ namespace tools
                         circleDimTargets = flatBodies.Count > 0
                             ? BuildThreadHoleCircleDimTargetsForFlatPattern(partModel, candidates, flatBodies)
                             : BuildThreadHoleCircleDimTargets(partModel, candidates);
-                        Console.WriteLine($"[threadhol_dim] 去重后模型圆边 {circleDimTargets.Count} 条（来源：特征面）");
+                        ThdLogVerbose($"[threadhol_dim] 去重后模型圆边 {circleDimTargets.Count} 条（来源：特征面）");
 
                         ok += DimensionThreadHoleTargets(
                             swApp, swModel, drawingDoc, view, partDoc, partModel, candidates, restrictComp,
@@ -2184,7 +2197,7 @@ namespace tools
                 myTextFormat.CharHeight = 0.0035;
                 bool boolstatus = partModel.Extension.SetUserPreferenceTextFormat(
                     (int)swUserPreferenceTextFormat_e.swDetailingAnnotationTextFormat, 0, myTextFormat);
-                Console.WriteLine($"[threadhol_dim] 全局注释文字高度 0.0035 m，SetUserPreferenceTextFormat: {boolstatus}");
+                ThdLogVerbose($"[threadhol_dim] 全局注释文字高度 0.0035 m，SetUserPreferenceTextFormat: {boolstatus}");
             }
             catch (Exception ex)
             {

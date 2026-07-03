@@ -3,11 +3,12 @@ using System.Collections.Generic;
 using System.IO;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using View = SolidWorks.Interop.sldworks.View;
 
 namespace tools
 {
     /// <summary>
-    /// 钣金工艺流程：写入零件/工程图自定义属性「工艺流程」；newdrw 首次出图时在工程图左上角插入链接该属性的注释。
+    /// 钣金工艺流程：写入零件/工程图自定义属性「工艺流程」；newdrw 首次出图时在工程图左下角插入链接该属性的注释。
     /// </summary>
     public static class drawing_process_flow
     {
@@ -18,12 +19,14 @@ namespace tools
             $"{ProcessFlowNotePrefix}$PRP:\"{ProcessFlowPropertyName}\"";
         public const string PaintNotePrefix = "喷漆：";
         public const string PaintColorPropertyName = "喷漆颜色";
+        public const string ArcPullHoleNoteText = "可能拉孔";
 
         private const string NoteFontName = "宋体";
-        /// <summary>A4 横向左上角（米）。</summary>
+        /// <summary>A4 横向左下角（米），工艺流程/喷漆注释叠放。</summary>
         private const double NoteAnchorX = 0.015;
-        private const double ProcessFlowNoteY = 0.198;
-        private const double PaintNoteY = 0.188;
+        private const double PaintNoteY = 0.022;
+        private const double ProcessFlowNoteY = 0.032;
+        private const double ArcPullHoleNoteY = 0.042;
         /// <summary>基准字高 3.5 mm。</summary>
         private const double CharHeightM = 0.0035;
 
@@ -150,6 +153,17 @@ namespace tools
             }
         }
 
+        /// <summary>圆弧折弯距不足时在工程图 sheet 左上角插入「可能拉孔」。</summary>
+        public static void InsertArcPullHoleWarningNote(ModelDoc2 drawingDoc)
+        {
+            if (drawingDoc == null || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return;
+            }
+
+            InsertOrReplaceSheetNote(drawingDoc, ArcPullHoleNoteText, NoteAnchorX, ArcPullHoleNoteY);
+        }
+
         /// <summary>
         /// 解析零件工艺步骤，写入「工艺流程」自定义属性；<paramref name="insertDrawingNotes"/> 为 true 时在工程图 sheet 左上角插入链接工程图「工艺流程」属性的注释（newdrw 首次出图）。
         /// </summary>
@@ -250,9 +264,15 @@ namespace tools
             }
         }
 
-        /// <summary>从零件/装配体文档自定义属性读取喷漆颜色。</summary>
+        /// <summary>从零件/装配体文档自定义属性读取喷漆颜色（已废弃：请用 <see cref="PaintedPartVectorStore.GetPaintColorByFilePath"/>）。</summary>
         public static string ReadPaintColorFromModel(ModelDoc2? model, string? referencedConfiguration = null)
             => TryGetPaintColorFromModel(model, referencedConfiguration);
+
+        static string TryGetPaintColorFromModel(ModelDoc2? model, string? referencedConfiguration = null)
+        {
+            string path = model?.GetPathName()?.Trim() ?? string.Empty;
+            return path.Length > 0 ? PaintedPartVectorStore.GetPaintColorByFilePath(path) : string.Empty;
+        }
 
         /// <summary>
         /// 零件工程图是否含焊接工艺：优先读「工艺流程」自定义属性；未写入时按 <see cref="BuildContext"/> 判定。
@@ -363,7 +383,7 @@ namespace tools
             };
         }
 
-        /// <summary>解析装配体是否为喷漆件及喷漆颜色（向量库 + 文档「喷漆颜色」）。</summary>
+        /// <summary>解析装配体是否为喷漆件及喷漆颜色（向量库）。</summary>
         public static AssemblyPaintInfo ResolveAssemblyPaintInfo(ModelDoc2 asmDoc)
         {
             string asmPath = asmDoc?.GetPathName()?.Trim() ?? string.Empty;
@@ -371,7 +391,7 @@ namespace tools
             bool inVectorStore = !string.IsNullOrWhiteSpace(asmPath)
                 && PaintedPartVectorStore.TryIsPaintedPart(asmPath, out bool isPainted)
                 && isPainted;
-            string paintColor = ReadPaintColorFromModel(asmDoc).Trim();
+            string paintColor = PaintedPartVectorStore.GetPaintColorByFilePath(asmPath).Trim();
             return new AssemblyPaintInfo
             {
                 IsPainted = inVectorStore,
@@ -483,7 +503,10 @@ namespace tools
             bool defaultSpccSheetMetalPaint = asm2bom.IsDefaultPaintSheetMetalPart(partDoc);
 
             ctx.HasPaint = underPaintedAssembly || defaultSpccSheetMetalPaint;
-            ctx.PaintColor = TryGetPaintColorFromModel(partDoc);
+            string partPath = partDoc.GetPathName()?.Trim() ?? string.Empty;
+            ctx.PaintColor = partPath.Length > 0
+                ? PaintedPartVectorStore.GetPaintColorByFilePath(partPath)
+                : string.Empty;
             if (string.IsNullOrWhiteSpace(ctx.PaintColor))
             {
                 ctx.PaintColor = ancestorPaintColor?.Trim() ?? string.Empty;
@@ -859,62 +882,9 @@ namespace tools
                 return string.Empty;
             }
 
-            ModelDoc2? doc = null;
-            try
-            {
-                doc = component.GetModelDoc2() as ModelDoc2;
-            }
-            catch
-            {
-                // ignored
-            }
-
-            string color = TryGetPaintColorFromModel(doc, component.ReferencedConfiguration);
-            return color;
-        }
-
-        static string TryGetPaintColorFromModel(ModelDoc2? model, string? referencedConfiguration = null)
-        {
-            if (model == null)
-            {
-                return string.Empty;
-            }
-
-            string cfg = referencedConfiguration?.Trim() ?? string.Empty;
-            if (cfg.Length == 0)
-            {
-                try
-                {
-                    cfg = model.ConfigurationManager?.ActiveConfiguration?.Name?.Trim() ?? string.Empty;
-                }
-                catch
-                {
-                    cfg = string.Empty;
-                }
-            }
-
-            foreach (string key in PaintColorCustomPropertyKeys)
-            {
-                foreach (string scope in new[] { string.Empty, cfg })
-                {
-                    string raw;
-                    try
-                    {
-                        raw = model.GetCustomInfoValue(scope, key)?.Trim() ?? string.Empty;
-                    }
-                    catch
-                    {
-                        continue;
-                    }
-
-                    if (raw.Length > 0)
-                    {
-                        return raw;
-                    }
-                }
-            }
-
-            return string.Empty;
+            return TryGetComponentDiskPath(component, out string componentPath)
+                ? PaintedPartVectorStore.GetPaintColorByFilePath(componentPath)
+                : string.Empty;
         }
 
         /// <summary>切换到图纸坐标系（非活动视图），InsertNote 才会落在 sheet 上。</summary>

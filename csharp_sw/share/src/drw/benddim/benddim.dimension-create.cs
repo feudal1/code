@@ -239,39 +239,156 @@ namespace tools
                 return null;
             return drawable;
         }
+        static bool TryGetViewOutlineCenterSheet(View view, out double centerX, out double centerY)
+        {
+            centerX = centerY = 0;
+            try
+            {
+                double[]? outline = view.GetOutline() as double[];
+                if (outline == null || outline.Length < 4)
+                    return false;
+
+                centerX = (outline[0] + outline[2]) * 0.5;
+                centerY = (outline[1] + outline[3]) * 0.5;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static bool TryComputeLeaderMeasureNormal2D(
+            double anchorAx,
+            double anchorAy,
+            double anchorBx,
+            double anchorBy,
+            BendDimLeaderHint? hint,
+            out double normalX,
+            out double normalY)
+        {
+            normalX = normalY = 0;
+
+            if (hint?.PreferPairNormalView == true &&
+                hint.FaceA != null &&
+                hint.FaceB != null &&
+                TryComputeFacePairParallelMeasure(
+                    hint.FaceA, hint.FaceB, hint.NodeA?.Axis ?? hint.NodeB?.Axis, out var measure) &&
+                measure.PairNormalView.Length >= 3)
+            {
+                double pvx = measure.PairNormalView[0];
+                double pvy = measure.PairNormalView[1];
+                double inPlane = Math.Sqrt(pvx * pvx + pvy * pvy);
+                if (inPlane > LeaderMeasureNormalMinInPlane)
+                {
+                    normalX = pvx / inPlane;
+                    normalY = pvy / inPlane;
+                    double vx = anchorBx - anchorAx;
+                    double vy = anchorBy - anchorAy;
+                    if (vx * normalX + vy * normalY < 0)
+                    {
+                        normalX = -normalX;
+                        normalY = -normalY;
+                    }
+
+                    return true;
+                }
+            }
+
+            double lineVx = anchorBx - anchorAx;
+            double lineVy = anchorBy - anchorAy;
+            double lineLen = Math.Sqrt(lineVx * lineVx + lineVy * lineVy);
+            if (lineLen > 1e-12)
+            {
+                normalX = -lineVy / lineLen;
+                normalY = lineVx / lineLen;
+                return true;
+            }
+
+            Face? faceForNormal = hint?.FaceA ?? hint?.FaceB;
+            var frame = faceForNormal != null ? GetOrCreateFaceViewFrame(faceForNormal) : null;
+            if (frame?.NormalView.Length >= 3)
+            {
+                double fnx = frame.NormalView[0];
+                double fny = frame.NormalView[1];
+                double inPlane = Math.Sqrt(fnx * fnx + fny * fny);
+                if (inPlane > LeaderMeasureNormalMinInPlane)
+                {
+                    normalX = fnx / inPlane;
+                    normalY = fny / inPlane;
+                    return true;
+                }
+            }
+
+            normalX = 0;
+            normalY = 1;
+            return true;
+        }
+
+        static bool TryGetLeaderReferenceSheetPoint(
+            ISldWorks swApp,
+            View view,
+            double anchorMidX,
+            double anchorMidY,
+            BendDimLeaderHint? hint,
+            out double refX,
+            out double refY)
+        {
+            refX = refY = 0;
+
+            if (hint?.RefModelPoint != null &&
+                TryModelPointToSheetXY(swApp, view, hint.RefModelPoint, out refX, out refY))
+                return true;
+
+            BendNode? node = hint?.NodeA ?? hint?.NodeB;
+            if (node != null &&
+                TryGetBendArcMidpointModel(node, out var arcMid) &&
+                arcMid != null &&
+                TryModelPointToSheetXY(swApp, view, arcMid, out refX, out refY))
+                return true;
+
+            if (TryGetViewOutlineCenterSheet(view, out refX, out refY))
+                return true;
+
+            refX = anchorMidX;
+            refY = anchorMidY;
+            return true;
+        }
+
         static bool TryGetDimensionLeaderSheetXYFromTwoModelPoints(
             ISldWorks swApp,
             View view,
             double[] modelA,
             double[] modelB,
-            ref double perpStaggerM,
+            ref BendDimPerpStaggerState perpStagger,
             out double sheetX,
-            out double sheetY)
+            out double sheetY,
+            BendDimLeaderHint? hint = null)
         {
             sheetX = sheetY = 0;
             if (!TryModelPointToSheetXY(swApp, view, modelA, out var ax, out var ay)) return false;
             if (!TryModelPointToSheetXY(swApp, view, modelB, out var bx, out var by)) return false;
+
             double mx = (ax + bx) * 0.5;
             double my = (ay + by) * 0.5;
-            double vx = bx - ax;
-            double vy = by - ay;
-            double len = Math.Sqrt(vx * vx + vy * vy);
-            double nx, ny;
-            if (len > 1e-12)
+            if (!TryComputeLeaderMeasureNormal2D(ax, ay, bx, by, hint, out var nx, out var ny))
+                return false;
+
+            double sign;
+            if (hint?.OffsetTowardViewCenter == true &&
+                TryGetViewOutlineCenterSheet(view, out var viewCx, out var viewCy))
             {
-                nx = -vy / len;
-                ny = vx / len;
+                sign = (viewCx - mx) * nx + (viewCy - my) * ny >= 0 ? 1.0 : -1.0;
             }
             else
             {
-                nx = 0;
-                ny = 1;
+                TryGetLeaderReferenceSheetPoint(swApp, view, mx, my, hint, out var refX, out var refY);
+                sign = (mx - refX) * nx + (my - refY) * ny >= 0 ? 1.0 : -1.0;
             }
 
-            double off = DimensionTextPerpBaseOffsetM + perpStaggerM;
-            perpStaggerM += DimensionTextPerpStaggerStepM;
-            sheetX = mx + nx * off;
-            sheetY = my + ny * off;
+            double off = perpStagger.TakeOffsetAndStep(nx, ny, sign);
+            sheetX = mx + sign * nx * off;
+            sheetY = my + sign * ny * off;
             return true;
         }
         static int CollectVisibleDrawingEdgesFromCandidates(
@@ -433,7 +550,7 @@ namespace tools
             List<Edge> vis1List,
             List<Edge> vis2List,
             double expectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             bool interNodeOuterFirstPair,
             bool skipGlobalMeasureDedup,
             double[]? bendAxisForFaceDist,
@@ -481,7 +598,8 @@ namespace tools
                 if (!TryGetEdgeDrawingAnchorModel(swApp, view, visEdge1, out var mid1) || mid1 == null ||
                     !TryGetEdgeDrawingAnchorModel(swApp, view, visEdge2, out var mid2) || mid2 == null ||
                     !TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, mid1, mid2, ref textStaggerM, out var x, out var y))
+                        swApp, view, mid1, mid2, ref textStaggerM, out var x, out var y,
+                        BendDimLeaderHint.ForFaces(planeA, planeB)))
                     continue;
 
                 swModel.ClearSelection2(true);
@@ -543,7 +661,7 @@ namespace tools
             Face planeB,
             List<Edge> edgeCandidates1,
             List<Edge> edgeCandidates2,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             out bool usedHiddenEdgeSketchFallback,
             bool skipAbout90PlaneCheck = false,
@@ -892,7 +1010,7 @@ namespace tools
             Face faceB,
             List<Edge> edgeCandidatesB,
             double expectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             bool skipGlobalMeasureDedup = false,
             double[]? bendAxis = null,
@@ -994,7 +1112,7 @@ namespace tools
             Face visibleFace,
             List<Edge> visibleDrawingEdges,
             double expectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             bool allowEdgeOnInView = false,
             bool skipGlobalMeasureDedup = false,
@@ -1066,7 +1184,7 @@ namespace tools
             Face faceB,
             Edge edgeB,
             double lineSepM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             string logTag,
             bool skipGlobalMeasureDedup = false,
@@ -1115,7 +1233,8 @@ namespace tools
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y))
+                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y,
+                        BendDimLeaderHint.ForFaces(faceA, faceB)))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -1165,7 +1284,7 @@ namespace tools
             Face faceB,
             Edge edgeB,
             double expectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             string logTag = "面约束棱—棱",
             bool skipGlobalMeasureDedup = false,
@@ -1222,7 +1341,8 @@ namespace tools
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y))
+                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y,
+                        BendDimLeaderHint.ForFaces(faceA, faceB)))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -1257,7 +1377,7 @@ namespace tools
             Face faceA,
             Face faceB,
             double[] axis,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             HashSet<string> dimensionedPairs,
             out string? lastFailDetail)
         {
@@ -1472,7 +1592,7 @@ namespace tools
                 {
                     bool reverted = TryRevertErroneousDimension(drawingDoc, added);
                     failReason = why;
-                    Console.WriteLine(
+                        BendDimLogVerbose(
                         $"[benddim {logTag}] 已丢弃: {failReason}" +
                         (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                     return false;
@@ -1481,7 +1601,7 @@ namespace tools
                 if (registerUniqueMeasure && !TryRegisterUniqueMeasureValue(measuredRad, out failReason))
                 {
                     bool reverted = TryRevertErroneousDimension(drawingDoc, added);
-                    Console.WriteLine(
+                        BendDimLogVerbose(
                         $"[benddim {logTag}] 已丢弃: {failReason}" +
                         (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                     return false;
@@ -1499,8 +1619,9 @@ namespace tools
             Face faceB,
             double[] axis,
             double expectedAngleDeg,
-            ref double textStaggerM,
-            out string failReason)
+            ref BendDimPerpStaggerState textStaggerM,
+            out string failReason,
+            BendNode? node = null)
         {
             failReason = "";
             var edgesA = GetEdgesForInnerInnerDimension(faceA, axis, "一级面间A", swApp, view);
@@ -1599,7 +1720,8 @@ namespace tools
                     }
 
                     if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                            swApp, view, midEa, midEb, ref textStaggerM, out var x, out var y))
+                            swApp, view, midEa, midEb, ref textStaggerM, out var x, out var y,
+                            BendDimLeaderHint.ForInnerInnerFirstLevelPair(faceA, faceB, node)))
                     {
                         lastFail = "尺寸放置点(图纸坐标)计算失败";
                         swModel.ClearSelection2(true);
@@ -1636,7 +1758,7 @@ namespace tools
             Face faceA,
             Face faceB,
             double[] axis,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             string nodeCtx,
             Dictionary<string, int> reasonStats,
             HashSet<string> dimensionedPairs,
@@ -1667,7 +1789,7 @@ namespace tools
             double planeAcuteDeg = AcuteAngleBetweenPlanesDegrees(
                 new[] { nAx, nAy, nAz }, new[] { nBx, nBy, nBz });
             int sharedEdgeCount = CollectSharedLineEdgesBetweenFaces(faceA, faceB).Count;
-            Console.WriteLine(
+            BendDimLogVerbose(
                 $"  [一级面间] 两面锐角 {planeAcuteDeg:F1}°，公共棱 {sharedEdgeCount} 条（SelectByRay 两棱中点标角度）");
 
             double expectedAngleDeg = ResolveInnerInnerDisplayAngleDeg(node.BendAngleDeg);
@@ -1675,7 +1797,8 @@ namespace tools
                 expectedAngleDeg = ResolveInnerInnerDisplayAngleDeg(planeAcuteDeg);
 
             if (TryAddInnerInnerAngularDimension(
-                    swApp, swModel, view, faceA, faceB, axis, expectedAngleDeg, ref textStaggerM, out var angFail))
+                    swApp, swModel, view, faceA, faceB, axis, expectedAngleDeg, ref textStaggerM, out var angFail,
+                    node))
             {
                 dimensionedPairs.Add(keyEdge);
                 Console.WriteLine($"节点内一级面间（独立）角度尺寸已创建（期望≈{expectedAngleDeg:F1}°）");

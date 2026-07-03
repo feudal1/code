@@ -9,7 +9,7 @@ namespace tools
     public static partial class threadhol_dim
     {
         /// <summary>平板型式标注流程中打印各配置实体 GetBodyBox，便于确认是否为展开几何。</summary>
-        public static bool LogConfigurationBodyBoxesForThreadHoleDim = true;
+        public static bool LogConfigurationBodyBoxesForThreadHoleDim = false;
 
         static string ResolveHoleSheetMarkerConfiguration(
             ModelDoc2 partModel,
@@ -1062,7 +1062,7 @@ namespace tools
                     partModel, flatBodies, feat, candidates, callout, edges);
                 if (pick == null)
                 {
-                    Console.WriteLine(
+                    ThdLogVerbose(
                         $"[threadhol_dim] 展开实体上未找到孔圆边: {feat.GetTypeName2()}·{feat.Name}"
                         + (string.IsNullOrWhiteSpace(callout) ? "" : $" ({callout})"));
                     continue;

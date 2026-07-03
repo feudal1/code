@@ -180,12 +180,12 @@ static bool FeatureDefinesOneBendData(Feature feat)
 
             if (Math.Abs(angDeg - 90.0) <= BendAngleNear90DegTolDeg)
             {
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"折弯「{bendFeat.Name}」角度≈90°（{angDeg:F1}°，容差±{BendAngleNear90DegTolDeg:F0}°）：本折弯内弧二级面不标；外圆柱一级—另一侧二级面边—边（法向位置面距，优先图边共用外一级）；节点间外圆柱非连接一级面边—边；不使用内弧中心标注");
                 return;
             }
 
-            Console.WriteLine(
+            BendDimLogVerbose(
                 $"折弯「{bendFeat.Name}」非约90°（{angDeg:F1}°）：节点内两内一级面间标角度；内弧草图点—二级面；内弧草图点—外三级面；节点间双侧非约90°草图双点；与约90°邻接时节点间内弧点—本折弯二级及邻接非共用外一级（各一项）");
         }
 
@@ -216,7 +216,7 @@ static bool FeatureDefinesOneBendData(Feature feat)
                 }
             }
             if (cylFace == null) return null;
-            Console.WriteLine("最大圆柱面面积: " + maxArea * 1000000 + " mm^2");
+            BendDimLogVerbose("最大圆柱面面积: " + maxArea * 1000000 + " mm^2");
             node.MainCylinderFace = cylFace;
             node.Axis = axis;
             node.Center = center;
@@ -247,7 +247,7 @@ static bool FeatureDefinesOneBendData(Feature feat)
                 }
             }
             if (bendInnerCylinderFace != null && bendOuterCylinderFace != null && bendInnerCylinderFace != bendOuterCylinderFace)
-                Console.WriteLine($"识别到折弯内外圆柱面：R内={minRadius * 1000:F2} mm, R外={maxRadius * 1000:F2} mm");
+                BendDimLogVerbose($"识别到折弯内外圆柱面：R内={minRadius * 1000:F2} mm, R外={maxRadius * 1000:F2} mm");
             node.InnerCylinderFace = bendInnerCylinderFace;
             node.OuterCylinderFace = bendOuterCylinderFace;
 
@@ -265,14 +265,14 @@ static bool FeatureDefinesOneBendData(Feature feat)
             var innerArcFirstLevelFaces = BuildInnerArcFirstLevelFaceList(
                 firstLevelFaces, outerFirstLevelFaces, innerSourcedFirstLevelFaces);
 
-            Console.WriteLine("找到 " + parallelEdgeCount + " 条与轴线平行的边");
+            BendDimLogVerbose("找到 " + parallelEdgeCount + " 条与轴线平行的边");
             if (firstLevelFaces.Count == 0) return null;
-            Console.WriteLine("找到 " + firstLevelFaces.Count + " 个下一级面");
-            Console.WriteLine("其中外圆柱来源一级面: " + outerFirstLevelFaces.Count + " 个");
+            BendDimLogVerbose("找到 " + firstLevelFaces.Count + " 个下一级面");
+            BendDimLogVerbose("其中外圆柱来源一级面: " + outerFirstLevelFaces.Count + " 个");
             var innerArcAreaMm2 = innerArcFirstLevelFaces.Count > 0
                 ? string.Join(", ", innerArcFirstLevelFaces.Select(f => $"{f.GetArea() * 1000000:F2}"))
                 : "(无)";
-            Console.WriteLine(
+            BendDimLogVerbose(
                 $"其中内圆柱扫出一级面: {innerSourcedFirstLevelFaces.Count} 个，内弧一级面(剔除外一级): {innerArcFirstLevelFaces.Count} 个（面积 mm²: {innerArcAreaMm2}）");
             node.FirstLevelFaces = firstLevelFaces;
             node.OuterFirstLevelFaces = outerFirstLevelFaces;
@@ -337,13 +337,13 @@ static bool FeatureDefinesOneBendData(Feature feat)
                 int secondLevelPerpEdgeCount = 0;
                 ScanOuterFirstEdgesForSecondary(parallelToAxis: false, ref secondLevelPerpEdgeCount);
                 if (secondLevelPerpEdgeCount > 0)
-                    Console.WriteLine(
+                    BendDimLogVerbose(
                         "外圆柱一级外轮廓⊥折弯轴边 " + secondLevelPerpEdgeCount +
                         " 条（∥边未引出二级，回退⊥边扫描）");
             }
 
             if (secondLevelParallelEdgeCount > 0)
-                Console.WriteLine("外圆柱一级面上找到 " + secondLevelParallelEdgeCount + " 条与轴线平行的边（用于引出二级面）");
+                BendDimLogVerbose("外圆柱一级面上找到 " + secondLevelParallelEdgeCount + " 条与轴线平行的边（用于引出二级面）");
 
             // 5. 外二级面列表：邻面去重，平面不得与外一级面共面
             var secondaryFaces = new List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>();
@@ -353,7 +353,7 @@ static bool FeatureDefinesOneBendData(Feature feat)
                 var face = pair.secondFace;
                 if (IsFaceBelowBendDimMinArea(face))
                 {
-                    Console.WriteLine(
+                    BendDimLogVerbose(
                         $"[benddim 二级面剔除·构建] {bendFeat.Name} · 邻面 {GetFaceAreaMm2(face):F2} mm² · 面积<{BendDimMinFaceAreaMm2:F1}mm²");
                     continue;
                 }
@@ -362,7 +362,7 @@ static bool FeatureDefinesOneBendData(Feature feat)
                     string why = IsSamePlaneAsAnyFirstLevel(node, face)
                         ? "与本节点一级共面"
                         : "非外二级邻面";
-                    Console.WriteLine(
+                    BendDimLogVerbose(
                         $"[benddim 二级面剔除·构建] {bendFeat.Name} · 邻面 {GetFaceAreaMm2(face):F2} mm² · {why} · " +
                         $"来源外一级 {GetFaceAreaMm2(sourceFirstFace):F2} mm²");
                     continue;
@@ -375,18 +375,18 @@ static bool FeatureDefinesOneBendData(Feature feat)
 
             if (secondLevelPairs.Count == 0)
             {
-                Console.WriteLine("未找到可用二级面：保留折弯节点，仅参与跨节点处理");
+                BendDimLogVerbose("未找到可用二级面：保留折弯节点，仅参与跨节点处理");
             }
             else if (secondaryFaces.Count == 0)
             {
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"外圆柱一级引出 {secondLevelPairs.Count} 个邻面，经剔除后无可用二级面");
             }
             else
             {
                 var areas = string.Join(", ",
                     secondaryFaces.Select(x => $"{x.face.GetArea() * 1000000:F2}").Distinct());
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"找到 {secondaryFaces.Count} 个外二级面（外圆柱一级引出，mm²: {areas}）");
             }
 
@@ -496,13 +496,13 @@ static bool FeatureDefinesOneBendData(Feature feat)
 
             if (merged.Count > 0)
             {
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim 二级面邻接补全] {FormatBendNodeContext(node, nodeIndex)}：本地无二级，" +
                     $"自图邻接节点({neighbors.Count}个)合并 {merged.Count} 个（mm²: {string.Join(", ", merged.Select(x => $"{GetFaceAreaMm2(x.face):F2}"))}）");
             }
             else
             {
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim 二级面邻接补全] {FormatBendNodeContext(node, nodeIndex)}：本地无二级，" +
                     $"图邻接 {neighbors.Count} 个节点亦无可用二级面");
             }
@@ -714,7 +714,7 @@ static bool FeatureDefinesOneBendData(Feature feat)
                 NormalLabel = normalLabel
             });
             string normalPart = string.IsNullOrEmpty(normalLabel) ? "" : $" · 法向 {normalLabel}";
-            Console.WriteLine(
+            BendDimLogVerbose(
                 $"[benddim 节点间占用] {FormatBendNodeContext(nodes[nodeIndex], nodeIndex)} · 外一级面 {areaMm2:F2} mm²{normalPart} · 节点间 {edgeCtx} · 面距 {distM * 1000:F2} mm · 对面 {FormatBendNodeContext(nodes[partnerNodeIndex], partnerNodeIndex)}");
         }
 
@@ -905,6 +905,11 @@ static bool FeatureDefinesOneBendData(Feature feat)
             List<BendDimInterNodeFaceReservation> reservations,
             List<BendNode> nodes)
         {
+            if (!BendDimVerboseLog)
+            {
+                return;
+            }
+
             if (reservations.Count == 0)
             {
                 Console.WriteLine("[benddim 节点间占用] 本命令无节点间外一级面占用记录");

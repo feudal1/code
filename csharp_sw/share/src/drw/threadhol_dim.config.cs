@@ -69,7 +69,7 @@ namespace tools
             string? flatCfg = TryFindFlatPatternConfigurationName(partModel, hint);
             if (!string.IsNullOrEmpty(flatCfg))
             {
-                Console.WriteLine(
+                ThdLogVerbose(
                     $"[threadhol_dim] 视图引用配置「{(string.IsNullOrEmpty(refCfg) ? hint : refCfg)}」"
                     + $"非展开配置，改用「{flatCfg}」读取孔/螺纹几何");
                 return flatCfg;
@@ -77,7 +77,7 @@ namespace tools
 
             if (string.IsNullOrEmpty(refCfg))
             {
-                Console.WriteLine("[threadhol_dim] 视图未指定引用配置，使用零件当前活动配置");
+                ThdLogVerbose("[threadhol_dim] 视图未指定引用配置，使用零件当前活动配置");
                 return hint;
             }
 
@@ -260,7 +260,7 @@ namespace tools
 
                 try
                 {
-                    Console.WriteLine(
+                    ThdLogVerbose(
                         $"[threadhol_dim] 切换零件到配置「{targetConfigName}」（原「{_restoreName}」）");
                     partModel.ShowConfiguration2(targetConfigName);
                     _switched = true;
@@ -289,7 +289,7 @@ namespace tools
                 {
                     _model.ShowConfiguration2(_restoreName);
                     _model.EditRebuild3();
-                    Console.WriteLine($"[threadhol_dim] 已恢复零件配置「{_restoreName}」");
+                    ThdLogVerbose($"[threadhol_dim] 已恢复零件配置「{_restoreName}」");
                 }
                 catch (Exception ex)
                 {

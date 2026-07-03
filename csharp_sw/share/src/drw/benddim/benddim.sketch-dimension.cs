@@ -603,7 +603,7 @@ namespace tools
             double[]? bendAxis,
             double lineSepM,
             double finalizeExpectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             string logTag,
             bool registerUniqueMeasure)
@@ -648,12 +648,13 @@ namespace tools
             FaceEdgeLineInfo pickA,
             FaceEdgeLineInfo pickB,
             double expectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
-            string logTag = "草图线—线",
+            string logTag,
             bool registerUniqueMeasure = true,
             double[]? bendAxis = null,
-            double finalizeExpectedDistM = 0)
+            double finalizeExpectedDistM = 0,
+            BendDimLeaderHint? leaderHint = null)
         {
             failReason = "";
             double swLineDist = MinVertexSeparationBetweenEdgesM(pickA.Edge, pickB.Edge, out var anchorA, out var anchorB);
@@ -753,7 +754,8 @@ namespace tools
                 SelectSketchLineInView(sketchLineB, true, selData);
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, pickA.Midpoint, pickB.Midpoint, ref textStaggerM, out var x, out var y))
+                        swApp, view, pickA.Midpoint, pickB.Midpoint, ref textStaggerM, out var x, out var y,
+                        leaderHint))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -817,7 +819,7 @@ namespace tools
             double[] lineDirUnit,
             double anchorSepM,
             double finalizeExpectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             string logTag,
             bool registerUniqueMeasure,
@@ -979,7 +981,7 @@ namespace tools
             View view,
             double[] modelA,
             double[] modelB,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             double? finalizeExpectedDistM = null,
             string logTag = "内弧草图双点",
@@ -1187,7 +1189,7 @@ namespace tools
             View view,
             double[] modelA,
             double[] modelB,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             double? finalizeExpectedDistM = null,
             string logTag = "草图线段",
@@ -1393,7 +1395,7 @@ namespace tools
             Face faceB,
             double expectedDistM,
             double[]? bendAxis,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             bool skipGlobalMeasureDedup = false,
             double[]? bendCenterA = null,
@@ -1405,6 +1407,19 @@ namespace tools
                 failReason = "无折弯轴";
                 return false;
             }
+
+            double[]? interRef = null;
+            if (bendCenterA != null && bendCenterB != null)
+            {
+                interRef = new[]
+                {
+                    (bendCenterA[0] + bendCenterB[0]) * 0.5,
+                    (bendCenterA[1] + bendCenterB[1]) * 0.5,
+                    (bendCenterA[2] + bendCenterB[2]) * 0.5,
+                };
+            }
+
+            var interNodeLeaderHint = BendDimLeaderHint.ForFaces(faceA, faceB, refModelPoint: interRef);
 
             var linesA = CollectFaceLineEdgesForPairing(faceA, bendAxis, bendCenterA, interNode: true);
             var linesB = CollectFaceLineEdgesForPairing(faceB, bendAxis, bendCenterB, interNode: true);
@@ -1451,7 +1466,7 @@ namespace tools
                 return false;
             }
 
-            Console.WriteLine(
+            BendDimLogVerbose(
                 $"  [线—线] 节点间平行棱对 {pool.Count} 组（匹配面距≈{expectedDistM * 1000:F1}mm）");
 
             string? lastFail = null;
@@ -1459,7 +1474,7 @@ namespace tools
             {
                 var (pickA, pickB, lineSepM, tier) = pool[i];
                 string tierTag = tier switch { 0 => "∥↔∥", 1 => "⊥↔⊥", _ => "混" };
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"  [线—线尝试#{i + 1}/{pool.Count}] {tierTag} · 两线距≈{lineSepM * 1000:F1}mm");
 
                 if (TryCreateFaceEdgeLinesSketchAndBetweenLinesDimension(
@@ -1468,16 +1483,17 @@ namespace tools
                         logTag: "节点间·外一级草图线—线",
                         registerUniqueMeasure: !skipGlobalMeasureDedup,
                         bendAxis: bendAxis,
-                        finalizeExpectedDistM: expectedDistM))
+                        finalizeExpectedDistM: expectedDistM,
+                        leaderHint: interNodeLeaderHint))
                 {
-                    Console.WriteLine(
+                    BendDimLogVerbose(
                         $"  [节点间·外一级草图线—线] 成功 · 面距≈{expectedDistM * 1000:F1}mm · 线距≈{lineSepM * 1000:F1}mm");
                     return true;
                 }
 
                 lastFail = attemptFail;
                 if (!string.IsNullOrEmpty(attemptFail))
-                    Console.WriteLine($"  [线—线尝试#{i + 1}] 失败: {attemptFail}");
+                    BendDimLogVerbose($"  [线—线尝试#{i + 1}] 失败: {attemptFail}");
             }
 
             failReason = lastFail ?? "草图线—线均未成功";
@@ -1551,7 +1567,7 @@ namespace tools
             Face faceB,
             List<Edge> edgeCandidatesB,
             double expectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             string logTag = "棱中点—棱",
             bool skipGlobalMeasureDedup = false,
@@ -1626,7 +1642,7 @@ namespace tools
             double[] anchorA,
             double[] anchorB,
             double expectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             bool skipGlobalMeasureDedup = false,
             string logTag = "拾取点邻棱—棱",
@@ -1657,7 +1673,7 @@ namespace tools
             List<Edge> edgeCandidatesB,
             double expectedDistM,
             double[]? bendAxis,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             bool skipGlobalMeasureDedup = false)
         {
@@ -1692,7 +1708,7 @@ namespace tools
             List<Edge> edgeCandidatesB,
             double expectedDistM,
             double[]? bendAxis,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             bool skipGlobalMeasureDedup = false)
         {
@@ -1803,7 +1819,7 @@ namespace tools
             Face faceB,
             double expectedDistM,
             double[]? bendAxis,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             string logTag,
             bool skipGlobalMeasureDedup = false)
@@ -1846,7 +1862,8 @@ namespace tools
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y))
+                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y,
+                        BendDimLeaderHint.ForFaces(faceA, faceB)))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -2167,7 +2184,7 @@ namespace tools
             Face faceA,
             Face faceB,
             double[]? bendAxis,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             bool skipGlobalMeasureDedup,
             string logTag,
@@ -2183,6 +2200,7 @@ namespace tools
 
             var outerFirst = nodeInternalCtx?.OuterFirstFace ?? faceA;
             int nodeIndex = nodeInternalCtx?.NodeIndex ?? -1;
+            var leaderHint = BendDimLeaderHint.ForFaces(faceA, faceB, nodeInternalCtx?.Node);
             if (nodeInternalCtx != null &&
                 IsNodeInternalNormalPositionPairPlaced(nodeIndex, outerFirst, faceB))
             {
@@ -2271,7 +2289,7 @@ namespace tools
                 return false;
             }
 
-            Console.WriteLine(
+            BendDimLogVerbose(
                 $"  [线—线] 平行棱对 {pairs.Count} 组（优先 ⊥↔⊥，有 ExpectedFaceDistM 时按面距容差匹配）");
 
             string? lastFail = null;
@@ -2279,17 +2297,18 @@ namespace tools
             {
                 var (pickA, pickB, lineSepM, tier) = pairs[i];
                 string tierTag = tier switch { 0 => "∥↔∥", 1 => "⊥↔⊥", _ => "混" };
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"  [线—线尝试#{i + 1}/{pairs.Count}] {tierTag} · 两线距≈{lineSepM * 1000:F1}mm");
 
                 if (TryCreateFaceEdgeLinesSketchAndBetweenLinesDimension(
                         swApp, swModel, view, linesA, linesB, pickA, pickB, lineSepM,
                         ref textStaggerM, out var attemptFail, logTag: logTag,
-                        registerUniqueMeasure: !skipGlobalMeasureDedup, bendAxis: bendAxis))
+                        registerUniqueMeasure: !skipGlobalMeasureDedup, bendAxis: bendAxis,
+                        leaderHint: leaderHint))
                 {
                     RecordNodeInternalNormalPositionPair(nodeIndex, outerFirst, faceB);
                     LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB, pickA, pickB, lineSepM);
-                    Console.WriteLine(
+                    BendDimLogVerbose(
                         $"  [{logTag}] 草图线—线（A L={pickA.LenM * 1000:F1}mm ↔ B L={pickB.LenM * 1000:F1}mm · 两线距≈{lineSepM * 1000:F1}mm）");
                     return true;
                 }
@@ -2309,7 +2328,7 @@ namespace tools
 
                 lastFail = !string.IsNullOrEmpty(edgeRayFail) ? edgeRayFail : attemptFail;
                 if (!string.IsNullOrEmpty(lastFail))
-                    Console.WriteLine($"  [线—线尝试#{i + 1}] 失败: {lastFail}");
+                    BendDimLogVerbose($"  [线—线尝试#{i + 1}] 失败: {lastFail}");
             }
 
             string? rayFail = null;
@@ -2342,7 +2361,7 @@ namespace tools
             IReadOnlyList<FaceEdgeLineInfo> linesB,
             double expectedFaceDistM,
             double[] bendAxis,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             bool skipGlobalMeasureDedup,
             string logTag)
@@ -2376,7 +2395,7 @@ namespace tools
             Face faceB,
             double expectedDistM,
             double[]? bendAxis,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             bool skipGlobalMeasureDedup,
             string logTag,
@@ -2396,7 +2415,7 @@ namespace tools
             Face faceA,
             Face faceB,
             double expectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             bool skipGlobalMeasureDedup = false,
             string logTag = "平行面约束点—点",
@@ -2502,7 +2521,8 @@ namespace tools
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, pa, pb, ref textStaggerM, out var x, out var y))
+                        swApp, view, pa, pb, ref textStaggerM, out var x, out var y,
+                        BendDimLeaderHint.ForFaces(faceA, faceB)))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -2558,7 +2578,7 @@ namespace tools
             Face firstFace,
             Face secFace,
             double expectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason)
         {
             failReason = "";
@@ -2598,7 +2618,8 @@ namespace tools
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, pa, pb, ref textStaggerM, out var x, out var y))
+                        swApp, view, pa, pb, ref textStaggerM, out var x, out var y,
+                        BendDimLeaderHint.ForFaces(firstFace, secFace)))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -2637,7 +2658,7 @@ namespace tools
             Face secFace,
             string pairKey,
             double expectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             HashSet<string> dimensionedPairs,
             out string? failReason)
         {
@@ -2672,7 +2693,7 @@ namespace tools
             (Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx) cand,
             List<Edge> edgeCandidates2,
             double[] xformData,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             HashSet<string> dimensionedPairs,
             List<Face> firstLevelFaces,
             List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaryFaces,
@@ -2789,7 +2810,7 @@ namespace tools
             Edge? visibleDrawingEdge,
             Edge? visibleFaceModelEdge,
             double expectedDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             string logTag = "面约束点—边",
             SketchPoint? anchorSketchPoint = null,
@@ -2904,7 +2925,8 @@ namespace tools
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, leaderA, visMid, ref textStaggerM, out var x, out var y))
+                        swApp, view, leaderA, visMid, ref textStaggerM, out var x, out var y,
+                        BendDimLeaderHint.ForFaces(measureFaceA ?? hiddenFace, measureFaceB ?? visibleFace)))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -2946,7 +2968,7 @@ namespace tools
             Edge? visEdge2,
             Edge? modelEdge2OnSecondary,
             double[] xformData,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason)
         {
             failReason = "";
@@ -3004,7 +3026,7 @@ namespace tools
             IEnumerable<Face>? coplanarSpanAugmentFaces,
             bool skipGlobalMeasureDedup,
             string dbgCtx,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             double[]? bendCenterA = null,
             double[]? bendCenterB = null)
@@ -3063,7 +3085,7 @@ namespace tools
             Face face2,
             double[] axis,
             string level,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             out double placedDistM,
             bool allowEdgeOnInView = false,
@@ -3169,7 +3191,7 @@ namespace tools
                             swApp, view, bendNodeA, bendNodeB, interNodeNodeIndexA, interNodeNodeIndexB, tryDistM, dbgCtx,
                             edgeCandidates1, edgeCandidates2);
 
-                        Console.WriteLine(
+                        BendDimLogVerbose(
                             $"  [节点间棱] {dbgCtx} · 非平行候选 A={edgeCandidates1.Count} B={edgeCandidates2.Count} · 面距{tryDistM * 1000:F2}mm");
 
                         if (TryAddInterNodeOuterFirstDimensionAtDistance(

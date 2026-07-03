@@ -606,7 +606,10 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
             void Emit(string line = "")
             {
                 sb.AppendLine(line);
-                Console.WriteLine(line);
+                if (BendDimVerboseLog)
+                {
+                    Console.WriteLine(line);
+                }
             }
 
             Emit($"[benddim 原因统计 v2] {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
@@ -893,6 +896,11 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
             List<Face> outerFirstLevelFaces,
             List<Face> innerArcFirstLevelFaces)
         {
+            if (!BendDimVerboseLog)
+            {
+                return;
+            }
+
             var featName = bendFeat?.Name ?? "?";
             Console.WriteLine(
                 $"[benddim 一级面外轮廓] {featName} · 一级{firstLevelFaces.Count} " +

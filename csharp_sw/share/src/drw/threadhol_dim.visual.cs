@@ -193,7 +193,7 @@ namespace tools
                 string? foldedCfg = TryFindFoldedConfigurationName(partModel, flatCfg);
                 string activeCfg = GetActiveConfigurationName(partModel);
                 bool flatPatternView = ViewNeedsFlatPatternConfiguration(view);
-                Console.WriteLine(
+                ThdLogVerbose(
                     $"[threadhol_dim] 可视化配置：活动「{activeCfg}」视图展开「{flatCfg}」孔圆读取「{holeCfg}」"
                     + (flatPatternView ? "（FlatPattern 钣金实体）" : ""));
 
@@ -271,7 +271,7 @@ namespace tools
                 }
 
                 LogLineBounds("[threadhol_dim] 可见直线 bbox(图纸)", visibleLines);
-                Console.WriteLine(
+                ThdLogVerbose(
                     $"[threadhol_dim] 可视化：可见直线 {visibleLines.Count} 条，可见圆 {visibleCircles.Count} 条，"
                     + $"折叠配置孔圆 {foldedConfigHoles.Count} 条，展开配置孔圆 {flatConfigHoles.Count} 条，"
                     + $"标注目标 {modelTargets.Count} 条");
@@ -328,8 +328,8 @@ namespace tools
                 }
 
                 Console.WriteLine($"[threadhol_dim] 可视化 PNG: {pngPath}");
-                Console.WriteLine($"[threadhol_dim] 可视化 SVG: {svgPath}");
-                Console.WriteLine(
+                ThdLogVerbose($"[threadhol_dim] 可视化 SVG: {svgPath}");
+                ThdLogVerbose(
                     "[threadhol_dim] 图例：灰=可见直线，蓝=可见圆，橙=折叠配置孔圆，紫虚线=展开配置孔圆，"
                     + "红虚线=当前标注目标，绿=匹配可见圆");
             }
@@ -563,6 +563,11 @@ namespace tools
 
         static void LogLineBounds(string tag, List<LineSeg2D> segments)
         {
+            if (!ThreadholDimVerboseLog)
+            {
+                return;
+            }
+
             if (segments.Count == 0)
             {
                 Console.WriteLine($"{tag}: (空)");

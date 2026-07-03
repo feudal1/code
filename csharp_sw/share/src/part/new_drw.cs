@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -13,16 +14,28 @@ namespace tools
     public class New_drw
     {
         private const string BendNoteFontName = "宋体";
+        /// <summary>newdrw 新建工程图模板（全空 A4，无预置表格框）。</summary>
+        private const string NewDrawingTemplateBaseName = "all_space_a4";
 
         static public void run(SldWorks swApp, ModelDoc2 swModel, string? assemblyPath = null)
         {
+            bool prevCommandInProgress = swApp?.CommandInProgress ?? false;
+            bool prevUserControl = swApp?.UserControl ?? true;
+            if (swApp != null)
+            {
+                swApp.CommandInProgress = true;
+                swApp.UserControl = false;
+            }
+
             try
             {
                 // 出图前始终执行 K 检查并修正折弯 K（与 exportdwg 一致；无论工程图是否已存在）
-                checkk_factor.run(swApp, swModel);
-                fix_bends_kcheck.Run(swApp, swModel);
+                checkk_factor.run(swApp, swModel, quiet: true);
+                fix_bends_kcheck.Run(swApp, swModel, verboseLog: false);
                 // 1058 圆弧折弯距：出图前对零件模型执行一次（仅违规弹窗）
-                selected_view_arc_bend_clearance.runForPart(swApp, swModel);
+                bool mayPullHole = selected_view_arc_bend_clearance.runForPart(swApp, swModel);
+                // 尺寸变更记录库：匹配功能构件/零件名后检查拓扑圆直径是否仍残留旧值
+                PartDimensionChangeChecker.RunAndNotify(swApp, swModel);
 
                 var partdoc = swModel;
                 string fullpath = swModel.GetPathName()?.Trim() ?? "";
@@ -97,6 +110,10 @@ namespace tools
                      }
 
                      ReportPanelBendDimCheck(swApp, existingDrawing);
+                     if (mayPullHole)
+                     {
+                         selected_view_arc_bend_clearance.InsertPullHoleDrawingNote(swApp, existingDrawing);
+                     }
                      drawing_process_flow.ApplyToDrawing(swApp, partdoc, existingDrawing, assemblyPath, insertDrawingNotes: false);
                      PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, existingDrawing, assemblyPath);
                      PartCustomProperties.TrySavePartSilent(existingDrawing, out string? drwPropSaveWarn);
@@ -108,10 +125,10 @@ namespace tools
                      return;
                  }
                  
-                string? templatePath = asm2bom.ResolveDrawingTemplatePath("my_a4");
+                string? templatePath = asm2bom.ResolveDrawingTemplatePath(NewDrawingTemplateBaseName);
                 if (string.IsNullOrWhiteSpace(templatePath))
                 {
-                    string templateMsg = "找不到工程图模板 my_a4.DRWDOT（插件 core slot 目录不完整或未热重载成功），请重新执行 reload-sw-plugin。";
+                    string templateMsg = $"找不到工程图模板 {NewDrawingTemplateBaseName}.DRWDOT（插件 core slot 目录不完整或未热重载成功），请重新执行 reload-sw-plugin。";
                     Console.WriteLine($"错误：{templateMsg}");
                     try { swApp.SendMsgToUser(templateMsg); } catch { }
                     return;
@@ -144,31 +161,36 @@ namespace tools
                       
 
                 drawingDoc.GenerateViewPaletteViews(fullpath);
-              
-               var view1 = CreateLargestAreaModelView(swModel, drawingDoc, fullpath, 0.08, 0.10);
+
+               const double probeX = 0.02;
+               const double probeY = 0.02;
+               const double probeStep = 0.03;
+
+               var view1 = CreateLargestAreaModelView(swModel, drawingDoc, fullpath, probeX, probeY);
                 if (view1 == null)
                 {
                     Console.WriteLine("自动选主视图失败，回退到 *上视/*Top");
-                    view1 = drawingDoc.CreateDrawViewFromModelView3(fullpath, "*上视", 0.08, 0.10, 0);
-                    if (view1 == null) view1 = drawingDoc.CreateDrawViewFromModelView3(fullpath, "*Top", 0.08, 0.10, 0);
+                    view1 = drawingDoc.CreateDrawViewFromModelView3(fullpath, "*上视", probeX, probeY, 0);
+                    if (view1 == null) view1 = drawingDoc.CreateDrawViewFromModelView3(fullpath, "*Top", probeX, probeY, 0);
                 }
                 if (view1 == null)
                 {
                     Console.WriteLine("主视图创建失败，终止当前工程图流程");
                     return;
                 }
-                 swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
-                var view2 = drawingDoc.CreateUnfoldedViewAt3(0.20, 0.10, 0, false);
-                            swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
-                var view3 = drawingDoc.CreateUnfoldedViewAt3(0.08, 0.15, 0, false);
+
+                swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+                var view2 = drawingDoc.CreateUnfoldedViewAt3(probeX + probeStep, probeY, 0, false);
+                swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+                var view3 = drawingDoc.CreateUnfoldedViewAt3(probeX, probeY + probeStep, 0, false);
 
                ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view1, "主视图");
                ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view2, "展开视图1");
                ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view3, "展开视图2");
 
                swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
-              // 创建平板视图（view4），后续仅对这个视图内的注解改字体高度
-              var view4 = drawingDoc.CreateFlatPatternViewFromModelView3(partdoc.GetPathName(), "", 0.20, 0.15, 0, false, false);
+              var view4 = drawingDoc.CreateFlatPatternViewFromModelView3(
+                  partdoc.GetPathName(), "", probeX + probeStep, probeY + probeStep, 0, false, false);
               Console.WriteLine(view4 == null ? "view4 创建失败" : $"view4 创建成功，名称：{view4.Name}");
 
               if (view4 != null)
@@ -176,9 +198,62 @@ namespace tools
                   ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view4, "平板型式");
                   drawingDoc.ActivateView(view4.Name);
                   swModel.ClearSelection2(true);
-                  // 须在改折弯注释字号前 FlipView，否则 useDoc=false 会锁住「上」不随翻转更新
                   FixFlatPatternViewOrientationIfNeeded(swApp, swModel, partdoc);
-                  FixPanelBendDimIfNeeded(swApp, swModel);
+              }
+
+              var layoutProbeEntries = new (View?, drw_view_layout.ViewLayoutSlot)[]
+              {
+                  (view1, drw_view_layout.ViewLayoutSlot.BottomLeft),
+                  (view2, drw_view_layout.ViewLayoutSlot.BottomRight),
+                  (view3, drw_view_layout.ViewLayoutSlot.TopLeft),
+                  (view4, drw_view_layout.ViewLayoutSlot.TopRight),
+              };
+              drw_view_layout.LogDrawingViewPositions(drawingDoc, layoutProbeEntries, "探测视图（布局前）");
+
+              if (!TryRecreateSheetMetalViewsAtPlannedLayout(
+                      swApp,
+                      swModel,
+                      drawingDoc,
+                      partdoc,
+                      fullpath,
+                      ref view1,
+                      ref view2,
+                      ref view3,
+                      ref view4))
+              {
+                  Console.WriteLine("[newdrw] 创建计划失败，回退到创建后移动布局。");
+                  var failedEntries = new (View?, drw_view_layout.ViewLayoutSlot)[]
+                  {
+                      (view1, drw_view_layout.ViewLayoutSlot.BottomLeft),
+                      (view2, drw_view_layout.ViewLayoutSlot.BottomRight),
+                      (view3, drw_view_layout.ViewLayoutSlot.TopLeft),
+                      (view4, drw_view_layout.ViewLayoutSlot.TopRight),
+                  };
+                  drw_view_layout.LogDrawingViewPositions(drawingDoc, failedEntries, "创建计划失败（当前）");
+                  drw_view_layout.TryArrangeGridViews(
+                      swModel,
+                      drawingDoc,
+                      failedEntries);
+                  drw_view_layout.LogDrawingViewPositions(drawingDoc, failedEntries, "回退布局后");
+              }
+              else
+              {
+                  var finalEntries = new (View?, drw_view_layout.ViewLayoutSlot)[]
+                  {
+                      (view1, drw_view_layout.ViewLayoutSlot.BottomLeft),
+                      (view2, drw_view_layout.ViewLayoutSlot.BottomRight),
+                      (view3, drw_view_layout.ViewLayoutSlot.TopLeft),
+                      (view4, drw_view_layout.ViewLayoutSlot.TopRight),
+                  };
+                  drw_view_layout.LogDrawingViewPositions(drawingDoc, finalEntries, "创建计划就位后");
+              }
+
+              FixPanelBendDimIfNeeded(swApp, swModel);
+
+              if (view4 != null)
+              {
+                  drawingDoc.ActivateView(view4.Name);
+                  swModel.ClearSelection2(true);
                   threadhol_dim.OnlyPrintFeatureTypeNames = false;
                   // 1031 内含攻牙时先跑 1070（规格圆弧）再标注孔直径
                   threadhol_dim.DimensionThreadHolesForDrawingView(swApp, view4);
@@ -228,7 +303,12 @@ namespace tools
               Console.WriteLine("swDxfVersion:R2000");
                swModel.EditRebuild3();
               drawing_process_flow.ApplyToDrawing(swApp, partdoc, swModel, assemblyPath, insertDrawingNotes: true);
+              if (mayPullHole)
+              {
+                  selected_view_arc_bend_clearance.InsertPullHoleDrawingNote(swApp, swModel);
+              }
               PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, swModel, assemblyPath);
+              drawing_part_info_table.ApplyToDrawing(swModel);
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");
               PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw", assemblyPath);
@@ -243,10 +323,18 @@ namespace tools
                 Console.WriteLine($"发生错误：{ex.Message}");
                 Console.WriteLine(ex.StackTrace);
                 string hint = ex.Message.IndexOf("路径", StringComparison.Ordinal) >= 0
-                    ? "请检查零件是否已保存、工程图模板 my_a4.DRWDOT 是否在插件 core slot 目录中。"
+                    ? $"请检查零件是否已保存、工程图模板 {NewDrawingTemplateBaseName}.DRWDOT 是否在插件 core slot 目录中。"
                     : "请确保 SolidWorks 正在运行。";
                 Console.WriteLine($"提示：{hint}");
                 try { swApp.SendMsgToUser($"创建工程图失败：{ex.Message}\n{hint}"); } catch { }
+            }
+            finally
+            {
+                if (swApp != null)
+                {
+                    swApp.CommandInProgress = prevCommandInProgress;
+                    swApp.UserControl = prevUserControl;
+                }
             }
         }
 
@@ -270,6 +358,129 @@ namespace tools
             }
         }
 
+        /// <summary>
+        /// 探测视图外框 → 按 drw_view_layout.json 固定锚点预检干涉并选比例 → 删除子视图并在最终坐标重建。
+        /// 主视图落位前已完成固定锚点预检（见 drw_view_layout TryPreflightFixedAnchorLayout）。
+        /// </summary>
+        static bool TryRecreateSheetMetalViewsAtPlannedLayout(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            DrawingDoc drawingDoc,
+            ModelDoc2 partdoc,
+            string partPath,
+            ref View view1,
+            ref View? view2,
+            ref View? view3,
+            ref View? view4)
+        {
+            var probeEntries = new (View?, drw_view_layout.ViewLayoutSlot)[]
+            {
+                (view1, drw_view_layout.ViewLayoutSlot.BottomLeft),
+                (view2, drw_view_layout.ViewLayoutSlot.BottomRight),
+                (view3, drw_view_layout.ViewLayoutSlot.TopLeft),
+                (view4, drw_view_layout.ViewLayoutSlot.TopRight),
+            };
+
+            if (!drw_view_layout.TryBuildCreationPlan(swModel, drawingDoc, probeEntries, out var plan, out string? reason))
+            {
+                Console.WriteLine($"[newdrw] 创建计划失败：{reason}");
+                return false;
+            }
+
+            var probeViews = probeEntries.Where(e => e.Item1 != null).Select(e => e.Item1!).ToList();
+            for (int scalePass = 0; scalePass < 8 && plan.RequiresScaleChange; scalePass++)
+            {
+                drw_view_layout.TryApplyCreationPlanScale(swModel, drawingDoc, probeViews, plan, view1);
+                swModel.EditRebuild3();
+                if (!drw_view_layout.TryBuildCreationPlan(swModel, drawingDoc, probeEntries, out plan, out reason))
+                {
+                    Console.WriteLine($"[newdrw] 缩放后创建计划失败：{reason}");
+                    return false;
+                }
+            }
+
+            if (plan.RequiresScaleChange)
+            {
+                Console.WriteLine("[newdrw] 警告：创建计划比例仍未收敛，继续按当前计划落位。");
+            }
+
+            if (!TryGetPlanPlacement(plan, drw_view_layout.ViewLayoutSlot.BottomLeft, out var mainPlace))
+            {
+                Console.WriteLine("[newdrw] 创建计划缺少主视图插入点。");
+                return false;
+            }
+
+            drw_view_layout.TrySetViewPlacement(view1, mainPlace);
+
+            if (view2 != null) DeleteDrawingView(swModel, view2);
+            if (view3 != null) DeleteDrawingView(swModel, view3);
+            if (view4 != null) DeleteDrawingView(swModel, view4);
+            view2 = view3 = view4 = null;
+
+            if (!TryGetPlanPlacement(plan, drw_view_layout.ViewLayoutSlot.BottomRight, out var unfold1Place))
+            {
+                return false;
+            }
+
+            swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+            view2 = drawingDoc.CreateUnfoldedViewAt3(unfold1Place.X, unfold1Place.Y, 0, false);
+            ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view2, "展开视图1");
+
+            if (TryGetPlanPlacement(plan, drw_view_layout.ViewLayoutSlot.TopLeft, out var unfold2Place))
+            {
+                swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+                view3 = drawingDoc.CreateUnfoldedViewAt3(unfold2Place.X, unfold2Place.Y, 0, false);
+                ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view3, "展开视图2");
+            }
+
+            if (TryGetPlanPlacement(plan, drw_view_layout.ViewLayoutSlot.TopRight, out var flatPlace))
+            {
+                swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+                view4 = drawingDoc.CreateFlatPatternViewFromModelView3(
+                    partPath, "", flatPlace.X, flatPlace.Y, 0, false, false);
+                if (view4 != null)
+                {
+                    ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view4, "平板型式");
+                    swModel.EditRebuild3();
+                    FixFlatPatternViewOrientationIfNeeded(swApp, swModel, partdoc);
+                }
+            }
+
+            drw_view_layout.TryEnsureViewsUseSheetScale(
+                drawingDoc,
+                new List<View> { view1, view2!, view3!, view4! }.Where(v => v != null).ToList());
+            swModel.EditRebuild3();
+
+            var finalEntries = new (View?, drw_view_layout.ViewLayoutSlot)[]
+            {
+                (view1, drw_view_layout.ViewLayoutSlot.BottomLeft),
+                (view2, drw_view_layout.ViewLayoutSlot.BottomRight),
+                (view3, drw_view_layout.ViewLayoutSlot.TopLeft),
+                (view4, drw_view_layout.ViewLayoutSlot.TopRight),
+            };
+            drw_view_layout.TryFinalizeDrawingViewLayout(swModel, drawingDoc, finalEntries);
+
+            Console.WriteLine(
+                $"[newdrw] 已按创建计划就位（{plan.ModeDescription}，比例 {drw_view_layout.FormatScaleRatioLabel(plan.ScaleDenominator)}），"
+                + "标注前不再移动视图。");
+            return view2 != null;
+        }
+
+        static bool TryGetPlanPlacement(
+            drw_view_layout.ViewCreationPlan plan,
+            drw_view_layout.ViewLayoutSlot slot,
+            out drw_view_layout.ViewSlotPlacement placement)
+        {
+            placement = default;
+            if (!plan.Placements.TryGetValue(slot, out drw_view_layout.ViewSlotPlacement found))
+            {
+                return false;
+            }
+
+            placement = found;
+            return true;
+        }
+
         /// <summary>展开视图：先 1016 折弯尺寸；若一个都没标出来则 1040 总长宽。</summary>
         static void RunUnfoldViewBendDimOrOverallSize(
             SldWorks swApp, ModelDoc2 swModel, View? view, string viewLabel, ref bool skipRemainingBendDim)
@@ -290,13 +501,15 @@ namespace tools
                 return;
             }
 
+            string viewName = TryGetViewName(view);
             try
             {
-                int dimCount = benddim.runForView(swApp, swModel, view);
+                int dimCount = benddim.runForView(swApp, swModel, view, lightweightAutomation: true);
                 if (dimCount == 0)
                 {
                     Console.WriteLine($"[newdrw] {viewLabel}未标出折弯尺寸，改标总长宽");
-                    AddSizeDimensionForDrawing.runForView(swApp, swModel, view);
+                    View? freshView = TryFindDrawingViewByName(swModel, viewName) ?? view;
+                    AddSizeDimensionForDrawing.runForView(swApp, swModel, freshView);
                 }
             }
             catch (OperationCanceledException)
@@ -304,6 +517,70 @@ namespace tools
                 skipRemainingBendDim = true;
                 Console.WriteLine("[newdrw] 折弯尺寸已中止");
             }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[newdrw] {viewLabel}折弯尺寸异常：{ex.Message}");
+                try
+                {
+                    View? freshView = TryFindDrawingViewByName(swModel, viewName);
+                    if (freshView != null)
+                    {
+                        Console.WriteLine($"[newdrw] {viewLabel}改标总长宽（已刷新视图引用）");
+                        AddSizeDimensionForDrawing.runForView(swApp, swModel, freshView);
+                    }
+                }
+                catch (Exception fallbackEx)
+                {
+                    Console.WriteLine($"[newdrw] {viewLabel}总长宽回退失败：{fallbackEx.Message}");
+                }
+            }
+        }
+
+        static string TryGetViewName(View view)
+        {
+            try
+            {
+                return view.Name ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        static View? TryFindDrawingViewByName(ModelDoc2 drawingModel, string viewName)
+        {
+            if (drawingModel == null || string.IsNullOrWhiteSpace(viewName))
+            {
+                return null;
+            }
+
+            if (drawingModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return null;
+            }
+
+            var drawingDoc = (DrawingDoc)drawingModel;
+            View? sheetView = drawingDoc.GetFirstView() as View;
+            View? view = sheetView?.GetNextView() as View;
+            while (view != null)
+            {
+                try
+                {
+                    if (string.Equals(view.Name, viewName, StringComparison.Ordinal))
+                    {
+                        return view;
+                    }
+                }
+                catch
+                {
+                    // 视图 COM 已失效，继续遍历
+                }
+
+                view = view.GetNextView() as View;
+            }
+
+            return null;
         }
 
         static void FixPanelBendDimIfNeeded(SldWorks swApp, ModelDoc2? drawingModel)

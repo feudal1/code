@@ -53,13 +53,13 @@ namespace tools
 
             if (flatPatternView)
             {
-                Console.WriteLine(
+                ThdLogVerbose(
                     $"[threadhol_dim] 平板型式视图：配置「{holeCfg}」读取 FlatPattern 钣金实体孔圆"
                     + (string.IsNullOrWhiteSpace(foldedCfg) ? "" : $"（对照折叠「{foldedCfg}」GetBodyBox）"));
             }
             else
             {
-                Console.WriteLine($"[threadhol_dim] 在配置「{holeCfg}」读取孔圆并投影到图纸…");
+                ThdLogVerbose($"[threadhol_dim] 在配置「{holeCfg}」读取孔圆并投影到图纸…");
             }
 
             using (ActivatePartConfiguration(partModel, holeCfg))
@@ -85,7 +85,7 @@ namespace tools
                 }
 
                 var flatBodies = GetFlatPatternBodiesForView(view, partModel, restrictComp, swApp);
-                Console.WriteLine(
+                ThdLogVerbose(
                     $"[threadhol_dim] 配置「{holeCfg}」SheetMetal+FlatPattern 实体 {flatBodies.Count} 个");
 
                 var holeTargets = flatPatternView && flatBodies.Count > 0
@@ -96,14 +96,14 @@ namespace tools
                 {
                     if (!TryBuildHoleSheetMarker(swApp, view, t.ModelEdge, out var sheet))
                     {
-                        Console.WriteLine(
+                        ThdLogVerbose(
                             $"[threadhol_dim] 配置「{holeCfg}」无法投影孔圆: {t.ThreadCalloutDisplay ?? "?"}");
                         continue;
                     }
 
                     if (TryGetCircleCenterRadiusM(t.ModelEdge, out var cx, out var cy, out var cz, out var rM))
                     {
-                        Console.WriteLine(
+                        ThdLogVerbose(
                             $"[threadhol_dim] 孔圆({holeCfg}): {t.ThreadCalloutDisplay ?? "?"} "
                             + $"3D({cx * 1000:F2},{cy * 1000:F2},{cz * 1000:F2})mm "
                             + $"图纸({sheet.Sx * 1000:F2},{sheet.Sy * 1000:F2})mm R={sheet.Sr * 1000:F2}mm "
@@ -111,7 +111,7 @@ namespace tools
                     }
                     else
                     {
-                        Console.WriteLine(
+                        ThdLogVerbose(
                             $"[threadhol_dim] 孔圆({holeCfg}): {t.ThreadCalloutDisplay ?? "?"} "
                             + $"图纸({sheet.Sx * 1000:F2},{sheet.Sy * 1000:F2})mm R={sheet.Sr * 1000:F2}mm");
                     }
@@ -127,7 +127,7 @@ namespace tools
                     swApp, view, sheet, restrictComp, seenVisEdges);
                 if (visEdge == null)
                 {
-                    Console.WriteLine(
+                    ThdLogVerbose(
                         $"[threadhol_dim] 未匹配可见边: {callout ?? "?"} "
                         + $"期望图纸({sheet.Sx * 1000:F2},{sheet.Sy * 1000:F2})mm R={sheet.Sr * 1000:F2}mm");
                     LogNearestVisibleCirclesOnSheet(swApp, view, sheet, restrictComp, maxShow: 4);
@@ -414,6 +414,11 @@ namespace tools
 
         static void LogVisibleEdgeThreadMatch(Edge visEdge, Feature owner, string? callout)
         {
+            if (!ThreadholDimVerboseLog)
+            {
+                return;
+            }
+
             try
             {
                 string ownerName = owner.Name ?? "?";

@@ -59,8 +59,8 @@ namespace tools
             (logTag.StartsWith("节点间", StringComparison.Ordinal) ||
              logTag.StartsWith("边—边回退·平行面点—点", StringComparison.Ordinal));
         public const bool BendDimDebugDrawSelectByRayPoints = false;
-        /// <summary>每次标注结束导出 SelectByRay / 棱锚点图纸坐标 SVG（与 BendDimDebugDrawSelectByRayPoints 独立）。</summary>
-        public const bool BendDimExportSelectByRayVisualization = true;
+        /// <summary>每次标注结束导出 SelectByRay / 棱锚点图纸坐标 SVG（调试开；自动化出图默认跳过）。</summary>
+        public const bool BendDimExportSelectByRayVisualization = false;
         /// <summary>棱在视图投影为线时优先 ModelToView 投影中点选点；否则 Select4 可见边。</summary>
         public const bool BendDimSelectByRayOnly = false;
         /// <summary>棱方向经 ModelToView 后在视图 XY 的最小占比；低于此视为投影为点（∥视图法向）。</summary>
@@ -216,6 +216,92 @@ namespace tools
         const string FirstSecondaryFacePointDedupeLevel = "一级—二级面点";
         const double DimensionTextPerpBaseOffsetM = 0.003;
         const double DimensionTextPerpStaggerStepM = 0.0025;
+        /// <summary>PairNormalView 投到图纸 XY 的最小占比；低于此改走锚点连线法向。</summary>
+        const double LeaderMeasureNormalMinInPlane = 0.15;
+
+        /// <summary>尺寸文字垂直偏移：按测量法向+符号分桶累加，避免全视图统一叠加。</summary>
+        struct BendDimPerpStaggerState
+        {
+            Dictionary<string, double>? _accumulatedByNormalSign;
+
+            public double TakeOffsetAndStep(double normalX, double normalY, double sign)
+            {
+                _accumulatedByNormalSign ??= new Dictionary<string, double>();
+                string key = QuantizeNormalSignKey(normalX, normalY, sign);
+                if (!_accumulatedByNormalSign.TryGetValue(key, out double accumulated))
+                {
+                    accumulated = 0;
+                }
+
+                double off = DimensionTextPerpBaseOffsetM + accumulated;
+                _accumulatedByNormalSign[key] = accumulated + DimensionTextPerpStaggerStepM;
+                return off;
+            }
+
+            static string QuantizeNormalSignKey(double nx, double ny, double sign)
+            {
+                const double bucket = 0.05;
+                int qx = (int)Math.Round(nx / bucket);
+                int qy = (int)Math.Round(ny / bucket);
+                int qs = sign >= 0 ? 1 : -1;
+                return $"{qx}:{qy}:{qs}";
+            }
+        }
+
+        /// <summary>尺寸文字偏移：测量法向 + 参考点判侧（空侧外推）。</summary>
+        sealed class BendDimLeaderHint
+        {
+            public Face? FaceA;
+            public Face? FaceB;
+            public BendNode? NodeA;
+            public BendNode? NodeB;
+            public double[]? RefModelPoint;
+            public bool PreferPairNormalView = true;
+            /// <summary>偏移沿测量法向，符号取朝向视图外框中心的一侧（非约 90° 一级面—一级面）。</summary>
+            public bool OffsetTowardViewCenter;
+
+            public static BendDimLeaderHint ForFaces(
+                Face? faceA,
+                Face? faceB,
+                BendNode? nodeA = null,
+                BendNode? nodeB = null,
+                double[]? refModelPoint = null) =>
+                new BendDimLeaderHint
+                {
+                    FaceA = faceA,
+                    FaceB = faceB,
+                    NodeA = nodeA,
+                    NodeB = nodeB,
+                    RefModelPoint = refModelPoint,
+                    PreferPairNormalView = faceA != null && faceB != null,
+                };
+
+            public static BendDimLeaderHint ForArcToTarget(
+                BendNode? node,
+                double[] arcMidModel,
+                Face? targetFace = null) =>
+                new BendDimLeaderHint
+                {
+                    NodeA = node,
+                    FaceB = targetFace,
+                    RefModelPoint = arcMidModel,
+                    PreferPairNormalView = false,
+                };
+
+            /// <summary>非约 90° 两内一级面交角尺寸：法向走棱连线，文字往视图中心偏。</summary>
+            public static BendDimLeaderHint ForInnerInnerFirstLevelPair(
+                Face? faceA,
+                Face? faceB,
+                BendNode? node = null) =>
+                new BendDimLeaderHint
+                {
+                    FaceA = faceA,
+                    FaceB = faceB,
+                    NodeA = node,
+                    PreferPairNormalView = false,
+                    OffsetTowardViewCenter = true,
+                };
+        }
 
         class BendNode
         {

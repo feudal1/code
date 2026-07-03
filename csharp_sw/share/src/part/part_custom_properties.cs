@@ -16,6 +16,7 @@ namespace tools
         /// <summary>CNC 工程图（space 模板）：实体 GetBodyBox 并集规格，如 10x20x30。</summary>
         public const string MaterialSpecificationPropertyName = "材料规格";
         public const string QuantityPropertyName = "数量";
+        public const string PartNamePropertyName = "名称";
         public const string BelongingAssemblyPropertyName = "所属装配体";
 
         private static readonly string[] Sus201MaterialNameCandidates =
@@ -238,6 +239,12 @@ namespace tools
                 QuantityPropertyName,
                 quantity.ToString(CultureInfo.InvariantCulture),
                 out _);
+
+            string partName = ReadPartNameCustomProperty(partDoc);
+            if (partName.Length > 0)
+            {
+                TryWriteCustomInfoText(drawingDoc, PartNamePropertyName, partName, out _);
+            }
         }
 
         /// <summary>
@@ -378,6 +385,38 @@ namespace tools
             }
 
             return 1;
+        }
+
+        public static string ReadPartNameCustomProperty(ModelDoc2 partDoc)
+        {
+            if (partDoc == null)
+            {
+                return string.Empty;
+            }
+
+            foreach (string scope in new[] { string.Empty, "Default" })
+            {
+                try
+                {
+                    string raw = partDoc.GetCustomInfoValue(scope, PartNamePropertyName)?.Trim() ?? string.Empty;
+                    if (raw.Length > 0)
+                    {
+                        return raw;
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+
+            string path = partDoc.GetPathName()?.Trim() ?? string.Empty;
+            if (path.Length > 0)
+            {
+                return Path.GetFileNameWithoutExtension(path);
+            }
+
+            return partDoc.GetTitle()?.Trim() ?? string.Empty;
         }
 
         public static string ReadBelongingAssemblyCustomProperty(ModelDoc2 partDoc)

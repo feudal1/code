@@ -23,7 +23,8 @@ namespace tools
         }
 
         /// <summary>对指定视图执行 1016 标折弯尺寸（newdrw 等自动化出图调用，无需预先选中视图）。返回成功标注的尺寸个数。</summary>
-        public static int runForView(SldWorks swApp, ModelDoc2 drawingModel, View view)
+        /// <param name="lightweightAutomation">true 时跳过 JSON/PNG/SVG 导出等调试产物，减少切换视图卡顿。</param>
+        public static int runForView(SldWorks swApp, ModelDoc2 drawingModel, View view, bool lightweightAutomation = false)
         {
             if (swApp == null || drawingModel == null || view == null)
             {
@@ -32,7 +33,7 @@ namespace tools
             }
 
             // 自动化/热重载转发入口：不再重复 stale slot 检测，避免旧 core 转发时无限递归
-            return AddBendDimensionsForViewCore(swApp, drawingModel, view);
+            return AddBendDimensionsForViewCore(swApp, drawingModel, view, lightweightAutomation);
         }
 
         static void AddBendDimensionsForView(ISldWorks swApp, ModelDoc2 swModel, View debugView)
@@ -55,7 +56,7 @@ namespace tools
         /// <item>禁止新增：业务尺寸的固定 mm 上限/带宽常量（见 benddim_rule.md「设计约束」）。</item>
         /// </list>
         /// </summary>
-        static int AddBendDimensionsForViewCore(ISldWorks swApp, ModelDoc2 swModel, View debugView)
+        static int AddBendDimensionsForViewCore(ISldWorks swApp, ModelDoc2 swModel, View debugView, bool lightweightAutomation = false)
         {
             if (IsRunningStaleCoreSlot(out string staleDetail))
             {
@@ -123,7 +124,7 @@ namespace tools
 
                 int count = 0;
                 totalDimensions = 0;
-                double textStaggerM = 0;
+                BendDimPerpStaggerState textStaggerM = default;
                 var reasonStats = new Dictionary<string, int>();
 
                 // 全局已标注面组合集合，用于跨折弯去重
@@ -151,7 +152,7 @@ namespace tools
                                 // 识别线性钣金折弯子特征
                                 if (IsLinearSheetMetalBendSubFeature(subFeat))
                                 {
-                                    Console.WriteLine("找到折弯特征" + subFeat.Name);
+                                    BendDimLogVerbose("找到折弯特征" + subFeat.Name);
                                     try
                                     {
                                         // 从折弯子特征构建 BendNode（圆柱轴、一级/二级面等）
@@ -189,8 +190,10 @@ namespace tools
                     PruneCrossArcFirstLevelFromSecondaryFaces(bendNodes, graphEdges);
                     PopulateBendNodesFaceViewFrames(bendNodes);
                     Console.WriteLine($"折弯图构建完成：节点={bendNodes.Count}，边={graphEdges.Count}");
-                    // 导出折弯图 JSON 供调试
-                    SaveBendGraphAsJson(bendNodes, graphEdges);
+                    if (!lightweightAutomation)
+                    {
+                        SaveBendGraphAsJson(bendNodes, graphEdges);
+                    }
 
                     if (BendDimDebugDrawFaceEdgeMidpoints)
                         // 调试：收集并在视图上绘制面棱中点
@@ -242,7 +245,10 @@ namespace tools
                     // 打印各跳过/失败原因统计
                     PrintReasonStats(reasonStats);
 
-                    SaveBendDimArtifactVisualizations(swApp, debugView, bendNodes, graphEdges, interNodeFaceReservations);
+                    if (!lightweightAutomation)
+                    {
+                        SaveBendDimArtifactVisualizations(swApp, debugView, bendNodes, graphEdges, interNodeFaceReservations);
+                    }
                 } // ActivateViewReferencedPartConfiguration
 
                 Console.WriteLine($"[benddim] 视图[{debugView.Name}] 折弯尺寸标注完成，共 {totalDimensions} 个尺寸");

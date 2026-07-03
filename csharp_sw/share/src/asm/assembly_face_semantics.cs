@@ -102,7 +102,7 @@ namespace tools
                 int intervalMs = options.HeartbeatIntervalMs;
                 if (intervalMs > 0)
                 {
-                    _heartbeat = new Timer(_ => EmitHeartbeat(), null, intervalMs, intervalMs);
+                    _heartbeat = new System.Threading.Timer(_ => EmitHeartbeat(), null, intervalMs, intervalMs);
                 }
             }
 

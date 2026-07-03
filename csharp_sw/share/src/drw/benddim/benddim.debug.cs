@@ -875,6 +875,11 @@ namespace tools
 
         static void BendDimLogSelectByRayProbeTable()
         {
+            if (!BendDimVerboseLog)
+            {
+                return;
+            }
+
             if (_selectByRayProbes.Count == 0)
             {
                 Console.WriteLine("[benddim Ray调试点] 本次命令无 SelectByRay 记录");

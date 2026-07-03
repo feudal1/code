@@ -647,12 +647,16 @@ namespace tools
                 try
                 {
                     int prevMode = view.GetDisplayMode();
-                    view.SetDisplayMode3(
-                        false, (int)swDisplayMode_e.swFACETED_HIDDEN_GREYED, false, true);
-                    _polylineDisplayRestoreView = view;
-                    _polylineDisplayRestoreMode = prevMode;
+                    int hlvMode = (int)swDisplayMode_e.swFACETED_HIDDEN_GREYED;
+                    if (prevMode != hlvMode)
+                    {
+                        view.SetDisplayMode3(false, hlvMode, false, true);
+                        _polylineDisplayRestoreView = view;
+                        _polylineDisplayRestoreMode = prevMode;
+                    }
+
                     fetched = TryFetchPolylines7(view, out polyData, out edgeArr);
-                    if (fetched)
+                    if (fetched && _polylineDisplayRestoreView != null)
                         Console.WriteLine(
                             $"[benddim 可见边] 视图原为显示模式 {prevMode}，已临时切换为 HLV 以读取 GetPolylines7");
                 }
@@ -669,7 +673,7 @@ namespace tools
 
             int polyLineCount = _polylineSegCache.Count(s => s.SegLen > 1e-6);
             int polyWithEdge = _polylineSegCache.Count(s => s.DrawableEdge != null);
-            Console.WriteLine(
+            BendDimLogVerbose(
                 $"[benddim 可见边] GetPolylines7 折线段 {polyLineCount} 条（视图空间坐标，匹配时用并行 Edge 的模型坐标），" +
                 $"其中并行 Edge 非空 {polyWithEdge} 条；GetVisibleEntities 直线 {visLineCount} 条");
         }

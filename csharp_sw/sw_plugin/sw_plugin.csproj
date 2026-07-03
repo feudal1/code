@@ -104,6 +104,9 @@
     <None Include="..\share\type4_deduction_table.json" Link="type4_deduction_table.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Include="..\share\drw_view_layout.json" Link="drw_view_layout.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="dwgmaping">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
@@ -114,6 +117,9 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Update="my_a4.DRWDOT">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="all_space_a4.DRWDOT">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Update="space.DRWDOT">
@@ -158,6 +164,10 @@
     </Content>
     <Content Update="my_a4.DRWDOT">
       <Link>share\my_a4.DRWDOT</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Update="all_space_a4.DRWDOT">
+      <Link>share\all_space_a4.DRWDOT</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Update="space.DRWDOT">

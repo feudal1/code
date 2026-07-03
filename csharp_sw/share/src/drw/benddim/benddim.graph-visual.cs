@@ -75,11 +75,11 @@ namespace tools
                 int interCount = interNodeVisualPairs?.Count ?? 0;
                 int rayCount = layout.SelectByRayProbesByNode.Values.Sum(l => l.Count)
                     + layout.SelectByRayProbesByEdge.Values.Sum(l => l.Count);
-                Console.WriteLine(
+                BendDimLogVerbose(
                     pairCount + interCount + rayCount > 0
                         ? $"折弯图可视化已保存: {pngPath}（一级—二级 {pairCount} 组 · 节点间 {interCount} 条 · SelectByRay {rayCount} 次；有坐标即曾调用 SelectByRay）"
                         : $"折弯图可视化已保存: {pngPath}（节点等距拓扑排布）");
-                Console.WriteLine($"折弯图 SVG: {svgPath}");
+                BendDimLogVerbose($"折弯图 SVG: {svgPath}");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

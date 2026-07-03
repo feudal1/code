@@ -18,6 +18,9 @@ namespace tools
         // A4 横向约 297×210 mm；视图中心坐标（米），偏右避开左侧 BOM
         private const double MainViewX = 0.23;
         private const double MainViewY = 0.18;
+        // BottomLeft 锚点；图纸坐标（米），不随视图比例倍数变化
+        private const double BomAnchorX = 0.0505;
+        private const double BomAnchorY = 0.045;
 
         static public void run(SldWorks swApp, ModelDoc2 swModel, string? belongingAssemblyPathOverride = null)
         {
@@ -94,7 +97,6 @@ namespace tools
                 swModel.EditRebuild3();
 
                 string configuration = target.Configuration;
-                var scaleRatio = (double)mainView.ScaleDecimal;
                 string? bomTemplatePath = asm2bom.ResolveBomTableTemplatePath();
                 if (string.IsNullOrEmpty(bomTemplatePath))
                 {
@@ -104,8 +106,8 @@ namespace tools
                 {
                     BomTableAnnotation bomTable = mainView.InsertBomTable4(
                         false,
-                        0.0505 * scaleRatio,
-                        0.045 * scaleRatio,
+                        BomAnchorX,
+                        BomAnchorY,
                         (int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_BottomLeft,
                         (int)swBomType_e.swBomType_Indented,
                         configuration,

@@ -310,7 +310,7 @@ namespace SolidWorksAddinStudy
                 
                 Button okButton = new Button
                 {
-                    Text = "清空所有工程文件？ (3)",
+                    Text = "清空所有工程文件？ (1)",
                     DialogResult = DialogResult.OK,
                     Location = new Point((form.Width - 200) / 2, form.Height - 80),
                     Size = new Size(200, 30)
@@ -322,9 +322,9 @@ namespace SolidWorksAddinStudy
                 form.AcceptButton = okButton;
                       System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer
                 {
-                    Interval = 1000
+                    Interval = 500
                 };
-                int countdown = 3;
+                int countdown = 1;
                 timer.Tick += (s, e) =>
                 {
                     countdown--;

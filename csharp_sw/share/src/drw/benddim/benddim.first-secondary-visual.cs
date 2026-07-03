@@ -99,7 +99,7 @@ namespace tools
                 Console.WriteLine($"保存折弯图可视化失败: {ex.Message}");
             }
 
-            if (BendDimExportSelectByRayVisualization)
+            if (BendDimVerboseLog && BendDimExportSelectByRayVisualization)
                 BendDimLogSelectByRayProbeTable();
         }
 
