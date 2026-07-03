@@ -389,6 +389,12 @@ using SolidWorksAddinStudy.Services;
             noScopedAssembly = true;
         }
 
+        if (PartAssemblyMembershipResolver.TryResolveAssemblyDirectoryForDrawing(drawingModel, out string? membershipAssemblyDir)
+            && !string.IsNullOrEmpty(membershipAssemblyDir))
+        {
+            return membershipAssemblyDir;
+        }
+
         if (drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refDoc))
         {
             string rp = refDoc.GetPathName()?.Trim() ?? string.Empty;
@@ -1112,7 +1118,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1067, "装配体批量新建工程图", "对 BOM 中每个尚无 SLDDRW 的钣金件执行 newdrw（同工具栏 1004）", "asm2newdrw", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1067, "装配体批量新建工程图", "对 BOM 中每个钣金件执行 newdrw（含已有 SLDDRW；同工具栏 1004）", "asm2newdrw", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void Asm2NewDrw()
     {
         try
@@ -1168,7 +1174,7 @@ using SolidWorksAddinStudy.Services;
                 },
                 sheetMetalPartsOnly: true,
                 discardPartFileChangesOnClose: false,
-                skipPartsWithExistingDrawing: true);
+                skipPartsWithExistingDrawing: false);
             batchSw.Stop();
             PerfTimingLog.EndSession("asm2newdrw", batchSw.ElapsedMilliseconds);
 
@@ -3728,6 +3734,43 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1073, "检查尺寸变更遗留", "按尺寸变更规则库扫描当前零件拓扑圆直径，若仍含旧值则弹窗提示", "check_dimension_changes", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
+    private string CheckDimensionChangesCommand()
+    {
+        try
+        {
+            if (swApp == null)
+            {
+                return "SolidWorks 未初始化";
+            }
+
+            ModelDoc2? swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                string msg = "请先打开一个零件文档";
+                swApp.SendMsgToUser(msg);
+                return msg;
+            }
+
+            var hits = PartDimensionChangeChecker.CheckPart(swModel);
+            if (hits.Count == 0)
+            {
+                string ok = $"零件「{swModel.GetTitle()}」未检测到尺寸变更遗留";
+                swApp.SendMsgToUser(ok);
+                return ok;
+            }
+
+            PartDimensionChangeChecker.RunAndNotify(swApp, swModel);
+            return PartDimensionChangeChecker.FormatHitsMessage(swModel.GetTitle() ?? "当前零件", hits);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"检查尺寸变更遗留失败: {ex.Message}");
+            swApp?.SendMsgToUser($"检查尺寸变更遗留失败: {ex.Message}");
+            return ex.Message;
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1024, "关闭并删除工程图", "关闭当前工程图并删除对应drw文件", "close_delete_drw", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
     private void CloseDeleteDrw()
     {
@@ -4188,7 +4231,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1049, "添加喷漆信息", "写入喷漆件向量库并设置文档「喷漆颜色」（与右键「喷漆」菜单同源）", "mark_painted_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1049, "添加喷漆信息", "写入喷漆件向量库（含喷漆颜色，不改零件属性）", "mark_painted_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void MarkPaintedPart()
     {
         try

@@ -17,6 +17,15 @@ public static class fix_bends_kcheck
 {
     private const double BendRadiusLimitMm = Type4BendTable.KcheckBendRadiusLimitMm;
     private const double Angle90TolDeg = Type4BendTable.KcheckAngle90TolDeg;
+    private static bool s_verboseLog = true;
+
+    private static void Vlog(string message)
+    {
+        if (s_verboseLog)
+        {
+            Console.WriteLine(message);
+        }
+    }
 
     /// <summary>
     /// 子折弯勾选「使用钣金默认」时，若错误来自非 90° 的 K 规则或 R≥6 的大半径规则，只改钣金特征会把整件默认改成 Type2，
@@ -357,12 +366,26 @@ public static class fix_bends_kcheck
     }
 
     /// <summary>修正当前零件：钣金默认仍扫顶层 SheetMetal；折弯 K 检查与 <see cref="checkk_factor.RunWithStats"/> 一致——按 Body 特征在其一层子链上用 <see cref="OneBendFeatureData"/> 识别折弯，不限制父特征类型名。</summary>
-    public static FixStats Run(SldWorks? swApp, ModelDoc2? swModel)
+    public static FixStats Run(SldWorks? swApp, ModelDoc2? swModel, bool verboseLog = true)
+    {
+        bool prevVerboseLog = s_verboseLog;
+        s_verboseLog = verboseLog;
+        try
+        {
+            return RunCore(swApp, swModel);
+        }
+        finally
+        {
+            s_verboseLog = prevVerboseLog;
+        }
+    }
+
+    private static FixStats RunCore(SldWorks? swApp, ModelDoc2? swModel)
     {
         var stats = new FixStats();
         if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
         {
-            Console.WriteLine("fix_bends_kcheck: 跳过非零件文档");
+            Vlog("fix_bends_kcheck: 跳过非零件文档");
             return stats;
         }
 
@@ -416,7 +439,7 @@ public static class fix_bends_kcheck
                     if (TryUpdateSheetMetalDefault(swModel, f, th, out double dedMm, out double tabThMm, null, null))
                     {
                         stats.SheetMetalFeaturesUpdated++;
-                        Console.WriteLine(
+                        Vlog(
                             $"fix_bends_kcheck: 已更新钣金默认 Type4 折弯扣除≈{dedMm:F2}mm（表列板厚≈{tabThMm:F2}mm，零件≈{Math.Round(th, 2)}mm） ({modelName}+{key})");
                     }
                 }
@@ -456,7 +479,7 @@ public static class fix_bends_kcheck
                 if (TryUpdateSheetMetalDefault(swModel, smOnBody, bodyThMm, out double dedBodyMm, out double tabBodyMm, null, null))
                 {
                     stats.SheetMetalFeaturesUpdated++;
-                    Console.WriteLine(
+                    Vlog(
                         $"fix_bends_kcheck: 已更新 body 钣金默认 Type4 折弯扣除≈{dedBodyMm:F2}mm（表列板厚≈{tabBodyMm:F2}mm，body≈{Math.Round(bodyThMm, 2)}mm） ({modelName}+{bodyForSm.Name}+{smOnBody.Name})");
                 }
             }
@@ -468,7 +491,7 @@ public static class fix_bends_kcheck
         CollectKcheckJobsLikeCheck(swModel, modelName, stats, jobs, bendsProbedBox);
         int bendsProbed = bendsProbedBox[0];
 
-        Console.WriteLine(
+        Vlog(
             $"fix_bends_kcheck: 按 K 检查路径共探测 {bendsProbed} 处折弯（Body 特征一层子链上的 OneBendFeatureData），静默 K 通过跳过 {stats.BendsSkipped}，入队待写回 {jobs.Count}。");
 
         foreach (KcheckFixJob job in jobs)
@@ -491,7 +514,7 @@ public static class fix_bends_kcheck
                         thicknessLiveMm = smj.ThicknessMm;
                     }
 
-                    Console.WriteLine(
+                    Vlog(
                         $"fix_bends_kcheck: {smj.BendNameLog} 使用钣金默认且 K 检查不通过 → 修正钣金「{smLive.Name}」（板厚≈{Math.Round(thicknessLiveMm, 2)}mm；子折弯将另入队显式写回自定义折弯扣除）");
                     if (TryFixSheetMetalInsteadOfOneBend(
                             swModel,
@@ -505,7 +528,7 @@ public static class fix_bends_kcheck
                             smj.CbaBendAllowance))
                     {
                         stats.SheetMetalFeaturesUpdated++;
-                        Console.WriteLine(
+                        Vlog(
                             $"fix_bends_kcheck: 已按 kcheck 修正钣金默认 ({modelName}+{smLive.Name})，触发检查的子折弯 {smj.TopFeatureName}+{smj.BendNameLog}");
                     }
                     else
@@ -533,7 +556,7 @@ public static class fix_bends_kcheck
                         if (changedBend)
                         {
                             stats.BendsUpdated++;
-                            Console.WriteLine(
+                            Vlog(
                                 $"fix_bends_kcheck: 已更新折弯 {modelName}+{ob.TopFeatureName}+{ob.BendNameLog}");
                         }
                         else
@@ -565,7 +588,7 @@ public static class fix_bends_kcheck
             Console.WriteLine($"fix_bends_kcheck: 错误 EditRebuild3: {ex.Message}");
         }
 
-        Console.WriteLine(
+        Vlog(
             $"fix_bends_kcheck 完成: 钣金默认更新 {stats.SheetMetalFeaturesUpdated}, 折弯更新 {stats.BendsUpdated}, 跳过 {stats.BendsSkipped}, 错误 {stats.Errors}");
         TrySavePartAfterKcheckChanges(swModel, stats);
         return stats;
@@ -587,7 +610,7 @@ public static class fix_bends_kcheck
 
         if (PartCustomProperties.TrySavePartSilent(swModel, out string? warn))
         {
-            Console.WriteLine($"fix_bends_kcheck: 已保存零件 {Path.GetFileName(path)}");
+            Vlog($"fix_bends_kcheck: 已保存零件 {Path.GetFileName(path)}");
             if (!string.IsNullOrEmpty(warn))
             {
                 Console.WriteLine($"fix_bends_kcheck: 保存警告 — {warn}");

@@ -1,0 +1,71 @@
+{
+
+  "description": "newdrw 多视图布局：2×2 约束网格（主视图左下、展开右下/左上、平板右上）；左下避让工艺流程注释、右下表格距图框底边留白；比例阶梯 <1 放大、≥1 缩小，取最大可用比例。",
+
+  "scaleLadderDenominators": [0.2, 0.5, 1, 2, 5, 8, 10, 12, 15, 18, 20, 25, 30, 40, 50, 75, 100, 120, 150, 200],
+
+  "minGapMm": 15,
+
+  "horizontalEdgeGapMm": 15,
+
+  "maxGridGapMm": 30,
+
+  "usableMarginMm": {
+
+    "left": 15,
+
+    "right": 25,
+
+    "top": 28,
+
+    "bottom": 20
+
+  },
+
+  "slotAnchorsMm": {
+
+    "bottomLeft": { "x": 55, "y": 55 },
+
+    "bottomRight": { "x": 130, "y": 55 },
+
+    "topLeft": { "x": 55, "y": 130 },
+
+    "topRight": { "x": 210, "y": 140 }
+
+  },
+
+  "reservedZonesMm": [
+
+    {
+
+      "name": "processFlowNote",
+
+      "left": 12,
+
+      "bottom": 18,
+
+      "width": 140,
+
+      "height": 32
+
+    },
+
+    {
+
+      "name": "titleBlock",
+
+      "left": 160,
+
+      "bottom": 5,
+
+      "width": 132,
+
+      "height": 54
+
+    }
+
+  ]
+
+}
+
+

@@ -1,0 +1,545 @@
+using System;
+using System.Collections.Generic;
+using System.Data.SQLite;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+
+namespace tools
+{
+    public sealed class PartAssemblyMembershipRecord
+    {
+        public long Id { get; set; }
+        public string PartName { get; set; } = "";
+        public string PartPath { get; set; } = "";
+        public string? DrwPath { get; set; }
+        public string AssemblyName { get; set; } = "";
+        public string AssemblyPath { get; set; } = "";
+        public string UpdatedAt { get; set; } = "";
+    }
+
+    /// <summary>
+    /// 零件与其所属装配体（名称 + 磁盘路径）索引，供 drw2dwg 按「所属装配体」落盘及桥接查询。
+    /// 默认库：<c>E:\my_data\part_assembly_membership.db</c>。
+    /// </summary>
+    public sealed class PartAssemblyMembershipDatabase
+    {
+        public static readonly string DefaultDbPath = @"E:\my_data\part_assembly_membership.db";
+
+        private readonly string _connectionString;
+
+        public PartAssemblyMembershipDatabase(string? dbPath = null)
+        {
+            string path = dbPath ?? DefaultDbPath;
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            _connectionString = $"Data Source={path};Version=3;";
+            InitializeDatabase();
+        }
+
+        private void InitializeDatabase()
+        {
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            const string sql = @"
+                CREATE TABLE IF NOT EXISTS part_assembly_members (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    part_name TEXT NOT NULL DEFAULT '',
+                    part_path TEXT NOT NULL,
+                    drw_path TEXT,
+                    assembly_name TEXT NOT NULL DEFAULT '',
+                    assembly_path TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                    UNIQUE(part_path, assembly_path)
+                );
+                CREATE INDEX IF NOT EXISTS idx_pam_part_path ON part_assembly_members(part_path);
+                CREATE INDEX IF NOT EXISTS idx_pam_assembly_name ON part_assembly_members(assembly_name);
+                CREATE INDEX IF NOT EXISTS idx_pam_assembly_path ON part_assembly_members(assembly_path);
+                CREATE INDEX IF NOT EXISTS idx_pam_drw_path ON part_assembly_members(drw_path);
+
+                CREATE TABLE IF NOT EXISTS assembly_registry (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    assembly_name TEXT NOT NULL,
+                    assembly_path TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                    UNIQUE(assembly_path)
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_ar_assembly_name_path
+                    ON assembly_registry(assembly_name COLLATE NOCASE, assembly_path);
+                CREATE INDEX IF NOT EXISTS idx_ar_assembly_name ON assembly_registry(assembly_name COLLATE NOCASE);
+            ";
+            using var cmd = new SQLiteCommand(sql, connection);
+            cmd.ExecuteNonQuery();
+        }
+
+        public void UpsertMembership(
+            string partName,
+            string partPath,
+            string assemblyPath,
+            string? drwPath = null)
+        {
+            string normalizedPart = NormalizePartPath(partPath);
+            string normalizedAssembly = NormalizeAssemblyPath(assemblyPath);
+            if (string.IsNullOrWhiteSpace(normalizedPart) || string.IsNullOrWhiteSpace(normalizedAssembly))
+            {
+                return;
+            }
+
+            string assemblyName = Path.GetFileNameWithoutExtension(normalizedAssembly);
+            string name = (partName ?? string.Empty).Trim();
+            if (name.Length == 0)
+            {
+                name = Path.GetFileNameWithoutExtension(normalizedPart);
+            }
+
+            string? normalizedDrw = NormalizeOptionalPath(drwPath);
+            if (string.IsNullOrWhiteSpace(normalizedDrw))
+            {
+                normalizedDrw = TryGuessDrwPath(normalizedPart);
+            }
+
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            using var tx = connection.BeginTransaction();
+
+            RegisterAssembly(connection, tx, assemblyName, normalizedAssembly);
+
+            const string upsertMember = @"
+                INSERT INTO part_assembly_members
+                    (part_name, part_path, drw_path, assembly_name, assembly_path, updated_at)
+                VALUES
+                    (@part_name, @part_path, @drw_path, @assembly_name, @assembly_path, datetime('now','localtime'))
+                ON CONFLICT(part_path, assembly_path) DO UPDATE SET
+                    part_name = excluded.part_name,
+                    drw_path = COALESCE(excluded.drw_path, part_assembly_members.drw_path),
+                    assembly_name = excluded.assembly_name,
+                    updated_at = excluded.updated_at;";
+            using (var cmd = new SQLiteCommand(upsertMember, connection, tx))
+            {
+                cmd.Parameters.AddWithValue("@part_name", name);
+                cmd.Parameters.AddWithValue("@part_path", normalizedPart);
+                cmd.Parameters.AddWithValue("@drw_path", (object?)normalizedDrw ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@assembly_name", assemblyName);
+                cmd.Parameters.AddWithValue("@assembly_path", normalizedAssembly);
+                cmd.ExecuteNonQuery();
+            }
+
+            tx.Commit();
+        }
+
+        public void UpsertBatch(string assemblyPath, IEnumerable<BomPartExportInfo> parts)
+        {
+            string normalizedAssembly = NormalizeAssemblyPath(assemblyPath);
+            if (string.IsNullOrWhiteSpace(normalizedAssembly) || parts == null)
+            {
+                return;
+            }
+
+            foreach (BomPartExportInfo part in parts)
+            {
+                if (part == null || string.IsNullOrWhiteSpace(part.PartPath))
+                {
+                    continue;
+                }
+
+                UpsertMembership(part.PartName, part.PartPath, normalizedAssembly);
+            }
+        }
+
+        public bool TryResolveAssemblyPathByPartPath(string partPath, out string assemblyPath)
+        {
+            assemblyPath = string.Empty;
+            string normalizedPart = NormalizePartPath(partPath);
+            if (string.IsNullOrWhiteSpace(normalizedPart))
+            {
+                return false;
+            }
+
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            using var cmd = new SQLiteCommand(
+                @"SELECT assembly_path FROM part_assembly_members
+                  WHERE part_path = @part_path
+                  ORDER BY updated_at DESC, id DESC
+                  LIMIT 1",
+                connection);
+            cmd.Parameters.AddWithValue("@part_path", normalizedPart);
+            object? value = cmd.ExecuteScalar();
+            if (value == null || value == DBNull.Value)
+            {
+                return false;
+            }
+
+            assemblyPath = value.ToString()?.Trim() ?? string.Empty;
+            return assemblyPath.Length > 0 && File.Exists(assemblyPath);
+        }
+
+        public bool TryResolveAssemblyPathByAssemblyName(string assemblyName, string? hintPartPath, out string assemblyPath)
+        {
+            assemblyPath = string.Empty;
+            string name = NormalizeAssemblyName(assemblyName);
+            if (name.Length == 0)
+            {
+                return false;
+            }
+
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+
+            if (!string.IsNullOrWhiteSpace(hintPartPath))
+            {
+                string normalizedPart = NormalizePartPath(hintPartPath);
+                if (normalizedPart.Length > 0)
+                {
+                    using var byPart = new SQLiteCommand(
+                        @"SELECT assembly_path FROM part_assembly_members
+                          WHERE part_path = @part_path
+                            AND assembly_name = @assembly_name COLLATE NOCASE
+                          ORDER BY updated_at DESC, id DESC
+                          LIMIT 1",
+                        connection);
+                    byPart.Parameters.AddWithValue("@part_path", normalizedPart);
+                    byPart.Parameters.AddWithValue("@assembly_name", name);
+                    object? direct = byPart.ExecuteScalar();
+                    if (direct != null && direct != DBNull.Value)
+                    {
+                        assemblyPath = direct.ToString()?.Trim() ?? string.Empty;
+                        if (assemblyPath.Length > 0 && File.Exists(assemblyPath))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            var candidates = new List<string>();
+            using (var cmd = new SQLiteCommand(
+                       @"SELECT assembly_path FROM assembly_registry
+                         WHERE assembly_name = @assembly_name COLLATE NOCASE
+                         ORDER BY updated_at DESC, id DESC",
+                       connection))
+            {
+                cmd.Parameters.AddWithValue("@assembly_name", name);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    if (!reader.IsDBNull(0))
+                    {
+                        candidates.Add(reader.GetString(0));
+                    }
+                }
+            }
+
+            if (candidates.Count == 0)
+            {
+                using var fallback = new SQLiteCommand(
+                    @"SELECT assembly_path FROM part_assembly_members
+                      WHERE assembly_name = @assembly_name COLLATE NOCASE
+                      ORDER BY updated_at DESC, id DESC",
+                    connection);
+                fallback.Parameters.AddWithValue("@assembly_name", name);
+                using var reader = fallback.ExecuteReader();
+                while (reader.Read())
+                {
+                    if (!reader.IsDBNull(0))
+                    {
+                        candidates.Add(reader.GetString(0));
+                    }
+                }
+            }
+
+            candidates = candidates
+                .Select(NormalizeAssemblyPath)
+                .Where(p => p.Length > 0 && File.Exists(p))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (candidates.Count == 0)
+            {
+                return false;
+            }
+
+            if (candidates.Count == 1)
+            {
+                assemblyPath = candidates[0];
+                return true;
+            }
+
+            string? hintDir = string.IsNullOrWhiteSpace(hintPartPath)
+                ? null
+                : Path.GetDirectoryName(NormalizePartPath(hintPartPath));
+            if (!string.IsNullOrWhiteSpace(hintDir))
+            {
+                foreach (string candidate in candidates)
+                {
+                    string? asmDir = Path.GetDirectoryName(candidate);
+                    if (string.IsNullOrWhiteSpace(asmDir))
+                    {
+                        continue;
+                    }
+
+                    if (hintDir.StartsWith(asmDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        assemblyPath = candidate;
+                        return true;
+                    }
+                }
+            }
+
+            assemblyPath = candidates[0];
+            return true;
+        }
+
+        public List<PartAssemblyMembershipRecord> Query(string? search, int limit = 500)
+        {
+            int safeLimit = Math.Max(1, Math.Min(limit, 5000));
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+
+            string sql = @"
+                SELECT id, part_name, part_path, drw_path, assembly_name, assembly_path, updated_at
+                FROM part_assembly_members";
+            using var cmd = new SQLiteCommand(connection);
+            string q = (search ?? string.Empty).Trim();
+            if (q.Length > 0)
+            {
+                sql += @"
+                WHERE part_name LIKE @q COLLATE NOCASE
+                   OR part_path LIKE @q COLLATE NOCASE
+                   OR drw_path LIKE @q COLLATE NOCASE
+                   OR assembly_name LIKE @q COLLATE NOCASE
+                   OR assembly_path LIKE @q COLLATE NOCASE";
+                cmd.Parameters.AddWithValue("@q", $"%{q}%");
+            }
+
+            sql += " ORDER BY updated_at DESC, id DESC LIMIT @limit";
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("@limit", safeLimit);
+
+            var rows = new List<PartAssemblyMembershipRecord>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                rows.Add(new PartAssemblyMembershipRecord
+                {
+                    Id = reader.GetInt64(0),
+                    PartName = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                    PartPath = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                    DrwPath = reader.IsDBNull(3) ? null : reader.GetString(3),
+                    AssemblyName = reader.IsDBNull(4) ? "" : reader.GetString(4),
+                    AssemblyPath = reader.IsDBNull(5) ? "" : reader.GetString(5),
+                    UpdatedAt = reader.IsDBNull(6) ? "" : reader.GetString(6),
+                });
+            }
+
+            return rows;
+        }
+
+        private static void RegisterAssembly(SQLiteConnection connection, SQLiteTransaction tx, string assemblyName, string assemblyPath)
+        {
+            const string sql = @"
+                INSERT INTO assembly_registry (assembly_name, assembly_path, updated_at)
+                VALUES (@assembly_name, @assembly_path, datetime('now','localtime'))
+                ON CONFLICT(assembly_path) DO UPDATE SET
+                    assembly_name = excluded.assembly_name,
+                    updated_at = excluded.updated_at;";
+            using var cmd = new SQLiteCommand(sql, connection, tx);
+            cmd.Parameters.AddWithValue("@assembly_name", assemblyName);
+            cmd.Parameters.AddWithValue("@assembly_path", assemblyPath);
+            cmd.ExecuteNonQuery();
+        }
+
+        private static string? TryGuessDrwPath(string partPath)
+        {
+            string? dir = Path.GetDirectoryName(partPath);
+            if (string.IsNullOrEmpty(dir))
+            {
+                return null;
+            }
+
+            string drw = Path.Combine(dir, Path.GetFileNameWithoutExtension(partPath) + ".slddrw");
+            return File.Exists(drw) ? NormalizeOptionalPath(drw) : null;
+        }
+
+        private static string NormalizeAssemblyName(string? assemblyNameOrPath)
+        {
+            string trimmed = (assemblyNameOrPath ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                if (trimmed.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Path.GetFileNameWithoutExtension(trimmed);
+                }
+
+                return Path.GetFileNameWithoutExtension(trimmed).Length > 0
+                    ? Path.GetFileNameWithoutExtension(trimmed)
+                    : trimmed;
+            }
+            catch
+            {
+                return trimmed;
+            }
+        }
+
+        internal static string NormalizePartPath(string? partPath)
+        {
+            string trimmed = (partPath ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                return Path.GetFullPath(trimmed);
+            }
+            catch
+            {
+                return trimmed;
+            }
+        }
+
+        internal static string NormalizeAssemblyPath(string? assemblyPath)
+        {
+            string trimmed = (assemblyPath ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                return Path.GetFullPath(trimmed);
+            }
+            catch
+            {
+                return trimmed;
+            }
+        }
+
+        private static string? NormalizeOptionalPath(string? path)
+        {
+            string trimmed = (path ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                return Path.GetFullPath(trimmed);
+            }
+            catch
+            {
+                return trimmed;
+            }
+        }
+    }
+
+    public static class PartAssemblyMembershipIndexer
+    {
+        private static PartAssemblyMembershipDatabase? _db;
+
+        private static PartAssemblyMembershipDatabase Db => _db ??= new PartAssemblyMembershipDatabase();
+
+        /// <summary>BOM 导出或任务窗格采集完成后，写入零件 → 所属装配体索引。</summary>
+        public static void TryIndexFromBom(string assemblyPath, IEnumerable<BomPartExportInfo> parts)
+        {
+            if (string.IsNullOrWhiteSpace(assemblyPath) || parts == null)
+            {
+                return;
+            }
+
+            try
+            {
+                Db.UpsertBatch(assemblyPath, parts);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartAssemblyMembershipIndexer.TryIndexFromBom: {ex.Message}");
+                Console.WriteLine($"[part_assembly_membership] 索引写入失败: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>drw2dwg 输出根目录：工程图/零件含「所属装配体」时落到装配体侧「钣金\工程图」。</summary>
+    public static class PartAssemblyMembershipResolver
+    {
+        private static PartAssemblyMembershipDatabase? _db;
+
+        private static PartAssemblyMembershipDatabase Db => _db ??= new PartAssemblyMembershipDatabase();
+
+        /// <summary>
+        /// 若工程图或引用零件有「所属装配体」，且索引库能解析出装配体 .sldasm 路径，则返回装配体所在目录。
+        /// </summary>
+        public static bool TryResolveAssemblyDirectoryForDrawing(ModelDoc2 drawingModel, out string? assemblyDirectory)
+        {
+            assemblyDirectory = null;
+            if (drawingModel == null || drawingModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return false;
+            }
+
+            string drawingAssemblyName = PartCustomProperties.ReadBelongingAssemblyCustomProperty(drawingModel)?.Trim() ?? string.Empty;
+            string? refPartPath = null;
+            string refAssemblyName = string.Empty;
+            if (drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refDoc))
+            {
+                refPartPath = refDoc.GetPathName()?.Trim();
+                refAssemblyName = PartCustomProperties.ReadBelongingAssemblyCustomProperty(refDoc)?.Trim() ?? string.Empty;
+            }
+
+            string assemblyName = drawingAssemblyName.Length > 0 ? drawingAssemblyName : refAssemblyName;
+            if (assemblyName.Length == 0 && string.IsNullOrWhiteSpace(refPartPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(refPartPath)
+                    && Db.TryResolveAssemblyPathByPartPath(refPartPath, out string byPartPath)
+                    && TryGetExistingAssemblyDirectory(byPartPath, out assemblyDirectory))
+                {
+                    return true;
+                }
+
+                if (assemblyName.Length > 0
+                    && Db.TryResolveAssemblyPathByAssemblyName(assemblyName, refPartPath, out string byName)
+                    && TryGetExistingAssemblyDirectory(byName, out assemblyDirectory))
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartAssemblyMembershipResolver: {ex.Message}");
+            }
+
+            return false;
+        }
+
+        private static bool TryGetExistingAssemblyDirectory(string assemblyPath, out string? assemblyDirectory)
+        {
+            assemblyDirectory = null;
+            string normalized = PartAssemblyMembershipDatabase.NormalizeAssemblyPath(assemblyPath);
+            if (string.IsNullOrWhiteSpace(normalized) || !File.Exists(normalized))
+            {
+                return false;
+            }
+
+            assemblyDirectory = Path.GetDirectoryName(normalized);
+            return !string.IsNullOrWhiteSpace(assemblyDirectory);
+        }
+    }
+}

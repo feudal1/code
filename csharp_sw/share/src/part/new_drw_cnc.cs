@@ -133,7 +133,17 @@ namespace tools
                 var view2 = drawingDoc.CreateUnfoldedViewAt3(0.20, 0.10, 0, false);
                 swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
                 var view3 = drawingDoc.CreateUnfoldedViewAt3(0.08, 0.15, 0, false);
-                
+
+                drw_view_layout.TryArrangeGridViews(
+                    swModel,
+                    drawingDoc,
+                    new (SolidWorks.Interop.sldworks.View?, drw_view_layout.ViewLayoutSlot)[]
+                    {
+                        (view1, drw_view_layout.ViewLayoutSlot.BottomLeft),
+                        (view2, drw_view_layout.ViewLayoutSlot.BottomRight),
+                        (view3, drw_view_layout.ViewLayoutSlot.TopLeft),
+                    });
+
                swModel.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDisplaySketches, false);
               // swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
             

@@ -200,6 +200,22 @@ namespace SolidWorksAddinStudy
         /// <summary><c>calc_fixed_beam_mount_hole_length</c>：设计长度 (mm)，如 2700、2000。</summary>
         [JsonProperty("designLengthMm")]
         public double? DesignLengthMm { get; set; }
+
+        /// <summary><c>add_dimension_change_record</c>：特征说明（如 滚筒固定孔）。</summary>
+        [JsonProperty("featureDescription")]
+        public string FeatureDescription { get; set; } = "";
+
+        /// <summary><c>add_dimension_change_record</c>：旧尺寸 (mm)。</summary>
+        [JsonProperty("oldValueMm")]
+        public double? OldValueMm { get; set; }
+
+        /// <summary><c>add_dimension_change_record</c>：新尺寸 (mm)。</summary>
+        [JsonProperty("newValueMm")]
+        public double? NewValueMm { get; set; }
+
+        /// <summary><c>add_dimension_change_record</c>：匹配类型（functional_component_contains / part_name_contains / functional_component_exact）。</summary>
+        [JsonProperty("matchType")]
+        public string MatchType { get; set; } = "";
     }
 
     internal sealed class BridgeResponse
@@ -388,6 +404,14 @@ namespace SolidWorksAddinStudy
         [JsonProperty("partDrawingDimensionDbPath", NullValueHandling = NullValueHandling.Ignore)]
         public string? PartDrawingDimensionDbPath { get; set; }
 
+        /// <summary>零件所属装配体索引行（<c>lookup_part_assembly_membership</c>）。</summary>
+        [JsonProperty("partAssemblyMembershipRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgePartAssemblyMembershipRow>? PartAssemblyMembershipRows { get; set; }
+
+        /// <summary><c>lookup_part_assembly_membership</c>：SQLite 路径。</summary>
+        [JsonProperty("partAssemblyMembershipDbPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PartAssemblyMembershipDbPath { get; set; }
+
         /// <summary><c>export_part_drawing_dimensions_bom_excel</c>：已写入的 Excel 路径。</summary>
         [JsonProperty("partDrawingDimensionExportPath", NullValueHandling = NullValueHandling.Ignore)]
         public string? PartDrawingDimensionExportPath { get; set; }
@@ -482,6 +506,14 @@ namespace SolidWorksAddinStudy
         /// <summary><c>calc_fixed_beam_mount_hole_length</c>：11 齿 / 14 齿计算结果。</summary>
         [JsonProperty("fixedBeamMountHoleRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeFixedBeamMountHoleRow>? FixedBeamMountHoleRows { get; set; }
+
+        /// <summary><c>list_dimension_change_records</c>：尺寸变更规则列表。</summary>
+        [JsonProperty("dimensionChangeRecords", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeDimensionChangeRecordRow>? DimensionChangeRecords { get; set; }
+
+        /// <summary><c>check_dimension_changes</c>：当前零件命中的遗留旧尺寸。</summary>
+        [JsonProperty("dimensionChangeHits", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeDimensionChangeHitRow>? DimensionChangeHits { get; set; }
 
         public static BridgeResponse Ok(string message)
         {
@@ -840,6 +872,66 @@ namespace SolidWorksAddinStudy
         public string Reason { get; set; } = "";
     }
 
+    internal sealed class BridgeDimensionChangeRecordRow
+    {
+        [JsonProperty("id")]
+        public long Id { get; set; }
+
+        [JsonProperty("matchKey")]
+        public string MatchKey { get; set; } = "";
+
+        [JsonProperty("matchType")]
+        public string MatchType { get; set; } = "";
+
+        [JsonProperty("featureDescription")]
+        public string FeatureDescription { get; set; } = "";
+
+        [JsonProperty("geometryType")]
+        public string GeometryType { get; set; } = "";
+
+        [JsonProperty("oldValueMm")]
+        public double OldValueMm { get; set; }
+
+        [JsonProperty("newValueMm")]
+        public double NewValueMm { get; set; }
+
+        [JsonProperty("toleranceMm")]
+        public double ToleranceMm { get; set; }
+
+        [JsonProperty("note")]
+        public string? Note { get; set; }
+
+        [JsonProperty("enabled")]
+        public bool Enabled { get; set; } = true;
+
+        [JsonProperty("createdAt")]
+        public string? CreatedAt { get; set; }
+
+        [JsonProperty("updatedAt")]
+        public string? UpdatedAt { get; set; }
+    }
+
+    internal sealed class BridgeDimensionChangeHitRow
+    {
+        [JsonProperty("recordId")]
+        public long RecordId { get; set; }
+
+        [JsonProperty("matchKey")]
+        public string MatchKey { get; set; } = "";
+
+        [JsonProperty("featureDescription")]
+        public string FeatureDescription { get; set; } = "";
+
+        [JsonProperty("oldValueMm")]
+        public double OldValueMm { get; set; }
+
+        [JsonProperty("newValueMm")]
+        public double NewValueMm { get; set; }
+
+        [JsonProperty("foundDiametersMm")]
+        public List<double> FoundDiametersMm { get; set; } = new();
+    }
+
     internal sealed class BridgePartDrawingDimensionRow
     {
         [JsonProperty("id")]
@@ -904,6 +996,30 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("paintColor")]
         public string PaintColor { get; set; } = "";
+    }
+
+    internal sealed class BridgePartAssemblyMembershipRow
+    {
+        [JsonProperty("id")]
+        public long Id { get; set; }
+
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("partPath")]
+        public string PartPath { get; set; } = "";
+
+        [JsonProperty("drwPath")]
+        public string? DrwPath { get; set; }
+
+        [JsonProperty("assemblyName")]
+        public string AssemblyName { get; set; } = "";
+
+        [JsonProperty("assemblyPath")]
+        public string AssemblyPath { get; set; } = "";
+
+        [JsonProperty("updatedAt")]
+        public string UpdatedAt { get; set; } = "";
     }
 
     internal sealed class BridgeTopologyPartCategoryRow
@@ -1160,6 +1276,21 @@ namespace SolidWorksAddinStudy
                 return CalcFixedBeamMountHoleLengthBridge(request);
             }
 
+            if (string.Equals(rawAction, "list_dimension_change_records", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListDimensionChangeRecordsBridge(request);
+            }
+
+            if (string.Equals(rawAction, "add_dimension_change_record", StringComparison.OrdinalIgnoreCase))
+            {
+                return AddDimensionChangeRecordBridge(request);
+            }
+
+            if (string.Equals(rawAction, "check_dimension_changes", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => CheckDimensionChangesBridge(request));
+            }
+
             if (string.Equals(rawAction, "get_selected_face_normals", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => GetSelectedFaceNormalsBridge());
@@ -1292,6 +1423,11 @@ namespace SolidWorksAddinStudy
                 return ReadPartDrawingDimensionsBridge(request);
             }
 
+            if (string.Equals(rawAction, "lookup_part_assembly_membership", StringComparison.OrdinalIgnoreCase))
+            {
+                return LookupPartAssemblyMembershipBridge(request);
+            }
+
             if (string.Equals(rawAction, "export_part_drawing_dimensions_bom_excel", StringComparison.OrdinalIgnoreCase))
             {
                 return ExportPartDrawingDimensionsBomExcelBridge(request);
@@ -1320,6 +1456,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => SelectPartDrawingRowBridge(request));
+            }
+
+            if (string.Equals(rawAction, "run_part_drawing_newdrw", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => RunPartDrawingNewDrwBridge(request));
             }
 
             if (string.Equals(rawAction, "set_part_drawing_mark", StringComparison.OrdinalIgnoreCase))
@@ -1620,7 +1761,7 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
-        /// 按装配体 BOM 零件名称查询或标注喷漆件：无 <c>paintColor</c> 时只查询；有 <c>paintColor</c> 时写入向量库并设置文档「喷漆颜色」。
+        /// 按装配体 BOM 零件名称查询或标注喷漆件：无 <c>paintColor</c> 时只查询；有 <c>paintColor</c> 时写入向量库（含喷漆颜色，不改 SW 文档属性）。
         /// </summary>
         private BridgeResponse AssemblyPartByNameBridge(BridgeRequest request)
         {
@@ -2813,6 +2954,163 @@ namespace SolidWorksAddinStudy
             };
         }
 
+        private static BridgeResponse ListDimensionChangeRecordsBridge(BridgeRequest? request)
+        {
+            int limit = request?.Limit ?? 500;
+            string search = (request?.Search ?? request?.Query ?? request?.Keyword ?? string.Empty).Trim();
+            var db = PartDimensionChangeChecker.GetDatabase();
+            var rows = db.QueryRecent(limit, search)
+                .Select(ToBridgeDimensionChangeRecordRow)
+                .ToList();
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"共 {rows.Count} 条尺寸变更规则",
+                DimensionChangeRecords = rows
+            };
+        }
+
+        private static BridgeResponse AddDimensionChangeRecordBridge(BridgeRequest? request)
+        {
+            string matchKey = (request?.Keyword ?? request?.PartCategoryType ?? request?.Argument ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(matchKey))
+            {
+                return BridgeResponse.Fail("请提供 matchKey（keyword / partCategoryType / argument），如 固定梁");
+            }
+
+            if (!request?.OldValueMm.HasValue == true || !request.NewValueMm.HasValue)
+            {
+                return BridgeResponse.Fail("请提供 oldValueMm 与 newValueMm（毫米）");
+            }
+
+            string featureDescription = (request.FeatureDescription ?? string.Empty).Trim();
+            string matchType = string.IsNullOrWhiteSpace(request.MatchType)
+                ? PartDimensionChangeMatchTypes.FunctionalComponentContains
+                : request.MatchType.Trim();
+
+            var db = PartDimensionChangeChecker.GetDatabase();
+            long id = db.Insert(new PartDimensionChangeRecord
+            {
+                MatchKey = matchKey,
+                MatchType = matchType,
+                FeatureDescription = featureDescription,
+                GeometryType = PartDimensionChangeGeometryTypes.CircleDiameter,
+                OldValueMm = request.OldValueMm.Value,
+                NewValueMm = request.NewValueMm.Value,
+                Note = request.Argument,
+                Enabled = true,
+            });
+            if (id <= 0)
+            {
+                return BridgeResponse.Fail("写入尺寸变更记录失败");
+            }
+
+            string desc = string.IsNullOrWhiteSpace(featureDescription) ? matchKey : $"{matchKey} / {featureDescription}";
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已写入尺寸变更规则 #{id}：{desc}，Ø{request.OldValueMm:0.##} → Ø{request.NewValueMm:0.##} mm"
+            };
+        }
+
+        private BridgeResponse CheckDimensionChangesBridge(BridgeRequest? request)
+        {
+            ModelDoc2? model = ResolvePartDocForDimensionChangeCheck(request);
+            if (model == null)
+            {
+                return BridgeResponse.Fail("请打开零件，或传 documentPath / partPath 指定零件");
+            }
+
+            var hits = PartDimensionChangeChecker.CheckPart(model);
+            string partName = Path.GetFileNameWithoutExtension(model.GetPathName() ?? "") ?? model.GetTitle() ?? "当前零件";
+            if (hits.Count == 0)
+            {
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = $"零件「{partName}」未检测到尺寸变更遗留",
+                    DimensionChangeHits = new List<BridgeDimensionChangeHitRow>()
+                };
+            }
+
+            if (!BridgeAutomationContext.SuppressUserDialogs)
+            {
+                PartDimensionChangeChecker.RunAndNotify(GetSwApp(), model);
+            }
+
+            var rows = hits.Select(ToBridgeDimensionChangeHitRow).ToList();
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = PartDimensionChangeChecker.FormatHitsMessage(partName, hits),
+                DimensionChangeHits = rows
+            };
+        }
+
+        private ModelDoc2? ResolvePartDocForDimensionChangeCheck(BridgeRequest? request)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+            {
+                return null;
+            }
+
+            string? path = (request?.DocumentPath ?? request?.PartPath ?? string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                try
+                {
+                    path = Path.GetFullPath(path);
+                }
+                catch
+                {
+                    return null;
+                }
+
+                return TryGetOpenDocumentByFullPath(swApp, path);
+            }
+
+            ModelDoc2? active = swApp.ActiveDoc as ModelDoc2;
+            if (active?.GetType() == (int)swDocumentTypes_e.swDocPART)
+            {
+                return active;
+            }
+
+            return null;
+        }
+
+        private static BridgeDimensionChangeRecordRow ToBridgeDimensionChangeRecordRow(PartDimensionChangeRecord record)
+        {
+            return new BridgeDimensionChangeRecordRow
+            {
+                Id = record.Id,
+                MatchKey = record.MatchKey,
+                MatchType = record.MatchType,
+                FeatureDescription = record.FeatureDescription,
+                GeometryType = record.GeometryType,
+                OldValueMm = record.OldValueMm,
+                NewValueMm = record.NewValueMm,
+                ToleranceMm = record.ToleranceMm,
+                Note = record.Note,
+                Enabled = record.Enabled,
+                CreatedAt = record.CreatedAt,
+                UpdatedAt = record.UpdatedAt,
+            };
+        }
+
+        private static BridgeDimensionChangeHitRow ToBridgeDimensionChangeHitRow(PartDimensionChangeHit hit)
+        {
+            return new BridgeDimensionChangeHitRow
+            {
+                RecordId = hit.Record.Id,
+                MatchKey = hit.Record.MatchKey,
+                FeatureDescription = hit.Record.FeatureDescription,
+                OldValueMm = hit.Record.OldValueMm,
+                NewValueMm = hit.Record.NewValueMm,
+                FoundDiametersMm = hit.FoundOldDiametersMm.ToList(),
+            };
+        }
+
         private static double? ResolveFixedBeamDesignLengthMm(BridgeRequest? request)
         {
             if (request?.DesignLengthMm.HasValue == true)
@@ -2946,6 +3244,51 @@ namespace SolidWorksAddinStudy
             catch (Exception ex)
             {
                 return BridgeResponse.Fail($"读取出图尺寸记录失败: {ex.Message}");
+            }
+        }
+
+        private static BridgeResponse LookupPartAssemblyMembershipBridge(BridgeRequest? request)
+        {
+            try
+            {
+                int limit = 500;
+                if (request != null && request.Limit.HasValue)
+                {
+                    limit = request.Limit.Value;
+                }
+
+                string search = (
+                    request?.Search
+                    ?? request?.Query
+                    ?? request?.Keyword
+                    ?? request?.PartPath
+                    ?? request?.PartName
+                    ?? string.Empty).Trim();
+                var db = new PartAssemblyMembershipDatabase();
+                List<BridgePartAssemblyMembershipRow> rows = db.Query(search, limit)
+                    .Select(r => new BridgePartAssemblyMembershipRow
+                    {
+                        Id = r.Id,
+                        PartName = r.PartName ?? "",
+                        PartPath = r.PartPath ?? "",
+                        DrwPath = r.DrwPath,
+                        AssemblyName = r.AssemblyName ?? "",
+                        AssemblyPath = r.AssemblyPath ?? "",
+                        UpdatedAt = r.UpdatedAt ?? "",
+                    })
+                    .ToList();
+
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = rows.Count > 0 ? $"共 {rows.Count} 条" : "尚无零件所属装配体记录",
+                    PartAssemblyMembershipRows = rows,
+                    PartAssemblyMembershipDbPath = PartAssemblyMembershipDatabase.DefaultDbPath,
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"查询零件所属装配体失败: {ex.Message}");
             }
         }
 
@@ -3698,6 +4041,51 @@ namespace SolidWorksAddinStudy
             }
 
             return BridgeResponse.Fail(message);
+        }
+
+        /// <summary>零件出图状态页：静默打开零件并执行 newdrw（CommandInProgress + 精简日志，不经 ShowOutputWindow 命令）。</summary>
+        private BridgeResponse RunPartDrawingNewDrwBridge(BridgeRequest request)
+        {
+            string partPath = (request?.PartPath ?? request?.DocumentPath ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(partPath))
+            {
+                return BridgeResponse.Fail("partPath 不能为空");
+            }
+
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            BridgeResponse openResp = OpenDocumentBridgeCore(partPath);
+            if (!openResp.Success)
+            {
+                return openResp;
+            }
+
+            ModelDoc2? partDoc = app.ActiveDoc as ModelDoc2;
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return BridgeResponse.Fail("打开后活动文档不是零件");
+            }
+
+            string assemblyPath = (request?.AssemblyPath ?? request?.BoundAssemblyPath ?? string.Empty).Trim();
+            string? assemblyPathHint = string.IsNullOrEmpty(assemblyPath) ? null : assemblyPath;
+            try
+            {
+                add_name2info.run(partDoc);
+                New_drw.run(app, partDoc, assemblyPathHint);
+                string resolvedPartPath = partDoc.GetPathName()?.Trim() ?? partPath;
+                PartDrawingStatusSync.AfterHasSlddrwCreated(resolvedPartPath, assemblyPathHint);
+                string partLabel = Path.GetFileNameWithoutExtension(resolvedPartPath);
+                return BridgeResponse.Ok($"newdrw 完成：{partLabel}");
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"RunPartDrawingNewDrwBridge: {ex}");
+                return BridgeResponse.Fail($"newdrw 失败: {ex.Message}");
+            }
         }
 
         /// <summary>向已打开装配体插入 .sldprt 或 .sldasm（默认插入到原点）。</summary>
@@ -4476,6 +4864,12 @@ namespace SolidWorksAddinStudy
                     return LookupType4DeductionBridge(request);
                 case "calc_fixed_beam_mount_hole_length":
                     return CalcFixedBeamMountHoleLengthBridge(request);
+                case "list_dimension_change_records":
+                    return ListDimensionChangeRecordsBridge(request);
+                case "add_dimension_change_record":
+                    return AddDimensionChangeRecordBridge(request);
+                case "check_dimension_changes":
+                    return RunOnMainThread(() => CheckDimensionChangesBridge(request));
                 case "read_mate_annotations_latest":
                     return ReadMateAnnotationsLatestBridge(request);
                 case "list_mate_annotation_templates":
@@ -4512,6 +4906,8 @@ namespace SolidWorksAddinStudy
                     return ReadBomExportHistoryLatestBridge();
                 case "read_part_drawing_dimensions":
                     return ReadPartDrawingDimensionsBridge(request);
+                case "lookup_part_assembly_membership":
+                    return LookupPartAssemblyMembershipBridge(request);
                 case "export_part_drawing_dimensions_bom_excel":
                     return ExportPartDrawingDimensionsBomExcelBridge(request);
                 case "update_part_drawing_dimension_quantity":
@@ -4540,6 +4936,8 @@ namespace SolidWorksAddinStudy
                     return ExportAssemblyRefreshRecordsExcelBridge(request);
                 case "select_part_drawing_row":
                     return SelectPartDrawingRowBridge(request);
+                case "run_part_drawing_newdrw":
+                    return RunOnMainThread(() => RunPartDrawingNewDrwBridge(request));
                 case "set_part_drawing_mark":
                     return SetPartDrawingMarkBridge(request);
                 case "insert_assembly_component":
@@ -4681,6 +5079,21 @@ namespace SolidWorksAddinStudy
                 return CalcFixedBeamMountHoleLengthBridge(request);
             }
 
+            if (string.Equals(actionName, "list_dimension_change_records", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListDimensionChangeRecordsBridge(request);
+            }
+
+            if (string.Equals(actionName, "add_dimension_change_record", StringComparison.OrdinalIgnoreCase))
+            {
+                return AddDimensionChangeRecordBridge(request);
+            }
+
+            if (string.Equals(actionName, "check_dimension_changes", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => CheckDimensionChangesBridge(request));
+            }
+
             if (string.Equals(actionName, "list_assembly_part_file_paths", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
@@ -4734,6 +5147,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "read_part_drawing_dimensions", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadPartDrawingDimensionsBridge(request);
+            }
+
+            if (string.Equals(actionName, "lookup_part_assembly_membership", StringComparison.OrdinalIgnoreCase))
+            {
+                return LookupPartAssemblyMembershipBridge(request);
             }
 
             if (string.Equals(actionName, "export_part_drawing_dimensions_bom_excel", StringComparison.OrdinalIgnoreCase))
@@ -4808,6 +5226,20 @@ namespace SolidWorksAddinStudy
                     BoundAssemblyPath = request.BoundAssemblyPath
                 };
                 return SelectPartDrawingRowBridge(sub);
+            }
+
+            if (string.Equals(actionName, "run_part_drawing_newdrw", StringComparison.OrdinalIgnoreCase))
+            {
+                string pp = (request.PartPath ?? request.DocumentPath ?? string.Empty).Trim();
+                var sub = new BridgeRequest
+                {
+                    PartName = request.PartName,
+                    PartPath = pp,
+                    DocumentPath = pp,
+                    AssemblyPath = request.AssemblyPath,
+                    BoundAssemblyPath = request.BoundAssemblyPath
+                };
+                return RunOnMainThread(() => RunPartDrawingNewDrwBridge(sub));
             }
 
             if (string.Equals(actionName, "set_part_drawing_mark", StringComparison.OrdinalIgnoreCase))
@@ -4969,7 +5401,7 @@ namespace SolidWorksAddinStudy
                 new BridgeActionInfo
                 {
                     Name = "mark_painted_part",
-                    Description = "标注单个零件/子装配体为喷漆件：写入向量库并设置文档「喷漆颜色」（documentPath；paintColor 如 RAL7001灰色、7001、喷漆7001）"
+                    Description = "标注单个零件/子装配体为喷漆件：写入向量库 paint_color（documentPath；paintColor 如 RAL7001灰色、7001、喷漆7001；不改 SW 文档属性）"
                 },
                 new BridgeActionInfo
                 {
@@ -4979,7 +5411,7 @@ namespace SolidWorksAddinStudy
                 new BridgeActionInfo
                 {
                     Name = "assembly_part_by_name",
-                    Description = "按装配体 BOM 零件名称查询或标注喷漆件：partName/keyword 必填；无 paintColor 时只查询向量库与文档「喷漆颜色」；有 paintColor 时标注；onlySubAssemblies 默认 false"
+                    Description = "按装配体 BOM 零件名称查询或标注喷漆件：partName/keyword 必填；无 paintColor 时只查向量库；有 paintColor 时写入库内 paint_color；onlySubAssemblies 默认 false"
                 },
                 new BridgeActionInfo
                 {
@@ -4990,6 +5422,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "select_part_drawing_row",
                     Description = "在装配体中选中 BOM 行对应零件（参数: partName；可选 assemblyPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "run_part_drawing_newdrw",
+                    Description = "零件出图状态页：静默打开零件并执行 newdrw（参数: partPath；可选 assemblyPath、partName）"
                 },
                 new BridgeActionInfo
                 {
@@ -5010,6 +5447,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "read_part_drawing_dimensions",
                     Description = "读取出图尺寸历史 SQLite（可选 search 模糊搜零件名/材质；响应 partDrawingDimensionRows 含 materialDisplay、isStainless、thicknessMm）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "lookup_part_assembly_membership",
+                    Description = "查询零件所属装配体索引 SQLite（可选 search/partPath/partName 模糊搜；响应 partAssemblyMembershipRows 含 assemblyPath）"
                 },
                 new BridgeActionInfo
                 {
@@ -5045,6 +5487,21 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "calc_fixed_beam_mount_hole_length",
                     Description = "固定梁实际长度：节距 95 mm；11 齿调整 65–95、14 齿 75–95；离边=调整量÷2（参数 designLengthMm，如 2700→2725/2735；不访问 SolidWorks）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "list_dimension_change_records",
+                    Description = "列出模型尺寸变更规则库（可选 search/limit；库路径 E:\\my_data\\part_dimension_changes.db）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "add_dimension_change_record",
+                    Description = "新增尺寸变更规则：keyword=匹配键（如 固定梁）；oldValueMm/newValueMm；featureDescription（如 滚筒固定孔）；matchType 可选"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "check_dimension_changes",
+                    Description = "检查当前零件拓扑是否仍含旧直径圆（匹配功能构件/零件名；命中则弹窗；响应 dimensionChangeHits）"
                 },
                 new BridgeActionInfo
                 {
@@ -5339,6 +5796,16 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "lookup_part_assembly_membership",
+                    Description = "查询零件所属装配体索引（E:\\my_data\\part_assembly_membership.db）；drw2dwg 按「所属装配体」落盘时解析 assemblyPath。",
+                    InputSchema = McpObjectSchema(
+                        "arguments.search 可选（零件名/路径/装配体名）；limit 默认 500",
+                        ("search", "string", "模糊搜索零件名、零件路径、工程图路径、装配体名或装配体路径"),
+                        ("limit", "integer", "返回条数上限，默认 500"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "set_part_material",
                     Description = "打开零件并设置材质：201/SUS201 应用设计树 sus201 并同步「材料」自定义属性；其它如 SUS 2.00 直接写「材料」",
                     InputSchema = McpObjectSchema(
@@ -5407,6 +5874,38 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "list_dimension_change_records",
+                    Description = "列出模型尺寸变更规则（功能构件/零件名 → 旧直径应改为新直径）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.search / limit 可选",
+                        ("search", "string", "模糊搜索匹配键或特征说明"),
+                        ("limit", "integer", "条数上限，默认 500"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "add_dimension_change_record",
+                    Description = "新增尺寸变更规则：下次匹配零件时检查拓扑圆直径是否仍为旧值",
+                    InputSchema = McpObjectSchema(
+                        "arguments.keyword、oldValueMm、newValueMm 必填",
+                        ("keyword", "string", "匹配键，如 固定梁"),
+                        ("featureDescription", "string", "特征说明，如 滚筒固定孔"),
+                        ("oldValueMm", "number", "旧直径 mm"),
+                        ("newValueMm", "number", "新直径 mm"),
+                        ("matchType", "string", "functional_component_contains（默认）/ part_name_contains / functional_component_exact"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "check_dimension_changes",
+                    Description = "检查当前零件拓扑是否仍含旧直径圆孔并弹窗提示",
+                    InputSchema = McpObjectSchema(
+                        "无参数则检查当前活动零件；或 arguments.documentPath",
+                        ("documentPath", "string", "已打开的零件完整路径"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "reload_plugin",
                     Description = "热重载 core 目录中新 slot 的业务 sw_plugin.dll（Loader 壳模式）",
                     InputSchema = McpObjectSchema("无参数；请先 deploy 新 slot 到 core/")
@@ -5432,7 +5931,7 @@ namespace SolidWorksAddinStudy
                 new BridgeMcpToolInfo
                 {
                     Name = "mark_painted_part",
-                    Description = "标注单个零件或子装配体为喷漆件（向量库 + 文档自定义属性「喷漆颜色」；不弹窗）",
+                    Description = "标注单个零件或子装配体为喷漆件（向量库 + paint_color；不弹窗、不改 SW 文档属性）",
                     InputSchema = McpObjectSchema(
                         "arguments.documentPath、paintColor 必填",
                         ("documentPath", "string", ".sldprt 或 .sldasm 完整路径"),
@@ -5486,6 +5985,16 @@ namespace SolidWorksAddinStudy
                         "arguments.partName 必填；assemblyPath 可选（与刷新快照一致）",
                         ("partName", "string", "BOM 零件名称列文本"),
                         ("assemblyPath", "string", "已保存装配体完整路径（若当前活动文档不是该装配体则用于切换）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "run_part_drawing_newdrw",
+                    Description = "零件出图状态页：静默打开零件并执行 newdrw（CommandInProgress，精简日志）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.partPath 必填；assemblyPath 可选",
+                        ("partPath", "string", "零件 .sldprt 完整路径"),
+                        ("assemblyPath", "string", "出图时所属装配体完整路径（工艺流程/属性同步）"))
                 });
             tools.Add(
                 new BridgeMcpToolInfo
@@ -5708,6 +6217,39 @@ namespace SolidWorksAddinStudy
                     var sub = new BridgeRequest { Search = kw, Query = kw, Limit = limit };
                     return WithSwChatToolLog(name, ReadPartDrawingDimensionsBridge(sub));
                 }
+                case "lookup_part_assembly_membership":
+                {
+                    string kw = (
+                        request.Search
+                        ?? request.Query
+                        ?? request.Keyword
+                        ?? request.PartPath
+                        ?? request.PartName
+                        ?? args?["search"]?.ToString()
+                        ?? args?["keyword"]?.ToString()
+                        ?? args?["partPath"]?.ToString()
+                        ?? args?["partName"]?.ToString()
+                        ?? string.Empty).Trim();
+                    int limit = 500;
+                    if (request.Limit.HasValue)
+                    {
+                        limit = request.Limit.Value;
+                    }
+                    else if (args?["limit"] != null && int.TryParse(args["limit"]!.ToString(), out int parsedLimit))
+                    {
+                        limit = parsedLimit;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        Search = kw,
+                        Query = kw,
+                        Keyword = kw,
+                        PartPath = kw,
+                        Limit = limit
+                    };
+                    return WithSwChatToolLog(name, LookupPartAssemblyMembershipBridge(sub));
+                }
                 case "list_assembly_part_file_paths":
                 {
                     string ap = (
@@ -5894,6 +6436,26 @@ namespace SolidWorksAddinStudy
                     var sub = new BridgeRequest { PartName = pn, PartPath = pp, AssemblyPath = ap };
                     return WithSwChatToolLog(name, SelectPartDrawingRowBridge(sub));
                 }
+                case "run_part_drawing_newdrw":
+                {
+                    string pp = (
+                        request.PartPath
+                        ?? request.DocumentPath
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest
+                    {
+                        PartName = request.PartName ?? args?["partName"]?.ToString() ?? string.Empty,
+                        PartPath = pp,
+                        DocumentPath = pp,
+                        AssemblyPath = ap
+                    };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => RunPartDrawingNewDrwBridge(sub)));
+                }
                 case "set_part_drawing_mark":
                 {
                     string pn = (
@@ -6075,6 +6637,52 @@ namespace SolidWorksAddinStudy
 
                     var sub = new BridgeRequest { DesignLengthMm = designLength, Arguments = args };
                     return WithSwChatToolLog(name, CalcFixedBeamMountHoleLengthBridge(sub));
+                }
+                case "list_dimension_change_records":
+                {
+                    int? limit = request.Limit;
+                    if (!limit.HasValue && args?["limit"] != null
+                        && int.TryParse(args["limit"]!.ToString(), out int parsedLimit))
+                    {
+                        limit = parsedLimit;
+                    }
+
+                    string search = (request.Search ?? request.Query ?? request.Keyword ?? args?["search"]?.ToString() ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { Limit = limit, Search = search, Arguments = args };
+                    return WithSwChatToolLog(name, ListDimensionChangeRecordsBridge(sub));
+                }
+                case "add_dimension_change_record":
+                {
+                    double? oldMm = request.OldValueMm;
+                    double? newMm = request.NewValueMm;
+                    if (!oldMm.HasValue && args?["oldValueMm"] != null
+                        && double.TryParse(args["oldValueMm"]!.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedOld))
+                    {
+                        oldMm = parsedOld;
+                    }
+
+                    if (!newMm.HasValue && args?["newValueMm"] != null
+                        && double.TryParse(args["newValueMm"]!.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedNew))
+                    {
+                        newMm = parsedNew;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        Keyword = request.Keyword ?? args?["keyword"]?.ToString() ?? request.PartCategoryType,
+                        FeatureDescription = request.FeatureDescription ?? args?["featureDescription"]?.ToString() ?? string.Empty,
+                        MatchType = request.MatchType ?? args?["matchType"]?.ToString() ?? string.Empty,
+                        OldValueMm = oldMm,
+                        NewValueMm = newMm,
+                        Arguments = args
+                    };
+                    return WithSwChatToolLog(name, AddDimensionChangeRecordBridge(sub));
+                }
+                case "check_dimension_changes":
+                {
+                    string docPath = (request.DocumentPath ?? request.PartPath ?? args?["documentPath"]?.ToString() ?? args?["partPath"]?.ToString() ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { DocumentPath = docPath, Arguments = args };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => CheckDimensionChangesBridge(sub)));
                 }
                 case "reload_plugin":
                     return WithSwChatToolLog(name, ReloadPluginBridge());

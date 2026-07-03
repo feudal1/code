@@ -121,14 +121,25 @@ namespace tools
             }
 
             var adder = new AddSizeDimensionForDrawing(swApp, drawingModel);
-            if (!adder.TryAutoAddSizeForView(view, out string err))
+            string viewLabel;
+            try
             {
-                Console.WriteLine(
-                    $"[overall_size] 视图[{view.Name}] 标注失败：{(string.IsNullOrEmpty(err) ? "未知原因" : err)}");
+                viewLabel = view.Name ?? "(未命名)";
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[overall_size] 视图引用已失效，跳过标注：{ex.Message}");
                 return;
             }
 
-            Console.WriteLine($"[overall_size] 视图[{view.Name}] 已标注总长宽");
+            if (!adder.TryAutoAddSizeForView(view, out string err))
+            {
+                Console.WriteLine(
+                    $"[overall_size] 视图[{viewLabel}] 标注失败：{(string.IsNullOrEmpty(err) ? "未知原因" : err)}");
+                return;
+            }
+
+            Console.WriteLine($"[overall_size] 视图[{viewLabel}] 已标注总长宽");
         }
 
         /// <summary>仅处理「选中视图」：水平 + 竖直总体尺寸。</summary>

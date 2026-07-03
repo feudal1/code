@@ -137,12 +137,20 @@ public class checkk_factor
             return false;
         }
 
-        if (!TryGetNonStainlessPlateThicknessSuggestion(thicknessMm, out double suggestedThicknessMm))
+        double normalized = Math.Round(thicknessMm, 2);
+
+        if (Type4BendTable.IsSpccColdRolledMaterial(swModel)
+            && Math.Abs(normalized - 1.5) <= Type4BendTable.ThicknessOnTableTolMm)
+        {
+            alertMessage = $"没有这个板厚：当前 {normalized:F2}mm 无对应 SPCC/SPPC 现货规格。";
+            return true;
+        }
+
+        if (!TryGetNonStainlessPlateThicknessSuggestion(thicknessMm, out _))
         {
             return false;
         }
 
-        double normalized = Math.Round(thicknessMm, 2);
         alertMessage = $"没有这个板厚：当前 {normalized:F2}mm 为整数规格，请确认材质是不是不锈钢。";
         return true;
     }
@@ -197,19 +205,19 @@ public class checkk_factor
         }
 
         string popupText = string.Join("\n", alerts)
-            + "\n\n是否继续出图？\n「是」继续出图　「否」停止出图";
+            + "\n\n是否修改板厚？\n「是」停止出图去修改　「否」忽略并继续出图";
         Console.WriteLine("new_drw 板厚提醒：" + popupText);
-        bool continueDrawing = BridgeAutomationContext.AskUserYesNo(
+        bool stopToModify = BridgeAutomationContext.AskUserYesNo(
             swApp,
             popupText,
             (int)swMessageBoxIcon_e.swMbWarning,
             defaultWhenSuppressed: false);
-        if (!continueDrawing)
+        if (stopToModify)
         {
-            Console.WriteLine("new_drw：用户选择停止出图（板厚无对应规格）。");
+            Console.WriteLine("new_drw：用户选择停止出图去修改板厚。");
         }
 
-        return continueDrawing;
+        return !stopToModify;
     }
 
 
@@ -283,7 +291,7 @@ public class checkk_factor
 
             KcDetailLog(quiet, "      扣除倍数      = " + debuct_factor);
             KcDetailLog(quiet, "      补偿换扣除 = " + allow_factor);
-            KcLog($"k因子正确,{modelname}+{FeatureName}");
+            KcSuccessLog(quiet, $"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
 
@@ -322,7 +330,7 @@ public class checkk_factor
 
             KcDetailLog(quiet, "      材料识别       = " + Type4BendTable.DescribeMaterialForKcheck(modelForMaterial));
             KcDetailLog(quiet, "      扣除(期望)   = " + expectDeduction);
-            KcLog($"k因子正确,{modelname}+{FeatureName}");
+            KcSuccessLog(quiet, $"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
 
@@ -356,7 +364,7 @@ public class checkk_factor
 
             KcDetailLog(quiet, "      扣除(期望)   = " + deductionUse);
             KcDetailLog(quiet, "      补偿(公式)  = " + expectAllow);
-            KcLog($"k因子正确,{modelname}+{FeatureName}");
+            KcSuccessLog(quiet, $"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
         else if (BendRadius < bendradius_limit && snap.Value.Type == 2 && Math.Abs(snap.Value.KFactor - 0.35) > 0.05)
@@ -373,14 +381,24 @@ public class checkk_factor
             KcDetailLog(quiet, "      扣除倍数      = " + debuct_factor);
             KcDetailLog(quiet, "      补偿换扣除 = " + allow_factor);
         
-            KcLog($"k因子正确,{modelname}+{FeatureName}");
+            KcSuccessLog(quiet, $"k因子正确,{modelname}+{FeatureName}");
             return false;
         }
     }
 
+    const bool KcheckVerboseLog = false;
+
     private static void KcDetailLog(bool quiet, string line)
     {
-        if (!quiet)
+        if (!quiet && KcheckVerboseLog)
+        {
+            Console.WriteLine(line);
+        }
+    }
+
+    private static void KcSuccessLog(bool quiet, string line)
+    {
+        if (!quiet && KcheckVerboseLog)
         {
             Console.WriteLine(line);
         }
@@ -419,6 +437,11 @@ public class checkk_factor
         double angle,
         bool useDefaultBendAllowance)
     {
+        if (!KcheckVerboseLog)
+        {
+            return;
+        }
+
         Console.WriteLine("      BendAllowance    = " + snap.BendAllowanceMm + " mm");
         Console.WriteLine("      BendDeduction    = " + snap.BendDeductionMm + " mm");
         Console.WriteLine("      BendTableFile    = " + snap.BendTableFile);
@@ -499,10 +522,13 @@ public class checkk_factor
         CustomBendAllowance? swCustBend = swOneBend.GetCustomBendAllowance();
 
         BendAllowanceSnapshot? snap = BendAllowanceSnapshot.TryFrom(swCustBend);
-        Console.WriteLine("    +" + featureNameLog);
-        if (snap != null)
+        if (KcheckVerboseLog)
         {
-            PrintBendDebug(snap.Value, thicknessMm, bendRadiusMm, angle, useDefault);
+            Console.WriteLine("    +" + featureNameLog);
+            if (snap != null)
+            {
+                PrintBendDebug(snap.Value, thicknessMm, bendRadiusMm, angle, useDefault);
+            }
         }
 
         return Process_CustomBendAllowance(
@@ -518,14 +544,22 @@ public class checkk_factor
     }
 
 
-    static public CheckResult RunWithStats(SldWorks swApp, ModelDoc2 swModel, List<string>? errorMessageSink = null)
+    static public CheckResult RunWithStats(
+        SldWorks swApp,
+        ModelDoc2 swModel,
+        List<string>? errorMessageSink = null,
+        bool quiet = false)
     {
         CheckResult result = new CheckResult();
 
         // 检查是否为零件文档
         if (swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
         {
-            Console.WriteLine($"跳过非零件文档: {swModel.GetTitle()} (类型: {swModel.GetType()})");
+            if (!quiet)
+            {
+                Console.WriteLine($"跳过非零件文档: {swModel.GetTitle()} (类型: {swModel.GetType()})");
+            }
+
             return result;
         }
         
@@ -563,7 +597,11 @@ public class checkk_factor
 
             if (!materialKcheckLogged)
             {
-                Console.WriteLine("K因子检查材料识别：" + Type4BendTable.DescribeMaterialForKcheck(swModel));
+                if (!quiet)
+                {
+                    Console.WriteLine("K因子检查材料识别：" + Type4BendTable.DescribeMaterialForKcheck(swModel));
+                }
+
                 materialKcheckLogged = true;
             }
 
@@ -571,7 +609,11 @@ public class checkk_factor
             {
                 string reminder =
                     $"板厚提醒：{modelName}+{body.Name} 当前板厚 {Math.Round(thicknessMm, 2)}mm 为整数，请确认材质是不是不锈钢。";
-                Console.WriteLine(reminder);
+                if (!quiet)
+                {
+                    Console.WriteLine(reminder);
+                }
+
                 result.WarningCount++;
             }
 
@@ -644,6 +686,12 @@ public class checkk_factor
         {
             Debug.WriteLine($"零件 '{modelName}' 不是钣金件，跳过检查");
             return result;
+        }
+
+        if (!quiet && !KcheckVerboseLog && bendCount > 0)
+        {
+            Console.WriteLine(
+                $"K因子检查完成：{modelName} 共 {bendCount} 处折弯，错误 {errorCount} 处");
         }
         
         Debug.WriteLine($"零件 '{modelName}' 检查完成: 共 {bendCount} 个折弯特征, {errorCount} 个错误");
@@ -721,12 +769,12 @@ public class checkk_factor
         return bendCount;
     }
 
-    static public int run(SldWorks swApp, ModelDoc2 swModel)
+    static public int run(SldWorks swApp, ModelDoc2 swModel, bool quiet = false)
     {
-        CheckResult result = RunWithStats(swApp, swModel);
+        CheckResult result = RunWithStats(swApp, swModel, quiet: quiet);
         if (result.ErrorCount > 0 && swApp != null && swModel != null)
         {
-            BridgeAutomationContext.NotifyUser(
+            BridgeAutomationContext.NotifyUserAutoClose(
                 swApp,
                 $"K因子检查发现 {result.ErrorCount} 个错误，请查看输出窗口详情。");
         }

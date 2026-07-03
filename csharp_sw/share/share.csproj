@@ -46,6 +46,9 @@
     <None Include="type4_deduction_table.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Include="drw_view_layout.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="gb_assembly.asmdot">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

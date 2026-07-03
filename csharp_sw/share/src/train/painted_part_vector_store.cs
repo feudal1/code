@@ -45,8 +45,9 @@ namespace tools
 
         /// <summary>
         /// 按文件路径与文档名标注喷漆件（无需在 SolidWorks 中打开目标文档）。
+        /// <paramref name="paintColor"/> 写入向量库 <c>paint_color</c> 列，不修改零件/装配体自定义属性。
         /// </summary>
-        public static bool TryMarkByFilePath(string filePath, out string message)
+        public static bool TryMarkByFilePath(string filePath, out string message, string? paintColor = null)
         {
             message = string.Empty;
             if (!TryValidatePaintTargetPath(filePath, out string normalizedPath, out string documentName, out string docTypeKey, out message))
@@ -61,15 +62,36 @@ namespace tools
                 return false;
             }
 
+            string normalizedColor = paintColor?.Trim() ?? string.Empty;
             float[]? embedding = OllamaEmbeddingClient.TryEmbed(documentName, out string? embedErr);
-            db.UpsertPaintedPart(documentName, normalizedPath, docTypeKey, LabelPaintedPart, documentName, embedding);
+            db.UpsertPaintedPart(documentName, normalizedPath, docTypeKey, LabelPaintedPart, documentName, embedding, normalizedColor);
 
             string embedNote = embedding != null && embedding.Length > 0
                 ? $"向量维度={embedding.Length}"
                 : (string.IsNullOrEmpty(embedErr) ? "未生成向量" : $"未生成向量（{embedErr}）");
 
             message = $"已标注喷漆件：{documentName}（{docTypeKey}）{System.Environment.NewLine}{embedNote}";
+            if (normalizedColor.Length > 0)
+            {
+                message += System.Environment.NewLine + $"喷漆颜色：{normalizedColor}";
+            }
+
             return true;
+        }
+
+        /// <summary>从喷漆件向量库按文件路径读取喷漆颜色（按文档名匹配，不读 SW 自定义属性）。</summary>
+        public static string GetPaintColorByFilePath(string? filePath)
+        {
+            string? documentName = ExtractDocumentNameFromPath(filePath);
+            if (string.IsNullOrWhiteSpace(documentName))
+            {
+                return string.Empty;
+            }
+
+            PaintedPartVectorDatabase? db = GetDatabase();
+            return db?.TryGetPaintColorByDocumentName(documentName, out string color) == true
+                ? color
+                : string.Empty;
         }
 
         /// <summary>从喷漆件向量库按文档名删除记录（无需打开文档）。</summary>
@@ -285,6 +307,23 @@ namespace tools
             using var cmd = new SQLiteCommand(sql, connection);
             cmd.ExecuteNonQuery();
             TryMigrateToDocumentNameUniqueKey(connection);
+            EnsurePaintColorColumn(connection);
+        }
+
+        private static void EnsurePaintColorColumn(SQLiteConnection connection)
+        {
+            using var check = new SQLiteCommand(
+                "SELECT 1 FROM pragma_table_info('painted_parts') WHERE name='paint_color' LIMIT 1",
+                connection);
+            if (check.ExecuteScalar() != null)
+            {
+                return;
+            }
+
+            using var alter = new SQLiteCommand(
+                "ALTER TABLE painted_parts ADD COLUMN paint_color TEXT NOT NULL DEFAULT ''",
+                connection);
+            alter.ExecuteNonQuery();
         }
 
         /// <summary>旧库按 file_path 唯一；迁移为按 document_name 唯一（BOM 匹配仅看文件名）。</summary>
@@ -328,7 +367,8 @@ namespace tools
             string docType,
             string label,
             string embedText,
-            float[]? embedding)
+            float[]? embedding,
+            string paintColor = "")
         {
             string embeddingJson = embedding != null && embedding.Length > 0
                 ? JsonConvert.SerializeObject(embedding)
@@ -349,8 +389,8 @@ namespace tools
                 }
 
                 string sql = @"
-                    INSERT INTO painted_parts (document_name, file_path, doc_type, label, embed_text, embedding_json, created_at, updated_at)
-                    VALUES (@document_name, @file_path, @doc_type, @label, @embed_text, @embedding_json, datetime('now','localtime'), datetime('now','localtime'));";
+                    INSERT INTO painted_parts (document_name, file_path, doc_type, label, embed_text, embedding_json, paint_color, created_at, updated_at)
+                    VALUES (@document_name, @file_path, @doc_type, @label, @embed_text, @embedding_json, @paint_color, datetime('now','localtime'), datetime('now','localtime'));";
                 using var cmd = new SQLiteCommand(sql, connection, tx);
                 cmd.Parameters.AddWithValue("@document_name", documentName);
                 cmd.Parameters.AddWithValue("@file_path", filePath);
@@ -358,6 +398,7 @@ namespace tools
                 cmd.Parameters.AddWithValue("@label", label);
                 cmd.Parameters.AddWithValue("@embed_text", embedText);
                 cmd.Parameters.AddWithValue("@embedding_json", (object?)embeddingJson ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@paint_color", paintColor?.Trim() ?? string.Empty);
                 cmd.ExecuteNonQuery();
                 tx.Commit();
             }
@@ -366,6 +407,31 @@ namespace tools
                 tx.Rollback();
                 throw;
             }
+        }
+
+        public bool TryGetPaintColorByDocumentName(string documentName, out string paintColor)
+        {
+            paintColor = string.Empty;
+            if (string.IsNullOrWhiteSpace(documentName))
+            {
+                return false;
+            }
+
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            EnsurePaintColorColumn(connection);
+            using var cmd = new SQLiteCommand(
+                "SELECT paint_color FROM painted_parts WHERE document_name = @n COLLATE NOCASE LIMIT 1",
+                connection);
+            cmd.Parameters.AddWithValue("@n", documentName.Trim());
+            object? scalar = cmd.ExecuteScalar();
+            if (scalar == null || scalar == DBNull.Value)
+            {
+                return false;
+            }
+
+            paintColor = scalar.ToString()?.Trim() ?? string.Empty;
+            return true;
         }
 
         public bool ExistsByDocumentName(string documentName)

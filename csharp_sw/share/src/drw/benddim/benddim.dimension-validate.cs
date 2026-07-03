@@ -647,7 +647,7 @@ namespace tools
             {
                 failReason = "误建角度尺寸(期望线性面距)";
                 bool reverted = TryRevertErroneousDimension(drawingDoc, added);
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim {logTag}] 已丢弃: {failReason}" +
                     (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                 return false;

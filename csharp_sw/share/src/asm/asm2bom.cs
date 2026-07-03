@@ -27,7 +27,7 @@ namespace tools
     /// <summary>BOM 导出 Excel 时缩略图列位置策略。</summary>
     public enum BomExcelThumbnailPlacement
     {
-        /// <summary>自建 Excel（首列预留「缩略图」）或对已有表<strong>在第一列前插入</strong>缩略图列时采用：缩略图在<strong>第一列</strong>。</summary>
+        /// <summary>自建 Excel（第一列零件名、第二列缩略图）或对已有表在零件名列<strong>之后插入</strong>缩略图列时采用。</summary>
         StandaloneWorkbookFirstColumn = 0,
 
         /// <summary>SolidWorks <c>BomTableAnnotation.SaveAsExcel</c> 生成的表格：缩略图追加在<strong>最后一列</strong>（不打乱 SW 原有列顺序）。</summary>
@@ -1889,6 +1889,10 @@ namespace tools
         private const float BomExcelRowMinHeightPoints = 40f;
         private const float BomExcelRowMaxHeightPoints = 72f;
 
+        /// <summary>自建 BOM Excel：第一列零件名、第二列嵌入缩略图（0 起始列索引）。</summary>
+        private const int BomExcelPartNameColumnIndex = 0;
+        private const int BomExcelThumbnailColumnIndex = 1;
+
         /// <summary>与装配体组件映射、缩略图查找共用：去掉实例前缀与末尾「-实例号」，与 BOM 零件名列对齐。</summary>
         private static string NormalizeComponentLeafNameForBomMatch(string? componentName2)
         {
@@ -2504,7 +2508,7 @@ namespace tools
         /// <param name="pardoc">导出类型：钣金件下料/钣金件工程图/钣金件(同下料)/管件/装配体/装配体层级表/零件</param>
         /// <param name="exportExcel">是否导出并打开Excel（默认true）</param>
         /// <param name="embedThumbnailsInExcel">
-        /// 为 <c>true</c> 时在写出 Excel 前会先按当前 BOM 清单向 <see cref="BomThumbnailPaths"/> data 目录<strong>补充缺失</strong>的 PNG（与 <see cref="TryExportBomThumbnailsFromCachedBom"/> 行为一致：已有文件跳过），再嵌入首列「缩略图」；仍无法生成的行对应格留空。
+        /// 为 <c>true</c> 时在写出 Excel 前会先按当前 BOM 清单向 <see cref="BomThumbnailPaths"/> data 目录<strong>补充缺失</strong>的 PNG（与 <see cref="TryExportBomThumbnailsFromCachedBom"/> 行为一致：已有文件跳过），再在第二列嵌入「缩略图」；仍无法生成的行对应格留空。
         /// 为 <c>false</c> 时不插图，仅导出表格。
         /// </param>
         static public async Task<int> run(
@@ -3233,7 +3237,7 @@ namespace tools
                         ? null
                         : (embedThumbnailsInExcel ? thumbDirForData : null);
                     Console.WriteLine(embedThumbnailsInExcel
-                        ? "=== BOM：开始写入 Excel（首列缩略图：嵌入 data 目录下匹配 PNG；生成失败则该格留空）==="
+                        ? "=== BOM：开始写入 Excel（第一列零件名、第二列缩略图：嵌入 data 目录下匹配 PNG；生成失败则该格留空）==="
                         : "=== BOM：开始写入 Excel（不含缩略图插图，仅表格）===");
                     Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? expansionsForExcel = sheetMetalSplitByEntity && sheetMetalExcelRowExpansions.Count > 0
                         ? sheetMetalExcelRowExpansions
@@ -3289,7 +3293,8 @@ namespace tools
                 }
 
                 SetLastBomParts(new List<BomPartExportInfo>(bomPartsForExport.Values), fullPath);
-                
+                PartAssemblyMembershipIndexer.TryIndexFromBom(fullPath, bomPartsForExport.Values);
+
                 // 只在需要时启动 Excel 文件
                 if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
                 {
@@ -3921,7 +3926,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 解析工程图模板（如 <c>my_a4</c> / <c>space</c>）；Loader 热重载后须走 slot 目录，不能依赖 <see cref="Assembly.Location"/>。
+        /// 解析工程图模板（如 <c>all_space_a4</c> / <c>my_a4</c> / <c>space</c>）；Loader 热重载后须走 slot 目录，不能依赖 <see cref="Assembly.Location"/>。
         /// </summary>
         public static string? ResolveDrawingTemplatePath(string templateBaseName)
         {
@@ -4260,14 +4265,7 @@ namespace tools
             }
         }
 
-        private static readonly string[] PaintColorCustomPropertyKeys =
-        {
-            "喷漆颜色",
-            "颜色",
-            "Paint Color",
-        };
-
-        /// <summary>从组件关联文档的自定义属性读取喷漆颜色（文件级与引用配置）。</summary>
+        /// <summary>从喷漆件向量库按组件磁盘路径读取喷漆颜色。</summary>
         private static string TryGetPaintColorFromComponent(Component2 component)
         {
             if (component == null)
@@ -4275,58 +4273,12 @@ namespace tools
                 return "";
             }
 
-            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
-            if (doc == null)
-            {
-                TryResolveLightweightComponentForBomFilter(component);
-                doc = component.GetModelDoc2() as ModelDoc2;
-            }
-
-            return TryGetPaintColorFromModel(doc, component.ReferencedConfiguration);
-        }
-
-        private static string TryGetPaintColorFromModel(ModelDoc2? model, string? referencedConfiguration = null)
-        {
-            if (model == null)
+            if (!TryResolveBomComponentDiskPath(component, out string partPath))
             {
                 return "";
             }
 
-            string cfg = referencedConfiguration?.Trim() ?? "";
-            if (string.IsNullOrEmpty(cfg))
-            {
-                try
-                {
-                    cfg = model.ConfigurationManager?.ActiveConfiguration?.Name?.Trim() ?? "";
-                }
-                catch
-                {
-                    cfg = "";
-                }
-            }
-
-            foreach (string key in PaintColorCustomPropertyKeys)
-            {
-                foreach (string scope in new[] { "", cfg })
-                {
-                    string raw;
-                    try
-                    {
-                        raw = model.GetCustomInfoValue(scope, key)?.Trim() ?? "";
-                    }
-                    catch
-                    {
-                        continue;
-                    }
-
-                    if (!string.IsNullOrEmpty(raw))
-                    {
-                        return raw;
-                    }
-                }
-            }
-
-            return "";
+            return PaintedPartVectorStore.GetPaintColorByFilePath(partPath);
         }
 
         /// <summary>统计装配体文件在当前装配体特征树中的实例数（<see cref="AssemblyDoc.GetComponents"/> false = 全树）。</summary>
@@ -5700,8 +5652,8 @@ namespace tools
 
                 var wb = new XSSFWorkbook();
                 INpoiSheet sheet = wb.CreateSheet("零件BOM");
-                sheet.SetColumnWidth(0, 16 * 256);
-                sheet.SetColumnWidth(1, 42 * 256);
+                sheet.SetColumnWidth(BomExcelPartNameColumnIndex, 42 * 256);
+                sheet.SetColumnWidth(BomExcelThumbnailColumnIndex, 16 * 256);
                 sheet.SetColumnWidth(2, 10 * 256);
                 sheet.SetColumnWidth(3, 18 * 256);
                 sheet.SetColumnWidth(4, 12 * 256);
@@ -5711,7 +5663,7 @@ namespace tools
                 ICellStyle centered = CreateBomExcelCenteredStyle(wb);
                 ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
 
-                string[] headers = { "缩略图", "零件号", "数量", "尺寸", "喷漆/非喷漆", "类别", "喷漆颜色" };
+                string[] headers = { "零件号", "缩略图", "数量", "尺寸", "喷漆/非喷漆", "类别", "喷漆颜色" };
                 const int lastCol = 6;
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
                 int excelRow0 = 0;
@@ -5741,7 +5693,7 @@ namespace tools
                     excelRow0++;
                     IRow dataRow = sheet.CreateRow(excelRow0);
 
-                    ICell nameCell = dataRow.CreateCell(1);
+                    ICell nameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
                     nameCell.SetCellValue(row.PartName);
                     nameCell.CellStyle = centered;
 
@@ -6130,8 +6082,8 @@ namespace tools
 
                 var wb = new XSSFWorkbook();
                 INpoiSheet sheet = wb.CreateSheet("BOM");
-                sheet.SetColumnWidth(0, 16 * 256);
-                sheet.SetColumnWidth(1, 42 * 256);
+                sheet.SetColumnWidth(BomExcelPartNameColumnIndex, 42 * 256);
+                sheet.SetColumnWidth(BomExcelThumbnailColumnIndex, 16 * 256);
                 sheet.SetColumnWidth(2, 10 * 256);
                 sheet.SetColumnWidth(3, 16 * 256);
 
@@ -6140,7 +6092,7 @@ namespace tools
 
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
                 int excelRow0 = -1;
-                string[] headers = { "缩略图", "零件号", "数量", "喷漆颜色" };
+                string[] headers = { "零件号", "缩略图", "数量", "喷漆颜色" };
                 const int lastCol = 3;
 
                 var mergedThumbnailDirectories = new List<string>();
@@ -6200,7 +6152,7 @@ namespace tools
                         excelRow0++;
                         IRow dataRow = sheet.CreateRow(excelRow0);
 
-                        ICell nameCell = dataRow.CreateCell(1);
+                        ICell nameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
                         nameCell.SetCellValue(row.DisplayName);
                         nameCell.CellStyle = centered;
 
@@ -6299,8 +6251,8 @@ namespace tools
 
                 var wb = new XSSFWorkbook();
                 INpoiSheet sheet = wb.CreateSheet("BOM");
-                sheet.SetColumnWidth(0, 16 * 256);
-                sheet.SetColumnWidth(1, 42 * 256);
+                sheet.SetColumnWidth(BomExcelPartNameColumnIndex, 42 * 256);
+                sheet.SetColumnWidth(BomExcelThumbnailColumnIndex, 16 * 256);
                 sheet.SetColumnWidth(2, 10 * 256);
                 sheet.SetColumnWidth(3, 16 * 256);
 
@@ -6322,7 +6274,7 @@ namespace tools
 
                 excelRow0++;
                 IRow columnHeaderRow = sheet.CreateRow(excelRow0);
-                string[] headers = { "缩略图", "零件号", "数量", "喷漆颜色" };
+                string[] headers = { "零件号", "缩略图", "数量", "喷漆颜色" };
                 for (int c = 0; c < headers.Length; c++)
                 {
                     ICell hc = columnHeaderRow.CreateCell(c);
@@ -6335,7 +6287,7 @@ namespace tools
                     excelRow0++;
                     IRow dataRow = sheet.CreateRow(excelRow0);
 
-                    ICell nameCell = dataRow.CreateCell(1);
+                    ICell nameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
                     nameCell.SetCellValue(row.DisplayName);
                     nameCell.CellStyle = centered;
 
@@ -7158,7 +7110,7 @@ namespace tools
                 wb,
                 drawingPatriarch,
                 row,
-                thumbCol0: 0,
+                thumbCol0: BomExcelThumbnailColumnIndex,
                 excelRow0,
                 imgPath,
                 $"层级 BOM 嵌入缩略图失败（{displayName}）");
@@ -7318,7 +7270,7 @@ namespace tools
                 wb,
                 drawingPatriarch,
                 row,
-                thumbCol0: 0,
+                thumbCol0: BomExcelThumbnailColumnIndex,
                 excelRow0,
                 imgPath,
                 $"层级 BOM 嵌入缩略图失败（{displayName}）");
@@ -7399,15 +7351,15 @@ namespace tools
 
                 var wb = new XSSFWorkbook();
                 INpoiSheet sheet = wb.CreateSheet("BOM");
-                sheet.SetColumnWidth(0, 16 * 256);
-                sheet.SetColumnWidth(1, 42 * 256);
+                sheet.SetColumnWidth(BomExcelPartNameColumnIndex, 42 * 256);
+                sheet.SetColumnWidth(BomExcelThumbnailColumnIndex, 16 * 256);
                 sheet.SetColumnWidth(2, 10 * 256);
 
                 ICellStyle centered = CreateBomExcelCenteredStyle(wb);
                 ICellStyle headerMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
                 ICellStyle containerTitleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
 
-                string[] headers = { "缩略图", "零件号", "数量" };
+                string[] headers = { "零件号", "缩略图", "数量" };
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
                 int excelRow0 = -1;
                 const int lastCol = 2;
@@ -7457,11 +7409,10 @@ namespace tools
                             additionalThumbnailDirectories,
                             regenerateThumbnailsOnEmbed);
 
-                    ICell titleCell = asmHeaderRow.CreateCell(1);
+                    ICell titleCell = asmHeaderRow.CreateCell(BomExcelPartNameColumnIndex);
                     titleCell.SetCellValue(headerText);
                     titleCell.CellStyle = headerMerged;
                     asmHeaderRow.CreateCell(2).CellStyle = headerMerged;
-                    sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 1, 2));
                     EnsureBomExcelRowCellStyles(asmHeaderRow, 0, lastCol, headerMerged);
 
                     foreach (HierarchicalBomTableRow child in group.ChildParts)
@@ -7469,7 +7420,7 @@ namespace tools
                         excelRow0++;
                         IRow dataRow = sheet.CreateRow(excelRow0);
 
-                        ICell nameCell = dataRow.CreateCell(1);
+                        ICell nameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
                         nameCell.SetCellValue(child.PartName);
                         nameCell.CellStyle = centered;
 
@@ -7536,7 +7487,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 根据内存中已编辑的 <see cref="TableAnnotation"/> 写出 .xlsx（首列「缩略图」，其后为各 BOM 列），不调用 <c>BomTableAnnotation.SaveAsExcel</c>。
+        /// 根据内存中已编辑的 <see cref="TableAnnotation"/> 写出 .xlsx（第一列零件名、第二列「缩略图」，其后为各 BOM 列），不调用 <c>BomTableAnnotation.SaveAsExcel</c>。
         /// <paramref name="assemblyDisplayName"/> 非空时在第 1 行写入合并的装配体名称（方管/钣金 BOM），第 2 行为列名。
         /// </summary>
         private static bool TryWriteBomExcelFromSolidWorksTable(
@@ -7570,7 +7521,8 @@ namespace tools
 
                 var wb = new XSSFWorkbook();
                 INpoiSheet sheet = wb.CreateSheet("BOM");
-                sheet.SetColumnWidth(0, 16 * 256);
+                sheet.SetColumnWidth(BomExcelPartNameColumnIndex, 42 * 256);
+                sheet.SetColumnWidth(BomExcelThumbnailColumnIndex, 16 * 256);
 
                 ICellStyle centered = CreateBomExcelCenteredStyle(wb);
                 ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
@@ -7594,15 +7546,27 @@ namespace tools
                 }
 
                 IRow headerRow = sheet.CreateRow(excelRowIndex);
-                ICell thumbTitleCell = headerRow.CreateCell(0);
+                string partNameHeader = SafeGetBomColumnTitle(table, bomCols.PartName);
+                string partNameHeaderPlain = NormalizeBomColumnTitleForMatch(partNameHeader);
+                ICell partNameTitleCell = headerRow.CreateCell(BomExcelPartNameColumnIndex);
+                partNameTitleCell.SetCellValue(string.IsNullOrWhiteSpace(partNameHeaderPlain) ? "零件号" : partNameHeaderPlain);
+                partNameTitleCell.CellStyle = hasAssemblyTitleRow ? titleMerged : centered;
+
+                ICell thumbTitleCell = headerRow.CreateCell(BomExcelThumbnailColumnIndex);
                 thumbTitleCell.SetCellValue("缩略图");
                 thumbTitleCell.CellStyle = hasAssemblyTitleRow ? titleMerged : centered;
 
+                int excelHeaderCol = 2;
                 for (int c = 0; c < colCount; c++)
                 {
+                    if (c == bomCols.PartName)
+                    {
+                        continue;
+                    }
+
                     string title = SafeGetBomColumnTitle(table, c);
                     string titlePlain = NormalizeBomColumnTitleForMatch(title);
-                    ICell hc = headerRow.CreateCell(c + 1);
+                    ICell hc = headerRow.CreateCell(excelHeaderCol++);
                     hc.SetCellValue(string.IsNullOrWhiteSpace(titlePlain) ? $"列{c + 1}" : titlePlain);
                     hc.CellStyle = hasAssemblyTitleRow ? titleMerged : centered;
                 }
@@ -7670,9 +7634,22 @@ namespace tools
                             : basePartName;
 
                         IRow dataRow = sheet.CreateRow(excelRow0);
+                        string partNameCellText = expandEntities
+                            ? GetBomCellTextForExcelExport(table, bomRow, bomCols.PartName, bomCols, basePartName, entityItem)
+                            : SafeGetBomCellText(table, bomRow, bomCols.PartName);
+                        ICell partNameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
+                        SetBomExcelCellValue(partNameCell, partNameCellText);
+                        partNameCell.CellStyle = centered;
+
+                        int excelDataCol = 2;
                         for (int c = 0; c < colCount; c++)
                         {
-                            ICell dc = dataRow.CreateCell(c + 1);
+                            if (c == bomCols.PartName)
+                            {
+                                continue;
+                            }
+
+                            ICell dc = dataRow.CreateCell(excelDataCol++);
                             string cellText = expandEntities
                                 ? GetBomCellTextForExcelExport(table, bomRow, c, bomCols, basePartName, entityItem)
                                 : SafeGetBomCellText(table, bomRow, c);
@@ -7697,7 +7674,7 @@ namespace tools
                                     wb,
                                     drawingPatriarch,
                                     dataRow,
-                                    thumbCol0: 0,
+                                    thumbCol0: BomExcelThumbnailColumnIndex,
                                     excelRow0,
                                     imgPath!,
                                     $"嵌入 BOM 行{bomRow} 缩略图失败");
@@ -7873,7 +7850,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 将 data / 旧版「(缩略图)」目录下与 BOM 零件名对应的图片写入 Excel。SolidWorks <c>SaveAsExcel</c> 产物请使用 <see cref="BomExcelThumbnailPlacement.SolidWorksSaveAsExcelAppendLastColumn"/>；自行生成的表格使用 <see cref="BomExcelThumbnailPlacement.StandaloneWorkbookFirstColumn"/>。
+        /// 将 data / 旧版「(缩略图)」目录下与 BOM 零件名对应的图片写入 Excel。SolidWorks <c>SaveAsExcel</c> 产物请使用 <see cref="BomExcelThumbnailPlacement.SolidWorksSaveAsExcelAppendLastColumn"/>；自行生成的表格使用 <see cref="BomExcelThumbnailPlacement.StandaloneWorkbookFirstColumn"/>（第一列零件名、第二列缩略图）。
         /// </summary>
         /// <returns>是否已成功插入「缩略图」列并保存文件。</returns>
         public static bool TryEmbedBomThumbnailsIntoExcel(string excelPath, string thumbnailDirectory, BomExcelThumbnailPlacement placement, out string? failureReason)
@@ -7954,9 +7931,9 @@ namespace tools
                 if (placement == BomExcelThumbnailPlacement.StandaloneWorkbookFirstColumn)
                 {
                     int maxCol = GetMaxColumnIndexInclusiveNpoi(sheet);
-                    InsertFirstColumnByShiftingRightNpoi(sheet, maxCol, lastRow0);
-                    thumbCol0 = 0;
-                    partCol0++;
+                    int insertAtCol = partCol0 + 1;
+                    InsertColumnAtByShiftingRightNpoi(sheet, insertAtCol, maxCol, lastRow0);
+                    thumbCol0 = insertAtCol;
                 }
                 else
                 {
@@ -8133,7 +8110,7 @@ namespace tools
             return max;
         }
 
-        private static void InsertFirstColumnByShiftingRightNpoi(INpoiSheet sheet, int maxColInclusive, int lastRowInclusive)
+        private static void InsertColumnAtByShiftingRightNpoi(INpoiSheet sheet, int insertAtCol, int maxColInclusive, int lastRowInclusive)
         {
             for (int r = sheet.FirstRowNum; r <= lastRowInclusive; r++)
             {
@@ -8143,7 +8120,7 @@ namespace tools
                     continue;
                 }
 
-                for (int c = maxColInclusive; c >= 0; c--)
+                for (int c = maxColInclusive; c >= insertAtCol; c--)
                 {
                     ICell? src = row.GetCell(c);
                     if (src == null)
@@ -8156,6 +8133,11 @@ namespace tools
                     row.RemoveCell(src);
                 }
             }
+        }
+
+        private static void InsertFirstColumnByShiftingRightNpoi(INpoiSheet sheet, int maxColInclusive, int lastRowInclusive)
+        {
+            InsertColumnAtByShiftingRightNpoi(sheet, 0, maxColInclusive, lastRowInclusive);
         }
 
         private static void CopyNpoiCell(ICell src, ICell dest)

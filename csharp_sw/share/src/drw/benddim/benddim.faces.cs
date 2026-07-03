@@ -746,6 +746,11 @@ namespace tools
                 + $" · 同侧来源:{diagSameSide} · 内弧改外一级失败:{diagInnerArcSubstitute}"
                 + $" · 面距<{GetNodeInternalPrimarySecondaryMinDistM() * 1000:F2}mm:{diagTooClose}"
                 + $" · 不平行:{diagNotParallel}{nearPart}");
+            if (!BendDimVerboseLog)
+            {
+                return;
+            }
+
             int n = 0;
             foreach (var item in secondaryFaces)
             {
@@ -979,7 +984,7 @@ namespace tools
                 .ThenByDescending(c => GetFaceAreaMm2(c.secFace))
                 .First();
 
-            Console.WriteLine(
+            BendDimLogVerbose(
                 $"  [一级—二级] 二级候选 {candidates.Count} 个，仅保留面距最大 · " +
                 $"面距≈{best.dist * 1000:F1}mm · 二级 {FormatOuterFirstFaceAreaMm2(best.secFace)} mm²");
             return new List<(Face secFace, string level, string pairKey, double dist, Face sourceFirstFace, string neighborCtx)> { best };
@@ -1580,7 +1585,7 @@ namespace tools
             if (!TryTransformModelDirectionToViewSpace(bendAxis, modelToViewArrayData, out var axisView))
             {
                 if (logContext != null)
-                    Console.WriteLine(
+                    BendDimLogVerbose(
                         $"[benddim 轴—视图] {logContext}：输入无效 " +
                         $"bendAxis={(bendAxis == null ? "null" : "ok")} xformLen={modelToViewArrayData?.Length ?? 0}");
                 return false;
@@ -1591,7 +1596,7 @@ namespace tools
             if (viewLen < 1e-12)
             {
                 if (logContext != null)
-                    Console.WriteLine($"[benddim 轴—视图] {logContext}：折弯轴变换后长度为零");
+                    BendDimLogVerbose($"[benddim 轴—视图] {logContext}：折弯轴变换后长度为零");
                 return false;
             }
 
@@ -1600,12 +1605,12 @@ namespace tools
             if (!alongViewNormal && logContext != null)
             {
                 double angleDeg = Math.Acos(Math.Min(1.0, absCosViewZ)) * 180.0 / Math.PI;
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim 轴—视图] {logContext}：圆柱轴未垂直于视图平面 " +
                     $"(视图空间 |Z|/|V|={absCosViewZ:F6}，与视图法向夹角≈{angleDeg:F2}°；要求 |Z|/|V|>0.999)");
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"  折弯轴(模型) [{bendAxis[0]:F6}, {bendAxis[1]:F6}, {bendAxis[2]:F6}]");
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"  → 视图空间 [{axisView[0]:F6}, {axisView[1]:F6}, {axisView[2]:F6}] " +
                     $"(ModelToView 右乘 3×3)");
             }
@@ -1712,7 +1717,7 @@ namespace tools
 
             var label = string.IsNullOrEmpty(faceLevel) ? "" : $"[{faceLevel}] ";
             foreach (var item in candidates)
-                Console.WriteLine($"  {label}候选标注边(内一级面间·与轴非平行优先)，长度: {item.len * 1000:F2} mm");
+                BendDimLogVerbose($"  {label}候选标注边(内一级面间·与轴非平行优先)，长度: {item.len * 1000:F2} mm");
 
             if (candidates.Count == 0)
             {

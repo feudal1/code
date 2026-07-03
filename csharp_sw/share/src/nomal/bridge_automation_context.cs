@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Windows.Forms;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -58,6 +60,70 @@ namespace tools
             }
 
             swApp?.SendMsgToUser(message);
+        }
+
+        /// <summary>非模态提示窗，<paramref name="autoCloseMs"/> 毫秒后自动关闭（拉孔/K 因子等短提示）。</summary>
+        public static void NotifyUserAutoClose(SldWorks? swApp, string message, int autoCloseMs = 1000)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+            {
+                return;
+            }
+
+            Console.WriteLine(message);
+            if (SuppressUserDialogs)
+            {
+                (_pendingUserMessages ??= new List<string>()).Add(message);
+                return;
+            }
+
+            try
+            {
+                ShowAutoCloseMessageForm(message, autoCloseMs);
+            }
+            catch
+            {
+                swApp?.SendMsgToUser(message);
+            }
+        }
+
+        static void ShowAutoCloseMessageForm(string message, int autoCloseMs)
+        {
+            using var form = new Form
+            {
+                Text = "提示",
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                StartPosition = FormStartPosition.CenterScreen,
+                TopMost = true,
+                ShowInTaskbar = false,
+                ClientSize = new Size(460, 140),
+            };
+
+            var label = new Label
+            {
+                Text = message,
+                AutoSize = false,
+                Left = 12,
+                Top = 12,
+                Width = form.ClientSize.Width - 24,
+                Height = form.ClientSize.Height - 24,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom,
+            };
+            form.Controls.Add(label);
+
+            var timer = new System.Windows.Forms.Timer { Interval = Math.Max(200, autoCloseMs) };
+            timer.Tick += (_, __) =>
+            {
+                timer.Stop();
+                if (!form.IsDisposed)
+                {
+                    form.Close();
+                }
+            };
+            form.Shown += (_, __) => timer.Start();
+            form.ShowDialog();
         }
 
         public static void NotifyUser2(SldWorks? swApp, string message, int icon, int buttons)

@@ -134,19 +134,6 @@ namespace tools
                 visibleLines3D = CollectVisibleStraightSegmentsModel3D(view);
             }
 
-            Console.WriteLine(
-                $"[bend_line_endpoint] 视图「{view.Name}」折弯线 {bendLines.Count} 条，"
-                + $"可见直线 {visibleLines3D.Count} 条（图纸 2D {visibleLinesSheet2D.Count} 条）");
-            Console.WriteLine(
-                "[bend_line_endpoint] 可见线图纸 = GetPoint() → ModelToViewTransform（与 benddim 一致）");
-            Console.WriteLine(
-                "[bend_line_endpoint] 折弯线 = FlatPattern ProfileFeature 草图 + GetBendLineDirection(Up/Down) → 模型3D → 图纸");
-            Console.WriteLine(
-                "[bend_line_endpoint] 横穿检查：优先模型3D，回退图纸2D；可视化用图纸2D");
-            LogModelSegmentsBBox("[bend_line_endpoint] 可见线 bbox(模型3D)", visibleLines3D);
-            LogModelSegmentsBBox("[bend_line_endpoint] 折弯线 bbox(模型3D)", bendLines);
-            LogBendLineInventory(swApp, view, bendLines);
-
             var violations = new List<EndpointViolation>();
             for (int i = 0; i < bendLines.Count; i++)
             {
@@ -154,8 +141,6 @@ namespace tools
                 CheckBendEndpoint(seg, true, visibleLinesSheet2D, visibleLines3D, violations);
                 CheckBendEndpoint(seg, false, visibleLinesSheet2D, visibleLines3D, violations);
             }
-
-            SaveDebugVisualization(bendLines, visibleLinesSheet2D, violations);
 
             if (visibleLines3D.Count == 0 && visibleLinesSheet2D.Count == 0)
             {
@@ -165,11 +150,16 @@ namespace tools
 
             if (violations.Count == 0)
             {
-                Console.WriteLine(
-                    $"[bend_line_endpoint] 检查通过：{bendLines.Count} 条折弯线共 {bendLines.Count * 2} 个端点均在可见几何线上。");
                 return true;
             }
 
+            Console.WriteLine(
+                $"[bend_line_endpoint] 视图「{view.Name}」折弯线 {bendLines.Count} 条，"
+                + $"可见直线 {visibleLines3D.Count} 条（图纸 2D {visibleLinesSheet2D.Count} 条）");
+            LogModelSegmentsBBox("[bend_line_endpoint] 可见线 bbox(模型3D)", visibleLines3D);
+            LogModelSegmentsBBox("[bend_line_endpoint] 折弯线 bbox(模型3D)", bendLines);
+            LogBendLineInventory(swApp, view, bendLines);
+            SaveDebugVisualization(bendLines, visibleLinesSheet2D, violations);
             LogViolations(violations);
             NotifyFail(swApp, BuildViolationMessage(violations), appendAbortHint);
             return false;
@@ -201,7 +191,6 @@ namespace tools
                 return true;
             }
 
-            Console.WriteLine($"[bend_line_endpoint] 工程图批量检查：{views.Count} 个平板型式视图");
             foreach (View view in views)
             {
                 if (!runForView(swApp, drawingModel, view, appendAbortHint))

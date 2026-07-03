@@ -27,6 +27,47 @@ namespace tools
         const double CircleDedupeRadiusRelTol = 0.004;
         const double NearFullCircleParamSpanRad = 5.5;
         const int MaxSubFeatureWalkSteps = 100_000;
+        const bool ArcBendClearanceVerboseLog = false;
+
+        static readonly Dictionary<string, int> SkipArcCounts = new(StringComparer.Ordinal);
+
+        static void ArcLogVerbose(string message)
+        {
+            if (ArcBendClearanceVerboseLog)
+            {
+                Console.WriteLine(message);
+            }
+        }
+
+        static void ResetSkipArcCounts() => SkipArcCounts.Clear();
+
+        static void RecordSkippedArc(string skipReason, double radiusM, double spanRad)
+        {
+            if (!SkipArcCounts.TryGetValue(skipReason, out int count))
+            {
+                SkipArcCounts[skipReason] = 1;
+            }
+            else
+            {
+                SkipArcCounts[skipReason] = count + 1;
+            }
+
+            ArcLogVerbose(
+                $"[arc_bend_clearance] 跳过{skipReason} R={radiusM * 1000:F2} mm span={spanRad:F2} rad");
+        }
+
+        static void LogSkippedArcSummary()
+        {
+            if (SkipArcCounts.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var entry in SkipArcCounts)
+            {
+                Console.WriteLine($"[arc_bend_clearance] 跳过{entry.Key} {entry.Value} 处");
+            }
+        }
 
         sealed class ModelSegment3D
         {
@@ -99,19 +140,20 @@ namespace tools
 
         /// <summary>
         /// 在零件模型 3D 坐标中检查圆孔/圆弧到折弯距离（new_drw 出图前自动执行；仅违规弹窗）。
+        /// 返回 true 表示存在间距不足（可能拉孔）。
         /// </summary>
-        public static void runForPart(SldWorks swApp, ModelDoc2 partModel)
+        public static bool runForPart(SldWorks swApp, ModelDoc2 partModel)
         {
             if (partModel == null || partModel.GetType() != (int)swDocumentTypes_e.swDocPART)
             {
-                return;
+                return false;
             }
 
             double thicknessMm = get_thickness.run(partModel);
             if (thicknessMm <= 1e-6)
             {
                 Console.WriteLine("[arc_bend_clearance] 跳过：无法读取板厚");
-                return;
+                return false;
             }
 
             Console.WriteLine(
@@ -129,22 +171,36 @@ namespace tools
             if (bendRefs.Count == 0)
             {
                 Console.WriteLine("[arc_bend_clearance] 跳过：零件未读到 OneBend 折弯");
-                return;
+                return false;
             }
 
+            ResetSkipArcCounts();
             LogNamedBendRefs(bendRefs);
 
             var distanceRefs = BuildDistanceRefs(bendRefs, new List<ModelSegment3D>());
             var filletFaces = BuildFilletFeatureFaces(partModel, partDoc);
             var tapHoleCenterKeys = BuildTapHoleCenterKeyToFeatureName(partModel, partDoc);
             var arcs = CollectCircleArcItemsFromPart(partDoc, distanceRefs, filletFaces, tapHoleCenterKeys);
+            LogSkippedArcSummary();
             if (arcs.Count == 0)
             {
                 Console.WriteLine("[arc_bend_clearance] 跳过：零件未找到圆弧或圆孔边");
+                return false;
+            }
+
+            return CheckArcClearanceAndNotify(swApp, thicknessMm, arcs, distanceRefs, reportPass: false);
+        }
+
+        /// <summary>工程图 sheet 左上角插入「可能拉孔」注释。</summary>
+        public static void InsertPullHoleDrawingNote(SldWorks swApp, ModelDoc2 drawingDoc)
+        {
+            if (drawingDoc == null || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
                 return;
             }
 
-            CheckArcClearanceAndNotify(swApp, thicknessMm, arcs, distanceRefs, reportPass: false);
+            drawing_process_flow.InsertArcPullHoleWarningNote(drawingDoc);
+            Console.WriteLine("[arc_bend_clearance] 已在工程图左上角插入「可能拉孔」注释");
         }
 
         public static void runForView(SldWorks swApp, ModelDoc2 swModel, View view)
@@ -191,39 +247,31 @@ namespace tools
                     return;
                 }
 
+                ResetSkipArcCounts();
                 LogNamedBendRefs(bendRefs);
-
-                if (viewBendLines.Count > 0)
-                {
-                    Console.WriteLine(
-                        $"[arc_bend_clearance] 工程图 GetBendLines 对照 {viewBendLines.Count} 条（模型 3D，不参与主判定）");
-                    for (int i = 0; i < viewBendLines.Count; i++)
-                    {
-                        var seg = viewBendLines[i];
-                        Console.WriteLine(
-                            $"[arc_bend_clearance]   对照折弯线#{i + 1} "
-                            + FormatPointMm(seg.P0) + " → " + FormatPointMm(seg.P1));
-                        Console.WriteLine(
-                            $"[arc_bend_clearance]     参数式 {FormatSegmentParametricMm(seg.P0, seg.P1)}");
-                    }
-                }
+                LogViewBendLineRefs(viewBendLines);
 
                 var distanceRefs = BuildDistanceRefs(bendRefs, viewBendLines);
                 var filletFaces = BuildFilletFeatureFaces(partModel, partDoc);
                 var tapHoleCenterKeys = BuildTapHoleCenterKeyToFeatureName(partModel, partDoc);
 
                 var arcs = CollectCircleArcItems(swApp, view, distanceRefs, filletFaces, tapHoleCenterKeys);
+                LogSkippedArcSummary();
                 if (arcs.Count == 0)
                 {
                     BridgeAutomationContext.NotifyUser(swApp,"视图中未找到圆弧或圆线段。");
                     return;
                 }
 
-                CheckArcClearanceAndNotify(swApp, thicknessMm, arcs, distanceRefs, reportPass: true);
+                bool hasViolations = CheckArcClearanceAndNotify(swApp, thicknessMm, arcs, distanceRefs, reportPass: true);
+                if (hasViolations)
+                {
+                    InsertPullHoleDrawingNote(swApp, swModel);
+                }
             }
         }
 
-        static void CheckArcClearanceAndNotify(
+        static bool CheckArcClearanceAndNotify(
             SldWorks swApp,
             double thicknessMm,
             List<CircleArcItem> arcs,
@@ -261,15 +309,25 @@ namespace tools
                     ? $"{featureTag}{arc.Kind}"
                     : $"{featureTag}{arc.Kind}（{tapTag}）";
 
-                Console.WriteLine($"[arc_bend_clearance] {kindLabel} R={holeRadiusMm:F2} mm");
-                Console.WriteLine(
-                    $"[arc_bend_clearance]   圆心 3D C={FormatPointMm(arc.CenterModel)}");
-                Console.WriteLine(
-                    $"[arc_bend_clearance]   圆轴线 {FormatAxisParametricMm(arc.CenterModel, arc.AxisModel)}");
-                Console.WriteLine(
-                    $"[arc_bend_clearance]   圆心距折弯 {centerDistMm:F2} mm{bendHint}，"
-                    + $"要求 > {requiredCenterDistMm:F2} mm"
-                    + $"（{ruleFormula}）");
+                if (ArcBendClearanceVerboseLog)
+                {
+                    Console.WriteLine($"[arc_bend_clearance] {kindLabel} R={holeRadiusMm:F2} mm");
+                    Console.WriteLine(
+                        $"[arc_bend_clearance]   圆心 3D C={FormatPointMm(arc.CenterModel)}");
+                    Console.WriteLine(
+                        $"[arc_bend_clearance]   圆轴线 {FormatAxisParametricMm(arc.CenterModel, arc.AxisModel)}");
+                    Console.WriteLine(
+                        $"[arc_bend_clearance]   圆心距折弯 {centerDistMm:F2} mm{bendHint}，"
+                        + $"要求 > {requiredCenterDistMm:F2} mm"
+                        + $"（{ruleFormula}）");
+                }
+                else if (centerDistM <= requiredCenterDistM + 1e-9)
+                {
+                    Console.WriteLine(
+                        $"[arc_bend_clearance] 违规 {kindLabel} R={holeRadiusMm:F2} mm · "
+                        + $"圆心距折弯 {centerDistMm:F2} mm{bendHint} · "
+                        + $"要求 > {requiredCenterDistMm:F2} mm（{ruleFormula}）");
+                }
 
                 if (centerDistM <= requiredCenterDistM + 1e-9)
                 {
@@ -292,6 +350,20 @@ namespace tools
                 violations.Add(entry.Msg);
             }
 
+            if (!ArcBendClearanceVerboseLog)
+            {
+                if (violations.Count > 0)
+                {
+                    Console.WriteLine(
+                        $"[arc_bend_clearance] 间距不足 {violations.Count} 处（共检查 {arcs.Count} 处）");
+                }
+                else
+                {
+                    Console.WriteLine(
+                        $"[arc_bend_clearance] 检查通过：{arcs.Count} 处圆孔/圆弧均满足间距要求");
+                }
+            }
+
             if (violations.Count > 0)
             {
                 string preview = string.Join(
@@ -306,14 +378,18 @@ namespace tools
                     $"板厚 {thicknessMm:F2} mm：以下圆心到折弯距离不足，会拉孔：\n"
                     + "（攻牙圆孔>2×板厚+圆R，非攻牙圆孔>2×板厚+½圆R，圆弧>2×板厚+圆R）\n"
                     + preview;
-                BridgeAutomationContext.NotifyUser(swApp, msg);
+                BridgeAutomationContext.NotifyUserAutoClose(swApp, msg);
+                return true;
             }
-            else if (reportPass)
+
+            if (reportPass)
             {
-                BridgeAutomationContext.NotifyUser(
+                BridgeAutomationContext.NotifyUserAutoClose(
                     swApp,
                     $"检查通过：{arcs.Count} 处圆孔/圆弧圆心到最近折弯均满足间距要求。");
             }
+
+            return false;
         }
 
         static void ResolveClearanceRule(
@@ -485,8 +561,7 @@ namespace tools
                     var axisModel = new[] { cp[3], cp[4], cp[5] };
                     if (ShouldSkipNonHoleArc(edge, span, radiusM, centerModel, distanceRefs, filletFaces, out string skipReason))
                     {
-                        Console.WriteLine(
-                            $"[arc_bend_clearance] 跳过{skipReason} R={radiusM * 1000:F2} mm span={span:F2} rad");
+                        RecordSkippedArc(skipReason, radiusM, span);
                         continue;
                     }
 
@@ -575,8 +650,7 @@ namespace tools
                     var axisModel = new[] { cp[3], cp[4], cp[5] };
                     if (ShouldSkipNonHoleArc(edge, span, radiusM, centerModel, distanceRefs, filletFaces, out string skipReason))
                     {
-                        Console.WriteLine(
-                            $"[arc_bend_clearance] 跳过{skipReason} R={radiusM * 1000:F2} mm span={span:F2} rad");
+                        RecordSkippedArc(skipReason, radiusM, span);
                         continue;
                     }
 
@@ -1377,6 +1451,11 @@ namespace tools
             }
 
             Console.WriteLine($"[arc_bend_clearance] 零件 OneBend 折弯 {bendRefs.Count} 处（折弯前 3D 中心线）");
+            if (!ArcBendClearanceVerboseLog)
+            {
+                return;
+            }
+
             foreach (var br in bendRefs)
             {
                 if (br.HasAxis)
@@ -1400,6 +1479,31 @@ namespace tools
                 {
                     Console.WriteLine($"[arc_bend_clearance]   折弯「{br.FullName}」未读到折弯前圆柱轴线");
                 }
+            }
+        }
+
+        static void LogViewBendLineRefs(List<ModelSegment3D> viewBendLines)
+        {
+            if (viewBendLines.Count == 0)
+            {
+                return;
+            }
+
+            Console.WriteLine(
+                $"[arc_bend_clearance] 工程图 GetBendLines 对照 {viewBendLines.Count} 条（模型 3D，不参与主判定）");
+            if (!ArcBendClearanceVerboseLog)
+            {
+                return;
+            }
+
+            for (int i = 0; i < viewBendLines.Count; i++)
+            {
+                var seg = viewBendLines[i];
+                Console.WriteLine(
+                    $"[arc_bend_clearance]   对照折弯线#{i + 1} "
+                    + FormatPointMm(seg.P0) + " → " + FormatPointMm(seg.P1));
+                Console.WriteLine(
+                    $"[arc_bend_clearance]     参数式 {FormatSegmentParametricMm(seg.P0, seg.P1)}");
             }
         }
 

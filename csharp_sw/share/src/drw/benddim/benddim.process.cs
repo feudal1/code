@@ -22,7 +22,7 @@ static int ProcessBendNode(
             List<BendEdge> graphEdges,
             BendNode node,
             int nodeIndex,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             HashSet<string> dimensionedPairs,
             Dictionary<int, HashSet<Face>> interNodeUsedOuterFirstByNode,
             List<BendDimInterNodeFaceReservation> interNodeFaceReservations,
@@ -67,7 +67,7 @@ static int ProcessBendNode(
                     if (fb.GetArea() > fa.GetArea())
                         (fa, fb) = (fb, fa);
 
-                    Console.WriteLine(
+                    BendDimLogVerbose(
                         $"[benddim 内弧一级面间] {nodeCtx}：{fa.GetArea() * 1000000:F2} mm² ↔ {fb.GetArea() * 1000000:F2} mm²（相交面，标角度）");
 
                     ExitDrawingSketchIfActive(swModel);
@@ -558,7 +558,7 @@ static int ProcessBendNode(
             double[]? axis,
             List<BendNode> allNodes,
             List<BendEdge> graphEdges,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             BendDimNodeInternalLineLineContext ctx,
             HashSet<string> dimensionedPairs,
             Dictionary<string, int> reasonStats,
@@ -846,7 +846,7 @@ static int ProcessBendNode(
             string edgeCtx,
             Face? connectedNinetyFace,
             Face? connectedNon90Face,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             HashSet<string> dimensionedPairs,
             Dictionary<int, HashSet<Face>> interNodeUsedOuterFirstByNode,
             List<BendDimInterNodeFaceReservation> interNodeFaceReservations,
@@ -884,7 +884,7 @@ static int ProcessBendNode(
                 non90Node, non90Idx, ninetyNode, connectedNon90Face);
             orderedSecondary.Sort((a, b) =>
                 CompareSecondaryFaceForInnerArcSlantOpening(a, b, arcModelM, orderedSecondary));
-            Console.WriteLine(
+            BendDimLogVerbose(
                 $"[benddim 节点间混合内弧点] {edgeCtx} · 阶段1 本折弯二级面 {orderedSecondary.Count} 个（已剔邻接90°一级）");
 
             bool hasTerminalSecondary =
@@ -910,7 +910,7 @@ static int ProcessBendNode(
                     continue;
 
                 double secArea = GetFaceAreaMm2(secFace);
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim 节点间混合内弧点—二级] {edgeCtx} · 二级 {secArea:F2} mm² · 来源{GetFaceAreaMm2(item.sourceFirstFace):F2} · 法向距≈{planeDist * 1000:F1} mm");
 
                 if (TryAddInnerArcSketchPointToPlaneFacePoint(
@@ -918,7 +918,8 @@ static int ProcessBendNode(
                         ref textStaggerM, out lastFail, InterNodeMixedInnerArcToSecondaryLogTag,
                         finalizeAgainstPlaneNormal: false,
                         finalizeDistanceOverrideM: null,
-                        preferSlantEdgePick: true))
+                        preferSlantEdgePick: true,
+                        node: non90Node))
                 {
                     double placedM = _mixedInterNodeLastPlacedMeasureM;
                     dimensionedPairs.Add(pairKey);
@@ -949,7 +950,7 @@ static int ProcessBendNode(
             }
 
             outerFirstCandidates.Sort((a, b) => a.planeDist.CompareTo(b.planeDist));
-            Console.WriteLine(
+            BendDimLogVerbose(
                 $"[benddim 节点间混合内弧点] {edgeCtx} · 阶段2 非共用外一级 {outerFirstCandidates.Count} 个");
 
             foreach (var (outerFirst, planeDist, areaMm2) in outerFirstCandidates)
@@ -959,7 +960,7 @@ static int ProcessBendNode(
                 if (dimensionedPairs.Contains(pairKey))
                     continue;
 
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim 节点间混合内弧点—邻接外一级] {edgeCtx} · 外一级 {areaMm2:F2} mm² · 法向距≈{planeDist * 1000:F2} mm");
 
                 // 邻接外一级：期望为法向面距，不用斜棱优先（易拾取 ∥ 折弯轴长棱 ~620 mm）
@@ -968,7 +969,8 @@ static int ProcessBendNode(
                     ref textStaggerM, out lastFail, InterNodeMixedInnerArcToOuterFirstLogTag,
                     finalizeAgainstPlaneNormal: true,
                     finalizeDistanceOverrideM: planeDist,
-                    preferSlantEdgePick: false);
+                    preferSlantEdgePick: false,
+                    node: ninetyNode);
 
                 if (!placed)
                 {
@@ -1024,7 +1026,7 @@ static int ProcessBendNode(
             {
                 bool reverted = TryRevertErroneousDimension(swModel, added);
                 failReason = "无法读取尺寸SystemValue";
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim {logTag}] 已丢弃: {failReason}" +
                     (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                 return false;
@@ -1035,7 +1037,7 @@ static int ProcessBendNode(
                 bool reverted = TryRevertErroneousDimension(swModel, added);
                 failReason =
                     $"实测{measuredM * 1000:F2}mm为板厚量级，与法向开口{planeNormalDistHintM * 1000:F1}mm不符";
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim {logTag}] 已丢弃: {failReason}" +
                     (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                 return false;
@@ -1048,7 +1050,7 @@ static int ProcessBendNode(
                 bool reverted = TryRevertErroneousDimension(swModel, added);
                 failReason =
                     $"实测{measuredM * 1000:F2}mm相对法向开口{planeNormalDistHintM * 1000:F1}mm过小(斜棱拾取异常)";
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim {logTag}] 已丢弃: {failReason}" +
                     (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                 return false;
@@ -1061,7 +1063,7 @@ static int ProcessBendNode(
                 bool reverted = TryRevertErroneousDimension(swModel, added);
                 failReason =
                     $"内弧—二级面法向距{planeNormalDistHintM * 1000:F1}mm过小(贴弧/板厚，非有效开口面)";
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim {logTag}] 已丢弃: {failReason}" +
                     (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                 return false;
@@ -1074,7 +1076,7 @@ static int ProcessBendNode(
                 bool reverted = TryRevertErroneousDimension(swModel, added);
                 failReason =
                     $"二级面斜棱拾取实测{measuredM * 1000:F1}mm≈法向距{planeNormalDistHintM * 1000:F1}mm(非斜边开口)";
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim {logTag}] 已丢弃: {failReason}" +
                     (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                 return false;
@@ -1088,7 +1090,7 @@ static int ProcessBendNode(
                 bool reverted = TryRevertErroneousDimension(swModel, added);
                 failReason =
                     $"实测{measuredM * 1000:F1}mm相对法向开口{planeNormalDistHintM * 1000:F1}mm过大(斜棱拾取沿长棱)";
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim {logTag}] 已丢弃: {failReason}" +
                     (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                 return false;
@@ -1101,7 +1103,7 @@ static int ProcessBendNode(
                 bool reverted = TryRevertErroneousDimension(swModel, added);
                 failReason =
                     $"测量{measuredM * 1000:F1}mm与草图点距{anchorPointDistM * 1000:F1}mm不符({tertiaryPtWhy})";
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim {logTag}] 已丢弃: {failReason}" +
                     (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                 return false;
@@ -1114,7 +1116,7 @@ static int ProcessBendNode(
                 bool reverted = TryRevertErroneousDimension(swModel, added);
                 failReason =
                     $"外三级应为台阶带法向距，实测{measuredM * 1000:F1}mm<<期望{brepExpectedDistM * 1000:F1}mm(斜棱开口属二级面)";
-                Console.WriteLine(
+                BendDimLogVerbose(
                     $"[benddim {logTag}] 已丢弃: {failReason}" +
                     (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
                 return false;
@@ -1358,12 +1360,13 @@ static int ProcessBendNode(
             Face targetFace,
             double expectedDistM,
             double[]? bendAxis,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             string logTag,
             bool finalizeAgainstPlaneNormal = false,
             double? finalizeDistanceOverrideM = null,
-            bool? preferSlantEdgePick = null)
+            bool? preferSlantEdgePick = null,
+            BendNode? node = null)
         {
             failReason = "";
             BendDimThrowIfCancelRequested("草图点—面");
@@ -1471,7 +1474,8 @@ static int ProcessBendNode(
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, arcModelM, onTarget, ref textStaggerM, out var x, out var y))
+                        swApp, view, arcModelM, onTarget, ref textStaggerM, out var x, out var y,
+                        BendDimLeaderHint.ForArcToTarget(node, arcModelM, targetFace)))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -1512,7 +1516,7 @@ static int ProcessBendNode(
             Face secFace,
             double candDistM,
             double[]? bendAxis,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason,
             BendDimNodeInternalLineLineContext? nodeInternalCtx = null,
             Face? sourceFirstFace = null)
@@ -1586,7 +1590,7 @@ static int ProcessBendNode(
             List<BendEdge> graphEdges,
             BendNode node,
             int nodeIndex,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             HashSet<string> dimensionedPairs,
             Dictionary<string, int> reasonStats)
         {
@@ -1660,7 +1664,8 @@ static int ProcessBendNode(
 
                 if (TryAddInnerArcSketchPointToPlaneFacePoint(
                         swApp, swModel, view, arcModelM, innerFirst, secFace, dist, axis,
-                        ref textStaggerM, out var fail, IntraNodeInnerArcToSecondaryLogTag))
+                        ref textStaggerM, out var fail, IntraNodeInnerArcToSecondaryLogTag,
+                        node: node))
                 {
                     dimensionedPairs.Add(pairKey);
                     dimensionedPairs.Add(GetFacePairKey(innerFirst ?? node.InnerCylinderFace, secFace, "节点内一级—二级"));
@@ -1754,7 +1759,7 @@ static int ProcessBendNode(
             List<BendEdge> graphEdges,
             BendNode node,
             int nodeIndex,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             HashSet<string> dimensionedPairs,
             Dictionary<string, int> reasonStats)
         {
@@ -1853,7 +1858,7 @@ static int ProcessBendNode(
             double arcDistM,
             double[]? bendAxis,
             double stepDistM,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             out string failReason)
         {
             if (TryAddInnerArcSketchPointToPlaneFacePoint(
@@ -1882,7 +1887,7 @@ static int ProcessBendNode(
             double[] xformData,
             List<BendNode> nodes,
             List<BendEdge> edges,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             HashSet<string> dimensionedPairs,
             Dictionary<int, HashSet<Face>> interNodeUsedOuterFirstByNode,
             List<BendDimInterNodeFaceReservation> interNodeFaceReservations,
@@ -1912,7 +1917,7 @@ static int ProcessBendNode(
                 if (!axisAOk || !axisBOk)
                 {
                     if (axisB == null)
-                        Console.WriteLine($"[benddim 轴—视图] {edgeCtx}·节点B：折弯轴为空");
+                        BendDimLogVerbose($"[benddim 轴—视图] {edgeCtx}·节点B：折弯轴为空");
                     AddReason(reasonStats, "节点间_跳过_一侧或两侧圆柱轴不垂直于视图平面", edgeCtx);
                     continue;
                 }
@@ -2050,7 +2055,7 @@ static int ProcessBendNode(
                         }
 
                         string innerTag = InterNodeCandidateUsesInnerArc(candidate) ? "·含内弧一级" : "";
-                        Console.WriteLine(
+                        BendDimLogVerbose(
                             $"[benddim 节点间面距] {edgeCtx}{innerTag} · A={areaA:F2} B={areaB:F2} mm² · 采用={candidate.dist * 1000:F2} mm"
                             + FormatFacePairProjectionLog(
                                 candidate.faceA, candidate.faceB, axisA,
@@ -2249,7 +2254,7 @@ static int ProcessBendNode(
             double[] xformData,
             List<BendNode> nodes,
             List<BendEdge> edges,
-            ref double textStaggerM,
+            ref BendDimPerpStaggerState textStaggerM,
             HashSet<string> doneKeys,
             Dictionary<string, int> reasonStats)
         {
@@ -2272,13 +2277,13 @@ static int ProcessBendNode(
                 var axisGb = nb.Axis;
                 if (axisGa == null)
                 {
-                    Console.WriteLine($"[benddim 轴—视图] {edgeCtx}·节点A：折弯轴为空");
+                    BendDimLogVerbose($"[benddim 轴—视图] {edgeCtx}·节点A：折弯轴为空");
                     AddReason(reasonStats, "节点间内弧中点_跳过_一侧或两侧圆柱轴不垂直于视图平面", edgeCtx);
                     continue;
                 }
                 if (axisGb == null)
                 {
-                    Console.WriteLine($"[benddim 轴—视图] {edgeCtx}·节点B：折弯轴为空");
+                    BendDimLogVerbose($"[benddim 轴—视图] {edgeCtx}·节点B：折弯轴为空");
                     AddReason(reasonStats, "节点间内弧中点_跳过_一侧或两侧圆柱轴不垂直于视图平面", edgeCtx);
                     continue;
                 }
