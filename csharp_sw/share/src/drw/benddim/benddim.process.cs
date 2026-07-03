@@ -668,6 +668,10 @@ static int ProcessBendNode(
         static string GetGraphEdgeMixedInterNodeOuterFirstKey(int nodeA, int nodeB) =>
             $"节点间混合|邻接非共用外一级|{Math.Min(nodeA, nodeB)}|{Math.Max(nodeA, nodeB)}";
 
+        static bool IsNon90FirstSecondaryArcDimensionLogTag(string logTag) =>
+            logTag == IntraNodeInnerArcToSecondaryLogTag ||
+            logTag == InterNodeMixedInnerArcToSecondaryLogTag;
+
         /// <summary>混合边内弧点—二级：仅排除贴弧/板厚量级与内圆柱相交，不假定台阶深。</summary>
         static bool IsViableMixedInterNodeInnerArcToSecondaryOpening(
             BendNode node, Face secFace, double arcPlaneDistM)
@@ -1473,9 +1477,12 @@ static int ProcessBendNode(
                     finalizeExpectedM = planeDistM;
                 }
 
+                BendDimLeaderHint? leaderHint = IsNon90FirstSecondaryArcDimensionLogTag(logTag)
+                    ? BendDimLeaderHint.ForNon90FirstSecondaryArcToTarget(node, arcModelM, targetFace)
+                    : null;
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
                         swApp, view, arcModelM, onTarget, ref textStaggerM, out var x, out var y,
-                        BendDimLeaderHint.ForArcToTarget(node, arcModelM, targetFace)))
+                        leaderHint))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";

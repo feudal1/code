@@ -315,22 +315,105 @@ namespace tools
                 }
             }
         }
-        static void ApplyGlobalAnnotationTextHeight(ModelDoc2 partModel)
+        /// <summary>折弯尺寸纸面字高 2 mm（与折弯注释一致）。</summary>
+        const double BendDimCharHeightM = 0.002;
+
+        static void ApplyDrawingDimensionTextHeight(ModelDoc2 drawingModel)
+        {
+            int charHeightPts = Math.Max(1, (int)Math.Round(BendDimCharHeightM * 1000.0 / 25.4 * 72.0));
+            int option = (int)swUserPreferenceOption_e.swDetailingNoOptionSpecified;
+            ApplyOneDrawingTextFormat(
+                drawingModel,
+                (int)swUserPreferenceTextFormat_e.swDetailingDimensionTextFormat,
+                option,
+                BendDimCharHeightM,
+                charHeightPts,
+                "尺寸");
+            ApplyOneDrawingTextFormat(
+                drawingModel,
+                (int)swUserPreferenceTextFormat_e.swDetailingAnnotationTextFormat,
+                option,
+                BendDimCharHeightM,
+                charHeightPts,
+                "注释");
+        }
+
+        static void ApplyOneDrawingTextFormat(
+            ModelDoc2 drawingModel,
+            int userPref,
+            int userPrefOption,
+            double charHeightMeters,
+            int charHeightPts,
+            string label)
         {
             try
             {
-                var myTextFormat = partModel.Extension.GetUserPreferenceTextFormat(
-                    (int)swUserPreferenceTextFormat_e.swDetailingAnnotationTextFormat, 0) as TextFormat;
-                if (myTextFormat == null) return;
+                var fmt = drawingModel.Extension.GetUserPreferenceTextFormat(userPref, userPrefOption) as TextFormat;
+                if (fmt == null)
+                {
+                    Console.WriteLine($"[benddim] 工程图{label}格式：无法读取 TextFormat（pref={userPref}）");
+                    return;
+                }
 
-                myTextFormat.CharHeight = 0.0035;
-                bool boolstatus = partModel.Extension.SetUserPreferenceTextFormat(
-                    (int)swUserPreferenceTextFormat_e.swDetailingAnnotationTextFormat, 0, myTextFormat);
-                Console.WriteLine($"全局注释文字高度设置为 0.0035，结果: {boolstatus}");
+                double oldH = fmt.CharHeight;
+                int oldPts = fmt.CharHeightInPts;
+                fmt.CharHeight = charHeightMeters;
+                fmt.CharHeightInPts = charHeightPts;
+                bool ok = drawingModel.Extension.SetUserPreferenceTextFormat(userPref, userPrefOption, fmt);
+                Console.WriteLine(
+                    $"[benddim] 工程图{label}字高：{oldH * 1000:F1}mm({oldPts}pt) -> "
+                    + $"{charHeightMeters * 1000:F1}mm({charHeightPts}pt)，结果={ok}");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                Console.WriteLine($"设置全局注释文字高度失败：{ex.Message}");
+                Console.WriteLine($"[benddim] 工程图{label}字高设置失败：{ex.Message}");
+            }
+        }
+
+        /// <summary>标注完成后修正视图中 DisplayDimension 字高（避免仍继承模板 19pt 等过大值）。</summary>
+        static void ApplyViewDisplayDimensionTextHeight(ModelDoc2 drawingModel, View view)
+        {
+            if (view == null)
+                return;
+
+            object[]? annotations = view.GetAnnotations() as object[];
+            if (annotations == null || annotations.Length == 0)
+                return;
+
+            int charHeightPts = Math.Max(1, (int)Math.Round(BendDimCharHeightM * 1000.0 / 25.4 * 72.0));
+            int fixedCount = 0;
+            foreach (object item in annotations)
+            {
+                if (item is not Annotation annotation)
+                    continue;
+                if (annotation.GetType() != (int)swAnnotationType_e.swDisplayDimension)
+                    continue;
+
+                try
+                {
+                    TextFormat? textFormat = annotation.GetTextFormat(0) as TextFormat;
+                    if (textFormat == null)
+                        continue;
+
+                    textFormat.CharHeight = BendDimCharHeightM;
+                    textFormat.CharHeightInPts = charHeightPts;
+                    annotation.ISetTextFormat(0, true, null);
+                    annotation.SetTextFormat(-1, false, textFormat);
+                    annotation.SetTextFormat(0, false, textFormat);
+                    fixedCount++;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Console.WriteLine($"[benddim] 修正尺寸字高失败：{ex.Message}");
+                }
+            }
+
+            if (fixedCount > 0)
+            {
+                drawingModel.GraphicsRedraw2();
+                Console.WriteLine(
+                    $"[benddim] 视图[{view.Name}] 已修正 {fixedCount} 个尺寸字高为 "
+                    + $"{BendDimCharHeightM * 1000:F1}mm({charHeightPts}pt)");
             }
         }
         static string GetFacePairKey(Face face1, Face face2, string level)
@@ -345,6 +428,69 @@ namespace tools
             
             // 加入配对级别，确保一级对二级 与 一级对三级 不会互相去重
             return $"{hashes[0]}|{hashes[1]}|{level}";
+        }
+
+        /// <summary>工程图视图已限定实体时，折弯标注只扫描该实体（多实体零件）。</summary>
+        static IEnumerable<Body2> EnumerateBendDimTargetBodies(View view, PartDoc partDoc)
+        {
+            object[]? raw = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+            if (raw == null || raw.Length == 0)
+            {
+                yield break;
+            }
+
+            HashSet<string> scopedNames = TryGetViewScopedBodyNames(view);
+            if (scopedNames.Count == 0)
+            {
+                foreach (Body2 body in raw.OfType<Body2>())
+                {
+                    yield return body;
+                }
+
+                yield break;
+            }
+
+            foreach (Body2 body in raw.OfType<Body2>())
+            {
+                string name = body.Name?.Trim() ?? string.Empty;
+                if (!string.IsNullOrEmpty(name) && scopedNames.Contains(name))
+                {
+                    yield return body;
+                }
+            }
+        }
+
+        static HashSet<string> TryGetViewScopedBodyNames(View view)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (view.GetBodiesCount() <= 0)
+                {
+                    return names;
+                }
+
+                if (view.Bodies is object[] arr)
+                {
+                    foreach (object item in arr)
+                    {
+                        if (item is Body2 body)
+                        {
+                            string name = body.Name?.Trim() ?? string.Empty;
+                            if (!string.IsNullOrEmpty(name))
+                            {
+                                names.Add(name);
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // 视图未限定实体时返回空集，表示扫描全部
+            }
+
+            return names;
         }
     }
 }

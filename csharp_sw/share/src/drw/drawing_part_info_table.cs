@@ -22,8 +22,11 @@ namespace tools
             ("数量", PartCustomProperties.QuantityPropertyName),
         };
 
-        /// <summary>在工程图 sheet 右下角插入/替换零件信息表（须在属性同步到工程图之后调用）。</summary>
-        public static void ApplyToDrawing(ModelDoc2 drawingDoc)
+        /// <summary>
+        /// 在工程图 sheet 右下角插入/替换零件信息表（须在属性同步到工程图之后调用）。
+        /// <paramref name="partNameOverride"/> 非空时「名称」列写固定文本（多实体各 sheet 用「零件名-实体名」）。
+        /// </summary>
+        public static void ApplyToDrawing(ModelDoc2 drawingDoc, string? partNameOverride = null)
         {
             if (drawingDoc == null || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
             {
@@ -45,9 +48,12 @@ namespace tools
                 return;
             }
 
-            PopulatePartInfoTable(table);
+            PopulatePartInfoTable(table, partNameOverride);
             drawingDoc.EditRebuild3();
-            Console.WriteLine("[part_info_table] 已生成右下角零件信息表（所属/材质/名称/数量）。");
+            string nameNote = string.IsNullOrWhiteSpace(partNameOverride)
+                ? "链接 $PRP"
+                : $"名称={partNameOverride.Trim()}";
+            Console.WriteLine($"[part_info_table] 已生成右下角零件信息表（所属/材质/名称/数量，{nameNote}）。");
         }
 
         static TableAnnotation? InsertPartInfoTable(DrawingDoc drawing)
@@ -71,13 +77,21 @@ namespace tools
             }
         }
 
-        static void PopulatePartInfoTable(TableAnnotation table)
+        static void PopulatePartInfoTable(TableAnnotation table, string? partNameOverride = null)
         {
             for (int row = 0; row < Rows.Length; row++)
             {
                 (string label, string propertyName) = Rows[row];
                 table.set_Text(row, 0, label);
-                table.set_Text(row, 1, $"$PRP:\"{propertyName}\"");
+                if (string.Equals(propertyName, PartCustomProperties.PartNamePropertyName, StringComparison.Ordinal)
+                    && !string.IsNullOrWhiteSpace(partNameOverride))
+                {
+                    table.set_Text(row, 1, partNameOverride.Trim());
+                }
+                else
+                {
+                    table.set_Text(row, 1, $"$PRP:\"{propertyName}\"");
+                }
             }
 
             try

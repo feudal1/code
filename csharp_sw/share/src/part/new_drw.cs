@@ -17,8 +17,22 @@ namespace tools
         /// <summary>newdrw 新建工程图模板（全空 A4，无预置表格框）。</summary>
         private const string NewDrawingTemplateBaseName = "all_space_a4";
 
-        static public void run(SldWorks swApp, ModelDoc2 swModel, string? assemblyPath = null)
+        /// <summary>最近一次 <see cref="run"/> 的质检摘要；供出图状态页标红（CheckError），null 表示无问题。</summary>
+        public static string? LastCheckErrorForStatus { get; private set; }
+
+        /// <summary>最近一次 <see cref="run"/> 因板厚/材质等前置检查中止时的原因；null 表示未中止或已正常完成。</summary>
+        public static string? LastAbortReason { get; private set; }
+
+        static public void run(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            string? assemblyPath = null,
+            string? bodyName = null,
+            IReadOnlyList<string>? bodyNames = null,
+            string? bodyKeyword = null)
         {
+            LastCheckErrorForStatus = null;
+            LastAbortReason = null;
             bool prevCommandInProgress = swApp?.CommandInProgress ?? false;
             bool prevUserControl = swApp?.UserControl ?? true;
             if (swApp != null)
@@ -66,8 +80,12 @@ namespace tools
 
                 // 与 BOM 一致：识别钣金厚度后写入零件「材料」自定义属性（SPPC/SUS + 厚度）
                 var bomCat = asm2bom.ComputeBomStylePartCategory(partdoc, null, allowMaterialPropertyWrite: true, partname);
-                if (!checkk_factor.ConfirmNonStainlessIntegerPlateThicknessForNewDrw(swApp, partdoc))
+                if (!checkk_factor.ConfirmNonStainlessIntegerPlateThicknessForNewDrw(
+                        swApp, partdoc, out string? plateThicknessBlockedReason))
                 {
+                    LastAbortReason = string.IsNullOrWhiteSpace(plateThicknessBlockedReason)
+                        ? "板厚/材质检查未通过，已停止出图"
+                        : plateThicknessBlockedReason;
                     return;
                 }
 
@@ -162,11 +180,71 @@ namespace tools
 
                 drawingDoc.GenerateViewPaletteViews(fullpath);
 
+               var allSolidBodies = multi_body_drawing_views.EnumSolidBodies(partdoc);
+               var targetSolidBodies = multi_body_drawing_views.FilterBodies(
+                   allSolidBodies, bodyName, bodyNames, bodyKeyword);
+               bool explicitBodyFilter = !string.IsNullOrWhiteSpace(bodyName)
+                   || !string.IsNullOrWhiteSpace(bodyKeyword)
+                   || (bodyNames != null && bodyNames.Count > 0);
+               bool useMultiBodyLayout = false;
+               var multiBodySheetResults = new List<multi_body_drawing_views.MultiBodySheetResult>();
+
+               if (explicitBodyFilter && targetSolidBodies.Count == 0)
+               {
+                   string filterHint = !string.IsNullOrWhiteSpace(bodyName)
+                       ? bodyName!.Trim()
+                       : bodyKeyword?.Trim() ?? string.Join(",", bodyNames ?? Array.Empty<string>());
+                   Console.WriteLine($"[newdrw] 未找到匹配实体「{filterHint}」，终止出图。");
+                   try { swApp.SendMsgToUser($"未找到匹配实体「{filterHint}」，请检查实体名称。"); } catch { }
+                   return;
+               }
+
+               if (explicitBodyFilter || allSolidBodies.Count > 1)
+               {
+                   if (multi_body_drawing_views.TryCreateFullViewsPerSheet(
+                           swApp,
+                           swModel,
+                           drawingDoc,
+                           fullpath,
+                           partdoc,
+                           targetSolidBodies,
+                           out multiBodySheetResults,
+                           out string? multiBodyReason))
+                   {
+                       useMultiBodyLayout = true;
+                       Console.WriteLine(
+                           $"[newdrw] 多实体模式：{targetSolidBodies.Count} 个实体各 1 张图纸（三视图+展开+平板）。");
+                   }
+                   else
+                   {
+                       Console.WriteLine(
+                           $"[newdrw] 多实体出图失败：{multiBodyReason}，终止出图（不回退单实体，避免污染工程图）。");
+                       try
+                       {
+                           swApp.SendMsgToUser(
+                               $"多实体出图失败：{multiBodyReason}\n请检查各实体 FlatPattern 与零件保存状态后重试。");
+                       }
+                       catch
+                       {
+                           // ignored
+                       }
+
+                       return;
+                   }
+               }
+
+               View? view1 = null;
+               View? view2 = null;
+               View? view3 = null;
+               View? view4 = null;
+
+               if (!useMultiBodyLayout)
+               {
                const double probeX = 0.02;
                const double probeY = 0.02;
                const double probeStep = 0.03;
 
-               var view1 = CreateLargestAreaModelView(swModel, drawingDoc, fullpath, probeX, probeY);
+               view1 = CreateLargestAreaModelView(swModel, drawingDoc, fullpath, probeX, probeY);
                 if (view1 == null)
                 {
                     Console.WriteLine("自动选主视图失败，回退到 *上视/*Top");
@@ -180,16 +258,17 @@ namespace tools
                 }
 
                 swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
-                var view2 = drawingDoc.CreateUnfoldedViewAt3(probeX + probeStep, probeY, 0, false);
+                // NotAligned=true：在指定坐标落位，避免第二个展开视图进入鼠标放置交互
+                view2 = drawingDoc.CreateUnfoldedViewAt3(probeX + probeStep, probeY, 0, true);
                 swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
-                var view3 = drawingDoc.CreateUnfoldedViewAt3(probeX, probeY + probeStep, 0, false);
+                view3 = drawingDoc.CreateUnfoldedViewAt3(probeX, probeY + probeStep, 0, true);
 
                ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view1, "主视图");
                ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view2, "展开视图1");
                ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view3, "展开视图2");
 
                swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
-              var view4 = drawingDoc.CreateFlatPatternViewFromModelView3(
+              view4 = drawingDoc.CreateFlatPatternViewFromModelView3(
                   partdoc.GetPathName(), "", probeX + probeStep, probeY + probeStep, 0, false, false);
               Console.WriteLine(view4 == null ? "view4 创建失败" : $"view4 创建成功，名称：{view4.Name}");
 
@@ -247,7 +326,10 @@ namespace tools
                   };
                   drw_view_layout.LogDrawingViewPositions(drawingDoc, finalEntries, "创建计划就位后");
               }
+              }
 
+              if (!useMultiBodyLayout)
+              {
               FixPanelBendDimIfNeeded(swApp, swModel);
 
               if (view4 != null)
@@ -271,20 +353,75 @@ namespace tools
               {
                   CommandCancelProbe.ConsumeSoftSkip("newdrw 折弯尺寸");
               }
+              }
 
+              if (!useMultiBodyLayout)
+              {
               // 1040 总长宽：平板型式
               if (view4 != null)
                   AddSizeDimensionForDrawing.runForView(swApp, swModel, view4);
 
-              // 1060 折弯线端点检查：对全部平板型式视图各执行一次
+              // 1060 折弯线端点检查：未通过仍继续保存，并在出图状态页标红
               if (!selected_view_bend_line_endpoint_check.runForDrawingSheetMetalViews(
-                      swApp, swModel, appendAbortHint: true))
+                      swApp, swModel, appendAbortHint: false))
               {
-                  Console.WriteLine("折弯线端点检查未通过，跳过后续保存（工程图保持打开）。");
-                  return;
+                  LastCheckErrorForStatus = selected_view_bend_line_endpoint_check.LastFailureSummary
+                      ?? "折弯线端点检查未通过";
+                  Console.WriteLine(
+                      $"[newdrw] {LastCheckErrorForStatus}；继续写入工艺流程/信息栏并保存。");
               }
-        
-                     var boolstatus =
+              }
+              else
+              {
+                  FixPanelBendDimIfNeeded(swApp, swModel);
+                  bool skipRemainingBendDim = false;
+                  foreach (var sheetResult in multiBodySheetResults)
+                  {
+                      drawingDoc.ActivateSheet(sheetResult.SheetName);
+                      multi_body_sheet_metal_state.TryActivateBodyFlatPatternConfiguration(
+                          swApp, partdoc, sheetResult.BodyLabel, out _, swModel);
+
+                      if (sheetResult.FlatPattern != null)
+                      {
+                          drawingDoc.ActivateView(sheetResult.FlatPattern.Name);
+                          swModel.ClearSelection2(true);
+                          threadhol_dim.OnlyPrintFeatureTypeNames = false;
+                          threadhol_dim.DimensionThreadHolesForDrawingView(
+                              swApp, sheetResult.FlatPattern, scopeBodyName: sheetResult.BodyLabel);
+                          selected_view_note_text_size.runForView(swApp, swModel, sheetResult.FlatPattern);
+                          flat_pattern_bend_count_check.WarnIfFlatPatternViewBendAnnotationsShort(
+                              swApp, partdoc, sheetResult.FlatPattern, scopeBodyName: sheetResult.BodyLabel);
+                      }
+
+                      RunUnfoldViewBendDimOrOverallSize(
+                          swApp, swModel, sheetResult.Unfold1, $"多实体「{sheetResult.BodyLabel}」展开1", ref skipRemainingBendDim);
+                      RunUnfoldViewBendDimOrOverallSize(
+                          swApp, swModel, sheetResult.Unfold2, $"多实体「{sheetResult.BodyLabel}」展开2", ref skipRemainingBendDim);
+
+                      if (sheetResult.FlatPattern != null)
+                      {
+                          AddSizeDimensionForDrawing.runForView(swApp, swModel, sheetResult.FlatPattern);
+                          multi_body_sheet_metal_state.PreparePartForBodyDrawing(partModel: partdoc, sheetResult.BodyLabel);
+                          swModel.EditRebuild3();
+                      }
+                  }
+
+                  if (skipRemainingBendDim)
+                  {
+                      CommandCancelProbe.ConsumeSoftSkip("newdrw 折弯尺寸");
+                  }
+
+                  if (!selected_view_bend_line_endpoint_check.runForDrawingSheetMetalViews(
+                          swApp, swModel, appendAbortHint: false))
+                  {
+                      LastCheckErrorForStatus = selected_view_bend_line_endpoint_check.LastFailureSummary
+                          ?? "折弯线端点检查未通过";
+                      Console.WriteLine(
+                          $"[newdrw] {LastCheckErrorForStatus}；继续写入工艺流程/信息栏并保存。");
+                  }
+              }
+
+              var boolstatus =
                 swModel.Extension.SetUserPreferenceDouble((int)swUserPreferenceDoubleValue_e.swDetailingArrowWidth, 0,
                     0.002);
             boolstatus =
@@ -302,13 +439,43 @@ namespace tools
            swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
               Console.WriteLine("swDxfVersion:R2000");
                swModel.EditRebuild3();
-              drawing_process_flow.ApplyToDrawing(swApp, partdoc, swModel, assemblyPath, insertDrawingNotes: true);
+              PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, swModel, assemblyPath);
+
+              if (useMultiBodyLayout)
+              {
+                  string partBaseName = PartCustomProperties.ReadPartNameCustomProperty(partdoc);
+                  if (string.IsNullOrWhiteSpace(partBaseName))
+                  {
+                      partBaseName = partname;
+                  }
+
+                  foreach (var sheetResult in multiBodySheetResults)
+                  {
+                      drawingDoc.ActivateSheet(sheetResult.SheetName);
+                      drawing_process_flow.ApplyToDrawing(swApp, partdoc, swModel, assemblyPath, insertDrawingNotes: true);
+                      string sheetPartName = $"{partBaseName}-{sheetResult.BodyLabel}";
+                      drawing_part_info_table.ApplyToDrawing(swModel, sheetPartName);
+                      if (sheetResult.FlatPattern != null)
+                      {
+                          selected_view_note_text_size.runForView(swApp, swModel, sheetResult.FlatPattern);
+                      }
+                  }
+              }
+              else
+              {
+                  drawing_process_flow.ApplyToDrawing(swApp, partdoc, swModel, assemblyPath, insertDrawingNotes: true);
+                  drawing_part_info_table.ApplyToDrawing(swModel);
+                  if (view4 != null)
+                  {
+                      selected_view_note_text_size.runForView(swApp, swModel, view4);
+                  }
+              }
+
               if (mayPullHole)
               {
                   selected_view_arc_bend_clearance.InsertPullHoleDrawingNote(swApp, swModel);
               }
-              PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, swModel, assemblyPath);
-              drawing_part_info_table.ApplyToDrawing(swModel);
+
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");
               PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw", assemblyPath);
@@ -362,7 +529,7 @@ namespace tools
         /// 探测视图外框 → 按 drw_view_layout.json 固定锚点预检干涉并选比例 → 删除子视图并在最终坐标重建。
         /// 主视图落位前已完成固定锚点预检（见 drw_view_layout TryPreflightFixedAnchorLayout）。
         /// </summary>
-        static bool TryRecreateSheetMetalViewsAtPlannedLayout(
+        internal static bool TryRecreateSheetMetalViewsAtPlannedLayout(
             SldWorks swApp,
             ModelDoc2 swModel,
             DrawingDoc drawingDoc,
@@ -371,7 +538,8 @@ namespace tools
             ref View view1,
             ref View? view2,
             ref View? view3,
-            ref View? view4)
+            ref View? view4,
+            string? scopeBodyName = null)
         {
             var probeEntries = new (View?, drw_view_layout.ViewLayoutSlot)[]
             {
@@ -422,24 +590,68 @@ namespace tools
                 return false;
             }
 
-            swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
-            view2 = drawingDoc.CreateUnfoldedViewAt3(unfold1Place.X, unfold1Place.Y, 0, false);
+            if (!string.IsNullOrWhiteSpace(scopeBodyName))
+            {
+                multi_body_drawing_views.PrepareParentViewForUnfold(
+                    swApp, swModel, drawingDoc, partdoc, view1, scopeBodyName);
+            }
+            else
+            {
+                swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+            }
+
+            view2 = drawingDoc.CreateUnfoldedViewAt3(unfold1Place.X, unfold1Place.Y, 0, true);
+            multi_body_drawing_views.TryScopeViewToBody(swModel, drawingDoc, view2, scopeBodyName);
             ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view2, "展开视图1");
 
             if (TryGetPlanPlacement(plan, drw_view_layout.ViewLayoutSlot.TopLeft, out var unfold2Place))
             {
-                swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
-                view3 = drawingDoc.CreateUnfoldedViewAt3(unfold2Place.X, unfold2Place.Y, 0, false);
+                if (!string.IsNullOrWhiteSpace(scopeBodyName))
+                {
+                    multi_body_drawing_views.PrepareParentViewForUnfold(
+                        swApp, swModel, drawingDoc, partdoc, view1, scopeBodyName);
+                }
+                else
+                {
+                    swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+                }
+
+                view3 = drawingDoc.CreateUnfoldedViewAt3(unfold2Place.X, unfold2Place.Y, 0, true);
+                multi_body_drawing_views.TryScopeViewToBody(swModel, drawingDoc, view3, scopeBodyName);
+                if (!string.IsNullOrWhiteSpace(scopeBodyName)
+                    && view3 != null
+                    && view3.GetBodiesCount() != 1)
+                {
+                    Console.WriteLine(
+                        $"[newdrw] 展开视图2 {view3.Name} Bodies={view3.GetBodiesCount()}，重试限定实体「{scopeBodyName}」");
+                    multi_body_drawing_views.TryScopeViewToBody(swModel, drawingDoc, view3, scopeBodyName);
+                    swModel.EditRebuild3();
+                }
+
                 ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view3, "展开视图2");
             }
 
             if (TryGetPlanPlacement(plan, drw_view_layout.ViewLayoutSlot.TopRight, out var flatPlace))
             {
-                swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
-                view4 = drawingDoc.CreateFlatPatternViewFromModelView3(
-                    partPath, "", flatPlace.X, flatPlace.Y, 0, false, false);
+                if (!string.IsNullOrWhiteSpace(scopeBodyName))
+                {
+                    multi_body_drawing_views.PrepareParentViewForFlatPattern(
+                        swApp, swModel, drawingDoc, partdoc, view1, scopeBodyName);
+                    view4 = drawingDoc.CreateFlatPatternViewFromModelView3(
+                        partPath, string.Empty, flatPlace.X, flatPlace.Y, 0, false, false);
+                }
+                else
+                {
+                    swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+                    view4 = drawingDoc.CreateFlatPatternViewFromModelView3(
+                        partPath, "", flatPlace.X, flatPlace.Y, 0, false, false);
+                }
+
                 if (view4 != null)
                 {
+                    multi_body_drawing_views.TryScopeViewToBody(swModel, drawingDoc, view4, scopeBodyName);
+                    string? flatCfg = multi_body_sheet_metal_state.GetFlatPatternConfigurationForBody(scopeBodyName);
+                    multi_body_drawing_views.TrySetViewFlatPatternConfiguration(view4, flatCfg, scopeBodyName ?? "");
                     ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view4, "平板型式");
                     swModel.EditRebuild3();
                     FixFlatPatternViewOrientationIfNeeded(swApp, swModel, partdoc);
@@ -460,9 +672,12 @@ namespace tools
             };
             drw_view_layout.TryFinalizeDrawingViewLayout(swModel, drawingDoc, finalEntries);
 
+            string multiBodyNote = !string.IsNullOrWhiteSpace(scopeBodyName)
+                ? $"多实体「{scopeBodyName}」展开1/2保持折叠，钣金视图已按实体 FlatPattern 重建；"
+                : string.Empty;
             Console.WriteLine(
-                $"[newdrw] 已按创建计划就位（{plan.ModeDescription}，比例 {drw_view_layout.FormatScaleRatioLabel(plan.ScaleDenominator)}），"
-                + "标注前不再移动视图。");
+                $"[newdrw] {multiBodyNote}已按创建计划就位（{plan.ModeDescription}，比例 "
+                + $"{drw_view_layout.FormatScaleRatioLabel(plan.ScaleDenominator)}），标注前不再移动视图。");
             return view2 != null;
         }
 

@@ -159,8 +159,8 @@ namespace tools
             if (SuppressUserDialogs)
             {
                 string suppressedNote = defaultWhenSuppressed
-                    ? $"{message}\n（桥接抑制弹窗：默认继续）"
-                    : $"{message}\n（桥接抑制弹窗：已停止出图；如需选择请 allowSolidWorksDialogs 或手动执行）";
+                    ? $"{message}\n（桥接抑制弹窗：已停止出图；如需在 SW 内选择请设置 allowSolidWorksDialogs: true）"
+                    : $"{message}\n（桥接抑制弹窗：默认继续出图；如需在 SW 内选择请设置 allowSolidWorksDialogs: true）";
                 (_pendingUserMessages ??= new List<string>()).Add(suppressedNote);
                 return defaultWhenSuppressed;
             }
@@ -174,6 +174,142 @@ namespace tools
             {
                 return defaultWhenSuppressed;
             }
+        }
+
+        /// <summary>
+        /// 双按钮确认（自定义按钮文案）；返回 true 表示点击 <paramref name="trueButtonText"/>。
+        /// 抑制弹窗时返回 <paramref name="defaultWhenSuppressed"/> 并将说明写入 pending。
+        /// </summary>
+        public static bool AskUserTwoButtonChoice(
+            SldWorks? swApp,
+            string message,
+            string trueButtonText,
+            string falseButtonText,
+            bool defaultWhenSuppressed = false)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+            {
+                return defaultWhenSuppressed;
+            }
+
+            Console.WriteLine(message);
+            if (SuppressUserDialogs)
+            {
+                string suppressedNote = defaultWhenSuppressed
+                    ? $"{message}\n（桥接抑制弹窗：已选「{trueButtonText}」；如需在 SW 内选择请设置 allowSolidWorksDialogs: true）"
+                    : $"{message}\n（桥接抑制弹窗：已选「{falseButtonText}」；如需在 SW 内选择请设置 allowSolidWorksDialogs: true）";
+                (_pendingUserMessages ??= new List<string>()).Add(suppressedNote);
+                return defaultWhenSuppressed;
+            }
+
+            try
+            {
+                return ShowTwoButtonChoiceForm(message, trueButtonText, falseButtonText);
+            }
+            catch
+            {
+                try
+                {
+                    string fallback = message + $"\n\n[{trueButtonText}] / [{falseButtonText}]";
+                    int result = swApp!.SendMsgToUser2(fallback, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbYesNo);
+                    return result == (int)swMessageBoxResult_e.swMbHitYes;
+                }
+                catch
+                {
+                    return defaultWhenSuppressed;
+                }
+            }
+        }
+
+        static bool ShowTwoButtonChoiceForm(string message, string trueButtonText, string falseButtonText)
+        {
+            bool? choseTrue = null;
+
+            using var form = new Form
+            {
+                Text = "SOLIDWORKS",
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                StartPosition = FormStartPosition.CenterScreen,
+                TopMost = true,
+                ShowInTaskbar = false,
+                ClientSize = new Size(480, 180),
+            };
+
+            var iconBox = new PictureBox
+            {
+                Image = SystemIcons.Warning.ToBitmap(),
+                SizeMode = PictureBoxSizeMode.CenterImage,
+                Left = 12,
+                Top = 12,
+                Width = 32,
+                Height = 32,
+            };
+
+            var label = new Label
+            {
+                Text = message,
+                AutoSize = false,
+                Left = 52,
+                Top = 12,
+                Width = form.ClientSize.Width - 64,
+                Height = form.ClientSize.Height - 56,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom,
+            };
+
+            int buttonHeight = 28;
+            int buttonTop = form.ClientSize.Height - buttonHeight - 12;
+            int falseButtonWidth = Math.Max(90, TextRenderer.MeasureText(falseButtonText, form.Font).Width + 24);
+            int trueButtonWidth = Math.Max(70, TextRenderer.MeasureText(trueButtonText, form.Font).Width + 24);
+            int gap = 8;
+            int falseButtonLeft = form.ClientSize.Width - 12 - falseButtonWidth;
+            int trueButtonLeft = falseButtonLeft - gap - trueButtonWidth;
+
+            var trueButton = new Button
+            {
+                Text = trueButtonText,
+                Left = trueButtonLeft,
+                Top = buttonTop,
+                Width = trueButtonWidth,
+                Height = buttonHeight,
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
+            };
+            trueButton.Click += (_, __) =>
+            {
+                choseTrue = true;
+                form.Close();
+            };
+
+            var falseButton = new Button
+            {
+                Text = falseButtonText,
+                Left = falseButtonLeft,
+                Top = buttonTop,
+                Width = falseButtonWidth,
+                Height = buttonHeight,
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
+            };
+            falseButton.Click += (_, __) =>
+            {
+                choseTrue = false;
+                form.Close();
+            };
+
+            form.Controls.Add(iconBox);
+            form.Controls.Add(label);
+            form.Controls.Add(trueButton);
+            form.Controls.Add(falseButton);
+            form.FormClosing += (_, e) =>
+            {
+                if (choseTrue == null && e.CloseReason == CloseReason.UserClosing)
+                {
+                    choseTrue = false;
+                }
+            };
+
+            form.ShowDialog();
+            return choseTrue == true;
         }
 
         private sealed class SuppressScope : IDisposable

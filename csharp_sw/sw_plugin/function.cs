@@ -550,6 +550,7 @@ using SolidWorksAddinStudy.Services;
             // 创建新工程图（K 检查与修正折弯 K 在 New_drw.run 内，无论工程图是否已存在均会执行）
             New_drw.run(swApp, swModel);
             PartDrawingStatusSync.AfterHasSlddrwCreated(partPath);
+            PartDrawingStatusSync.AfterDrawingCheckIssue(partPath, New_drw.LastCheckErrorForStatus);
             
             Debug.WriteLine("工程图已创建");
         }
@@ -963,18 +964,18 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            ModelDoc2? swModel = PartDrawingAssemblySelection.TryResolveAssemblyForBulkCommand(
+                swApp,
+                null,
+                out string resolveErr);
 
             if (swModel == null)
             {
                 Debug.WriteLine("没有打开的文档");
-                swApp.SendMsgToUser("请先打开一个装配体文档");
-                return;
-            }
-
-            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-            {
-                swApp.SendMsgToUser("当前文档不是装配体");
+                swApp.SendMsgToUser(
+                    string.IsNullOrEmpty(resolveErr)
+                        ? "请先打开一个装配体文档"
+                        : resolveErr);
                 return;
             }
 
@@ -1073,16 +1074,16 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            ModelDoc2? swModel = PartDrawingAssemblySelection.TryResolveAssemblyForBulkCommand(
+                swApp,
+                null,
+                out string resolveErr);
             if (swModel == null)
             {
-                swApp.SendMsgToUser("请先打开装配体文档");
-                return;
-            }
-
-            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-            {
-                swApp.SendMsgToUser("当前文档不是装配体");
+                swApp.SendMsgToUser(
+                    string.IsNullOrEmpty(resolveErr)
+                        ? "请先打开装配体文档"
+                        : resolveErr);
                 return;
             }
 
@@ -1130,16 +1131,16 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            ModelDoc2? swModel = PartDrawingAssemblySelection.TryResolveAssemblyForBulkCommand(
+                swApp,
+                null,
+                out string resolveErr);
             if (swModel == null)
             {
-                swApp.SendMsgToUser("请先打开装配体文档");
-                return;
-            }
-
-            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-            {
-                swApp.SendMsgToUser("当前文档不是装配体");
+                swApp.SendMsgToUser(
+                    string.IsNullOrEmpty(resolveErr)
+                        ? "请先打开装配体文档"
+                        : resolveErr);
                 return;
             }
 
@@ -1167,6 +1168,10 @@ using SolidWorksAddinStudy.Services;
                     if (!string.IsNullOrEmpty(drwPath) && File.Exists(drwPath))
                     {
                         PartDrawingStatusSync.AfterHasSlddrwCreated(partPath, assemblyPath);
+                        PartDrawingStatusSync.AfterDrawingCheckIssue(
+                            partPath,
+                            New_drw.LastCheckErrorForStatus,
+                            assemblyPath);
                         return 1;
                     }
 
@@ -1911,7 +1916,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1022, "导出BOM（钣金工程图）", "仅导出装配体中的钣金件BOM到Excel（一行/零件），文件名为「装配体名_工程图.xlsx」；写表前自动在 data 目录补充缺失 PNG再嵌入首列", "export_bom_sheet_drawing", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1022, "导出BOM（钣金工程图）", "仅导出装配体中的钣金件BOM到Excel（一行/零件），文件名为「装配体名_工程图.xlsx」；缩略图优先从 part_drawing_dimensions 库嵌入，其次 data 目录已有 PNG", "export_bom_sheet_drawing", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void SheetMetalDrawing2bom()
     {
         try
@@ -1995,7 +2000,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1063, "导出零件BOM（喷漆单位）", "全部零件纳入（含未标注喷漆件）；向量库标注的喷漆装配体只出装配体一行（缩略图），不展开子零件；尺寸为实体包围盒；输出「钣金\\装配体名_零件BOM.xlsx」", "export_bom_paint_unit_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1063, "导出零件BOM（喷漆单位）", "全部零件纳入（含未标注喷漆件）；向量库标注的喷漆装配体只出装配体一行；子装配体标注「整机」时按整机分段写出；输出「钣金\\装配体名_零件BOM.xlsx」", "export_bom_paint_unit_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void PaintUnitPartBom()
     {
         try
@@ -2045,65 +2050,6 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1048, "导出BOM（多装配体层级合并）", "选中多个装配体：每段首行为该装配体名称，其下递归列出喷漆件（同1045：钣金非不锈钢默认纳入，装配体需标注且不展开子项，未标注子装配体向下找），合并为「钣金\\装配体名_层级合并.xlsx」", "export_bom_assembly_hierarchical_merged", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
-    private void AsmHierarchicalBomMerged()
-    {
-        try
-        {
-            StartCancelableCommand();
-            if (swApp == null)
-            {
-                Debug.WriteLine("SolidWorks 未初始化");
-                return;
-            }
-
-            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
-            if (swModel == null)
-            {
-                swApp.SendMsgToUser("请先打开一个装配体文档");
-                return;
-            }
-
-            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-            {
-                swApp.SendMsgToUser("当前文档不是装配体，无法合并导出层级 BOM");
-                return;
-            }
-
-            if (string.IsNullOrEmpty(swModel.GetPathName()))
-            {
-                swApp.SendMsgToUser("装配体尚未保存，请先保存后再导出");
-                return;
-            }
-
-            if (!TryCollectSelectedAssemblyModelsForHierarchicalBom(
-                    swApp,
-                    swModel,
-                    out List<ModelDoc2> targets,
-                    out string? collectError))
-            {
-                swApp.SendMsgToUser(collectError ?? "未能解析选中的装配体");
-                return;
-            }
-
-            Console.WriteLine($"=== 开始合并导出装配体层级 BOM（1048），共 {targets.Count} 个装配体 ===");
-            int rc = asm2bom.runHierarchicalMerged(swApp, swModel, targets).GetAwaiter().GetResult();
-            if (rc != 0)
-            {
-                swApp.SendMsgToUser("多装配体层级 BOM 合并导出未完成，请查看插件输出窗口中的错误信息");
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            swApp?.SendMsgToUser("命令已中止");
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"多装配体层级 BOM 合并导出失败：{ex.Message}");
-            swApp?.SendMsgToUser($"多装配体层级 BOM 合并导出失败：{ex.Message}");
-        }
-    }
-
     [SolidWorksAddinStudy.Command(1044, "导出BOM（钣金下料）", "仅导出装配体中的钣金件BOM到Excel（一行/实体，多实体零件拆行），文件名为「装配体名_下料.xlsx」；写表前自动在 data 目录补充缺失 PNG再嵌入首列", "export_bom_sheet_blanking", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void SheetMetalBlanking2bom()
     {
@@ -2138,7 +2084,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1036, "生成BOM缩略图", "按上次 BOM 清单向 E:\\my_data\\bom_thumbnails 导出缺失 PNG（已有跳过）；导出 BOM 写 Excel 时已自动执行同源补图。无缓存请先导出 BOM", "export_bom_thumbnails", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1036, "生成BOM缩略图", "按上次 BOM 清单从 part_drawing_dimensions 库向 E:\\my_data\\bom_thumbnails 写出缺失 PNG（已有跳过，不 SaveBMP）；导出 BOM 写 Excel 时已自动执行同源补图。无缓存请先导出 BOM", "export_bom_thumbnails", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void ExportBomThumbnailsOnly()
     {
         try
@@ -2160,7 +2106,7 @@ using SolidWorksAddinStudy.Services;
 
             if (asm2bom.TryExportBomThumbnailsFromCachedBom(swApp, swModel, overwriteExisting: false, out string? err))
             {
-                swApp.SendMsgToUser("已处理 BOM 缩略图（仅补充缺失；详见输出窗口）。与「导出BOM」写 Excel 前自动补图逻辑相同。");
+                swApp.SendMsgToUser("已处理 BOM 缩略图（从库写出缺失 PNG 到 data 目录；详见输出窗口）。导出 BOM 写 Excel 时已直接从库嵌入，不再预先批量写 PNG。");
             }
             else
             {
@@ -2178,7 +2124,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1037, "强制重新生成BOM缩略图", "按上次 BOM 清单覆盖 E:\\my_data\\bom_thumbnails 下全部 PNG。无缓存请先导出 BOM", "force_regenerate_bom_thumbnails", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1037, "强制重写BOM缩略图", "按上次 BOM 清单从 part_drawing_dimensions 库覆盖写出 E:\\my_data\\bom_thumbnails 下全部 PNG（不 SaveBMP）。无缓存请先导出 BOM", "force_regenerate_bom_thumbnails", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void ForceRegenerateBomThumbnailsOnly()
     {
         try
@@ -2200,11 +2146,11 @@ using SolidWorksAddinStudy.Services;
 
             if (asm2bom.TryExportBomThumbnailsFromCachedBom(swApp, swModel, overwriteExisting: true, out string? err))
             {
-                swApp.SendMsgToUser("已强制重新生成 data 目录下全部 BOM 缩略图 PNG，详见输出窗口。");
+                swApp.SendMsgToUser("已从库强制覆盖写出 data 目录下全部 BOM 缩略图 PNG，详见输出窗口。");
             }
             else
             {
-                swApp.SendMsgToUser(err ?? "强制重新生成 BOM 缩略图失败。");
+                swApp.SendMsgToUser(err ?? "从库强制写出 BOM 缩略图失败。");
             }
         }
         catch (OperationCanceledException)
@@ -2213,8 +2159,8 @@ using SolidWorksAddinStudy.Services;
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"强制重新生成 BOM 缩略图失败：{ex.Message}");
-            swApp?.SendMsgToUser($"强制重新生成 BOM 缩略图失败：{ex.Message}");
+            Debug.WriteLine($"从库强制写出 BOM 缩略图失败：{ex.Message}");
+            swApp?.SendMsgToUser($"从库强制写出 BOM 缩略图失败：{ex.Message}");
         }
     }
 
@@ -2847,17 +2793,17 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            ModelDoc2? swModel = PartDrawingAssemblySelection.TryResolveAssemblyForBulkCommand(
+                swApp,
+                null,
+                out string resolveErr);
             if (swModel == null)
             {
                 Debug.WriteLine("没有打开的文档");
-                swApp.SendMsgToUser("请先打开一个装配体文档");
-                return;
-            }
-
-            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-            {
-                swApp.SendMsgToUser("当前文档不是装配体");
+                swApp.SendMsgToUser(
+                    string.IsNullOrEmpty(resolveErr)
+                        ? "请先打开一个装配体文档"
+                        : resolveErr);
                 return;
             }
 
@@ -3664,7 +3610,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1023, "选中视图折弯注释字号", "仅修改选中视图中带上/下折弯注释的字号（3.5mm×图纸比例×3，上限3.5mm）", "set_selected_view_bend_note_size", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1023, "选中视图折弯注释字号", "仅修改选中视图中带上/下折弯注释的字号（纸面固定2mm，自动按视图比例补偿）", "set_selected_view_bend_note_size", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
     private void SetSelectedViewNoteSize()
     {
         try
@@ -4853,111 +4799,6 @@ using SolidWorksAddinStudy.Services;
         }
 
         return result;
-    }
-
-    /// <summary>从装配体当前多选收集不重复的子装配体文档（按选择顺序，路径去重）。</summary>
-    private static bool TryCollectSelectedAssemblyModelsForHierarchicalBom(
-        SldWorks app,
-        ModelDoc2 parentAssembly,
-        out List<ModelDoc2> assemblyModels,
-        out string? errorMessage)
-    {
-        assemblyModels = new List<ModelDoc2>();
-        errorMessage = null;
-
-        var selMgr = parentAssembly.SelectionManager as SelectionMgr;
-        if (selMgr == null)
-        {
-            errorMessage = "无法读取当前选择。";
-            return false;
-        }
-
-        int count = selMgr.GetSelectedObjectCount2(-1);
-        if (count <= 0)
-        {
-            errorMessage = "请在装配体特征树中选中一个或多个子装配体后再执行。";
-            return false;
-        }
-
-        var pathToComp = BuildSubassemblyPathToComponentMap((AssemblyDoc)parentAssembly);
-        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var orderedPaths = new List<string>();
-
-        for (int i = 1; i <= count; i++)
-        {
-            var comp = selMgr.GetSelectedObjectsComponent3(i, -1) as Component2;
-            if (comp == null)
-            {
-                object? selectedObj = selMgr.GetSelectedObject6(i, -1);
-                comp = selectedObj as Component2;
-            }
-
-            if (comp == null)
-            {
-                continue;
-            }
-
-            string path = comp.GetPathName()?.Trim() ?? string.Empty;
-            if (string.IsNullOrEmpty(path))
-            {
-                ModelDoc2? compModel = comp.GetModelDoc2() as ModelDoc2;
-                if (compModel != null && compModel.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
-                {
-                    path = compModel.GetPathName()?.Trim() ?? string.Empty;
-                }
-            }
-
-            if (string.IsNullOrEmpty(path)
-                || !path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (seenPaths.Add(path))
-            {
-                orderedPaths.Add(path);
-            }
-        }
-
-        if (orderedPaths.Count == 0)
-        {
-            errorMessage = "选中项中未找到已保存的子装配体（.sldasm），请选中子装配体组件。";
-            return false;
-        }
-
-        var openFailures = new List<string>();
-        foreach (string path in orderedPaths)
-        {
-            if (!File.Exists(path))
-            {
-                openFailures.Add($"{Path.GetFileName(path)}（文件不存在）");
-                continue;
-            }
-
-            ModelDoc2? doc = TryGetAssemblyModelDocForBomSldprtExport(app, pathToComp, path);
-            if (doc == null)
-            {
-                openFailures.Add(Path.GetFileName(path));
-                continue;
-            }
-
-            assemblyModels.Add(doc);
-        }
-
-        if (assemblyModels.Count == 0)
-        {
-            errorMessage = openFailures.Count > 0
-                ? $"无法打开选中的装配体：{string.Join("、", openFailures)}"
-                : "无法打开选中的装配体文档。";
-            return false;
-        }
-
-        if (openFailures.Count > 0)
-        {
-            Console.WriteLine($"层级 BOM 合并：已跳过 {openFailures.Count} 个无法打开的装配体：{string.Join("、", openFailures)}");
-        }
-
-        return true;
     }
 
     private const string Sus201MaterialName = "sus201";

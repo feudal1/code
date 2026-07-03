@@ -1,5 +1,7 @@
 namespace tools;
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using System.Diagnostics;
@@ -155,12 +157,12 @@ public class checkk_factor
         return true;
     }
 
-    /// <summary>new_drw 出图前：非不锈钢钣金遇整数板厚时询问是否继续出图。true=继续，false=停止。</summary>
-    public static bool ConfirmNonStainlessIntegerPlateThicknessForNewDrw(SldWorks swApp, ModelDoc2 swModel)
+    /// <summary>收集 new_drw 出图前的板厚/材质现货规格告警（无问题则返回空）。</summary>
+    public static IReadOnlyList<string> CollectNewDrwPlateThicknessAlerts(ModelDoc2? swModel)
     {
-        if (swApp == null || swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+        if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
         {
-            return true;
+            return Array.Empty<string>();
         }
 
         var alerts = new HashSet<string>(StringComparer.Ordinal);
@@ -199,21 +201,43 @@ public class checkk_factor
             }
         }
 
+        return alerts.Count == 0 ? Array.Empty<string>() : alerts.ToArray();
+    }
+
+    /// <summary>new_drw 出图前：非不锈钢钣金遇整数板厚时询问是否继续出图。true=继续，false=停止。</summary>
+    public static bool ConfirmNonStainlessIntegerPlateThicknessForNewDrw(SldWorks swApp, ModelDoc2 swModel)
+        => ConfirmNonStainlessIntegerPlateThicknessForNewDrw(swApp, swModel, out _);
+
+    /// <summary>new_drw 出图前：非不锈钢钣金遇整数板厚时询问是否继续出图。true=继续，false=停止。</summary>
+    public static bool ConfirmNonStainlessIntegerPlateThicknessForNewDrw(
+        SldWorks swApp,
+        ModelDoc2 swModel,
+        out string? blockedReason)
+    {
+        blockedReason = null;
+        if (swApp == null || swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+        {
+            return true;
+        }
+
+        IReadOnlyList<string> alerts = CollectNewDrwPlateThicknessAlerts(swModel);
         if (alerts.Count == 0)
         {
             return true;
         }
 
-        string popupText = string.Join("\n", alerts)
-            + "\n\n是否修改板厚？\n「是」停止出图去修改　「否」忽略并继续出图";
+        string popupText = string.Join("\n", alerts);
         Console.WriteLine("new_drw 板厚提醒：" + popupText);
-        bool stopToModify = BridgeAutomationContext.AskUserYesNo(
+        // 桥接抑制弹窗时默认停止出图（与手动点「修改」一致），避免 TS 静默跳过检查。
+        bool stopToModify = BridgeAutomationContext.AskUserTwoButtonChoice(
             swApp,
             popupText,
-            (int)swMessageBoxIcon_e.swMbWarning,
-            defaultWhenSuppressed: false);
+            "修改",
+            "继续出图",
+            defaultWhenSuppressed: true);
         if (stopToModify)
         {
+            blockedReason = string.Join("\n", alerts);
             Console.WriteLine("new_drw：用户选择停止出图去修改板厚。");
         }
 
@@ -716,7 +740,34 @@ public class checkk_factor
         }
 
         int bendCount = 0;
-        var seenBendKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (object bodyObject in bodyObjects)
+        {
+            if (bodyObject is Body2 body)
+            {
+                bendCount += CountSheetMetalBendsOnBody(body);
+            }
+        }
+
+        return bendCount;
+    }
+
+    /// <summary>统计指定 solid body 的 OneBend 折弯数（多实体零件平板型式检查用）。</summary>
+    public static int CountSheetMetalBendsForBody(ModelDoc2? swModel, string bodyName)
+    {
+        if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART
+            || string.IsNullOrWhiteSpace(bodyName))
+        {
+            return CountSheetMetalBends(swModel);
+        }
+
+        var partdoc = (PartDoc)swModel;
+        string target = bodyName.Trim();
+        object[]? bodyObjects = partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+        if (bodyObjects == null)
+        {
+            return 0;
+        }
+
         foreach (object bodyObject in bodyObjects)
         {
             if (bodyObject is not Body2 body)
@@ -724,46 +775,60 @@ public class checkk_factor
                 continue;
             }
 
-            if (!TryGetBodySheetMetalInfo(body, out _, out _))
+            if (!string.Equals(body.Name?.Trim(), target, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            object[]? features = body.GetFeatures() as object[];
-            if (features == null)
+            return CountSheetMetalBendsOnBody(body);
+        }
+
+        return 0;
+    }
+
+    static int CountSheetMetalBendsOnBody(Body2 body)
+    {
+        if (!TryGetBodySheetMetalInfo(body, out _, out _))
+        {
+            return 0;
+        }
+
+        object[]? features = body.GetFeatures() as object[];
+        if (features == null)
+        {
+            return 0;
+        }
+
+        int bendCount = 0;
+        var seenBendKeys = new HashSet<string>(StringComparer.Ordinal);
+        string bodyName = body.Name ?? string.Empty;
+        foreach (object featureObject in features)
+        {
+            if (featureObject is not Feature swFeature)
             {
                 continue;
             }
 
-            string bodyName = body.Name ?? string.Empty;
-            foreach (object featureObject in features)
+            ForEachLinearSubFeature(swFeature, swSubFeat =>
             {
-                if (featureObject is not Feature swFeature)
+                try
                 {
-                    continue;
-                }
-
-                ForEachLinearSubFeature(swFeature, swSubFeat =>
-                {
-                    try
-                    {
-                        if (swSubFeat.GetDefinition() is not OneBendFeatureData)
-                        {
-                            return;
-                        }
-                    }
-                    catch
+                    if (swSubFeat.GetDefinition() is not OneBendFeatureData)
                     {
                         return;
                     }
+                }
+                catch
+                {
+                    return;
+                }
 
-                    string bendKey = $"{bodyName}\0{swFeature.Name ?? ""}\0{swSubFeat.Name ?? ""}";
-                    if (seenBendKeys.Add(bendKey))
-                    {
-                        bendCount++;
-                    }
-                });
-            }
+                string bendKey = $"{bodyName}\0{swFeature.Name ?? ""}\0{swSubFeat.Name ?? ""}";
+                if (seenBendKeys.Add(bendKey))
+                {
+                    bendCount++;
+                }
+            });
         }
 
         return bendCount;

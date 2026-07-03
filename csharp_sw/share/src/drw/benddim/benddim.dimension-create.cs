@@ -374,13 +374,13 @@ namespace tools
             if (!TryComputeLeaderMeasureNormal2D(ax, ay, bx, by, hint, out var nx, out var ny))
                 return false;
 
-            double sign;
+            double sign = 1.0;
             if (hint?.OffsetTowardViewCenter == true &&
                 TryGetViewOutlineCenterSheet(view, out var viewCx, out var viewCy))
             {
                 sign = (viewCx - mx) * nx + (viewCy - my) * ny >= 0 ? 1.0 : -1.0;
             }
-            else
+            else if (hint?.UseSemanticOffsetSide == true)
             {
                 TryGetLeaderReferenceSheetPoint(swApp, view, mx, my, hint, out var refX, out var refY);
                 sign = (mx - refX) * nx + (my - refY) * ny >= 0 ? 1.0 : -1.0;
@@ -598,8 +598,7 @@ namespace tools
                 if (!TryGetEdgeDrawingAnchorModel(swApp, view, visEdge1, out var mid1) || mid1 == null ||
                     !TryGetEdgeDrawingAnchorModel(swApp, view, visEdge2, out var mid2) || mid2 == null ||
                     !TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, mid1, mid2, ref textStaggerM, out var x, out var y,
-                        BendDimLeaderHint.ForFaces(planeA, planeB)))
+                        swApp, view, mid1, mid2, ref textStaggerM, out var x, out var y))
                     continue;
 
                 swModel.ClearSelection2(true);
@@ -1233,8 +1232,7 @@ namespace tools
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y,
-                        BendDimLeaderHint.ForFaces(faceA, faceB)))
+                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -1341,8 +1339,7 @@ namespace tools
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y,
-                        BendDimLeaderHint.ForFaces(faceA, faceB)))
+                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -1720,8 +1717,7 @@ namespace tools
                     }
 
                     if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                            swApp, view, midEa, midEb, ref textStaggerM, out var x, out var y,
-                            BendDimLeaderHint.ForInnerInnerFirstLevelPair(faceA, faceB, node)))
+                            swApp, view, midEa, midEb, ref textStaggerM, out var x, out var y))
                     {
                         lastFail = "尺寸放置点(图纸坐标)计算失败";
                         swModel.ClearSelection2(true);

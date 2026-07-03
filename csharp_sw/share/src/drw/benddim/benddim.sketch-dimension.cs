@@ -1408,19 +1408,6 @@ namespace tools
                 return false;
             }
 
-            double[]? interRef = null;
-            if (bendCenterA != null && bendCenterB != null)
-            {
-                interRef = new[]
-                {
-                    (bendCenterA[0] + bendCenterB[0]) * 0.5,
-                    (bendCenterA[1] + bendCenterB[1]) * 0.5,
-                    (bendCenterA[2] + bendCenterB[2]) * 0.5,
-                };
-            }
-
-            var interNodeLeaderHint = BendDimLeaderHint.ForFaces(faceA, faceB, refModelPoint: interRef);
-
             var linesA = CollectFaceLineEdgesForPairing(faceA, bendAxis, bendCenterA, interNode: true);
             var linesB = CollectFaceLineEdgesForPairing(faceB, bendAxis, bendCenterB, interNode: true);
             LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB);
@@ -1483,8 +1470,7 @@ namespace tools
                         logTag: "节点间·外一级草图线—线",
                         registerUniqueMeasure: !skipGlobalMeasureDedup,
                         bendAxis: bendAxis,
-                        finalizeExpectedDistM: expectedDistM,
-                        leaderHint: interNodeLeaderHint))
+                        finalizeExpectedDistM: expectedDistM))
                 {
                     BendDimLogVerbose(
                         $"  [节点间·外一级草图线—线] 成功 · 面距≈{expectedDistM * 1000:F1}mm · 线距≈{lineSepM * 1000:F1}mm");
@@ -1862,8 +1848,7 @@ namespace tools
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y,
-                        BendDimLeaderHint.ForFaces(faceA, faceB)))
+                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -2200,7 +2185,6 @@ namespace tools
 
             var outerFirst = nodeInternalCtx?.OuterFirstFace ?? faceA;
             int nodeIndex = nodeInternalCtx?.NodeIndex ?? -1;
-            var leaderHint = BendDimLeaderHint.ForFaces(faceA, faceB, nodeInternalCtx?.Node);
             if (nodeInternalCtx != null &&
                 IsNodeInternalNormalPositionPairPlaced(nodeIndex, outerFirst, faceB))
             {
@@ -2303,8 +2287,7 @@ namespace tools
                 if (TryCreateFaceEdgeLinesSketchAndBetweenLinesDimension(
                         swApp, swModel, view, linesA, linesB, pickA, pickB, lineSepM,
                         ref textStaggerM, out var attemptFail, logTag: logTag,
-                        registerUniqueMeasure: !skipGlobalMeasureDedup, bendAxis: bendAxis,
-                        leaderHint: leaderHint))
+                        registerUniqueMeasure: !skipGlobalMeasureDedup, bendAxis: bendAxis))
                 {
                     RecordNodeInternalNormalPositionPair(nodeIndex, outerFirst, faceB);
                     LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB, pickA, pickB, lineSepM);
@@ -2521,8 +2504,7 @@ namespace tools
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, pa, pb, ref textStaggerM, out var x, out var y,
-                        BendDimLeaderHint.ForFaces(faceA, faceB)))
+                        swApp, view, pa, pb, ref textStaggerM, out var x, out var y))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -2618,8 +2600,7 @@ namespace tools
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, pa, pb, ref textStaggerM, out var x, out var y,
-                        BendDimLeaderHint.ForFaces(firstFace, secFace)))
+                        swApp, view, pa, pb, ref textStaggerM, out var x, out var y))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -2925,8 +2906,7 @@ namespace tools
                 }
 
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, leaderA, visMid, ref textStaggerM, out var x, out var y,
-                        BendDimLeaderHint.ForFaces(measureFaceA ?? hiddenFace, measureFaceB ?? visibleFace)))
+                        swApp, view, leaderA, visMid, ref textStaggerM, out var x, out var y))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
