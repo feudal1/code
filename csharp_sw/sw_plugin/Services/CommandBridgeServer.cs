@@ -209,6 +209,18 @@ namespace SolidWorksAddinStudy
         [JsonProperty("designLengthMm")]
         public double? DesignLengthMm { get; set; }
 
+        /// <summary><c>calc_fixed_beam_mount_hole_length</c>：链轮中心距/节距 (mm)，默认 95；如 120 → 11 齿 65–120、14 齿 75–120。</summary>
+        [JsonProperty("centerDistanceMm")]
+        public double? CenterDistanceMm { get; set; }
+
+        /// <summary><c>apply_fixed_beam_equations</c>：齿型，默认 11。</summary>
+        [JsonProperty("toothKey")]
+        public string ToothKey { get; set; } = "";
+
+        /// <summary><c>apply_power_roller_line_equations</c>：拉杆端部余量 (mm)，参与 (离边+中心距+此项)×2，默认 81.25。</summary>
+        [JsonProperty("pullRodEndMarginMm")]
+        public double? PullRodEndMarginMm { get; set; }
+
         /// <summary><c>add_dimension_change_record</c>：特征说明（如 滚筒固定孔）。</summary>
         [JsonProperty("featureDescription")]
         public string FeatureDescription { get; set; } = "";
@@ -511,9 +523,33 @@ namespace SolidWorksAddinStudy
         [JsonProperty("queryDesignLengthMm", NullValueHandling = NullValueHandling.Ignore)]
         public double? QueryDesignLengthMm { get; set; }
 
+        /// <summary><c>calc_fixed_beam_mount_hole_length</c>：请求的中心距/节距 (mm)。</summary>
+        [JsonProperty("queryCenterDistanceMm", NullValueHandling = NullValueHandling.Ignore)]
+        public double? QueryCenterDistanceMm { get; set; }
+
         /// <summary><c>calc_fixed_beam_mount_hole_length</c>：11 齿 / 14 齿计算结果。</summary>
         [JsonProperty("fixedBeamMountHoleRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeFixedBeamMountHoleRow>? FixedBeamMountHoleRows { get; set; }
+
+        /// <summary><c>apply_fixed_beam_equations</c>：写入的方程式变更。</summary>
+        [JsonProperty("fixedBeamEquationUpdates", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeFixedBeamEquationUpdateRow>? FixedBeamEquationUpdates { get; set; }
+
+        /// <summary><c>apply_power_roller_line_equations</c>：计算后的拉杆总长 (mm)。</summary>
+        [JsonProperty("pullRodLengthMm", NullValueHandling = NullValueHandling.Ignore)]
+        public double? PullRodLengthMm { get; set; }
+
+        /// <summary><c>apply_power_roller_line_equations</c>：拉杆计算用的离边 (mm)。</summary>
+        [JsonProperty("pullRodEdgeDistanceMm", NullValueHandling = NullValueHandling.Ignore)]
+        public double? PullRodEdgeDistanceMm { get; set; }
+
+        /// <summary><c>apply_power_roller_line_equations</c>：拉杆两端合计扣减 (离边+中心距+81.25)×2 (mm)。</summary>
+        [JsonProperty("pullRodEndDeductionMm", NullValueHandling = NullValueHandling.Ignore)]
+        public double? PullRodEndDeductionMm { get; set; }
+
+        /// <summary><c>apply_power_roller_line_equations</c>：各零件更新结果。</summary>
+        [JsonProperty("powerRollerLinePartRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgePowerRollerLinePartResultRow>? PowerRollerLinePartRows { get; set; }
 
         /// <summary><c>list_dimension_change_records</c>：尺寸变更规则列表。</summary>
         [JsonProperty("dimensionChangeRecords", NullValueHandling = NullValueHandling.Ignore)]
@@ -855,6 +891,18 @@ namespace SolidWorksAddinStudy
         [JsonProperty("maxAdjustmentMm")]
         public double MaxAdjustmentMm { get; set; }
 
+        [JsonProperty("adjustmentRangeText")]
+        public string AdjustmentRangeText { get; set; } = "";
+
+        [JsonProperty("designRangeMinMm")]
+        public double DesignRangeMinMm { get; set; }
+
+        [JsonProperty("designRangeMaxMm")]
+        public double DesignRangeMaxMm { get; set; }
+
+        [JsonProperty("designRangeText")]
+        public string DesignRangeText { get; set; } = "";
+
         [JsonProperty("segmentCount")]
         public int SegmentCount { get; set; }
 
@@ -878,6 +926,54 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("reason")]
         public string Reason { get; set; } = "";
+    }
+
+    internal sealed class BridgeFixedBeamEquationUpdateRow
+    {
+        [JsonProperty("role")]
+        public string Role { get; set; } = "";
+
+        [JsonProperty("variableName")]
+        public string VariableName { get; set; } = "";
+
+        [JsonProperty("oldValue")]
+        public string OldValue { get; set; } = "";
+
+        [JsonProperty("newValue")]
+        public string NewValue { get; set; } = "";
+
+        [JsonProperty("applied")]
+        public bool Applied { get; set; }
+    }
+
+    internal sealed class BridgePowerRollerLinePartResultRow
+    {
+        [JsonProperty("role")]
+        public string Role { get; set; } = "";
+
+        [JsonProperty("keyword")]
+        public string Keyword { get; set; } = "";
+
+        [JsonProperty("success")]
+        public bool Success { get; set; }
+
+        [JsonProperty("message")]
+        public string Message { get; set; } = "";
+
+        [JsonProperty("partPath")]
+        public string PartPath { get; set; } = "";
+
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("pullRodLengthMm", NullValueHandling = NullValueHandling.Ignore)]
+        public double? PullRodLengthMm { get; set; }
+
+        [JsonProperty("equationUpdates", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeFixedBeamEquationUpdateRow>? EquationUpdates { get; set; }
+
+        [JsonProperty("fixedBeamCalc", NullValueHandling = NullValueHandling.Ignore)]
+        public BridgeFixedBeamMountHoleRow? FixedBeamCalc { get; set; }
     }
 
     internal sealed class BridgeDimensionChangeRecordRow
@@ -1282,6 +1378,16 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "calc_fixed_beam_mount_hole_length", StringComparison.OrdinalIgnoreCase))
             {
                 return CalcFixedBeamMountHoleLengthBridge(request);
+            }
+
+            if (string.Equals(rawAction, "apply_fixed_beam_equations", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ApplyFixedBeamEquationsBridge(request));
+            }
+
+            if (string.Equals(rawAction, "apply_power_roller_line_equations", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ApplyPowerRollerLineEquationsBridge(request));
             }
 
             if (string.Equals(rawAction, "list_dimension_change_records", StringComparison.OrdinalIgnoreCase))
@@ -2894,37 +3000,51 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
-        /// 固定梁实际长度（节距 95 mm；11 齿 / 14 齿；离边=调整量÷2）；不访问 SolidWorks。
+        /// 固定梁实际长度（节距=中心距，默认 95 mm；11 齿 / 14 齿；离边=调整量÷2）；不访问 SolidWorks。
         /// </summary>
         private static BridgeResponse CalcFixedBeamMountHoleLengthBridge(BridgeRequest? request)
         {
             string description = FixedBeamMountHole.Description;
+            double centerDistanceMm = ResolveFixedBeamCenterDistanceMm(request);
             double? queryDesignLength = ResolveFixedBeamDesignLengthMm(request);
 
             if (!queryDesignLength.HasValue)
             {
-                var profileRows = FixedBeamMountHole.Profiles
+                var profileRows = FixedBeamMountHole.GetProfiles(centerDistanceMm)
                     .Select(p => new BridgeFixedBeamMountHoleRow
                     {
                         ToothKey = p.Key,
                         ToothLabel = p.Label,
                         MinAdjustmentMm = p.MinAdjustmentMm,
                         MaxAdjustmentMm = p.MaxAdjustmentMm,
-                        PitchSpacingMm = FixedBeamMountHole.PitchSpacingMm
+                        AdjustmentRangeText = FixedBeamMountHole.BuildAdjustmentRangeText(
+                            p.MinAdjustmentMm,
+                            p.MaxAdjustmentMm),
+                        PitchSpacingMm = centerDistanceMm
                     })
                     .ToList();
+
+                string profileSummary = string.Join(
+                    "；",
+                    profileRows.Select(r => $"{r.ToothLabel} 调整范围 {r.AdjustmentRangeText} mm"));
 
                 return new BridgeResponse
                 {
                     Success = true,
-                    Message = "ok（固定梁规则；请传 designLengthMm 如 2700）",
+                    Message =
+                        $"ok（固定梁规则；中心距 {centerDistanceMm} mm；{profileSummary}；请传 designLengthMm 如 2700）",
                     FixedBeamMountHoleDescription = description,
+                    QueryCenterDistanceMm = centerDistanceMm,
                     FixedBeamMountHoleRows = profileRows
                 };
             }
 
             double designLengthMm = queryDesignLength.Value;
-            if (!FixedBeamMountHole.TryCalculate(designLengthMm, out IReadOnlyList<FixedBeamMountHole.CalcResult> results, out string? error))
+            if (!FixedBeamMountHole.TryCalculate(
+                    designLengthMm,
+                    centerDistanceMm,
+                    out IReadOnlyList<FixedBeamMountHole.CalcResult> results,
+                    out string? error))
             {
                 return BridgeResponse.Fail(error ?? "固定梁长度计算失败");
             }
@@ -2936,8 +3056,12 @@ namespace SolidWorksAddinStudy
                     ToothLabel = r.ToothLabel,
                     MinAdjustmentMm = r.MinAdjustmentMm,
                     MaxAdjustmentMm = r.MaxAdjustmentMm,
+                    AdjustmentRangeText = r.AdjustmentRangeText,
+                    DesignRangeMinMm = r.DesignRangeMinMm,
+                    DesignRangeMaxMm = r.DesignRangeMaxMm,
+                    DesignRangeText = r.DesignRangeText,
                     SegmentCount = r.SegmentCount,
-                    PitchSpacingMm = FixedBeamMountHole.PitchSpacingMm,
+                    PitchSpacingMm = centerDistanceMm,
                     AdjustmentMm = r.AdjustmentMm,
                     ActualLengthMm = r.ActualLengthMm,
                     EdgeDistanceMm = r.EdgeDistanceMm,
@@ -2950,15 +3074,303 @@ namespace SolidWorksAddinStudy
             string summary = string.Join(
                 "；",
                 rows.Select(r =>
-                    $"{r.ToothLabel} {r.Formula}，离边 {r.EdgeDistanceMm.ToString("0.##", CultureInfo.InvariantCulture)} mm"));
+                    $"{r.ToothLabel} 调整 {r.AdjustmentRangeText} mm，本段设计 {r.DesignRangeText} mm → {r.Formula}，离边 {r.EdgeDistanceMm.ToString("0.##", CultureInfo.InvariantCulture)} mm"));
 
             return new BridgeResponse
             {
                 Success = true,
-                Message = $"设计 {designLengthMm} mm → {summary}",
+                Message = $"中心距 {centerDistanceMm} mm，设计 {designLengthMm} mm → {summary}",
                 FixedBeamMountHoleDescription = description,
                 QueryDesignLengthMm = designLengthMm,
+                QueryCenterDistanceMm = centerDistanceMm,
                 FixedBeamMountHoleRows = rows
+            };
+        }
+
+        /// <summary>
+        /// 按 11 齿规则计算并写入固定梁零件方程式（总长、离边、孔数、中心距）。
+        /// </summary>
+        private BridgeResponse ApplyFixedBeamEquationsBridge(BridgeRequest? request)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            double? designLength = ResolveFixedBeamDesignLengthMm(request);
+            if (!designLength.HasValue)
+            {
+                return BridgeResponse.Fail("请传 designLengthMm（设计长度 mm）");
+            }
+
+            double? centerDistance = request?.CenterDistanceMm;
+            if (!centerDistance.HasValue)
+            {
+                JObject? args = request?.Arguments;
+                if (args?["centerDistanceMm"] != null
+                    && double.TryParse(
+                        args["centerDistanceMm"]!.ToString(),
+                        NumberStyles.Float,
+                        CultureInfo.InvariantCulture,
+                        out double fromArgs))
+                {
+                    centerDistance = fromArgs;
+                }
+            }
+
+            string toothKey = (request?.ToothKey ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(toothKey))
+            {
+                toothKey = FixedBeamEquationApplier.DefaultToothKey;
+            }
+
+            string partPath = ResolvePartDocumentPathFromRequest(request);
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                string asmHint = (
+                    request?.AssemblyPath
+                    ?? request?.BoundAssemblyPath
+                    ?? string.Empty).Trim();
+                string partKeyword = (
+                    request?.PartName
+                    ?? request?.Keyword
+                    ?? request?.Search
+                    ?? request?.Query
+                    ?? FixedBeamEquationApplier.DefaultPartKeyword).Trim();
+
+                ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                    swApp,
+                    string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                    out string resolveErr);
+                if (assemblyModel == null)
+                {
+                    return BridgeResponse.Fail(
+                        resolveErr + "；或传 documentPath 指定固定梁零件");
+                }
+
+                if (!FixedBeamEquationApplier.TryResolvePartPathFromAssembly(
+                        swApp,
+                        assemblyModel,
+                        partKeyword,
+                        out partPath,
+                        out string? findErr))
+                {
+                    return BridgeResponse.Fail(findErr ?? "未找到固定梁零件");
+                }
+            }
+
+            BridgeResponse openResp = OpenDocumentBridgeCore(partPath);
+            if (!openResp.Success)
+            {
+                return openResp;
+            }
+
+            ModelDoc2? partDoc = swApp.ActiveDoc as ModelDoc2;
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return BridgeResponse.Fail("打开后活动文档不是零件");
+            }
+
+            FixedBeamEquationApplier.ApplyResult applyResult = FixedBeamEquationApplier.ApplyToPart(
+                swApp,
+                partDoc,
+                designLength.Value,
+                centerDistance,
+                toothKey);
+
+            var updateRows = applyResult.Updates
+                .Select(u => new BridgeFixedBeamEquationUpdateRow
+                {
+                    Role = u.Role,
+                    VariableName = u.VariableName,
+                    OldValue = u.OldValue,
+                    NewValue = u.NewValue,
+                    Applied = u.Applied
+                })
+                .ToList();
+
+            List<BridgeFixedBeamMountHoleRow>? calcRows = null;
+            if (applyResult.Calc.HasValue)
+            {
+                FixedBeamMountHole.CalcResult c = applyResult.Calc.Value;
+                calcRows = new List<BridgeFixedBeamMountHoleRow>
+                {
+                    new BridgeFixedBeamMountHoleRow
+                    {
+                        ToothKey = c.ToothKey,
+                        ToothLabel = c.ToothLabel,
+                        MinAdjustmentMm = c.MinAdjustmentMm,
+                        MaxAdjustmentMm = c.MaxAdjustmentMm,
+                        AdjustmentRangeText = c.AdjustmentRangeText,
+                        DesignRangeMinMm = c.DesignRangeMinMm,
+                        DesignRangeMaxMm = c.DesignRangeMaxMm,
+                        DesignRangeText = c.DesignRangeText,
+                        SegmentCount = c.SegmentCount,
+                        PitchSpacingMm = applyResult.CenterDistanceMm,
+                        AdjustmentMm = c.AdjustmentMm,
+                        ActualLengthMm = c.ActualLengthMm,
+                        EdgeDistanceMm = c.EdgeDistanceMm,
+                        Formula = c.Formula,
+                        DeltaFromDesignMm = c.DeltaFromDesignMm,
+                        Reason = c.Reason
+                    }
+                };
+            }
+
+            return new BridgeResponse
+            {
+                Success = applyResult.Success,
+                Message = applyResult.Message,
+                ResolvedPartPath = applyResult.PartPath,
+                ResolvedPartName = applyResult.PartName,
+                QueryDesignLengthMm = designLength,
+                QueryCenterDistanceMm = applyResult.CenterDistanceMm,
+                FixedBeamMountHoleRows = calcRows,
+                FixedBeamEquationUpdates = updateRows
+            };
+        }
+
+        private BridgeResponse ApplyPowerRollerLineEquationsBridge(BridgeRequest? request)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            double? designLength = ResolveFixedBeamDesignLengthMm(request);
+            if (!designLength.HasValue)
+            {
+                return BridgeResponse.Fail("请传 designLengthMm（设计总长 mm）");
+            }
+
+            double? centerDistance = request?.CenterDistanceMm;
+            if (!centerDistance.HasValue)
+            {
+                JObject? args = request?.Arguments;
+                if (args?["centerDistanceMm"] != null
+                    && double.TryParse(
+                        args["centerDistanceMm"]!.ToString(),
+                        NumberStyles.Float,
+                        CultureInfo.InvariantCulture,
+                        out double fromArgs))
+                {
+                    centerDistance = fromArgs;
+                }
+            }
+
+            if (!centerDistance.HasValue)
+            {
+                return BridgeResponse.Fail("请传 centerDistanceMm（链轮中心距 mm）");
+            }
+
+            string toothKey = (request?.ToothKey ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(toothKey))
+            {
+                toothKey = FixedBeamEquationApplier.DefaultToothKey;
+            }
+
+            double pullRodEndMargin = request?.PullRodEndMarginMm ?? PowerRollerLineEquationApplier.PullRodEndMarginMm;
+            if (!request?.PullRodEndMarginMm.HasValue == true)
+            {
+                JObject? args = request?.Arguments;
+                if (args?["pullRodEndMarginMm"] != null
+                    && double.TryParse(
+                        args["pullRodEndMarginMm"]!.ToString(),
+                        NumberStyles.Float,
+                        CultureInfo.InvariantCulture,
+                        out double fromArgs))
+                {
+                    pullRodEndMargin = fromArgs;
+                }
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+
+            ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                swApp,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            if (assemblyModel == null)
+            {
+                return BridgeResponse.Fail(resolveErr + "；请先打开动力滚筒线装配体");
+            }
+
+            PowerRollerLineEquationApplier.BatchApplyResult batch = PowerRollerLineEquationApplier.ApplyToAssembly(
+                swApp,
+                assemblyModel,
+                designLength.Value,
+                centerDistance.Value,
+                toothKey,
+                pullRodEndMargin);
+
+            var partRows = batch.Parts
+                .Select(p =>
+                {
+                    BridgeFixedBeamMountHoleRow? calcRow = null;
+                    if (p.FixedBeamCalc.HasValue)
+                    {
+                        FixedBeamMountHole.CalcResult c = p.FixedBeamCalc.Value;
+                        calcRow = new BridgeFixedBeamMountHoleRow
+                        {
+                            ToothKey = c.ToothKey,
+                            ToothLabel = c.ToothLabel,
+                            MinAdjustmentMm = c.MinAdjustmentMm,
+                            MaxAdjustmentMm = c.MaxAdjustmentMm,
+                            AdjustmentRangeText = c.AdjustmentRangeText,
+                            DesignRangeMinMm = c.DesignRangeMinMm,
+                            DesignRangeMaxMm = c.DesignRangeMaxMm,
+                            DesignRangeText = c.DesignRangeText,
+                            SegmentCount = c.SegmentCount,
+                            PitchSpacingMm = batch.CenterDistanceMm,
+                            AdjustmentMm = c.AdjustmentMm,
+                            ActualLengthMm = c.ActualLengthMm,
+                            EdgeDistanceMm = c.EdgeDistanceMm,
+                            Formula = c.Formula,
+                            DeltaFromDesignMm = c.DeltaFromDesignMm,
+                            Reason = c.Reason
+                        };
+                    }
+
+                    return new BridgePowerRollerLinePartResultRow
+                    {
+                        Role = p.Role,
+                        Keyword = p.Keyword,
+                        Success = p.Success,
+                        Message = p.Message,
+                        PartPath = p.PartPath,
+                        PartName = p.PartName,
+                        PullRodLengthMm = p.PullRodLengthMm,
+                        FixedBeamCalc = calcRow,
+                        EquationUpdates = p.Updates
+                            .Select(u => new BridgeFixedBeamEquationUpdateRow
+                            {
+                                Role = u.Role,
+                                VariableName = u.VariableName,
+                                OldValue = u.OldValue,
+                                NewValue = u.NewValue,
+                                Applied = u.Applied
+                            })
+                            .ToList()
+                    };
+                })
+                .ToList();
+
+            return new BridgeResponse
+            {
+                Success = batch.Success,
+                Message = batch.Message,
+                AssemblyPath = batch.AssemblyPath,
+                QueryDesignLengthMm = designLength,
+                QueryCenterDistanceMm = batch.CenterDistanceMm,
+                PullRodLengthMm = batch.PullRodLengthMm,
+                PullRodEdgeDistanceMm = batch.PullRodEdgeDistanceMm,
+                PullRodEndDeductionMm = batch.PullRodEndDeductionMm,
+                PowerRollerLinePartRows = partRows
             };
         }
 
@@ -3117,6 +3529,37 @@ namespace SolidWorksAddinStudy
                 NewValueMm = hit.Record.NewValueMm,
                 FoundDiametersMm = hit.FoundOldDiametersMm.ToList(),
             };
+        }
+
+        private static double ResolveFixedBeamCenterDistanceMm(BridgeRequest? request)
+        {
+            if (request?.CenterDistanceMm.HasValue == true)
+            {
+                return request.CenterDistanceMm.Value;
+            }
+
+            JObject? args = request?.Arguments;
+            if (args?["centerDistanceMm"] != null
+                && double.TryParse(
+                    args["centerDistanceMm"]!.ToString(),
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double fromArgs))
+            {
+                return fromArgs;
+            }
+
+            if (args?["pitchSpacingMm"] != null
+                && double.TryParse(
+                    args["pitchSpacingMm"]!.ToString(),
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double fromPitch))
+            {
+                return fromPitch;
+            }
+
+            return FixedBeamMountHole.DefaultCenterDistanceMm;
         }
 
         private static double? ResolveFixedBeamDesignLengthMm(BridgeRequest? request)
@@ -4975,6 +5418,10 @@ namespace SolidWorksAddinStudy
                     return LookupType4DeductionBridge(request);
                 case "calc_fixed_beam_mount_hole_length":
                     return CalcFixedBeamMountHoleLengthBridge(request);
+                case "apply_fixed_beam_equations":
+                    return RunOnMainThread(() => ApplyFixedBeamEquationsBridge(request));
+                case "apply_power_roller_line_equations":
+                    return RunOnMainThread(() => ApplyPowerRollerLineEquationsBridge(request));
                 case "list_dimension_change_records":
                     return ListDimensionChangeRecordsBridge(request);
                 case "add_dimension_change_record":
@@ -5188,6 +5635,16 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "calc_fixed_beam_mount_hole_length", StringComparison.OrdinalIgnoreCase))
             {
                 return CalcFixedBeamMountHoleLengthBridge(request);
+            }
+
+            if (string.Equals(actionName, "apply_fixed_beam_equations", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ApplyFixedBeamEquationsBridge(request));
+            }
+
+            if (string.Equals(actionName, "apply_power_roller_line_equations", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ApplyPowerRollerLineEquationsBridge(request));
             }
 
             if (string.Equals(actionName, "list_dimension_change_records", StringComparison.OrdinalIgnoreCase))
@@ -5597,7 +6054,17 @@ namespace SolidWorksAddinStudy
                 new BridgeActionInfo
                 {
                     Name = "calc_fixed_beam_mount_hole_length",
-                    Description = "固定梁实际长度：节距 95 mm；11 齿调整 65–95、14 齿 75–95；离边=调整量÷2（参数 designLengthMm，如 2700→2725/2735；不访问 SolidWorks）"
+                    Description = "固定梁实际长度：中心距默认 95 mm（centerDistanceMm）；11 齿 65–中心距、14 齿 75–中心距；离边=调整量÷2（designLengthMm；不访问 SolidWorks）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "apply_fixed_beam_equations",
+                    Description = "固定梁写方程式：按 11 齿规则计算并更新零件 总长/离边/孔数/中心距（designLengthMm；keyword 默认固定梁；centerDistanceMm 可省略则读现有方程）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "apply_power_roller_line_equations",
+                    Description = "动力滚筒线整体改方程式：固定梁+链条护板（11齿规则）+拉杆方管（总长−(离边+中心距+81.25)×2）；designLengthMm+centerDistanceMm 必填"
                 },
                 new BridgeActionInfo
                 {
@@ -5977,10 +6444,38 @@ namespace SolidWorksAddinStudy
                 new BridgeMcpToolInfo
                 {
                     Name = "calc_fixed_beam_mount_hole_length",
-                    Description = "固定梁实际长度：节距 95 mm；11 齿调整 65–95、14 齿 75–95；离边=调整量÷2；如设计 2700→2735、离边 37.5",
+                    Description = "固定梁实际长度：中心距默认 95 mm；11 齿 65–中心距、14 齿 75–中心距；离边=调整量÷2；如中心距 120、设计 2700",
                     InputSchema = McpObjectSchema(
-                        "arguments.designLengthMm 必填（查询时）",
-                        ("designLengthMm", "number", "设计长度 mm，如 2700、2000"))
+                        "arguments.designLengthMm 必填（查询时）；centerDistanceMm 可选",
+                        ("designLengthMm", "number", "设计长度 mm，如 2700、2000"),
+                        ("centerDistanceMm", "number", "链轮中心距/节距 mm，默认 95；如 120"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "apply_fixed_beam_equations",
+                    Description = "固定梁写 SW 方程式：总长/离边/孔数/中心距；11 齿规则；孔数=段数+1",
+                    InputSchema = McpObjectSchema(
+                        "arguments.designLengthMm 必填；documentPath 或 keyword(固定梁) 定位零件",
+                        ("designLengthMm", "number", "设计长度 mm"),
+                        ("centerDistanceMm", "number", "中心距 mm；省略则读零件现有「中心距」方程"),
+                        ("documentPath", "string", "固定梁 .sldprt 路径"),
+                        ("keyword", "string", "装配体中零件名关键字，默认 固定梁"),
+                        ("assemblyPath", "string", "装配体路径（可选）"),
+                        ("toothKey", "string", "齿型，默认 11"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "apply_power_roller_line_equations",
+                    Description = "动力滚筒线整体改 SW 方程式：固定梁+链条护板（11齿）+拉杆方管（总长−(离边+中心距+81.25)×2）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.designLengthMm、centerDistanceMm 必填；assemblyPath 可选",
+                        ("designLengthMm", "number", "设计总长 mm"),
+                        ("centerDistanceMm", "number", "链轮中心距 mm"),
+                        ("assemblyPath", "string", "装配体路径（可选，默认当前活动装配体）"),
+                        ("toothKey", "string", "齿型，默认 11"),
+                        ("pullRodEndMarginMm", "number", "拉杆端部余量，默认 81.25"))
                 });
             tools.Add(
                 new BridgeMcpToolInfo
@@ -6748,6 +7243,93 @@ namespace SolidWorksAddinStudy
 
                     var sub = new BridgeRequest { DesignLengthMm = designLength, Arguments = args };
                     return WithSwChatToolLog(name, CalcFixedBeamMountHoleLengthBridge(sub));
+                }
+                case "apply_fixed_beam_equations":
+                {
+                    double? designLength = request.DesignLengthMm;
+                    if (!designLength.HasValue && args?["designLengthMm"] != null
+                        && double.TryParse(
+                            args["designLengthMm"]!.ToString(),
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out double parsedDesignLength))
+                    {
+                        designLength = parsedDesignLength;
+                    }
+
+                    double? centerDistance = request.CenterDistanceMm;
+                    if (!centerDistance.HasValue && args?["centerDistanceMm"] != null
+                        && double.TryParse(
+                            args["centerDistanceMm"]!.ToString(),
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out double parsedCenter))
+                    {
+                        centerDistance = parsedCenter;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        DesignLengthMm = designLength,
+                        CenterDistanceMm = centerDistance,
+                        DocumentPath = request.DocumentPath,
+                        PartPath = request.PartPath,
+                        ComponentPath = request.ComponentPath,
+                        AssemblyPath = request.AssemblyPath,
+                        BoundAssemblyPath = request.BoundAssemblyPath,
+                        Keyword = request.Keyword,
+                        PartName = request.PartName,
+                        ToothKey = request.ToothKey,
+                        Arguments = args
+                    };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => ApplyFixedBeamEquationsBridge(sub)));
+                }
+                case "apply_power_roller_line_equations":
+                {
+                    double? designLength = request.DesignLengthMm;
+                    if (!designLength.HasValue && args?["designLengthMm"] != null
+                        && double.TryParse(
+                            args["designLengthMm"]!.ToString(),
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out double parsedDesignLength))
+                    {
+                        designLength = parsedDesignLength;
+                    }
+
+                    double? centerDistance = request.CenterDistanceMm;
+                    if (!centerDistance.HasValue && args?["centerDistanceMm"] != null
+                        && double.TryParse(
+                            args["centerDistanceMm"]!.ToString(),
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out double parsedCenter))
+                    {
+                        centerDistance = parsedCenter;
+                    }
+
+                    double? pullRodEndMargin = request.PullRodEndMarginMm;
+                    if (!pullRodEndMargin.HasValue && args?["pullRodEndMarginMm"] != null
+                        && double.TryParse(
+                            args["pullRodEndMarginMm"]!.ToString(),
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out double parsedMargin))
+                    {
+                        pullRodEndMargin = parsedMargin;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        DesignLengthMm = designLength,
+                        CenterDistanceMm = centerDistance,
+                        PullRodEndMarginMm = pullRodEndMargin,
+                        AssemblyPath = request.AssemblyPath,
+                        BoundAssemblyPath = request.BoundAssemblyPath,
+                        ToothKey = request.ToothKey,
+                        Arguments = args
+                    };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => ApplyPowerRollerLineEquationsBridge(sub)));
                 }
                 case "list_dimension_change_records":
                 {
