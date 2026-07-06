@@ -1154,6 +1154,7 @@ using SolidWorksAddinStudy.Services;
             Console.WriteLine("\n=== 装配体批量新建工程图（钣金件 newdrw）===");
             PerfTimingLog.BeginSession("asm2newdrw", assemblyPath);
             var batchSw = Stopwatch.StartNew();
+            int skippedUnmodified = 0;
             string[]? processed = asm2do.run(
                 swApp,
                 swModel,
@@ -1161,6 +1162,20 @@ using SolidWorksAddinStudy.Services;
                 {
                     CommandCancelManager.ThrowIfCancellationRequested();
                     string partPath = model.GetPathName()?.Trim() ?? string.Empty;
+                    
+                    // 批量导出时检查零件是否已修改，未修改则跳过
+                    if (!PartDrawingDimensionRecorder.IsPartModifiedSinceLastNewDrw(partPath, assemblyPath))
+                    {
+                        string drwPath = PartDrawingDimensionRecorder.ResolveDrawingPathWithContext(partPath, assemblyPath)
+                            ?? Path.ChangeExtension(partPath, ".slddrw");
+                        if (!string.IsNullOrEmpty(drwPath) && File.Exists(drwPath))
+                        {
+                            skippedUnmodified++;
+                            Console.WriteLine($"[批量跳过] 零件未修改，跳过 newdrw: {Path.GetFileName(partPath)}");
+                            return 1; // 视为已处理
+                        }
+                    }
+                    
                     add_name2info.run(model);
                     New_drw.run(app ?? swApp, model, assemblyPath);
                     CloseOpenDrawingForPart(app ?? swApp, partPath);
@@ -1180,6 +1195,12 @@ using SolidWorksAddinStudy.Services;
                 sheetMetalPartsOnly: true,
                 discardPartFileChangesOnClose: false,
                 skipPartsWithExistingDrawing: false);
+            batchSw.Stop();
+            PerfTimingLog.EndSession("asm2newdrw", batchSw.ElapsedMilliseconds);
+
+            int count = processed?.Length ?? 0;
+            string skipMsg = skippedUnmodified > 0 ? $"（跳过 {skippedUnmodified} 个未修改零件）" : "";
+            swApp.SendMsgToUser($"批量新建工程图完成：共处理 {count} 个钣金件{skipMsg}（详见输出窗口）");
             batchSw.Stop();
             PerfTimingLog.EndSession("asm2newdrw", batchSw.ElapsedMilliseconds);
 

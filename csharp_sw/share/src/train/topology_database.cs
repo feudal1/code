@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.SQLite;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json;
@@ -630,8 +631,8 @@ namespace tools
             // 使用最后一轮迭代进行比较
             int queryIteration = wlFrequencies.Count - 1;
             
-            Console.WriteLine($"\n[调试] 查询参数：minSimilarity={minSimilarity}, topK={topK}, iteration={queryIteration}");
-            Console.WriteLine($"[调试] 查询的 WL 频率：{JsonConvert.SerializeObject(wlFrequencies[queryIteration])}");
+            Debug.WriteLine($"\n[调试] 查询参数：minSimilarity={minSimilarity}, topK={topK}, iteration={queryIteration}");
+            Debug.WriteLine($"[调试] 查询的 WL 频率：{JsonConvert.SerializeObject(wlFrequencies[queryIteration])}");
 
             using (var connection = new SQLiteConnection(_connectionString))
             {
@@ -697,7 +698,7 @@ namespace tools
                 }
 
                 // 计算与每个 face 的相似度
-                Console.WriteLine($"\n[调试] 从数据库加载了 {faceData.Count} 个已标注 face");
+                Debug.WriteLine($"\n[调试] 从数据库加载了 {faceData.Count} 个已标注 face");
                 
                 foreach (var kvp in faceData)
                 {
@@ -710,7 +711,7 @@ namespace tools
                     
                     // 获取第一个标注的 label_value 用于显示
                     string labelValue = data.Labels.Count > 0 ? data.Labels[0].Value : "无标注";
-                    Console.WriteLine($"[调试] {partName}+{bodyName}+Face{faceIndex}: 相似度={similarity:F3}, labelValue={labelValue} (阈值={minSimilarity})");
+                    Debug.WriteLine($"[调试] {partName}+{bodyName}+Face{faceIndex}: 相似度={similarity:F3}, labelValue={labelValue} (阈值={minSimilarity})");
                     
                     if (similarity >= minSimilarity)
                     {
@@ -899,6 +900,88 @@ namespace tools
                     return cmd.ExecuteNonQuery();
                 }
             }
+        }
+
+        /// <summary>清除指定 body 上的用户类别标注（零件类别 / 基础型材 / 功能构件）。</summary>
+        public int ClearUserPartCategoryLabelsForBody(string partName, string filePath, string bodyName)
+        {
+            int? pid = TryGetPartIdByNameAndPath(partName, filePath);
+            if (pid == null || string.IsNullOrWhiteSpace(bodyName))
+            {
+                return 0;
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string delete = @"
+                    DELETE FROM user_labels
+                    WHERE label_category IN (@cat_legacy, @cat_base, @cat_func)
+                      AND body_id IN (
+                          SELECT id FROM bodies
+                          WHERE part_id = @part_id AND body_name = @body_name)";
+                using (var cmd = new SQLiteCommand(delete, connection))
+                {
+                    cmd.Parameters.AddWithValue("@cat_legacy", TopologyPartTaxonomy.LegacyPartCategoryLabelKey);
+                    cmd.Parameters.AddWithValue("@cat_base", TopologyPartTaxonomy.BaseProfileLabelKey);
+                    cmd.Parameters.AddWithValue("@cat_func", TopologyPartTaxonomy.FunctionalComponentLabelKey);
+                    cmd.Parameters.AddWithValue("@part_id", pid.Value);
+                    cmd.Parameters.AddWithValue("@body_name", bodyName.Trim());
+                    return cmd.ExecuteNonQuery();
+                }
+            }
+        }
+
+        /// <summary>读取指定 body 的用户标注；无记录时返回 null。</summary>
+        public string? TryGetUserLabelValueForBody(string partName, string filePath, string bodyName, string labelCategory)
+        {
+            int? pid = TryGetPartIdByNameAndPath(partName, filePath);
+            if (pid == null || string.IsNullOrWhiteSpace(bodyName))
+            {
+                return null;
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string q = @"
+                    SELECT ul.label_value
+                    FROM user_labels ul
+                    INNER JOIN bodies b ON b.id = ul.body_id
+                    WHERE b.part_id = @part_id AND b.body_name = @body_name AND ul.label_category = @category
+                    LIMIT 1";
+                using (var cmd = new SQLiteCommand(q, connection))
+                {
+                    cmd.Parameters.AddWithValue("@part_id", pid.Value);
+                    cmd.Parameters.AddWithValue("@body_name", bodyName.Trim());
+                    cmd.Parameters.AddWithValue("@category", labelCategory);
+                    object? o = cmd.ExecuteScalar();
+                    if (o == null || o == DBNull.Value)
+                    {
+                        return null;
+                    }
+
+                    return Convert.ToString(o)?.Trim();
+                }
+            }
+        }
+
+        /// <summary>读取指定 body 的基础型材标注。</summary>
+        public string? TryGetUserBaseProfileTypeForBody(string partName, string filePath, string bodyName)
+        {
+            string? direct = TryGetUserLabelValueForBody(partName, filePath, bodyName, TopologyPartTaxonomy.BaseProfileLabelKey);
+            if (!string.IsNullOrWhiteSpace(direct))
+            {
+                return TopologyPartTaxonomy.NormalizeBaseProfile(direct);
+            }
+
+            string? legacy = TryGetUserLabelValueForBody(partName, filePath, bodyName, TopologyPartTaxonomy.LegacyPartCategoryLabelKey);
+            if (!string.IsNullOrWhiteSpace(legacy) && TopologyPartTaxonomy.IsBaseProfile(legacy))
+            {
+                return TopologyPartTaxonomy.NormalizeBaseProfile(legacy);
+            }
+
+            return null;
         }
 
         /// <summary>
@@ -2173,8 +2256,8 @@ namespace tools
             // 使用最后一轮迭代进行比较
             int queryIteration = wlFrequencies.Count - 1;
             
-            Console.WriteLine($"\n[调试] 查询参数：minSimilarity={minSimilarity}, topK={topK}, iteration={queryIteration}");
-            Console.WriteLine($"[调试] 查询的 WL 频率：{JsonConvert.SerializeObject(wlFrequencies[queryIteration])}");
+            Debug.WriteLine($"\n[调试] 查询参数：minSimilarity={minSimilarity}, topK={topK}, iteration={queryIteration}");
+            Debug.WriteLine($"[调试] 查询的 WL 频率：{JsonConvert.SerializeObject(wlFrequencies[queryIteration])}");
 
             using (var connection = new SQLiteConnection(_connectionString))
             {
@@ -2229,7 +2312,7 @@ namespace tools
                 }
 
                 // 计算与每个 body 的相似度
-                Console.WriteLine($"\n[调试] 从数据库加载了 {bodyData.Count} 个已标注 body");
+                Debug.WriteLine($"\n[调试] 从数据库加载了 {bodyData.Count} 个已标注 body");
                 
                 foreach (var kvp in bodyData)
                 {
@@ -2239,7 +2322,7 @@ namespace tools
                     
                     double similarity = WLGraphKernel.CalculateSimilarity(wlFrequencies[queryIteration], data.WLFreqs[0]);
                     
-                    Console.WriteLine($"[调试] {bodyName}: 相似度={similarity:F3} (阈值={minSimilarity})");
+                    Debug.WriteLine($"[调试] {bodyName}: 相似度={similarity:F3} (阈值={minSimilarity})");
                     
                     if (similarity >= minSimilarity)
                     {
@@ -2342,8 +2425,8 @@ namespace tools
             // 使用最后一轮迭代进行比较
             int queryIteration = wlFrequencies.Count - 1;
             
-            Console.WriteLine($"\n[调试] 查询参数：minSimilarity={minSimilarity}, topK={topK}, iteration={queryIteration}");
-            Console.WriteLine($"[调试] 查询的 WL 频率：{JsonConvert.SerializeObject(wlFrequencies[queryIteration])}");
+            Debug.WriteLine($"\n[调试] 查询参数：minSimilarity={minSimilarity}, topK={topK}, iteration={queryIteration}");
+            Debug.WriteLine($"[调试] 查询的 WL 频率：{JsonConvert.SerializeObject(wlFrequencies[queryIteration])}");
 
             int dbRowCount = 0;
             var loadSw = System.Diagnostics.Stopwatch.StartNew();
@@ -2412,7 +2495,7 @@ namespace tools
                 loadSw.Stop();
 
                 // 计算与每个 body 的相似度
-                Console.WriteLine($"\n[调试] 从数据库加载了 {bodyData.Count} 个已标注 body");
+                Debug.WriteLine($"\n[调试] 从数据库加载了 {bodyData.Count} 个已标注 body");
                 var similaritySw = System.Diagnostics.Stopwatch.StartNew();
                 
                 foreach (var kvp in bodyData)
@@ -2427,7 +2510,7 @@ namespace tools
                     
                     // 获取第一个标注的 label_value 用于显示
                     string labelValue = data.Labels.Count > 0 ? data.Labels[0].Value : "无标注";
-                    Console.WriteLine($"[调试] {partName}+{bodyName}: 相似度={similarity:F3}, labelValue={labelValue} (阈值={minSimilarity})");
+                    Debug.WriteLine($"[调试] {partName}+{bodyName}: 相似度={similarity:F3}, labelValue={labelValue} (阈值={minSimilarity})");
                     
                     if (similarity >= minSimilarity)
                     {
@@ -2447,7 +2530,7 @@ namespace tools
                     .ToList();
 
                 totalSw.Stop();
-                Console.WriteLine($"[性能] WL查询耗时: 总计={totalSw.ElapsedMilliseconds}ms, 载入={loadSw.ElapsedMilliseconds}ms, 相似度计算={similaritySw.ElapsedMilliseconds}ms, SQL行数={dbRowCount}, body候选={bodyData.Count}, 命中标签={results.Count}");
+                Debug.WriteLine($"[性能] WL查询耗时: 总计={totalSw.ElapsedMilliseconds}ms, 载入={loadSw.ElapsedMilliseconds}ms, 相似度计算={similaritySw.ElapsedMilliseconds}ms, SQL行数={dbRowCount}, body候选={bodyData.Count}, 命中标签={results.Count}");
             }
 
             return results;

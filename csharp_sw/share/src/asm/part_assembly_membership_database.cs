@@ -28,7 +28,22 @@ namespace tools
     {
         public static readonly string DefaultDbPath = @"E:\my_data\part_assembly_membership.db";
 
+        private static PartAssemblyMembershipDatabase? _shared;
+        private static readonly object _sharedLock = new object();
+
+        /// <summary>全局共享实例，避免多连接导致 database is locked。</summary>
+        public static PartAssemblyMembershipDatabase Shared
+        {
+            get
+            {
+                if (_shared != null) return _shared;
+                lock (_sharedLock) { _shared ??= new PartAssemblyMembershipDatabase(); }
+                return _shared;
+            }
+        }
+
         private readonly string _connectionString;
+        private readonly object _writeLock = new object();
 
         public PartAssemblyMembershipDatabase(string? dbPath = null)
         {
@@ -39,7 +54,7 @@ namespace tools
                 Directory.CreateDirectory(dir);
             }
 
-            _connectionString = $"Data Source={path};Version=3;";
+            _connectionString = $"Data Source={path};Version=3;Busy Timeout=5000;";
             InitializeDatabase();
         }
 
@@ -104,33 +119,36 @@ namespace tools
                 normalizedDrw = TryGuessDrwPath(normalizedPart);
             }
 
-            using var connection = new SQLiteConnection(_connectionString);
-            connection.Open();
-            using var tx = connection.BeginTransaction();
-
-            RegisterAssembly(connection, tx, assemblyName, normalizedAssembly);
-
-            const string upsertMember = @"
-                INSERT INTO part_assembly_members
-                    (part_name, part_path, drw_path, assembly_name, assembly_path, updated_at)
-                VALUES
-                    (@part_name, @part_path, @drw_path, @assembly_name, @assembly_path, datetime('now','localtime'))
-                ON CONFLICT(part_path, assembly_path) DO UPDATE SET
-                    part_name = excluded.part_name,
-                    drw_path = COALESCE(excluded.drw_path, part_assembly_members.drw_path),
-                    assembly_name = excluded.assembly_name,
-                    updated_at = excluded.updated_at;";
-            using (var cmd = new SQLiteCommand(upsertMember, connection, tx))
+            lock (_writeLock)
             {
-                cmd.Parameters.AddWithValue("@part_name", name);
-                cmd.Parameters.AddWithValue("@part_path", normalizedPart);
-                cmd.Parameters.AddWithValue("@drw_path", (object?)normalizedDrw ?? DBNull.Value);
-                cmd.Parameters.AddWithValue("@assembly_name", assemblyName);
-                cmd.Parameters.AddWithValue("@assembly_path", normalizedAssembly);
-                cmd.ExecuteNonQuery();
-            }
+                using var connection = new SQLiteConnection(_connectionString);
+                connection.Open();
+                using var tx = connection.BeginTransaction();
 
-            tx.Commit();
+                RegisterAssembly(connection, tx, assemblyName, normalizedAssembly);
+
+                const string upsertMember = @"
+                    INSERT INTO part_assembly_members
+                        (part_name, part_path, drw_path, assembly_name, assembly_path, updated_at)
+                    VALUES
+                        (@part_name, @part_path, @drw_path, @assembly_name, @assembly_path, datetime('now','localtime'))
+                    ON CONFLICT(part_path, assembly_path) DO UPDATE SET
+                        part_name = excluded.part_name,
+                        drw_path = COALESCE(excluded.drw_path, part_assembly_members.drw_path),
+                        assembly_name = excluded.assembly_name,
+                        updated_at = excluded.updated_at;";
+                using (var cmd = new SQLiteCommand(upsertMember, connection, tx))
+                {
+                    cmd.Parameters.AddWithValue("@part_name", name);
+                    cmd.Parameters.AddWithValue("@part_path", normalizedPart);
+                    cmd.Parameters.AddWithValue("@drw_path", (object?)normalizedDrw ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@assembly_name", assemblyName);
+                    cmd.Parameters.AddWithValue("@assembly_path", normalizedAssembly);
+                    cmd.ExecuteNonQuery();
+                }
+
+                tx.Commit();
+            }
         }
 
         public void UpsertBatch(string assemblyPath, IEnumerable<BomPartExportInfo> parts)
@@ -141,14 +159,60 @@ namespace tools
                 return;
             }
 
-            foreach (BomPartExportInfo part in parts)
+            string assemblyName = Path.GetFileNameWithoutExtension(normalizedAssembly);
+            var validParts = parts
+                .Where(p => p != null && !string.IsNullOrWhiteSpace(p.PartPath))
+                .ToList();
+            if (validParts.Count == 0)
             {
-                if (part == null || string.IsNullOrWhiteSpace(part.PartPath))
+                return;
+            }
+
+            lock (_writeLock)
+            {
+                using var connection = new SQLiteConnection(_connectionString);
+                connection.Open();
+                using var tx = connection.BeginTransaction();
+
+                RegisterAssembly(connection, tx, assemblyName, normalizedAssembly);
+
+                const string upsertMember = @"
+                    INSERT INTO part_assembly_members
+                        (part_name, part_path, drw_path, assembly_name, assembly_path, updated_at)
+                    VALUES
+                        (@part_name, @part_path, @drw_path, @assembly_name, @assembly_path, datetime('now','localtime'))
+                    ON CONFLICT(part_path, assembly_path) DO UPDATE SET
+                        part_name = excluded.part_name,
+                        drw_path = COALESCE(excluded.drw_path, part_assembly_members.drw_path),
+                        assembly_name = excluded.assembly_name,
+                        updated_at = excluded.updated_at;";
+
+                foreach (BomPartExportInfo part in validParts)
                 {
-                    continue;
+                    string normalizedPart = NormalizePartPath(part.PartPath);
+                    if (string.IsNullOrWhiteSpace(normalizedPart))
+                    {
+                        continue;
+                    }
+
+                    string name = (part.PartName ?? string.Empty).Trim();
+                    if (name.Length == 0)
+                    {
+                        name = Path.GetFileNameWithoutExtension(normalizedPart);
+                    }
+
+                    string? normalizedDrw = TryGuessDrwPath(normalizedPart);
+
+                    using var cmd = new SQLiteCommand(upsertMember, connection, tx);
+                    cmd.Parameters.AddWithValue("@part_name", name);
+                    cmd.Parameters.AddWithValue("@part_path", normalizedPart);
+                    cmd.Parameters.AddWithValue("@drw_path", (object?)normalizedDrw ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@assembly_name", assemblyName);
+                    cmd.Parameters.AddWithValue("@assembly_path", normalizedAssembly);
+                    cmd.ExecuteNonQuery();
                 }
 
-                UpsertMembership(part.PartName, part.PartPath, normalizedAssembly);
+                tx.Commit();
             }
         }
 
@@ -448,9 +512,7 @@ namespace tools
 
     public static class PartAssemblyMembershipIndexer
     {
-        private static PartAssemblyMembershipDatabase? _db;
-
-        private static PartAssemblyMembershipDatabase Db => _db ??= new PartAssemblyMembershipDatabase();
+        private static PartAssemblyMembershipDatabase Db => PartAssemblyMembershipDatabase.Shared;
 
         /// <summary>BOM 导出或任务窗格采集完成后，写入零件 → 所属装配体索引。</summary>
         public static void TryIndexFromBom(string assemblyPath, IEnumerable<BomPartExportInfo> parts)
@@ -475,9 +537,7 @@ namespace tools
     /// <summary>drw2dwg 输出根目录：工程图/零件含「所属装配体」时落到装配体侧「钣金\工程图」。</summary>
     public static class PartAssemblyMembershipResolver
     {
-        private static PartAssemblyMembershipDatabase? _db;
-
-        private static PartAssemblyMembershipDatabase Db => _db ??= new PartAssemblyMembershipDatabase();
+        private static PartAssemblyMembershipDatabase Db => PartAssemblyMembershipDatabase.Shared;
 
         /// <summary>
         /// 若工程图或引用零件有「所属装配体」，且索引库能解析出装配体 .sldasm 路径，则返回装配体所在目录。

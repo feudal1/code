@@ -1,0 +1,94 @@
+{
+  "success": true,
+  "message": "计算完成，共10种配置",
+  "parameters": {
+    "center_distance_mm": 120,
+    "pitch_mm": 12.7,
+    "teeth": 11,
+    "pitch_circle_diameter_mm": 45.08,
+    "chain_links_range": "6-15"
+  },
+  "count": 10,
+  "results": [
+    {
+      "chain_links": 6,
+      "chain_length_mm": 76.2,
+      "vertical_distance_mm": 86.808,
+      "calculated_length_mm": 356.7,
+      "error_mm": 280.505,
+      "note": "6节链条，总长76.2mm"
+    },
+    {
+      "chain_links": 7,
+      "chain_length_mm": 88.9,
+      "vertical_distance_mm": 42.138,
+      "calculated_length_mm": 311.33,
+      "error_mm": 222.427,
+      "note": "7节链条，总长88.9mm"
+    },
+    {
+      "chain_links": 8,
+      "chain_length_mm": 101.6,
+      "vertical_distance_mm": -2836.42,
+      "calculated_length_mm": -5532.49,
+      "error_mm": 5634.092,
+      "note": "8节链条，总长101.6mm"
+    },
+    {
+      "chain_links": 9,
+      "chain_length_mm": 114.3,
+      "vertical_distance_mm": 258.539,
+      "calculated_length_mm": 672.62,
+      "error_mm": 558.32,
+      "note": "9节链条，总长114.3mm"
+    },
+    {
+      "chain_links": 10,
+      "chain_length_mm": 127.0,
+      "vertical_distance_mm": -118.507,
+      "calculated_length_mm": -125.77,
+      "error_mm": 252.774,
+      "note": "10节链条，总长127.0mm"
+    },
+    {
+      "chain_links": 11,
+      "chain_length_mm": 139.7,
+      "vertical_distance_mm": -43.873,
+      "calculated_length_mm": -28.18,
+      "error_mm": 167.884,
+      "note": "11节链条，总长139.7mm"
+    },
+    {
+      "chain_links": 12,
+      "chain_length_mm": 152.4,
+      "vertical_distance_mm": 305.54,
+      "calculated_length_mm": 764.48,
+      "error_mm": 612.08,
+      "note": "12节链条，总长152.4mm"
+    },
+    {
+      "chain_links": 13,
+      "chain_length_mm": 165.1,
+      "vertical_distance_mm": 29.435,
+      "calculated_length_mm": 322.79,
+      "error_mm": 157.691,
+      "note": "13节链条，总长165.1mm"
+    },
+    {
+      "chain_links": 14,
+      "chain_length_mm": 177.8,
+      "vertical_distance_mm": -29.851,
+      "calculated_length_mm": -38.68,
+      "error_mm": 216.485,
+      "note": "14节链条，总长177.8mm"
+    },
+    {
+      "chain_links": 15,
+      "chain_length_mm": 190.5,
+      "vertical_distance_mm": 28.915,
+      "calculated_length_mm": 323.95,
+      "error_mm": 133.45,
+      "note": "15节链条，总长190.5mm"
+    }
+  ]
+}

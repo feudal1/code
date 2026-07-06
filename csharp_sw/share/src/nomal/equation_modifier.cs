@@ -1184,8 +1184,8 @@ namespace tools
         }
 
         /// <summary>
-        /// 改方程式后同步装配体组件名：优先用「修改前方程右侧值」匹配组件名中的独立数字并替换为新值；
-        /// 支持数值容差（597.5 与 597.50）；若组件名首位数字与 .sldprt 文件名首位数字一致，亦用新方程值替换（数对得上即改）。
+        /// 改方程式后同步装配体组件名：仅当组件名中存在与「修改前方程右侧值」完全对应的独立数字时才替换（1805 只匹配 1805，不匹配 18；18 也不匹配 1805）；
+        /// 数值容差仅用于格式差异（597.5 与 597.50）。
         /// 零件改名成功后，若直接所属装配体名为「{零件名}装配」，则同步改为「{新零件名}装配」。
         /// 在<strong>已打开的装配体</strong>中通过 <see cref="ModelDocExtension.RenameDocument"/> 重命名。
         /// </summary>
@@ -1231,7 +1231,6 @@ namespace tools
                 string oldLeaf = ExtractLeafComponentNameFromComponentPath(comp.Name2 ?? "");
                 string newLeaf = TryBuildRenamedComponentLeaf(
                     oldLeaf,
-                    partPath,
                     previousRhsNormalized,
                     newRhsNormalized);
                 if (string.Equals(newLeaf, oldLeaf, StringComparison.Ordinal))
@@ -1371,7 +1370,6 @@ namespace tools
 
             string newLeaf = TryBuildRenamedComponentLeaf(
                 assemblyStem,
-                assemblyPath,
                 previousRhsNormalized,
                 newRhsNormalized);
             if (string.Equals(newLeaf, assemblyStem, StringComparison.Ordinal))
@@ -1783,16 +1781,11 @@ namespace tools
             @"(?<!\d)(\d+(?:\.\d+)?)(?!\d)",
             RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-        private static readonly Regex AxBxCSizeNameRegex = new Regex(
-            @"\d+(?:\.\d+)?\s*[xX×]\s*\d+",
-            RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
         /// <summary>
-        /// 按优先级尝试：精确字符串 → 数值匹配旧方程值 → 文件名与组件名首位数字一致时替换为首段数字。
+        /// 按优先级尝试：字面量独立数字 → 数值相等且同为独立数字 token（597.5 与 597.50）。
         /// </summary>
         private static string TryBuildRenamedComponentLeaf(
             string oldLeaf,
-            string partPath,
             string previousRhsNormalized,
             string newRhsNormalized)
         {
@@ -1814,13 +1807,6 @@ namespace tools
             if (!string.Equals(newLeaf, oldLeaf, StringComparison.Ordinal))
             {
                 Debug.WriteLine($"同步零件名：数值匹配旧方程值 {previousRhsNormalized} -> {formattedNew}");
-                return newLeaf;
-            }
-
-            newLeaf = TryReplaceLeadingNumberWhenFileStemAgrees(oldLeaf, partPath, formattedNew);
-            if (!string.Equals(newLeaf, oldLeaf, StringComparison.Ordinal))
-            {
-                Debug.WriteLine($"同步零件名：文件名与组件名首位数字一致 -> {formattedNew}");
             }
 
             return newLeaf;
@@ -1840,31 +1826,6 @@ namespace tools
                 && Math.Abs(ad - bd) < 1e-6;
         }
 
-        private static bool LooksLikeAxBxCSizeName(string name)
-        {
-            return !string.IsNullOrEmpty(name) && AxBxCSizeNameRegex.IsMatch(name);
-        }
-
-        private static bool TryGetFirstStandaloneNumber(string text, out string numberToken, out int index)
-        {
-            numberToken = "";
-            index = -1;
-            if (string.IsNullOrEmpty(text))
-            {
-                return false;
-            }
-
-            Match m = StandaloneNumberRegex.Match(text);
-            if (!m.Success || m.Groups.Count < 2)
-            {
-                return false;
-            }
-
-            numberToken = m.Groups[1].Value;
-            index = m.Index;
-            return !string.IsNullOrEmpty(numberToken);
-        }
-
         private static string FormatValueForComponentName(string value)
         {
             string v = NormalizeEquationValue(value);
@@ -1879,35 +1840,6 @@ namespace tools
             }
 
             return v;
-        }
-
-        /// <summary>
-        /// 组件名首位独立数字与磁盘 .sldprt 文件名（不含扩展名）首位数字一致时，用新方程值替换组件名中的该数字。
-        /// </summary>
-        private static string TryReplaceLeadingNumberWhenFileStemAgrees(
-            string oldLeaf,
-            string partPath,
-            string formattedNew)
-        {
-            if (string.IsNullOrEmpty(oldLeaf) || LooksLikeAxBxCSizeName(oldLeaf))
-            {
-                return oldLeaf;
-            }
-
-            string fileStem = Path.GetFileNameWithoutExtension(partPath ?? "");
-            if (string.IsNullOrEmpty(fileStem) || LooksLikeAxBxCSizeName(fileStem))
-            {
-                return oldLeaf;
-            }
-
-            if (!TryGetFirstStandaloneNumber(oldLeaf, out string leafNum, out int leafIndex)
-                || !TryGetFirstStandaloneNumber(fileStem, out string fileNum, out _)
-                || !ValuesMatchNumerically(leafNum, fileNum))
-            {
-                return oldLeaf;
-            }
-
-            return oldLeaf.Substring(0, leafIndex) + formattedNew + oldLeaf.Substring(leafIndex + leafNum.Length);
         }
 
         /// <summary>

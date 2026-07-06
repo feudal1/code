@@ -1,0 +1,12 @@
+{
+  "success": true,
+  "message": "计算完成",
+  "parameters": {
+    "horizontal_center_distance_mm": 120,
+    "pitch_mm": 12.7,
+    "teeth": 11
+  },
+  "total_configurations": 40,
+  "valid_configurations_80_150mm": 0,
+  "results": []
+}

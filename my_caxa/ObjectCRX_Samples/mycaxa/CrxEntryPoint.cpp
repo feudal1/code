@@ -13,6 +13,7 @@
 #include "CaxaCommandBridge.h"
 #include "MyCaxaCommands.h"
 #include "MyCaxaSelection.h"
+#include <vector>
 
 static const TCHAR* kCenterLayerNames[] = {
 	_T("中心线层"),
@@ -37,6 +38,26 @@ static const TCHAR* kCenterLinetypeNames[] = {
 	_T("CENTER2"),
 	_T("CENTERLINE"),
 	_T("中心线"),
+	nullptr
+};
+
+static const TCHAR* kDashedLinetypeNames[] = {
+	_T("DASHED"),
+	_T("DASHED2"),
+	_T("DASHEDX2"),
+	_T("HIDDEN"),
+	_T("HIDDEN2"),
+	_T("HIDDENX2"),
+	_T("DASHDOT"),
+	_T("DASHDOT2"),
+	_T("DASHDOTX2"),
+	_T("DOT"),
+	_T("DOT2"),
+	_T("DOTX2"),
+	_T("PHANTOM"),
+	_T("PHANTOM2"),
+	_T("PHANTOMX2"),
+	_T("虚线"),
 	nullptr
 };
 
@@ -172,6 +193,47 @@ static bool DrawCenterLineOnCircleEntity(const crx_name ent, const CRxDbObjectId
 	return ok;
 }
 
+static bool IsDashedLinetype(CRxDbEntity* pEnt)
+{
+	if (!pEnt)
+		return false;
+
+	CRxDbObjectId ltId = pEnt->linetypeObjectId();
+	if (ltId.isNull())
+		return false;
+
+	CRxDbDatabase* db = crxdbHostApplicationServices()->workingDatabase();
+	if (!db)
+		return false;
+
+	CRxDbLinetypeTable* pLtTbl = nullptr;
+	if (db->getLinetypeTable(pLtTbl, CRxDb::kForRead) != CDraft::eOk)
+		return false;
+
+	CRxDbLinetypeTableRecord* pLtRec = nullptr;
+	if (pLtTbl->openAcDbObject(pLtRec, ltId, CRxDb::kForRead) != CDraft::eOk)
+	{
+		pLtTbl->close();
+		return false;
+	}
+
+	const TCHAR* ltName = pLtRec->getName();
+	bool isDashed = false;
+
+	for (int i = 0; kDashedLinetypeNames[i]; ++i)
+	{
+		if (_tcscmp(ltName, kDashedLinetypeNames[i]) == 0)
+		{
+			isDashed = true;
+			break;
+		}
+	}
+
+	pLtRec->close();
+	pLtTbl->close();
+	return isDashed;
+}
+
 void CmdCrossCenter()
 {
 	MyCaxaMarkCommandEntered();
@@ -217,6 +279,74 @@ void CmdCrossCenter()
 		length);
 }
 
+void CmdDeleteDashed()
+{
+	MyCaxaMarkCommandEntered();
+	MyCaxaBridgeTrace(_T("CmdDeleteDashed 已进入 thread=%u"), GetCurrentThreadId());
+
+	crx_name ss;
+	const int rt = MyCaxaHasBridgeSelectionHandles()
+		? MyCaxaAcquireUserSelection(_T("\n选择要删除虚线实体的对象: "), ss)
+		: PromptUserSelection(_T("\n选择要删除虚线实体的对象: "), ss);
+
+	if (rt != RTNORM)
+	{
+		MyCaxaCmdMsg(_T("\n未选择对象。"));
+		return;
+	}
+
+	long length = 0;
+	crxedSSLength(ss, &length);
+
+	std::vector<CRxDbObjectId> dashedEntities;
+	dashedEntities.reserve((size_t)length);
+
+	for (long i = 0; i < length; ++i)
+	{
+		crx_name ent;
+		crxedSSName(ss, i, ent);
+
+		CRxDbObjectId objId;
+		if (crxdbGetObjectId(objId, ent) != CDraft::eOk)
+			continue;
+
+		CRxDbEntity* pEnt = nullptr;
+		if (crxdbOpenCRxDbEntity(pEnt, objId, CRxDb::kForRead) != CDraft::eOk)
+			continue;
+
+		if (IsDashedLinetype(pEnt))
+			dashedEntities.push_back(objId);
+
+		pEnt->close();
+	}
+
+	crxedSSFree(ss);
+
+	if (dashedEntities.empty())
+	{
+		MyCaxaCmdMsg(_T("\n选中的对象中没有虚线实体（共选 %ld 个对象）。"), length);
+		return;
+	}
+
+	int deleted = 0;
+	for (size_t i = 0; i < dashedEntities.size(); ++i)
+	{
+		CRxDbEntity* pEnt = nullptr;
+		if (crxdbOpenCRxDbEntity(pEnt, dashedEntities[i], CRxDb::kForWrite) == CDraft::eOk)
+		{
+			if (pEnt->erase() == CDraft::eOk)
+				++deleted;
+			pEnt->close();
+		}
+	}
+
+	MyCaxaCmdMsg(
+		_T("\n已删除 %d 个虚线实体（共选 %ld 个对象，找到 %zu 个虚线实体）。"),
+		deleted,
+		length,
+		dashedEntities.size());
+}
+
 class CMyCaxaApp : public AcRxArxApp
 {
 public:
@@ -244,13 +374,27 @@ public:
 
 		crxedRegCmds->addCommand(
 			_T("MyCaxaApp"),
+			_T("GEntityObb"),
+			_T("EntityObb"),
+			ACRX_CMD_MODAL | CRX_CMD_USEPICKSET,
+			&CmdEntityObb);
+
+		crxedRegCmds->addCommand(
+			_T("MyCaxaApp"),
 			_T("GBridgeStatus"),
 			_T("BridgeStatus"),
 			ACRX_CMD_MODAL,
 			&CmdBridgeStatus);
 
+		crxedRegCmds->addCommand(
+			_T("MyCaxaApp"),
+			_T("GDeleteDashed"),
+			_T("DeleteDashed"),
+			ACRX_CMD_MODAL | CRX_CMD_USEPICKSET,
+			&CmdDeleteDashed);
+
 		crxutPrintf(
-			_T("\n[MyCaxa] 插件已加载。可用命令: CrossCenter, ClusterObb, BridgeStatus"));
+			_T("\n[MyCaxa] 插件已加载。可用命令: CrossCenter, ClusterObb, EntityObb, BridgeStatus, DeleteDashed"));
 		ScheduleCaxaCommandBridgeStart();
 
 		return retCode;

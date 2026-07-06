@@ -1,0 +1,646 @@
+{
+  "success": true,
+  "message": "计算完成，共71个位置点",
+  "count": 71,
+  "results": [
+    {
+      "motor_distance_mm": 80.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 99.846,
+      "chain_angle_degrees": 56.31,
+      "note": "电机距链轮80.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 81.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 99.462,
+      "chain_angle_degrees": 55.981,
+      "note": "电机距链轮81.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 82.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 99.077,
+      "chain_angle_degrees": 55.654,
+      "note": "电机距链轮82.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 83.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 98.693,
+      "chain_angle_degrees": 55.33,
+      "note": "电机距链轮83.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 84.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 98.308,
+      "chain_angle_degrees": 55.008,
+      "note": "电机距链轮84.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 85.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 97.923,
+      "chain_angle_degrees": 54.689,
+      "note": "电机距链轮85.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 86.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 97.538,
+      "chain_angle_degrees": 54.372,
+      "note": "电机距链轮86.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 87.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 97.153,
+      "chain_angle_degrees": 54.058,
+      "note": "电机距链轮87.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 88.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 96.769,
+      "chain_angle_degrees": 53.746,
+      "note": "电机距链轮88.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 89.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 96.384,
+      "chain_angle_degrees": 53.437,
+      "note": "电机距链轮89.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 90.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 96.0,
+      "chain_angle_degrees": 53.13,
+      "note": "电机距链轮90.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 91.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 95.616,
+      "chain_angle_degrees": 52.826,
+      "note": "电机距链轮91.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 92.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 95.233,
+      "chain_angle_degrees": 52.524,
+      "note": "电机距链轮92.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 93.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 94.85,
+      "chain_angle_degrees": 52.224,
+      "note": "电机距链轮93.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 94.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 94.467,
+      "chain_angle_degrees": 51.927,
+      "note": "电机距链轮94.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 95.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 94.085,
+      "chain_angle_degrees": 51.633,
+      "note": "电机距链轮95.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 96.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 93.704,
+      "chain_angle_degrees": 51.34,
+      "note": "电机距链轮96.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 97.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 93.324,
+      "chain_angle_degrees": 51.05,
+      "note": "电机距链轮97.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 98.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 92.944,
+      "chain_angle_degrees": 50.763,
+      "note": "电机距链轮98.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 99.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 92.565,
+      "chain_angle_degrees": 50.477,
+      "note": "电机距链轮99.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 100.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 92.187,
+      "chain_angle_degrees": 50.194,
+      "note": "电机距链轮100.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 101.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 91.809,
+      "chain_angle_degrees": 49.914,
+      "note": "电机距链轮101.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 102.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 91.433,
+      "chain_angle_degrees": 49.635,
+      "note": "电机距链轮102.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 103.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 91.057,
+      "chain_angle_degrees": 49.359,
+      "note": "电机距链轮103.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 104.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 90.683,
+      "chain_angle_degrees": 49.086,
+      "note": "电机距链轮104.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 105.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 90.309,
+      "chain_angle_degrees": 48.814,
+      "note": "电机距链轮105.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 106.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 89.937,
+      "chain_angle_degrees": 48.545,
+      "note": "电机距链轮106.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 107.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 89.565,
+      "chain_angle_degrees": 48.278,
+      "note": "电机距链轮107.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 108.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 89.195,
+      "chain_angle_degrees": 48.013,
+      "note": "电机距链轮108.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 109.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 88.826,
+      "chain_angle_degrees": 47.75,
+      "note": "电机距链轮109.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 110.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 88.458,
+      "chain_angle_degrees": 47.49,
+      "note": "电机距链轮110.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 111.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 88.092,
+      "chain_angle_degrees": 47.231,
+      "note": "电机距链轮111.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 112.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 87.727,
+      "chain_angle_degrees": 46.975,
+      "note": "电机距链轮112.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 113.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 87.363,
+      "chain_angle_degrees": 46.721,
+      "note": "电机距链轮113.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 114.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 87.0,
+      "chain_angle_degrees": 46.469,
+      "note": "电机距链轮114.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 115.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 86.639,
+      "chain_angle_degrees": 46.219,
+      "note": "电机距链轮115.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 116.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 86.279,
+      "chain_angle_degrees": 45.971,
+      "note": "电机距链轮116.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 117.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 85.92,
+      "chain_angle_degrees": 45.725,
+      "note": "电机距链轮117.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 118.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 85.563,
+      "chain_angle_degrees": 45.481,
+      "note": "电机距链轮118.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 119.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 85.207,
+      "chain_angle_degrees": 45.24,
+      "note": "电机距链轮119.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 120.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 84.853,
+      "chain_angle_degrees": 45.0,
+      "note": "电机距链轮120.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 121.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 84.5,
+      "chain_angle_degrees": 44.762,
+      "note": "电机距链轮121.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 122.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 84.149,
+      "chain_angle_degrees": 44.526,
+      "note": "电机距链轮122.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 123.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 83.799,
+      "chain_angle_degrees": 44.293,
+      "note": "电机距链轮123.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 124.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 83.451,
+      "chain_angle_degrees": 44.061,
+      "note": "电机距链轮124.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 125.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 83.104,
+      "chain_angle_degrees": 43.831,
+      "note": "电机距链轮125.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 126.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 82.759,
+      "chain_angle_degrees": 43.603,
+      "note": "电机距链轮126.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 127.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 82.415,
+      "chain_angle_degrees": 43.377,
+      "note": "电机距链轮127.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 128.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 82.073,
+      "chain_angle_degrees": 43.152,
+      "note": "电机距链轮128.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 129.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 81.732,
+      "chain_angle_degrees": 42.93,
+      "note": "电机距链轮129.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 130.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 81.394,
+      "chain_angle_degrees": 42.709,
+      "note": "电机距链轮130.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 131.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 81.056,
+      "chain_angle_degrees": 42.491,
+      "note": "电机距链轮131.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 132.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 80.721,
+      "chain_angle_degrees": 42.274,
+      "note": "电机距链轮132.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 133.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 80.387,
+      "chain_angle_degrees": 42.059,
+      "note": "电机距链轮133.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 134.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 80.054,
+      "chain_angle_degrees": 41.845,
+      "note": "电机距链轮134.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 135.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 79.724,
+      "chain_angle_degrees": 41.634,
+      "note": "电机距链轮135.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 136.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 79.395,
+      "chain_angle_degrees": 41.424,
+      "note": "电机距链轮136.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 137.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 79.067,
+      "chain_angle_degrees": 41.216,
+      "note": "电机距链轮137.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 138.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 78.741,
+      "chain_angle_degrees": 41.009,
+      "note": "电机距链轮138.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 139.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 78.417,
+      "chain_angle_degrees": 40.804,
+      "note": "电机距链轮139.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 140.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 78.095,
+      "chain_angle_degrees": 40.601,
+      "note": "电机距链轮140.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 141.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 77.774,
+      "chain_angle_degrees": 40.4,
+      "note": "电机距链轮141.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 142.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 77.455,
+      "chain_angle_degrees": 40.2,
+      "note": "电机距链轮142.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 143.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 77.138,
+      "chain_angle_degrees": 40.002,
+      "note": "电机距链轮143.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 144.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 76.822,
+      "chain_angle_degrees": 39.806,
+      "note": "电机距链轮144.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 145.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 76.508,
+      "chain_angle_degrees": 39.611,
+      "note": "电机距链轮145.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 146.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 76.196,
+      "chain_angle_degrees": 39.417,
+      "note": "电机距链轮146.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 147.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 75.885,
+      "chain_angle_degrees": 39.226,
+      "note": "电机距链轮147.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 148.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 75.576,
+      "chain_angle_degrees": 39.036,
+      "note": "电机距链轮148.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 149.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 75.269,
+      "chain_angle_degrees": 38.847,
+      "note": "电机距链轮149.0mm时的位置"
+    },
+    {
+      "motor_distance_mm": 150.0,
+      "pitch_circle_diameter_mm": 45.16,
+      "tooth_count": 11,
+      "center_distance_mm": 120,
+      "vertical_distance_mm": 74.963,
+      "chain_angle_degrees": 38.66,
+      "note": "电机距链轮150.0mm时的位置"
+    }
+  ]
+}

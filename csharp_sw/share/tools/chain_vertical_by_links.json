@@ -1,0 +1,86 @@
+{
+  "success": true,
+  "message": "计算完成",
+  "parameters": {
+    "horizontal_center_distance_mm": 120,
+    "pitch_mm": 12.7,
+    "teeth": 11,
+    "pitch_circle_diameter_mm": 45.08
+  },
+  "total_configurations": 9,
+  "valid_configurations_80_150mm": 8,
+  "results": [
+    {
+      "chain_links": 34,
+      "chain_length_mm": 431.8,
+      "vertical_distance_mm": 88.705,
+      "diagonal_mm": 107.091,
+      "calculated_length_mm": 431.8,
+      "error_mm": 0.0,
+      "note": "34节链条"
+    },
+    {
+      "chain_links": 35,
+      "chain_length_mm": 444.5,
+      "vertical_distance_mm": 97.406,
+      "diagonal_mm": 114.402,
+      "calculated_length_mm": 444.5,
+      "error_mm": 0.0,
+      "note": "35节链条"
+    },
+    {
+      "chain_links": 36,
+      "chain_length_mm": 457.2,
+      "vertical_distance_mm": 105.722,
+      "diagonal_mm": 121.561,
+      "calculated_length_mm": 457.2,
+      "error_mm": 0.0,
+      "note": "36节链条"
+    },
+    {
+      "chain_links": 37,
+      "chain_length_mm": 469.9,
+      "vertical_distance_mm": 113.752,
+      "diagonal_mm": 128.606,
+      "calculated_length_mm": 469.9,
+      "error_mm": 0.0,
+      "note": "37节链条"
+    },
+    {
+      "chain_links": 38,
+      "chain_length_mm": 482.6,
+      "vertical_distance_mm": 121.561,
+      "diagonal_mm": 135.562,
+      "calculated_length_mm": 482.6,
+      "error_mm": 0.001,
+      "note": "38节链条"
+    },
+    {
+      "chain_links": 39,
+      "chain_length_mm": 495.3,
+      "vertical_distance_mm": 129.194,
+      "diagonal_mm": 142.447,
+      "calculated_length_mm": 495.3,
+      "error_mm": 0.001,
+      "note": "39节链条"
+    },
+    {
+      "chain_links": 40,
+      "chain_length_mm": 508.0,
+      "vertical_distance_mm": 136.684,
+      "diagonal_mm": 149.273,
+      "calculated_length_mm": 508.0,
+      "error_mm": 0.001,
+      "note": "40节链条"
+    },
+    {
+      "chain_links": 41,
+      "chain_length_mm": 520.7,
+      "vertical_distance_mm": 144.055,
+      "diagonal_mm": 156.051,
+      "calculated_length_mm": 520.7,
+      "error_mm": 0.001,
+      "note": "41节链条"
+    }
+  ]
+}

@@ -92,7 +92,9 @@ namespace tools
                 string drwpath;
                 try
                 {
-                    drwpath = Path.ChangeExtension(fullpath, ".slddrw") ?? "";
+                    // 装配体上下文时，工程图生成在装配体文件夹
+                    drwpath = PartDrawingDimensionRecorder.ResolveDrawingPathWithContext(fullpath, assemblyPath) 
+                        ?? Path.ChangeExtension(fullpath, ".slddrw") ?? "";
                 }
                 catch (Exception pathEx)
                 {
@@ -1026,7 +1028,7 @@ namespace tools
         }
 
         /// <summary>为单个工程图视图设置隐藏线可见（HLV）显示模式，并重置草图可见性以反映模型。</summary>
-        private static void ApplyDrawingViewDisplaySettings(
+        internal static void ApplyDrawingViewDisplaySettings(
             ModelDoc2 drwModel,
             DrawingDoc drawingDoc,
             View? view,

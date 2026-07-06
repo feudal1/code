@@ -867,3 +867,175 @@ void CmdClusterObb()
 		drawn,
 		clusterDistance);
 }
+
+static const TCHAR* kEntityObbLayerName = _T("entity_obb");
+
+static bool ResolveEntityObbLayerId(CRxDbObjectId& layerId)
+{
+	CRxDbDatabase* db = GetWorkingDatabaseSafe();
+	if (!db)
+		return false;
+
+	CRxDbLayerTable* pLayerTbl = nullptr;
+	if (db->getLayerTable(pLayerTbl, CRxDb::kForRead) != CDraft::eOk)
+		return false;
+
+	if (pLayerTbl->has(kEntityObbLayerName))
+	{
+		pLayerTbl->getAt(kEntityObbLayerName, layerId);
+		pLayerTbl->close();
+		return true;
+	}
+	pLayerTbl->close();
+
+	if (db->getLayerTable(pLayerTbl, CRxDb::kForWrite) != CDraft::eOk)
+		return false;
+
+	CRxDbLayerTableRecord* pLayerRec = new CRxDbLayerTableRecord();
+	pLayerRec->setName(kEntityObbLayerName);
+	if (pLayerTbl->add(layerId, pLayerRec) != CDraft::eOk)
+	{
+		delete pLayerRec;
+		pLayerTbl->close();
+		return false;
+	}
+	pLayerRec->close();
+	pLayerTbl->close();
+	return true;
+}
+
+static void DrawEntityObbWithDimensions(
+	const OrientedBBox& obb,
+	const CRxDbObjectId& layerId,
+	int entityIndex)
+{
+	if (!obb.valid)
+		return;
+
+	const int colorIndex = 2; // 黄色
+
+	for (int i = 0; i < 4; ++i)
+	{
+		const int j = (i + 1) % 4;
+		AppendObbLine(
+			CRxGePoint3d(obb.corners[i].x, obb.corners[i].y, 0.0),
+			CRxGePoint3d(obb.corners[j].x, obb.corners[j].y, 0.0),
+			layerId,
+			colorIndex);
+	}
+
+	CString dimText;
+	dimText.Format(_T("%.2f x %.2f"), obb.width, obb.height);
+	const double dimHeight = (std::max)(obb.width, obb.height) * 0.08;
+	const double dimTextHeight = (dimHeight < 3.0) ? 3.0 : dimHeight;
+
+	double topRightScore = -1e300;
+	Pt2d topRight = obb.corners[0];
+	for (int i = 0; i < 4; ++i)
+	{
+		const double score = obb.corners[i].x + obb.corners[i].y;
+		if (score > topRightScore)
+		{
+			topRightScore = score;
+			topRight = obb.corners[i];
+		}
+	}
+
+	AppendObbText(
+		CRxGePoint3d(topRight.x + 2.0, topRight.y + 2.0, 0.0),
+		dimText,
+		dimTextHeight,
+		layerId,
+		colorIndex);
+
+	CString indexText;
+	indexText.Format(_T("#%d"), entityIndex);
+	AppendObbText(
+		CRxGePoint3d(obb.center.x, obb.center.y, 0.0),
+		indexText,
+		dimTextHeight * 0.8,
+		layerId,
+		colorIndex);
+}
+
+void CmdEntityObb()
+{
+	MyCaxaMarkCommandEntered();
+	MyCaxaBridgeTrace(_T("CmdEntityObb 已进入 thread=%u"), GetCurrentThreadId());
+
+	if (!GetWorkingDatabaseSafe())
+	{
+		MyCaxaCmdMsg(_T("\n当前无可用图纸数据库，请先打开或激活一张图纸。"));
+		return;
+	}
+
+	CRxDbObjectId layerId;
+	if (!ResolveEntityObbLayerId(layerId))
+	{
+		MyCaxaCmdMsg(_T("\n无法获取或创建图层 [%s]。"), kEntityObbLayerName);
+		return;
+	}
+
+	crx_name ss;
+	const int rt = MyCaxaHasBridgeSelectionHandles()
+		? MyCaxaAcquireUserSelection(_T("\n选择要标注OBB边界的实体: "), ss)
+		: PromptUserSelection(_T("\n选择要标注OBB边界的实体: "), ss);
+
+	if (rt != RTNORM)
+	{
+		MyCaxaCmdMsg(_T("\n未选择对象。"));
+		return;
+	}
+
+	long length = 0;
+	crxedSSLength(ss, &length);
+
+	int processedCount = 0;
+	int successCount = 0;
+
+	for (long i = 0; i < length; ++i)
+	{
+		crx_name ent;
+		crxedSSName(ss, i, ent);
+
+		CRxDbObjectId objId;
+		if (crxdbGetObjectId(objId, ent) != CDraft::eOk)
+			continue;
+
+		CRxDbEntity* pEnt = nullptr;
+		if (crxdbOpenCRxDbEntity(pEnt, objId, CRxDb::kForRead) != CDraft::eOk)
+			continue;
+
+		++processedCount;
+
+		const std::vector<LineSeg2d> segs = ExtractLinesFromEntity(pEnt);
+		pEnt->close();
+
+		if (segs.empty())
+			continue;
+
+		std::vector<Pt2d> points;
+		for (size_t j = 0; j < segs.size(); ++j)
+		{
+			Pt2d p0 = { segs[j].x0, segs[j].y0 };
+			Pt2d p1 = { segs[j].x1, segs[j].y1 };
+			points.push_back(p0);
+			points.push_back(p1);
+		}
+
+		OrientedBBox obb;
+		if (GetOrientedBoundingBoxApprox(points, obb))
+		{
+			DrawEntityObbWithDimensions(obb, layerId, processedCount);
+			++successCount;
+		}
+	}
+
+	crxedSSFree(ss);
+
+	MyCaxaCmdMsg(
+		_T("\n实体OBB标注完成：共处理 %d 个实体，成功标注 %d 个（已在图层 [%s]）。"),
+		processedCount,
+		successCount,
+		kEntityObbLayerName);
+}

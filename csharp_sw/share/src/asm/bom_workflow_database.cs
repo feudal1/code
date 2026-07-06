@@ -116,6 +116,21 @@ namespace tools
         public string PaintStatus { get; set; } = "";
         public string PaintColor { get; set; } = "";
         public string ProductionStatus { get; set; } = BomProductionStatus.DefaultStatus;
+        public string PartPath { get; set; } = "";
+        public int ChildCount { get; set; }
+        public List<BomWorkflowItemChildRecord> Children { get; set; } = new();
+    }
+
+    public sealed class BomWorkflowItemChildRecord
+    {
+        public string ParentPartName { get; set; } = "";
+        public int RowIndex { get; set; }
+        public string PartName { get; set; } = "";
+        public int Quantity { get; set; } = 1;
+        public string Dimension { get; set; } = "";
+        public string CategoryGroup { get; set; } = "";
+        public string PaintStatus { get; set; } = "";
+        public string PaintColor { get; set; } = "";
     }
 
     /// <summary>
@@ -176,6 +191,20 @@ namespace tools
                 );
                 CREATE INDEX IF NOT EXISTS idx_bei_export_id ON bom_export_items(export_id);
                 CREATE INDEX IF NOT EXISTS idx_bei_category ON bom_export_items(category_group);
+                CREATE TABLE IF NOT EXISTS bom_export_item_children (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    export_id INTEGER NOT NULL,
+                    parent_part_name TEXT NOT NULL,
+                    row_index INTEGER NOT NULL DEFAULT 0,
+                    part_name TEXT NOT NULL,
+                    quantity INTEGER NOT NULL DEFAULT 1,
+                    dimension TEXT,
+                    category_group TEXT NOT NULL DEFAULT '',
+                    paint_status TEXT,
+                    paint_color TEXT,
+                    FOREIGN KEY(export_id) REFERENCES bom_exports(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_beic_export_parent ON bom_export_item_children(export_id, parent_part_name);
                 CREATE TABLE IF NOT EXISTS bom_export_item_status_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     export_id INTEGER NOT NULL,
@@ -274,9 +303,11 @@ namespace tools
             }
 
             var preserved = LoadProductionStatuses(connection, tx, exportId);
+            DeleteItemChildren(connection, tx, exportId);
             DeleteItems(connection, tx, exportId);
 
             int rowIndex = 0;
+            int childRows = 0;
             foreach (BomWorkflowItemRecord item in items ?? Array.Empty<BomWorkflowItemRecord>())
             {
                 if (string.IsNullOrWhiteSpace(item.PartName))
@@ -291,11 +322,19 @@ namespace tools
                     : BomProductionStatus.Coerce(cat, item.ProductionStatus);
 
                 InsertItem(connection, tx, exportId, rowIndex, item, status);
+                if (item.Children != null && item.Children.Count > 0)
+                {
+                    childRows += InsertItemChildren(connection, tx, exportId, item.PartName, item.Children);
+                }
+
                 rowIndex++;
             }
 
             tx.Commit();
-            Console.WriteLine($"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 → {excel}");
+            Console.WriteLine(
+                childRows > 0
+                    ? $"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 + {childRows} 子件 → {excel}"
+                    : $"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 → {excel}");
             return exportId;
         }
 
@@ -613,6 +652,16 @@ namespace tools
             return map;
         }
 
+        private static void DeleteItemChildren(SQLiteConnection connection, SQLiteTransaction tx, long exportId)
+        {
+            using var cmd = new SQLiteCommand(
+                "DELETE FROM bom_export_item_children WHERE export_id = @export_id",
+                connection,
+                tx);
+            cmd.Parameters.AddWithValue("@export_id", exportId);
+            cmd.ExecuteNonQuery();
+        }
+
         private static void DeleteItems(SQLiteConnection connection, SQLiteTransaction tx, long exportId)
         {
             using var cmd = new SQLiteCommand(
@@ -649,6 +698,47 @@ namespace tools
             cmd.Parameters.AddWithValue("@paint_color", item.PaintColor ?? "");
             cmd.Parameters.AddWithValue("@production_status", productionStatus);
             cmd.ExecuteNonQuery();
+        }
+
+        private static int InsertItemChildren(
+            SQLiteConnection connection,
+            SQLiteTransaction tx,
+            long exportId,
+            string parentPartName,
+            IReadOnlyList<BomWorkflowItemChildRecord> children)
+        {
+            int inserted = 0;
+            int rowIndex = 0;
+            foreach (BomWorkflowItemChildRecord child in children)
+            {
+                if (string.IsNullOrWhiteSpace(child.PartName))
+                {
+                    continue;
+                }
+
+                using var cmd = new SQLiteCommand(@"
+                    INSERT INTO bom_export_item_children
+                        (export_id, parent_part_name, row_index, part_name, quantity, dimension, category_group, paint_status, paint_color)
+                    VALUES
+                        (@export_id, @parent_part_name, @row_index, @part_name, @quantity, @dimension, @category_group, @paint_status, @paint_color);",
+                    connection,
+                    tx);
+                cmd.Parameters.AddWithValue("@export_id", exportId);
+                cmd.Parameters.AddWithValue("@parent_part_name", parentPartName ?? "");
+                cmd.Parameters.AddWithValue("@row_index", rowIndex);
+                cmd.Parameters.AddWithValue("@part_name", child.PartName ?? "");
+                int qty = child.Quantity < 1 ? 1 : child.Quantity;
+                cmd.Parameters.AddWithValue("@quantity", qty);
+                cmd.Parameters.AddWithValue("@dimension", child.Dimension ?? "");
+                cmd.Parameters.AddWithValue("@category_group", child.CategoryGroup ?? "");
+                cmd.Parameters.AddWithValue("@paint_status", child.PaintStatus ?? "");
+                cmd.Parameters.AddWithValue("@paint_color", child.PaintColor ?? "");
+                cmd.ExecuteNonQuery();
+                rowIndex++;
+                inserted++;
+            }
+
+            return inserted;
         }
 
         private static BomWorkflowItemRecord ReadItem(SQLiteDataReader reader, bool hasLegacy)

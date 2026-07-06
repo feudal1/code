@@ -15,7 +15,7 @@ namespace tools
         public string PartName { get; set; } = "";
         /// <summary>页面「零件路径」列：工程图导出的 DWG 完整路径。</summary>
         public string FilePath { get; set; } = "";
-        /// <summary>零件 .sldprt 完整路径（缩略图与去重键）。</summary>
+        /// <summary>零件 .sldprt 完整路径。</summary>
         public string? PartPath { get; set; }
         public string? DrwPath { get; set; }
         public string Category { get; set; } = "";
@@ -43,6 +43,8 @@ namespace tools
         public bool IsPainted { get; set; }
         /// <summary>喷漆颜色（零件/喷漆装配体自定义属性「喷漆颜色」等）。</summary>
         public string PaintColor { get; set; } = "";
+        /// <summary>零件文件修改时间（用于批量 newdrw 缓存跳过）。</summary>
+        public string? PartModificationTime { get; set; }
     }
 
     /// <summary>
@@ -59,6 +61,8 @@ namespace tools
 
         private readonly string _connectionString;
         private readonly string _dbPath;
+
+        internal string ConnectionString => _connectionString;
 
         public PartDrawingDimensionDatabase(string? dbPath = null)
         {
@@ -355,6 +359,10 @@ namespace tools
                 connection,
                 "is_painted",
                 "ALTER TABLE part_drawing_dimensions ADD COLUMN is_painted INTEGER NOT NULL DEFAULT 0");
+            EnsureColumnExists(
+                connection,
+                "part_modification_time",
+                "ALTER TABLE part_drawing_dimensions ADD COLUMN part_modification_time TEXT");
 
             MigrateLegacyPartPaths(connection);
 
@@ -450,7 +458,11 @@ namespace tools
                 thickness_mm = excluded.thickness_mm,
                 is_stainless = excluded.is_stainless,
                 material_display = excluded.material_display,
-                thumbnail_png = excluded.thumbnail_png,
+                thumbnail_png = CASE
+                    WHEN excluded.thumbnail_png IS NOT NULL AND length(excluded.thumbnail_png) > 0
+                    THEN excluded.thumbnail_png
+                    ELSE part_drawing_dimensions.thumbnail_png
+                END,
                 quantity = excluded.quantity,
                 source = excluded.source,
                 created_at = excluded.created_at";
@@ -475,6 +487,13 @@ namespace tools
                 updateSet += @",
                 paint_color = excluded.paint_color,
                 is_painted = excluded.is_painted";
+            }
+            if (ColumnExists(connection, "part_modification_time"))
+            {
+                insertCols += ", part_modification_time";
+                insertVals += ", @part_modification_time";
+                updateSet += @",
+                part_modification_time = excluded.part_modification_time";
             }
 
             string sql = $@"
@@ -520,6 +539,10 @@ namespace tools
             {
                 cmd.Parameters.AddWithValue("@paint_color", (object?)record.PaintColor ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("@is_painted", record.IsPainted ? 1 : 0);
+            }
+            if (ColumnExists(connection, "part_modification_time"))
+            {
+                cmd.Parameters.AddWithValue("@part_modification_time", (object?)record.PartModificationTime ?? DBNull.Value);
             }
             cmd.Parameters.AddWithValue("@source", record.Source ?? "");
             cmd.Parameters.AddWithValue("@created_at", string.IsNullOrWhiteSpace(record.CreatedAt)
@@ -652,6 +675,20 @@ namespace tools
                 }
             }
 
+            string? partModificationTime = null;
+            try
+            {
+                int modTimeOrd = reader.GetOrdinal("part_modification_time");
+                if (!reader.IsDBNull(modTimeOrd))
+                {
+                    partModificationTime = reader.GetString(modTimeOrd);
+                }
+            }
+            catch
+            {
+                // 旧查询未带 part_modification_time
+            }
+
             return new PartDrawingDimensionRecord
             {
                 Id = reader.GetInt64(reader.GetOrdinal("id")),
@@ -678,6 +715,7 @@ namespace tools
                 HasThumbnail = hasThumbnail,
                 IsPainted = isPainted,
                 PaintColor = paintColor,
+                PartModificationTime = partModificationTime,
             };
         }
 
@@ -857,71 +895,375 @@ namespace tools
             return cmd.ExecuteNonQuery() > 0;
         }
 
-        /// <summary>按零件 .sldprt 路径取最近一条非空缩略图（new_drw 等复用，避免重复 SaveBMP）。</summary>
-        public byte[]? TryGetLatestThumbnailByFilePath(string filePath)
+        private static string NormalizePartFilePath(string? filePath)
         {
             string normalized = (filePath ?? "").Trim();
             if (string.IsNullOrWhiteSpace(normalized))
             {
-                return null;
+                return string.Empty;
             }
 
             try
             {
-                normalized = Path.GetFullPath(normalized);
+                return Path.GetFullPath(normalized);
             }
             catch
             {
-                // 保留原路径
+                return normalized;
+            }
+        }
+
+        /// <summary>优先用 .sldprt 文件名（stem），避免 SW 配置名与 BOM/磁盘名不一致。</summary>
+        private static string NormalizePartName(string? partName, string? partPathFallback = null)
+        {
+            string path = NormalizePartFilePath(partPathFallback);
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                string stem = Path.GetFileNameWithoutExtension(path).Trim();
+                if (!string.IsNullOrWhiteSpace(stem))
+                {
+                    return stem;
+                }
+            }
+
+            return (partName ?? "").Trim();
+        }
+
+        private static string ToSqlLikeFileSuffix(string partName)
+        {
+            string escaped = (partName ?? "")
+                .Replace("\\", "\\\\")
+                .Replace("%", "\\%")
+                .Replace("_", "\\_");
+            return "%" + escaped + ".sldprt";
+        }
+
+        private static void BindThumbnailLookupParameters(
+            SQLiteCommand cmd,
+            string partName,
+            string? partPath = null)
+        {
+            string normalizedPath = NormalizePartFilePath(partPath);
+            cmd.Parameters.AddWithValue("@part_name", partName);
+            cmd.Parameters.AddWithValue("@part_path", normalizedPath);
+            cmd.Parameters.AddWithValue("@file_suffix", ToSqlLikeFileSuffix(partName));
+        }
+
+        private const string ThumbnailLookupMatchSql = @"
+                  (
+                    part_name = @part_name COLLATE NOCASE
+                    OR (@part_path != '' AND (file_path = @part_path OR part_path = @part_path))
+                    OR lower(file_path) LIKE lower(@file_suffix) ESCAPE '\'
+                    OR (part_path IS NOT NULL AND lower(part_path) LIKE lower(@file_suffix) ESCAPE '\')
+                  )";
+
+        /// <summary>按零件名是否已有非空缩略图（不加载 BLOB）。优先查统一缩略图库。可选 <paramref name="partPath"/> 按磁盘路径匹配。</summary>
+        public bool HasThumbnailByPartName(string partName, string? partPath = null)
+        {
+            string normalized = NormalizePartName(partName, partPath);
+            if (string.IsNullOrWhiteSpace(normalized))
+            {
+                return false;
+            }
+
+            // 优先查统一缩略图库
+            try
+            {
+                if (PartThumbnailStore.Shared.HasThumbnail(normalized, partPath))
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"HasThumbnailByPartName: 统一库查询失败 {ex.Message}");
             }
 
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             EnsureSchema(connection);
-            bool hasPartPathCol = ColumnExists(connection, "part_path");
-
-            string whereClause = hasPartPathCol
-                ? "(part_path = @file_path OR file_path = @file_path)"
-                : "file_path = @file_path";
-
             using var cmd = new SQLiteCommand($@"
-                SELECT thumbnail_png
+                SELECT 1
                 FROM part_drawing_dimensions
-                WHERE {whereClause}
+                WHERE {ThumbnailLookupMatchSql}
                   AND thumbnail_png IS NOT NULL
-                ORDER BY created_at DESC, id DESC
+                  AND length(thumbnail_png) > 0
                 LIMIT 1", connection);
-            cmd.Parameters.AddWithValue("@file_path", normalized);
+            BindThumbnailLookupParameters(cmd, normalized, partPath);
             object? value = cmd.ExecuteScalar();
-            if (value == null || value == DBNull.Value)
-            {
-                return null;
-            }
-
-            byte[] bytes = (byte[])value;
-            return bytes.Length > 0 ? bytes : null;
+            return value != null && value != DBNull.Value;
         }
 
-        /// <summary>按零件名取最近一条非空缩略图（路径未命中时的回退）。</summary>
-        public byte[]? TryGetLatestThumbnailByPartName(string partName)
+        /// <summary>兼容旧调用：从路径取文件名作为零件名再查。</summary>
+        public bool HasThumbnailByFilePath(string filePath)
         {
-            string normalized = (partName ?? "").Trim();
+            return HasThumbnailByPartName(NormalizePartName(null, filePath), filePath);
+        }
+
+        /// <summary>仅查本地出图尺寸库是否有缩略图（不查统一缩略图库）。</summary>
+        public bool HasThumbnailInLocalDb(string partName, string? partPath = null)
+        {
+            string normalized = NormalizePartName(partName, partPath);
+            if (string.IsNullOrWhiteSpace(normalized))
+            {
+                return false;
+            }
+
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            EnsureSchema(connection);
+            using var cmd = new SQLiteCommand($@"
+                SELECT 1
+                FROM part_drawing_dimensions
+                WHERE {ThumbnailLookupMatchSql}
+                  AND thumbnail_png IS NOT NULL
+                  AND length(thumbnail_png) > 0
+                LIMIT 1", connection);
+            BindThumbnailLookupParameters(cmd, normalized, partPath);
+            object? value = cmd.ExecuteScalar();
+            return value != null && value != DBNull.Value;
+        }
+
+        /// <summary>将 <c>part_name</c> 纠正为 .sldprt 文件名（配置名残留时）。</summary>
+        public int FixMisalignedPartNameFromPath(string partPath, string? canonicalPartName = null)
+        {
+            string normalizedPath = NormalizePartFilePath(partPath);
+            string canonical = NormalizePartName(canonicalPartName, normalizedPath);
+            if (string.IsNullOrWhiteSpace(normalizedPath) || string.IsNullOrWhiteSpace(canonical))
+            {
+                return 0;
+            }
+
+            TryAutoBackupBeforeWrite();
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            EnsureSchema(connection);
+            using var cmd = new SQLiteCommand(@"
+                UPDATE part_drawing_dimensions
+                SET part_name = @part_name
+                WHERE (file_path = @part_path OR part_path = @part_path)
+                  AND part_name != @part_name COLLATE NOCASE", connection);
+            cmd.Parameters.AddWithValue("@part_name", canonical);
+            cmd.Parameters.AddWithValue("@part_path", normalizedPath);
+            return cmd.ExecuteNonQuery();
+        }
+
+        /// <summary>将已有缩略图复制到同名但 <c>thumbnail_png</c> 为空的行。</summary>
+        public int PropagateThumbnailToMissingRowsByPartName(string partName, string? partPath = null)
+        {
+            string normalized = NormalizePartName(partName, partPath);
+            if (string.IsNullOrWhiteSpace(normalized))
+            {
+                return 0;
+            }
+
+            byte[]? png = TryGetLatestThumbnailByPartName(normalized, partPath);
+            if (png == null || png.Length == 0)
+            {
+                return 0;
+            }
+
+            TryAutoBackupBeforeWrite();
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            EnsureSchema(connection);
+            using var cmd = new SQLiteCommand($@"
+                UPDATE part_drawing_dimensions
+                SET thumbnail_png = @thumbnail_png
+                WHERE {ThumbnailLookupMatchSql}
+                  AND (thumbnail_png IS NULL OR length(thumbnail_png) = 0)", connection);
+            cmd.Parameters.Add("@thumbnail_png", System.Data.DbType.Binary).Value = png;
+            BindThumbnailLookupParameters(cmd, normalized, partPath);
+            return cmd.ExecuteNonQuery();
+        }
+
+        /// <summary>
+        /// 仅在尚无缩略图时写入：按零件名匹配已有行并只更新 <c>thumbnail_png</c>；无行则插入最小记录。
+        /// </summary>
+        public bool TryWriteMissingThumbnail(
+            string partPath,
+            string partName,
+            string category,
+            byte[] thumbnailPng,
+            string? assemblyPath,
+            string source)
+        {
+            if (thumbnailPng == null || thumbnailPng.Length == 0)
+            {
+                return false;
+            }
+
+            string normalizedPartPath = NormalizePartFilePath(partPath);
+            string normalizedPartName = NormalizePartName(partName, normalizedPartPath);
+            if (string.IsNullOrWhiteSpace(normalizedPartName))
+            {
+                return false;
+            }
+
+            if (HasThumbnailByPartName(normalizedPartName, normalizedPartPath))
+            {
+                FixMisalignedPartNameFromPath(normalizedPartPath, normalizedPartName);
+                return false;
+            }
+
+            TryAutoBackupBeforeWrite();
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            EnsureSchema(connection);
+            bool hasPartPathCol = ColumnExists(connection, "part_path");
+            bool hasAssemblyPathCol = ColumnExists(connection, "assembly_path");
+
+            long existingId = 0;
+            using (var findCmd = new SQLiteCommand($@"
+                SELECT id
+                FROM part_drawing_dimensions
+                WHERE {ThumbnailLookupMatchSql}
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1", connection))
+            {
+                BindThumbnailLookupParameters(findCmd, normalizedPartName, normalizedPartPath);
+                object? idVal = findCmd.ExecuteScalar();
+                if (idVal != null && idVal != DBNull.Value)
+                {
+                    existingId = Convert.ToInt64(idVal);
+                }
+            }
+
+            if (existingId > 0)
+            {
+                using var updateCmd = new SQLiteCommand(@"
+                    UPDATE part_drawing_dimensions
+                    SET thumbnail_png = @thumbnail_png,
+                        part_name = @part_name
+                    WHERE id = @id
+                      AND (thumbnail_png IS NULL OR length(thumbnail_png) = 0)", connection);
+                updateCmd.Parameters.Add("@thumbnail_png", System.Data.DbType.Binary).Value = thumbnailPng;
+                updateCmd.Parameters.AddWithValue("@part_name", normalizedPartName);
+                updateCmd.Parameters.AddWithValue("@id", existingId);
+                bool updateOk = updateCmd.ExecuteNonQuery() > 0;
+                if (updateOk)
+                {
+                    TrySyncThumbnailToUnifiedStore(normalizedPartName, normalizedPartPath, thumbnailPng, source);
+                }
+                return updateOk;
+            }
+
+            string insertCols = "part_name, file_path, category, thumbnail_png, quantity, source, created_at";
+            string insertVals = "@part_name, @file_path, @category, @thumbnail_png, @quantity, @source, @created_at";
+            if (hasPartPathCol)
+            {
+                insertCols += ", part_path";
+                insertVals += ", @part_path";
+            }
+
+            if (hasAssemblyPathCol)
+            {
+                insertCols += ", assembly_path";
+                insertVals += ", @assembly_path";
+            }
+
+            string insertFilePath = string.IsNullOrWhiteSpace(normalizedPartPath)
+                ? normalizedPartName
+                : normalizedPartPath;
+
+            using var insertCmd = new SQLiteCommand($@"
+                INSERT INTO part_drawing_dimensions ({insertCols})
+                VALUES ({insertVals})", connection);
+            insertCmd.Parameters.AddWithValue("@part_name", normalizedPartName);
+            insertCmd.Parameters.AddWithValue("@file_path", insertFilePath);
+            insertCmd.Parameters.AddWithValue("@category", category ?? "");
+            insertCmd.Parameters.Add("@thumbnail_png", System.Data.DbType.Binary).Value = thumbnailPng;
+            insertCmd.Parameters.AddWithValue("@quantity", 1);
+            insertCmd.Parameters.AddWithValue("@source", source ?? "");
+            insertCmd.Parameters.AddWithValue("@created_at", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            if (hasPartPathCol && !string.IsNullOrWhiteSpace(normalizedPartPath))
+            {
+                insertCmd.Parameters.AddWithValue("@part_path", normalizedPartPath);
+            }
+
+            if (hasAssemblyPathCol)
+            {
+                string? asm = (assemblyPath ?? "").Trim();
+                if (!string.IsNullOrWhiteSpace(asm))
+                {
+                    try
+                    {
+                        asm = Path.GetFullPath(asm);
+                    }
+                    catch
+                    {
+                        // 保留原路径
+                    }
+                }
+
+                insertCmd.Parameters.AddWithValue(
+                    "@assembly_path",
+                    string.IsNullOrWhiteSpace(asm) ? (object)DBNull.Value : asm);
+            }
+
+            bool insertOk = insertCmd.ExecuteNonQuery() > 0;
+            if (insertOk)
+            {
+                TrySyncThumbnailToUnifiedStore(normalizedPartName, normalizedPartPath, thumbnailPng, source);
+            }
+            return insertOk;
+        }
+
+        /// <summary>将缩略图同步到统一缩略图库（静默失败）。</summary>
+        private static void TrySyncThumbnailToUnifiedStore(string partName, string? partPath, byte[] pngBytes, string? source, long? fileSize = null)
+        {
+            try
+            {
+                PartThumbnailStore.Shared.UpsertThumbnail(partName, partPath, pngBytes, source, fileSize);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TrySyncThumbnailToUnifiedStore: {ex.Message}");
+            }
+        }
+
+        /// <summary>兼容旧调用：从路径取文件名作为零件名再查。</summary>
+        public byte[]? TryGetLatestThumbnailByFilePath(string filePath)
+        {
+            return TryGetLatestThumbnailByPartName(NormalizePartName(null, filePath), filePath);
+        }
+
+        /// <summary>按零件名取最近一条非空缩略图（new_drw 等复用，避免重复 SaveBMP）。优先查统一缩略图库。可选 <paramref name="partPath"/> 按磁盘路径匹配。</summary>
+        public byte[]? TryGetLatestThumbnailByPartName(string partName, string? partPath = null, long? fileSize = null)
+        {
+            string normalized = NormalizePartName(partName, partPath);
             if (string.IsNullOrWhiteSpace(normalized))
             {
                 return null;
             }
 
+            // 优先从统一缩略图库查找
+            try
+            {
+                byte[]? unified = PartThumbnailStore.Shared.TryGetThumbnail(normalized, partPath, fileSize);
+                if (unified != null && unified.Length > 0)
+                {
+                    return unified;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetLatestThumbnailByPartName: 统一库查询失败 {ex.Message}");
+            }
+
+            // 回退到本地库
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             EnsureSchema(connection);
-            using var cmd = new SQLiteCommand(@"
+            using var cmd = new SQLiteCommand($@"
                 SELECT thumbnail_png
                 FROM part_drawing_dimensions
-                WHERE part_name = @part_name
+                WHERE {ThumbnailLookupMatchSql}
                   AND thumbnail_png IS NOT NULL
+                  AND length(thumbnail_png) > 0
                 ORDER BY created_at DESC, id DESC
                 LIMIT 1", connection);
-            cmd.Parameters.AddWithValue("@part_name", normalized);
+            BindThumbnailLookupParameters(cmd, normalized, partPath);
             object? value = cmd.ExecuteScalar();
             if (value == null || value == DBNull.Value)
             {
@@ -929,7 +1271,34 @@ namespace tools
             }
 
             byte[] bytes = (byte[])value;
-            return bytes.Length > 0 ? bytes : null;
+            if (bytes.Length <= 0)
+            {
+                return null;
+            }
+
+            // 同步到统一库
+            try
+            {
+                long? syncFileSize = null;
+                if (!string.IsNullOrWhiteSpace(partPath) && File.Exists(partPath))
+                {
+                    try
+                    {
+                        syncFileSize = new FileInfo(partPath).Length;
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+                }
+                PartThumbnailStore.Shared.UpsertThumbnail(normalized, partPath, bytes, "part_drawing_dimensions", syncFileSize);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetLatestThumbnailByPartName: 同步统一库失败 {ex.Message}");
+            }
+
+            return bytes;
         }
 
         /// <summary>按记录 id 读取缩略图 PNG BLOB。</summary>
@@ -1045,6 +1414,8 @@ namespace tools
         private static PartDrawingDimensionDatabase? _db;
 
         private static PartDrawingDimensionDatabase Db => _db ??= new PartDrawingDimensionDatabase();
+
+        private static string DbConnectionString => Db.ConnectionString;
 
         private static bool ShouldRecordPartPath(string filePath)
         {
@@ -1219,7 +1590,8 @@ namespace tools
             asm2bom.BomPartCategoryResolution resolution,
             string? drwPath,
             string source,
-            string? assemblyPath = null)
+            string? assemblyPath = null,
+            bool forceRegenerate = false)
         {
             if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
             {
@@ -1262,11 +1634,30 @@ namespace tools
                     normalizedDrwPath,
                     resolvedAssemblyPath);
 
-                byte[]? thumbnailPng = Db.TryGetLatestThumbnailByFilePath(filePath);
+                // 获取零件文件大小，用于缩略图缓存优化
+                long? fileSize = null;
+                string? partModificationTime = null;
+                try
+                {
+                    if (File.Exists(filePath))
+                    {
+                        var fileInfo = new FileInfo(filePath);
+                        fileSize = fileInfo.Length;
+                        partModificationTime = fileInfo.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"获取零件文件信息失败: {ex.Message}");
+                }
+
+                // 出图（new_drw / new_drw_cnc）时生成；刷新模型时由 EnsureMissingThumbnails 批量补缺失缩略图。
+                byte[]? thumbnailPng = PartThumbnailStore.Shared.TryGetThumbnail(partName, filePath, fileSize);
                 string thumbnailSource = thumbnailPng != null ? "沿用已有" : "无";
                 bool allowRegenerateThumbnail =
-                    string.Equals(source, "new_drw", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(source, "new_drw_cnc", StringComparison.OrdinalIgnoreCase);
+                    IsSheetMetalCategory(resolution.Category)
+                    && (string.Equals(source, "new_drw", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(source, "new_drw_cnc", StringComparison.OrdinalIgnoreCase));
                 if (thumbnailPng == null
                     && allowRegenerateThumbnail
                     && swApp != null
@@ -1276,6 +1667,8 @@ namespace tools
                 {
                     thumbnailPng = pngBytes;
                     thumbnailSource = "新生成";
+                    // 存储到统一缩略图库，带上文件大小
+                    PartThumbnailStore.Shared.UpsertThumbnail(partName, filePath, pngBytes, source, fileSize);
                 }
 
                 double? thicknessMm = resolution.SheetMetalThicknessMm > 0
@@ -1287,6 +1680,16 @@ namespace tools
                     partDoc,
                     resolvedAssemblyPath);
 
+                string specDimension = resolution.DimensionDisplay ?? "";
+                if (string.Equals(source, "new_drw_cnc", StringComparison.OrdinalIgnoreCase) && partDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
+                {
+                    string bodyBox = asm2bom.FormatPartSolidBodiesUnionBoxDisplay((PartDoc)partDoc);
+                    if (!string.IsNullOrWhiteSpace(bodyBox))
+                    {
+                        specDimension = string.IsNullOrWhiteSpace(specDimension) ? bodyBox : $"{specDimension} {bodyBox}";
+                    }
+                }
+
                 var row = new PartDrawingDimensionRecord
                 {
                     PartName = partName,
@@ -1294,7 +1697,7 @@ namespace tools
                     PartPath = filePath,
                     DrwPath = normalizedDrwPath,
                     Category = resolution.Category ?? "",
-                    SpecDimension = resolution.DimensionDisplay ?? "",
+                    SpecDimension = specDimension,
                     UnfoldedDimension = resolution.UnfoldedDimensionDisplay ?? "",
                     SurfaceArea = surfaceArea,
                     ThicknessMm = thicknessMm,
@@ -1307,6 +1710,7 @@ namespace tools
                     PaintColor = paintInfo.PaintColor ?? "",
                     Source = source ?? "",
                     CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                    PartModificationTime = partModificationTime,
                 };
 
                 long id = Db.Upsert(row);
@@ -1327,15 +1731,281 @@ namespace tools
             string? drwPath,
             string source,
             bool allowMaterialPropertyWrite = false,
-            string? assemblyPath = null)
+            string? assemblyPath = null,
+            bool forceRegenerate = false)
         {
             var resolution = asm2bom.ComputeBomStylePartCategory(
                 partDoc,
                 null,
                 allowMaterialPropertyWrite,
                 Path.GetFileNameWithoutExtension(partDoc.GetPathName() ?? ""));
-            Record(swApp, partDoc, resolution, drwPath, source, assemblyPath);
+            Record(swApp, partDoc, resolution, drwPath, source, assemblyPath, forceRegenerate);
             return resolution;
+        }
+
+        /// <summary>
+        /// 检查零件自上次 newdrw 后是否已修改（用于批量导出缓存跳过）。
+        /// 返回 true 表示零件已修改或无记录，需要重新生成工程图。
+        /// </summary>
+        public static bool IsPartModifiedSinceLastNewDrw(string partPath, string? assemblyPath = null)
+        {
+            if (string.IsNullOrWhiteSpace(partPath) || !File.Exists(partPath))
+            {
+                return true; // 文件不存在，需要生成
+            }
+
+            try
+            {
+                string normalizedPath = Path.GetFullPath(partPath);
+                var fileInfo = new FileInfo(normalizedPath);
+                string currentModTime = fileInfo.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss");
+
+                using var connection = new SQLiteConnection(DbConnectionString);
+                connection.Open();
+                EnsureSchema(connection);
+
+                string sql = @"
+                    SELECT part_modification_time
+                    FROM part_drawing_dimensions
+                    WHERE part_path = @part_path";
+                
+                if (!string.IsNullOrWhiteSpace(assemblyPath))
+                {
+                    sql += " AND assembly_path = @assembly_path";
+                }
+
+                sql += " ORDER BY id DESC LIMIT 1";
+
+                using var cmd = new SQLiteCommand(sql, connection);
+                cmd.Parameters.AddWithValue("@part_path", normalizedPath);
+                if (!string.IsNullOrWhiteSpace(assemblyPath))
+                {
+                    cmd.Parameters.AddWithValue("@assembly_path", Path.GetFullPath(assemblyPath));
+                }
+
+                object? result = cmd.ExecuteScalar();
+                if (result == null || result == DBNull.Value)
+                {
+                    return true; // 无记录，需要生成
+                }
+
+                string lastModTime = result.ToString() ?? "";
+                return !string.Equals(currentModTime, lastModTime, StringComparison.Ordinal);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"IsPartModifiedSinceLastNewDrw 检查失败: {ex.Message}");
+                return true; // 出错时保守处理，需要生成
+            }
+        }
+
+        /// <summary>
+        /// 获取零件的工程图路径（考虑装配体上下文）。
+        /// 装配体上下文时，工程图应生成在装配体文件夹而非零件文件夹。
+        /// </summary>
+        public static string? ResolveDrawingPathWithContext(
+            string partPath,
+            string? assemblyPath = null)
+        {
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                return null;
+            }
+
+            string partDir = Path.GetDirectoryName(partPath) ?? "";
+            string partName = Path.GetFileNameWithoutExtension(partPath);
+
+            // 如果有装配体上下文，工程图生成在装配体文件夹
+            if (!string.IsNullOrWhiteSpace(assemblyPath) && File.Exists(assemblyPath))
+            {
+                string assemblyDir = Path.GetDirectoryName(assemblyPath) ?? "";
+                return Path.Combine(assemblyDir, partName + ".slddrw");
+            }
+
+            // 否则生成在零件文件夹
+            return Path.Combine(partDir, partName + ".slddrw");
+        }
+
+        private static bool IsSheetMetalCategory(string? category)
+        {
+            string cat = (category ?? "").Trim();
+            return string.Equals(cat, "钣金件", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(cat, "钣金件展开错误", StringComparison.OrdinalIgnoreCase)
+                || cat.StartsWith("钣金件", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string ResolvePartNameForThumbnail(string? partName, string partPath)
+        {
+            string fileStem = Path.GetFileNameWithoutExtension(partPath).Trim();
+            if (!string.IsNullOrWhiteSpace(fileStem))
+            {
+                return fileStem;
+            }
+
+            return (partName ?? "").Trim();
+        }
+
+        /// <summary>
+        /// 刷新模型：库中尚无缩略图的零件与喷漆装配体生成并写入。
+        /// 除 BOM 扁平表外，亦扫描装配树内子装配体零件与喷漆 / 外购子装配体。
+        /// </summary>
+        /// <returns>新写入缩略图的文件数。</returns>
+        public static int EnsureMissingThumbnails(
+            SldWorks? swApp,
+            IEnumerable<(string PartPath, string PartName, string Category)>? parts,
+            string? assemblyPath,
+            ModelDoc2? assemblyModel = null)
+        {
+            if (swApp == null)
+            {
+                return 0;
+            }
+
+            var mergedParts = new List<(string PartPath, string PartName, string Category)>();
+            if (parts != null)
+            {
+                mergedParts.AddRange(parts);
+            }
+
+            if (assemblyModel != null)
+            {
+                mergedParts.AddRange(asm2bom.CollectAllPartThumbnailCandidatesFromAssembly(assemblyModel));
+            }
+
+            if (mergedParts.Count == 0)
+            {
+                return 0;
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int generated = 0;
+            int propagated = 0;
+            int alreadyHad = 0;
+            int skipped = 0;
+            int failed = 0;
+
+            foreach ((string PartPath, string PartName, string Category) part in mergedParts)
+            {
+                string path = (part.PartPath ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    skipped++;
+                    continue;
+                }
+
+                bool isPart = path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+                bool isAsm = path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+                if (!isPart && !isAsm)
+                {
+                    skipped++;
+                    continue;
+                }
+
+                string fullPath;
+                try
+                {
+                    fullPath = Path.GetFullPath(path);
+                }
+                catch
+                {
+                    fullPath = path;
+                }
+
+                if (!seen.Add(fullPath))
+                {
+                    continue;
+                }
+
+                string partName = ResolvePartNameForThumbnail(part.PartName, fullPath);
+                if (string.IsNullOrWhiteSpace(partName))
+                {
+                    skipped++;
+                    continue;
+                }
+
+                if (!File.Exists(fullPath))
+                {
+                    failed++;
+                    continue;
+                }
+
+                if (Db.HasThumbnailByPartName(partName, fullPath))
+                {
+                    Db.FixMisalignedPartNameFromPath(fullPath, partName);
+
+                    // 本地库没有但统一库有时，回填到本地库
+                    if (!Db.HasThumbnailInLocalDb(partName, fullPath))
+                    {
+                        try
+                        {
+                            byte[]? unifiedThumb = PartThumbnailStore.Shared.TryGetThumbnail(partName, fullPath);
+                            if (unifiedThumb != null && unifiedThumb.Length > 0)
+                            {
+                                Db.TryWriteMissingThumbnail(fullPath, partName, part.Category ?? "", unifiedThumb, assemblyPath, "unified_thumbnail_store");
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"EnsureMissingThumbnails: 回填统一库缩略图失败 {ex.Message}");
+                        }
+                    }
+
+                    int filled = Db.PropagateThumbnailToMissingRowsByPartName(partName, fullPath);
+                    if (filled > 0)
+                    {
+                        propagated += filled;
+                    }
+
+                    alreadyHad++;
+                    continue;
+                }
+
+                try
+                {
+                    if (!asm2bom.TryExportPartThumbnailPngBytes(swApp, fullPath, out byte[]? pngBytes)
+                        || pngBytes == null
+                        || pngBytes.Length == 0)
+                    {
+                        failed++;
+                        Console.WriteLine($"[part_drawing_dimensions] 刷新模型：缩略图生成失败 {partName} ({fullPath})");
+                        continue;
+                    }
+                    if (Db.TryWriteMissingThumbnail(
+                            fullPath,
+                            partName,
+                            part.Category ?? "",
+                            pngBytes,
+                            assemblyPath,
+                            "refresh_model"))
+                    {
+                        generated++;
+                        Db.FixMisalignedPartNameFromPath(fullPath, partName);
+                        int filled = Db.PropagateThumbnailToMissingRowsByPartName(partName, fullPath);
+                        if (filled > 0)
+                        {
+                            propagated += filled;
+                        }
+
+                        Console.WriteLine(
+                            $"[part_drawing_dimensions] 刷新模型：缩略图已写入 {partName} ({pngBytes.Length}B)");
+                    }
+                    else
+                    {
+                        alreadyHad++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    Debug.WriteLine($"EnsureMissingThumbnails: {fullPath}: {ex.Message}");
+                    Console.WriteLine($"[part_drawing_dimensions] 刷新模型：缩略图异常 {fullPath}: {ex.Message}");
+                }
+            }
+
+            Console.WriteLine(
+                $"[part_drawing_dimensions] 刷新模型补缺失缩略图：扫描 {mergedParts.Count} 候选，新生成 {generated}，同名补全 {propagated}，已有跳过 {alreadyHad}，条件跳过 {skipped}，失败 {failed}");
+
+            return generated + propagated;
         }
     }
 }

@@ -1000,6 +1000,216 @@ namespace tools
                 nonSheetMinDim);
         }
 
+        /// <summary>零件 solid body 数量（含隐藏）。</summary>
+        public static int CountSolidBodies(ModelDoc2 partDoc)
+        {
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return 0;
+            }
+
+            try
+            {
+                object[]? bodiesObj = ((PartDoc)partDoc).GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                return bodiesObj?.Length ?? 0;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"CountSolidBodies: {ex.Message}");
+                return 0;
+            }
+        }
+
+        /// <summary>单实体零件时返回该实体名；多实体或无实体时返回 null。</summary>
+        public static string? TryGetSingleSolidBodyName(ModelDoc2 partDoc)
+        {
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return null;
+            }
+
+            try
+            {
+                object[]? bodiesObj = ((PartDoc)partDoc).GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                if (bodiesObj == null || bodiesObj.Length != 1 || bodiesObj[0] is not Body2 body)
+                {
+                    return null;
+                }
+
+                string name = body.Name?.Trim() ?? "";
+                return string.IsNullOrEmpty(name) ? null : name;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetSingleSolidBodyName: {ex.Message}");
+                return null;
+            }
+        }
+
+        private static Body2? FindSolidBodyByName(PartDoc part, string bodyName)
+        {
+            if (part == null || string.IsNullOrWhiteSpace(bodyName))
+            {
+                return null;
+            }
+
+            string target = bodyName.Trim();
+            try
+            {
+                object[]? bodiesObj = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                if (bodiesObj == null)
+                {
+                    return null;
+                }
+
+                foreach (object bodyObj in bodiesObj)
+                {
+                    if (bodyObj is not Body2 body)
+                    {
+                        continue;
+                    }
+
+                    string bn = body.Name?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(bn))
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(bn, target, StringComparison.OrdinalIgnoreCase)
+                        || BodyNameMatchesCutListKey(bn, target))
+                    {
+                        return body;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"FindSolidBodyByName: {ex.Message}");
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 多实体零件：按单个 solid body 推断 BOM 类别（钣金件/机加件/管件/其他），不将整个零件视为单一钣金件。
+        /// </summary>
+        public static string ComputeBomStyleEntityCategory(
+            ModelDoc2 partDoc,
+            Component2? targetComponent,
+            string bodyName)
+        {
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART
+                || string.IsNullOrWhiteSpace(bodyName))
+            {
+                return "";
+            }
+
+            TryActivateReferencedConfigurationForBomPart(partDoc, targetComponent);
+            PartDoc part = (PartDoc)partDoc;
+            string entityName = bodyName.Trim();
+            Body2? targetBody = FindSolidBodyByName(part, entityName);
+            if (targetBody == null)
+            {
+                return "其他";
+            }
+
+            Dictionary<string, SheetMetalCutListProps> cutListByBodyName = BuildSheetMetalCutListPropsByBodyName(part);
+            if (IsSheetMetalFoldedSolidBody(targetBody))
+            {
+                double thicknessMm = 0;
+                if (TryGetSheetMetalCutListPropsForBody(entityName, cutListByBodyName, out SheetMetalCutListProps cutProps))
+                {
+                    thicknessMm = cutProps.SheetMetalThicknessMm;
+                }
+
+                return IsMachiningByDefaultPlateThickness(thicknessMm) ? "机加件" : "钣金件";
+            }
+
+            if (IsTubeBodyByTopology(partDoc, entityName))
+            {
+                return "管件";
+            }
+
+            return "其他";
+        }
+
+        /// <summary>对指定 body 执行 WL 方管匹配（与 <see cref="IsTubePart"/> 中拓扑分支一致，但仅查单个实体）。</summary>
+        public static bool IsTubeBodyByTopology(ModelDoc2 partDoc, string bodyName)
+        {
+            if (partDoc == null || string.IsNullOrWhiteSpace(bodyName))
+            {
+                return false;
+            }
+
+            try
+            {
+                TopologyDatabase? db = TopologyLabeler.GetDatabase();
+                if (db == null)
+                {
+                    return false;
+                }
+
+                List<BodyGraph> graphs;
+                lock (_topologyMatchLock)
+                {
+                    graphs = FaceGraphBuilder.BuildGraphs(partDoc);
+                }
+
+                if (graphs == null || graphs.Count == 0)
+                {
+                    return false;
+                }
+
+                string target = bodyName.Trim();
+                BodyGraph? graph = graphs.FirstOrDefault(g =>
+                    string.Equals(g.BodyName?.Trim(), target, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(g.FullBodyName?.Trim(), target, StringComparison.OrdinalIgnoreCase)
+                    || BodyNameMatchesCutListKey(g.BodyName ?? "", target));
+
+                if (graph == null)
+                {
+                    return false;
+                }
+
+                const double exactMatchThreshold = 0.999999;
+                List<Dictionary<string, int>> wlFreq;
+                lock (_topologyMatchLock)
+                {
+                    wlFreq = WLGraphKernel.PerformWLIterations(graph, iterations: 1);
+                }
+
+                if (wlFreq == null || wlFreq.Count == 0)
+                {
+                    return false;
+                }
+
+                var matches = db.FindBodiesByWLTags(
+                    wlFreq,
+                    topK: 5,
+                    minSimilarity: exactMatchThreshold,
+                    labelValueKeyword: "方管");
+                foreach (var match in matches)
+                {
+                    if (match.Similarity < exactMatchThreshold)
+                    {
+                        continue;
+                    }
+
+                    string labelValue = match.LabelValue?.Trim() ?? string.Empty;
+                    if (labelValue.Contains("方管") || labelValue.Contains("管件"))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"IsTubeBodyByTopology: {ex.Message}");
+            }
+
+            return false;
+        }
+
         /// <summary>从零件文件自定义属性读取「文档类别」等并映射为 BOM 标准类别；无有效映射时返回 false。</summary>
         private static bool TryResolveBomCategoryFromPartDocumentCustomProperties(ModelDoc2 partDoc, out string bomCategory)
         {
@@ -2172,6 +2382,134 @@ namespace tools
             return componentName;
         }
 
+        private static void RegisterComponentAliasForBomMap(
+            Dictionary<string, Component2> componentMap,
+            string aliasName,
+            Component2 component)
+        {
+            if (string.IsNullOrWhiteSpace(aliasName))
+            {
+                return;
+            }
+
+            if (!componentMap.TryGetValue(aliasName, out Component2? existing))
+            {
+                componentMap[aliasName] = component;
+                return;
+            }
+
+            if (IsComponentPart(component, resolveLightweight: false)
+                && !IsComponentPart(existing, resolveLightweight: false))
+            {
+                componentMap[aliasName] = component;
+            }
+        }
+
+        /// <summary>
+        /// BOM 零件名 ↔ 装配组件：精确名、引用配置名、去 [...]、磁盘文件名、唯一 -后缀（如 HL035）回退。
+        /// </summary>
+        private static bool TryFindComponentForBomPartName(
+            string bomPartName,
+            Dictionary<string, Component2> componentMap,
+            out Component2? component)
+        {
+            component = null;
+            if (string.IsNullOrWhiteSpace(bomPartName) || componentMap == null || componentMap.Count == 0)
+            {
+                return false;
+            }
+
+            if (componentMap.TryGetValue(bomPartName, out component))
+            {
+                return true;
+            }
+
+            string strippedBrackets = Regex.Replace(bomPartName, @"\[[^\]]*\]", string.Empty).Trim();
+            if (!string.Equals(strippedBrackets, bomPartName, StringComparison.OrdinalIgnoreCase)
+                && componentMap.TryGetValue(strippedBrackets, out component))
+            {
+                Console.WriteLine($"BOM 组件匹配: '{bomPartName}' → '{strippedBrackets}'（去方括号）");
+                return true;
+            }
+
+            if (!TryExtractBomCatalogSuffix(bomPartName, out string catalogSuffix))
+            {
+                return false;
+            }
+
+            Component2? unique = null;
+            int matchCount = 0;
+            string matchedName = "";
+            foreach (KeyValuePair<string, Component2> kv in componentMap)
+            {
+                if (kv.Value == null)
+                {
+                    continue;
+                }
+
+                string compName = kv.Key;
+                if (!compName.EndsWith("-" + catalogSuffix, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(compName, catalogSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                unique = kv.Value;
+                matchedName = compName;
+                matchCount++;
+                if (matchCount > 1)
+                {
+                    break;
+                }
+            }
+
+            if (matchCount == 1 && unique != null)
+            {
+                component = unique;
+                Console.WriteLine($"BOM 组件匹配: '{bomPartName}' → '{matchedName}'（后缀 {catalogSuffix}）");
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool TryExtractBomCatalogSuffix(string bomPartName, out string suffix)
+        {
+            suffix = string.Empty;
+            int idx = bomPartName.LastIndexOf('-');
+            if (idx <= 0 || idx >= bomPartName.Length - 1)
+            {
+                return false;
+            }
+
+            suffix = bomPartName.Substring(idx + 1).Trim();
+            if (string.IsNullOrEmpty(suffix) || int.TryParse(suffix, out _))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static string ResolveCanonicalBomPartDisplayName(
+            string bomPartName,
+            Component2 component,
+            string partPath)
+        {
+            string canonical = NormalizeComponentLeafNameForBomMatch(component.Name2);
+            if (string.IsNullOrWhiteSpace(canonical) && !string.IsNullOrWhiteSpace(partPath))
+            {
+                canonical = Path.GetFileNameWithoutExtension(partPath);
+            }
+
+            if (string.IsNullOrWhiteSpace(canonical))
+            {
+                return bomPartName;
+            }
+
+            return canonical;
+        }
+
         private static string MakeBomPartExportRowKey(string? partPath, string? bomPartName)
         {
             string p = partPath?.Trim() ?? "";
@@ -3106,7 +3444,7 @@ namespace tools
                             try
                             {
                                 // 优化：直接从字典中查找组件，而不是遍历所有组件
-                                if (!componentMap.TryGetValue(partname, out Component2? foundComponent))
+                                if (!TryFindComponentForBomPartName(partname, componentMap, out Component2? foundComponent))
                                 {
                                     Console.WriteLine($"警告：未找到组件 '{partname}'，直接删除该行。");
                                     bool deleted = swTableAnnotation.DeleteRow2(i, false);
@@ -3181,6 +3519,16 @@ namespace tools
                                     if (string.IsNullOrEmpty(partPath))
                                     {
                                         partPath = targetComponent.GetPathName() ?? "";
+                                    }
+
+                                    string canonicalPartName = ResolveCanonicalBomPartDisplayName(
+                                        partname,
+                                        targetComponent,
+                                        partPath);
+                                    if (!string.Equals(canonicalPartName, partname, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        Console.WriteLine(
+                                            $"BOM 零件名映射: '{partname}' → '{canonicalPartName}'（配置名→组件/文件名）");
                                     }
 
                                     bool allowMaterialWrite = !taskPaneCollectionMode || writePartCustomPropertiesInTaskPaneMode;
@@ -3285,12 +3633,12 @@ namespace tools
                                         && sheetMetalEntities.Count > 0;
                                     if (!hasSheetMetalEntityRows)
                                     {
-                                        string rowKey = MakeBomPartExportRowKey(partPath, partname);
+                                        string rowKey = MakeBomPartExportRowKey(partPath, canonicalPartName);
                                         if (!string.IsNullOrEmpty(rowKey) && !bomPartsForExport.ContainsKey(rowKey))
                                         {
                                             bomPartsForExport[rowKey] = new BomPartExportInfo
                                             {
-                                                PartName = partname,
+                                                PartName = canonicalPartName,
                                                 PartPath = partPath,
                                                 ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? "",
                                                 Category = categoryStr
@@ -3846,7 +4194,8 @@ namespace tools
             string? assemblyFullPath,
             bool writeBackToIndexLink = false,
             string indexSheetName = "目录",
-            ICellStyle? hyperlinkStyle = null)
+            ICellStyle? hyperlinkStyle = null,
+            HashSet<string>? usedSheetNames = null)
         {
             int excelRow0 = startRow0;
             IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
@@ -3898,6 +4247,35 @@ namespace tools
                 nameCell.SetCellValue(row.PartName);
                 nameCell.CellStyle = centered;
 
+                if (row.HasExpandableChildren
+                    && hyperlinkStyle != null
+                    && wb != null
+                    && usedSheetNames != null)
+                {
+                    string childSheetName = MakeUniqueExcelSheetName("子件_" + row.PartName, usedSheetNames);
+                    INpoiSheet childSheet = wb.CreateSheet(childSheetName);
+                    ApplyPaintUnitPartBomSheetColumnWidths(childSheet);
+                    WritePaintUnitPartBomChildContentsSheet(
+                        wb,
+                        childSheet,
+                        row.PartName,
+                        row.Children,
+                        titleMerged,
+                        centered,
+                        headers,
+                        lastCol,
+                        parentSheetName: sheet.SheetName,
+                        hyperlinkStyle,
+                        thumbnailDirectory,
+                        thumbnailExportFallback,
+                        assemblyFullPath);
+
+                    IHyperlink link = wb.GetCreationHelper().CreateHyperlink(HyperlinkType.Document);
+                    link.Address = BuildExcelInternalSheetHyperlinkAddress(childSheetName);
+                    nameCell.Hyperlink = link;
+                    nameCell.CellStyle = hyperlinkStyle;
+                }
+
                 ICell qtyCell = dataRow.CreateCell(2);
                 qtyCell.SetCellValue(row.Quantity > 0 ? row.Quantity.ToString() : "");
                 qtyCell.CellStyle = centered;
@@ -3934,7 +4312,80 @@ namespace tools
             return excelRow0;
         }
 
-        /// <summary>确保行内指定列范围的每个单元格都有样式（含缩略图列等未单独赋值的格）。</summary>
+        /// <summary>组合件 / 焊接子装配体内部子项工作表（从主表零件号链接进入）。</summary>
+        private static void WritePaintUnitPartBomChildContentsSheet(
+            XSSFWorkbook wb,
+            INpoiSheet sheet,
+            string parentPartName,
+            IReadOnlyList<PaintUnitPartBomRow> children,
+            ICellStyle titleMerged,
+            ICellStyle centered,
+            string[] headers,
+            int lastCol,
+            string parentSheetName,
+            ICellStyle hyperlinkStyle,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            string? assemblyFullPath)
+        {
+            int excelRow0 = 0;
+            IRow titleRow = sheet.CreateRow(excelRow0);
+            ICell titleCell = titleRow.CreateCell(0);
+            titleCell.SetCellValue($"「{parentPartName}」内部子件（{children.Count} 项）");
+            titleCell.CellStyle = titleMerged;
+            for (int c = 1; c <= lastCol; c++)
+            {
+                titleRow.CreateCell(c).CellStyle = titleMerged;
+            }
+
+            sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 0, lastCol));
+
+            excelRow0++;
+            IRow backRow = sheet.CreateRow(excelRow0);
+            ICell backCell = backRow.CreateCell(0);
+            backCell.SetCellValue("返回上级");
+            IHyperlink backLink = wb.GetCreationHelper().CreateHyperlink(HyperlinkType.Document);
+            backLink.Address = BuildExcelInternalSheetHyperlinkAddress(parentSheetName);
+            backCell.Hyperlink = backLink;
+            backCell.CellStyle = hyperlinkStyle;
+
+            excelRow0++;
+            IRow headerRow = sheet.CreateRow(excelRow0);
+            for (int c = 0; c < headers.Length; c++)
+            {
+                ICell hc = headerRow.CreateCell(c);
+                hc.SetCellValue(headers[c]);
+                hc.CellStyle = titleMerged;
+            }
+
+            IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
+
+            foreach (PaintUnitPartBomRow child in children)
+            {
+                excelRow0++;
+                IRow dataRow = sheet.CreateRow(excelRow0);
+                dataRow.CreateCell(BomExcelPartNameColumnIndex).SetCellValue(child.PartName);
+                dataRow.CreateCell(2).SetCellValue(child.Quantity > 0 ? child.Quantity.ToString() : "");
+                dataRow.CreateCell(3).SetCellValue(child.Dimension);
+                dataRow.CreateCell(4).SetCellValue(child.PaintStatus);
+                dataRow.CreateCell(5).SetCellValue(child.CategoryGroup);
+                dataRow.CreateCell(6).SetCellValue(child.PaintColor);
+
+                TryEmbedTopLevelRowThumbnailFromSavedPng(
+                    wb,
+                    drawingPatriarch,
+                    dataRow,
+                    excelRow0,
+                    child.PartName,
+                    thumbnailDirectory,
+                    thumbnailExportFallback,
+                    assemblyFullPath: assemblyFullPath);
+
+                EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
+            }
+        }
+
+        /// <summary>确保行内指定列范围的每个单元格都有样式（含缩略图列等未单独赋值的格）；已有超链接的单元格保留其样式不被覆盖。</summary>
         private static void EnsureBomExcelRowCellStyles(IRow row, int firstCol0, int lastCol0, ICellStyle style)
         {
             for (int c = firstCol0; c <= lastCol0; c++)
@@ -3943,6 +4394,12 @@ namespace tools
                 if (cell == null)
                 {
                     cell = row.CreateCell(c);
+                }
+
+                // 保留已设置的超链接样式，避免覆盖组合件等可跳转行的蓝色下划线外观
+                if (cell.Hyperlink != null)
+                {
+                    continue;
                 }
 
                 cell.CellStyle = style;
@@ -4172,7 +4629,7 @@ namespace tools
                     }
                 }
 
-                bool got = TryWriteThumbnailPngFromDatabase(modelPath, pngPath);
+                bool got = TryWriteThumbnailPngFromDatabase(info.PartName, modelPath, pngPath);
 
                 if (got)
                 {
@@ -4630,14 +5087,36 @@ namespace tools
             {
                 var items = rows
                     .Where(r => !string.IsNullOrWhiteSpace(r.PartName))
-                    .Select(r => new BomWorkflowItemRecord
+                    .Select(r =>
                     {
-                        PartName = r.PartName,
-                        Quantity = r.Quantity > 0 ? r.Quantity : 1,
-                        Dimension = r.Dimension ?? "",
-                        CategoryGroup = r.CategoryGroup ?? "",
-                        PaintStatus = r.PaintStatus ?? "",
-                        PaintColor = r.PaintColor ?? "",
+                        var children = r.HasExpandableChildren
+                            ? r.Children
+                                .Where(c => !string.IsNullOrWhiteSpace(c.PartName))
+                                .Select((c, i) => new BomWorkflowItemChildRecord
+                                {
+                                    ParentPartName = r.PartName,
+                                    RowIndex = i,
+                                    PartName = c.PartName,
+                                    Quantity = c.Quantity > 0 ? c.Quantity : 1,
+                                    Dimension = c.Dimension ?? "",
+                                    CategoryGroup = c.CategoryGroup ?? "",
+                                    PaintStatus = c.PaintStatus ?? "",
+                                    PaintColor = c.PaintColor ?? "",
+                                })
+                                .ToList()
+                            : new List<BomWorkflowItemChildRecord>();
+                        return new BomWorkflowItemRecord
+                        {
+                            PartName = r.PartName,
+                            Quantity = r.Quantity > 0 ? r.Quantity : 1,
+                            Dimension = r.Dimension ?? "",
+                            CategoryGroup = r.CategoryGroup ?? "",
+                            PaintStatus = r.PaintStatus ?? "",
+                            PaintColor = r.PaintColor ?? "",
+                            PartPath = r.PartPath ?? "",
+                            ChildCount = children.Count,
+                            Children = children,
+                        };
                     })
                     .ToList();
                 items.Sort(BomWorkflowDatabase.CompareItemsByCategoryThenName);
@@ -5636,6 +6115,91 @@ namespace tools
             }
         }
 
+        /// <summary>
+        /// 子装配体 / 焊接件 / 组合件（主 BOM 单行不展开）的内部子项：从该 .sldasm 的直接子组件按零件 BOM 规则扁平收集。
+        /// </summary>
+        private static List<PaintUnitPartBomRow> BuildInnerPartBomRowsForSubAssembly(
+            Component2 subAsmComp,
+            string mainAssemblyFullPath,
+            HashSet<string> paintedNameSet,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport)
+        {
+            var rows = new List<PaintUnitPartBomRow>();
+            if (subAsmComp == null)
+            {
+                return rows;
+            }
+
+            var rowOrder = new List<string>();
+            var qtyByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var paintColorByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var wholeMachineGroupToAssemblyPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            TryResolveLightweightComponentForBomFilter(subAsmComp);
+            object[]? children = subAsmComp.GetChildren() as object[];
+            if (children == null || children.Length == 0)
+            {
+                return rows;
+            }
+
+            foreach (object childObj in children)
+            {
+                if (childObj is not Component2 childComp)
+                {
+                    continue;
+                }
+
+                CollectPartBomDescendantsFromComponent(
+                    childComp,
+                    mainAssemblyFullPath,
+                    bomPartsForExport,
+                    paintedNameSet,
+                    rowOrder,
+                    qtyByKey,
+                    paintColorByKey,
+                    currentWholeMachineGroup: null,
+                    wholeMachineGroupToAssemblyPath);
+            }
+
+            Dictionary<string, Component2> componentMap = BuildComponentMapForBomMatch((AssemblyDoc)subAsmComp.GetModelDoc2());
+            foreach (string key in rowOrder)
+            {
+                qtyByKey.TryGetValue(key, out int qty);
+                paintColorByKey.TryGetValue(key, out string? paintColor);
+                SplitPartBomAggregationKey(key, out _, out string name);
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                if (!componentMap.TryGetValue(name, out Component2? unitComp) || unitComp == null)
+                {
+                    rows.Add(new PaintUnitPartBomRow(
+                        name,
+                        qty > 0 ? qty : 1,
+                        "",
+                        "",
+                        "",
+                        paintColor ?? ""));
+                    continue;
+                }
+
+                var unit = new TopLevelBomExportRow(name, qty > 0 ? qty : 1, paintColor ?? "");
+                if (TryBuildPaintUnitPartBomRow(
+                        unit,
+                        unitComp,
+                        paintedNameSet,
+                        bomPartsForExport,
+                        mainAssemblyFullPath,
+                        out PaintUnitPartBomRow innerRow))
+                {
+                    rows.Add(innerRow);
+                }
+            }
+
+            return rows;
+        }
+
         /// <summary>1063 专用：装配树递归收集零件 BOM 行（含未标注零件；喷漆/外购装配体不展开子件）。</summary>
         private static bool TryCollectPartBomDescendantRows(
             ModelDoc2 asmModel,
@@ -5926,6 +6490,10 @@ namespace tools
             public string PaintColor { get; }
             /// <summary>所属整机装配体显示名（空 = 未归属整机）。</summary>
             public string WholeMachineGroup { get; }
+            /// <summary>子装配体磁盘路径（.sldasm）；可展开查看内部子件时为非空。</summary>
+            public string PartPath { get; }
+            /// <summary>子装配体 / 组合件内部子项（主表不展开，点链接或 UI 展开查看）。</summary>
+            public IReadOnlyList<PaintUnitPartBomRow> Children { get; }
 
             public PaintUnitPartBomRow(
                 string partName,
@@ -5934,7 +6502,9 @@ namespace tools
                 string paintStatus,
                 string categoryGroup,
                 string paintColor = "",
-                string wholeMachineGroup = "")
+                string wholeMachineGroup = "",
+                string partPath = "",
+                IReadOnlyList<PaintUnitPartBomRow>? children = null)
             {
                 PartName = partName ?? "";
                 Quantity = quantity;
@@ -5943,7 +6513,11 @@ namespace tools
                 CategoryGroup = categoryGroup ?? "";
                 PaintColor = paintColor ?? "";
                 WholeMachineGroup = wholeMachineGroup ?? "";
+                PartPath = partPath ?? "";
+                Children = children ?? Array.Empty<PaintUnitPartBomRow>();
             }
+
+            public bool HasExpandableChildren => Children != null && Children.Count > 0;
         }
 
         private sealed class PaintUnitPartBomSection
@@ -6036,6 +6610,11 @@ namespace tools
                 bool isPainted = !string.IsNullOrWhiteSpace(asmPath)
                     && PaintedPartVectorStore.IsFileMarkedAsPainted(asmPath, paintedNameSet);
                 bool isPurchased = IsPurchasedAssemblyBomUnit(unitComp, asmPath);
+                List<PaintUnitPartBomRow> innerRows = BuildInnerPartBomRowsForSubAssembly(
+                    unitComp,
+                    mainAssemblyFullPath,
+                    paintedNameSet,
+                    bomPartsForExport);
                 row = new PaintUnitPartBomRow(
                     name,
                     qty,
@@ -6043,7 +6622,9 @@ namespace tools
                     isPainted ? "喷漆" : "非喷漆",
                     isPurchased ? "外购" : "组合件",
                     paintColor,
-                    unit.WholeMachineGroup);
+                    unit.WholeMachineGroup,
+                    asmPath,
+                    innerRows);
                 return true;
             }
 
@@ -6427,13 +7008,15 @@ namespace tools
                             assemblyFullPath,
                             writeBackToIndexLink: true,
                             indexSheetName: "目录",
-                            hyperlinkStyle);
+                            hyperlinkStyle,
+                            usedSheetNames);
                     }
                 }
                 else
                 {
                     INpoiSheet sheet = wb.CreateSheet("零件BOM");
                     ApplyPaintUnitPartBomSheetColumnWidths(sheet);
+                    var usedSheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "零件BOM" };
 
                     int excelRow0 = 0;
                     IRow rootTitleRow = sheet.CreateRow(excelRow0);
@@ -6466,7 +7049,11 @@ namespace tools
                             lastCol,
                             thumbnailDirectory,
                             thumbnailExportFallback,
-                            assemblyFullPath);
+                            assemblyFullPath,
+                            writeBackToIndexLink: false,
+                            indexSheetName: "目录",
+                            hyperlinkStyle,
+                            usedSheetNames);
                     }
                 }
 
@@ -6909,13 +7496,33 @@ namespace tools
             if (!componentMap.TryGetValue(componentName, out Component2? existing))
             {
                 componentMap[componentName] = component;
-                return;
             }
-
-            if (IsComponentPart(component, resolveLightweight: false)
+            else if (IsComponentPart(component, resolveLightweight: false)
                 && !IsComponentPart(existing, resolveLightweight: false))
             {
                 componentMap[componentName] = component;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+            string partPath = doc?.GetPathName()?.Trim() ?? component.GetPathName()?.Trim() ?? "";
+            if (string.IsNullOrEmpty(partPath))
+            {
+                return;
+            }
+
+            string fileStem = Path.GetFileNameWithoutExtension(partPath);
+            if (!string.Equals(fileStem, componentName, StringComparison.OrdinalIgnoreCase))
+            {
+                RegisterComponentAliasForBomMap(componentMap, fileStem, component);
+            }
+
+            string configName = component.ReferencedConfiguration?.Trim() ?? "";
+            if (!string.IsNullOrEmpty(configName)
+                && !string.Equals(configName, componentName, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(configName, fileStem, StringComparison.OrdinalIgnoreCase))
+            {
+                RegisterComponentAliasForBomMap(componentMap, configName, component);
             }
         }
 
@@ -7483,7 +8090,7 @@ namespace tools
 
             string pngBase = SanitizeThumbnailBaseFileName(partName, modelPath);
             string pngPath = Path.Combine(thumbnailDirectory, pngBase + ".png");
-            if (TryWriteThumbnailPngFromDatabase(modelPath, pngPath))
+            if (TryWriteThumbnailPngFromDatabase(partName, modelPath, pngPath))
             {
                 return pngPath;
             }
@@ -8784,25 +9391,16 @@ namespace tools
             string displayName,
             IEnumerable<BomPartExportInfo>? thumbnailExportFallback)
         {
-            var db = new PartDrawingDimensionDatabase();
-            BomPartExportInfo? info = FindBomPartExportInfoByDisplayName(displayName, thumbnailExportFallback);
-            string modelPath = info?.PartPath?.Trim() ?? "";
-            if (!string.IsNullOrEmpty(modelPath))
+            if (string.IsNullOrWhiteSpace(displayName))
             {
-                byte[]? byPath = db.TryGetLatestThumbnailByFilePath(modelPath);
-                if (byPath != null && byPath.Length > 0)
-                {
-                    return byPath;
-                }
+                return null;
             }
 
-            if (!string.IsNullOrWhiteSpace(displayName))
+            var db = new PartDrawingDimensionDatabase();
+            byte[]? byName = db.TryGetLatestThumbnailByPartName(displayName.Trim());
+            if (byName != null && byName.Length > 0)
             {
-                byte[]? byName = db.TryGetLatestThumbnailByPartName(displayName);
-                if (byName != null && byName.Length > 0)
-                {
-                    return byName;
-                }
+                return byName;
             }
 
             return null;
@@ -9585,10 +10183,10 @@ namespace tools
             }
         }
 
-        /// <summary>从 <see cref="PartDrawingDimensionDatabase"/> 取缩略图 BLOB 写出 PNG（BOM 导出用，不 SaveBMP）。</summary>
-        private static bool TryWriteThumbnailPngFromDatabase(string modelPath, string pngOutPath)
+        /// <summary>从 <see cref="PartDrawingDimensionDatabase"/> 按零件名取缩略图 BLOB 写出 PNG（BOM 导出用，不 SaveBMP）。</summary>
+        private static bool TryWriteThumbnailPngFromDatabase(string partName, string modelPath, string pngOutPath)
         {
-            if (string.IsNullOrWhiteSpace(modelPath) || string.IsNullOrWhiteSpace(pngOutPath))
+            if (string.IsNullOrWhiteSpace(pngOutPath))
             {
                 return false;
             }
@@ -9596,7 +10194,18 @@ namespace tools
             try
             {
                 var db = new PartDrawingDimensionDatabase();
-                byte[]? pngBytes = db.TryGetLatestThumbnailByFilePath(modelPath);
+                string lookupName = (partName ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(lookupName) && !string.IsNullOrWhiteSpace(modelPath))
+                {
+                    lookupName = Path.GetFileNameWithoutExtension(modelPath);
+                }
+
+                if (string.IsNullOrWhiteSpace(lookupName))
+                {
+                    return false;
+                }
+
+                byte[]? pngBytes = db.TryGetLatestThumbnailByPartName(lookupName);
                 if (pngBytes == null || pngBytes.Length == 0)
                 {
                     return false;
@@ -10751,9 +11360,15 @@ namespace tools
                 string? fallbackPath = null;
                 foreach (BomPartExportInfo info in bomPartsForExport.Values)
                 {
-                    if (info == null
-                        || !string.Equals(info.PartName, row.PartName, StringComparison.OrdinalIgnoreCase)
-                        || string.IsNullOrWhiteSpace(info.PartPath))
+                    if (info == null || string.IsNullOrWhiteSpace(info.PartPath))
+                    {
+                        continue;
+                    }
+
+                    bool nameMatch = string.Equals(info.PartName, row.PartName, StringComparison.OrdinalIgnoreCase)
+                        || (!string.IsNullOrWhiteSpace(info.ReferencedConfiguration)
+                            && string.Equals(info.ReferencedConfiguration, row.PartName, StringComparison.OrdinalIgnoreCase));
+                    if (!nameMatch)
                     {
                         continue;
                     }
@@ -10762,6 +11377,11 @@ namespace tools
                     if (path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
                     {
                         row.PartPath = path;
+                        if (!string.IsNullOrWhiteSpace(info.PartName))
+                        {
+                            row.PartName = info.PartName;
+                        }
+
                         fallbackPath = null;
                         break;
                     }
@@ -10795,6 +11415,124 @@ namespace tools
             }
 
             return _lastTaskPaneCollection ?? new List<TaskPaneBomPartRow>();
+        }
+
+        /// <summary>
+        /// 装配树全部 .sldprt（含子装配体内零件）及喷漆 / 外购子装配体，供刷新模型补缩略图；BOM 扁平表不含的子件也会返回。
+        /// 使用 GetComponents(true) 递归获取装配树全部组件，确保喷漆装配体内部的零件也纳入缩略图候选。
+        /// </summary>
+        public static List<(string PartPath, string PartName, string Category)> CollectAllPartThumbnailCandidatesFromAssembly(
+            ModelDoc2? assemblyModel)
+        {
+            var result = new List<(string PartPath, string PartName, string Category)>();
+            if (assemblyModel == null || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return result;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
+
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var asmDoc = (AssemblyDoc)assemblyModel;
+
+            // 使用 recursive=true 获取装配树中全部组件（含子装配体内部的零件）
+            object[]? rawComponents = asmDoc.GetComponents(true) as object[];
+            if (rawComponents == null || rawComponents.Length == 0)
+            {
+                return result;
+            }
+
+            Console.WriteLine($"[缩略图候选] 装配树递归获取 {rawComponents.Length} 个组件");
+
+            foreach (object obj in rawComponents)
+            {
+                if (obj is not Component2 comp || IsComponentEffectivelySuppressed(comp))
+                {
+                    continue;
+                }
+
+                TryResolveLightweightComponentForBomFilter(comp);
+                ModelDoc2? partDoc = comp.GetModelDoc2() as ModelDoc2;
+
+                string path;
+                if (partDoc != null)
+                {
+                    path = partDoc.GetPathName()?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(path))
+                    {
+                        path = comp.GetPathName()?.Trim() ?? "";
+                    }
+                }
+                else
+                {
+                    path = comp.GetPathName()?.Trim() ?? "";
+                }
+
+                if (string.IsNullOrEmpty(path))
+                {
+                    continue;
+                }
+
+                bool pathIsPart = path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+                bool pathIsAsm = path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+                if (!pathIsPart && !pathIsAsm)
+                {
+                    continue;
+                }
+
+                // 零件全部纳入；子装配体仅纳入喷漆 / 外购的（零件 BOM 中会单独成行、需要缩略图）。
+                if (pathIsAsm && !IsPartBomStandaloneAssemblyUnit(comp, path, paintedNameSet))
+                {
+                    continue;
+                }
+
+                string resolvedPath = path;
+                try
+                {
+                    resolvedPath = Path.GetFullPath(resolvedPath);
+                }
+                catch
+                {
+                    // 保留原路径
+                }
+
+                if (!seenPaths.Add(resolvedPath))
+                {
+                    continue;
+                }
+
+                string partName = NormalizeComponentLeafNameForBomMatch(comp.Name2);
+                if (string.IsNullOrWhiteSpace(partName))
+                {
+                    partName = Path.GetFileNameWithoutExtension(resolvedPath);
+                }
+
+                string category;
+                if (pathIsAsm)
+                {
+                    category = "组合件";
+                }
+                else if (partDoc != null && partDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
+                {
+                    BomPartCategoryResolution catRes = ComputeBomStylePartCategory(
+                        partDoc,
+                        comp,
+                        allowMaterialPropertyWrite: false,
+                        partName);
+                    category = catRes.Category ?? "";
+                }
+                else
+                {
+                    category = "其他";
+                }
+
+                result.Add((resolvedPath, partName, category));
+            }
+
+            Console.WriteLine($"[缩略图候选] 去重后 {result.Count} 个候选（零件 + 喷漆/外购子装配体）");
+
+            return result;
         }
     }
 }

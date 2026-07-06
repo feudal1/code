@@ -1,0 +1,648 @@
+# build_distribution.ps1 - 构建分发包
+# 用于生成可分发的工作项目助手安装包
+
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+
+$ErrorActionPreference = "Stop"
+
+# 颜色输出函数
+function Write-ColorOutput($ForegroundColor) {
+    $fc = $host.UI.RawUI.ForegroundColor
+    $host.UI.RawUI.ForegroundColor = $ForegroundColor
+    if ($args) {
+        Write-Output $args
+    }
+    $host.UI.RawUI.ForegroundColor = $fc
+}
+
+function Write-Success { Write-ColorOutput Green @args }
+function Write-Error { Write-ColorOutput Red @args }
+function Write-Warning { Write-ColorOutput Yellow @args }
+function Write-Info { Write-ColorOutput Cyan @args }
+
+# 获取脚本所在目录
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$rootPath = Split-Path -Parent $scriptDir
+
+# 输出目录
+$distDir = Join-Path $rootPath "distribution"
+$tempBuildDir = Join-Path $distDir "temp_build"
+$packageDir = Join-Path $distDir "package"
+
+# 版本信息
+$version = Get-Date -Format "yyyyMMdd_HHmmss"
+$packageName = "工作项目助手_v$version"
+
+Write-Info "========================================"
+Write-Info "工作项目助手 - 分发包构建脚本"
+Write-Info "========================================"
+Write-Info ""
+Write-Info "版本: $version"
+Write-Info "项目根目录: $rootPath"
+Write-Info "分发目录: $distDir"
+Write-Info ""
+
+# 清理旧的分发目录
+if (Test-Path $distDir) {
+    Write-Warning "清理旧的分发目录..."
+    Remove-Item $distDir -Recurse -Force
+}
+
+# 创建目录结构
+New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+New-Item -ItemType Directory -Path $tempBuildDir -Force | Out-Null
+New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
+
+# 构建项目
+function Build-Project {
+    param(
+        [string]$ProjectPath,
+        [string]$Configuration = "Release",
+        [string]$OutputDir
+    )
+    
+    Write-Info "正在构建项目: $ProjectPath"
+    $csprojPath = Join-Path $ProjectPath "*.csproj"
+    $csprojFile = Get-Item $csprojPath -ErrorAction SilentlyContinue
+    
+    if (-not $csprojFile) {
+        Write-Error "未找到 .csproj 文件: $csprojPath"
+        return $false
+    }
+    
+    Write-Info "项目文件: $($csprojFile.FullName)"
+    
+    $buildArgs = @(
+        "build",
+        $csprojFile.FullName,
+        "-c", $Configuration,
+        "--no-incremental",
+        "-o", $OutputDir
+    )
+    
+    try {
+        $result = & dotnet @buildArgs 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            Write-Success "构建成功: $($csprojFile.Name)"
+            return $true
+        } else {
+            Write-Error "构建失败: $($csprojFile.Name)"
+            Write-Error $result
+            return $false
+        }
+    } catch {
+        Write-Error "构建出错: $_"
+        return $false
+    }
+}
+
+# 复制文件到分发目录
+function Copy-DistributionFiles {
+    param(
+        [string]$SourceDir,
+        [string]$DestDir,
+        [string[]]$IncludePatterns = @("*"),
+        [string[]]$ExcludePatterns = @()
+    )
+    
+    if (-not (Test-Path $SourceDir)) {
+        Write-Warning "源目录不存在: $SourceDir"
+        return
+    }
+    
+    Write-Info "复制文件: $SourceDir -> $DestDir"
+    
+    foreach ($pattern in $IncludePatterns) {
+        $files = Get-ChildItem -Path $SourceDir -Filter $pattern -Recurse -File
+        
+        foreach ($file in $files) {
+            $shouldExclude = $false
+            foreach ($exclude in $ExcludePatterns) {
+                if ($file.Name -like $exclude -or $file.FullName -like "*$exclude*") {
+                    $shouldExclude = $true
+                    break
+                }
+            }
+            
+            if (-not $shouldExclude) {
+                $relativePath = $file.FullName.Substring($SourceDir.Length).TrimStart('\')
+                $destPath = Join-Path $DestDir $relativePath
+                $destDirPath = Split-Path $destPath -Parent
+                
+                if (-not (Test-Path $destDirPath)) {
+                    New-Item -ItemType Directory -Path $destDirPath -Force | Out-Null
+                }
+                
+                Copy-Item $file.FullName -Destination $destPath -Force
+                Write-Verbose "复制: $($file.Name)"
+            }
+        }
+    }
+}
+
+# 步骤1: 构建所有项目
+Write-Info "========================================"
+Write-Info "步骤 1/5: 构建项目"
+Write-Info "========================================"
+
+$cadOutputDir = Join-Path $tempBuildDir "cad_plugin"
+$swOutputDir = Join-Path $tempBuildDir "sw_plugin"
+$swLoaderOutputDir = Join-Path $tempBuildDir "sw_plugin_loader"
+
+$cadBuildSuccess = Build-Project -ProjectPath (Join-Path $rootPath "csharp_cad\cad_plugin") -Configuration "Release" -OutputDir $cadOutputDir
+$swBuildSuccess = Build-Project -ProjectPath (Join-Path $rootPath "csharp_sw\sw_plugin") -Configuration "Release" -OutputDir $swOutputDir
+$swLoaderBuildSuccess = Build-Project -ProjectPath (Join-Path $rootPath "csharp_sw\sw_plugin_loader") -Configuration "Release" -OutputDir $swLoaderOutputDir
+
+Write-Info ""
+
+# 步骤2: 复制CAD插件文件
+Write-Info "========================================"
+Write-Info "步骤 2/5: 复制 CAD 插件文件"
+Write-Info "========================================"
+
+if ($cadBuildSuccess) {
+    $cadDestDir = Join-Path $packageDir "cad_plugin"
+    New-Item -ItemType Directory -Path $cadDestDir -Force | Out-Null
+    
+    # 复制DLL和依赖
+    Copy-DistributionFiles -SourceDir $cadOutputDir -DestDir $cadDestDir -IncludePatterns @("*.dll", "*.json", "*.config") -ExcludePatterns @("*.pdb", "refint", "ref")
+    
+    # 复制注册脚本
+    Copy-Item (Join-Path $rootPath "csharp_cad\cad_plugin\register.ps1") -Destination (Join-Path $cadDestDir "register.ps1") -Force
+    Copy-Item (Join-Path $rootPath "csharp_cad\cad_plugin\unregister.ps1") -Destination (Join-Path $cadDestDir "unregister.ps1") -Force
+    
+    Write-Success "CAD插件文件复制完成"
+} else {
+    Write-Warning "CAD插件构建失败，跳过文件复制"
+}
+
+Write-Info ""
+
+# 步骤3: 复制SolidWorks插件文件
+Write-Info "========================================"
+Write-Info "步骤 3/5: 复制 SolidWorks 插件文件"
+Write-Info "========================================"
+
+if ($swBuildSuccess -and $swLoaderBuildSuccess) {
+    $swDestDir = Join-Path $packageDir "sw_plugin"
+    New-Item -ItemType Directory -Path $swDestDir -Force | Out-Null
+    
+    # 复制SW插件DLL和依赖
+    $swCoreDir = Join-Path $swOutputDir "core"
+    if (Test-Path $swCoreDir) {
+        Copy-DistributionFiles -SourceDir $swCoreDir -DestDir $swDestDir -IncludePatterns @("*.dll", "*.json", "*.config", "*.ps1", "*.png", "*.DRWDOT", "*.prtdot", "*.asmdot", "*.slddrt", "*.sldbomtbt") -ExcludePatterns @("*.pdb", "refint", "ref")
+    }
+    
+    # 复制SW插件加载器
+    Copy-DistributionFiles -SourceDir $swLoaderOutputDir -DestDir $swDestDir -IncludePatterns @("*.dll", "*.ps1") -ExcludePatterns @("*.pdb", "refint", "ref")
+    
+    # 复制SW注册脚本
+    Copy-Item (Join-Path $rootPath "csharp_sw\sw_plugin_loader\register_addin.ps1") -Destination (Join-Path $swDestDir "register_addin.ps1") -Force
+    Copy-Item (Join-Path $rootPath "csharp_sw\sw_plugin_loader\unregister_addin.ps1") -Destination (Join-Path $swDestDir "unregister_addin.ps1") -Force
+    
+    Write-Success "SolidWorks插件文件复制完成"
+} else {
+    Write-Warning "SolidWorks插件构建失败，跳过文件复制"
+}
+
+Write-Info ""
+
+# 步骤4: 创建安装脚本
+Write-Info "========================================"
+Write-Info "步骤 4/5: 创建安装脚本"
+Write-Info "========================================"
+
+$installScript = @'
+# install.ps1 - 工作项目助手安装脚本
+# 分发版本安装程序
+
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+
+$ErrorActionPreference = "Stop"
+
+function Write-ColorOutput($ForegroundColor) {
+    $fc = $host.UI.RawUI.ForegroundColor
+    $host.UI.RawUI.ForegroundColor = $ForegroundColor
+    if ($args) {
+        Write-Output $args
+    }
+    $host.UI.RawUI.ForegroundColor = $fc
+}
+
+function Write-Success { Write-ColorOutput Green @args }
+function Write-Error { Write-ColorOutput Red @args }
+function Write-Warning { Write-ColorOutput Yellow @args }
+function Write-Info { Write-ColorOutput Cyan @args }
+
+# 检查管理员权限
+function Test-Admin {
+    $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    return $isAdmin
+}
+
+# 请求管理员权限
+function Request-Admin {
+    if (-not (Test-Admin)) {
+        Write-Warning "需要管理员权限来注册DLL..."
+        Write-Warning "正在请求管理员权限..."
+        Start-Process powershell -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"" -Verb RunAs
+        exit
+    }
+}
+
+# 注册CAD插件
+function Register-CADPlugin {
+    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $cadDir = Join-Path $scriptDir "cad_plugin"
+    $registerScript = Join-Path $cadDir "register.ps1"
+    
+    if (Test-Path $registerScript) {
+        Write-Info "注册 AutoCAD 插件..."
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $registerScript
+        if ($LASTEXITCODE -eq 0) {
+            Write-Success "AutoCAD插件注册成功"
+            return $true
+        }
+    }
+    return $false
+}
+
+# 注册SW插件
+function Register-SWPlugin {
+    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $swDir = Join-Path $scriptDir "sw_plugin"
+    $registerScript = Join-Path $swDir "register_addin.ps1"
+    
+    if (Test-Path $registerScript) {
+        Write-Info "注册 SolidWorks 插件..."
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $registerScript
+        if ($LASTEXITCODE -eq 0) {
+            Write-Success "SolidWorks插件注册成功"
+            return $true
+        }
+    }
+    return $false
+}
+
+# 创建桌面快捷方式
+function Create-DesktopShortcut {
+    param(
+        [string]$Name,
+        [string]$TargetPath,
+        [string]$Arguments = "",
+        [string]$Description = ""
+    )
+    
+    $WshShell = New-Object -ComObject WScript.Shell
+    $desktopPath = [Environment]::GetFolderPath("Desktop")
+    $shortcutPath = Join-Path $desktopPath "$Name.lnk"
+    
+    $shortcut = $WshShell.CreateShortcut($shortcutPath)
+    $shortcut.TargetPath = $TargetPath
+    $shortcut.Arguments = $Arguments
+    $shortcut.Description = $Description
+    $shortcut.Save()
+    
+    Write-Success "桌面快捷方式已创建: $shortcutPath"
+}
+
+# 创建快捷方式
+function Create-Shortcuts {
+    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    
+    # CAD快捷方式
+    $cadDllPath = Join-Path $scriptDir "cad_plugin\cad_plugin.dll"
+    if (Test-Path $cadDllPath) {
+        $acadExe = Get-ChildItem "C:\Program Files\Autodesk\AutoCAD *\acad.exe" -ErrorAction SilentlyContinue | 
+                   Select-Object -First 1 -ExpandProperty FullName
+        if ($acadExe) {
+            Create-DesktopShortcut -Name "工作项目助手-CAD" -TargetPath $acadExe -Description "工作项目助手 - AutoCAD插件"
+        }
+    }
+    
+    # SW快捷方式
+    $swDllPath = Join-Path $scriptDir "sw_plugin\sw_plugin_loader.dll"
+    if (Test-Path $swDllPath) {
+        $swExe = Get-ChildItem "C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe" -ErrorAction SilentlyContinue | 
+                  Select-Object -First 1 -ExpandProperty FullName
+        if ($swExe) {
+            Create-DesktopShortcut -Name "工作项目助手-SW" -TargetPath $swExe -Description "工作项目助手 - SolidWorks插件"
+        }
+    }
+    
+    # 项目目录快捷方式
+    Create-DesktopShortcut -Name "工作项目助手-安装目录" -TargetPath $scriptDir -Description "工作项目助手 - 安装目录"
+}
+
+# 主函数
+function Main {
+    Write-Info "========================================"
+    Write-Info "工作项目助手 - 安装程序"
+    Write-Info "========================================"
+    Write-Info ""
+    
+    Request-Admin
+    
+    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    Write-Info "安装目录: $scriptDir"
+    Write-Info ""
+    
+    # 注册插件
+    Write-Info "========================================"
+    Write-Info "注册插件"
+    Write-Info "========================================"
+    
+    $cadRegSuccess = Register-CADPlugin
+    $swRegSuccess = Register-SWPlugin
+    
+    Write-Info ""
+    
+    # 创建快捷方式
+    Write-Info "========================================"
+    Write-Info "创建桌面快捷方式"
+    Write-Info "========================================"
+    Create-Shortcuts
+    
+    Write-Info ""
+    
+    # 总结
+    Write-Info "========================================"
+    Write-Info "安装完成"
+    Write-Info "========================================"
+    Write-Info ""
+    
+    if ($cadRegSuccess) {
+        Write-Success "✓ AutoCAD插件注册成功"
+    } else {
+        Write-Warning "⚠ AutoCAD插件注册失败或跳过"
+    }
+    
+    if ($swRegSuccess) {
+        Write-Success "✓ SolidWorks插件注册成功"
+    } else {
+        Write-Warning "⚠ SolidWorks插件注册失败或跳过"
+    }
+    
+    Write-Info ""
+    Write-Info "桌面快捷方式已创建"
+    Write-Info ""
+    
+    Read-Host "按Enter键退出"
+}
+
+Main
+'@
+
+$installScriptPath = Join-Path $packageDir "install.ps1"
+$installScript | Out-File -FilePath $installScriptPath -Encoding UTF8
+
+Write-Success "安装脚本创建完成: install.ps1"
+
+# 创建卸载脚本
+$uninstallScript = @'
+# uninstall.ps1 - 工作项目助手卸载脚本
+
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+
+function Write-ColorOutput($ForegroundColor) {
+    $fc = $host.UI.RawUI.ForegroundColor
+    $host.UI.RawUI.ForegroundColor = $ForegroundColor
+    if ($args) {
+        Write-Output $args
+    }
+    $host.UI.RawUI.ForegroundColor = $fc
+}
+
+function Write-Success { Write-ColorOutput Green @args }
+function Write-Error { Write-ColorOutput Red @args }
+function Write-Warning { Write-ColorOutput Yellow @args }
+function Write-Info { Write-ColorOutput Cyan @args }
+
+function Test-Admin {
+    $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    return $isAdmin
+}
+
+function Request-Admin {
+    if (-not (Test-Admin)) {
+        Write-Warning "需要管理员权限来卸载插件..."
+        Start-Process powershell -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"" -Verb RunAs
+        exit
+    }
+}
+
+function Unregister-CADPlugin {
+    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $cadDir = Join-Path $scriptDir "cad_plugin"
+    $unregisterScript = Join-Path $cadDir "unregister.ps1"
+    
+    if (Test-Path $unregisterScript) {
+        Write-Info "卸载 AutoCAD 插件..."
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $unregisterScript
+        return $true
+    }
+    return $false
+}
+
+function Unregister-SWPlugin {
+    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $swDir = Join-Path $scriptDir "sw_plugin"
+    $unregisterScript = Join-Path $swDir "unregister_addin.ps1"
+    
+    if (Test-Path $unregisterScript) {
+        Write-Info "卸载 SolidWorks 插件..."
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $unregisterScript
+        return $true
+    }
+    return $false
+}
+
+function Remove-Shortcuts {
+    $desktopPath = [Environment]::GetFolderPath("Desktop")
+    
+    $shortcuts = @("工作项目助手-CAD.lnk", "工作项目助手-SW.lnk", "工作项目助手-安装目录.lnk")
+    
+    foreach ($shortcut in $shortcuts) {
+        $shortcutPath = Join-Path $desktopPath $shortcut
+        if (Test-Path $shortcutPath) {
+            Remove-Item $shortcutPath -Force
+            Write-Success "删除快捷方式: $shortcut"
+        }
+    }
+}
+
+function Main {
+    Write-Info "========================================"
+    Write-Info "工作项目助手 - 卸载程序"
+    Write-Info "========================================"
+    Write-Info ""
+    
+    Request-Admin
+    
+    Write-Warning "即将卸载工作项目助手插件..."
+    $confirm = Read-Host "确认卸载? (Y/N)"
+    
+    if ($confirm -ne "Y" -and $confirm -ne "y") {
+        Write-Info "取消卸载"
+        return
+    }
+    
+    Write-Info ""
+    
+    Unregister-CADPlugin
+    Unregister-SWPlugin
+    Remove-Shortcuts
+    
+    Write-Info ""
+    Write-Success "卸载完成"
+    Write-Info "可以手动删除安装目录"
+    
+    Read-Host "按Enter键退出"
+}
+
+Main
+'@
+
+$uninstallScriptPath = Join-Path $packageDir "uninstall.ps1"
+$uninstallScript | Out-File -FilePath $uninstallScriptPath -Encoding UTF8
+
+Write-Success "卸载脚本创建完成: uninstall.ps1"
+
+# 创建README
+$readmeContent = @'
+# 工作项目助手 - 安装包
+
+## 安装说明
+
+1. **解压文件**
+   - 将压缩包解压到任意目录
+
+2. **运行安装脚本**
+   - 右键点击 `install.ps1`
+   - 选择"使用PowerShell运行"
+   - 或在PowerShell中运行：`.\install.ps1`
+
+3. **完成安装**
+   - 脚本会自动注册插件
+   - 在桌面创建快捷方式
+
+## 系统要求
+
+- Windows 7/8/10/11
+- .NET Framework 4.8 或更高版本
+- 管理员权限（用于注册插件）
+- AutoCAD（可选，用于CAD插件）
+- SolidWorks（可选，用于SW插件）
+
+## 卸载
+
+运行 `uninstall.ps1` 即可卸载插件。
+
+## 功能说明
+
+- **AutoCAD插件**：提供CAD自动化功能
+- **SolidWorks插件**：提供SW自动化功能
+- **桌面快捷方式**：快速启动CAD/SW并加载插件
+
+## 技术支持
+
+如有问题，请联系技术支持。
+'@
+
+$readmePath = Join-Path $packageDir "README.txt"
+$readmeContent | Out-File -FilePath $readmePath -Encoding UTF8
+
+Write-Success "README文件创建完成: README.txt"
+
+Write-Info ""
+
+# 步骤5: 打包成ZIP
+Write-Info "========================================"
+Write-Info "步骤 5/5: 打包分发文件"
+Write-Info "========================================"
+
+$zipPath = Join-Path $distDir "$packageName.zip"
+
+Write-Info "正在创建压缩包: $zipPath"
+
+try {
+    # 使用PowerShell的ComObject创建ZIP
+    $shell = New-Object -ComObject Shell.Application
+    $zipFile = $shell.NameSpace((Split-Path $zipPath -Parent)).ParseName((Split-Path $zipPath -Leaf))
+    
+    # 如果ZIP文件已存在，删除它
+    if (Test-Path $zipPath) {
+        Remove-Item $zipPath -Force
+    }
+    
+    # 创建空的ZIP文件
+    Set-Content $zipPath ("PK" + [char]5 + [char]6 + ("$([char]0)" * 18))
+    
+    # 等待文件创建
+    Start-Sleep -Milliseconds 500
+    
+    # 打开ZIP文件
+    $zipFolder = $shell.NameSpace($zipPath)
+    
+    # 复制文件到ZIP
+    $items = Get-ChildItem $packageDir -Recurse
+    $totalItems = $items.Count
+    $currentItem = 0
+    
+    foreach ($item in $items) {
+        $currentItem++
+        $percent = [math]::Round(($currentItem / $totalItems) * 100)
+        Write-Progress -Activity "打包文件" -Status "$($item.Name)" -PercentComplete $percent
+        
+        if ($item.PSIsContainer) {
+            $zipFolder.NewFolder($item.Name)
+        } else {
+            $zipFolder.CopyHere($item.FullName, 0x400) # 0x400 = 不显示进度对话框
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    
+    Write-Progress -Activity "打包文件" -Completed
+    
+    Write-Success "压缩包创建完成: $zipPath"
+} catch {
+    Write-Error "使用ComObject打包失败，尝试使用.NET压缩..."
+    
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($packageDir, $zipPath)
+        Write-Success "压缩包创建完成: $zipPath"
+    } catch {
+        Write-Error "压缩失败: $_"
+        Write-Warning "请手动压缩 $packageDir 目录"
+    }
+}
+
+Write-Info ""
+
+# 清理临时目录
+Write-Info "清理临时目录..."
+Remove-Item $tempBuildDir -Recurse -Force
+
+# 总结
+Write-Info "========================================"
+Write-Info "分发包构建完成"
+Write-Info "========================================"
+Write-Info ""
+Write-Success "分发包位置: $zipPath"
+Write-Success "包大小: $((Get-Item $zipPath).Length / 1MB) MB"
+Write-Info ""
+Write-Info "分发内容:"
+Write-Info "  - CAD插件文件"
+Write-Info "  - SolidWorks插件文件"
+Write-Info "  - 安装脚本 (install.ps1)"
+Write-Info "  - 卸载脚本 (uninstall.ps1)"
+Write-Info "  - 说明文档 (README.txt)"
+Write-Info ""
+Write-Info "用户只需解压ZIP文件并运行 install.ps1 即可完成安装"
+Write-Info ""
+
+Read-Host "按Enter键退出"

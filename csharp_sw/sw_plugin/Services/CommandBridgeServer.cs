@@ -337,6 +337,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("resolvedPartName", NullValueHandling = NullValueHandling.Ignore)]
         public string? ResolvedPartName { get; set; }
 
+        /// <summary>多实体零件时解析到的目标实体名（Body.Name）。</summary>
+        [JsonProperty("resolvedBodyName", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ResolvedBodyName { get; set; }
+
         /// <summary><c>insert_assembly_component</c>：插入后特征树中的组件实例名。</summary>
         [JsonProperty("insertedComponentName", NullValueHandling = NullValueHandling.Ignore)]
         public string? InsertedComponentName { get; set; }
@@ -3715,7 +3719,7 @@ namespace SolidWorksAddinStudy
                     ?? request?.PartPath
                     ?? request?.PartName
                     ?? string.Empty).Trim();
-                var db = new PartAssemblyMembershipDatabase();
+                var db = PartAssemblyMembershipDatabase.Shared;
                 List<BridgePartAssemblyMembershipRow> rows = db.Query(search, limit)
                     .Select(r => new BridgePartAssemblyMembershipRow
                     {
@@ -5058,18 +5062,34 @@ namespace SolidWorksAddinStudy
                 string partPath = part.GetPathName();
                 string partTitle = part.GetTitle();
 
+                ModelDoc2 activeModel = (ModelDoc2)swApp!.ActiveDoc;
+                string? entityCategory = null;
+                string? resolvedBodyName = null;
+                if (TryResolveTopologyTargetBodyName(activeModel, part, out string? bodyName, out _)
+                    && !string.IsNullOrEmpty(bodyName))
+                {
+                    resolvedBodyName = bodyName;
+                    entityCategory = asm2bom.ComputeBomStyleEntityCategory(part, bomComponent, bodyName);
+                }
+
                 asm2bom.BomPartCategoryResolution bomCat = asm2bom.ComputeBomStylePartCategory(
                     part,
                     bomComponent,
                     allowMaterialPropertyWrite: false,
                     logPartName: string.IsNullOrWhiteSpace(partPath) ? null : Path.GetFileNameWithoutExtension(partPath));
 
+                string displayCategory = !string.IsNullOrEmpty(entityCategory) ? entityCategory : bomCat.Category;
+
                 TopologyLabeler.Initialize();
                 TopologyDatabase? db = TopologyLabeler.GetDatabase();
 
                 bool registered = db != null && db.TryGetPartIdByNameAndPath(partTitle, partPath) != null;
-                string? functional = db?.TryGetUserFunctionalComponentType(partTitle, partPath);
-                string? baseProfile = db?.TryGetUserBaseProfileType(partTitle, partPath);
+                string? functional = !string.IsNullOrEmpty(resolvedBodyName)
+                    ? db?.TryGetUserLabelValueForBody(partTitle, partPath, resolvedBodyName, TopologyPartTaxonomy.FunctionalComponentLabelKey)
+                    : db?.TryGetUserFunctionalComponentType(partTitle, partPath);
+                string? baseProfile = !string.IsNullOrEmpty(resolvedBodyName)
+                    ? db?.TryGetUserBaseProfileTypeForBody(partTitle, partPath, resolvedBodyName)
+                    : db?.TryGetUserBaseProfileType(partTitle, partPath);
 
                 var resp = new BridgeResponse
                 {
@@ -5078,9 +5098,14 @@ namespace SolidWorksAddinStudy
                     TopologyPartRegistered = registered,
                     ResolvedPartPath = partPath,
                     ResolvedPartName = Path.GetFileNameWithoutExtension(partPath),
-                    PartCategoryType = string.IsNullOrEmpty(bomCat.Category) ? null : bomCat.Category,
+                    PartCategoryType = string.IsNullOrEmpty(displayCategory) ? null : displayCategory,
                     BomPartDimensionDisplay = asm2bom.ResolveBomPartDimensionForUiDisplayOrNull(bomCat),
                 };
+                if (!string.IsNullOrEmpty(resolvedBodyName))
+                {
+                    resp.ResolvedBodyName = resolvedBodyName;
+                }
+
                 if (!string.IsNullOrEmpty(functional))
                 {
                     resp.TopologyFunctionalComponentType = functional;
@@ -5511,6 +5536,8 @@ namespace SolidWorksAddinStudy
                     };
                 case "call_tool":
                     return CallToolBridge(request);
+                case "calculate_chain_transmission":
+                    return CalculateChainTransmissionBridge(request);
                 default:
                     return BridgeResponse.Fail($"未知 action: {request.Action}");
             }
@@ -6100,6 +6127,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "call_tool",
                     Description = "请改用 action=call_tool + toolName + arguments（JSON 对象）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "calculate_chain_transmission",
+                    Description = "计算链传动齿轮位置（参数: pitchCircleDiameterMm=节圆直径mm, toothCount=齿数, centerDistanceMm=中心距mm, rangeStartMm=起始距离mm, rangeEndMm=结束距离mm；默认45.16/11/120/80/150）"
                 }
             };
 
@@ -7620,6 +7652,37 @@ namespace SolidWorksAddinStudy
             }
 
             return ctxResult ?? BridgeResponse.Fail("未知错误");
+        }
+
+        /// <summary>
+        /// 计算链传动齿轮位置（AI调用）。
+        /// </summary>
+        private static BridgeResponse CalculateChainTransmissionBridge(BridgeRequest? request)
+        {
+            try
+            {
+                // 解析请求参数
+                JObject? args = request?.Arguments;
+                if (args == null)
+                {
+                    return BridgeResponse.Fail("请提供 arguments 参数");
+                }
+
+                // 执行计算
+                JObject result = Services.ChainTransmissionService.CalculateFromRequest(args);
+
+                // 返回结果
+                return new BridgeResponse
+                {
+                    Success = (bool)(result["success"] ?? false),
+                    Message = (string)(result["message"] ?? ""),
+                    Data = result
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"链传动计算失败: {ex.Message}");
+            }
         }
     }
 }

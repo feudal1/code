@@ -165,6 +165,12 @@ namespace tools
             boolstatus =
                 swModel.Extension.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingAutoInsertDowelSymbols,
                     0, false);
+
+                // 为各视图设置虚线（隐藏线）显示模式
+                New_drw.ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view1, "主视图");
+                New_drw.ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view2, "展开视图1");
+                New_drw.ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view3, "展开视图2");
+
                swModel.EditRebuild3();
 
               if (docType == (int)swDocumentTypes_e.swDocPART)

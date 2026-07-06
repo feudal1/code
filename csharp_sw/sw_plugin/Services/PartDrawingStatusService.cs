@@ -134,6 +134,28 @@ namespace SolidWorksAddinStudy.Services
                 PartDrawingAssemblySelection.WarmIndex(swApp, assemblyModel);
                 AssemblyRefreshRecordRecorder.TryRecordFirstRefresh(swApp, assemblyModel, assemblyPath);
 
+                var thumbSw = Stopwatch.StartNew();
+                int thumbsGenerated = 0;
+                try
+                {
+                    thumbsGenerated = PartDrawingDimensionRecorder.EnsureMissingThumbnails(
+                        swApp,
+                        partInfoList.Select(p => (p.PartPath, p.PartName, p.PartType)),
+                        assemblyPath,
+                        assemblyModel);
+                }
+                catch (Exception thumbEx)
+                {
+                    Debug.WriteLine($"PartDrawingStatusService: 缺失缩略图补全未完全执行: {thumbEx.Message}");
+                }
+
+                thumbSw.Stop();
+                PerfTimingLog.WriteRow(
+                    "refresh_missing_thumbnails",
+                    totalMs: thumbSw.ElapsedMilliseconds,
+                    queueCount: partInfoList.Count,
+                    note: $"generated={thumbsGenerated}");
+
                 outcome.Ok = true;
                 outcome.AssemblyPath = assemblyPath;
                 outcome.Parts = partInfoList;

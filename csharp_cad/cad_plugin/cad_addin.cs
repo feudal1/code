@@ -100,7 +100,7 @@ public class PluginInitializer : IExtensionApplication
         {
             ed.WriteMessage("\n========================================\n");
             ed.WriteMessage("CAD 插件已成功加载!\n");
-            ed.WriteMessage("可用命令: HELLO, mergedwg, COPYFILE\n");
+            ed.WriteMessage("可用命令: HELLO, mergedwg, COPYFILE, ADD_CNC_TEXT\n");
             ed.WriteMessage("HTTP 命令桥: http://127.0.0.1:8792/ (MY_C_CAD_BRIDGE_HTTP_PORT 可改端口)\n");
             ed.WriteMessage("========================================\n");
         }

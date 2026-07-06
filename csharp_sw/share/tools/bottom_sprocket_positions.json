@@ -1,0 +1,55 @@
+{
+  "success": true,
+  "message": "计算完成，共6个位置点",
+  "parameters": {
+    "center_distance_mm": 120,
+    "pitch_mm": 12.7,
+    "range_start_mm": 80,
+    "range_end_mm": 150
+  },
+  "count": 6,
+  "results": [
+    {
+      "step": 0,
+      "horizontal_distance_mm": 80,
+      "vertical_distance_mm": 99.846,
+      "angle_degrees": 56.31,
+      "note": "第0节，水平距离80.0mm"
+    },
+    {
+      "step": 1,
+      "horizontal_distance_mm": 92.7,
+      "vertical_distance_mm": 94.965,
+      "angle_degrees": 52.31,
+      "note": "第1节，水平距离92.7mm"
+    },
+    {
+      "step": 2,
+      "horizontal_distance_mm": 105.4,
+      "vertical_distance_mm": 90.16,
+      "angle_degrees": 48.71,
+      "note": "第2节，水平距离105.4mm"
+    },
+    {
+      "step": 3,
+      "horizontal_distance_mm": 118.1,
+      "vertical_distance_mm": 85.527,
+      "angle_degrees": 45.46,
+      "note": "第3节，水平距离118.1mm"
+    },
+    {
+      "step": 4,
+      "horizontal_distance_mm": 130.8,
+      "vertical_distance_mm": 81.124,
+      "angle_degrees": 42.53,
+      "note": "第4节，水平距离130.8mm"
+    },
+    {
+      "step": 5,
+      "horizontal_distance_mm": 143.5,
+      "vertical_distance_mm": 76.98,
+      "angle_degrees": 39.9,
+      "note": "第5节，水平距离143.5mm"
+    }
+  ]
+}

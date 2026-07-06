@@ -802,7 +802,46 @@ namespace SolidWorksAddinStudy
       }
 
       /// <summary>
-      /// 将当前右键选中解析到的零件写入拓扑库，并对每个 body 添加一条用户标注。
+      /// 多实体零件须选中面/实体；单实体时自动取唯一 body 名。
+      /// </summary>
+      private bool TryResolveTopologyTargetBodyName(
+          ModelDoc2 activeModel,
+          ModelDoc2 targetPart,
+          out string? bodyName,
+          out string? errorMessage)
+      {
+          bodyName = null;
+          errorMessage = null;
+
+          if (targetPart == null)
+          {
+              errorMessage = "目标零件为空";
+              return false;
+          }
+
+          var (_, selectedBody) = get_select_body(activeModel);
+          if (selectedBody != null)
+          {
+              bodyName = selectedBody.Name?.Trim();
+              if (!string.IsNullOrEmpty(bodyName))
+              {
+                  return true;
+              }
+          }
+
+          if (asm2bom.CountSolidBodies(targetPart) > 1)
+          {
+              errorMessage = "多实体零件请选中具体实体（面）后再操作拓扑库";
+              swApp?.SendMsgToUser(errorMessage);
+              return false;
+          }
+
+          bodyName = asm2bom.TryGetSingleSolidBodyName(targetPart);
+          return !string.IsNullOrEmpty(bodyName);
+      }
+
+      /// <summary>
+      /// 将当前右键选中解析到的零件写入拓扑库，并对目标 body 添加用户标注（多实体时仅标注选中实体）。
       /// </summary>
       private bool TryAddTopologyUserLabelsForContextPart(
           string labelCategory,
@@ -854,12 +893,33 @@ namespace SolidWorksAddinStudy
               return false;
           }
 
-          var graphs = FaceGraphBuilder.BuildGraphs(targetPart);
-          if (graphs == null || graphs.Count == 0)
+          if (!TryResolveTopologyTargetBodyName(activeModel, targetPart, out string? targetBodyName, out string? bodyResolveErr))
+          {
+              errorMessage = bodyResolveErr ?? "未能解析目标实体";
+              return false;
+          }
+
+          var allGraphs = FaceGraphBuilder.BuildGraphs(targetPart);
+          if (allGraphs == null || allGraphs.Count == 0)
           {
               swApp.SendMsgToUser("无法构建零件拓扑图，标注失败");
               errorMessage = "构建拓扑图失败";
               return false;
+          }
+
+          List<BodyGraph> graphs = allGraphs;
+          if (!string.IsNullOrEmpty(targetBodyName))
+          {
+              graphs = allGraphs.Where(g =>
+                      string.Equals(g.BodyName?.Trim(), targetBodyName, StringComparison.OrdinalIgnoreCase)
+                      || string.Equals(g.FullBodyName?.Trim(), targetBodyName, StringComparison.OrdinalIgnoreCase))
+                  .ToList();
+              if (graphs.Count == 0)
+              {
+                  swApp.SendMsgToUser($"未找到实体「{targetBodyName}」的拓扑图");
+                  errorMessage = "未找到目标实体拓扑图";
+                  return false;
+              }
           }
 
           TopologyLabeler.Initialize();
@@ -885,7 +945,8 @@ namespace SolidWorksAddinStudy
               labeledCount++;
           }
 
-          if (string.Equals(labelCategory, TopologyPartTaxonomy.LegacyPartCategoryLabelKey, StringComparison.Ordinal))
+          if (string.Equals(labelCategory, TopologyPartTaxonomy.LegacyPartCategoryLabelKey, StringComparison.Ordinal)
+              && asm2bom.CountSolidBodies(targetPart) <= 1)
           {
               asm2bom.TryWritePartDocumentCategoryCustomProperty(targetPart, labelValue);
               TrySavePartDocumentSilent(targetPart);
@@ -893,6 +954,11 @@ namespace SolidWorksAddinStudy
 
           labeledPartFullPath = partPath;
           displayPartName = Path.GetFileNameWithoutExtension(partPath);
+          if (!string.IsNullOrEmpty(targetBodyName))
+          {
+              displayPartName += $" · {targetBodyName}";
+          }
+
           return true;
       }
 
@@ -1406,12 +1472,36 @@ namespace SolidWorksAddinStudy
               }
 
               string displayName = Path.GetFileNameWithoutExtension(partPath);
-              string? inferredBase = TopologyPartRegistrationService.TryInferBaseProfileFromPart(swApp, targetPart);
+              Component2? contextComponent = null;
+              if (activeModel.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+              {
+                  TryResolveTopologyQueryTargetPart(out _, out contextComponent, out _);
+              }
+
+              if (!TryResolveTopologyTargetBodyName(activeModel, targetPart, out string? targetBodyName, out string? bodyResolveErr))
+              {
+                  swApp.SendMsgToUser(bodyResolveErr ?? "未能解析目标实体");
+                  return bodyResolveErr ?? "未能解析目标实体";
+              }
+
+              string? inferredBase = TopologyPartRegistrationService.TryInferBaseProfileFromBody(
+                  swApp,
+                  targetPart,
+                  contextComponent,
+                  targetBodyName!);
+              if (string.IsNullOrWhiteSpace(inferredBase))
+              {
+                  inferredBase = TopologyPartRegistrationService.TryInferBaseProfileFromPart(swApp, targetPart);
+              }
+
               var categories = TopologyPartRegistrationService.ListPartCategorySummaries();
+              string dialogTitle = asm2bom.CountSolidBodies(targetPart) > 1
+                  ? $"{displayName} · {targetBodyName}"
+                  : displayName;
 
               string? selectedFunctional;
               string selectedBaseProfile;
-              using (var dialog = new TopologyPartPickerDialog(displayName, inferredBase, categories))
+              using (var dialog = new TopologyPartPickerDialog(dialogTitle, inferredBase, categories))
               {
                   if (dialog.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedFunctionalComponent))
                   {
@@ -1428,6 +1518,8 @@ namespace SolidWorksAddinStudy
                       selectedFunctional,
                       selectedBaseProfile,
                       "右键注册拓扑零件",
+                      targetBodyName,
+                      contextComponent,
                       out PartTopologyRegistrationResult reg,
                       out string? err))
               {
@@ -1792,10 +1884,29 @@ namespace SolidWorksAddinStudy
           }
 
           string partName = targetPart.GetTitle();
-          clearedCount = db.ClearUserPartCategoryLabels(partName, partPath);
-          asm2bom.TryClearPartDocumentCategoryCustomProperties(targetPart);
-          TrySavePartDocumentSilent(targetPart);
+          if (!TryResolveTopologyTargetBodyName(activeModel, targetPart, out string? targetBodyName, out string? bodyResolveErr))
+          {
+              errorMessage = bodyResolveErr ?? "未能解析目标实体";
+              return false;
+          }
+
+          if (!string.IsNullOrEmpty(targetBodyName) && asm2bom.CountSolidBodies(targetPart) > 1)
+          {
+              clearedCount = db.ClearUserPartCategoryLabelsForBody(partName, partPath, targetBodyName);
+          }
+          else
+          {
+              clearedCount = db.ClearUserPartCategoryLabels(partName, partPath);
+              asm2bom.TryClearPartDocumentCategoryCustomProperties(targetPart);
+              TrySavePartDocumentSilent(targetPart);
+          }
+
           displayPartName = Path.GetFileNameWithoutExtension(partPath);
+          if (!string.IsNullOrEmpty(targetBodyName) && asm2bom.CountSolidBodies(targetPart) > 1)
+          {
+              displayPartName += $" · {targetBodyName}";
+          }
+
           return true;
       }
 
@@ -1917,7 +2028,8 @@ namespace SolidWorksAddinStudy
                   : $"拓扑库标注: {r.TopologyAnnotatedPartCategory}；";
               string reg = r.TopologyPartRegistered == true ? "已建档" : "未建档";
               string name = r.ResolvedPartName ?? "";
-              string msg = $"{dim}BOM类别: {bomCat}；{topo}拓扑库: {reg}；{name}";
+              string bodyHint = string.IsNullOrEmpty(r.ResolvedBodyName) ? "" : $"实体={r.ResolvedBodyName}；";
+              string msg = $"{bodyHint}{dim}BOM类别: {bomCat}；{topo}拓扑库: {reg}；{name}";
               Debug.WriteLine(msg);
               swApp?.SendMsgToUser(msg);
               return msg;

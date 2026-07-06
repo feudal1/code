@@ -4,6 +4,7 @@ using Autodesk.AutoCAD.Runtime;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.EditorInput;
 using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.Geometry;
 using cad_tools;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -232,6 +233,61 @@ public partial class CadPluginCommands
         }
     }
 
+    [CommandMethod("ADD_CNC_TEXT")]
+    public void AddCncDrawingText()
+    {
+        var doc = Application.DocumentManager.MdiActiveDocument;
+        var ed = doc?.Editor;
+        if (doc == null)
+        {
+            return;
+        }
+
+        try
+        {
+            ed?.WriteMessage("\n请输入CNC图纸信息：\n");
+
+            var nameOpt = new PromptStringOptions("\n名称：");
+            var nameResult = ed?.GetString(nameOpt);
+            if (nameResult == null || nameResult.Status != PromptStatus.OK)
+            {
+                ed?.WriteMessage("\n操作取消。\n");
+                return;
+            }
+
+            var materialOpt = new PromptStringOptions("\n材料规格：");
+            var materialResult = ed?.GetString(materialOpt);
+            if (materialResult == null || materialResult.Status != PromptStatus.OK)
+            {
+                ed?.WriteMessage("\n操作取消。\n");
+                return;
+            }
+
+            var surfaceOpt = new PromptStringOptions("\n表面处理：");
+            var surfaceResult = ed?.GetString(surfaceOpt);
+            if (surfaceResult == null || surfaceResult.Status != PromptStatus.OK)
+            {
+                ed?.WriteMessage("\n操作取消。\n");
+                return;
+            }
+
+            var quantityOpt = new PromptStringOptions("\n数量：");
+            var quantityResult = ed?.GetString(quantityOpt);
+            if (quantityResult == null || quantityResult.Status != PromptStatus.OK)
+            {
+                ed?.WriteMessage("\n操作取消。\n");
+                return;
+            }
+
+            InsertCncTextBlock(doc, nameResult.StringResult, materialResult.StringResult, surfaceResult.StringResult, quantityResult.StringResult);
+            ed?.WriteMessage("\nCNC图纸信息已添加到左下角。\n");
+        }
+        catch (System.Exception ex)
+        {
+            ed?.WriteMessage($"\n添加CNC文字失败：{ex.Message}\n");
+        }
+    }
+
     private static AcadDocument? GetActiveAcadDocument()
     {
         var acadApp = CadConnect.GetOrCreateInstance();
@@ -307,6 +363,116 @@ public partial class CadPluginCommands
             modelSpace.AppendEntity(mtext);
             tr.AddNewlyCreatedDBObject(mtext, true);
             tr.Commit();
+        }
+    }
+
+    private static void InsertCncTextBlock(Document doc, string name, string material, string surface, string quantity)
+    {
+        var db = doc.Database;
+        using (var tr = db.TransactionManager.StartTransaction())
+        {
+            var blockTable = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            var modelSpace = (BlockTableRecord)tr.GetObject(blockTable[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+
+            // Get drawing extents to find bottom-left corner
+            var extents = new Extents3d();
+            bool hasExtents = false;
+
+            var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            var btr = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+            
+            foreach (ObjectId objId in btr)
+            {
+                var ent = tr.GetObject(objId, OpenMode.ForRead) as Entity;
+                if (ent != null)
+                {
+                    try
+                    {
+                        Extents3d entExt = ent.GeometricExtents;
+                        if (!hasExtents)
+                        {
+                            extents = entExt;
+                            hasExtents = true;
+                        }
+                        else
+                        {
+                            extents.AddExtents(entExt);
+                        }
+                    }
+                    catch
+                    {
+                        // Some entities may not have geometric extents
+                    }
+                }
+            }
+
+            // Calculate bottom-left position with some margin
+            double baseX = hasExtents ? extents.MinPoint.X + 10.0 : 10.0;
+            double baseY = hasExtents ? extents.MinPoint.Y + 10.0 : 10.0;
+            double textHeight = 3.0;
+            double lineSpacing = 5.0;
+
+            // Ensure text style supports Chinese characters
+            EnsureChineseTextStyle(db, tr);
+
+            // Create text lines
+            var textLines = new[]
+            {
+                $"名称：{name}",
+                $"材料规格：{material}",
+                $"表面处理：{surface}",
+                $"数量：{quantity}"
+            };
+
+            var styleTable = (TextStyleTable)tr.GetObject(db.TextStyleTableId, OpenMode.ForRead);
+            ObjectId styleId = styleTable.Has("CNC_Text_Style") ? styleTable["CNC_Text_Style"] : db.Textstyle;
+
+            for (int i = 0; i < textLines.Length; i++)
+            {
+                var dbText = new DBText
+                {
+                    Position = new Point3d(baseX, baseY + i * lineSpacing, 0),
+                    Height = textHeight,
+                    TextString = textLines[i],
+                    TextStyleId = styleId
+                };
+                modelSpace.AppendEntity(dbText);
+                tr.AddNewlyCreatedDBObject(dbText, true);
+            }
+
+            tr.Commit();
+        }
+    }
+
+    private static void EnsureChineseTextStyle(Database db, Transaction tr)
+    {
+        var styleTable = (TextStyleTable)tr.GetObject(db.TextStyleTableId, OpenMode.ForRead);
+        
+        if (!styleTable.Has("CNC_Text_Style"))
+        {
+            styleTable.UpgradeOpen();
+            var style = new TextStyleTableRecord { Name = "CNC_Text_Style" };
+            
+            // Try to use Chinese font
+            try
+            {
+                style.FileName = "SimSun.ttf";
+            }
+            catch
+            {
+                try
+                {
+                    style.FileName = "gbcbig.shx";
+                }
+                catch
+                {
+                    // Fallback to default
+                    style.FileName = "txt.shx";
+                }
+            }
+            
+            styleTable.Add(style);
+            tr.AddNewlyCreatedDBObject(style, true);
         }
     }
 }
