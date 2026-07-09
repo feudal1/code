@@ -66,6 +66,7 @@
     <!-- net48 + SW 宿主：Unsafe 6.x 易与 System.Memory 4.0.1.x 冲突；NPOI 2.7 需 >= 5.0 -->
     <PackageReference Include="System.Runtime.CompilerServices.Unsafe" Version="5.0.0" />
     <PackageReference Include="System.Numerics.Vectors" Version="4.5.0" />
+    <PackageReference Include="Microsoft.CSharp" Version="4.7.0" />
   </ItemGroup>
 
   <ItemGroup>

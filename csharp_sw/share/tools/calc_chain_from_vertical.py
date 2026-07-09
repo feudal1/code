@@ -1,6 +1,9 @@
 """
 根据底部链轮的垂直位置(80-150mm)，计算所需的链条节数
 两上链轮中心距120mm固定
+
+弦长模型：弧长 = Z*p（常量）
+公式: L = a + 2*sqrt((a/2)^2 + h^2) + Z*p
 """
 import math
 import json
@@ -10,10 +13,11 @@ def calculate_links_for_vertical_positions():
     对于每个垂直距离(80, 92.7, 105.4, ... 150mm)
     计算需要多少节链条才能让底部链轮在该位置
     
-    几何关系：
+    弦长模型：
     - 两上链轮水平中心距: 120mm
-    - 底部链轮垂直距离: h (从80到150mm，每节12.7mm递增)
-    - 链条总长度 = 上边直线段 + 2×斜边 + 包角弧长
+    - 底部链轮垂直距离: h
+    - 弧长 = Z*p（常量，三链轮总包角=360°）
+    - L = a + 2*sqrt((a/2)^2 + h^2) + Z*p
     """
     horizontal_center_dist = 120  # 两上链轮水平中心距 (mm)
     pitch = 12.7  # 08B链条节距 (mm)
@@ -23,44 +27,33 @@ def calculate_links_for_vertical_positions():
     pitch_circle_diameter = pitch / math.sin(math.pi / teeth)
     pitch_circle_radius = pitch_circle_diameter / 2
     
+    # 弦长模型：弧长 = Z*p（常量）
+    arc_length_const = teeth * pitch  # 11 * 12.7 = 139.7mm
+    
     results = []
     
     print("=" * 100)
-    print("根据底部链轮垂直位置计算所需链条节数")
+    print("根据底部链轮垂直位置计算所需链条节数（弦长模型）")
     print("=" * 100)
     print(f"\n参数:")
     print(f"  两上链轮水平中心距: {horizontal_center_dist} mm")
     print(f"  链条节距: {pitch} mm")
     print(f"  链轮齿数: {teeth}")
-    print(f"  节圆直径: {pitch_circle_diameter:.2f} mm\n")
-    print(f"{'垂直距离(mm)':<12} {'斜边(mm)':<12} {'链条总长(mm)':<14} {'节数':<8} {'实际节数':<8} {'误差(mm)':<10}")
-    print("-" * 100)
+    print(f"  节圆直径: {pitch_circle_diameter:.2f} mm")
+    print(f"  弧长(常量): Z*p = {teeth}*{pitch} = {arc_length_const:.1f} mm\n")
+    print(f"{'h(mm)':<10} {'2x斜边':<12} {'弧长':<10} {'链条总长':<14} {'计算节数':<10} {'实际节数':<8}")
+    print("-" * 80)
     
     # 从80mm开始，每次增加12.7mm（一节）
     vertical_dist = 80.0
     step = 0
     
     while vertical_dist <= 150.0:
-        # 计算斜边长度（从上链轮到下链轮）
-        half_horizontal = horizontal_center_dist / 2
-        diagonal = math.sqrt(half_horizontal**2 + vertical_dist**2)
+        half_a = horizontal_center_dist / 2
+        diagonal = math.sqrt(half_a**2 + vertical_dist**2)
         
-        # 计算链条总长度（简化模型）
-        # 链条绕过三个链轮，形成三角形
-        # 总长 ≈ 上边直线段 + 2×斜边 + 包角修正
-        
-        # 计算包角（弧度）
-        angle_to_bottom = math.atan(vertical_dist / half_horizontal)  # 斜边与水平夹角
-        wrap_angle_upper = math.pi - 2 * angle_to_bottom  # 上链轮包角
-        wrap_angle_bottom = 2 * angle_to_bottom  # 下链轮包角
-        
-        # 链条长度 = 直线段 + 弧长
-        straight_top = horizontal_center_dist
-        straight_sides = 2 * diagonal
-        arc_length = (wrap_angle_upper * pitch_circle_radius * 2 + 
-                     wrap_angle_bottom * pitch_circle_radius)
-        
-        total_chain_length = straight_top + straight_sides + arc_length
+        # 弦长模型: L = a + 2*diag + Z*p
+        total_chain_length = horizontal_center_dist + 2 * diagonal + arc_length_const
         
         # 计算需要的节数
         required_links = total_chain_length / pitch
@@ -71,6 +64,7 @@ def calculate_links_for_vertical_positions():
             "step": step,
             "vertical_distance_mm": round(vertical_dist, 2),
             "diagonal_mm": round(diagonal, 3),
+            "arc_length_mm": round(arc_length_const, 2),
             "total_chain_length_mm": round(total_chain_length, 2),
             "required_links": round(required_links, 2),
             "actual_links": actual_links,
@@ -81,27 +75,29 @@ def calculate_links_for_vertical_positions():
         results.append(result)
         
         if step < 6 or vertical_dist >= 145:
-            print(f"{vertical_dist:<12.1f} {diagonal:<12.3f} {total_chain_length:<14.2f} "
-                  f"{required_links:<8.2f} {actual_links:<8} {length_error:<10.3f}")
+            print(f"{vertical_dist:<10.1f} {2*diagonal:<12.1f} {arc_length_const:<10.1f} "
+                  f"{total_chain_length:<14.2f} {required_links:<10.2f} {actual_links:<8}")
         elif step == 6:
             print("...")
         
         vertical_dist += pitch
         step += 1
     
-    print("-" * 100)
+    print("-" * 80)
     print(f"\n共计算 {len(results)} 个位置点")
     
     # 导出JSON
     output = {
         "success": True,
-        "message": f"计算完成，共{len(results)}个位置",
+        "message": f"计算完成（弦长模型），共{len(results)}个位置",
         "parameters": {
             "horizontal_center_distance_mm": horizontal_center_dist,
             "pitch_mm": pitch,
             "teeth": teeth,
+            "arc_length_const_mm": round(arc_length_const, 2),
             "vertical_range": "80-150mm",
-            "step_mm": pitch
+            "step_mm": pitch,
+            "model": "L = a + 2*diag + Z*p"
         },
         "count": len(results),
         "results": results

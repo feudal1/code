@@ -25,6 +25,8 @@ namespace tools
     {
         private const int FaceGridSize = 3;
         private const int MaxPointsPerComponent = 480;
+        /// <summary>不相关零件仅采样包围盒角点（8 点），显示为灰色。</summary>
+        private const int BBoxMaxPoints = 8;
 
         public static List<AssemblyComponentPointCloud> SampleActiveAssembly(
             SldWorks swApp,
@@ -62,50 +64,62 @@ namespace tools
 
             AssemblyDoc asmDoc = (AssemblyDoc)assemblyDoc;
             MathUtility? mathUtil = swApp.GetMathUtility() as MathUtility;
-            object[]? raw = asmDoc.GetComponents(false) as object[];
-            if (raw == null || raw.Length == 0)
+
+            // 仍须解析轻化子装配体以便 GetComponents(true) 能递归进入其内部。
+            // 但对于不相关零件，仅采样包围盒角点（8 点灰色），不做全量面采样。
+            ResolveLightweightSubAssemblies(asmDoc);
+
+            var allComponents = new List<Component2>();
+            CollectAllPartComponents(asmDoc, allComponents);
+
+            int totalParts = allComponents.Count;
+            int relevantFull = 0;
+            int irrelevantBBox = 0;
+
+            foreach (Component2 comp in allComponents)
             {
-                errorMessage = "装配体无组件";
-                return result;
-            }
-
-            foreach (object obj in raw)
-            {
-                if (obj is not Component2 comp)
-                {
-                    continue;
-                }
-
-                if (comp.IsSuppressed())
-                {
-                    continue;
-                }
-
-                TryResolveLightweightComponent(comp);
-
-                ModelDoc2? partDoc = SafeGetModelDoc(comp);
-                if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
-                {
-                    continue;
-                }
+                if (comp.IsSuppressed()) continue;
 
                 string compPath = SafeComponentPath(comp);
                 string compName = comp.Name2?.Trim() ?? "";
-                List<double[]> points = SampleComponentPointCloud(partDoc, comp, mathUtil);
-                if (points.Count == 0)
-                {
-                    continue;
-                }
 
                 bool mateMatched = IsComponentAnnotated(compPath, compName, pathSet, nameSet);
+                bool topologyRegistered = false;
                 string functionalType = "";
-                bool topologyRegistered = MateAnnotationTopologyPart.TryGetFunctionallyRegisteredPartInfo(
-                    compPath,
-                    out RegisteredTopologyPartInfo topoInfo);
-                if (topologyRegistered)
+                if (!string.IsNullOrEmpty(compPath))
                 {
-                    functionalType = topoInfo.FunctionalComponentType?.Trim() ?? "";
+                    topologyRegistered = MateAnnotationTopologyPart.TryGetFunctionallyRegisteredPartInfo(
+                        compPath, out RegisteredTopologyPartInfo topoInfo);
+                    if (topologyRegistered)
+                        functionalType = topoInfo.FunctionalComponentType?.Trim() ?? "";
                 }
+
+                // 仅标注匹配或已绑定功能构件类型的零件做全量面采样；其余用包围盒（快速）
+                bool isRelevant = mateMatched || !string.IsNullOrEmpty(functionalType);
+
+                // 仅相关零件需要解析轻化并取几何；不相关零件直接用 GetBox（不需解析）
+                if (isRelevant)
+                {
+                    TryResolveLightweightComponent(comp);
+                }
+
+                // 相关零件：全量面采样；不相关零件：仅包围盒角点（快速，无需 ModelDoc）
+                List<double[]> points;
+                if (isRelevant)
+                {
+                    ModelDoc2? partDoc = SafeGetModelDoc(comp);
+                    if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                        continue;
+                    points = SampleComponentPointCloud(partDoc, comp, mathUtil);
+                }
+                else
+                {
+                    points = SampleComponentBoundingBox(comp);
+                }
+
+                if (points.Count == 0) continue;
+
+                if (isRelevant) relevantFull++; else irrelevantBBox++;
 
                 result.Add(new AssemblyComponentPointCloud
                 {
@@ -120,10 +134,110 @@ namespace tools
 
             if (result.Count == 0)
             {
-                errorMessage = "未能采样到任何零件点云（请解除轻化并确保有零件）";
+                errorMessage = totalParts == 0
+                    ? "装配体无组件"
+                    : $"未能采样到任何零件点云（共 {totalParts} 零件）";
+            }
+            else
+            {
+                Debug.WriteLine($"[PointCloudSampler] 采样 {result.Count} 零件（全量面={relevantFull}，包围盒={irrelevantBBox}），共 {totalParts} 零件");
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// 仅解析轻化子装配体（.sldasm），使 GetComponents(true) 能递归进入其内部。
+        /// 零件级轻化留给后续循环按需解析。
+        /// </summary>
+        private static void ResolveLightweightSubAssemblies(AssemblyDoc asmDoc)
+        {
+            try
+            {
+                object[]? raw = asmDoc.GetComponents(true) as object[];
+                if (raw == null) return;
+                foreach (object obj in raw)
+                {
+                    if (obj is not Component2 comp) continue;
+                    try
+                    {
+                        int sup = comp.GetSuppression();
+                        if (sup == (int)swComponentSuppressionState_e.swComponentLightweight)
+                        {
+                            string p = comp.GetPathName() ?? "";
+                            if (IsSubAssemblyPath(p))
+                            {
+                                comp.SetSuppression2((int)swComponentSuppressionState_e.swComponentFullyResolved);
+                                ModelDoc2? md = comp.GetModelDoc2() as ModelDoc2;
+                                if (md != null && md.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                                    ResolveLightweightSubAssemblies((AssemblyDoc)md);
+                            }
+                        }
+                        else
+                        {
+                            ModelDoc2? md = comp.GetModelDoc2() as ModelDoc2;
+                            if (md != null && md.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                                ResolveLightweightSubAssemblies((AssemblyDoc)md);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"ResolveLightweightSubAssemblies: {ex.Message}");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ResolveLightweightSubAssemblies(top): {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 递归收集所有零件组件（子装配体已通过 ResolveLightweightSubAssemblies 解析）。
+        /// </summary>
+        private static void CollectAllPartComponents(AssemblyDoc asmDoc, List<Component2> result)
+        {
+            try
+            {
+                object[]? raw = asmDoc.GetComponents(true) as object[];
+                if (raw == null) return;
+                foreach (object obj in raw)
+                {
+                    if (obj is not Component2 comp) continue;
+                    try
+                    {
+                        ModelDoc2? md = comp.GetModelDoc2() as ModelDoc2;
+                        if (md == null) continue;
+                        if (md.GetType() == (int)swDocumentTypes_e.swDocPART)
+                            result.Add(comp);
+                        else if (md.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                            CollectAllPartComponents((AssemblyDoc)md, result);
+                    }
+                    catch { /* ignore */ }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"CollectAllPartComponents: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 通过文件扩展名判断路径是否指向子装配体（.sldasm）。
+        /// </summary>
+        private static bool IsSubAssemblyPath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            try
+            {
+                string ext = Path.GetExtension(path);
+                return string.Equals(ext, ".sldasm", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(ext, ".asm", StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static void CollectAnnotatedComponentKeys(
@@ -277,6 +391,47 @@ namespace tools
             return points;
         }
 
+        /// <summary>
+        /// 仅采样零件第一个实体包围盒的 8 个角点（快速，用于不相关零件灰色显示）。
+        /// </summary>
+        private static List<double[]> SampleComponentBoundingBox(Component2 comp)
+        {
+            var points = new List<double[]>();
+            try
+            {
+                // 使用 Component2.GetBox 获取装配坐标下的包围盒（返回 double[6]: Xmin,Ymin,Zmin,Xmax,Ymax,Zmax，单位米）
+                object boxObj = comp.GetBox(false, false);
+                if (boxObj is double[] box && box.Length >= 6)
+                {
+                    double xmin = box[0] * 1000, ymin = box[1] * 1000, zmin = box[2] * 1000;
+                    double xmax = box[3] * 1000, ymax = box[4] * 1000, zmax = box[5] * 1000;
+
+                    double[][] corners = new[]
+                    {
+                        new[] { xmin, ymin, zmin },
+                        new[] { xmax, ymin, zmin },
+                        new[] { xmin, ymax, zmin },
+                        new[] { xmax, ymax, zmin },
+                        new[] { xmin, ymin, zmax },
+                        new[] { xmax, ymin, zmax },
+                        new[] { xmin, ymax, zmax },
+                        new[] { xmax, ymax, zmax },
+                    };
+
+                    foreach (var c in corners)
+                    {
+                        points.Add(new[] { Math.Round(c[0], 3), Math.Round(c[1], 3), Math.Round(c[2], 3) });
+                        if (points.Count >= BBoxMaxPoints) break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"AssemblyPointCloudSampler.SampleComponentBoundingBox: {ex.Message}");
+            }
+            return points;
+        }
+
         private static List<double[]> SampleFacePointCloud(
             Face2 face,
             Component2 comp,
@@ -347,6 +502,10 @@ namespace tools
             }
         }
 
+        // ResolveAllLightweightComponents / CollectAllComponents 已重构：
+        // ResolveLightweightSubAssemblies 仅解析子装配体；零件级按需解析。
+        // CollectAllPartComponents 收集所有零件。
+
         private static string SafeComponentPath(Component2 comp)
         {
             try
@@ -398,6 +557,7 @@ namespace tools
         {
             if (mathUtil == null)
             {
+                Debug.WriteLine($"[TransformPartPointToAssembly] mathUtil is null, returning raw coordinates");
                 return new[] { Math.Round(x * 1000, 3), Math.Round(y * 1000, 3), Math.Round(z * 1000, 3) };
             }
 
@@ -416,6 +576,10 @@ namespace tools
                     {
                         mp = mp.MultiplyTransform(xform) as MathPoint;
                     }
+                    else
+                    {
+                        Debug.WriteLine($"[TransformPartPointToAssembly] Transform2 is null for component {comp.Name2}");
+                    }
                 }
 
                 double[] data = (double[])mp.ArrayData;
@@ -426,8 +590,9 @@ namespace tools
 
                 return new[] { Math.Round(data[0] * 1000, 3), Math.Round(data[1] * 1000, 3), Math.Round(data[2] * 1000, 3) };
             }
-            catch
+            catch (Exception ex)
             {
+                Debug.WriteLine($"[TransformPartPointToAssembly] Exception: {ex.Message}");
                 return new[] { Math.Round(x * 1000, 3), Math.Round(y * 1000, 3), Math.Round(z * 1000, 3) };
             }
         }

@@ -148,6 +148,13 @@ public class checkk_factor
             return true;
         }
 
+        if (Type4BendTable.IsSpccColdRolledMaterial(swModel)
+            && Math.Abs(normalized - 1.0) <= Type4BendTable.ThicknessOnTableTolMm)
+        {
+            alertMessage = $"SPCC板厚检查：当前 {normalized:F2}mm 没有现货，现货有 1.2mm 的板，没有 1.0mm 的板。";
+            return true;
+        }
+
         if (!TryGetNonStainlessPlateThicknessSuggestion(thicknessMm, out _))
         {
             return false;

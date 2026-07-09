@@ -39,6 +39,30 @@ namespace tools
             public string PartDisplayLabel = "";
         }
 
+        /// <summary>判断文档是否为零件或装配体（方程式可编辑的文档类型）。</summary>
+        private static bool IsPartOrAssembly(ModelDoc2 doc)
+        {
+            if (doc == null)
+            {
+                return false;
+            }
+
+            int t = doc.GetType();
+            return t == (int)swDocumentTypes_e.swDocPART
+                || t == (int)swDocumentTypes_e.swDocASSEMBLY;
+        }
+
+        /// <summary>返回文档类型中文标签：零件 / 装配体。</summary>
+        private static string GetDocTypeLabel(ModelDoc2 doc)
+        {
+            if (doc != null && doc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return "装配体";
+            }
+
+            return "零件";
+        }
+
         /// <summary>
         /// 单零件入口（兼容旧调用）。
         /// </summary>
@@ -60,7 +84,7 @@ namespace tools
             var unique = DeduplicateParts(parts);
             if (unique.Count == 0)
             {
-                return "没有可编辑的零件";
+                return "没有可编辑的文档";
             }
 
             var visibleParts = new List<ModelDoc2>();
@@ -91,20 +115,20 @@ namespace tools
             {
                 if (visibleParts.Count == 0)
                 {
-                    swApp.SendMsgToUser("所选零件文档均不可见，无法修改方程式");
-                    return "所选零件文档均不可见，无法修改方程式";
+                    swApp.SendMsgToUser("所选文档均不可见，无法修改方程式");
+                    return "所选文档均不可见，无法修改方程式";
                 }
 
                 if (invisiblePartNames.Count > 0)
                 {
-                    swApp.SendMsgToUser($"以下零件不可见，已跳过：{string.Join("、", invisiblePartNames.Distinct(StringComparer.OrdinalIgnoreCase))}");
+                    swApp.SendMsgToUser($"以下文档不可见，已跳过：{string.Join("、", invisiblePartNames.Distinct(StringComparer.OrdinalIgnoreCase))}");
                 }
 
                 var rows = BuildEquationRows(visibleParts);
                 if (rows.Count == 0)
                 {
-                    swApp.SendMsgToUser("所选零件中没有「全局变量」方程式（尺寸方程已忽略）");
-                    return "所选零件中没有全局变量方程式";
+                    swApp.SendMsgToUser("所选文档中没有「全局变量」方程式（尺寸方程已忽略）");
+                    return "所选文档中没有全局变量方程式";
                 }
 
                 var applied = new[] { false };
@@ -143,7 +167,7 @@ namespace tools
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var p in parts)
             {
-                if (p == null || p.GetType() != (int)swDocumentTypes_e.swDocPART)
+                if (!IsPartOrAssembly(p))
                 {
                     continue;
                 }
@@ -231,7 +255,8 @@ namespace tools
             string equation = mgr.get_Equation(row.EquationIndex);
             bool isGlobalVar = mgr.get_GlobalVariable(row.EquationIndex);
             string typeStr = isGlobalVar ? "[全局变量]" : "[尺寸方程]";
-            return $"[零件: {row.PartDisplayLabel}]  #{row.EquationIndex + 1} {typeStr} {equation}";
+            string docLabel = GetDocTypeLabel(row.Part);
+            return $"[{docLabel}: {row.PartDisplayLabel}]  #{row.EquationIndex + 1} {typeStr} {equation}";
         }
 
         private static bool ShowUnifiedEquationDialog(SldWorks swApp, List<EquationListRow> rows, bool[] appliedFlag)
@@ -246,7 +271,7 @@ namespace tools
                     })
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .Count();
-                form.Text = rows.Count > 0 ? $"修改全局变量（共 {partCount} 个零件）" : "修改全局变量";
+                form.Text = rows.Count > 0 ? $"修改全局变量（共 {partCount} 个文档）" : "修改全局变量";
                 form.Size = new Size(880, 520);
                 form.StartPosition = FormStartPosition.CenterScreen;
                 form.MinimumSize = new Size(640, 420);
@@ -265,7 +290,7 @@ namespace tools
 
                 var titleLabel = new Label
                 {
-                    Text = "此处仅列出「全局变量」方程式（尺寸驱动方程已隐藏）。同名变量请认准 [零件: …] 标签；可多次「应用」，满意后点「完成」关闭。",
+                    Text = "此处仅列出「全局变量」方程式（尺寸驱动方程已隐藏）。同名变量请认准 [零件/装配体: …] 标签；可多次「应用」，满意后点「完成」关闭。",
                     Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold, GraphicsUnit.Point),
                     AutoSize = true
                 };
@@ -370,7 +395,7 @@ namespace tools
                     var row = rows[listBox.SelectedIndex];
                     if (!ActivatePartByRow(row))
                     {
-                        statusLabel.Text = $"切换零件失败：{row.PartDisplayLabel}";
+                        statusLabel.Text = $"切换文档失败：{row.PartDisplayLabel}";
                         return;
                     }
 
@@ -384,7 +409,7 @@ namespace tools
                     textBox.Text = ExtractEquationValue(equation);
                     textBox.Focus();
                     textBox.SelectAll();
-                    statusLabel.Text = $"已切换零件：{row.PartDisplayLabel}";
+                    statusLabel.Text = $"已切换文档：{row.PartDisplayLabel}";
                 }
 
                 listBox.SelectedIndexChanged += (s, e) => SyncTextFromSelection();
@@ -885,7 +910,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 从装配体收集不重复的零件文档（.sldprt）。
+        /// 从装配体收集不重复的零件文档（.sldprt），并包含装配体自身（.sldasm）以支持装配体方程式。
         /// </summary>
         public static List<ModelDoc2> CollectDistinctPartDocsFromAssembly(SldWorks swApp, ModelDoc2 assemblyModel)
         {
@@ -895,6 +920,13 @@ namespace tools
             if (swApp == null || assemblyModel == null || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
             {
                 return list;
+            }
+
+            // 先加入装配体自身，使其方程式也可被采集/修改
+            string asmKey = GetPartStorageKey(assemblyModel);
+            if (!string.IsNullOrWhiteSpace(asmKey) && seen.Add(asmKey))
+            {
+                list.Add(assemblyModel);
             }
 
             var assy = (AssemblyDoc)assemblyModel;
@@ -925,7 +957,9 @@ namespace tools
                 }
 
                 string path = comp.GetPathName();
-                if (string.IsNullOrEmpty(path) || !path.EndsWith(".SLDPRT", StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrEmpty(path)
+                    || (!path.EndsWith(".SLDPRT", StringComparison.OrdinalIgnoreCase)
+                        && !path.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase)))
                 {
                     continue;
                 }
@@ -962,13 +996,16 @@ namespace tools
                     return null;
                 }
 
+                int docType = path.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase)
+                    ? (int)swDocumentTypes_e.swDocASSEMBLY
+                    : (int)swDocumentTypes_e.swDocPART;
                 try
                 {
                     int errors = 0;
                     int warnings = 0;
                     partDoc = swApp.OpenDoc6(
                         path,
-                        (int)swDocumentTypes_e.swDocPART,
+                        docType,
                         (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
                         "",
                         ref errors,
@@ -976,7 +1013,7 @@ namespace tools
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine($"打开零件失败 {path}: {ex.Message}");
+                    Debug.WriteLine($"打开文档失败 {path}: {ex.Message}");
                     return null;
                 }
             }
@@ -1051,7 +1088,7 @@ namespace tools
             }
             finally
             {
-                // 与右键流程一致：参与修改的零件收尾统一恢复为不可见；保存须在隐藏前完成。
+                // 与右键流程一致：参与修改的文档收尾统一恢复为不可见；保存须在隐藏前完成。
                 foreach (var part in touchedParts.Values)
                 {
                     try
@@ -1069,12 +1106,12 @@ namespace tools
                         PartCustomProperties.TrySavePartSilent(part, out string? saveWarn);
                         if (!string.IsNullOrWhiteSpace(saveWarn))
                         {
-                            Debug.WriteLine($"保存零件 {part.GetTitle()}: {saveWarn}");
+                            Debug.WriteLine($"保存文档 {part.GetTitle()}: {saveWarn}");
                         }
                     }
                     catch (Exception ex)
                     {
-                        Debug.WriteLine($"保存零件异常 {part.GetTitle()}: {ex.Message}");
+                        Debug.WriteLine($"保存文档异常 {part.GetTitle()}: {ex.Message}");
                     }
 
                     try
@@ -1083,7 +1120,7 @@ namespace tools
                     }
                     catch (Exception ex)
                     {
-                        Debug.WriteLine($"恢复零件不可见失败 {part.GetTitle()}: {ex.Message}");
+                        Debug.WriteLine($"恢复文档不可见失败 {part.GetTitle()}: {ex.Message}");
                     }
                 }
             }
@@ -1104,7 +1141,7 @@ namespace tools
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"设置零件可见失败 {part.GetTitle()}: {ex.Message}");
+                Debug.WriteLine($"设置文档可见失败 {part.GetTitle()}: {ex.Message}");
             }
 
             try
@@ -1122,7 +1159,7 @@ namespace tools
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"激活零件失败 {part.GetTitle()}: {ex.Message}");
+                Debug.WriteLine($"激活文档失败 {part.GetTitle()}: {ex.Message}");
             }
         }
 
@@ -1162,13 +1199,16 @@ namespace tools
             bool looksLikePath = storageKey.IndexOf('\\') >= 0 || storageKey.IndexOf('/') >= 0;
             if (looksLikePath && File.Exists(storageKey))
             {
+                int docType = storageKey.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase)
+                    ? (int)swDocumentTypes_e.swDocASSEMBLY
+                    : (int)swDocumentTypes_e.swDocPART;
                 try
                 {
                     int errors = 0;
                     int warnings = 0;
                     return swApp.OpenDoc6(
                         storageKey,
-                        (int)swDocumentTypes_e.swDocPART,
+                        docType,
                         (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
                         "",
                         ref errors,
@@ -1176,7 +1216,7 @@ namespace tools
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine($"打开零件失败 {storageKey}: {ex.Message}");
+                    Debug.WriteLine($"打开文档失败 {storageKey}: {ex.Message}");
                 }
             }
 
@@ -1186,8 +1226,9 @@ namespace tools
         /// <summary>
         /// 改方程式后同步装配体组件名：仅当组件名中存在与「修改前方程右侧值」完全对应的独立数字时才替换（1805 只匹配 1805，不匹配 18；18 也不匹配 1805）；
         /// 数值容差仅用于格式差异（597.5 与 597.50）。
-        /// 零件改名成功后，若直接所属装配体名为「{零件名}装配」，则同步改为「{新零件名}装配」。
+        /// 零件/装配体改名成功后，若直接所属装配体名为「{名称}装配」，则同步改为「{新名称}装配」。
         /// 在<strong>已打开的装配体</strong>中通过 <see cref="ModelDocExtension.RenameDocument"/> 重命名。
+        /// 支持零件（.sldprt）和装配体（.sldasm）文档。
         /// </summary>
         private static void TryRenamePartStemViaRenameDocument(
             SldWorks swApp,
@@ -1214,17 +1255,32 @@ namespace tools
             try
             {
                 string partPath = partDoc.GetPathName() ?? "";
-                if (string.IsNullOrWhiteSpace(partPath) || !partPath.EndsWith(".SLDPRT", StringComparison.OrdinalIgnoreCase))
+                bool isPart = partPath.EndsWith(".SLDPRT", StringComparison.OrdinalIgnoreCase);
+                bool isAsm = partPath.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase);
+                if (string.IsNullOrWhiteSpace(partPath) || (!isPart && !isAsm))
                 {
-                    Debug.WriteLine("同步零件名跳过：零件未保存为 .sldprt 路径，无法匹配装配体引用");
+                    Debug.WriteLine("同步名称跳过：文档未保存为 .sldprt/.sldasm 路径，无法匹配装配体引用");
                     return;
                 }
 
-                if (!TryFindPartComponentForRenameInOpenAssemblies(swApp, partPath, out Component2 comp, out ModelDoc2 owningAssemblyDoc)
-                    || comp == null
-                    || owningAssemblyDoc == null)
+                string docLabel = isAsm ? "装配体" : "零件";
+
+                Component2 comp = null;
+                ModelDoc2 owningAssemblyDoc = null;
+                bool found = false;
+                if (isPart)
                 {
-                    Debug.WriteLine($"同步零件名跳过：未在已打开文档中找到引用该零件的装配体组件（{partPath}）");
+                    found = TryFindPartComponentForRenameInOpenAssemblies(swApp, partPath, out comp, out owningAssemblyDoc);
+                }
+                else
+                {
+                    // 装配体：在已打开的上级装配体中查找引用此子装配体的组件
+                    found = TryFindAssemblyComponentInOpenAssemblies(swApp, partPath, partDoc, out comp, out owningAssemblyDoc);
+                }
+
+                if (!found || comp == null || owningAssemblyDoc == null)
+                {
+                    Debug.WriteLine($"同步{docLabel}名跳过：未在已打开文档中找到引用该{docLabel}的装配体组件（{partPath}）");
                     return;
                 }
 
@@ -1251,7 +1307,7 @@ namespace tools
                     return;
                 }
 
-                if (TryRenameComponentInAssembly(swApp, owningAssemblyDoc, comp, renameTarget, "零件"))
+                if (TryRenameComponentInAssembly(swApp, owningAssemblyDoc, comp, renameTarget, docLabel))
                 {
                     TryRenameOwningAssemblyAfterPartRename(
                         swApp,
@@ -1941,7 +1997,7 @@ namespace tools
             }
         }
 
-        /// <summary>桥接：列出单个零件的全局变量方程式（可选 keyword 过滤变量名或右侧值）。</summary>
+        /// <summary>桥接：列出单个零件/装配体的全局变量方程式（可选 keyword 过滤变量名或右侧值）。</summary>
         public static List<EquationSnapshotEntry> ListPartEquationSnapshots(ModelDoc2 part, string keyword = "")
         {
             if (part == null)
@@ -1964,7 +2020,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 桥接：定位并应用零件方程式（支持绝对新值或 delta 加减）。
+        /// 桥接：定位并应用零件/装配体方程式（支持绝对新值或 delta 加减）。
         /// variableName / keyword 均可选；均未给时尝试用文件名前缀数值（如 597.5装配中间方管 → 597.5）匹配。
         /// </summary>
         public static string ApplyPartEquationFromBridge(
@@ -1984,13 +2040,13 @@ namespace tools
 
             if (swApp == null || part == null)
             {
-                return "SolidWorks 或零件无效";
+                return "SolidWorks 或文档无效";
             }
 
             var entries = CollectEquationSnapshots(swApp, new List<ModelDoc2> { part });
             if (entries.Count == 0)
             {
-                return "零件没有全局变量方程式";
+                return "文档没有全局变量方程式";
             }
 
             var target = FindBestEquationSnapshotForBridge(

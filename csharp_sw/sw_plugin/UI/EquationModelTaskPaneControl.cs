@@ -881,7 +881,7 @@ namespace SolidWorksAddinStudy
                 var parts = EquationModifier.CollectDistinctPartDocsFromAssembly(app, active);
                 if (parts.Count == 0)
                 {
-                    MessageBox.Show("未收集到零件（.sldprt）。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show("未收集到可编辑文档（.sldprt / .sldasm）。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
 
@@ -955,7 +955,7 @@ namespace SolidWorksAddinStudy
             var parts = EquationModifier.CollectDistinctPartDocsFromAssembly(app, active);
             if (parts.Count == 0)
             {
-                message = "未收集到零件（.sldprt）";
+                message = "未收集到可编辑文档（.sldprt / .sldasm）";
                 return false;
             }
 

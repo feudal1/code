@@ -33,6 +33,12 @@ namespace tools
         {
             LastCheckErrorForStatus = null;
             LastAbortReason = null;
+            // 强制忽略传入的装配体上下文，避免在零件出图时误用装配体路径
+            if (!string.IsNullOrWhiteSpace(assemblyPath))
+            {
+                Console.WriteLine($"[New_drw] 忽略传入的装配体上下文: {assemblyPath}");
+            }
+            assemblyPath = null;
             bool prevCommandInProgress = swApp?.CommandInProgress ?? false;
             bool prevUserControl = swApp?.UserControl ?? true;
             if (swApp != null)
@@ -346,8 +352,9 @@ namespace tools
                       swApp, partdoc, view4);
               }
 
-              // 1016 折弯尺寸：两个展开视图（中断时跳过剩余折弯标注，继续总长宽/保存）
+              // 1016 折弯尺寸：主视图 + 两个展开视图（中断时跳过剩余折弯标注，继续总长宽/保存）
               bool skipRemainingBendDim = false;
+              RunUnfoldViewBendDimOrOverallSize(swApp, swModel, view1, "主视图", ref skipRemainingBendDim);
               RunUnfoldViewBendDimOrOverallSize(swApp, swModel, view2, "展开视图1", ref skipRemainingBendDim);
               RunUnfoldViewBendDimOrOverallSize(swApp, swModel, view3, "展开视图2", ref skipRemainingBendDim);
 
@@ -451,12 +458,26 @@ namespace tools
                       partBaseName = partname;
                   }
 
+                  // 多实体：按各实体自身厚度生成材质展示，写入工程图自定义属性「{实体名}材料」，
+                  // 信息表「材质」列链接到 $PRP:"{实体名}材料"，不同实体厚度不同时各 sheet 各链接各的
+                  var perBodyMaterial = asm2bom.ResolvePerBodyMaterialDisplay(partdoc);
+
                   foreach (var sheetResult in multiBodySheetResults)
                   {
                       drawingDoc.ActivateSheet(sheetResult.SheetName);
                       drawing_process_flow.ApplyToDrawing(swApp, partdoc, swModel, assemblyPath, insertDrawingNotes: true);
                       string sheetPartName = $"{partBaseName}-{sheetResult.BodyLabel}";
-                      drawing_part_info_table.ApplyToDrawing(swModel, sheetPartName);
+                      string? materialPropName = null;
+                      string bodyLabel = sheetResult.BodyLabel ?? string.Empty;
+                      if (!string.IsNullOrWhiteSpace(bodyLabel)
+                          && perBodyMaterial.TryGetValue(bodyLabel, out string? sheetMaterial)
+                          && !string.IsNullOrWhiteSpace(sheetMaterial))
+                      {
+                          materialPropName = bodyLabel + PartCustomProperties.MaterialPropertyName;
+                          PartCustomProperties.TryWriteCustomInfoText(
+                              swModel, materialPropName, sheetMaterial, out _);
+                      }
+                      drawing_part_info_table.ApplyToDrawing(swModel, sheetPartName, materialPropName);
                       if (sheetResult.FlatPattern != null)
                       {
                           selected_view_note_text_size.runForView(swApp, swModel, sheetResult.FlatPattern);

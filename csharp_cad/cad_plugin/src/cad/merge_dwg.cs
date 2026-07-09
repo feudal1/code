@@ -153,12 +153,22 @@ namespace cad_tools
                 baseName = "DWG";
             }
 
-            if (!isDim)
+            string pathHash = ComputePathHash(fullPath);
+            return $"{baseName}_{pathHash}_";
+        }
+
+        private static string ComputePathHash(string path)
+        {
+            const uint fnvOffsetBasis = 2166136261u;
+            const uint fnvPrime = 16777619u;
+            uint hash = fnvOffsetBasis;
+            foreach (char c in path)
             {
-                return $"{baseName}_";
+                hash ^= c;
+                hash *= fnvPrime;
             }
 
-            return $"{baseName}_";
+            return hash.ToString("x8");
         }
 
         private static string SanitizeSymbolName(string raw)
@@ -264,6 +274,8 @@ namespace cad_tools
                 }
             }
 
+            PrefixBlockDefinitions(tr, bt, prefix);
+
             LayerTable layerTable = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
             foreach (string layerName in layerNames)
             {
@@ -283,6 +295,40 @@ namespace cad_tools
 
             tr.Commit();
             return mergedDimStyleName;
+        }
+
+        private static void PrefixBlockDefinitions(Transaction tr, BlockTable bt, string prefix)
+        {
+            foreach (ObjectId blockId in bt)
+            {
+                if (!blockId.IsValid || blockId.IsErased)
+                {
+                    continue;
+                }
+
+                if (blockId == bt[BlockTableRecord.ModelSpace] || blockId == bt[BlockTableRecord.PaperSpace])
+                {
+                    continue;
+                }
+
+                if (tr.GetObject(blockId, OpenMode.ForRead) is not BlockTableRecord blockRecord)
+                {
+                    continue;
+                }
+
+                string blockName = blockRecord.Name;
+                if (string.IsNullOrEmpty(blockName) || blockName.StartsWith("*", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!blockRecord.IsWriteEnabled)
+                {
+                    blockRecord.UpgradeOpen();
+                }
+
+                blockRecord.Name = BuildPrefixedName(prefix, blockName);
+            }
         }
 
         private static string BuildPrefixedName(string prefix, string originalName)

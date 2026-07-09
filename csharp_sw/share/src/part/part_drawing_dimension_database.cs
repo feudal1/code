@@ -317,8 +317,27 @@ namespace tools
         }
 
         /// <summary>旧库补列/补索引；须在写入前调用（旧库上 Init 不能对尚不存在的列建索引）。</summary>
-        private static void EnsureSchema(SQLiteConnection connection)
+        internal static void EnsureSchema(SQLiteConnection connection)
         {
+            // 防御：如果表因任何原因不存在，先建表
+            using var ensureTable = new SQLiteCommand(
+                "CREATE TABLE IF NOT EXISTS part_drawing_dimensions (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "part_name TEXT NOT NULL, " +
+                "file_path TEXT NOT NULL, " +
+                "drw_path TEXT, " +
+                "category TEXT, " +
+                "spec_dimension TEXT, " +
+                "unfolded_dimension TEXT, " +
+                "surface_area INTEGER, " +
+                "thumbnail_png BLOB, " +
+                "quantity INTEGER NOT NULL DEFAULT 1, " +
+                "assembly_path TEXT, " +
+                "source TEXT, " +
+                "created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))",
+                connection);
+            ensureTable.ExecuteNonQuery();
+
             EnsureColumnExists(
                 connection,
                 "thumbnail_png",
@@ -1301,6 +1320,25 @@ namespace tools
             return bytes;
         }
 
+        /// <summary>
+        /// 查询选中零件在数据库中的缩略图，用于显示。
+        /// 若存在缩略图则返回 PNG 字节数组且 <paramref name="hasThumbnail"/> 为 true；
+        /// 否则返回 null 且 <paramref name="hasThumbnail"/> 为 false（调用方可据此显示"没有缩略图"）。
+        /// </summary>
+        public byte[]? QueryThumbnailForDisplay(string filePath, out bool hasThumbnail)
+        {
+            byte[]? png = TryGetLatestThumbnailByFilePath(filePath);
+            hasThumbnail = png != null && png.Length > 0;
+            if (hasThumbnail)
+            {
+                Console.WriteLine($"[缩略图查询] {Path.GetFileName(filePath)}: 有缩略图 ({png!.Length} bytes)");
+                return png;
+            }
+
+            Console.WriteLine($"[缩略图查询] {Path.GetFileName(filePath)}: 没有缩略图");
+            return null;
+        }
+
         /// <summary>按记录 id 读取缩略图 PNG BLOB。</summary>
         public byte[]? TryGetThumbnailPngById(long id)
         {
@@ -1326,6 +1364,61 @@ namespace tools
 
             byte[] bytes = (byte[])value;
             return bytes.Length > 0 ? bytes : null;
+        }
+
+        /// <summary>批量查询选中记录的缩略图（跳过无缩略图的记录）。</summary>
+        /// <returns>id → thumbnail_png 字典；仅包含有非空缩略图的记录。</returns>
+        public Dictionary<long, byte[]> QueryThumbnailsByIds(IEnumerable<long> ids)
+        {
+            var result = new Dictionary<long, byte[]>();
+            if (ids == null)
+            {
+                return result;
+            }
+
+            List<long> validIds = ids.Where(id => id > 0).Distinct().ToList();
+            if (validIds.Count == 0)
+            {
+                return result;
+            }
+
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+
+            // 分批查询，避免 IN 子句过长
+            const int batchSize = 200;
+            for (int i = 0; i < validIds.Count; i += batchSize)
+            {
+                List<long> batch = validIds.GetRange(i, Math.Min(batchSize, validIds.Count - i));
+                string placeholders = string.Join(",", batch.Select((_, idx) => $"@id{idx}"));
+                string sql = $@"
+                    SELECT id, thumbnail_png
+                    FROM part_drawing_dimensions
+                    WHERE id IN ({placeholders})
+                      AND thumbnail_png IS NOT NULL
+                      AND length(thumbnail_png) > 0";
+                using var cmd = new SQLiteCommand(sql, connection);
+                for (int j = 0; j < batch.Count; j++)
+                {
+                    cmd.Parameters.AddWithValue($"@id{j}", batch[j]);
+                }
+
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    long rowId = reader.GetInt64(0);
+                    if (!reader.IsDBNull(1))
+                    {
+                        byte[] bytes = (byte[])reader.GetValue(1);
+                        if (bytes.Length > 0)
+                        {
+                            result[rowId] = bytes;
+                        }
+                    }
+                }
+            }
+
+            return result;
         }
 
         /// <summary>导出 Excel 用：含缩略图 BLOB。</summary>
@@ -1762,7 +1855,7 @@ namespace tools
 
                 using var connection = new SQLiteConnection(DbConnectionString);
                 connection.Open();
-                EnsureSchema(connection);
+                PartDrawingDimensionDatabase.EnsureSchema(connection);
 
                 string sql = @"
                     SELECT part_modification_time

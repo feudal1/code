@@ -140,7 +140,14 @@ namespace SolidWorksAddinStudy
               return false;
           }
 
-          targetPart = selectedParts[0];
+          // 优先取第一个零件文档（跳过装配体自身；CollectSelectedPartDocuments 在装配体模式下会先加入装配体）
+          targetPart = selectedParts.FirstOrDefault(p => p.GetType() == (int)swDocumentTypes_e.swDocPART);
+          if (targetPart == null)
+          {
+              // 兜底：没有零件时用第一个（防止未来逻辑变化导致空列表）
+              targetPart = selectedParts[0];
+          }
+
           if (string.IsNullOrWhiteSpace(targetPart.GetPathName()))
           {
               swApp.SendMsgToUser("选中的零件尚未保存，请先保存零件");
@@ -278,13 +285,16 @@ namespace SolidWorksAddinStudy
               string path = comp.GetPathName();
               if (!string.IsNullOrEmpty(path) && swApp != null)
               {
+                  int docType = path.EndsWith(".SLDASM", StringComparison.OrdinalIgnoreCase)
+                      ? (int)swDocumentTypes_e.swDocASSEMBLY
+                      : (int)swDocumentTypes_e.swDocPART;
                   try
                   {
                       int errors = 0;
                       int warnings = 0;
                       partDoc = swApp.OpenDoc6(
                           path,
-                          (int)swDocumentTypes_e.swDocPART,
+                          docType,
                           (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
                           "",
                           ref errors,
@@ -292,7 +302,7 @@ namespace SolidWorksAddinStudy
                   }
                   catch (Exception ex)
                   {
-                      Debug.WriteLine($"打开零件文档失败: {path}, {ex.Message}");
+                      Debug.WriteLine($"打开文档失败: {path}, {ex.Message}");
                   }
               }
           }
@@ -369,14 +379,14 @@ namespace SolidWorksAddinStudy
 
               add_name2info.run(targetPart);
               string? selectedBodyName = TryGetSelectedSolidBodyName(targetPart);
-              New_drw.run(swApp, targetPart, assemblyPath, bodyName: selectedBodyName);
+              New_drw.run(swApp, targetPart, bodyName: selectedBodyName);
               PartDrawingStatusSync.AfterHasSlddrwCreated(
                   targetPart.GetPathName()?.Trim() ?? string.Empty,
-                  assemblyPath);
+                  null);
               PartDrawingStatusSync.AfterDrawingCheckIssue(
                   targetPart.GetPathName()?.Trim() ?? string.Empty,
                   New_drw.LastCheckErrorForStatus,
-                  assemblyPath);
+                  null);
           }
           catch (Exception ex)
           {
@@ -389,12 +399,12 @@ namespace SolidWorksAddinStudy
       {
           try
           {
+              // 不传入装配体上下文，避免在创建零件工程图时被装配体路径影响
               string? assemblyPath = TryGetActiveAssemblyPathForRecording();
-
               if (!TryGetTargetPartFromContextSelection(out var targetPart))
                   return;
 
-              New_drw_cnc.run(swApp, targetPart, assemblyPath);
+              New_drw_cnc.run(swApp, targetPart);
               PartDrawingStatusSync.AfterHasSlddrwCreated(
                   targetPart.GetPathName()?.Trim() ?? string.Empty,
                   assemblyPath);
@@ -2065,7 +2075,7 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2005, "实体修改方程式", "修改当前选中对象相关零件的方程式", "modify_equations", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2005, "实体修改方程式", "修改当前选中对象相关零件/装配体的方程式", "modify_equations", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string ModifyEquationsCore()
       {
           try
@@ -2089,7 +2099,7 @@ namespace SolidWorksAddinStudy
               if (parts.Count == 0)
               {
                   Debug.WriteLine("未选中有效对象或无法解析为零件");
-                  swApp.SendMsgToUser("请在零件或装配体中选中一个或多个对象（面/实体/组件等，装配体中需能解析到零件文档）");
+                  swApp.SendMsgToUser("请在零件或装配体中选中一个或多个对象（面/实体/组件等），或在装配体中直接右键以修改装配体方程式");
                   return "未选中实体";
               }
 
@@ -2156,22 +2166,28 @@ namespace SolidWorksAddinStudy
           var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
           var swApp = AddinStudy.GetSwApp();
 
-          void TryAdd(ModelDoc2? partDoc)
+          void TryAdd(ModelDoc2? doc)
           {
-              if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+              if (doc == null)
               {
                   return;
               }
 
-              string key = partDoc.GetPathName();
+              int t = doc.GetType();
+              if (t != (int)swDocumentTypes_e.swDocPART && t != (int)swDocumentTypes_e.swDocASSEMBLY)
+              {
+                  return;
+              }
+
+              string key = doc.GetPathName();
               if (string.IsNullOrEmpty(key))
               {
-                  key = partDoc.GetTitle();
+                  key = doc.GetTitle();
               }
 
               if (seen.Add(key))
               {
-                  result.Add(partDoc);
+                  result.Add(doc);
               }
           }
 
@@ -2182,13 +2198,14 @@ namespace SolidWorksAddinStudy
 
           var swSelMgr = (SelectionMgr)activeDoc.SelectionManager;
           int n = swSelMgr.GetSelectedObjectCount2(-1);
-          if (n <= 0)
-          {
-              return result;
-          }
 
           if (activeDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
           {
+              if (n <= 0)
+              {
+                  return result;
+              }
+
               bool anySelection = false;
               for (int i = 1; i <= n; i++)
               {
@@ -2210,41 +2227,47 @@ namespace SolidWorksAddinStudy
 
           if (activeDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
           {
-              for (int i = 1; i <= n; i++)
+              // 装配体模式下，始终包含装配体自身（以支持修改装配体方程式）
+              TryAdd(activeDoc);
+
+              if (n > 0)
               {
-                  object selObj = swSelMgr.GetSelectedObject6(i, -1);
-                  var comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
-                  if (comp == null && selObj is Component2 directComp)
+                  for (int i = 1; i <= n; i++)
                   {
-                      comp = directComp;
-                  }
+                      object selObj = swSelMgr.GetSelectedObject6(i, -1);
+                      var comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
+                      if (comp == null && selObj is Component2 directComp)
+                      {
+                          comp = directComp;
+                      }
 
-                  // 优先按组件解析（支持装配体树/组件选择，不限于面）
-                  if (comp != null)
-                  {
-                      var partModelFromComp = EnsurePartDocVisible(comp);
-                      TryAdd(partModelFromComp);
-                      continue;
-                  }
+                      // 优先按组件解析（支持装配体树/组件选择，不限于面）
+                      if (comp != null)
+                      {
+                          var partModelFromComp = EnsurePartDocVisible(comp);
+                          TryAdd(partModelFromComp);
+                          continue;
+                      }
 
-                  IBody2 body = null;
-                  if (selObj is Face2 face)
-                  {
-                      body = (IBody2)face.GetBody();
-                  }
-                  else if (selObj is IBody2 b)
-                  {
-                      body = b;
-                  }
+                      IBody2 body = null;
+                      if (selObj is Face2 face)
+                      {
+                          body = (IBody2)face.GetBody();
+                      }
+                      else if (selObj is IBody2 b)
+                      {
+                          body = b;
+                      }
 
-                  if (body == null)
-                  {
-                      continue;
-                  }
+                      if (body == null)
+                      {
+                          continue;
+                      }
 
-                  comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
-                  var partModel = comp == null ? null : EnsurePartDocVisible(comp);
-                  TryAdd(partModel);
+                      comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
+                      var partModel = comp == null ? null : EnsurePartDocVisible(comp);
+                      TryAdd(partModel);
+                  }
               }
           }
 

@@ -85,7 +85,7 @@ namespace tools
         {
             private readonly Action<string> _emit;
             private readonly Stopwatch _sw = Stopwatch.StartNew();
-            private readonly Timer? _heartbeat;
+            private readonly System.Threading.Timer? _heartbeat;
             private volatile string _step = "init";
             private volatile string _detail = "";
 

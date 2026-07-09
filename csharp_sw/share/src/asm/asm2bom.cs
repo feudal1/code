@@ -592,6 +592,30 @@ namespace tools
             return false;
         }
 
+        /// <summary>
+        /// 多实体零件：按实体名返回材质展示字符串（如「SPPC 2.00」「不锈钢 3.00」），
+        /// 供 newdrw 多实体工程图信息表按各实体厚度填写「材质」列。
+        /// </summary>
+        public static Dictionary<string, string> ResolvePerBodyMaterialDisplay(ModelDoc2 partDoc)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return result;
+            }
+
+            var entities = EnumerateSheetMetalBomEntities(partDoc, null);
+            foreach (var entity in entities)
+            {
+                if (!string.IsNullOrEmpty(entity.EntityName) && !string.IsNullOrEmpty(entity.MaterialDisplay))
+                {
+                    result[entity.EntityName] = entity.MaterialDisplay;
+                }
+            }
+
+            return result;
+        }
+
         /// <summary>按实体 body 遍历（实体名 = <see cref="Body2.Name"/>），切割清单仅提供规格/面积。</summary>
         private static List<SheetMetalBomEntityRow> EnumerateSheetMetalBomEntities(ModelDoc2 partDoc, Component2? targetComponent)
         {
@@ -2313,6 +2337,55 @@ namespace tools
             catch (Exception ex)
             {
                 Debug.WriteLine($"TryResolveLightweightComponentForBomFilter: {ex.Message}");
+            }
+        }
+
+        /// <summary>递归解析装配树中全部轻化子装配体为完全解析，确保后续 <c>GetComponents(true)</c> 能递归进入所有层级。</summary>
+        private static void ResolveAllLightweightComponents(AssemblyDoc asmDoc)
+        {
+            try
+            {
+                object[]? children = asmDoc.GetComponents(false) as object[];
+                if (children == null)
+                {
+                    return;
+                }
+
+                foreach (object childObj in children)
+                {
+                    if (childObj is not Component2 childComp)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        int sup = childComp.GetSuppression();
+                        if (sup == (int)swComponentSuppressionState_e.swComponentLightweight)
+                        {
+                            childComp.SetSuppression2((int)swComponentSuppressionState_e.swComponentFullyResolved);
+                        }
+
+                        // 如果是子装配体，递归解析其内部轻化组件
+                        if (sup == (int)swComponentSuppressionState_e.swComponentLightweight
+                            || sup == (int)swComponentSuppressionState_e.swComponentFullyResolved)
+                        {
+                            ModelDoc2? childDoc = childComp.GetModelDoc2() as ModelDoc2;
+                            if (childDoc != null && childDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                            {
+                                ResolveAllLightweightComponents((AssemblyDoc)childDoc);
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"ResolveAllLightweightComponents: 组件 {childComp.Name2} 解析失败: {ex.Message}");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ResolveAllLightweightComponents: {ex.Message}");
             }
         }
 
@@ -5513,32 +5586,11 @@ namespace tools
             return result;
         }
 
-        /// <summary>零件 BOM：机加件 / 外购件默认纳入（无需向量库喷漆标注）。</summary>
+        /// <summary>零件 BOM：机加件/外购件均不自动纳入喷漆 BOM；仅非不锈钢钣金件默认纳入，其余需向量库喷漆标注。</summary>
         private static bool IsPartBomAutoIncludeByMachiningOrPurchased(Component2 component)
         {
-            if (component == null)
-            {
-                return false;
-            }
-
-            ModelDoc2? partDoc = component.GetModelDoc2() as ModelDoc2;
-            if (partDoc == null)
-            {
-                TryResolveLightweightComponentForBomFilter(component);
-                partDoc = component.GetModelDoc2() as ModelDoc2;
-            }
-
-            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
-            {
-                return false;
-            }
-
-            BomPartCategoryResolution category = ComputeBomStylePartCategory(
-                partDoc,
-                component,
-                allowMaterialPropertyWrite: false);
-            return IsMachiningPartCategory(category.Category)
-                || IsPurchasedPartCategory(category.Category);
+            // 机加件、外购件均不自动纳入喷漆 BOM
+            return false;
         }
 
         /// <summary>
@@ -5840,6 +5892,11 @@ namespace tools
                 return;
             }
 
+            if (IsComponentEffectivelySuppressed(component))
+            {
+                return;
+            }
+
             if (!TryResolveBomComponentDiskPath(component, out string partPath))
             {
                 return;
@@ -6030,6 +6087,11 @@ namespace tools
             Dictionary<string, string> wholeMachineGroupToAssemblyPath)
         {
             if (component == null)
+            {
+                return;
+            }
+
+            if (IsComponentEffectivelySuppressed(component))
             {
                 return;
             }
@@ -11419,7 +11481,7 @@ namespace tools
 
         /// <summary>
         /// 装配树全部 .sldprt（含子装配体内零件）及喷漆 / 外购子装配体，供刷新模型补缩略图；BOM 扁平表不含的子件也会返回。
-        /// 使用 GetComponents(true) 递归获取装配树全部组件，确保喷漆装配体内部的零件也纳入缩略图候选。
+        /// 采用手动递归（GetChildren）替代 GetComponents(true)，确保轻化子装配体也能被正确遍历。
         /// </summary>
         public static List<(string PartPath, string PartName, string Category)> CollectAllPartThumbnailCandidatesFromAssembly(
             ModelDoc2? assemblyModel)
@@ -11436,29 +11498,48 @@ namespace tools
             var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var asmDoc = (AssemblyDoc)assemblyModel;
 
-            // 使用 recursive=true 获取装配树中全部组件（含子装配体内部的零件）
-            object[]? rawComponents = asmDoc.GetComponents(true) as object[];
-            if (rawComponents == null || rawComponents.Length == 0)
+            // 使用手动递归替代 GetComponents(true)，逐层展开子装配体
+            int totalFound = 0;
+            int subAsmEntered = 0;
+            CollectThumbnailCandidatesRecursive(asmDoc, paintedNameSet, seenPaths, result, ref totalFound, ref subAsmEntered);
+
+            Console.WriteLine($"[缩略图候选] 手动递归遍历 {totalFound} 个组件（进入 {subAsmEntered} 个子装配体）");
+            Console.WriteLine($"[缩略图候选] 去重后 {result.Count} 个候选（零件 + 喷漆/外购子装配体）");
+
+            return result;
+        }
+
+        /// <summary>递归遍历装配体，收集所有零件及喷漆/外购子装配体作为缩略图候选。</summary>
+        private static void CollectThumbnailCandidatesRecursive(
+            AssemblyDoc asmDoc,
+            HashSet<string> paintedNameSet,
+            HashSet<string> seenPaths,
+            List<(string PartPath, string PartName, string Category)> result,
+            ref int totalFound,
+            ref int subAsmEntered)
+        {
+            object[]? children = asmDoc.GetComponents(false) as object[];
+            if (children == null || children.Length == 0)
             {
-                return result;
+                return;
             }
 
-            Console.WriteLine($"[缩略图候选] 装配树递归获取 {rawComponents.Length} 个组件");
+            totalFound += children.Length;
 
-            foreach (object obj in rawComponents)
+            foreach (object childObj in children)
             {
-                if (obj is not Component2 comp || IsComponentEffectivelySuppressed(comp))
+                if (childObj is not Component2 comp || IsComponentEffectivelySuppressed(comp))
                 {
                     continue;
                 }
 
                 TryResolveLightweightComponentForBomFilter(comp);
-                ModelDoc2? partDoc = comp.GetModelDoc2() as ModelDoc2;
+                ModelDoc2? childDoc = comp.GetModelDoc2() as ModelDoc2;
 
                 string path;
-                if (partDoc != null)
+                if (childDoc != null)
                 {
-                    path = partDoc.GetPathName()?.Trim() ?? "";
+                    path = childDoc.GetPathName()?.Trim() ?? "";
                     if (string.IsNullOrEmpty(path))
                     {
                         path = comp.GetPathName()?.Trim() ?? "";
@@ -11481,12 +11562,6 @@ namespace tools
                     continue;
                 }
 
-                // 零件全部纳入；子装配体仅纳入喷漆 / 外购的（零件 BOM 中会单独成行、需要缩略图）。
-                if (pathIsAsm && !IsPartBomStandaloneAssemblyUnit(comp, path, paintedNameSet))
-                {
-                    continue;
-                }
-
                 string resolvedPath = path;
                 try
                 {
@@ -11497,29 +11572,58 @@ namespace tools
                     // 保留原路径
                 }
 
+                // 子装配体：如果是喷漆/外购独立单元，作为候选加入；否则递归进入其内部
+                if (pathIsAsm)
+                {
+                    if (IsPartBomStandaloneAssemblyUnit(comp, path, paintedNameSet))
+                    {
+                        if (seenPaths.Add(resolvedPath))
+                        {
+                            string partName = NormalizeComponentLeafNameForBomMatch(comp.Name2);
+                            if (string.IsNullOrWhiteSpace(partName))
+                            {
+                                partName = Path.GetFileNameWithoutExtension(resolvedPath);
+                            }
+
+                            result.Add((resolvedPath, partName, "组合件"));
+                        }
+                    }
+                    else if (childDoc != null && childDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        // 非独立子装配体 → 递归展开
+                        subAsmEntered++;
+                        CollectThumbnailCandidatesRecursive(
+                            (AssemblyDoc)childDoc,
+                            paintedNameSet,
+                            seenPaths,
+                            result,
+                            ref totalFound,
+                            ref subAsmEntered);
+                    }
+
+                    continue;
+                }
+
+                // 零件：全部纳入
                 if (!seenPaths.Add(resolvedPath))
                 {
                     continue;
                 }
 
-                string partName = NormalizeComponentLeafNameForBomMatch(comp.Name2);
-                if (string.IsNullOrWhiteSpace(partName))
+                string partName2 = NormalizeComponentLeafNameForBomMatch(comp.Name2);
+                if (string.IsNullOrWhiteSpace(partName2))
                 {
-                    partName = Path.GetFileNameWithoutExtension(resolvedPath);
+                    partName2 = Path.GetFileNameWithoutExtension(resolvedPath);
                 }
 
                 string category;
-                if (pathIsAsm)
-                {
-                    category = "组合件";
-                }
-                else if (partDoc != null && partDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
+                if (childDoc != null && childDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
                 {
                     BomPartCategoryResolution catRes = ComputeBomStylePartCategory(
-                        partDoc,
+                        childDoc,
                         comp,
                         allowMaterialPropertyWrite: false,
-                        partName);
+                        partName2);
                     category = catRes.Category ?? "";
                 }
                 else
@@ -11527,12 +11631,8 @@ namespace tools
                     category = "其他";
                 }
 
-                result.Add((resolvedPath, partName, category));
+                result.Add((resolvedPath, partName2, category));
             }
-
-            Console.WriteLine($"[缩略图候选] 去重后 {result.Count} 个候选（零件 + 喷漆/外购子装配体）");
-
-            return result;
         }
     }
 }

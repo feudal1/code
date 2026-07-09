@@ -5,12 +5,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>10.0</LangVersion>
-    <UseWindowsForms>true</UseWindowsForms>
+    <!-- UseWindowsForms disabled to avoid implicit usings that cause name conflicts; explicit reference below -->
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
 
   <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="Microsoft.CSharp" />
     <Reference Include="SolidWorks.Interop.sldworks">
       <HintPath>..\reference\SolidWorks.Interop.sldworks.dll</HintPath>
     </Reference>
@@ -34,10 +36,11 @@
     <Compile Include="src\nomal\**\*.cs" />
     <Compile Include="src\asm\**\*.cs" />
     <Compile Include="src\drw\**\*.cs" />
+    <Compile Remove="src\drw\opendwg.cs" />
     <Compile Include="src\modeldoc\**\*.cs" />
     <Compile Include="src\part\**\*.cs" />
     <Compile Include="src\train\**\*.cs" />
-    <None Include="dwgmaping">
+    <None Include="..\sw_plugin\dwgmaping" Link="dwgmaping">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Include="dwg_output_paths.json">

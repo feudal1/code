@@ -1,47 +1,23 @@
 {
   "success": true,
-  "message": "计算完成",
+  "message": "计算完成（弦长模型）",
   "parameters": {
     "horizontal_center_distance_mm": 120,
     "pitch_mm": 12.7,
     "teeth": 11,
-    "pitch_circle_diameter_mm": 45.08
+    "pitch_circle_diameter_mm": 45.08,
+    "arc_length_const_mm": 139.7,
+    "model": "L = a + 2*diag + Z*p"
   },
-  "total_configurations": 9,
-  "valid_configurations_80_150mm": 8,
+  "total_configurations": 18,
+  "valid_configurations_80_150mm": 9,
   "results": [
-    {
-      "chain_links": 34,
-      "chain_length_mm": 431.8,
-      "vertical_distance_mm": 88.705,
-      "diagonal_mm": 107.091,
-      "calculated_length_mm": 431.8,
-      "error_mm": 0.0,
-      "note": "34节链条"
-    },
-    {
-      "chain_links": 35,
-      "chain_length_mm": 444.5,
-      "vertical_distance_mm": 97.406,
-      "diagonal_mm": 114.402,
-      "calculated_length_mm": 444.5,
-      "error_mm": 0.0,
-      "note": "35节链条"
-    },
-    {
-      "chain_links": 36,
-      "chain_length_mm": 457.2,
-      "vertical_distance_mm": 105.722,
-      "diagonal_mm": 121.561,
-      "calculated_length_mm": 457.2,
-      "error_mm": 0.0,
-      "note": "36节链条"
-    },
     {
       "chain_links": 37,
       "chain_length_mm": 469.9,
-      "vertical_distance_mm": 113.752,
-      "diagonal_mm": 128.606,
+      "vertical_distance_mm": 86.29,
+      "diagonal_mm": 105.1,
+      "arc_length_mm": 139.7,
       "calculated_length_mm": 469.9,
       "error_mm": 0.0,
       "note": "37节链条"
@@ -49,38 +25,82 @@
     {
       "chain_links": 38,
       "chain_length_mm": 482.6,
-      "vertical_distance_mm": 121.561,
-      "diagonal_mm": 135.562,
+      "vertical_distance_mm": 93.921,
+      "diagonal_mm": 111.45,
+      "arc_length_mm": 139.7,
       "calculated_length_mm": 482.6,
-      "error_mm": 0.001,
+      "error_mm": 0.0,
       "note": "38节链条"
     },
     {
       "chain_links": 39,
       "chain_length_mm": 495.3,
-      "vertical_distance_mm": 129.194,
-      "diagonal_mm": 142.447,
+      "vertical_distance_mm": 101.375,
+      "diagonal_mm": 117.8,
+      "arc_length_mm": 139.7,
       "calculated_length_mm": 495.3,
-      "error_mm": 0.001,
+      "error_mm": 0.0,
       "note": "39节链条"
     },
     {
       "chain_links": 40,
       "chain_length_mm": 508.0,
-      "vertical_distance_mm": 136.684,
-      "diagonal_mm": 149.273,
+      "vertical_distance_mm": 108.689,
+      "diagonal_mm": 124.15,
+      "arc_length_mm": 139.7,
       "calculated_length_mm": 508.0,
-      "error_mm": 0.001,
+      "error_mm": 0.0,
       "note": "40节链条"
     },
     {
       "chain_links": 41,
       "chain_length_mm": 520.7,
-      "vertical_distance_mm": 144.055,
-      "diagonal_mm": 156.051,
+      "vertical_distance_mm": 115.889,
+      "diagonal_mm": 130.5,
+      "arc_length_mm": 139.7,
       "calculated_length_mm": 520.7,
-      "error_mm": 0.001,
+      "error_mm": 0.0,
       "note": "41节链条"
+    },
+    {
+      "chain_links": 42,
+      "chain_length_mm": 533.4,
+      "vertical_distance_mm": 122.996,
+      "diagonal_mm": 136.85,
+      "arc_length_mm": 139.7,
+      "calculated_length_mm": 533.4,
+      "error_mm": 0.0,
+      "note": "42节链条"
+    },
+    {
+      "chain_links": 43,
+      "chain_length_mm": 546.1,
+      "vertical_distance_mm": 130.024,
+      "diagonal_mm": 143.2,
+      "arc_length_mm": 139.7,
+      "calculated_length_mm": 546.1,
+      "error_mm": 0.0,
+      "note": "43节链条"
+    },
+    {
+      "chain_links": 44,
+      "chain_length_mm": 558.8,
+      "vertical_distance_mm": 136.986,
+      "diagonal_mm": 149.55,
+      "arc_length_mm": 139.7,
+      "calculated_length_mm": 558.8,
+      "error_mm": 0.0,
+      "note": "44节链条"
+    },
+    {
+      "chain_links": 45,
+      "chain_length_mm": 571.5,
+      "vertical_distance_mm": 143.892,
+      "diagonal_mm": 155.9,
+      "arc_length_mm": 139.7,
+      "calculated_length_mm": 571.5,
+      "error_mm": 0.0,
+      "note": "45节链条"
     }
   ]
 }

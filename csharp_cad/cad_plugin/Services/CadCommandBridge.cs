@@ -149,8 +149,10 @@ internal static class CadCommandBridge
                 request["outputPath"]?.ToString()
                 ?? request["savePath"]?.ToString()
                 ?? string.Empty).Trim();
+            bool keepOpen = request["keepOpen"]?.Type == JTokenType.Boolean
+                && (bool)request["keepOpen"];
 
-            return RunOnCadMainThread(() => ExecuteCommand(commandName, folderPath, documentPath, outputPath));
+            return RunOnCadMainThread(() => ExecuteCommand(commandName, folderPath, documentPath, outputPath, keepOpen));
         }
 
         return Fail($"未知 action: {action}");
@@ -165,7 +167,7 @@ internal static class CadCommandBridge
             ?? string.Empty).Trim();
     }
 
-    private static JObject ExecuteCommand(string commandName, string folderPath, string documentPath, string outputPath)
+    private static JObject ExecuteCommand(string commandName, string folderPath, string documentPath, string outputPath, bool keepOpen = false)
     {
         string key = commandName.Trim();
         if (key.Equals("HELLO", StringComparison.OrdinalIgnoreCase)
@@ -182,7 +184,8 @@ internal static class CadCommandBridge
             {
                 string? savedPath = draw_divider.process_subfolders_with_divider(
                     string.IsNullOrEmpty(folderPath) ? null : folderPath,
-                    string.IsNullOrEmpty(outputPath) ? null : outputPath);
+                    string.IsNullOrEmpty(outputPath) ? null : outputPath,
+                    keepOpen);
                 if (!string.IsNullOrEmpty(savedPath))
                 {
                     return new JObject

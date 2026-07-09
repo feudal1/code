@@ -20,6 +20,12 @@ namespace tools
         /// </summary>
         public static void Initialize(string? dbPath = null)
         {
+            // 如果已经初始化，直接返回
+            if (_database != null)
+            {
+                return;
+            }
+
             // 确保数据库目录存在
             string dbDirectory = System.IO.Path.GetDirectoryName(dbPath ?? DefaultDbPath);
             if (!string.IsNullOrEmpty(dbDirectory) && !System.IO.Directory.Exists(dbDirectory))

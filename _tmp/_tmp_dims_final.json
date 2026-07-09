@@ -1,0 +1,1254 @@
+﻿{
+    "success":  true,
+    "message":  "已读取 138 条特征尺寸",
+    "resolvedPartPath":  "E:\\cqh-图纸\\流水线-汇总\\滚筒输送\\动力2500x1000中心距82\\动力2500x1000中心距82x750\\滚筒固定梁2230.SLDPRT",
+    "resolvedPartName":  "滚筒固定梁2230",
+    "featureDimensions":  [
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  2230.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  90.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  10.5,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D6",
+                                  "dimensionFullName":  "D6@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  14000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  165.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D5",
+                                  "dimensionFullName":  "D5@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  40.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D3",
+                                  "dimensionFullName":  "D3@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  0.036,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2,
+                                  "linkedVariableName":  "离边"
+                              },
+                              {
+                                  "featureName":  "基体-法兰1",
+                                  "featureTypeName":  "SMBaseFlange",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  2230.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "基体-法兰1",
+                                  "featureTypeName":  "SMBaseFlange",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  90.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "基体-法兰1",
+                                  "featureTypeName":  "SMBaseFlange",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  10.5,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "基体-法兰1",
+                                  "featureTypeName":  "SMBaseFlange",
+                                  "dimensionName":  "D6",
+                                  "dimensionFullName":  "D6@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  14000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "基体-法兰1",
+                                  "featureTypeName":  "SMBaseFlange",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  165.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "基体-法兰1",
+                                  "featureTypeName":  "SMBaseFlange",
+                                  "dimensionName":  "D5",
+                                  "dimensionFullName":  "D5@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  40.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "基体-法兰1",
+                                  "featureTypeName":  "SMBaseFlange",
+                                  "dimensionName":  "D3",
+                                  "dimensionFullName":  "D3@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  0.036,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2,
+                                  "linkedVariableName":  "离边"
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  2230.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  90.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  10.5,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D6",
+                                  "dimensionFullName":  "D6@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  14000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  165.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D5",
+                                  "dimensionFullName":  "D5@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  40.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图1",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D3",
+                                  "dimensionFullName":  "D3@草图1@滚筒固定梁2230.Part",
+                                  "valueMm":  0.036,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2,
+                                  "linkedVariableName":  "离边"
+                              },
+                              {
+                                  "featureName":  "边线-法兰1",
+                                  "featureTypeName":  "EdgeFlange",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@边线-法兰1@滚筒固定梁2230.Part",
+                                  "valueMm":  40.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "边线-法兰1",
+                                  "featureTypeName":  "EdgeFlange",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@边线折弯1@滚筒固定梁2230.Part",
+                                  "valueMm":  1570.7963,
+                                  "valueType":  "角度",
+                                  "dimensionType":  3
+                              },
+                              {
+                                  "featureName":  "边线折弯1",
+                                  "featureTypeName":  "OneBend",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@边线-法兰1@滚筒固定梁2230.Part",
+                                  "valueMm":  40.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "边线折弯1",
+                                  "featureTypeName":  "OneBend",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@边线折弯1@滚筒固定梁2230.Part",
+                                  "valueMm":  1570.7963,
+                                  "valueType":  "角度",
+                                  "dimensionType":  3
+                              },
+                              {
+                                  "featureName":  "边线折弯2",
+                                  "featureTypeName":  "OneBend",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@边线-法兰1@滚筒固定梁2230.Part",
+                                  "valueMm":  40.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "边线折弯2",
+                                  "featureTypeName":  "OneBend",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@边线折弯1@滚筒固定梁2230.Part",
+                                  "valueMm":  1570.7963,
+                                  "valueType":  "角度",
+                                  "dimensionType":  3
+                              },
+                              {
+                                  "featureName":  "边线-法兰2",
+                                  "featureTypeName":  "EdgeFlange",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@边线-法兰2@滚筒固定梁2230.Part",
+                                  "valueMm":  15.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "边线-法兰2",
+                                  "featureTypeName":  "EdgeFlange",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@边线折弯3@滚筒固定梁2230.Part",
+                                  "valueMm":  1570.7963,
+                                  "valueType":  "角度",
+                                  "dimensionType":  3
+                              },
+                              {
+                                  "featureName":  "边线折弯3",
+                                  "featureTypeName":  "OneBend",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@边线-法兰2@滚筒固定梁2230.Part",
+                                  "valueMm":  15.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "边线折弯3",
+                                  "featureTypeName":  "OneBend",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@边线折弯3@滚筒固定梁2230.Part",
+                                  "valueMm":  1570.7963,
+                                  "valueType":  "角度",
+                                  "dimensionType":  3
+                              },
+                              {
+                                  "featureName":  "边线折弯4",
+                                  "featureTypeName":  "OneBend",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@边线-法兰2@滚筒固定梁2230.Part",
+                                  "valueMm":  15.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "边线折弯4",
+                                  "featureTypeName":  "OneBend",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@边线折弯3@滚筒固定梁2230.Part",
+                                  "valueMm":  1570.7963,
+                                  "valueType":  "角度",
+                                  "dimensionType":  3
+                              },
+                              {
+                                  "featureName":  "草图25",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  42.5,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图25",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D3",
+                                  "dimensionFullName":  "D3@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  20.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图25",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  6.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图25",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  4.5,
+                                  "valueType":  "半径",
+                                  "dimensionType":  5
+                              },
+                              {
+                                  "featureName":  "草图25",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D5",
+                                  "dimensionFullName":  "D5@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  27000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "草图25",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D6",
+                                  "dimensionFullName":  "D6@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  165.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "切除-拉伸1",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@切除-拉伸1@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "切除-拉伸1",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  42.5,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "切除-拉伸1",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D3",
+                                  "dimensionFullName":  "D3@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  20.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "切除-拉伸1",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  6.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "切除-拉伸1",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  4.5,
+                                  "valueType":  "半径",
+                                  "dimensionType":  5
+                              },
+                              {
+                                  "featureName":  "切除-拉伸1",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D5",
+                                  "dimensionFullName":  "D5@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  27000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "切除-拉伸1",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D6",
+                                  "dimensionFullName":  "D6@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  165.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图25",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  42.5,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图25",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D3",
+                                  "dimensionFullName":  "D3@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  20.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图25",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  6.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图25",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  4.5,
+                                  "valueType":  "半径",
+                                  "dimensionType":  5
+                              },
+                              {
+                                  "featureName":  "草图25",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D5",
+                                  "dimensionFullName":  "D5@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  27000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "草图25",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D6",
+                                  "dimensionFullName":  "D6@草图25@滚筒固定梁2230.Part",
+                                  "valueMm":  165.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线13@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线13@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线12@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线12@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线11@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线11@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线10@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线10@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线9@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线9@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线8@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线8@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线3@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线3@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线2@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线2@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "螺纹孔钻头直径",
+                                  "dimensionFullName":  "螺纹孔钻头直径@草图27@滚筒固定梁2230.Part",
+                                  "valueMm":  4.2,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "螺纹孔钻头深度",
+                                  "dimensionFullName":  "螺纹孔钻头深度@草图27@滚筒固定梁2230.Part",
+                                  "valueMm":  12.4,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "近端锥形沉头孔直径",
+                                  "dimensionFullName":  "近端锥形沉头孔直径@草图27@滚筒固定梁2230.Part",
+                                  "valueMm":  5.05,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "近端锥形沉头孔角度",
+                                  "dimensionFullName":  "近端锥形沉头孔角度@草图27@滚筒固定梁2230.Part",
+                                  "valueMm":  1570.7963,
+                                  "valueType":  "角度",
+                                  "dimensionType":  3
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "导头角度",
+                                  "dimensionFullName":  "导头角度@草图27@滚筒固定梁2230.Part",
+                                  "valueMm":  2059.4885,
+                                  "valueType":  "角度",
+                                  "dimensionType":  3
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  36.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  36.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D3",
+                                  "dimensionFullName":  "D3@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  36.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  36.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D5",
+                                  "dimensionFullName":  "D5@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  200.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D6",
+                                  "dimensionFullName":  "D6@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  500.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  500.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "M5 螺纹孔1",
+                                  "featureTypeName":  "HoleWzd",
+                                  "dimensionName":  "D8",
+                                  "dimensionFullName":  "D8@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  200.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图26",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  36.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图26",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  36.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图26",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D3",
+                                  "dimensionFullName":  "D3@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  36.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图26",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  36.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图26",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D5",
+                                  "dimensionFullName":  "D5@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  200.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图26",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D6",
+                                  "dimensionFullName":  "D6@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  500.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图26",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  500.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图26",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D8",
+                                  "dimensionFullName":  "D8@草图26@滚筒固定梁2230.Part",
+                                  "valueMm":  200.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图27",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "螺纹孔钻头直径",
+                                  "dimensionFullName":  "螺纹孔钻头直径@草图27@滚筒固定梁2230.Part",
+                                  "valueMm":  4.2,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图27",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "螺纹孔钻头深度",
+                                  "dimensionFullName":  "螺纹孔钻头深度@草图27@滚筒固定梁2230.Part",
+                                  "valueMm":  12.4,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图27",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "近端锥形沉头孔直径",
+                                  "dimensionFullName":  "近端锥形沉头孔直径@草图27@滚筒固定梁2230.Part",
+                                  "valueMm":  5.05,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图27",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "近端锥形沉头孔角度",
+                                  "dimensionFullName":  "近端锥形沉头孔角度@草图27@滚筒固定梁2230.Part",
+                                  "valueMm":  1570.7963,
+                                  "valueType":  "角度",
+                                  "dimensionType":  3
+                              },
+                              {
+                                  "featureName":  "草图27",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "导头角度",
+                                  "dimensionFullName":  "导头角度@草图27@滚筒固定梁2230.Part",
+                                  "valueMm":  2059.4885,
+                                  "valueType":  "角度",
+                                  "dimensionType":  3
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线2",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线2@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线2",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线2@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线3",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线3@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线3",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线3@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线8",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线8@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线8",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线8@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线9",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线9@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线9",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线9@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线10",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线10@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线10",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线10@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线11",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线11@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线11",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线11@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线12",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线12@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线12",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线12@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线13",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@孔螺蚊线13@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "直径",
+                                  "dimensionType":  6
+                              },
+                              {
+                                  "featureName":  "孔螺蚊线13",
+                                  "featureTypeName":  "CosmeticThread",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@孔螺蚊线13@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  7.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  25.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D3",
+                                  "dimensionFullName":  "D3@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  2000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D6",
+                                  "dimensionFullName":  "D6@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  2000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D5",
+                                  "dimensionFullName":  "D5@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  82.5,
+                                  "valueType":  "水平线性",
+                                  "dimensionType":  11
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  82.5,
+                                  "valueType":  "水平线性",
+                                  "dimensionType":  11
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D8",
+                                  "dimensionFullName":  "D8@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  3000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D9",
+                                  "dimensionFullName":  "D9@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  495.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "切除-拉伸2",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@切除-拉伸2@滚筒固定梁2230.Part",
+                                  "valueMm":  10.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "切除-拉伸2",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  7.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "切除-拉伸2",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  25.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "切除-拉伸2",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D3",
+                                  "dimensionFullName":  "D3@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "切除-拉伸2",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  2000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "切除-拉伸2",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D6",
+                                  "dimensionFullName":  "D6@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  2000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "切除-拉伸2",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D5",
+                                  "dimensionFullName":  "D5@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  82.5,
+                                  "valueType":  "水平线性",
+                                  "dimensionType":  11
+                              },
+                              {
+                                  "featureName":  "切除-拉伸2",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  82.5,
+                                  "valueType":  "水平线性",
+                                  "dimensionType":  11
+                              },
+                              {
+                                  "featureName":  "切除-拉伸2",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D8",
+                                  "dimensionFullName":  "D8@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  3000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "切除-拉伸2",
+                                  "featureTypeName":  "Cut",
+                                  "dimensionName":  "D9",
+                                  "dimensionFullName":  "D9@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  495.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D1",
+                                  "dimensionFullName":  "D1@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  7.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D2",
+                                  "dimensionFullName":  "D2@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  25.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D3",
+                                  "dimensionFullName":  "D3@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  5.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D4",
+                                  "dimensionFullName":  "D4@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  2000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D6",
+                                  "dimensionFullName":  "D6@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  2000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D5",
+                                  "dimensionFullName":  "D5@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  82.5,
+                                  "valueType":  "水平线性",
+                                  "dimensionType":  11
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D7",
+                                  "dimensionFullName":  "D7@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  82.5,
+                                  "valueType":  "水平线性",
+                                  "dimensionType":  11
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D8",
+                                  "dimensionFullName":  "D8@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  3000.0,
+                                  "valueType":  "13",
+                                  "dimensionType":  13
+                              },
+                              {
+                                  "featureName":  "草图28",
+                                  "featureTypeName":  "ProfileFeature",
+                                  "dimensionName":  "D9",
+                                  "dimensionFullName":  "D9@草图28@滚筒固定梁2230.Part",
+                                  "valueMm":  495.0,
+                                  "valueType":  "线性",
+                                  "dimensionType":  2
+                              }
+                          ],
+    "featureDimensionCount":  138
+}

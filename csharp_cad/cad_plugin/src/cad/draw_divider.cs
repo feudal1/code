@@ -410,8 +410,9 @@ namespace cad_tools
         /// </summary>
         /// <param name="folderPath">可选的文件夹路径，如果不提供则弹出选择对话框</param>
         /// <param name="outputPath">非空时将合并结果另存为该 DWG 绝对路径</param>
+        /// <param name="keepOpen">true 时保存后重新打开合并文档并保持打开（不关闭）</param>
         /// <returns>成功时返回 outputPath（若提供）或 null</returns>
-        static public string? process_subfolders_with_divider(string? folderPath = null, string? outputPath = null)
+        static public string? process_subfolders_with_divider(string? folderPath = null, string? outputPath = null, bool keepOpen = false)
         {
             string? selectedFolder = folderPath;
             
@@ -445,13 +446,13 @@ namespace cad_tools
                 }
             }
             
-            return ProcessFolderLogic(selectedFolder, outputPath);
+            return ProcessFolderLogic(selectedFolder, outputPath, keepOpen);
         }
 
         /// <summary>
         /// 实际的文件夹处理逻辑
         /// </summary>
-        static private string? ProcessFolderLogic(string selectedFolder, string? outputPath)
+        static private string? ProcessFolderLogic(string selectedFolder, string? outputPath, bool keepOpen = false)
         {
             double partSpacing = 15.0;
             double folderSpacing = 100.0;
@@ -580,7 +581,32 @@ namespace cad_tools
             }
 
             Console.WriteLine($"已另存合并 DWG: {targetPath}");
-            CloseMergeCanvas();
+
+            if (keepOpen)
+            {
+                // 保存后重新打开合并文档，保持打开状态供用户查看
+                CloseMergeCanvas();
+                _mergeCanvasDoc = acadApp.Documents.Open(targetPath, false);
+                try
+                {
+                    _mergeCanvasDoc.Activate();
+                }
+                catch
+                {
+                    // ignore
+                }
+                BindManagedDocumentFromCom(_mergeCanvasDoc);
+                if (_mergeManagedDoc != null)
+                {
+                    merge_dwg.SyncDestEntityCount(_mergeManagedDoc.Database);
+                }
+                ZoomMergeCanvasToExtents(acadApp);
+                Console.WriteLine($"已重新打开合并文档并保持打开：{targetPath}");
+            }
+            else
+            {
+                CloseMergeCanvas();
+            }
             return targetPath;
         }
 

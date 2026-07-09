@@ -221,6 +221,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("pullRodEndMarginMm")]
         public double? PullRodEndMarginMm { get; set; }
 
+        /// <summary><c>apply_chain_transmission_equations</c>：电机垂直距 (mm)，写入装配体方程式「电机垂直距」。</summary>
+        [JsonProperty("motorVerticalDistanceMm")]
+        public double? MotorVerticalDistanceMm { get; set; }
+
         /// <summary><c>add_dimension_change_record</c>：特征说明（如 滚筒固定孔）。</summary>
         [JsonProperty("featureDescription")]
         public string FeatureDescription { get; set; } = "";
@@ -233,9 +237,21 @@ namespace SolidWorksAddinStudy
         [JsonProperty("newValueMm")]
         public double? NewValueMm { get; set; }
 
-        /// <summary><c>add_dimension_change_record</c>：匹配类型（functional_component_contains / part_name_contains / functional_component_exact）。</summary>
+       /// <summary><c>add_dimension_change_record</c>：匹配类型（functional_component_contains / part_name_contains / functional_component_exact）。</summary>
         [JsonProperty("matchType")]
         public string MatchType { get; set; } = "";
+
+        /// <summary><c>ai_create_equation</c>：方程式变量名。</summary>
+        [JsonProperty("variableName")]
+        public string VariableName { get; set; } = "";
+
+        /// <summary><c>ai_create_equation</c>：表达式（如 100、A+B、"D1@Sketch1"）。</summary>
+        [JsonProperty("expression")]
+        public string Expression { get; set; } = "";
+
+        /// <summary><c>ai_link_dimension_to_equation</c>：尺寸全名（如 D1@Sketch1）。</summary>
+        [JsonProperty("dimensionFullName")]
+        public string DimensionFullName { get; set; } = "";
     }
 
     internal sealed class BridgeResponse
@@ -304,6 +320,10 @@ namespace SolidWorksAddinStudy
         /// <summary><c>close_documents</c>：已成功关闭的文档完整路径。</summary>
         [JsonProperty("closedDocumentPaths", NullValueHandling = NullValueHandling.Ignore)]
         public List<string>? ClosedDocumentPaths { get; set; }
+
+        /// <summary>链传动计算结果（<c>chain_transmission_calculate</c>）。</summary>
+        [JsonProperty("data", NullValueHandling = NullValueHandling.Ignore)]
+        public JObject? Data { get; set; }
 
         /// <summary>与 BOM「类别」列一致：钣金件、钣金件展开错误、管件、机加件、组合件、其他（<c>query_current_part_category_type</c>）。</summary>
         [JsonProperty("partCategoryType", NullValueHandling = NullValueHandling.Ignore)]
@@ -555,6 +575,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("powerRollerLinePartRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgePowerRollerLinePartResultRow>? PowerRollerLinePartRows { get; set; }
 
+        /// <summary><c>apply_chain_transmission_equations</c>：写入的链传动方程式变更。</summary>
+        [JsonProperty("chainTransmissionEquationUpdates", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeChainTransmissionEquationUpdateRow>? ChainTransmissionEquationUpdates { get; set; }
+
         /// <summary><c>list_dimension_change_records</c>：尺寸变更规则列表。</summary>
         [JsonProperty("dimensionChangeRecords", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeDimensionChangeRecordRow>? DimensionChangeRecords { get; set; }
@@ -562,6 +586,26 @@ namespace SolidWorksAddinStudy
         /// <summary><c>check_dimension_changes</c>：当前零件命中的遗留旧尺寸。</summary>
         [JsonProperty("dimensionChangeHits", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeDimensionChangeHitRow>? DimensionChangeHits { get; set; }
+
+        /// <summary><c>ai_read_all_feature_dimensions</c>：所有特征尺寸列表。</summary>
+        [JsonProperty("featureDimensions", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeFeatureDimensionRow>? FeatureDimensions { get; set; }
+
+        /// <summary><c>ai_read_all_feature_dimensions</c>：尺寸总数。</summary>
+        [JsonProperty("featureDimensionCount", NullValueHandling = NullValueHandling.Ignore)]
+        public int? FeatureDimensionCount { get; set; }
+
+        /// <summary><c>ai_create_equation</c> / <c>ai_link_dimension_to_equation</c>：创建/关联后的方程式索引。</summary>
+        [JsonProperty("equationIndex", NullValueHandling = NullValueHandling.Ignore)]
+        public int? EquationIndex { get; set; }
+
+        /// <summary><c>ai_list_dimension_equation_links</c>：尺寸-方程式关联记忆列表。</summary>
+        [JsonProperty("equationLinks", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeEquationLinkRow>? EquationLinks { get; set; }
+
+        /// <summary><c>ai_list_dimension_equation_links</c>：SQLite 数据库路径。</summary>
+        [JsonProperty("equationLinkDbPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? EquationLinkDbPath { get; set; }
 
         public static BridgeResponse Ok(string message)
         {
@@ -611,6 +655,81 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("value")]
         public string Value { get; set; } = "";
+    }
+
+    /// <summary><c>ai_read_all_feature_dimensions</c>：单条特征尺寸信息。</summary>
+    internal sealed class BridgeFeatureDimensionRow
+    {
+        [JsonProperty("featureName")]
+        public string FeatureName { get; set; } = "";
+
+        [JsonProperty("featureTypeName")]
+        public string FeatureTypeName { get; set; } = "";
+
+        [JsonProperty("dimensionName")]
+        public string DimensionName { get; set; } = "";
+
+        [JsonProperty("dimensionFullName")]
+        public string DimensionFullName { get; set; } = "";
+
+        [JsonProperty("valueMm")]
+        public double ValueMm { get; set; }
+
+        [JsonProperty("valueType")]
+        public string ValueType { get; set; } = "";
+
+        [JsonProperty("dimensionType")]
+        public int DimensionType { get; set; }
+
+        /// <summary>该尺寸已关联的全局变量名（来自记忆库，空表示未关联）。</summary>
+        [JsonProperty("linkedVariableName", NullValueHandling = NullValueHandling.Ignore)]
+        public string? LinkedVariableName { get; set; }
+    }
+
+    /// <summary><c>ai_list_dimension_equation_links</c>：单条尺寸-方程式关联记忆。</summary>
+    internal sealed class BridgeEquationLinkRow
+    {
+        [JsonProperty("id")]
+        public long Id { get; set; }
+
+        [JsonProperty("partPath")]
+        public string PartPath { get; set; } = "";
+
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("featureName")]
+        public string FeatureName { get; set; } = "";
+
+        [JsonProperty("featureTypeName")]
+        public string FeatureTypeName { get; set; } = "";
+
+        [JsonProperty("dimensionFullName")]
+        public string DimensionFullName { get; set; } = "";
+
+        [JsonProperty("dimensionName")]
+        public string DimensionName { get; set; } = "";
+
+        [JsonProperty("dimensionValueMm")]
+        public double DimensionValueMm { get; set; }
+
+        [JsonProperty("dimensionType")]
+        public string DimensionType { get; set; } = "";
+
+        [JsonProperty("variableName")]
+        public string VariableName { get; set; } = "";
+
+        [JsonProperty("equationExpression")]
+        public string EquationExpression { get; set; } = "";
+
+        [JsonProperty("equationIndex")]
+        public int EquationIndex { get; set; }
+
+        [JsonProperty("createdAt")]
+        public string CreatedAt { get; set; } = "";
+
+        [JsonProperty("updatedAt")]
+        public string UpdatedAt { get; set; } = "";
     }
 
     internal sealed class BridgePartDrawingRow
@@ -933,6 +1052,24 @@ namespace SolidWorksAddinStudy
     }
 
     internal sealed class BridgeFixedBeamEquationUpdateRow
+    {
+        [JsonProperty("role")]
+        public string Role { get; set; } = "";
+
+        [JsonProperty("variableName")]
+        public string VariableName { get; set; } = "";
+
+        [JsonProperty("oldValue")]
+        public string OldValue { get; set; } = "";
+
+        [JsonProperty("newValue")]
+        public string NewValue { get; set; } = "";
+
+        [JsonProperty("applied")]
+        public bool Applied { get; set; }
+    }
+
+    internal sealed class BridgeChainTransmissionEquationUpdateRow
     {
         [JsonProperty("role")]
         public string Role { get; set; } = "";
@@ -1394,6 +1531,16 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ApplyPowerRollerLineEquationsBridge(request));
             }
 
+            if (string.Equals(rawAction, "apply_chain_transmission_equations", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ApplyChainTransmissionEquationsBridge(request));
+            }
+
+            if (string.Equals(rawAction, "ai_read_all_feature_dimensions", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => AiReadAllFeatureDimensionsBridge(request));
+            }
+
             if (string.Equals(rawAction, "list_dimension_change_records", StringComparison.OrdinalIgnoreCase))
             {
                 return ListDimensionChangeRecordsBridge(request);
@@ -1528,7 +1675,20 @@ namespace SolidWorksAddinStudy
 
             if (string.Equals(rawAction, "sample_assembly_mate_point_cloud_preview", StringComparison.OrdinalIgnoreCase))
             {
-                return RunOnMainThread(() => SampleAssemblyMatePointCloudPreviewBridge(request));
+                if (_pointCloudSamplingInProgress)
+                {
+                    return BridgeResponse.Fail("点云采样正在执行中，请勿重复触发");
+                }
+
+                _pointCloudSamplingInProgress = true;
+                try
+                {
+                    return RunOnMainThread(() => SampleAssemblyMatePointCloudPreviewBridge(request));
+                }
+                finally
+                {
+                    _pointCloudSamplingInProgress = false;
+                }
             }
 
             if (string.Equals(rawAction, "read_bom_export_history_latest", StringComparison.OrdinalIgnoreCase))
@@ -2815,6 +2975,16 @@ namespace SolidWorksAddinStudy
             return names;
         }
 
+        /// <summary>点云采样互斥：同一时刻只允许一个采样请求执行，其余立即返回。</summary>
+        private static volatile bool _pointCloudSamplingInProgress;
+
+        /// <summary>重置点云采样互斥锁（用于卡住时手动重置）。</summary>
+        private static BridgeResponse ResetPointCloudSamplingLockBridge()
+        {
+            _pointCloudSamplingInProgress = false;
+            return BridgeResponse.Ok("点云采样锁已重置");
+        }
+
         private static BridgeResponse SampleAssemblyMatePointCloudPreviewBridge(BridgeRequest? request = null)
         {
             SldWorks? app = GetSwApp();
@@ -2875,12 +3045,56 @@ namespace SolidWorksAddinStudy
                 mateMatchedNames.Add(n);
             }
 
+            // Debug: 收集匹配集合信息
+            var allDebugLines = new List<string>
+            {
+                $"[Match] 标注模板零件数: {templatePaths.Count}, 标注模板名称数: {templateNames.Count}",
+                $"[Match] 配合匹配路径数: {mateMatchedPaths.Count}, 配合匹配名称数: {mateMatchedNames.Count}"
+            };
+            if (templatePaths.Count <= 10)
+            {
+                foreach (var p in templatePaths)
+                    allDebugLines.Add($"[Match] 模板路径: {p}");
+            }
+            if (templateNames.Count <= 10)
+            {
+                foreach (var n in templateNames)
+                    allDebugLines.Add($"[Match] 模板名称: {n}");
+            }
+
             List<AssemblyComponentPointCloud> clouds = AssemblyPointCloudSampler.SampleActiveAssembly(
                 app,
                 doc,
                 mateMatchedPaths,
                 mateMatchedNames,
                 out string? sampleError);
+
+            // Debug: 统计并打印每个零件的状态（无论 clouds 是否为空都打印）
+            int unregisteredCount = 0;
+            int registeredOnlyCount = 0;
+            int annotatedCount = 0;
+            foreach (var c in clouds)
+            {
+                string status = c.IsAnnotated ? "标注" : (c.TopologyRegistered ? "已注册" : "未注册");
+                allDebugLines.Add($"[PointCloud] {c.ComponentName}: {status}, 点数={c.Points?.Count ?? 0}");
+                if (!c.IsAnnotated && !c.TopologyRegistered) unregisteredCount++;
+                else if (!c.IsAnnotated && c.TopologyRegistered) registeredOnlyCount++;
+                else if (c.IsAnnotated) annotatedCount++;
+            }
+            string summary = $"[PointCloud] 汇总: 共{clouds.Count}个零件, 标注={annotatedCount}, 已注册={registeredOnlyCount}, 未注册={unregisteredCount}";
+            allDebugLines.Add(summary);
+            Console.WriteLine(summary); // 同时打印到插件控制台
+
+            // 写入调试文件（无论是否为空都写）
+            try
+            {
+                string logPath = System.IO.Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData), "SolidWorksAddinStudy", "point_cloud_debug.txt");
+                System.IO.File.WriteAllLines(logPath, allDebugLines);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Failed to write point cloud debug log: {ex.Message}");
+            }
 
             if (clouds.Count == 0)
             {
@@ -3375,6 +3589,145 @@ namespace SolidWorksAddinStudy
                 PullRodEdgeDistanceMm = batch.PullRodEdgeDistanceMm,
                 PullRodEndDeductionMm = batch.PullRodEndDeductionMm,
                 PowerRollerLinePartRows = partRows
+            };
+        }
+
+        private BridgeResponse ApplyChainTransmissionEquationsBridge(BridgeRequest? request)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            double? motorVertical = request?.MotorVerticalDistanceMm;
+            if (!motorVertical.HasValue)
+            {
+                JObject? args = request?.Arguments;
+                if (args?["motorVerticalDistanceMm"] != null
+                    && double.TryParse(
+                        args["motorVerticalDistanceMm"]!.ToString(),
+                        NumberStyles.Float,
+                        CultureInfo.InvariantCulture,
+                        out double fromArgs))
+                {
+                    motorVertical = fromArgs;
+                }
+            }
+
+            if (!motorVertical.HasValue)
+            {
+                return BridgeResponse.Fail("请传 motorVerticalDistanceMm（电机垂直距 mm）");
+            }
+
+            double? centerDistance = request?.CenterDistanceMm;
+            if (!centerDistance.HasValue)
+            {
+                JObject? args = request?.Arguments;
+                if (args?["centerDistanceMm"] != null
+                    && double.TryParse(
+                        args["centerDistanceMm"]!.ToString(),
+                        NumberStyles.Float,
+                        CultureInfo.InvariantCulture,
+                        out double fromArgs))
+                {
+                    centerDistance = fromArgs;
+                }
+            }
+
+            if (!centerDistance.HasValue)
+            {
+                return BridgeResponse.Fail("请传 centerDistanceMm（中心距 mm）");
+            }
+
+            // 定位链传动装配体：优先 documentPath，其次活动文档，最后从父装配体搜索
+            string docPath = ResolvePartDocumentPathFromRequest(request);
+            if (string.IsNullOrWhiteSpace(docPath))
+            {
+                // 尝试活动文档
+                ModelDoc2? activeDoc = swApp.ActiveDoc as ModelDoc2;
+                if (activeDoc != null
+                    && activeDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    string activePath = activeDoc.GetPathName()?.Trim() ?? "";
+                    if (!string.IsNullOrEmpty(activePath))
+                    {
+                        docPath = activePath;
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(docPath))
+            {
+                // 从父装配体搜索子装配体
+                string asmHint = (
+                    request?.AssemblyPath
+                    ?? request?.BoundAssemblyPath
+                    ?? string.Empty).Trim();
+                string subKeyword = (
+                    request?.Keyword
+                    ?? request?.PartName
+                    ?? ChainTransmissionEquationApplier.DefaultAssemblyKeyword).Trim();
+
+                ModelDoc2? parentAssembly = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                    swApp,
+                    string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                    out string resolveErr);
+                if (parentAssembly == null)
+                {
+                    return BridgeResponse.Fail(
+                        resolveErr + "；或传 documentPath 指定链传动装配体路径");
+                }
+
+                if (!ChainTransmissionEquationApplier.TryResolveAssemblyPathFromParent(
+                        swApp,
+                        parentAssembly,
+                        subKeyword,
+                        out docPath,
+                        out string? findErr))
+                {
+                    return BridgeResponse.Fail(findErr ?? "未找到链传动子装配体");
+                }
+            }
+
+            BridgeResponse openResp = OpenDocumentBridgeCore(docPath);
+            if (!openResp.Success)
+            {
+                return openResp;
+            }
+
+            ModelDoc2? asmDoc = swApp.ActiveDoc as ModelDoc2;
+            if (asmDoc == null || asmDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("打开后活动文档不是装配体");
+            }
+
+            ChainTransmissionEquationApplier.ApplyResult applyResult =
+                ChainTransmissionEquationApplier.ApplyToAssembly(
+                    swApp,
+                    asmDoc,
+                    motorVertical.Value,
+                    centerDistance.Value);
+
+            var updateRows = applyResult.Updates
+                .Select(u => new BridgeChainTransmissionEquationUpdateRow
+                {
+                    Role = u.Role,
+                    VariableName = u.VariableName,
+                    OldValue = u.OldValue,
+                    NewValue = u.NewValue,
+                    Applied = u.Applied
+                })
+                .ToList();
+
+            return new BridgeResponse
+            {
+                Success = applyResult.Success,
+                Message = applyResult.Message,
+                ResolvedPartPath = applyResult.AssemblyPath,
+                ResolvedPartName = applyResult.AssemblyName,
+                QueryCenterDistanceMm = applyResult.CenterDistanceMm,
+                ChainTransmissionEquationUpdates = updateRows
             };
         }
 
@@ -4003,7 +4356,12 @@ namespace SolidWorksAddinStudy
             string rawPath = ResolvePartDocumentPathFromRequest(request);
             if (string.IsNullOrWhiteSpace(rawPath))
             {
-                return BridgeResponse.Fail("documentPath 不能为空");
+                // 自动取当前活动文档
+                rawPath = (GetSwApp()?.ActiveDoc as ModelDoc2)?.GetPathName()?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(rawPath))
+                {
+                    return BridgeResponse.Fail("documentPath 不能为空，且当前无活动文档");
+                }
             }
 
             BridgeResponse openResp = OpenDocumentBridgeCore(rawPath);
@@ -4013,9 +4371,11 @@ namespace SolidWorksAddinStudy
             }
 
             ModelDoc2? partDoc = GetSwApp()?.ActiveDoc as ModelDoc2;
-            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            if (partDoc == null
+                || (partDoc.GetType() != (int)swDocumentTypes_e.swDocPART
+                    && partDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY))
             {
-                return BridgeResponse.Fail("打开后活动文档不是零件");
+                return BridgeResponse.Fail("打开后活动文档不是零件或装配体");
             }
 
             string keyword = (request?.Keyword ?? request?.Argument ?? string.Empty).Trim();
@@ -4042,9 +4402,16 @@ namespace SolidWorksAddinStudy
         private BridgeResponse ApplyPartEquationBridge(BridgeRequest? request)
         {
             string rawPath = ResolvePartDocumentPathFromRequest(request);
+            bool rawPathWasAuto = false;
             if (string.IsNullOrWhiteSpace(rawPath))
             {
-                return BridgeResponse.Fail("documentPath 不能为空");
+                // 自动取当前活动文档
+                rawPath = (GetSwApp()?.ActiveDoc as ModelDoc2)?.GetPathName()?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(rawPath))
+                {
+                    return BridgeResponse.Fail("documentPath 不能为空，且当前无活动文档");
+                }
+                rawPathWasAuto = true;
             }
 
             string variableName = (request?.EquationVariable ?? string.Empty).Trim();
@@ -4070,17 +4437,30 @@ namespace SolidWorksAddinStudy
                 return BridgeResponse.Fail("equationValue 与 equationDelta 至少提供一个");
             }
 
-            BridgeResponse openResp = OpenDocumentBridgeCore(rawPath);
+            SldWorks? swApp = GetSwApp();
+            string? activeDocPath = (swApp?.ActiveDoc as ModelDoc2)?.GetPathName()?.Trim();
+            BridgeResponse openResp;
+            if (rawPathWasAuto && !string.IsNullOrWhiteSpace(activeDocPath)
+                && string.Equals(Path.GetFullPath(rawPath).TrimEnd('\\'), Path.GetFullPath(activeDocPath).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            {
+                // 自动获取且就是当前活动文档，无需重新打开
+                openResp = BridgeResponse.Ok("已是当前活动文档");
+            }
+            else
+            {
+                openResp = OpenDocumentBridgeCore(rawPath);
+            }
             if (!openResp.Success)
             {
                 return openResp;
             }
 
-            SldWorks? swApp = GetSwApp();
             ModelDoc2? partDoc = swApp?.ActiveDoc as ModelDoc2;
-            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            if (partDoc == null
+                || (partDoc.GetType() != (int)swDocumentTypes_e.swDocPART
+                    && partDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY))
             {
-                return BridgeResponse.Fail("打开后活动文档不是零件");
+                return BridgeResponse.Fail("打开后活动文档不是零件或装配体");
             }
 
             string applyMessage = EquationModifier.ApplyPartEquationFromBridge(
@@ -4101,6 +4481,20 @@ namespace SolidWorksAddinStudy
             string msg = ok
                 ? $"已改方程式：{appliedVariable} = {oldValue} → {appliedNewValue}（{applyMessage}）"
                 : applyMessage;
+
+            // 恢复原活动文档
+            if (rawPathWasAuto && !string.IsNullOrWhiteSpace(activeDocPath) && activeDocPath != partPath)
+            {
+                try
+                {
+                    ModelDoc2? prevDoc = swApp?.GetOpenDocumentByName(activeDocPath) as ModelDoc2;
+                    if (prevDoc != null)
+                    {
+                        swApp?.ActivateDoc3(prevDoc.GetTitle(), true, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, 0);
+                    }
+                }
+                catch { /* 恢复失败不阻塞 */ }
+            }
 
             return new BridgeResponse
             {
@@ -4143,6 +4537,48 @@ namespace SolidWorksAddinStudy
             });
         }
 
+        private BridgeResponse EditAssemblyComponentBridge(BridgeRequest? request)
+        {
+            string asmPath = (request?.AssemblyPath ?? request?.DocumentPath ?? request?.Argument ?? string.Empty).Trim();
+            string partHint = (request?.PartName ?? request?.Keyword ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(asmPath))
+            {
+                asmPath = (GetSwApp()?.ActiveDoc as ModelDoc2)?.GetPathName()?.Trim() ?? string.Empty;
+            }
+            if (string.IsNullOrWhiteSpace(partHint))
+            {
+                return BridgeResponse.Fail("partName（零件名关键字）不能为空");
+            }
+
+            if (!File.Exists(asmPath))
+            {
+                return BridgeResponse.Fail($"装配体文件不存在: {asmPath}");
+            }
+
+            BridgeResponse openResp = OpenDocumentBridgeCore(asmPath);
+            if (!openResp.Success)
+            {
+                return openResp;
+            }
+
+            ModelDoc2? asmModel = GetSwApp()?.ActiveDoc as ModelDoc2;
+            if (asmModel == null || asmModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("打开后活动文档不是装配体");
+            }
+
+            bool enterEdit = true;
+            var r = EditAssemblyComponent.Run(GetSwApp(), asmModel, partHint, enterEdit);
+            return new BridgeResponse
+            {
+                Success = r.Success,
+                Message = r.Message,
+                ResolvedPartPath = r.ComponentPath,
+                ResolvedPartName = r.ComponentName,
+                ActiveDocumentPath = r.ActiveDocPath,
+            };
+        }
+
         private static BridgeResponse GetPluginHostInfoBridge()
         {
             PluginHotReload.TryGetHostInfo(out string loaderPath, out string? corePath, out string mode);
@@ -4160,6 +4596,339 @@ namespace SolidWorksAddinStudy
                 PluginLoaderBuildTime = loaderStamp,
                 PluginCoreBuildTime = coreStamp,
             };
+        }
+
+        // ───────────────────── AI 方程式能力 Bridge 方法 ─────────────────────
+
+        /// <summary>
+        /// 【AiBridge】读取当前活动零件/装配体所有特征的所有尺寸。
+        /// </summary>
+        private BridgeResponse AiReadAllFeatureDimensionsBridge(BridgeRequest? request)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+                return BridgeResponse.Fail("SolidWorks 未连接");
+
+            // 可选打开指定文档
+            string docPath = ResolvePartDocumentPathFromRequest(request);
+            if (!string.IsNullOrWhiteSpace(docPath))
+            {
+                BridgeResponse openResp = OpenDocumentBridgeCore(docPath);
+                if (!openResp.Success)
+                    return openResp;
+            }
+
+            ModelDoc2? doc = swApp.ActiveDoc as ModelDoc2;
+            if (doc == null)
+                return BridgeResponse.Fail("没有打开的文档");
+
+            int docType = doc.GetType();
+            if (docType != (int)swDocumentTypes_e.swDocPART
+                && docType != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("当前活动文档不是零件或装配体");
+            }
+
+            var rows = AiEquationService.ReadAllFeatureDimensions(doc);
+            var data = rows.Select(r => new BridgeFeatureDimensionRow
+            {
+                FeatureName = r.FeatureName,
+                FeatureTypeName = r.FeatureTypeName,
+                DimensionName = r.DimensionName,
+                DimensionFullName = r.DimensionFullName,
+                ValueMm = r.ValueMm,
+                ValueType = r.ValueType,
+                DimensionType = r.DimensionType,
+                LinkedVariableName = string.IsNullOrEmpty(r.LinkedVariableName) ? null : r.LinkedVariableName
+            }).ToList();
+
+            string partPath = doc.GetPathName()?.Trim() ?? "";
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已读取 {data.Count} 条特征尺寸",
+                FeatureDimensions = data,
+                FeatureDimensionCount = data.Count,
+                ResolvedPartPath = partPath,
+                ResolvedPartName = string.IsNullOrEmpty(partPath) ? "" : Path.GetFileNameWithoutExtension(partPath),
+            };
+        }
+
+        /// <summary>
+        /// 【AiBridge】创建全局变量方程式（弹出 MessageBox 请求用户确认）。
+        /// </summary>
+        private BridgeResponse AiCreateEquationBridge(BridgeRequest? request)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+                return BridgeResponse.Fail("SolidWorks 未连接");
+
+            string docPath = ResolvePartDocumentPathFromRequest(request);
+            if (!string.IsNullOrWhiteSpace(docPath))
+            {
+                BridgeResponse openResp = OpenDocumentBridgeCore(docPath);
+                if (!openResp.Success)
+                    return openResp;
+            }
+
+            ModelDoc2? doc = swApp.ActiveDoc as ModelDoc2;
+            if (doc == null)
+                return BridgeResponse.Fail("没有打开的文档");
+
+            int docType = doc.GetType();
+            if (docType != (int)swDocumentTypes_e.swDocPART
+                && docType != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("当前活动文档不是零件或装配体");
+            }
+
+            string variableName = (request?.VariableName ?? string.Empty).Trim();
+            string expression = (request?.Expression ?? string.Empty).Trim();
+            bool applyNow = request?.ApplyNow ?? true;
+
+            if (string.IsNullOrWhiteSpace(variableName))
+                return BridgeResponse.Fail("variableName 不能为空");
+            if (string.IsNullOrWhiteSpace(expression))
+                return BridgeResponse.Fail("expression 不能为空");
+
+            var (ok, message, eqIndex) = AiEquationService.CreateEquation(
+                doc, variableName, expression, applyNow);
+
+            if (!ok)
+                return BridgeResponse.Fail(message);
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = message,
+                EquationIndex = eqIndex
+            };
+        }
+
+        /// <summary>
+        /// 【AiBridge】将尺寸关联到全局变量（弹出 MessageBox 请求用户确认）。
+        /// </summary>
+        private BridgeResponse AiLinkDimensionToEquationBridge(BridgeRequest? request)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+                return BridgeResponse.Fail("SolidWorks 未连接");
+
+            string docPath = ResolvePartDocumentPathFromRequest(request);
+            if (!string.IsNullOrWhiteSpace(docPath))
+            {
+                BridgeResponse openResp = OpenDocumentBridgeCore(docPath);
+                if (!openResp.Success)
+                    return openResp;
+            }
+
+            ModelDoc2? doc = swApp.ActiveDoc as ModelDoc2;
+            if (doc == null)
+                return BridgeResponse.Fail("没有打开的文档");
+
+            int docType = doc.GetType();
+            if (docType != (int)swDocumentTypes_e.swDocPART
+                && docType != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("当前活动文档不是零件或装配体");
+            }
+
+           string dimensionFullName = (request?.DimensionFullName ?? string.Empty).Trim();
+            string variableName = (request?.VariableName ?? string.Empty).Trim();
+            bool applyNow = request?.ApplyNow ?? true;
+
+            // 读取 skipConfirmation 参数（跳过 MessageBox 确认）
+            bool confirm = true;
+            if (request?.Arguments?["skipConfirmation"] != null
+                && bool.TryParse(request.Arguments["skipConfirmation"]!.ToString(), out bool parsedSkip)
+                && parsedSkip)
+            {
+                confirm = false;
+            }
+
+            if (string.IsNullOrWhiteSpace(dimensionFullName))
+                return BridgeResponse.Fail("dimensionFullName 不能为空");
+            if (string.IsNullOrWhiteSpace(variableName))
+                return BridgeResponse.Fail("variableName 不能为空");
+
+            var (ok, message, eqIndex) = AiEquationService.LinkDimensionToEquation(
+                doc, dimensionFullName, variableName, applyNow, confirm);
+
+            if (!ok)
+                return BridgeResponse.Fail(message);
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = message,
+                EquationIndex = eqIndex
+            };
+        }
+
+        /// <summary>
+        /// 【AiBridge】查询尺寸-方程式关联记忆库。
+        /// </summary>
+        private BridgeResponse AiListDimensionEquationLinksBridge(BridgeRequest? request)
+        {
+            try
+            {
+                string search = (request?.Search ?? request?.Query ?? request?.Keyword ?? string.Empty).Trim();
+                string partPath = (request?.PartPath ?? request?.DocumentPath ?? string.Empty).Trim();
+                int limit = request?.Limit ?? 500;
+
+                var db = new tools.AiEquationLinkDatabase();
+                List<AiEquationLinkRecord> records;
+
+                if (!string.IsNullOrEmpty(partPath))
+                {
+                    records = db.QueryByPartPath(partPath);
+                }
+                else
+                {
+                    records = db.QueryRecent(limit, string.IsNullOrEmpty(search) ? null : search);
+                }
+
+                var data = records.Select(r => new BridgeEquationLinkRow
+                {
+                    Id = r.Id,
+                    PartPath = r.PartPath,
+                    PartName = r.PartName,
+                    FeatureName = r.FeatureName,
+                    FeatureTypeName = r.FeatureTypeName,
+                    DimensionFullName = r.DimensionFullName,
+                    DimensionName = r.DimensionName,
+                    DimensionValueMm = r.DimensionValueMm,
+                    DimensionType = r.DimensionType,
+                    VariableName = r.VariableName,
+                    EquationExpression = r.EquationExpression,
+                    EquationIndex = r.EquationIndex,
+                    CreatedAt = r.CreatedAt,
+                    UpdatedAt = r.UpdatedAt
+                }).ToList();
+
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = $"已查询 {data.Count} 条关联记忆",
+                    EquationLinks = data,
+                    EquationLinkDbPath = tools.AiEquationLinkDatabase.DefaultDbPath
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"查询关联记忆失败: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 重命名尺寸（修改显示名称）。
+        /// </summary>
+        private BridgeResponse RenameDimensionBridge(BridgeRequest? request)
+        {
+            try
+            {
+                string docPath = (request?.DocumentPath ?? request?.PartPath ?? string.Empty).Trim();
+                string dimFullName = (request?.DimensionFullName ?? request?.VariableName ?? string.Empty).Trim();
+                string newName = (request?.VariableName ?? string.Empty).Trim();
+                bool applyNow = request?.ApplyNow ?? true;
+
+                // 特殊处理：dimensionFullName 可能在 VariableName 字段里（因为上面 case 里复用）
+                if (string.IsNullOrEmpty(dimFullName))
+                    dimFullName = request?.Arguments?["dimensionFullName"]?.ToString() ?? "";
+                if (!string.IsNullOrEmpty(request?.Arguments?["newName"]?.ToString()))
+                    newName = request?.Arguments?["newName"]?.ToString() ?? newName;
+
+                if (string.IsNullOrEmpty(dimFullName))
+                    return BridgeResponse.Fail("dimensionFullName 不能为空");
+                if (string.IsNullOrEmpty(newName))
+                    return BridgeResponse.Fail("newName 不能为空");
+
+                // 获取模型文档
+                SldWorks? swApp = GetSwApp();
+                ModelDoc2? swModel = null;
+                if (!string.IsNullOrEmpty(docPath))
+                {
+                    swModel = swApp?.GetOpenDocumentByName(docPath) as ModelDoc2;
+                }
+                if (swModel == null)
+                {
+                    swModel = swApp?.ActiveDoc as ModelDoc2;
+                }
+
+                if (swModel == null)
+                    return BridgeResponse.Fail("无法获取活动文档或打开指定文档");
+
+                var (ok, message, resultName) = AiEquationService.RenameDimension(swModel, dimFullName, newName, applyNow);
+                return new BridgeResponse
+                {
+                    Success = ok,
+                    Message = message,
+                    ResolvedPartPath = swModel.GetPathName(),
+                    ResolvedPartName = Path.GetFileNameWithoutExtension(swModel.GetPathName() ?? "")
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"重命名尺寸失败: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 设置尺寸值。
+        /// </summary>
+        private BridgeResponse SetDimensionValueBridge(BridgeRequest? request)
+        {
+            try
+            {
+                string docPath = (request?.DocumentPath ?? request?.PartPath ?? string.Empty).Trim();
+                string dimFullName = (request?.DimensionFullName ?? string.Empty).Trim();
+                double valueMm = request?.DesignLengthMm ?? 0;
+                bool applyNow = request?.ApplyNow ?? true;
+
+                // 从 arguments 读取
+                if (request?.Arguments?["valueMm"] != null
+                    && double.TryParse(request.Arguments["valueMm"]!.ToString(), out double parsedValue))
+                {
+                    valueMm = parsedValue;
+                }
+                if (string.IsNullOrEmpty(dimFullName))
+                    dimFullName = request?.Arguments?["dimensionFullName"]?.ToString() ?? "";
+                if (request?.Arguments?["dimension"] != null)
+                    dimFullName = request.Arguments["dimension"]!.ToString();
+
+                if (string.IsNullOrEmpty(dimFullName))
+                    return BridgeResponse.Fail("dimensionFullName 不能为空");
+                if (valueMm <= 0)
+                    return BridgeResponse.Fail("valueMm 必须大于 0");
+
+                // 获取模型文档
+                SldWorks? swApp = GetSwApp();
+                ModelDoc2? swModel = null;
+                if (!string.IsNullOrEmpty(docPath))
+                {
+                    swModel = swApp?.GetOpenDocumentByName(docPath) as ModelDoc2;
+                }
+                if (swModel == null)
+                {
+                    swModel = swApp?.ActiveDoc as ModelDoc2;
+                }
+
+                if (swModel == null)
+                    return BridgeResponse.Fail("无法获取活动文档或打开指定文档");
+
+                var (ok, message, resultName) = AiEquationService.SetDimensionValue(swModel, dimFullName, valueMm, applyNow);
+                return new BridgeResponse
+                {
+                    Success = ok,
+                    Message = message,
+                    ResolvedPartPath = swModel.GetPathName(),
+                    ResolvedPartName = Path.GetFileNameWithoutExtension(swModel.GetPathName() ?? "")
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"设置尺寸值失败: {ex.Message}");
+            }
         }
 
         /// <summary>读取工程图视图 ModelToViewTransform（与 benddim 相同 ArrayData 布局）。</summary>
@@ -5447,6 +6216,8 @@ namespace SolidWorksAddinStudy
                     return RunOnMainThread(() => ApplyFixedBeamEquationsBridge(request));
                 case "apply_power_roller_line_equations":
                     return RunOnMainThread(() => ApplyPowerRollerLineEquationsBridge(request));
+                case "apply_chain_transmission_equations":
+                    return RunOnMainThread(() => ApplyChainTransmissionEquationsBridge(request));
                 case "list_dimension_change_records":
                     return ListDimensionChangeRecordsBridge(request);
                 case "add_dimension_change_record":
@@ -5484,7 +6255,22 @@ namespace SolidWorksAddinStudy
                 case "delete_mate_annotations":
                     return DeleteMateAnnotationsBridge(request);
                 case "sample_assembly_mate_point_cloud_preview":
-                    return SampleAssemblyMatePointCloudPreviewBridge(request);
+                    if (_pointCloudSamplingInProgress)
+                    {
+                        return BridgeResponse.Fail("点云采样正在执行中，请勿重复触发");
+                    }
+
+                    _pointCloudSamplingInProgress = true;
+                    try
+                    {
+                        return RunOnMainThread(() => SampleAssemblyMatePointCloudPreviewBridge(request));
+                    }
+                    finally
+                    {
+                        _pointCloudSamplingInProgress = false;
+                    }
+                case "reset_point_cloud_sampling_lock":
+                    return ResetPointCloudSamplingLockBridge();
                 case "read_bom_export_history_latest":
                     return ReadBomExportHistoryLatestBridge();
                 case "read_part_drawing_dimensions":
@@ -5527,6 +6313,8 @@ namespace SolidWorksAddinStudy
                     return InsertAssemblyComponentBridge(request);
                 case "pack_assembly":
                     return RunOnMainThread(() => PackAssemblyBridge(request));
+                case "edit_assembly_component":
+                    return EditAssemblyComponentBridge(request);
                 case "list_tools":
                     return new BridgeResponse
                     {
@@ -5674,6 +6462,11 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ApplyPowerRollerLineEquationsBridge(request));
             }
 
+            if (string.Equals(actionName, "apply_chain_transmission_equations", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ApplyChainTransmissionEquationsBridge(request));
+            }
+
             if (string.Equals(actionName, "list_dimension_change_records", StringComparison.OrdinalIgnoreCase))
             {
                 return ListDimensionChangeRecordsBridge(request);
@@ -5767,6 +6560,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "read_part_drawing_dimension_thumbnail", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadPartDrawingDimensionThumbnailBridge(request);
+            }
+
+            if (string.Equals(actionName, "edit_assembly_component", StringComparison.OrdinalIgnoreCase))
+            {
+                return EditAssemblyComponentBridge(request);
             }
 
             if (string.Equals(actionName, "set_part_material", StringComparison.OrdinalIgnoreCase))
@@ -6092,6 +6890,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "apply_power_roller_line_equations",
                     Description = "动力滚筒线整体改方程式：固定梁+链条护板（11齿规则）+拉杆方管（总长−(离边+中心距+81.25)×2）；designLengthMm+centerDistanceMm 必填"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "apply_chain_transmission_equations",
+                    Description = "链传动装配体写 SW 方程式：电机垂直距/中心距；motorVerticalDistanceMm+centerDistanceMm 必填"
                 },
                 new BridgeActionInfo
                 {
@@ -6512,6 +7315,19 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "apply_chain_transmission_equations",
+                    Description = "链传动装配体写 SW 方程式：电机垂直距/中心距",
+                    InputSchema = McpObjectSchema(
+                        "arguments.motorVerticalDistanceMm+centerDistanceMm 必填；documentPath 或 assemblyPath 定位装配体",
+                        ("motorVerticalDistanceMm", "number", "电机垂直距 mm"),
+                        ("centerDistanceMm", "number", "中心距 mm"),
+                        ("documentPath", "string", "链传动 .sldasm 路径"),
+                        ("assemblyPath", "string", "父装配体路径（可选，用于搜索子装配体）"),
+                        ("keyword", "string", "子装配体名关键字，默认 传动"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "list_dimension_change_records",
                     Description = "列出模型尺寸变更规则（功能构件/零件名 → 旧直径应改为新直径）",
                     InputSchema = McpObjectSchema(
@@ -6666,6 +7482,74 @@ namespace SolidWorksAddinStudy
                         ("destinationPath", "string", "目标文件夹完整路径"),
                         ("assemblyPath", "string", "已打开装配体完整路径（缺省为当前活动装配体）"))
                 });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "ai_read_all_feature_dimensions",
+                    Description = "【AiBridge】读取当前活动零件/装配体所有特征的所有尺寸（遍历特征树+子特征，收集 DisplayDimension）",
+                    InputSchema = McpObjectSchema(
+                        "无参数时读当前活动文档；可选 documentPath 打开指定零件/装配体",
+                        ("documentPath", "string", "零件 .sldprt 或装配体 .sldasm 完整路径（可选，缺省当前活动文档）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "ai_create_equation",
+                    Description = "【AiBridge】创建全局变量方程式（弹出 MessageBox 请求用户确认）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.variableName 和 expression 必填；会弹出确认框",
+                        ("variableName", "string", "全局变量名，如 总长"),
+                        ("expression", "string", "表达式，如 100、A+B、\"D1@Sketch1\""),
+                        ("documentPath", "string", "零件/装配体路径（可选，缺省当前活动文档）"),
+                        ("applyNow", "boolean", "是否立即重建，默认 true"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "ai_link_dimension_to_equation",
+                    Description = "【AiBridge】将尺寸关联到全局变量（尺寸驱动方程 \"D1@Sketch1\" = 变量名，弹出 MessageBox 请求用户确认）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.dimensionFullName 和 variableName 必填；会弹出确认框",
+                        ("dimensionFullName", "string", "尺寸全名，如 D1@Sketch1"),
+                        ("variableName", "string", "已存在的全局变量名"),
+                        ("documentPath", "string", "零件/装配体路径（可选，缺省当前活动文档）"),
+                        ("applyNow", "boolean", "是否立即重建，默认 true"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "ai_list_dimension_equation_links",
+                    Description = "【AiBridge】查询尺寸-方程式关联记忆库（E:\\my_data\\ai_equation_links.db）：哪个零件的哪个特征的什么尺寸被和什么变量关联了",
+                    InputSchema = McpObjectSchema(
+                        "无参数时返回全部；可选 search 模糊搜索、partPath 按零件路径筛选",
+                        ("search", "string", "模糊搜索零件名/特征名/尺寸名/变量名"),
+                        ("partPath", "string", "按零件完整路径筛选"),
+                        ("limit", "integer", "返回条数上限，默认 500"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "rename_dimension",
+                    Description = "【AiBridge】重命名尺寸的显示名称（标注名称）",
+                    InputSchema = McpObjectSchema(
+                        "dimensionFullName 和 newName 必填",
+                        ("dimensionFullName", "string", "尺寸全名，如 D3@草图1"),
+                        ("newName", "string", "新的显示名称，如 离边"),
+                        ("documentPath", "string", "零件/装配体路径（可选，缺省当前活动文档）"),
+                        ("applyNow", "boolean", "是否立即重建，默认 true"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "set_dimension_value",
+                    Description = "【AiBridge】修改尺寸的值（单位：毫米）",
+                    InputSchema = McpObjectSchema(
+                        "dimensionFullName 和 valueMm 必填",
+                        ("dimensionFullName", "string", "尺寸全名，如 D3@草图1"),
+                        ("valueMm", "number", "新的尺寸值，单位毫米，如 42.5"),
+                        ("documentPath", "string", "零件/装配体路径（可选，缺省当前活动文档）"),
+                        ("applyNow", "boolean", "是否立即重建，默认 true"))
+                });
             return tools;
         }
 
@@ -6682,6 +7566,21 @@ namespace SolidWorksAddinStudy
             }
 
             return response;
+        }
+
+        /// <summary>
+        /// 返回第一个非空白字符串；用于 <c>call_tool</c> 中从 request 顶层属性
+        /// 与 <c>arguments</c> JSON 字段之间做回退（string 属性默认 "" 而非 null，
+        /// <c>??</c> 运算符无法正确回退）。
+        /// </summary>
+        private static string CoalesceArg(params string?[] values)
+        {
+            foreach (string? v in values)
+            {
+                if (!string.IsNullOrWhiteSpace(v))
+                    return v.Trim();
+            }
+            return string.Empty;
         }
 
         private BridgeResponse CallToolBridge(BridgeRequest request)
@@ -7363,6 +8262,45 @@ namespace SolidWorksAddinStudy
                     };
                     return WithSwChatToolLog(name, RunOnMainThread(() => ApplyPowerRollerLineEquationsBridge(sub)));
                 }
+                case "apply_chain_transmission_equations":
+                {
+                    double? motorVertical = request.MotorVerticalDistanceMm;
+                    if (!motorVertical.HasValue && args?["motorVerticalDistanceMm"] != null
+                        && double.TryParse(
+                            args["motorVerticalDistanceMm"]!.ToString(),
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out double parsedMotorVertical))
+                    {
+                        motorVertical = parsedMotorVertical;
+                    }
+
+                    double? centerDistance = request.CenterDistanceMm;
+                    if (!centerDistance.HasValue && args?["centerDistanceMm"] != null
+                        && double.TryParse(
+                            args["centerDistanceMm"]!.ToString(),
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out double parsedCenter))
+                    {
+                        centerDistance = parsedCenter;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        MotorVerticalDistanceMm = motorVertical,
+                        CenterDistanceMm = centerDistance,
+                        DocumentPath = request.DocumentPath,
+                        PartPath = request.PartPath,
+                        ComponentPath = request.ComponentPath,
+                        AssemblyPath = request.AssemblyPath,
+                        BoundAssemblyPath = request.BoundAssemblyPath,
+                        Keyword = request.Keyword,
+                        PartName = request.PartName,
+                        Arguments = args
+                    };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => ApplyChainTransmissionEquationsBridge(sub)));
+                }
                 case "list_dimension_change_records":
                 {
                     int? limit = request.Limit;
@@ -7415,6 +8353,173 @@ namespace SolidWorksAddinStudy
                     return WithSwChatToolLog(name, CancelCurrentCommandBridge());
                 case "get_plugin_host_info":
                     return WithSwChatToolLog(name, GetPluginHostInfoBridge());
+                case "ai_read_all_feature_dimensions":
+                {
+                    string docPath = (
+                        request.DocumentPath
+                        ?? request.PartPath
+                        ?? args?["documentPath"]?.ToString()
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { DocumentPath = docPath, Arguments = args };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => AiReadAllFeatureDimensionsBridge(sub)));
+                }
+                case "ai_create_equation":
+                {
+                    string docPath = CoalesceArg(
+                        request.DocumentPath,
+                        request.PartPath,
+                        args?["documentPath"]?.ToString(),
+                        args?["partPath"]?.ToString());
+                    string varName = CoalesceArg(
+                        request.VariableName,
+                        args?["variableName"]?.ToString());
+                    string expr = CoalesceArg(
+                        request.Expression,
+                        args?["expression"]?.ToString());
+                    bool apply = request.ApplyNow;
+                    if (args?["applyNow"] != null
+                        && bool.TryParse(args["applyNow"]!.ToString(), out bool parsedApply))
+                    {
+                        apply = parsedApply;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        DocumentPath = docPath,
+                        VariableName = varName,
+                        Expression = expr,
+                        ApplyNow = apply,
+                        Arguments = args
+                    };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => AiCreateEquationBridge(sub)));
+                }
+                case "ai_link_dimension_to_equation":
+                {
+                    string docPath = CoalesceArg(
+                        request.DocumentPath,
+                        request.PartPath,
+                        args?["documentPath"]?.ToString(),
+                        args?["partPath"]?.ToString());
+                    string dimFullName = CoalesceArg(
+                        request.DimensionFullName,
+                        args?["dimensionFullName"]?.ToString());
+                    string varName = CoalesceArg(
+                        request.VariableName,
+                        args?["variableName"]?.ToString());
+                    bool apply = request.ApplyNow;
+                    if (args?["applyNow"] != null
+                        && bool.TryParse(args["applyNow"]!.ToString(), out bool parsedApply))
+                    {
+                        apply = parsedApply;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        DocumentPath = docPath,
+                        DimensionFullName = dimFullName,
+                        VariableName = varName,
+                        ApplyNow = apply,
+                        Arguments = args
+                    };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => AiLinkDimensionToEquationBridge(sub)));
+                }
+                case "ai_list_dimension_equation_links":
+                {
+                    string search = (
+                        request.Search
+                        ?? request.Query
+                        ?? request.Keyword
+                        ?? args?["search"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string partPath = (
+                        request.PartPath
+                        ?? request.DocumentPath
+                        ?? args?["partPath"]?.ToString()
+                        ?? args?["documentPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    int limit = request.Limit ?? 500;
+                    if (args?["limit"] != null
+                        && int.TryParse(args["limit"]!.ToString(), out int parsedLimit))
+                    {
+                        limit = parsedLimit;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        Search = search,
+                        PartPath = partPath,
+                        Limit = limit,
+                        Arguments = args
+                    };
+                    return WithSwChatToolLog(name, AiListDimensionEquationLinksBridge(sub));
+                }
+                case "rename_dimension":
+                {
+                    string docPath = CoalesceArg(
+                        request.DocumentPath,
+                        request.PartPath,
+                        args?["documentPath"]?.ToString(),
+                        args?["partPath"]?.ToString());
+                    string dimFullName = CoalesceArg(
+                        request.DimensionFullName,
+                        args?["dimensionFullName"]?.ToString(),
+                        args?["dimension"]?.ToString());
+                    string newName = CoalesceArg(
+                        request.VariableName,
+                        args?["newName"]?.ToString(),
+                        args?["name"]?.ToString());
+                    bool apply = request.ApplyNow;
+                    if (args?["applyNow"] != null
+                        && bool.TryParse(args["applyNow"]!.ToString(), out bool parsedApply))
+                    {
+                        apply = parsedApply;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        DocumentPath = docPath,
+                        DimensionFullName = dimFullName,
+                        VariableName = newName,
+                        ApplyNow = apply,
+                        Arguments = args
+                    };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => RenameDimensionBridge(sub)));
+                }
+                case "set_dimension_value":
+                {
+                    string docPath = CoalesceArg(
+                        request.DocumentPath,
+                        request.PartPath,
+                        args?["documentPath"]?.ToString(),
+                        args?["partPath"]?.ToString());
+                    string dimFullName = CoalesceArg(
+                        request.DimensionFullName,
+                        args?["dimensionFullName"]?.ToString(),
+                        args?["dimension"]?.ToString());
+                    double valueMm = request.DesignLengthMm ?? 0;
+                    if (args?["valueMm"] != null
+                        && double.TryParse(args["valueMm"]!.ToString(), out double parsedValue))
+                    {
+                        valueMm = parsedValue;
+                    }
+                    bool apply = request.ApplyNow;
+                    if (args?["applyNow"] != null
+                        && bool.TryParse(args["applyNow"]!.ToString(), out bool parsedApply))
+                    {
+                        apply = parsedApply;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        DocumentPath = docPath,
+                        DimensionFullName = dimFullName,
+                        DesignLengthMm = valueMm,
+                        ApplyNow = apply,
+                        Arguments = args
+                    };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => SetDimensionValueBridge(sub)));
+                }
             }
 
             if (ExecuteCommandWithOptionalAssemblyOutput(request, name))

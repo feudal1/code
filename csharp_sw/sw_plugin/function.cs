@@ -1166,9 +1166,9 @@ using SolidWorksAddinStudy.Services;
                     // 批量导出时检查零件是否已修改，未修改则跳过
                     if (!PartDrawingDimensionRecorder.IsPartModifiedSinceLastNewDrw(partPath, assemblyPath))
                     {
-                        string drwPath = PartDrawingDimensionRecorder.ResolveDrawingPathWithContext(partPath, assemblyPath)
+                        string drwPathCheck = PartDrawingDimensionRecorder.ResolveDrawingPathWithContext(partPath, assemblyPath)
                             ?? Path.ChangeExtension(partPath, ".slddrw");
-                        if (!string.IsNullOrEmpty(drwPath) && File.Exists(drwPath))
+                        if (!string.IsNullOrEmpty(drwPathCheck) && File.Exists(drwPathCheck))
                         {
                             skippedUnmodified++;
                             Console.WriteLine($"[批量跳过] 零件未修改，跳过 newdrw: {Path.GetFileName(partPath)}");
@@ -1203,9 +1203,6 @@ using SolidWorksAddinStudy.Services;
             swApp.SendMsgToUser($"批量新建工程图完成：共处理 {count} 个钣金件{skipMsg}（详见输出窗口）");
             batchSw.Stop();
             PerfTimingLog.EndSession("asm2newdrw", batchSw.ElapsedMilliseconds);
-
-            int count = processed?.Length ?? 0;
-            swApp.SendMsgToUser($"批量新建工程图完成：共处理 {count} 个钣金件（详见输出窗口）");
         }
         catch (OperationCanceledException)
         {
@@ -3734,6 +3731,127 @@ using SolidWorksAddinStudy.Services;
         {
             Debug.WriteLine($"检查尺寸变更遗留失败: {ex.Message}");
             swApp?.SendMsgToUser($"检查尺寸变更遗留失败: {ex.Message}");
+            return ex.Message;
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1074, "查看缩略图", "查询选中零件在数据库中的缩略图并显示；没有则提示「没有缩略图」", "show_part_thumbnail", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void ShowPartThumbnail()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开零件或装配体文档");
+                return;
+            }
+
+            int docType = swModel.GetType();
+            string partPath;
+            string partName;
+
+            if (docType == (int)swDocumentTypes_e.swDocPART)
+            {
+                // 当前文档就是零件
+                partPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(partPath) || !File.Exists(partPath))
+                {
+                    swApp.SendMsgToUser("当前零件尚未保存到磁盘");
+                    return;
+                }
+                partName = Path.GetFileNameWithoutExtension(partPath);
+            }
+            else if (docType == (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                // 装配体：取选中的组件
+                if (!TryResolveTopologyQueryTargetPart(out ModelDoc2 targetPart, out _, out string? resolveError))
+                {
+                    swApp.SendMsgToUser(resolveError ?? "请在装配体中选中目标零件（面/实体/组件）");
+                    return;
+                }
+                partPath = targetPart.GetPathName()?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(partPath) || !File.Exists(partPath))
+                {
+                    swApp.SendMsgToUser("选中的零件尚未保存到磁盘");
+                    return;
+                }
+                partName = Path.GetFileNameWithoutExtension(partPath);
+            }
+            else
+            {
+                swApp.SendMsgToUser("本命令仅在零件或装配体窗口中可用");
+                return;
+            }
+
+            var db = new PartDrawingDimensionDatabase();
+            byte[]? png = db.QueryThumbnailForDisplay(partPath, out bool hasThumbnail);
+
+            if (!hasThumbnail || png == null || png.Length == 0)
+            {
+                swApp.SendMsgToUser($"零件「{partName}」在数据库中没有缩略图");
+                return;
+            }
+
+            // 将缩略图保存为临时文件并用默认图片查看器打开
+            string tempFile = Path.Combine(Path.GetTempPath(), $"sw_thumbnail_{partName}_{DateTime.Now:yyyyMMddHHmmss}.png");
+            File.WriteAllBytes(tempFile, png);
+            try
+            {
+                Process.Start(new ProcessStartInfo(tempFile) { UseShellExecute = true });
+                swApp.SendMsgToUser($"零件「{partName}」缩略图已打开 ({png.Length} bytes)");
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"打开缩略图文件失败: {ex.Message}");
+                swApp.SendMsgToUser($"缩略图已保存到 {tempFile}，但无法自动打开: {ex.Message}");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"查看缩略图失败：{ex.Message}");
+            swApp?.SendMsgToUser($"查看缩略图失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1075, "检查边线法兰位置", "检查当前零件所有边线法兰的法兰位置是否为包板厚；全部包板厚则可直接改板厚，否则列出未包板厚的法兰", "check_edge_flange_position", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
+    private string CheckEdgeFlangePositionCommand()
+    {
+        try
+        {
+            if (swApp == null)
+            {
+                return "SolidWorks 未初始化";
+            }
+
+            ModelDoc2? swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                string msg = "请先打开一个零件文档";
+                swApp.SendMsgToUser(msg);
+                return msg;
+            }
+
+            var result = tools.EdgeFlangePositionChecker.CheckAllEdgeFlanges(swModel);
+            string message = result.FormatMessage();
+            swApp.SendMsgToUser(message);
+            return message;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"检查边线法兰位置失败：{ex.Message}");
+            swApp?.SendMsgToUser($"检查边线法兰位置失败：{ex.Message}");
             return ex.Message;
         }
     }
