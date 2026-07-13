@@ -71,7 +71,7 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("asmnewdrw_menu");
       }
 
-      [SolidWorksAddinStudy.Command(2001, "实体新建工程图", "从装配体选中组件打开零件并创建工程图（钣金流程；仅装配体，右键 newdrw）", "new_drw_menu", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2001, "实体新建工程图", "从装配体选中组件打开零件并创建工程图（钣金流程；右键 newdrw）", "new_drw_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private void NewDrwFromContextMenu()
       {
           CreateDrawingFromSelectedPartWithLegacyFlow();
@@ -133,18 +133,23 @@ namespace SolidWorksAddinStudy
               return false;
           }
 
-          var selectedParts = CollectSelectedPartDocuments(activeModel);
+          // new_drw_menu（2001）只收集零件/组件，绝不涉及装配体本身
+          var selectedParts = CollectSelectedPartDocumentsExcludingAssembly(activeModel);
           if (selectedParts.Count == 0)
           {
-              swApp.SendMsgToUser("请先在零件或装配体中选中一个对象（面/实体/组件）");
-              return false;
+              // 零件模式下没选中对象时，直接用零件自身
+              if (activeModel.GetType() == (int)swDocumentTypes_e.swDocPART)
+              {
+                  targetPart = activeModel;
+              }
+              else
+              {
+                  swApp.SendMsgToUser("请先在零件或装配体中选中一个组件");
+                  return false;
+              }
           }
-
-          // 优先取第一个零件文档（跳过装配体自身；CollectSelectedPartDocuments 在装配体模式下会先加入装配体）
-          targetPart = selectedParts.FirstOrDefault(p => p.GetType() == (int)swDocumentTypes_e.swDocPART);
-          if (targetPart == null)
+          else
           {
-              // 兜底：没有零件时用第一个（防止未来逻辑变化导致空列表）
               targetPart = selectedParts[0];
           }
 
@@ -369,6 +374,7 @@ namespace SolidWorksAddinStudy
 
       private void CreateDrawingFromSelectedPartWithLegacyFlow()
       {
+          var sw = System.Diagnostics.Stopwatch.StartNew();
           try
           {
               // 须在打开/激活零件文档之前读取，否则 ActiveDoc 已变为零件
@@ -377,9 +383,14 @@ namespace SolidWorksAddinStudy
               if (!TryGetTargetPartFromContextSelection(out var targetPart))
                   return;
 
+              // 确保零件处于非平板型配置，避免视图引用平板型配置导致 benddim 每次都要切配置
+              EnsurePartInDefaultNonFlatPatternConfig(targetPart);
+
               add_name2info.run(targetPart);
               string? selectedBodyName = TryGetSelectedSolidBodyName(targetPart);
               New_drw.run(swApp, targetPart, bodyName: selectedBodyName);
+              sw.Stop();
+              Console.WriteLine($"[CreateDrawingFromSelectedPartWithLegacyFlow] 完成，零件={targetPart.GetTitle()}，耗时={sw.ElapsedMilliseconds}ms");
               PartDrawingStatusSync.AfterHasSlddrwCreated(
                   targetPart.GetPathName()?.Trim() ?? string.Empty,
                   null);
@@ -390,9 +401,40 @@ namespace SolidWorksAddinStudy
           }
           catch (Exception ex)
           {
+              sw.Stop();
               Debug.WriteLine($"右键新建工程图(New_drw)失败：{ex.Message}");
               swApp?.SendMsgToUser($"右键新建工程图失败：{ex.Message}");
           }
+      }
+
+      /// <summary>如果零件是钣金且当前处于平板型配置，切到第一个非平板型配置（避免 benddim 每次都要切换配置）。</summary>
+      private static void EnsurePartInDefaultNonFlatPatternConfig(ModelDoc2 partModel)
+      {
+          if (partModel == null) return;
+          if (partModel.GetType() != (int)swDocumentTypes_e.swDocPART) return;
+
+          string[] configNames = partModel.GetConfigurationNames() as string[] ?? Array.Empty<string>();
+          string current = swApp?.GetActiveConfigurationName(partModel.GetPathName() ?? "") ?? "";
+
+          // 已是"默认"或非平板型配置，无需切换
+          if (!current.EndsWith("SM-FLAT-PATTERN", StringComparison.OrdinalIgnoreCase)) return;
+
+          // 找到第一个非平板型配置
+          foreach (var cfg in configNames)
+          {
+              if (!cfg.EndsWith("SM-FLAT-PATTERN", StringComparison.OrdinalIgnoreCase))
+              {
+                  Console.WriteLine($"[CreateDrawingFromSelectedPartWithLegacyFlow] 零件「{partModel.GetTitle()}」当前配置={current}，切换到={cfg}");
+                  try
+                  {
+                      partModel.ShowConfiguration2(cfg);
+                      partModel.EditRebuild3();
+                  }
+                  catch { }
+                  return;
+              }
+          }
+          Console.WriteLine($"[CreateDrawingFromSelectedPartWithLegacyFlow] 零件「{partModel.GetTitle()}」仅有平板型配置，跳过");
       }
 
       private void CreateDrawingFromSelectedPartWithNewFlow()
@@ -2233,9 +2275,7 @@ namespace SolidWorksAddinStudy
 
           if (activeDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
           {
-              // 装配体模式下，始终包含装配体自身（以支持修改装配体方程式）
-              TryAdd(activeDoc);
-
+              // 装配体模式下，先收集选中组件的零件，再收集选中面/实体的零件，最后才加装配体兜底
               if (n > 0)
               {
                   for (int i = 1; i <= n; i++)
@@ -2274,6 +2314,77 @@ namespace SolidWorksAddinStudy
                       var partModel = comp == null ? null : EnsurePartDocVisible(comp);
                       TryAdd(partModel);
                   }
+              }
+
+              // 没有选中任何组件/面时才加装配体自身（以支持修改装配体方程式）
+              if (result.Count == 0)
+              {
+                  TryAdd(activeDoc);
+              }
+          }
+
+          return result;
+      }
+
+      /// <summary>
+      /// 从当前选中收集零件文档（绝不包含装配体本身），用于 new_drw_menu（2001）。
+      /// </summary>
+      private static List<ModelDoc2> CollectSelectedPartDocumentsExcludingAssembly(ModelDoc2 activeDoc)
+      {
+          var result = new List<ModelDoc2>();
+          var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+          var swApp = AddinStudy.GetSwApp();
+
+          void TryAdd(ModelDoc2? doc)
+          {
+              if (doc == null) return;
+              if (doc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY) return; // 排除装配体自身
+              string key = doc.GetPathName();
+              if (string.IsNullOrEmpty(key)) key = doc.GetTitle();
+              if (seen.Add(key)) result.Add(doc);
+          }
+
+          ModelDoc2? EnsurePartDocVisible(Component2 comp)
+          {
+              return EnsurePartDocVisibleFromComponent(swApp, comp);
+          }
+
+          var swSelMgr = (SelectionMgr)activeDoc.SelectionManager;
+          int n = swSelMgr.GetSelectedObjectCount2(-1);
+
+          if (activeDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
+          {
+              // 零件模式：选中面/实体时用零件自身
+              if (n <= 0) return result;
+              TryAdd(activeDoc);
+              return result;
+          }
+
+          if (activeDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+          {
+              // 装配体模式：只收集选中组件的零件，绝不加装配体自身
+              if (n <= 0) return result;
+              for (int i = 1; i <= n; i++)
+              {
+                  object selObj = swSelMgr.GetSelectedObject6(i, -1);
+                  var comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
+                  if (comp == null && selObj is Component2 directComp) comp = directComp;
+
+                  if (comp != null)
+                  {
+                      var partModelFromComp = EnsurePartDocVisible(comp);
+                      TryAdd(partModelFromComp);
+                      continue;
+                  }
+
+                  IBody2 body = null;
+                  if (selObj is Face2 face) body = (IBody2)face.GetBody();
+                  else if (selObj is IBody2 b) body = b;
+
+                  if (body == null) continue;
+                  comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
+                  var partModel = comp == null ? null : EnsurePartDocVisible(comp);
+                  TryAdd(partModel);
               }
           }
 

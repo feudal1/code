@@ -105,6 +105,7 @@ public static class fix_bends_kcheck
         while (sub != null && steps < MaxSubFeatureWalkSteps)
         {
             steps++;
+            Vlog($"fix_bends_kcheck: [探测] 父={top.Name ?? "?"} 子={sub.Name ?? "?"} Type={sub.GetTypeName2() ?? "?"} IsOneBend={FeatureDefinesOneBendData(sub)}");
             onSub(sub);
             sub = (Feature?)sub.GetNextSubFeature();
         }
@@ -296,6 +297,7 @@ public static class fix_bends_kcheck
             }
 
             string bodyName = body.Name ?? string.Empty;
+            Vlog($"fix_bends_kcheck: [收集] body={bodyName} 顶层特征数={features.Length}");
             foreach (object featureObject in features)
             {
                 if (featureObject is not Feature swFeature)
@@ -500,6 +502,7 @@ public static class fix_bends_kcheck
             {
                 if (job is SmDefaultInsteadJob smj)
                 {
+                    Vlog($"fix_bends_kcheck: [执行] SmDefaultInsteadJob sm={smj.SheetMetalFeatureName} bend={smj.BendNameLog}");
                     Feature? smLive = FindSheetMetalInPart(swModel, smj.SheetMetalFeatureName);
                     if (smLive == null)
                     {
@@ -540,6 +543,7 @@ public static class fix_bends_kcheck
                 }
                 else if (job is OneBendJob ob)
                 {
+                    Vlog($"fix_bends_kcheck: [执行] OneBendJob top={ob.TopFeatureName} bend={ob.BendNameLog}");
                     Feature? bendLive = FindBendSubForOneBendJob(swModel, ob.TopFeatureName, ob.BendNameLog);
                     if (bendLive == null)
                     {
@@ -1050,8 +1054,10 @@ public static class fix_bends_kcheck
 
             var desired = (cba.Type, cba.KFactor, cba.BendDeduction, cba.BendAllowance, false);
             changed = before != desired;
+            Vlog($"fix_bends_kcheck: [写回] {bendFeat.Name} before=({before.Type},{before.KFactor:F3},{before.BendDeduction*1000:F2}mm,{before.BendAllowance*1000:F2}mm,default={before.Item5}) desired=({desired.Type},{desired.KFactor:F3},{desired.BendDeduction*1000:F2}mm,{desired.BendAllowance*1000:F2}mm) changed={changed}");
             if (!changed)
             {
+                Vlog($"fix_bends_kcheck: [跳过] {bendFeat.Name} before==desired，无变化");
                 return true;
             }
 

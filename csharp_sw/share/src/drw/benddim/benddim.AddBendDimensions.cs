@@ -26,6 +26,7 @@ namespace tools
         /// <param name="lightweightAutomation">true 时跳过 JSON/PNG/SVG 导出等调试产物，减少切换视图卡顿。</param>
         public static int runForView(SldWorks swApp, ModelDoc2 drawingModel, View view, bool lightweightAutomation = false)
         {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             if (swApp == null || drawingModel == null || view == null)
             {
                 Console.WriteLine("[benddim] 参数无效，跳过折弯尺寸标注。");
@@ -33,7 +34,10 @@ namespace tools
             }
 
             // 自动化/热重载转发入口：不再重复 stale slot 检测，避免旧 core 转发时无限递归
-            return AddBendDimensionsForViewCore(swApp, drawingModel, view, lightweightAutomation);
+            int result = AddBendDimensionsForViewCore(swApp, drawingModel, view, lightweightAutomation);
+            sw.Stop();
+            Console.WriteLine($"[benddim] runForView 完成，视图={view.Name}，尺寸={result}，耗时={sw.ElapsedMilliseconds}ms");
+            return result;
         }
 
         static void AddBendDimensionsForView(ISldWorks swApp, ModelDoc2 swModel, View debugView)

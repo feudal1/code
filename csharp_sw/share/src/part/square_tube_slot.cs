@@ -1479,9 +1479,12 @@ namespace tools
 		{
 			return false;
 		}
-		double[] perp = Normalize3(Cross3(planeNormal, dir));
 		double[] midB = MidPoint(lineOnFaceB.P0, lineOnFaceB.P1);
 		double[] midA = MidPoint(lineOnFaceA.P0, lineOnFaceA.P1);
+
+		// 用 Cross(dir, n) 计算垂直于 n 和 dir 的方向（统一逻辑，不区分是否平行）
+		// 关键：Cross(n, dir) 在 n=(0,1,0), dir=(1,0,0) 时会退化为与 n 共线；而 Cross(dir, n) = -Cross(n, dir) 永不为零且与 n 垂直
+		double[] perp = Normalize3(Cross3(dir, planeNormal));
 		if (Dot3(new[] { midB[0] - midA[0], midB[1] - midA[1], midB[2] - midA[2] }, perp) < 0)
 		{
 			perp = Negate3(perp);
@@ -1500,7 +1503,8 @@ namespace tools
 			po = OffsetAlong(po, inwardThick, wInMin - wPo);
 		}
 		double[] piInner = OffsetAlong(po, inwardThick, cutThickM);
-		// 12mm 补边固定 SlotCutSpanMm（10mm 连接段 + 两侧各 1mm 外扩）
+
+		// vSlot 以 po 为起点，垂直于 connector 方向
 		double vToolMin = Dot3(po, perp);
 		double vToolMax = vToolMin + SlotConnectorLengthMm / 1000.0;
 		double vLo = vToolMin - expandM;
@@ -1511,7 +1515,7 @@ namespace tools
 		double[] piA = OffsetAlong(poA, inwardThick, cutThickM);
 		double[] piB = OffsetAlong(poB, inwardThick, cutThickM);
 		corners = new[] { piA, poA, poB, piB };
-		Log($"矩形锚点 po={FormatModelPointMm(po)} pi={FormatModelPointMm(pi)} piInner={FormatModelPointMm(piInner)} uOuter≈{uOuter * 1000:F2} wPo≈{Dot3(po, inwardThick) * 1000:F2} wInMin≈{wInMin * 1000:F2}mm vSlot≈[{vLo * 1000:F1},{vHi * 1000:F1}]mm");
+		Log($"矩形锚点 po={FormatModelPointMm(po)} pi={FormatModelPointMm(pi)} piInner={FormatModelPointMm(piInner)} wPo≈{Dot3(po, inwardThick) * 1000:F2} wInMin≈{wInMin * 1000:F2}mm vSlot≈[{vLo * 1000:F1},{vHi * 1000:F1}]mm");
 		return true;
 	}
 

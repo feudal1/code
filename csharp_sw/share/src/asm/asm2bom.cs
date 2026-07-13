@@ -2132,6 +2132,33 @@ namespace tools
             }
         }
 
+        /// <summary>零件成品尺寸：优先实体并集包围盒（与 BOM 规格一致），无实体时回退 GetPartBox（毫米，长×宽×高升序）。</summary>
+        private static string ResolvePartSpecDimension(PartDoc part)
+        {
+            if (part == null)
+            {
+                return "";
+            }
+
+            try
+            {
+                var dims = PartDimensionHelper.GetPartDimensions(part);
+                if (dims.length <= 0 && dims.width <= 0 && dims.height <= 0)
+                {
+                    return "";
+                }
+
+                double[] sortedDims = { dims.length, dims.width, dims.height };
+                Array.Sort(sortedDims);
+                return $"{FormatDimension(sortedDims[0])}x{FormatDimension(sortedDims[1])}x{FormatDimension(sortedDims[2])}";
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ResolvePartSpecDimension: {ex.Message}");
+                return "";
+            }
+        }
+
         /// <summary>从 <see cref="GetLastBomParts"/> 按零件完整路径查「类别」；路径按 <see cref="Path.GetFullPath"/> 规范化后匹配。</summary>
         public static bool TryGetCachedBomCategoryForPartPath(string? partFullPath, out string category)
         {
@@ -4183,9 +4210,10 @@ namespace tools
             sheet.SetColumnWidth(BomExcelThumbnailColumnIndex, 16 * 256);
             sheet.SetColumnWidth(2, 10 * 256);
             sheet.SetColumnWidth(3, 18 * 256);
-            sheet.SetColumnWidth(4, 12 * 256);
-            sheet.SetColumnWidth(5, 10 * 256);
-            sheet.SetColumnWidth(6, 16 * 256);
+            sheet.SetColumnWidth(4, 18 * 256);
+            sheet.SetColumnWidth(5, 12 * 256);
+            sheet.SetColumnWidth(6, 10 * 256);
+            sheet.SetColumnWidth(7, 16 * 256);
         }
 
         private static string BuildExcelInternalSheetHyperlinkAddress(string sheetName) =>
@@ -4357,15 +4385,19 @@ namespace tools
                 dimCell.SetCellValue(row.Dimension);
                 dimCell.CellStyle = centered;
 
-                ICell paintCell = dataRow.CreateCell(4);
+                ICell specDimCell = dataRow.CreateCell(4);
+                specDimCell.SetCellValue(row.SpecDimension);
+                specDimCell.CellStyle = centered;
+
+                ICell paintCell = dataRow.CreateCell(5);
                 paintCell.SetCellValue(row.PaintStatus);
                 paintCell.CellStyle = centered;
 
-                ICell catCell = dataRow.CreateCell(5);
+                ICell catCell = dataRow.CreateCell(6);
                 catCell.SetCellValue(row.CategoryGroup);
                 catCell.CellStyle = centered;
 
-                ICell colorCell = dataRow.CreateCell(6);
+                ICell colorCell = dataRow.CreateCell(7);
                 colorCell.SetCellValue(row.PaintColor);
                 colorCell.CellStyle = centered;
 
@@ -4440,9 +4472,10 @@ namespace tools
                 dataRow.CreateCell(BomExcelPartNameColumnIndex).SetCellValue(child.PartName);
                 dataRow.CreateCell(2).SetCellValue(child.Quantity > 0 ? child.Quantity.ToString() : "");
                 dataRow.CreateCell(3).SetCellValue(child.Dimension);
-                dataRow.CreateCell(4).SetCellValue(child.PaintStatus);
-                dataRow.CreateCell(5).SetCellValue(child.CategoryGroup);
-                dataRow.CreateCell(6).SetCellValue(child.PaintColor);
+                dataRow.CreateCell(4).SetCellValue(child.SpecDimension);
+                dataRow.CreateCell(5).SetCellValue(child.PaintStatus);
+                dataRow.CreateCell(6).SetCellValue(child.CategoryGroup);
+                dataRow.CreateCell(7).SetCellValue(child.PaintColor);
 
                 TryEmbedTopLevelRowThumbnailFromSavedPng(
                     wb,
@@ -6238,6 +6271,7 @@ namespace tools
                         "",
                         "",
                         "",
+                        "",
                         paintColor ?? ""));
                     continue;
                 }
@@ -6543,6 +6577,8 @@ namespace tools
             public string PartName { get; }
             public int Quantity { get; }
             public string Dimension { get; }
+            /// <summary>规格尺寸：成品尺寸（GetPartBox / 装配体组件包围盒），长×宽×高升序。</summary>
+            public string SpecDimension { get; }
             public string PaintStatus { get; }
             public string CategoryGroup { get; }
             public string PaintColor { get; }
@@ -6557,6 +6593,7 @@ namespace tools
                 string partName,
                 int quantity,
                 string dimension,
+                string specDimension,
                 string paintStatus,
                 string categoryGroup,
                 string paintColor = "",
@@ -6567,6 +6604,7 @@ namespace tools
                 PartName = partName ?? "";
                 Quantity = quantity;
                 Dimension = dimension ?? "";
+                SpecDimension = specDimension ?? "";
                 PaintStatus = paintStatus ?? "";
                 CategoryGroup = categoryGroup ?? "";
                 PaintColor = paintColor ?? "";
@@ -6661,6 +6699,7 @@ namespace tools
 
             int qty = unit.Quantity > 0 ? unit.Quantity : 1;
             string paintColor = unit.PaintColor ?? "";
+            string specDim = "";
 
             if (IsComponentSubAssembly(unitComp, resolveLightweight: true))
             {
@@ -6673,10 +6712,12 @@ namespace tools
                     mainAssemblyFullPath,
                     paintedNameSet,
                     bomPartsForExport);
+                specDim = ResolveComponentBoundingBoxDimensionDisplay(unitComp);
                 row = new PaintUnitPartBomRow(
                     name,
                     qty,
-                    ResolveComponentBoundingBoxDimensionDisplay(unitComp),
+                    specDim,
+                    specDim,
                     isPainted ? "喷漆" : "非喷漆",
                     isPurchased ? "外购" : "组合件",
                     paintColor,
@@ -6706,10 +6747,13 @@ namespace tools
             }
 
             bool painted = IsPartComponentPainted(unitComp, partPath, paintedNameSet);
+            PartDoc part = (PartDoc)doc;
+            specDim = ResolvePartSpecDimension(part);
             row = new PaintUnitPartBomRow(
                 name,
                 qty,
                 ResolveBomPartBoundingBoxDimensionForPartBom(catRes),
+                specDim,
                 painted ? "喷漆" : "非喷漆",
                 categoryGroup,
                 paintColor,
@@ -7004,8 +7048,8 @@ namespace tools
                 ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
                 ICellStyle hyperlinkStyle = CreateBomExcelHyperlinkStyle(wb, centered);
 
-                string[] headers = { "零件号", "缩略图", "数量", "尺寸", "喷漆/非喷漆", "类别", "喷漆颜色" };
-                const int lastCol = 6;
+                string[] headers = { "零件号", "缩略图", "数量", "尺寸", "规格尺寸", "喷漆/非喷漆", "类别", "喷漆颜色" };
+                const int lastCol = 7;
                 bool multipleSections = sections.Count > 1
                     || (sections.Count == 1
                         && !string.Equals(

@@ -160,7 +160,10 @@ using SolidWorksAddinStudy.Services;
                     ShowOutputWindow();
                 }
 
+                var sw = Stopwatch.StartNew();
                 method.Invoke(this, null);
+                sw.Stop();
+                Console.WriteLine($"[ExecuteCommandByName] {method.Name} 耗时: {sw.ElapsedMilliseconds}ms");
                 success = true;
             }
             catch (TargetInvocationException tie) when (tie.InnerException != null)
