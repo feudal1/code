@@ -71,7 +71,7 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("asmnewdrw_menu");
       }
 
-      [SolidWorksAddinStudy.Command(2001, "实体新建工程图", "从装配体选中组件打开零件并创建工程图（钣金流程；右键与工具栏 newdrw 区分键名）", "new_drw_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2001, "实体新建工程图", "从装配体选中组件打开零件并创建工程图（钣金流程；仅装配体，右键 newdrw）", "new_drw_menu", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private void NewDrwFromContextMenu()
       {
           CreateDrawingFromSelectedPartWithLegacyFlow();
@@ -1154,7 +1154,7 @@ namespace SolidWorksAddinStudy
               && filePath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
       }
 
-      [SolidWorksAddinStudy.Command(2012, "复制当前sldprt", "将当前或选中组件的零件复制为同目录 *_副本.sldprt 并放入剪贴板", "copy_current_sldprt_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2012, "复制当前sldprt", "将当前或选中组件的零件文件路径复制到剪贴板（不创建副本）", "copy_current_sldprt_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string CopyCurrentSldprtFromContextMenu()
       {
           try
@@ -1177,13 +1177,19 @@ namespace SolidWorksAddinStudy
                   return msg;
               }
 
-              string resultMsg = null;
-              CopySldprtAsDuplicateToClipboard(sourcePath, msg =>
+              // 直接复制当前文件路径到剪贴板，不创建副本
+              if (TryCopyFilePathsToClipboard(new[] { sourcePath }, out string? clipboardError))
               {
-                  resultMsg = msg;
-                  swApp?.SendMsgToUser(msg);
-              });
-              return resultMsg ?? "复制失败";
+                  string fileName = Path.GetFileName(sourcePath);
+                  swApp?.SendMsgToUser($"已复制到剪贴板: {fileName}");
+                  Debug.WriteLine($"复制零件路径到剪贴板: {sourcePath}");
+                  return $"已复制: {fileName}";
+              }
+              else
+              {
+                  swApp?.SendMsgToUser($"复制到剪贴板失败: {clipboardError}");
+                  return $"复制失败: {clipboardError}";
+              }
           }
           catch (OperationCanceledException)
           {
@@ -1194,7 +1200,7 @@ namespace SolidWorksAddinStudy
           {
               Debug.WriteLine($"右键复制当前sldprt失败：{ex.Message}");
               swApp?.SendMsgToUser($"复制当前sldprt失败：{ex.Message}");
-              return $"复制当前sldprt失败：{ex.Message}";
+              return $"复制当前sldprt失败: {ex.Message}";
           }
       }
 

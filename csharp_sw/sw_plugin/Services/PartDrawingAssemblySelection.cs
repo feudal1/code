@@ -93,7 +93,7 @@ namespace SolidWorksAddinStudy.Services
             ModelDoc2? swModel = TryResolveAssemblyModel(
                 app,
                 preferredAssemblyFullPath,
-                activateIfNeeded: false,
+                activateIfNeeded: true,
                 out string resolveErr);
             if (swModel == null)
             {

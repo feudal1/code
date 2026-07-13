@@ -4855,29 +4855,20 @@ namespace tools
         {
             try
             {
-                Assembly? swPluginAsm = FindSwPluginAssembly();
-                if (swPluginAsm != null)
+                // 直接遍历所有程序集找 AddinStudy 类型，绕过 assembly 实例匹配问题
+                foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
                 {
-                    Type? hotReloadType = swPluginAsm.GetType(
-                        "SolidWorksAddinStudy.Services.PluginHotReload",
-                        throwOnError: false);
-                    MethodInfo? tryGetSlot = hotReloadType?.GetMethod(
-                        "TryGetCoreSlot",
-                        BindingFlags.Public | BindingFlags.Static);
-                    if (tryGetSlot != null)
+                    try
                     {
-                        object?[] args = { swPluginAsm, null };
-                        if (tryGetSlot.Invoke(null, args) is true
-                            && args[1] is string registered
-                            && !string.IsNullOrWhiteSpace(registered))
+                        Type? addinType = asm.GetType(
+                            "SolidWorksAddinStudy.AddinStudy",
+                            throwOnError: false);
+                        if (addinType == null)
                         {
-                            return registered;
+                            continue;
                         }
-                    }
 
-                    Type? addinType = swPluginAsm.GetType("SolidWorksAddinStudy.AddinStudy", throwOnError: false);
-                    if (addinType != null)
-                    {
+                        // 优先取 InstanceSlotDirectory（sw_plugin 运行时必定已初始化）
                         PropertyInfo? currentProp = addinType.GetProperty(
                             "Current",
                             BindingFlags.Public | BindingFlags.Static);
@@ -4894,6 +4885,7 @@ namespace tools
                             }
                         }
 
+                        // 回退：PluginRootDirectory
                         PropertyInfo? rootProp = addinType.GetProperty(
                             "PluginRootDirectory",
                             BindingFlags.Public | BindingFlags.Static);
@@ -4901,6 +4893,10 @@ namespace tools
                         {
                             return root;
                         }
+                    }
+                    catch
+                    {
+                        // ignored per assembly
                     }
                 }
             }

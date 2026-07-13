@@ -5267,7 +5267,7 @@ namespace SolidWorksAddinStudy
             return BridgeResponse.Fail(message);
         }
 
-        /// <summary>零件出图状态页：静默打开零件并执行 newdrw（CommandInProgress + 精简日志，不经 ShowOutputWindow 命令）。</summary>
+        /// <summary>零件出图状态页：执行 newdrw（与工具栏命令 1004 一致的路径，不强制重新打开文档）。</summary>
         private BridgeResponse RunPartDrawingNewDrwBridge(BridgeRequest request)
         {
             string partPath = (request?.PartPath ?? request?.DocumentPath ?? string.Empty).Trim();
@@ -5282,16 +5282,29 @@ namespace SolidWorksAddinStudy
                 return BridgeResponse.Fail("SolidWorks 未连接");
             }
 
-            BridgeResponse openResp = OpenDocumentBridgeCore(partPath);
-            if (!openResp.Success)
-            {
-                return openResp;
-            }
+            ModelDoc2? activeDoc = app.ActiveDoc as ModelDoc2;
+            string? activeDocPath = activeDoc?.GetPathName()?.Trim();
 
-            ModelDoc2? partDoc = app.ActiveDoc as ModelDoc2;
-            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            // 复用已打开的零件（与右键 newdrw 一致），路径不匹配时才静默打开
+            ModelDoc2? partDoc;
+            if (activeDoc != null && activeDoc.GetType() == (int)swDocumentTypes_e.swDocPART
+                && string.Equals(activeDocPath, partPath, StringComparison.OrdinalIgnoreCase))
             {
-                return BridgeResponse.Fail("打开后活动文档不是零件");
+                partDoc = activeDoc;
+            }
+            else
+            {
+                // 路径不一致才打开，与右键 newdrw 保持一致
+                BridgeResponse openResp = OpenDocumentBridgeCore(partPath);
+                if (!openResp.Success)
+                {
+                    return openResp;
+                }
+                partDoc = app.ActiveDoc as ModelDoc2;
+                if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                {
+                    return BridgeResponse.Fail("打开后活动文档不是零件");
+                }
             }
 
             string assemblyPath = (request?.AssemblyPath ?? request?.BoundAssemblyPath ?? string.Empty).Trim();
@@ -5958,6 +5971,8 @@ namespace SolidWorksAddinStudy
             }
 
             TryPrepareAssemblyBeforeRegisteredCommand(request, commandName);
+
+            // new_drw_menu 命令：右键选中组件新建工程图，零件由命令内部从选中区解析（无需此处预处理）
 
             if (request.UseAssemblyDwgOutput)
             {

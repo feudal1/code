@@ -23,21 +23,55 @@ namespace tools
 
         public static void Initialize(string? dbPath = null)
         {
-            string path = dbPath ?? DefaultDbPath;
-            string? dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            if (_database != null)
             {
-                Directory.CreateDirectory(dir);
+                return;
             }
 
-            _database = new PaintedPartVectorDatabase(path);
+            string path = dbPath ?? DefaultDbPath;
+            try
+            {
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                _database = new PaintedPartVectorDatabase(path);
+            }
+            catch (DllNotFoundException ex)
+            {
+                // SQLite.Interop.dll 加载失败（如 VC++ 运行时缺失）：降级，不影响出图
+                System.Diagnostics.Debug.WriteLine(
+                    $"[PaintedPartVectorStore] SQLite 加载失败，降级（喷漆颜色查询将返回空）: {ex.Message}");
+                _database = null;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"[PaintedPartVectorStore] 初始化失败，降级: {ex.Message}");
+                _database = null;
+            }
         }
 
         public static PaintedPartVectorDatabase? GetDatabase()
         {
             if (_database == null)
             {
-                Initialize();
+                try
+                {
+                    Initialize();
+                }
+                catch (DllNotFoundException ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"[PaintedPartVectorStore] SQLite 加载失败，降级: {ex.Message}");
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"[PaintedPartVectorStore] 初始化失败，降级: {ex.Message}");
+                }
             }
 
             return _database;

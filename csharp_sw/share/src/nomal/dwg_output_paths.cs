@@ -179,7 +179,7 @@ namespace tools
             }
 
             string folder = ResolveDrawingDwgOutputDirectory(dir, referencedDocument, outputRootModelDirectoryOverride);
-            string baseName = Path.GetFileNameWithoutExtension(drawingFullPath);
+            string baseName = SanitizeDwgOutputFileName(Path.GetFileNameWithoutExtension(drawingFullPath));
             if (!string.IsNullOrWhiteSpace(sheetNameSuffix))
             {
                 baseName += "_" + SanitizeDrawingDwgFileNamePart(sheetNameSuffix);
@@ -211,7 +211,7 @@ namespace tools
                 string.IsNullOrWhiteSpace(pathSettings.WeldingProcessFolder)
                     ? "焊接"
                     : pathSettings.WeldingProcessFolder.Trim());
-            string baseName = Path.GetFileNameWithoutExtension(drawingFullPath);
+            string baseName = SanitizeDwgOutputFileName(Path.GetFileNameWithoutExtension(drawingFullPath));
             if (!string.IsNullOrWhiteSpace(sheetNameSuffix))
             {
                 baseName += "_" + SanitizeDrawingDwgFileNamePart(sheetNameSuffix);
@@ -378,6 +378,40 @@ namespace tools
         public static string SanitizeDrawingDwgFileNamePart(string value)
         {
             string cleaned = (value ?? string.Empty).Trim();
+            foreach (char invalid in Path.GetInvalidFileNameChars())
+            {
+                cleaned = cleaned.Replace(invalid, '_');
+            }
+
+            return cleaned.Trim();
+        }
+
+        /// <summary>
+        /// 清洗 DWG 输出文件名中的非法字符和 SolidWorks/SaveAs4 不友好的字符。
+        /// 全角括号（）、〔〕、【】等替换为半角对应符；其余非法字符替换为下划线。
+        /// </summary>
+        public static string SanitizeDwgOutputFileName(string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                return fileName;
+            }
+
+            string cleaned = fileName.Trim();
+
+            // 全角括号映射为半角（Path.GetInvalidFileNameChars 不含这些，但 SolidWorks SaveAs4 会报错"路径的形式不合法"）
+            cleaned = cleaned.Replace('（', '(');
+            cleaned = cleaned.Replace('）', ')');
+            cleaned = cleaned.Replace('〔', '[');
+            cleaned = cleaned.Replace('〕', ']');
+            cleaned = cleaned.Replace('【', '[');
+            cleaned = cleaned.Replace('】', ']');
+            cleaned = cleaned.Replace('《', '<');
+            cleaned = cleaned.Replace('》', '>');
+            cleaned = cleaned.Replace('「', '[');
+            cleaned = cleaned.Replace('」', ']');
+
+            // 替换其余非法文件名字符
             foreach (char invalid in Path.GetInvalidFileNameChars())
             {
                 cleaned = cleaned.Replace(invalid, '_');

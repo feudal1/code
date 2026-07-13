@@ -266,9 +266,36 @@ namespace tools
     {
         private static PartDimensionChangeDatabase? _db;
 
-        private static PartDimensionChangeDatabase Db => _db ??= new PartDimensionChangeDatabase();
+        private static PartDimensionChangeDatabase? Db
+        {
+            get
+            {
+                if (_db != null)
+                {
+                    return _db;
+                }
 
-        public static PartDimensionChangeDatabase GetDatabase() => Db;
+                try
+                {
+                    _db = new PartDimensionChangeDatabase();
+                    return _db;
+                }
+                catch (DllNotFoundException ex)
+                {
+                    Debug.WriteLine($"[PartDimensionChangeChecker] SQLite 加载失败，跳过尺寸变更检查: {ex.Message}");
+                    _db = null;
+                    return null;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[PartDimensionChangeChecker] 数据库初始化失败: {ex.Message}");
+                    _db = null;
+                    return null;
+                }
+            }
+        }
+
+        public static PartDimensionChangeDatabase? GetDatabase() => Db;
 
         public static bool RecordMatchesPart(
             PartDimensionChangeRecord record,
@@ -428,7 +455,7 @@ namespace tools
             {
             }
 
-            List<PartDimensionChangeRecord> records = Db.QueryEnabled();
+            List<PartDimensionChangeRecord> records = Db?.QueryEnabled() ?? new List<PartDimensionChangeRecord>();
             if (records.Count == 0)
             {
                 return hits;

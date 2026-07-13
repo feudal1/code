@@ -3111,7 +3111,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1017, "复制当前零件", "复制当前sldprt为同目录副本并放入剪贴板（可在资源管理器中粘贴）", "copy_current_sldprt", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1017, "复制当前零件", "将当前零件文件路径复制到剪贴板（不创建副本）", "copy_current_sldprt", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = true)]
     private void CopyCurrentSldprt()
     {
         try
@@ -3149,7 +3149,18 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            CopySldprtAsDuplicateToClipboard(sourcePath, msg => swApp.SendMsgToUser(msg));
+            // 直接复制当前文件路径到剪贴板，不创建副本
+            if (TryCopyFilePathsToClipboard(new[] { sourcePath }, out string? clipboardError))
+            {
+                string fileName = Path.GetFileName(sourcePath);
+                swApp.SendMsgToUser($"已复制到剪贴板: {fileName}");
+                Debug.WriteLine($"复制零件路径到剪贴板: {sourcePath}");
+            }
+            else
+            {
+                swApp.SendMsgToUser($"复制到剪贴板失败: {clipboardError}");
+                Debug.WriteLine($"复制零件路径到剪贴板失败: {clipboardError}");
+            }
         }
         catch (OperationCanceledException)
         {
