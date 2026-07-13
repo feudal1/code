@@ -1,0 +1,180 @@
+﻿{
+  "$schema_note": "SW 插件技能路由表 — 任何能读 JSON 的 Agent 都可消费，独立于 Cursor 规则。",
+  "version": "1.0",
+  "updated": "2026-07-11",
+  "usage": {
+    "ask_query_examples": [
+      "算电机垂直距离",
+      "133中心距 44节 算垂直距离",
+      "由链节数算底部链轮垂直距离",
+      "固定梁总长怎么算",
+      "动力滚筒线拉杆总长怎么算",
+      "Type=4 板厚扣除",
+      "批量标注喷漆件"
+    ]
+  },
+  "router": [
+    {
+      "id": "chain_transmission_motor_vertical",
+      "query_keywords_cn": ["电机垂直", "链传动", "链轮垂直", "链条角度"],
+      "query_keywords_en": ["chain_transmission", "chainAngle", "motorVertical"],
+      "kind": "bridge_action",
+      "action": "calculate_chain_transmission",
+      "arguments_template": {
+        "pitchCircleDiameterMm": 45.16,
+        "toothCount": 11,
+        "centerDistanceMm": 120,
+        "rangeStartMm": 80,
+        "rangeEndMm": 150
+      },
+      "bridge_doc": "计算链传动电机中心位置：θ=atan(中心距/水平距)，垂直=中心距·sin(θ)。返回 motorToCenterLineDistanceMm + chainAngleDegrees。",
+      "needs_sw_open": false
+    },
+    {
+      "id": "chain_transmission_vertical_by_links",
+      "query_keywords_cn": ["链节数", "链条节数", "链节", "底部链轮", "链条总长", "链长", "垂度"],
+      "query_keywords_en": ["chain link", "chain pitch", "chain links", "chain length", "sag"],
+      "kind": "python_script",
+      "path": "csharp_sw/share/tools/calc_vertical_by_links.py",
+      "secondary_scripts": [
+        "csharp_sw/share/tools/calc_chain_from_vertical.py",
+        "csharp_sw/share/tools/calc_chain_assembly_position.py",
+        "csharp_sw/share/tools/calc_chain_tangent.py",
+        "csharp_sw/share/tools/calc_chain_correct.py"
+      ],
+      "params_defaults": {
+        "horizontal_center_distance_mm": 120,
+        "pitch_mm": 12.7,
+        "teeth": 11
+      },
+      "model": "L = a + 2·sqrt((a/2)^2 + h^2) + Z·p  →  h = sqrt(((L-a-Z·p)/2)^2 - (a/2)^2)",
+      "needs_sw_open": false
+    },
+    {
+      "id": "chain_transmission_write_equation",
+      "query_keywords_cn": ["写入电机垂直距", "写链传动方程式", "写中心距方程式"],
+      "query_keywords_en": ["apply_chain_transmission_equations"],
+      "kind": "bridge_action",
+      "action": "apply_chain_transmission_equations",
+      "arguments_template": {
+        "motorVerticalDistanceMm": 95.0,
+        "centerDistanceMm": 120.0,
+        "documentPath": "E:\\path\\to\\传动.SLDASM"
+      },
+      "needs_sw_open": true
+    },
+    {
+      "id": "fixed_beam_calc",
+      "query_keywords_cn": ["固定梁", "固定梁总长", "离边", "孔数", "固定梁中心距"],
+      "query_keywords_en": ["fixed_beam", "mount_hole_length"],
+      "kind": "bridge_action",
+      "action": "calc_fixed_beam_mount_hole_length",
+      "arguments_template": {
+        "designLengthMm": 1000,
+        "centerDistanceMm": 95
+      },
+      "needs_sw_open": false
+    },
+    {
+      "id": "fixed_beam_write",
+      "query_keywords_cn": ["写固定梁方程式", "固定梁方程式"],
+      "query_keywords_en": ["apply_fixed_beam_equations"],
+      "kind": "bridge_action",
+      "action": "apply_fixed_beam_equations",
+      "arguments_template": {
+        "designLengthMm": 1000,
+        "documentPath": "E:\\path\\to\\固定梁.SLDPRT"
+      },
+      "needs_sw_open": true
+    },
+    {
+      "id": "power_roller_line_write",
+      "query_keywords_cn": ["动力滚筒", "动力滚筒线", "拉杆总长", "拉杆方管", "链条护板"],
+      "query_keywords_en": ["power_roller_line"],
+      "kind": "bridge_action",
+      "action": "apply_power_roller_line_equations",
+      "arguments_template": {
+        "designLengthMm": 2000,
+        "centerDistanceMm": 95
+      },
+      "needs_sw_open": true
+    },
+    {
+      "id": "thickness_deduction",
+      "query_keywords_cn": ["板厚扣除", "Type=4", "Type4"],
+      "query_keywords_en": ["thickness deduction", "lookup_type4_deduction"],
+      "kind": "bridge_action",
+      "action": "lookup_type4_deduction",
+      "arguments_template": { "thicknessMm": 2.75 },
+      "needs_sw_open": false
+    },
+    {
+      "id": "paint_mark_batch",
+      "query_keywords_cn": ["喷漆", "喷漆标注", "批量喷漆", "RAL"],
+      "query_keywords_en": ["paint", "paintColor", "mark_painted"],
+      "kind": "bridge_action",
+      "action": "mark_painted_parts_batch",
+      "arguments_template": {
+        "keyword": "焊接",
+        "paintColor": "RAL7001灰色"
+      },
+      "needs_sw_open": true
+    },
+    {
+      "id": "paint_mark_single",
+      "query_keywords_cn": ["单个喷漆", "单件喷漆"],
+      "query_keywords_en": ["mark_painted_part"],
+      "kind": "bridge_action",
+      "action": "mark_painted_part",
+      "arguments_template": {
+        "documentPath": "E:\\path\\to\\part.SLDPRT",
+        "paintColor": "RAL7001灰色"
+      },
+      "needs_sw_open": true
+    },
+    {
+      "id": "assembly_part_paths",
+      "query_keywords_cn": ["装配体零件路径", "零件和工程图路径", "列出零件"],
+      "query_keywords_en": ["list_assembly_part_file_paths", "assembly parts"],
+      "kind": "bridge_action",
+      "action": "list_assembly_part_file_paths",
+      "arguments_template": { "keyword": "" },
+      "needs_sw_open": true
+    },
+    {
+      "id": "part_equation_list",
+      "query_keywords_cn": ["列零件方程式", "零件全局变量"],
+      "query_keywords_en": ["list_part_equations"],
+      "kind": "bridge_action",
+      "action": "list_part_equations",
+      "arguments_template": { "documentPath": "E:\\path\\to\\part.SLDPRT" },
+      "needs_sw_open": true
+    },
+    {
+      "id": "part_equation_apply",
+      "query_keywords_cn": ["改零件方程式", "写零件方程式"],
+      "query_keywords_en": ["apply_part_equation"],
+      "kind": "bridge_action",
+      "action": "apply_part_equation",
+      "arguments_template": {
+        "documentPath": "E:\\path\\to\\part.SLDPRT",
+        "equationDelta": -4
+      },
+      "needs_sw_open": true
+    }
+  ],
+  "discovery": {
+    "actions_endpoint": "POST http://127.0.0.1:8789 {\"action\":\"list_actions\"}",
+    "tools_endpoint": "POST http://127.0.0.1:8789 {\"action\":\"list_tools\"}",
+    "scripts_globs": [
+      "csharp_sw/share/tools/calc_*.py",
+      "csharp_sw/share/tools/explain_*.py",
+      "csharp_sw/share/tools/test_chain_*.py"
+    ],
+    "docs": [
+      "csharp_sw/share/src/**/*.cs",
+      ".cursor/rules/solidworks-plugin-bridge.mdc",
+      "my_typescript/scripts/sw-ai/swBridgeSkill.md"
+    ]
+  }
+}

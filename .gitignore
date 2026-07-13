@@ -8,3 +8,6 @@
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Generated distribution / packaging output (build artifact)
+distribution/
