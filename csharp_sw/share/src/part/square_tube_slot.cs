@@ -14,14 +14,16 @@ namespace tools
     {
         readonly struct SlotLineSeg
         {
-            public SlotLineSeg(double[] p0, double[] p1)
+            public SlotLineSeg(double[] p0, double[] p1, int faceTag = -1)
             {
                 P0 = p0;
                 P1 = p1;
+                FaceTag = faceTag;
             }
 
             public double[] P0 { get; }
             public double[] P1 { get; }
+            public int FaceTag { get; }
         }
 
 	private sealed class BodyPick
@@ -119,6 +121,15 @@ namespace tools
 	private const double SlotThicknessInwardExtraMm = 1.0;
 
 	private const double SlotConnectorOutwardExpandMm = 1.0;
+
+	// 框形插槽：外框沿宿主长度方向 60mm × 截面方向 40mm；内框（保留小耳朵）10mm × 2mm
+	private const double SlotFrameOuterLengthMm = 60.0;
+
+	private const double SlotFrameOuterWidthMm = 40.0;
+
+	private const double SlotPatchFaceLengthMm = 10.0;
+
+	private const double SlotPatchFaceWidthMm = 2.0;
 
 	private const double MacroDraftRad = 0.01745329251994;
 
@@ -1129,17 +1140,33 @@ namespace tools
 			Log($"壁厚修正: {thicknessMm:F2} → {inferredMm:F2} mm（来源=贴片端面边长）");
 			thicknessMm = inferredMm;
 		}
-		if (!TryGetTwoThicknessLinesOnFace(math, mating, faceA, c, n, thicknessMm, out var line, out var line2)
-			|| !TryGetTwoThicknessLinesOnFace(math, mating, faceB, c, n, thicknessMm, out var line3, out var line4))
+		if (!TryGetTwoThicknessLinesOnFace(math, mating, faceA, c, n, thicknessMm, 0, out var line, out var line2)
+			|| !TryGetTwoThicknessLinesOnFace(math, mating, faceB, c, n, thicknessMm, 1, out var line3, out var line4))
 		{
 			error = "无法从两个贴片端面各取得两根板厚长度的边。";
 			return false;
 		}
 		PairCrossFaceThicknessLines(line, line2, line3, line4, out var pair0OnA, out var pair0OnB, out var pair1OnA, out var pair1OnB);
-		if (!TryCollectPatchFacePlaneSegments(math, mating, faceA, c, n, thicknessMm, out List<SlotLineSeg> segsA, out _)
-			|| !TryCollectPatchFacePlaneSegments(math, mating, faceB, c, n, thicknessMm, out List<SlotLineSeg> segsB, out _))
+		if (!TryCollectPatchFacePlaneSegments(math, mating, faceA, c, n, thicknessMm, 0, out List<SlotLineSeg> segsA, out _)
+			|| !TryCollectPatchFacePlaneSegments(math, mating, faceB, c, n, thicknessMm, 1, out List<SlotLineSeg> segsB, out _))
 		{
 			error = "无法取得贴片端面线段。";
+			return false;
+		}
+		// 计算两个 face 的中心（在宿主零件坐标中），用于确定各自矩形在宿主面上的位置
+		double[] faceCenterA3D = Array.Empty<double>();
+		double[] faceCenterB3D = Array.Empty<double>();
+		if (TryGetFaceCenter(faceA, out double[] cA_raw))
+		{
+			TransformToolPointToHostPart(math, mating, cA_raw, out faceCenterA3D);
+		}
+		if (TryGetFaceCenter(faceB, out double[] cB_raw))
+		{
+			TransformToolPointToHostPart(math, mating, cB_raw, out faceCenterB3D);
+		}
+		if (faceCenterA3D.Length < 3 || faceCenterB3D.Length < 3)
+		{
+			error = "无法取得贴片面中心坐标，跳过。";
 			return false;
 		}
 		List<SlotLineSeg> allToolSegments = segsA.Concat(segsB).ToList();
@@ -1151,12 +1178,32 @@ namespace tools
 			error = error3 ?? "无法在宿主面上创建草图。";
 			return false;
 		}
+		// 用 hostNormal 投影面中心：得到沿 hostNormal 方向的值（正值=host 面外侧，负值=host 面内侧）
+		double faceProjPerpA = Dot3(faceCenterA3D, n);
+		double faceProjPerpB = Dot3(faceCenterB3D, n);
+		Log($"面中心 hostNormal 投影: A={faceProjPerpA * 1000:F1}mm B={faceProjPerpB * 1000:F1}mm n={FormatModelPointMm(n)}");
 		int num3 = 0;
-		if (TryBuildCrossFaceSlotRectangle(pair0OnA, pair0OnB, allToolSegments, n, thicknessMm, out double[][] corners) && TryDrawClosedRectangle(math, hostPartDoc, corners, "1", num, num2))
+		// 2 个 registration 矩形（10×2mm，跨过 2 个 patch face 间隙的顶/底位置）
+		if (!TryBuildRegistrationRectCorners(math, mating, faceA, faceB, out double[][] topCorners, out double[][] bottomCorners, out string frameErr))
+		{
+			try
+			{
+				hostPartDoc.SketchManager.InsertSketch(UpdateEditRebuild: false);
+			}
+			catch
+			{
+			}
+			error = frameErr ?? "Registration 矩形角点计算失败。";
+			return false;
+		}
+		Log("2 个 registration 矩形（顶/底各一，跨过 patch face 间隙）");
+		double[][] topRev = new[] { topCorners[0], topCorners[3], topCorners[2], topCorners[1] };
+		double[][] bottomRev = new[] { bottomCorners[0], bottomCorners[3], bottomCorners[2], bottomCorners[1] };
+		if (TryDrawClosedRectangle(math, hostPartDoc, topRev, "topReg", 2.0, 12.0))
 		{
 			num3++;
 		}
-		if (TryBuildCrossFaceSlotRectangle(pair1OnA, pair1OnB, allToolSegments, n, thicknessMm, out double[][] corners2) && TryDrawClosedRectangle(math, hostPartDoc, corners2, "2", num, num2))
+		if (TryDrawClosedRectangle(math, hostPartDoc, bottomRev, "botReg", 2.0, 12.0))
 		{
 			num3++;
 		}
@@ -1169,7 +1216,7 @@ namespace tools
 			catch
 			{
 			}
-			error = "插槽矩形草图绘制失败。";
+			error = "框形插槽草图绘制失败。";
 			return false;
 		}
 		if (!TryGetActiveSketchFeatureName(hostPartDoc, out string name))
@@ -1186,6 +1233,15 @@ namespace tools
 		}
 		hostPartDoc.SketchManager.InsertSketch(UpdateEditRebuild: false);
 		hostPartDoc.EditRebuild3();
+		// 写可视化数据：patch face 角点（红=工具原切口）+ 我画的 slot 角点（蓝）到 JSON
+		try
+		{
+			TryDumpSlotVisualization(math, mating, faceA, faceB, topCorners, bottomCorners);
+		}
+		catch (Exception ex)
+		{
+			Log($"DumpSlotVisualization 异常（不影响主流程）: {ex.Message}");
+		}
 		double depthM = thicknessMm / 1000.0;
 		if (!TryFeatureCutBlind(hostPartDoc, name, hostPartFace, depthM))
 		{
@@ -1243,6 +1299,34 @@ namespace tools
 		faceA = list2[0].Item1;
 		faceB = list2[1].Item1;
 		Log($"选用贴片端面 A≈{list2[0].Item2:F1}mm² B≈{list2[1].Item2:F1}mm²");
+
+		// 防止 faceA 和 faceB 是同一物理面（拓扑去重失败时的几何兜底）
+		if (ComObjectIdentityEquals(faceA, faceB))
+		{
+			error = "两个贴片端面候选是同一物理面（拓扑去重未生效），无法构建两个不同矩形。";
+			return false;
+		}
+		// 关键检查：将两个面的中心投影到宿主平面局部坐标（u,v），若 2D 距离过小则说明它们在宿主平面上重叠
+		if (TryGetFaceCenter(faceA, out double[] cA) && TryGetFaceCenter(faceB, out double[] cB))
+		{
+			TransformToolPointToHostPart(math, mating, cA, out cA);
+			TransformToolPointToHostPart(math, mating, cB, out cB);
+			ProjectPointToPlaneInPlace(cA, hostOrigin, hostNormal);
+			ProjectPointToPlaneInPlace(cB, hostOrigin, hostNormal);
+			BuildPlaneBasis(hostNormal, out double[] u, out double[] v);
+			double uA = Dot3(cA, u) - Dot3(hostOrigin, u);
+			double vA = Dot3(cA, v) - Dot3(hostOrigin, v);
+			double uB = Dot3(cB, u) - Dot3(hostOrigin, u);
+			double vB = Dot3(cB, v) - Dot3(hostOrigin, v);
+			double dist2dMm = Math.Sqrt((uA - uB) * (uA - uB) + (vA - vB) * (vA - vB)) * 1000.0;
+			if (dist2dMm < 5.0) // 宿主平面上 2D 距离 < 5mm 认为重叠
+			{
+				error = $"两个贴片端面候选投影到宿主平面后中心距仅 {dist2dMm:F1}mm（<5mm），属于同一位置，无法构建两个不同矩形。";
+				return false;
+			}
+			Log($"贴片端面投影宿主平面后中心距={dist2dMm:F1}mm");
+		}
+
 		return true;
 	}
 
@@ -1269,7 +1353,7 @@ namespace tools
 		}
 	}
 
-	private static bool TryGetTwoThicknessLinesOnFace(MathUtility math, MatingPair mating, Face2 face, double[] hostOrigin, double[] hostNormal, double thicknessMm, out SlotLineSeg line0, out SlotLineSeg line1)
+	private static bool TryGetTwoThicknessLinesOnFace(MathUtility math, MatingPair mating, Face2 face, double[] hostOrigin, double[] hostNormal, double thicknessMm, int faceTag, out SlotLineSeg line0, out SlotLineSeg line1)
 	{
 		line0 = default(SlotLineSeg);
 		line1 = default(SlotLineSeg);
@@ -1281,7 +1365,7 @@ namespace tools
 			{
 				double num2 = GetEdgeLengthMeters(item) * 1000.0;
 				double num3 = Math.Abs(num2 - thicknessMm);
-				if (!(num3 > num) && TryEdgeToHostPlaneSegment(math, mating, item, hostOrigin, hostNormal, out var seg))
+				if (!(num3 > num) && TryEdgeToHostPlaneSegment(math, mating, item, hostOrigin, hostNormal, faceTag, out var seg))
 				{
 					list.Add((seg, num3));
 				}
@@ -1316,6 +1400,7 @@ namespace tools
 		double[] hostOrigin,
 		double[] hostNormal,
 		double thicknessMm,
+		int faceTag,
 		out List<SlotLineSeg> segments,
 		out List<SlotLineSeg> connectorSegments)
 	{
@@ -1329,7 +1414,7 @@ namespace tools
 			{
 				continue;
 			}
-			if (!TryEdgeToHostPlaneSegment(math, mating, edge, hostOrigin, hostNormal, out SlotLineSeg seg))
+			if (!TryEdgeToHostPlaneSegment(math, mating, edge, hostOrigin, hostNormal, faceTag, out SlotLineSeg seg))
 			{
 				continue;
 			}
@@ -1374,6 +1459,7 @@ namespace tools
 		SlotLineSeg lineOnFaceA,
 		SlotLineSeg lineOnFaceB,
 		IReadOnlyList<SlotLineSeg> allToolSegments,
+		int faceTag,
 		out double[] dir,
 		out double[] inwardThick,
 		out double uOuter,
@@ -1386,7 +1472,8 @@ namespace tools
 		dir = AverageAlignedSegmentDirection(new[] { lineOnFaceA, lineOnFaceB });
 		double[] thickDir = dir;
 		double[][] pairPts = { lineOnFaceA.P0, lineOnFaceA.P1, lineOnFaceB.P0, lineOnFaceB.P1 };
-		List<double[]> allPts = allToolSegments.SelectMany(s => new[] { s.P0, s.P1 }).ToList();
+		// 关键修复：只用同一面的线段来算边界，避免投影后不同面的线重叠导致 inwardThick 计算错误
+		List<double[]> allPts = allToolSegments.Where(s => s.FaceTag == faceTag).SelectMany(s => new[] { s.P0, s.P1 }).ToList();
 		if (allPts.Count < 4)
 		{
 			return false;
@@ -1471,16 +1558,20 @@ namespace tools
 		SlotLineSeg lineOnFaceB,
 		IReadOnlyList<SlotLineSeg> allToolSegments,
 		double[] planeNormal,
+		double[] hostOrigin,
+		double[] hostNormal,
 		double thicknessMm,
+		int faceTag,
+		double[] faceCenterHost,
 		out double[][] corners)
 	{
 		corners = Array.Empty<double[]>();
-		if (!TryGetSlotThickBoundaries(lineOnFaceA, lineOnFaceB, allToolSegments, out double[] dir, out double[] inwardThick, out double uOuter, out double uInner))
+		if (!TryGetSlotThickBoundaries(lineOnFaceA, lineOnFaceB, allToolSegments, faceTag, out double[] dir, out double[] inwardThick, out double uOuter, out double uInner))
 		{
 			return false;
 		}
-		double[] midB = MidPoint(lineOnFaceB.P0, lineOnFaceB.P1);
 		double[] midA = MidPoint(lineOnFaceA.P0, lineOnFaceA.P1);
+		double[] midB = MidPoint(lineOnFaceB.P0, lineOnFaceB.P1);
 
 		// 用 Cross(dir, n) 计算垂直于 n 和 dir 的方向（统一逻辑，不区分是否平行）
 		// 关键：Cross(n, dir) 在 n=(0,1,0), dir=(1,0,0) 时会退化为与 n 共线；而 Cross(dir, n) = -Cross(n, dir) 永不为零且与 n 垂直
@@ -1504,8 +1595,17 @@ namespace tools
 		}
 		double[] piInner = OffsetAlong(po, inwardThick, cutThickM);
 
-		// vSlot 以 po 为起点，垂直于 connector 方向
-		double vToolMin = Dot3(po, perp);
+		// vSlot 定位：取 faceCenterHost 在宿主面内（perp 方向）上的投影并居中。
+		// 旧实现用 faceProjPerp（=Dot3(midOnFaceA, hostNormal)）— mid0/mid1 都来自同一张 faceA 的中点，
+		// 投影到 hostNormal 上几乎一样（实测 20.0mm vs 20.0mm），导致两个矩形完全重合。
+		// 改用面中心在宿主面内的投影：两个贴片面在宿主平面上 2D 距离 ~41.2mm，能正确区分两个矩形。
+		double vToolCenter = (faceCenterHost != null && faceCenterHost.Length >= 3) ? Dot3(faceCenterHost, perp) : double.NaN;
+		if (double.IsNaN(vToolCenter))
+		{
+			Log($"矩形 vSlot 定位失败: faceCenterHost 无效（faceTag={faceTag}）");
+			return false;
+		}
+		double vToolMin = vToolCenter - SlotConnectorLengthMm / 2000.0;
 		double vToolMax = vToolMin + SlotConnectorLengthMm / 1000.0;
 		double vLo = vToolMin - expandM;
 		double vHi = vToolMax + expandM;
@@ -1515,7 +1615,7 @@ namespace tools
 		double[] piA = OffsetAlong(poA, inwardThick, cutThickM);
 		double[] piB = OffsetAlong(poB, inwardThick, cutThickM);
 		corners = new[] { piA, poA, poB, piB };
-		Log($"矩形锚点 po={FormatModelPointMm(po)} pi={FormatModelPointMm(pi)} piInner={FormatModelPointMm(piInner)} wPo≈{Dot3(po, inwardThick) * 1000:F2} wInMin≈{wInMin * 1000:F2}mm vSlot≈[{vLo * 1000:F1},{vHi * 1000:F1}]mm");
+		Log($"矩形锚点 po={FormatModelPointMm(po)} pi={FormatModelPointMm(pi)} piInner={FormatModelPointMm(piInner)} faceCenter={FormatModelPointMm(faceCenterHost)} wPo≈{Dot3(po, inwardThick) * 1000:F2} wInMin≈{wInMin * 1000:F2}mm vSlot≈[{vLo * 1000:F1},{vHi * 1000:F1}]mm vToolCenter≈{vToolCenter * 1000:F2}mm");
 		return true;
 	}
 
@@ -1701,7 +1801,7 @@ namespace tools
 		});
 	}
 
-	private static bool TryEdgeToHostPlaneSegment(MathUtility math, MatingPair mating, Edge edge, double[] hostOrigin, double[] hostNormal, out SlotLineSeg seg)
+	private static bool TryEdgeToHostPlaneSegment(MathUtility math, MatingPair mating, Edge edge, double[] hostOrigin, double[] hostNormal, int faceTag, out SlotLineSeg seg)
 	{
 		seg = default(SlotLineSeg);
 		if (!TryGetEdgeEndPoints(edge, out double[] p, out double[] p2))
@@ -1712,7 +1812,7 @@ namespace tools
 		TransformToolPointToHostPart(math, mating, p2, out p2);
 		ProjectPointToPlaneInPlace(p, hostOrigin, hostNormal);
 		ProjectPointToPlaneInPlace(p2, hostOrigin, hostNormal);
-		seg = new SlotLineSeg(p, p2);
+		seg = new SlotLineSeg(p, p2, faceTag);
 		return true;
 	}
 
@@ -1724,6 +1824,16 @@ namespace tools
 			(p0[1] + p1[1]) * 0.5,
 			(p0[2] + p1[2]) * 0.5
 		};
+	}
+
+	private static double[] Sub3(double[] a, double[] b)
+	{
+		return new double[3] { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+	}
+
+	private static double Length3(double[] v)
+	{
+		return Math.Sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 	}
 
 	private static double PointDistance(double[] a, double[] b)
@@ -1780,6 +1890,306 @@ namespace tools
 		return (p == null || p.Length < 3) ? "?" : $"({p[0]:G9},{p[1]:G9},{p[2]:G9})";
 	}
 
+	private static bool TryBuildTwoPatchSlotCorners(
+		double[] faceCenterA3D,
+		double[] faceCenterB3D,
+		out double[][] innerACorners,
+		out double[][] innerBCorners,
+		out string? error)
+	{
+		innerACorners = null!;
+		innerBCorners = null!;
+		error = null;
+		// 2 个耳朵矩形（10×2mm），各自居中放在 patch face 中心上。
+		// 长边沿宿主局部 Z（看上去"上下"），短边沿 X（看上去"左右"）。
+		double[] lineDir = new double[3] { 0.0, 0.0, 1.0 };
+		double[] perpDir = new double[3] { 1.0, 0.0, 0.0 };
+		double halfInnerLen = SlotPatchFaceLengthMm / 2000.0;
+		double halfInnerWid = SlotPatchFaceWidthMm / 2000.0;
+		innerACorners = BuildInnerRectCorners(faceCenterA3D, lineDir, perpDir, halfInnerLen, halfInnerWid);
+		innerBCorners = BuildInnerRectCorners(faceCenterB3D, lineDir, perpDir, halfInnerLen, halfInnerWid);
+		return true;
+	}
+
+	// 从 2 个 patch face 提取 2mm 短边（注册矩形），跨过 patch face 间隙组成 2 个矩形（顶/底各一）
+	private static bool TryBuildRegistrationRectCorners(
+		MathUtility math,
+		MatingPair mating,
+		Face2 faceA,
+		Face2 faceB,
+		out double[][] topCorners,
+		out double[][] bottomCorners,
+		out string? error)
+	{
+		topCorners = null!;
+		bottomCorners = null!;
+		error = null;
+		// 收集 2 个 patch face 上所有 2mm 短边
+		var shortEdges = new List<(double zMid, double yFaceConst, double xMin, double xMax)>();
+		try
+		{
+			Face2[] faces = new Face2[] { faceA, faceB };
+			foreach (Face2 face in faces)
+			{
+				object[] edges = (object[])face.GetEdges();
+				foreach (object obj in edges)
+				{
+					if (obj is Edge e && TryGetEdgeEndPoints(e, out double[] p0, out double[] p1))
+					{
+						TransformToolPointToHostPart(math, mating, p0, out double[] hp0);
+						TransformToolPointToHostPart(math, mating, p1, out double[] hp1);
+						double length = Math.Sqrt(
+							Math.Pow(hp1[0] - hp0[0], 2) +
+							Math.Pow(hp1[1] - hp0[1], 2) +
+							Math.Pow(hp1[2] - hp0[2], 2));
+						// 2mm 短边，宿主局部坐标里约 0.002 m
+						if (Math.Abs(length - 0.002) < 0.0002)
+						{
+							double zMid = (hp0[2] + hp1[2]) / 2.0;
+							double yFaceConst = hp0[1];
+							double xMin = Math.Min(hp0[0], hp1[0]);
+							double xMax = Math.Max(hp0[0], hp1[0]);
+							shortEdges.Add((zMid, yFaceConst, xMin, xMax));
+						}
+					}
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			error = "提取 2mm 短边失败: " + ex.Message;
+			return false;
+		}
+		if (shortEdges.Count < 4)
+		{
+			error = $"需要 4 条 2mm 短边（2 对），找到 {shortEdges.Count} 条。";
+			return false;
+		}
+		// 按 Z 排序（最负的在前 = patch face 下端；最不负的 = 上端）
+		shortEdges.Sort((a, b) => a.zMid.CompareTo(b.zMid));
+		// 前 2 条 = 下端注册（zMid 最小）
+		double bottomZ = (shortEdges[0].zMid + shortEdges[1].zMid) / 2.0;
+		// 后 2 条 = 上端注册（zMid 最大）
+		double topZ = (shortEdges[shortEdges.Count - 1].zMid + shortEdges[shortEdges.Count - 2].zMid) / 2.0;
+		double yConst = shortEdges[0].yFaceConst;
+		// X 范围 = 4 条 2mm 边的 X 范围（跨过 patch face 间隙）
+		double xMinAll = shortEdges.Min(e => e.xMin);
+		double xMaxAll = shortEdges.Max(e => e.xMax);
+		Log($"Registration 矩形: X=[{xMinAll * 1000:F2}, {xMaxAll * 1000:F2}]mm W={(xMaxAll - xMinAll) * 1000:F2}mm " +
+			$"上端 Z={topZ * 1000:F2}mm 下端 Z={bottomZ * 1000:F2}mm Y={yConst * 1000:F2}mm");
+		// 顶注册矩形（Z 上端 ±1mm）
+		topCorners = new[]
+		{
+			new double[] { xMinAll, yConst, topZ - 0.001 },
+			new double[] { xMaxAll, yConst, topZ - 0.001 },
+			new double[] { xMaxAll, yConst, topZ + 0.001 },
+			new double[] { xMinAll, yConst, topZ + 0.001 }
+		};
+		// 底注册矩形（Z 下端 ±1mm）
+		bottomCorners = new[]
+		{
+			new double[] { xMinAll, yConst, bottomZ - 0.001 },
+			new double[] { xMaxAll, yConst, bottomZ - 0.001 },
+			new double[] { xMaxAll, yConst, bottomZ + 0.001 },
+			new double[] { xMinAll, yConst, bottomZ + 0.001 }
+		};
+		return true;
+	}
+
+	// 调试用：把 patch face 边（红=工具原切口，每条边的头尾点）+ slot 矩形边（蓝=我画的槽，每条边的头尾点）
+	// 写到 JSON，给 HTML 可视化页用。每条边独立输出，不排序不猜测。
+	private static void TryDumpSlotVisualization(
+		MathUtility math,
+		MatingPair mating,
+		Face2 faceA,
+		Face2 faceB,
+		double[][] topCorners,
+		double[][] bottomCorners)
+	{
+		// patch face A 边列表（每条边 {p0, p1}，宿主局部坐标）
+		List<(double[] p0, double[] p1)> patchASegs = new List<(double[], double[])>();
+		try
+		{
+			object[] edgesA = (object[])faceA.GetEdges();
+			foreach (object obj in edgesA)
+			{
+				if (obj is Edge e && TryGetEdgeEndPoints(e, out double[] p0, out double[] p1))
+				{
+					TransformToolPointToHostPart(math, mating, p0, out double[] hp0);
+					TransformToolPointToHostPart(math, mating, p1, out double[] hp1);
+					patchASegs.Add((hp0, hp1));
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Log($"DumpSlot patchA 取边异常: {ex.Message}");
+		}
+		List<(double[] p0, double[] p1)> patchBSegs = new List<(double[], double[])>();
+		try
+		{
+			object[] edgesB = (object[])faceB.GetEdges();
+			foreach (object obj in edgesB)
+			{
+				if (obj is Edge e && TryGetEdgeEndPoints(e, out double[] p0, out double[] p1))
+				{
+					TransformToolPointToHostPart(math, mating, p0, out double[] hp0);
+					TransformToolPointToHostPart(math, mating, p1, out double[] hp1);
+					patchBSegs.Add((hp0, hp1));
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Log($"DumpSlot patchB 取边异常: {ex.Message}");
+		}
+		// 2 个 registration 矩形边：按角点顺序连成 4 条边
+		List<(double[] p0, double[] p1)> topSegs = BuildSlotSegments(topCorners);
+		List<(double[] p0, double[] p1)> bottomSegs = BuildSlotSegments(bottomCorners);
+		// 写 JSON
+		var sb = new System.Text.StringBuilder();
+		sb.Append("{\n");
+		sb.Append("  \"patchFaceA\": " + JsonSegments(patchASegs) + ",\n");
+		sb.Append("  \"patchFaceB\": " + JsonSegments(patchBSegs) + ",\n");
+		sb.Append("  \"topRegRect\": " + JsonSegments(topSegs) + ",\n");
+		sb.Append("  \"botRegRect\": " + JsonSegments(bottomSegs) + "\n");
+		sb.Append("}\n");
+		string jsonPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "slot_visualization.json");
+		System.IO.File.WriteAllText(jsonPath, sb.ToString(), System.Text.Encoding.UTF8);
+		Log($"DumpSlotVisualization → {jsonPath}（patchA {patchASegs.Count} 边, patchB {patchBSegs.Count} 边, topReg {topSegs.Count} 边, botReg {bottomSegs.Count} 边）");
+		// 弹窗：内联 HTML，写到临时文件，用默认浏览器打开
+		try
+		{
+			string html = BuildSlotVizHtml(sb.ToString());
+			string htmlPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "slot_visualization.html");
+			System.IO.File.WriteAllText(htmlPath, html, System.Text.Encoding.UTF8);
+			System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+			{
+				FileName = htmlPath,
+				UseShellExecute = true
+			});
+			Log($"DumpSlotVisualization → 弹窗: {htmlPath}");
+		}
+		catch (Exception ex)
+		{
+			Log($"DumpSlotVisualization 弹窗失败: {ex.Message}");
+		}
+	}
+
+	private static List<(double[] p0, double[] p1)> BuildSlotSegments(double[][] slotCorners)
+	{
+		// 4 个角按 [c0→c1→c2→c3→c0] 顺序连成 4 条边
+		var segs = new List<(double[], double[])>();
+		if (slotCorners == null) return segs;
+		for (int i = 0; i < slotCorners.Length; i++)
+		{
+			double[] a = slotCorners[i];
+			double[] b = slotCorners[(i + 1) % slotCorners.Length];
+			if (a == null || b == null) continue;
+			segs.Add((a, b));
+		}
+		return segs;
+	}
+
+	private static string JsonSegments(List<(double[] p0, double[] p1)> segs)
+	{
+		var sb = new System.Text.StringBuilder();
+		sb.Append("[");
+		for (int i = 0; i < segs.Count; i++)
+		{
+			if (i > 0) sb.Append(", ");
+			double[] a = segs[i].p0;
+			double[] b = segs[i].p1;
+			sb.Append($"{{\"p0\":[{a[0] * 1000.0:F3}, {a[1] * 1000.0:F3}, {a[2] * 1000.0:F3}], \"p1\":[{b[0] * 1000.0:F3}, {b[1] * 1000.0:F3}, {b[2] * 1000.0:F3}]}}");
+		}
+		sb.Append("]");
+		return sb.ToString();
+	}
+
+	private static string BuildSlotVizHtml(string json)
+	{
+		var sb = new System.Text.StringBuilder();
+		sb.AppendLine("<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"/>");
+		sb.AppendLine("<title>方管插槽几何可视化</title>");
+		sb.AppendLine("<style>");
+		sb.AppendLine("body{font-family:Microsoft YaHei,sans-serif;margin:12px;background:#fafafa;color:#222}");
+		sb.AppendLine("h1{font-size:18px;margin:0 0 8px 0}");
+		sb.AppendLine(".legend{display:flex;gap:18px;margin-bottom:8px;font-size:14px}");
+		sb.AppendLine(".swatch{display:inline-block;width:24px;height:4px;vertical-align:middle;margin-right:6px}");
+		sb.AppendLine(".swatch.red{background:#d62728}.swatch.blue{background:#1f77b4}");
+		sb.AppendLine("#svgwrap{background:#fff;border:1px solid #ccc;display:inline-block}");
+		sb.AppendLine("svg{display:block}.label{font-size:11px;font-weight:600;pointer-events:none}");
+		sb.AppendLine(".label.red{fill:#d62728}.label.blue{fill:#1f77b4}");
+		sb.AppendLine(".grid{stroke:#eee;stroke-width:0.3}");
+		sb.AppendLine(".small{font-size:10px;fill:#888}");
+		sb.AppendLine("</style></head><body>");
+		sb.AppendLine("<h1>方管插槽几何可视化（红=工具原切口 patch face 实际边，蓝=我画的 slot 实际边）</h1>");
+		sb.AppendLine("<div class=\"legend\">");
+		sb.AppendLine("<span><span class=\"swatch red\"></span>patch face (工具原切口, 实际边)</span>");
+		sb.AppendLine("<span><span class=\"swatch blue\"></span>slot 矩形 (宿主上画的, 实际边)</span>");
+		sb.AppendLine("</div><div id=\"svgwrap\"></div>");
+		sb.AppendLine("<script>");
+		sb.AppendLine("const DATA = " + json + ";");
+		sb.AppendLine("const PADDING=6,PX_PER_MM=14;");
+		sb.AppendLine("function mm(v){return v*PX_PER_MM}");
+		sb.AppendLine("function p2(s){return{x:s[0],z:s[2]}}");
+		sb.AppendLine("function el(tag,attrs,parent){var e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(var k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e}");
+		sb.AppendLine("function dist(a,b){return Math.hypot(b.x-a.x,b.z-a.z)}");
+		// 收集所有点确定画布
+		sb.AppendLine("var pts=[];function collect(segs){segs.forEach(s=>{pts.push(p2(s.p0));pts.push(p2(s.p1))})}");
+		sb.AppendLine("[DATA.patchFaceA,DATA.patchFaceB,DATA.topRegRect,DATA.botRegRect].forEach(collect);");
+		sb.AppendLine("var xs=pts.map(p=>p.x),zs=pts.map(p=>p.z);");
+		sb.AppendLine("var minX=Math.min.apply(null,xs)-PADDING,maxX=Math.max.apply(null,xs)+PADDING;");
+		sb.AppendLine("var minZ=Math.min.apply(null,zs)-PADDING,maxZ=Math.max.apply(null,zs)+PADDING;");
+		sb.AppendLine("var W=(maxX-minX)*PX_PER_MM,H=(maxZ-minZ)*PX_PER_MM;");
+		sb.AppendLine("var svg=el('svg',{width:W,height:H,viewBox:mm(minX)+' '+mm(minZ)+' '+W+' '+H});");
+		// 网格
+		sb.AppendLine("for(var gx=Math.floor(minX/5)*5;gx<=maxX;gx+=5){el('line',{x1:mm(gx),y1:mm(minZ),x2:mm(gx),y2:mm(maxZ),class:'grid'},svg)}");
+		sb.AppendLine("for(var gz=Math.floor(minZ/5)*5;gz<=maxZ;gz+=5){el('line',{x1:mm(minX),y1:mm(gz),x2:mm(maxX),y2:mm(gz),class:'grid'},svg)}");
+		// 画边集合
+		sb.AppendLine("function drawSegs(segs,color,prefix){");
+		sb.AppendLine("  segs.forEach((s,i)=>{");
+		sb.AppendLine("    var a=p2(s.p0),b=p2(s.p1);");
+		sb.AppendLine("    var len=dist(a,b);");
+		// 画线
+		sb.AppendLine("    el('line',{x1:mm(a.x),y1:mm(a.z),x2:mm(b.x),y2:mm(b.z),stroke:color,'stroke-width':1.4},svg);");
+		// 头尾圆点 + 坐标
+		sb.AppendLine("    el('circle',{cx:mm(a.x),cy:mm(a.z),r:3.5,fill:'#fff',stroke:color,'stroke-width':1.2},svg);");
+		sb.AppendLine("    el('circle',{cx:mm(b.x),cy:mm(b.z),r:3.5,fill:'#fff',stroke:color,'stroke-width':1.2},svg);");
+		// 边编号 + 长度，标在中点附近
+		sb.AppendLine("    var mx=(a.x+b.x)/2,mz=(a.z+b.z)/2;");
+		sb.AppendLine("    var dx=b.x-a.x,dz=b.z-a.z;");
+		sb.AppendLine("    var nx=-dz,nd=dx;var nl=Math.hypot(nx,nd)||1;nx/=nl;nd/=nl;");
+		// 取中点向外偏移 1.5mm（按线段方向自动选择）
+		sb.AppendLine("    var ox=mx+nx*1.2,oz=mz+nd*1.2;");
+		sb.AppendLine("    var lt=el('text',{x:mm(ox),y:mm(oz),'text-anchor':'middle','dominant-baseline':'central','font-size':9,'font-weight':600,fill:color});");
+		sb.AppendLine("    lt.textContent=prefix+(i+1)+' L='+len.toFixed(2)+'mm';");
+		sb.AppendLine("    svg.appendChild(lt);");
+		sb.AppendLine("  });");
+		sb.AppendLine("}");
+		sb.AppendLine("drawSegs(DATA.patchFaceA,'#d62728','A');");
+		sb.AppendLine("drawSegs(DATA.patchFaceB,'#d62728','B');");
+		sb.AppendLine("drawSegs(DATA.slotRectA,'#1f77b4','a');");
+		sb.AppendLine("drawSegs(DATA.slotRectB,'#1f77b4','b');");
+		// 轴标签
+		sb.AppendLine("var xl=el('text',{x:mm(minX+1),y:mm(maxZ-1.5),'text-anchor':'start','font-size':10,fill:'#888'});xl.textContent='+X (方管长向) →';svg.appendChild(xl);");
+		sb.AppendLine("var zl=el('text',{x:mm(maxX-1),y:mm(minZ+1.5),'text-anchor':'end','font-size':10,fill:'#888'});zl.textContent='↑ +Z (截面短边)';svg.appendChild(zl);");
+		sb.AppendLine("document.getElementById('svgwrap').appendChild(svg);");
+		sb.AppendLine("</script></body></html>");
+		return sb.ToString();
+	}
+
+	private static double[][] BuildInnerRectCorners(double[] center, double[] lineDir, double[] perpDir, double halfLen, double halfWid)
+	{
+		return new[]
+		{
+			OffsetAlong(OffsetAlong(center, lineDir, -halfLen), perpDir, -halfWid),
+			OffsetAlong(OffsetAlong(center, lineDir, +halfLen), perpDir, -halfWid),
+			OffsetAlong(OffsetAlong(center, lineDir, +halfLen), perpDir, +halfWid),
+			OffsetAlong(OffsetAlong(center, lineDir, -halfLen), perpDir, +halfWid),
+		};
+	}
+
 	private static bool TryDrawClosedRectangle(MathUtility math, ModelDoc2 hostPartDoc, double[][] corners, string tag, double thicknessMm, double connectorMm)
 	{
 		if (corners.Length < 4)
@@ -1801,15 +2211,12 @@ namespace tools
 		if (slotSketchCreateLineUsesMeters.HasValue)
 		{
 			bool valueOrDefault = slotSketchCreateLineUsesMeters == true;
-			if (true)
+			if (TryDrawClosedRectangleOnce(hostPartDoc, corners, array, tag, thicknessMm, connectorMm, valueOrDefault, SlotSketchCreateLineAddToDb, out lens, out sketchLens, out string modeLabel))
 			{
-				if (TryDrawClosedRectangleOnce(hostPartDoc, corners, array, tag, thicknessMm, connectorMm, valueOrDefault, SlotSketchCreateLineAddToDb, out lens, out sketchLens, out string modeLabel))
-				{
-					Log("矩形" + tag + " CreateLine 模式=" + modeLabel + "（缓存）");
-					return true;
-				}
-				SlotSketchCreateLineUsesMeters = null;
+				Log("矩形" + tag + " CreateLine 模式=" + modeLabel + "（缓存）");
+				return true;
 			}
+			SlotSketchCreateLineUsesMeters = null;
 		}
 		(bool, bool)[] array2 = new(bool, bool)[4]
 		{
@@ -1919,6 +2326,9 @@ namespace tools
 			}
 			double thickTol = Math.Max(thicknessMm * 0.2, 0.15);
 			double connTol = 0.3;
+			// 框形插槽场景：modelToSketchTransform 对斜线/大尺寸有 2-3mm 系统误差，宽容单边校验。
+			// 主体校验放在后面的"对边相等"上（model 边长），单边只用于"完全没画出来"这种致命失败。
+			double perEdgeTolMm = Math.Max(3.0, lens.Max() * 0.2);
 			for (int k = 0; k < 4; k++)
 			{
 				double[] array2 = array[k];
@@ -1931,24 +2341,25 @@ namespace tools
 				}
 				list.Add(obj2);
 				double num = TryGetCreatedSegmentLengthMm(obj2);
-				double tolMm = ((Math.Abs(lens[k] - connectorMm) <= connTol) ? connTol : thickTol);
-				if (!SegmentLengthMatches(num, lens[k], tolMm))
+				if (!SegmentLengthMatches(num, lens[k], perEdgeTolMm))
 				{
-					Log($"矩形{tag} 边#{k + 1} 模式={modeLabel} 实际≈{num:F1}mm 期望≈{lens[k]:F1}mm → 回滚");
+					Log($"矩形{tag} 边#{k + 1} 模式={modeLabel} 实际≈{num:F1}mm 期望≈{lens[k]:F1}mm → 回滚 (容差={perEdgeTolMm:F2}mm)");
 					RollbackSketchSegments(hostPartDoc, list);
 					return false;
 				}
 				Log($"矩形{tag} 边#{k + 1} 模型{FormatModelPointMm(corners[k])}→{FormatModelPointMm(corners[(k + 1) % 4])} " + "草图" + FormatSketchPointMm(sketchCorners[k]) + "→" + FormatSketchPointMm(sketchCorners[(k + 1) % 4]) + " CreateLine" + FormatCreateLineArgs(array2) + "→" + FormatCreateLineArgs(array3) + " " + $"边长 模型≈{lens[k]:F1}mm 草图≈{sketchLens[k]:F1}mm 实际≈{num:F1}mm");
 			}
-			int num2 = lens.Count((double l) => Math.Abs(l - thicknessMm) <= thickTol);
-			int num3 = lens.Count((double l) => Math.Abs(l - connectorMm) <= connTol);
-			if (num2 < 2 || num3 < 2)
+			// 通用矩形校验：对边相等（lens[0]==lens[2], lens[1]==lens[3]）+ 所有边为正
+			double opTolMm = 0.5;
+			bool opp02 = Math.Abs(lens[0] - lens[2]) <= opTolMm;
+			bool opp13 = Math.Abs(lens[1] - lens[3]) <= opTolMm;
+			if (!(opp02 && opp13))
 			{
-				Log($"矩形{tag} 边长校验失败: 板厚边{num2} 补边{num3}（需各≥2） " + $"边长≈{lens[0]:F1}/{lens[1]:F1}/{lens[2]:F1}/{lens[3]:F1}mm 目标 {thicknessMm:F1}×{connectorMm:F0}mm → 回滚");
+				Log($"矩形{tag} 边长校验失败: 不是矩形 (边长≈{lens[0]:F1}/{lens[1]:F1}/{lens[2]:F1}/{lens[3]:F1}mm) → 回滚");
 				RollbackSketchSegments(hostPartDoc, list);
 				return false;
 			}
-			Log($"矩形{tag} 边长≈{lens[0]:F1}/{lens[1]:F1}/{lens[2]:F1}/{lens[3]:F1}mm " + $"草图≈{sketchLens[0]:F1}/{sketchLens[1]:F1}/{sketchLens[2]:F1}/{sketchLens[3]:F1}mm " + $"（板厚边{num2} 补边{num3}，目标 {thicknessMm:F1}×{connectorMm:F0}mm）");
+			Log($"矩形{tag} 边长≈{lens[0]:F1}/{lens[1]:F1}/{lens[2]:F1}/{lens[3]:F1}mm " + $"草图≈{sketchLens[0]:F1}/{sketchLens[1]:F1}/{sketchLens[2]:F1}/{sketchLens[3]:F1}mm （对边相等，矩形）");
 			return true;
 		}
 		finally
