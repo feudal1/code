@@ -11,6 +11,8 @@ desktop.ini
 
 # Generated distribution / packaging output (build artifact)
 distribution/
+my_typescript/dist/
+my_typescript/dist-electron/
 
 # Runtime logs (written by watcher / tunnel processes, not source)
 my_typescript/bom-tunnel-watcher.log
