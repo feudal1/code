@@ -75,10 +75,20 @@ namespace SolidWorksAddinStudy.Loader
                 {
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime,
                     EnableRaisingEvents = true,
+                    InternalBufferSize = 64 * 1024,
                 };
                 _reloadWatcher.Created += OnCoreRootReloadSignal;
                 _reloadWatcher.Changed += OnCoreRootReloadSignal;
+                _reloadWatcher.Renamed += OnCoreRootReloadSignal;
+                _reloadWatcher.Error += OnWatcherError;
             }
+        }
+
+        private void OnWatcherError(object sender, ErrorEventArgs e)
+        {
+            Debug.WriteLine($"[PluginHost] FSW error: {e.GetException().Message}");
+            try { Dispose(); StartReloadWatcher(); }
+            catch (Exception ex) { Debug.WriteLine($"[PluginHost] rebuild failed: {ex.Message}"); }
         }
 
         public void Dispose()
@@ -211,7 +221,8 @@ namespace SolidWorksAddinStudy.Loader
         private void OnCoreRootReloadSignal(object sender, FileSystemEventArgs e)
         {
             string name = e.Name ?? "";
-            if (!string.Equals(name, PluginHostPaths.ReloadRequestFileName, StringComparison.OrdinalIgnoreCase)
+            if (name.Length > 0
+                && !string.Equals(name, PluginHostPaths.ReloadRequestFileName, StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, PluginHostPaths.ActiveSlotFileName, StringComparison.OrdinalIgnoreCase))
             {
                 return;

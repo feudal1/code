@@ -71,6 +71,27 @@ if (Test-Path -LiteralPath $interopRoot) {
 
 Set-Content -LiteralPath (Join-Path $coreRoot 'active.txt') -Value $slotId -Encoding UTF8
 Set-Content -LiteralPath (Join-Path $coreRoot 'reload.request') -Value (Get-Date -Format 'O') -Encoding UTF8
+
+# Slot GC：保留最近 5 个 slot 目录 + 始终保留 active 指向的那个（避免 core/ 无限堆积导致 FSW 漏事件）
+$keepCount = 5
+$activeId = ''
+if (Test-Path -LiteralPath (Join-Path $coreRoot 'active.txt')) {
+    $activeId = (Get-Content -LiteralPath (Join-Path $coreRoot 'active.txt') -Raw).Trim()
+}
+$allSlots = Get-ChildItem -LiteralPath $coreRoot -Directory | Sort-Object Name -Descending
+$toDelete = $allSlots | Select-Object -Skip $keepCount | Where-Object { $_.Name -ne $activeId }
+$pruned = 0
+foreach ($d in $toDelete) {
+    try {
+        Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop
+        $pruned++
+    } catch {
+        # SW 进程可能仍持有 dll 句柄 / 杀软锁文件 → 跳过，下轮再试
+    }
+}
+if ($pruned -gt 0) {
+    Write-Host ("Pruned {0} old slot(s) (kept $keepCount + active)" -f $pruned) -ForegroundColor DarkGray
+}
 Write-Host "Deployed slot $slotId -> $slotDir" -ForegroundColor Green
 
 if ($SkipReload) {

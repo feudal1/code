@@ -132,6 +132,7 @@ namespace SolidWorksAddinStudy.Loader
             }
 
             WriteActiveSlotId(slotId);
+            PruneOldSlots(5);
             return GetCoreDllPath(slotId);
         }
 
@@ -139,6 +140,54 @@ namespace SolidWorksAddinStudy.Loader
         {
             EnsureCoreRoot();
             File.WriteAllText(ReloadRequestFilePath, DateTime.Now.ToString("O"));
+        }
+
+        /// <summary>
+        /// 清理旧 slot 目录，保留最近 keepCount 个 + 始终保留 active 指向的那个。
+        /// slotId 形如 yyyyMMddHHmmssfff，字典序 == 时间序，可直接 OrderByDescending 排序。
+        /// SW 进程若仍持有 dll 句柄，删除可能失败 → 静默跳过，下次热重载再试。
+        /// </summary>
+        public static int PruneOldSlots(int keepCount = 5)
+        {
+            EnsureCoreRoot();
+            if (keepCount < 1) keepCount = 1;
+            if (!Directory.Exists(CoreRootDirectory)) return 0;
+
+            string? activeId = ReadActiveSlotId();
+
+            var slots = Directory.GetDirectories(CoreRootDirectory)
+                .Select(Path.GetFileName)
+                .Where(n => !string.IsNullOrWhiteSpace(n)
+                    && !string.Equals(n, ActiveSlotFileName, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(n, ReloadRequestFileName, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var s in slots.Take(keepCount))
+            {
+                if (s != null) keep.Add(s);
+            }
+            if (!string.IsNullOrWhiteSpace(activeId))
+            {
+                keep.Add(activeId);
+            }
+
+            int deleted = 0;
+            foreach (var s in slots)
+            {
+                if (s == null || keep.Contains(s)) continue;
+                try
+                {
+                    Directory.Delete(Path.Combine(CoreRootDirectory, s), recursive: true);
+                    deleted++;
+                }
+                catch
+                {
+                    // SW 进程可能仍持有 dll 句柄 / 防病毒软件锁文件 → 跳过，下轮再试
+                }
+            }
+            return deleted;
         }
     }
 }
