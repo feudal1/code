@@ -271,22 +271,19 @@ namespace SolidWorksAddinStudy.Loader
                 _loadedCorePath = corePath;
                 _loadedCoreDirectory = coreDirectory;
 
-                // LoadFrom 保留 Location 供路径校验；同 identity 仍可能被 AppDomain 复用，须比对实际加载路径。
+                // Load(byte[]) 把 DLL 视为全新动态程序集，绕开 LoadFrom 命中 Default context 旧副本的问题。
+                // 副作用：_coreAssembly.Location 为空字符串（动态程序集无路径），后续路径校验走空分支直接跳过；
+                // _loadedCorePath 已在 line 271 记下，后续热重载/路径检查均以 _loadedCorePath 为准。
                 AssemblyName diskName = AssemblyName.GetAssemblyName(corePath);
-                _coreAssembly = Assembly.LoadFrom(corePath);
+                _coreAssembly = Assembly.Load(File.ReadAllBytes(corePath));
                 AssemblyName loadedName = _coreAssembly.GetName();
-                string loadedPath = _coreAssembly.Location ?? "";
-                if (!string.IsNullOrWhiteSpace(loadedPath) &&
-                    !string.Equals(
-                        Path.GetFullPath(loadedPath),
-                        Path.GetFullPath(corePath),
-                        StringComparison.OrdinalIgnoreCase))
+                // 跳过原 Location 路径校验：Load(byte[]) 加载的动态程序集 Location 为空，无法做路径比对。
+                // 改用「磁盘 identity（Name/Version） vs 加载 identity」严格比对：版本号不一致即视为缓存命中旧副本。
+                if (!AssemblyVersionEquals(loadedName.Version, diskName.Version))
                 {
                     message =
-                        $"热重载未生效：AppDomain 仍使用旧副本{Environment.NewLine}" +
-                        $"  已加载: {loadedPath}{Environment.NewLine}" +
-                        $"  期望:   {corePath}{Environment.NewLine}" +
-                        "请完全退出 SolidWorks 后重新打开。";
+                        $"热重载未生效：AppDomain 仍缓存 v{loadedName.Version}，磁盘 v{diskName.Version}。" +
+                        "请完全退出 SolidWorks 后重启（Debug 构建已启用 1.0.0.* 自动版本）。";
                     _coreAddin = null;
                     _coreAssembly = null;
                     _loadedCorePath = null;
@@ -294,12 +291,11 @@ namespace SolidWorksAddinStudy.Loader
                     _connected = false;
                     return false;
                 }
-
-                if (!AssemblyVersionEquals(loadedName.Version, diskName.Version))
+                if (!string.Equals(loadedName.Name, diskName.Name, StringComparison.OrdinalIgnoreCase))
                 {
                     message =
-                        $"热重载未生效：AppDomain 仍缓存 v{loadedName.Version}，磁盘 v{diskName.Version}。" +
-                        "请完全退出 SolidWorks 后重启（Debug 构建已启用 1.0.0.* 自动版本）。";
+                        $"热重载未生效：AppDomain 加载了 v{loadedName.Version} {loadedName.Name}，" +
+                        $"磁盘为 v{diskName.Version} {diskName.Name}。请完全退出 SolidWorks 后重启。";
                     _coreAddin = null;
                     _coreAssembly = null;
                     _loadedCorePath = null;
