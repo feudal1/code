@@ -11,3 +11,9 @@ desktop.ini
 
 # Generated distribution / packaging output (build artifact)
 distribution/
+
+# Runtime logs (written by watcher / tunnel processes, not source)
+my_typescript/bom-tunnel-watcher.log
+my_typescript/bom-tunnel-watcher.err.log
+my_typescript/bom-tunnel.log
+my_typescript/bom-tunnel.err.log
