@@ -97,7 +97,7 @@
             "type": "node-terminal",
             "request": "launch",
             "purpose": ["run"],
-            "command": "powershell -NoProfile -Command \"git add -A; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git commit -m a; git push; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\"",
+            "command": "powershell -NoProfile -Command \"git add -A .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git diff --cached --quiet; if ($LASTEXITCODE -eq 0) { Write-Output 'NO_CHANGES_TO_PUSH'; exit 0 }; if ($LASTEXITCODE -ne 1) { exit $LASTEXITCODE }; git commit -m a; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git push; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\"",
             "cwd": "${workspaceFolder}",
             "presentation": {
                 "group": "脚本",

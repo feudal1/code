@@ -80,6 +80,8 @@ namespace tools
             public int MaterialCustomPropertyWrites { get; }
             /// <summary>非钣金分支时切割清单外排序后的最小包围尺寸（mm），供钣金导出模式「疑似未转钣金」提示；钣金分支为 null。</summary>
             public double? NonSheetMetalSortedMinDimensionMm { get; }
+            /// <summary>缓存时附带的归一化零件名（来自 <c>component.Name2</c> 的叶子名），供「方管整机」等场景在缓存命中时直接复用，避免对每个 instance 再调一次 <c>Name2</c> COM。</summary>
+            public string NormalizedName { get; }
 
             public BomPartCategoryResolution(
                 string category,
@@ -91,7 +93,8 @@ namespace tools
                 string materialDisplay,
                 bool isStainlessSheetMetal,
                 int materialCustomPropertyWrites,
-                double? nonSheetMetalSortedMinDimensionMm)
+                double? nonSheetMetalSortedMinDimensionMm,
+                string normalizedName = "")
             {
                 Category = category;
                 DimensionDisplay = dimensionDisplay;
@@ -103,6 +106,7 @@ namespace tools
                 IsStainlessSheetMetal = isStainlessSheetMetal;
                 MaterialCustomPropertyWrites = materialCustomPropertyWrites;
                 NonSheetMetalSortedMinDimensionMm = nonSheetMetalSortedMinDimensionMm;
+                NormalizedName = normalizedName ?? "";
             }
         }
 
@@ -797,7 +801,7 @@ namespace tools
         {
             if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
             {
-                return new BomPartCategoryResolution("", "", "", 0, false, 0, "", false, 0, null);
+                return new BomPartCategoryResolution("", "", "", 0, false, 0, "", false, 0, null, "");
             }
 
             string partLogName = string.IsNullOrWhiteSpace(logPartName) ? (partDoc.GetTitle() ?? "") : logPartName;
@@ -1003,20 +1007,7 @@ namespace tools
                     }
                     else
                     {
-                        // 兜底：若 BOM 零件名（或文档标题）含「方管」字样则升级为「管件」；
-                        // 处理 partname（如「40x60x581方管4」）与 partDoc 标题不一致、或拓扑/标注未命中
-                        // 导致 IsTubePart 漏判的场景（用户规则：名称带方管 + 类别=其他 → 默认方管）。
-                        bool nameHasTubeHint = (!string.IsNullOrEmpty(partLogName) && partLogName.Contains("方管"))
-                            || (partDoc != null && (partDoc.GetTitle() ?? string.Empty).Contains("方管"));
-                        if (nameHasTubeHint)
-                        {
-                            categoryStr = "管件";
-                            Console.WriteLine($"管件(按名称兜底) '{partLogName}' 尺寸: {dimensionStr}");
-                        }
-                        else
-                        {
-                            categoryStr = "其他";
-                        }
+                        categoryStr = "其他";
                     }
                 }
             }
@@ -1034,7 +1025,8 @@ namespace tools
                 materialDisplay,
                 isStainlessSheetMetal,
                 materialWrites,
-                nonSheetMinDim);
+                nonSheetMinDim,
+                partLogName);
         }
 
         /// <summary>零件 solid body 数量（含隐藏）。</summary>
@@ -3508,8 +3500,7 @@ namespace tools
 
                 TryDeleteBomItemNumberColumn(swTableAnnotation, swModel);
 
-                // 在零件号列后依次插入自定义列；不再插入「单套数量」「总数」，数量直接使用 SolidWorks 模板自带的「数量」列（位于最右侧），
-                // 合计行由 Excel 写入阶段（TryWriteBomExcelFromSolidWorksTable 末尾）统一追加，避免在 SW 表里加额外的「总数」列。
+                // 在零件号列后依次插入自定义列；不再插入「单套数量」，数量直接使用 SolidWorks 模板自带的「数量」列（位于最右侧）。
                 const int afterPart = 1;
                 swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart, "规格尺寸", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                 if (filterSheetMetal)
@@ -3520,10 +3511,12 @@ namespace tools
                     swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 4, "总重量", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                     swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 5, "总喷涂面积", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                     swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 6, "类别", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 7, "总数", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                 }
                 else
                 {
                     swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 1, "类别", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 2, "总数", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
                 }
 
                 PumpStaMessagesIfHosted();
@@ -3591,6 +3584,8 @@ namespace tools
                 Console.WriteLine($"预扫描结束，DWG索引共 {dwgFileCache.Count} 条，耗时: {stopwatch.ElapsedMilliseconds}ms");
                 
                 int currentRowCount = count;
+                var categoryCache = new Dictionary<string, BomPartCategoryResolution>(StringComparer.OrdinalIgnoreCase);
+                var deletedRowIndices = new List<int>();
                 // 正向遍历BOM表行
                 int asmfactor = 1;
                 PumpStaMessagesIfHosted();
@@ -3666,31 +3661,8 @@ namespace tools
                                 // 优化：直接从字典中查找组件，而不是遍历所有组件
                                 if (!TryFindComponentForBomPartName(partname, componentMap, out Component2? foundComponent))
                                 {
-                                    // 兜底：partname 含「方管」时跳过删除，按管件处理（用户规则：名称带方管 → 默认管件）。
-                                    // 适用场景：componentMap 的几种别名（精确名/引用配置名/去括号/磁盘名/-后缀）都没匹配到，
-                                    // 但人工命名明确是方管，避免被一刀切删掉后 Excel 漏列。
-                                    if (!string.IsNullOrEmpty(partname) && partname.Contains("方管"))
-                                    {
-                                        Console.WriteLine($"未找到组件但名称含「方管」, 按管件保留行: row={i}, part={partname}");
-                                        if (bomCols.Category >= 0)
-                                        {
-                                            try
-                                            {
-                                                swTableAnnotation.set_Text(i, bomCols.Category, "管件");
-                                            }
-                                            catch (Exception setCatEx)
-                                            {
-                                                Debug.WriteLine($"写类别列失败({partname}): {setCatEx.Message}");
-                                            }
-                                        }
-                                        continue;
-                                    }
-
-                                    Console.WriteLine($"警告：未找到组件 '{partname}'，直接删除该行。");
-                                    bool deleted = swTableAnnotation.DeleteRow2(i, false);
-                                    Console.WriteLine($"删除未匹配组件行: row={i}, part={partname}, result={deleted}");
-                                    currentRowCount--;
-                                    i--;
+                                    Console.WriteLine($"警告：未找到组件 '{partname}'，跳过该行。");
+                                    deletedRowIndices.Add(i);
                                     continue;
                                 }
 
@@ -3698,10 +3670,7 @@ namespace tools
                                 if (IsComponentEffectivelySuppressed(targetComponent))
                                 {
                                     Console.WriteLine($"跳过压缩（抑制）组件: row={i}, part={partname}");
-                                    bool deleted = swTableAnnotation.DeleteRow2(i, false);
-                                    Console.WriteLine($"删除压缩组件行: row={i}, part={partname}, result={deleted}");
-                                    currentRowCount--;
-                                    i--;
+                                    deletedRowIndices.Add(i);
                                     continue;
                                 }
 
@@ -3735,10 +3704,8 @@ namespace tools
                                 // 装配体模式时，只保留该行对应组件文档类型为装配体的行
                                 if (isAssemblyMode && rowDocType != (int)swDocumentTypes_e.swDocASSEMBLY)
                                 {
-                                    bool deleted = swTableAnnotation.DeleteRow2(i, false);
-                                    Console.WriteLine($"删除非装配体行: row={i}, part={partname}, docType={rowDocType}, result={deleted}");
-                                    currentRowCount--;
-                                    i--;
+                                    Console.WriteLine($"跳过非装配体行: row={i}, part={partname}, docType={rowDocType}");
+                                    deletedRowIndices.Add(i);
                                     continue;
                                 }
 
@@ -3746,10 +3713,8 @@ namespace tools
                                 if ((filterSheetMetal || filterTube || filterMachining || filterPart)
                                     && (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART))
                                 {
-                                    bool deleted = swTableAnnotation.DeleteRow2(i, false);
-                                    Console.WriteLine($"删除非零件或未加载行: row={i}, part={partname}, docNull={partDoc == null}, docType={rowDocType}, result={deleted}");
-                                    currentRowCount--;
-                                    i--;
+                                    Console.WriteLine($"跳过非零件或未加载行: row={i}, part={partname}, docNull={partDoc == null}, docType={rowDocType}");
+                                    deletedRowIndices.Add(i);
                                     continue;
                                 }
 
@@ -3782,11 +3747,20 @@ namespace tools
                                         && sheetMetalEntities != null
                                         && sheetMetalEntities.Count > 1;
 
-                                    BomPartCategoryResolution catRes = ComputeBomStylePartCategory(
-                                        partDoc,
-                                        targetComponent,
-                                        allowMaterialWrite && !willSplitSheetMetalBodies,
-                                        partname);
+                                    BomPartCategoryResolution catRes;
+                                    if (categoryCache.TryGetValue(partPath, out BomPartCategoryResolution cached))
+                                    {
+                                        catRes = cached;
+                                    }
+                                    else
+                                    {
+                                        catRes = ComputeBomStylePartCategory(
+                                            partDoc,
+                                            targetComponent,
+                                            allowMaterialWrite && !willSplitSheetMetalBodies,
+                                            partname);
+                                        categoryCache[partPath] = catRes;
+                                    }
                                     materialPropWriteCount += catRes.MaterialCustomPropertyWrites;
                                     string dimensionStr = catRes.DimensionDisplay;
                                     string unfoldedDimensionStr = catRes.UnfoldedDimensionDisplay;
@@ -3825,10 +3799,8 @@ namespace tools
 
                                     if (!shouldKeepRow)
                                     {
-                                        bool deleted = swTableAnnotation.DeleteRow2(i, false);
-                                        Console.WriteLine($"删除不匹配类型行: row={i}, part={partname}, category={categoryStr}, target={exportType}, result={deleted}");
-                                        currentRowCount--;
-                                        i--;
+                                        Console.WriteLine($"跳过不匹配类型行: row={i}, part={partname}, category={categoryStr}, target={exportType}");
+                                        deletedRowIndices.Add(i);
                                         continue;
                                     }
 
@@ -4012,20 +3984,11 @@ namespace tools
                                 Debug.WriteLine($"获取管件 '{partname}' 尺寸时出错: {ex.Message}");
                                 if (filterSheetMetal || filterTube || filterMachining)
                                 {
-                                    try
-                                    {
-                                        bool deleted = swTableAnnotation.DeleteRow2(i, false);
-                                        Console.WriteLine($"专项BOM因异常删除行: row={i}, part={partname}, result={deleted}");
-                                        currentRowCount--;
-                                        i--;
-                                    }
-                                    catch (Exception delEx)
-                                    {
-                                        Debug.WriteLine($"专项BOM异常后删行失败: {delEx.Message}");
-                                    }
-
-                                    continue;
+                                    Console.WriteLine($"专项BOM异常跳过行: row={i}, part={partname}");
+                                    deletedRowIndices.Add(i);
                                 }
+
+                                continue;
                             }
                     
                     
@@ -4042,6 +4005,26 @@ namespace tools
                                 partCountDict[qtyKey] += itemcount;
                             }
                     }
+
+                // 批量删除非匹配行（从底向上，避免逐行删除时的索引偏移和多次 BOM 重建）
+                if (deletedRowIndices.Count > 0)
+                {
+                    var swBatch = System.Diagnostics.Stopwatch.StartNew();
+                    deletedRowIndices.Sort((a, b) => b.CompareTo(a)); // 降序 → 从底向上删除
+                    foreach (int ri in deletedRowIndices)
+                    {
+                        swTableAnnotation.DeleteRow2(ri, false);
+                    }
+                    currentRowCount -= deletedRowIndices.Count;
+                    Console.WriteLine($"=== BOM 批量删除 {deletedRowIndices.Count} 行，耗时: {swBatch.ElapsedMilliseconds}ms ===");
+                    Console.WriteLine($"=== BOM 最终行数: {currentRowCount}（原始 {count} 行，删除 {deletedRowIndices.Count} 行）===");
+                }
+                else
+                {
+                    Console.WriteLine($"=== BOM 无需删除任何行，最终行数: {currentRowCount} ===");
+                }
+
+                Console.WriteLine($"=== BOM 类别解析缓存统计: {categoryCache.Count} 个独立零件路径被缓存 ===");
 
                 string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
                 string excelFileName = asmBase + ".xlsx";
@@ -4132,6 +4115,48 @@ namespace tools
 
                 SetLastBomParts(new List<BomPartExportInfo>(bomPartsForExport.Values), fullPath);
                 PartAssemblyMembershipIndexer.TryIndexFromBom(fullPath, bomPartsForExport.Values);
+
+                // 方管 BOM：追加整机页面
+                if (filterTube && exportExcel && bomExcelWriteOk && File.Exists(excelpath))
+                {
+                    try
+                    {
+                        Console.WriteLine("=== 方管 BOM：开始收集整机分组数据 ===");
+                        List<TubeWholeMachineRow> tubeRows = CollectTubeWholeMachineRows(
+                            (AssemblyDoc)swModel,
+                            swApp,
+                            fullPath);
+                        Console.WriteLine($"方管整机数据收集完成，共 {tubeRows.Count} 行。");
+
+                        if (tubeRows.Count > 0)
+                        {
+                            string displayName = GetAssemblyDisplayName(swModel, fullPath);
+                            List<TubeWholeMachineSection> sections = BuildTubeWholeMachineSections(
+                                tubeRows,
+                                displayName);
+                            Console.WriteLine($"方管整机分组完成，共 {sections.Count} 个分组。");
+
+                            TryAppendTubeWholeMachineSheet(
+                                excelpath,
+                                sections,
+                                displayName,
+                                out string? wholeMachineErr);
+
+                            if (wholeMachineErr != null)
+                                Console.WriteLine($"方管整机 sheet 写入失败: {wholeMachineErr}");
+                            else
+                                Console.WriteLine("方管整机 sheet 写入成功。");
+                        }
+                        else
+                        {
+                            Console.WriteLine("方管整机：未收集到方管零件数据，跳过整机页面。");
+                        }
+                    }
+                    catch (Exception tubeWmEx)
+                    {
+                        Console.WriteLine($"方管整机页面写入异常: {tubeWmEx}");
+                    }
+                }
 
                 // 只在需要时启动 Excel 文件
                 if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
@@ -9183,10 +9208,6 @@ namespace tools
 
                 IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
 
-                // 累计「数量」列总和（写完所有数据行后在 Excel 末尾追加「合计」行，统计之前全部数量之和）。
-                long totalQtySum = 0;
-                bool hasAnyQty = false;
-
                 for (int bomRow = 1; bomRow <= bomDataRowCount; bomRow++)
                 {
                     string basePartName = SafeGetBomCellText(table, bomRow, bomCols.PartName).Trim().Replace("=", "");
@@ -9232,22 +9253,6 @@ namespace tools
                             dc.CellStyle = centered;
                         }
 
-                        // 累计「数量」列（钣金拆多实体时按展开行数累加）
-                        if (bomCols.Qty >= 0)
-                        {
-                            string qtyText = SafeGetBomCellText(table, bomRow, bomCols.Qty);
-                            if (string.IsNullOrEmpty(qtyText) && bomCols.QtyFallbackRead >= 0)
-                            {
-                                qtyText = SafeGetBomCellText(table, bomRow, bomCols.QtyFallbackRead);
-                            }
-                            if (!string.IsNullOrWhiteSpace(qtyText)
-                                && long.TryParse(qtyText.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long qtyVal))
-                            {
-                                totalQtySum += qtyVal;
-                                hasAnyQty = true;
-                            }
-                        }
-
                         string? imgPath = null;
                         if (!string.IsNullOrWhiteSpace(thumbnailDirectory) && Directory.Exists(thumbnailDirectory))
                         {
@@ -9275,43 +9280,6 @@ namespace tools
 
                         EnsureBomExcelRowCellStyles(dataRow, 0, lastExcelCol0, centered);
                     }
-                }
-
-                // 追加「合计」行：零件名列写「合计」，「数量」列写之前全部数据行数量之和，其他列留空。
-                // 位置在 Excel 表末尾（紧接最后一个数据行）。
-                if (hasAnyQty)
-                {
-                    int totalRow0 = excelRowIndex;
-                    excelRowIndex++;
-                    IRow totalRow = sheet.CreateRow(totalRow0);
-                    ICell totalPartNameCell = totalRow.CreateCell(BomExcelPartNameColumnIndex);
-                    SetBomExcelCellValue(totalPartNameCell, "合计");
-                    totalPartNameCell.CellStyle = centered;
-
-                    // 计算「数量」列在 Excel 里的列索引（跳过 PartName，从列 2 开始）
-                    int qtyExcelCol = -1;
-                    int acc = 0;
-                    for (int c = 0; c < colCount; c++)
-                    {
-                        if (c == bomCols.PartName)
-                        {
-                            continue;
-                        }
-                        if (c == bomCols.Qty)
-                        {
-                            // Excel 列布局：0=零件名, 1=缩略图, 2..=SW 表各列（跳过 PartName 后累加）
-                            qtyExcelCol = BomExcelThumbnailColumnIndex + 1 + acc;
-                            break;
-                        }
-                        acc++;
-                    }
-                    if (qtyExcelCol >= 0)
-                    {
-                        ICell totalQtyCell = totalRow.CreateCell(qtyExcelCol);
-                        SetBomExcelCellValue(totalQtyCell, totalQtySum.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                        totalQtyCell.CellStyle = centered;
-                    }
-                    Console.WriteLine($"BOM 合计行：{totalQtySum}");
                 }
 
                 using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
@@ -12288,6 +12256,435 @@ namespace tools
 
                 result.Add((resolvedPath, partName2, category));
             }
+        }
+
+        /// <summary>方管整机页面行数据。</summary>
+        private readonly struct TubeWholeMachineRow
+        {
+            public string PartName { get; }
+            public int Quantity { get; }
+            public string Dimension { get; }
+            public string Category { get; }
+            public string WholeMachineGroup { get; }
+
+            public TubeWholeMachineRow(string partName, int quantity, string dimension, string category, string wholeMachineGroup)
+            {
+                PartName = partName ?? "";
+                Quantity = quantity;
+                Dimension = dimension ?? "";
+                Category = category ?? "";
+                WholeMachineGroup = wholeMachineGroup ?? "";
+            }
+        }
+
+        private sealed class TubeWholeMachineSection
+        {
+            public string SectionTitle { get; }
+            public IReadOnlyList<TubeWholeMachineRow> Rows { get; }
+            public int TubeKindCount { get; }
+            public int TotalTubeCount { get; }
+
+            public TubeWholeMachineSection(string sectionTitle, IReadOnlyList<TubeWholeMachineRow> rows)
+            {
+                SectionTitle = sectionTitle ?? "";
+                Rows = rows ?? Array.Empty<TubeWholeMachineRow>();
+                TubeKindCount = Rows.Count;
+                TotalTubeCount = 0;
+                foreach (TubeWholeMachineRow row in Rows)
+                {
+                    TotalTubeCount += row.Quantity;
+                }
+            }
+        }
+
+        private static List<TubeWholeMachineRow> CollectTubeWholeMachineRows(
+            AssemblyDoc rootAssembly,
+            SldWorks swApp,
+            string mainAssemblyFullPath)
+        {
+            var rows = new List<TubeWholeMachineRow>();
+            var categoryCache = new Dictionary<string, BomPartCategoryResolution>(StringComparer.OrdinalIgnoreCase);
+            // 按 asm 路径缓存「是否整机装配体」,同一 asm 被多次引用时只检测一次
+            var wholeMachineAsmCache = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+            object[]? topComponents = rootAssembly.GetComponents(false) as object[];
+            if (topComponents == null)
+                return rows;
+
+            int partCount = 0, tubeCount = 0, cachedCount = 0;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+
+            foreach (object compObj in topComponents)
+            {
+                if (compObj is Component2 topComp)
+                {
+                    CollectTubeRowsRecursive(
+                        topComp,
+                        swApp,
+                        mainAssemblyFullPath,
+                        currentWholeMachineGroup: null,
+                        rows,
+                        categoryCache,
+                        wholeMachineAsmCache,
+                        ref partCount,
+                        ref tubeCount,
+                        ref cachedCount);
+                }
+            }
+
+            sw.Stop();
+            Console.WriteLine($"方管整机数据收集完成: {rows.Count} 行（{partCount} 个零件实例, {tubeCount} 个管件, {cachedCount} 次缓存命中），耗时: {sw.ElapsedMilliseconds}ms");
+            return rows;
+        }
+
+        private static void CollectTubeRowsRecursive(
+            Component2 component,
+            SldWorks swApp,
+            string mainAssemblyFullPath,
+            string? currentWholeMachineGroup,
+            List<TubeWholeMachineRow> rows,
+            Dictionary<string, BomPartCategoryResolution> categoryCache,
+            Dictionary<string, string?> wholeMachineAsmCache,
+            ref int partCount,
+            ref int tubeCount,
+            ref int cachedCount)
+        {
+            if (component == null || IsComponentEffectivelySuppressed(component))
+                return;
+
+            if (!TryResolveBomComponentDiskPath(component, out string partPath)
+                || ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
+                return;
+
+            bool isPart = partPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+            bool isAsm = partPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+            if (!isPart && !isAsm)
+                return;
+
+            string? groupForThisNode = currentWholeMachineGroup;
+            if (isAsm)
+            {
+                // 按 asm 路径缓存「是否整机装配体 + 整机名」,同一 asm 被多次引用时只做一次 GetModelDoc2 / IsWholeMachineAssembly 检测
+                string? cachedWholeMachineName;
+                if (wholeMachineAsmCache.TryGetValue(partPath, out string? cachedName))
+                {
+                    cachedWholeMachineName = cachedName;
+                }
+                else
+                {
+                    if (IsWholeMachineAssemblyComponent(component))
+                    {
+                        cachedWholeMachineName = NormalizeComponentLeafNameForBomMatch(component.Name2);
+                        if (string.IsNullOrWhiteSpace(cachedWholeMachineName))
+                            cachedWholeMachineName = null;
+                    }
+                    else
+                    {
+                        cachedWholeMachineName = null;
+                    }
+                    wholeMachineAsmCache[partPath] = cachedWholeMachineName;
+                }
+
+                if (!string.IsNullOrWhiteSpace(cachedWholeMachineName))
+                    groupForThisNode = cachedWholeMachineName;
+            }
+
+            if (isPart)
+            {
+                partCount++;
+
+                BomPartCategoryResolution catRes;
+                if (categoryCache.TryGetValue(partPath, out BomPartCategoryResolution cached))
+                {
+                    catRes = cached;
+                    cachedCount++;
+                }
+                else
+                {
+                    TryResolveLightweightComponentForBomFilter(component);
+                    ModelDoc2? partDoc = component.GetModelDoc2() as ModelDoc2;
+                    if (partDoc == null)
+                        return;
+
+                    string partName = NormalizeComponentLeafNameForBomMatch(component.Name2);
+                    if (string.IsNullOrWhiteSpace(partName))
+                        partName = Path.GetFileNameWithoutExtension(partPath);
+
+                    var partSw = System.Diagnostics.Stopwatch.StartNew();
+                    catRes = ComputeBomStylePartCategory(
+                        partDoc,
+                        component,
+                        allowMaterialPropertyWrite: false,
+                        partName);
+                    partSw.Stop();
+                    if (catRes.Category == "管件")
+                        Console.WriteLine($"[方管整机] 首次分析: {partName} 归类「管件」耗时 {partSw.ElapsedMilliseconds}ms");
+
+                    categoryCache[partPath] = catRes;
+                }
+
+                // 只收集管件，排除其他类别
+                if (catRes.Category == "管件")
+                {
+                    tubeCount++;
+                    // 缓存命中时直接复用 NormalizedName,避免再调一次 component.Name2 COM
+                    string partName = !string.IsNullOrWhiteSpace(catRes.NormalizedName)
+                        ? catRes.NormalizedName
+                        : Path.GetFileNameWithoutExtension(partPath);
+
+                    rows.Add(new TubeWholeMachineRow(
+                        partName,
+                        1,
+                        catRes.DimensionDisplay ?? "",
+                        catRes.Category,
+                        groupForThisNode ?? ""));
+                }
+            }
+            else if (isAsm)
+            {
+                TryResolveLightweightComponentForBomFilter(component);
+                object[]? children = component.GetChildren() as object[];
+                if (children != null)
+                {
+                    foreach (object childObj in children)
+                    {
+                        if (childObj is Component2 childComp)
+                        {
+                            CollectTubeRowsRecursive(
+                                childComp,
+                                swApp,
+                                mainAssemblyFullPath,
+                                groupForThisNode,
+                                rows,
+                                categoryCache,
+                                wholeMachineAsmCache,
+                                ref partCount,
+                                ref tubeCount,
+                                ref cachedCount);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static List<TubeWholeMachineSection> BuildTubeWholeMachineSections(
+            IReadOnlyList<TubeWholeMachineRow> rows,
+            string assemblyDisplayName)
+        {
+            var sections = new List<TubeWholeMachineSection>();
+            if (rows == null || rows.Count == 0)
+                return sections;
+
+            // 先按整机 + 零件名合并数量
+            var merged = new Dictionary<string, TubeWholeMachineRow>(StringComparer.OrdinalIgnoreCase);
+            foreach (TubeWholeMachineRow row in rows)
+            {
+                string key = $"{(row.WholeMachineGroup ?? "")}\0{row.PartName}";
+                if (merged.TryGetValue(key, out TubeWholeMachineRow existing))
+                {
+                    merged[key] = new TubeWholeMachineRow(
+                        existing.PartName,
+                        existing.Quantity + row.Quantity,
+                        existing.Dimension,
+                        existing.Category,
+                        existing.WholeMachineGroup);
+                }
+                else
+                {
+                    merged[key] = row;
+                }
+            }
+
+            // 按整机分组
+            bool hasAnyGroup = false;
+            var groupOrder = new List<string>();
+            var rowsByGroup = new Dictionary<string, List<TubeWholeMachineRow>>(StringComparer.OrdinalIgnoreCase);
+            foreach (TubeWholeMachineRow row in merged.Values)
+            {
+                string group = (row.WholeMachineGroup ?? "").Trim();
+                if (!string.IsNullOrEmpty(group))
+                    hasAnyGroup = true;
+
+                if (!rowsByGroup.TryGetValue(group, out List<TubeWholeMachineRow>? bucket))
+                {
+                    bucket = new List<TubeWholeMachineRow>();
+                    rowsByGroup[group] = bucket;
+                    groupOrder.Add(group);
+                }
+
+                bucket.Add(row);
+            }
+
+            if (!hasAnyGroup)
+            {
+                var allRows = new List<TubeWholeMachineRow>();
+                foreach (List<TubeWholeMachineRow> bucket in rowsByGroup.Values)
+                    allRows.AddRange(bucket);
+
+                allRows.Sort((a, b) => string.Compare(a.PartName, b.PartName, StringComparison.OrdinalIgnoreCase));
+                sections.Add(new TubeWholeMachineSection(assemblyDisplayName, allRows));
+                return sections;
+            }
+
+            foreach (string group in groupOrder)
+            {
+                // 跳过不属于任何整机装配体的孤立管件（group 为空），不输出"其它"分组
+                if (string.IsNullOrEmpty(group))
+                    continue;
+
+                if (!rowsByGroup.TryGetValue(group, out List<TubeWholeMachineRow>? bucket) || bucket.Count == 0)
+                    continue;
+
+                bucket.Sort((a, b) => string.Compare(a.PartName, b.PartName, StringComparison.OrdinalIgnoreCase));
+                sections.Add(new TubeWholeMachineSection(group, bucket));
+            }
+
+            return sections;
+        }
+
+        private static bool TryAppendTubeWholeMachineSheet(
+            string excelPath,
+            IReadOnlyList<TubeWholeMachineSection> sections,
+            string assemblyDisplayName,
+            out string? failureReason)
+        {
+            failureReason = null;
+            if (sections == null || sections.Count == 0 || string.IsNullOrWhiteSpace(excelPath) || !File.Exists(excelPath))
+            {
+                failureReason = sections == null || sections.Count == 0 ? "无方管整机数据。" : "Excel 文件不存在。";
+                return false;
+            }
+
+            // 刚写完 BOM 的 .xlsx 立刻被本函数打开,容易被 Defender/索引器/Excel 预览短暂占用。
+            // 这里对整段读改写流程加 5 次重试,线性退避 150/300/450/600/750ms。
+            const int maxAttempts = 5;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                try
+                {
+                    // 显式用 FileStream 读取并在 using 块退出时立即释放句柄，
+                    // 避免 NPOI 内部保留文件句柄导致后续写出时撞锁
+                    XSSFWorkbook wb;
+                    using (var fsIn = new FileStream(excelPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    {
+                        wb = new XSSFWorkbook(fsIn);
+                    }
+
+                    ICellStyle centered = CreateBomExcelCenteredStyle(wb);
+                    ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
+
+                    string sheetName = "整机";
+                    var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    for (int s = 0; s < wb.NumberOfSheets; s++)
+                        usedNames.Add(wb.GetSheetName(s) ?? "");
+
+                    sheetName = MakeUniqueExcelSheetName(sheetName, usedNames);
+                    INpoiSheet sheet = wb.CreateSheet(sheetName);
+
+                    const int colPartName = 0;
+                    const int colQty = 1;
+                    const int colDimension = 2;
+                    const int colCategory = 3;
+                    const int colWholeMachine = 4;
+                    const int lastCol = colWholeMachine;
+
+                    sheet.SetColumnWidth(colWholeMachine, 28 * 256);
+                    sheet.SetColumnWidth(colPartName, 42 * 256);
+                    sheet.SetColumnWidth(colQty, 10 * 256);
+                    sheet.SetColumnWidth(colDimension, 24 * 256);
+                    sheet.SetColumnWidth(colCategory, 10 * 256);
+
+                    int excelRowIndex = 0;
+
+                    // 标题行
+                    IRow titleRow = sheet.CreateRow(excelRowIndex);
+                    ICell titleCell = titleRow.CreateCell(0);
+                    titleCell.SetCellValue($"方管整机分组 - {assemblyDisplayName}");
+                    titleCell.CellStyle = titleMerged;
+                    for (int c = 1; c <= lastCol; c++)
+                        titleRow.CreateCell(c).CellStyle = titleMerged;
+                    sheet.AddMergedRegion(new CellRangeAddress(excelRowIndex, excelRowIndex, 0, lastCol));
+                    excelRowIndex++;
+
+                    // 表头行
+                    IRow headerRow = sheet.CreateRow(excelRowIndex);
+                    string[] headers = { "零件号", "数量", "规格尺寸", "类别", "整机" };
+                    for (int c = 0; c < headers.Length; c++)
+                    {
+                        ICell hc = headerRow.CreateCell(c);
+                        hc.SetCellValue(headers[c]);
+                        hc.CellStyle = titleMerged;
+                    }
+                    excelRowIndex++;
+
+                    foreach (TubeWholeMachineSection section in sections)
+                    {
+                        if (section.Rows == null || section.Rows.Count == 0)
+                            continue;
+
+                        // 分组标题行
+                        if (sections.Count > 1)
+                        {
+                            IRow groupHeaderRow = sheet.CreateRow(excelRowIndex);
+                            ICell ghc = groupHeaderRow.CreateCell(0);
+                            string machineLabel = string.IsNullOrEmpty(section.SectionTitle) ? "其它" : section.SectionTitle;
+                            ghc.SetCellValue($"【{machineLabel}】");
+                            ghc.CellStyle = titleMerged;
+                            for (int c = 1; c <= lastCol; c++)
+                                groupHeaderRow.CreateCell(c).CellStyle = titleMerged;
+                            sheet.AddMergedRegion(new CellRangeAddress(excelRowIndex, excelRowIndex, 0, lastCol));
+                            excelRowIndex++;
+                        }
+
+                        foreach (TubeWholeMachineRow row in section.Rows)
+                        {
+                            IRow dataRow = sheet.CreateRow(excelRowIndex);
+                            dataRow.CreateCell(colPartName).SetCellValue(row.PartName);
+                            dataRow.CreateCell(colQty).SetCellValue(row.Quantity);
+                            dataRow.CreateCell(colDimension).SetCellValue(row.Dimension);
+                            dataRow.CreateCell(colCategory).SetCellValue(row.Category);
+                            dataRow.CreateCell(colWholeMachine).SetCellValue(
+                                string.IsNullOrEmpty(section.SectionTitle) ? "" : section.SectionTitle);
+                            for (int c = 0; c <= lastCol; c++)
+                                dataRow.GetCell(c)!.CellStyle = centered;
+                            excelRowIndex++;
+                        }
+
+                        // 本组合计行
+                        IRow sumRow = sheet.CreateRow(excelRowIndex);
+                        sumRow.CreateCell(colPartName).SetCellValue($"合计 {section.TubeKindCount} 种 {section.TotalTubeCount} 根");
+                        sumRow.GetCell(colPartName)!.CellStyle = titleMerged;
+                        for (int c = 1; c <= lastCol; c++)
+                            sumRow.CreateCell(c).CellStyle = titleMerged;
+                        sheet.AddMergedRegion(new CellRangeAddress(excelRowIndex, excelRowIndex, 0, lastCol));
+                        excelRowIndex++;
+                    }
+
+                    // 用独立 FileStream 写出，覆盖原文件
+                    using (var outFs = new FileStream(excelPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        wb.Write(outFs, false);
+                    }
+
+                    wb.Close();
+                    return true;
+                }
+                catch (IOException) when (attempt < maxAttempts)
+                {
+                    int delayMs = 150 * attempt;
+                    Console.WriteLine($"方管整机 sheet 第 {attempt}/{maxAttempts} 次写入因文件占用失败,等待 {delayMs}ms 后重试");
+                    Task.Delay(delayMs).GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    failureReason = ex.Message;
+                    Console.WriteLine($"方管整机 sheet 写入异常: {ex}");
+                    return false;
+                }
+            }
+            failureReason = $"方管整机 sheet 写入重试 {maxAttempts} 次后仍失败(文件可能被其他进程长期占用)";
+            Console.WriteLine(failureReason);
+            return false;
         }
     }
 }
