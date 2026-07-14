@@ -5206,7 +5206,17 @@ namespace SolidWorksAddinStudy
                                 : resolveErr);
                     }
 
-                    PartDrawingRefreshOutcome outcome = PartDrawingStatusService.RefreshFromAssemblyModel(app, doc);
+                    // 读取 skipConfigWrite 参数（跳过写入配置以加速刷新）
+                    bool skipConfigWrite = false;
+                    if (request?.Arguments?["skipConfigWrite"] != null
+                        && bool.TryParse(request.Arguments["skipConfigWrite"]!.ToString(), out bool parsedSkipCfg)
+                        && parsedSkipCfg)
+                    {
+                        skipConfigWrite = true;
+                    }
+
+                    PartDrawingRefreshOutcome outcome = PartDrawingStatusService.RefreshFromAssemblyModel(
+                        app, doc, skipConfigWrite: skipConfigWrite);
                     if (!outcome.Ok)
                     {
                         return BridgeResponse.Fail(outcome.ErrorMessage);
@@ -5972,7 +5982,7 @@ namespace SolidWorksAddinStudy
 
             TryPrepareAssemblyBeforeRegisteredCommand(request, commandName);
 
-            // new_drw_menu 命令：确保零件处于非平板型配置，避免 benddim 每次都要切换配置
+            // new_drw_menu 命令：确保零件处于非平板型配置（桥调用时零件可能已打开且处于平板型配置）
             if (string.Equals(commandName, "new_drw_menu", StringComparison.OrdinalIgnoreCase))
             {
                 EnsureTargetPartInDefaultNonFlatPatternConfig();
@@ -6854,12 +6864,12 @@ namespace SolidWorksAddinStudy
                 new BridgeActionInfo
                 {
                     Name = "refresh_part_drawing_status",
-                    Description = "从当前装配体 BOM 刷新零件出图状态，并同步钣金/管件/机加流程（管件 STEP 不自动导出，请用 export_step_square_tube）"
+                    Description = "从当前装配体 BOM 刷新零件出图状态，并同步钣金/管件/机加流程。传 skipConfigWrite=true 跳过写配置（仅扫描，更快）"
                 },
                 new BridgeActionInfo
                 {
                     Name = "refresh_model_and_workflow",
-                    Description = "与 refresh_part_drawing_status 相同：刷新出图并写流程 work_projects.xml（不自动导出管件 STEP）"
+                    Description = "与 refresh_part_drawing_status 相同：刷新出图并写流程 work_projects.xml。传 skipConfigWrite=true 跳过写配置"
                 },
                 new BridgeActionInfo
                 {
@@ -7259,15 +7269,15 @@ namespace SolidWorksAddinStudy
                 new BridgeMcpToolInfo
                 {
                     Name = "refresh_part_drawing_status",
-                    Description = "从当前装配体 BOM 刷新零件出图状态，并同步钣金/管件/机加流程（管件 STEP 不自动导出，请用 export_step_square_tube）",
-                    InputSchema = McpNoArgsSchema("")
+                    Description = "从当前装配体 BOM 刷新零件出图状态，并同步钣金/管件/机加流程。传 skipConfigWrite=true 跳过写配置（仅 BOM 采集+磁盘扫描，更快）",
+                    InputSchema = McpNoArgsSchema("skipConfigWrite: bool = false 跳过写入 work_projects.xml 等项目文件")
                 });
             tools.Add(
                 new BridgeMcpToolInfo
                 {
                     Name = "refresh_model_and_workflow",
-                    Description = "与 refresh_part_drawing_status 相同：刷新出图并更新 AppData 中 work_projects.xml（不自动导出管件 STEP）",
-                    InputSchema = McpNoArgsSchema("")
+                    Description = "与 refresh_part_drawing_status 相同：刷新出图并更新 AppData 中 work_projects.xml。传 skipConfigWrite=true 跳过所有配置写入",
+                    InputSchema = McpNoArgsSchema("skipConfigWrite: bool = false 跳过写入配置")
                 });
             tools.Add(
                 new BridgeMcpToolInfo

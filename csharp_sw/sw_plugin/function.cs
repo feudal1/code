@@ -2738,7 +2738,11 @@ using SolidWorksAddinStudy.Services;
         {
             try
             {
-                PartDrawingRefreshOutcome refreshed = PartDrawingStatusService.RefreshFromAssemblyModel(swApp, swModel);
+                PartDrawingRefreshOutcome refreshed = PartDrawingStatusService.RefreshFromAssemblyModel(
+                    swApp,
+                    swModel,
+                    runKFactorBatchCheck: false,
+                    generateThumbnails: false);
                 if (refreshed.Ok)
                 {
                     Debug.WriteLine($"批量转 DWG 后已刷新零件出图状态（{refreshed.Parts?.Count ?? 0} 行）");

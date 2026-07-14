@@ -45,6 +45,7 @@
     </None>
     <None Include="dwg_output_paths.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Encoding>UTF-8</Encoding>
     </None>
     <None Include="type4_deduction_table.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

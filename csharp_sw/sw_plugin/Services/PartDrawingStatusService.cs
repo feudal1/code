@@ -32,10 +32,14 @@ namespace SolidWorksAddinStudy.Services
         /// 须在 SolidWorks COM/插件主线程调用：从装配体 BOM 采集，经工程图/STEP 等磁盘校验与流程 XML 同步后，写项目快照与 assistant JSON（不合并历史缓存）。
         /// </summary>
         /// <param name="runKFactorBatchCheck">为 true 时经 asm2do 逐件执行 K 因子检查并写入 <see cref="PartStatusInfo.CheckError"/>（与 asm2check 一致）；「刷新模型」应传 false。</param>
+        /// <param name="generateThumbnails">为 true 时批量补缺失缩略图；批量导出工程图时应传 false。</param>
+        /// <param name="skipConfigWrite">为 true 时跳过写入 work_projects.xml、项目快照 JSON、part_drawing_status_latest.json（仅做 BOM 采集 + 磁盘扫描，响应更快）。</param>
         public static PartDrawingRefreshOutcome RefreshFromAssemblyModel(
             SldWorks swApp,
             ModelDoc2 assemblyModel,
-            bool runKFactorBatchCheck = false)
+            bool runKFactorBatchCheck = false,
+            bool generateThumbnails = true,
+            bool skipConfigWrite = false)
         {
             var outcome = new PartDrawingRefreshOutcome();
             if (swApp == null)
@@ -126,35 +130,47 @@ namespace SolidWorksAddinStudy.Services
                     }
                 }
 
-                string workflowSummary = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
+                string workflowSummary;
+                if (skipConfigWrite)
+                {
+                    workflowSummary = "（跳过写入配置）";
+                }
+                else
+                {
+                    workflowSummary = WorkflowProgressSync.RunAfterBomMerge(assemblyPath, partInfoList);
 
-                PartStatusProjectStore.MergePersistedMarks(assemblyPath, partInfoList);
-                PartStatusProjectStore.SaveSnapshot(assemblyPath, partInfoList);
-                PartDrawingStatusPublisher.WriteLatest(assemblyPath, partInfoList);
+                    PartStatusProjectStore.MergePersistedMarks(assemblyPath, partInfoList);
+                    PartStatusProjectStore.SaveSnapshot(assemblyPath, partInfoList);
+                    PartDrawingStatusPublisher.WriteLatest(assemblyPath, partInfoList);
+                }
+
                 PartDrawingAssemblySelection.WarmIndex(swApp, assemblyModel);
                 AssemblyRefreshRecordRecorder.TryRecordFirstRefresh(swApp, assemblyModel, assemblyPath);
 
-                var thumbSw = Stopwatch.StartNew();
-                int thumbsGenerated = 0;
-                try
+                if (generateThumbnails)
                 {
-                    thumbsGenerated = PartDrawingDimensionRecorder.EnsureMissingThumbnails(
-                        swApp,
-                        partInfoList.Select(p => (p.PartPath, p.PartName, p.PartType)),
-                        assemblyPath,
-                        assemblyModel);
-                }
-                catch (Exception thumbEx)
-                {
-                    Debug.WriteLine($"PartDrawingStatusService: 缺失缩略图补全未完全执行: {thumbEx.Message}");
-                }
+                    var thumbSw = Stopwatch.StartNew();
+                    int thumbsGenerated = 0;
+                    try
+                    {
+                        thumbsGenerated = PartDrawingDimensionRecorder.EnsureMissingThumbnails(
+                            swApp,
+                            partInfoList.Select(p => (p.PartPath, p.PartName, p.PartType)),
+                            assemblyPath,
+                            assemblyModel);
+                    }
+                    catch (Exception thumbEx)
+                    {
+                        Debug.WriteLine($"PartDrawingStatusService: 缺失缩略图补全未完全执行: {thumbEx.Message}");
+                    }
 
-                thumbSw.Stop();
-                PerfTimingLog.WriteRow(
-                    "refresh_missing_thumbnails",
-                    totalMs: thumbSw.ElapsedMilliseconds,
-                    queueCount: partInfoList.Count,
-                    note: $"generated={thumbsGenerated}");
+                    thumbSw.Stop();
+                    PerfTimingLog.WriteRow(
+                        "refresh_missing_thumbnails",
+                        totalMs: thumbSw.ElapsedMilliseconds,
+                        queueCount: partInfoList.Count,
+                        note: $"generated={thumbsGenerated}");
+                }
 
                 outcome.Ok = true;
                 outcome.AssemblyPath = assemblyPath;

@@ -160,6 +160,9 @@ namespace SolidWorksAddinStudy
               return false;
           }
 
+          // 确保零件处于非平板型配置（TS调用时零件可能已打开且处于平板型配置）
+          EnsurePartInDefaultNonFlatPatternConfig(targetPart);
+
           return true;
       }
 

@@ -1002,7 +1002,7 @@ namespace tools
                 candidateNames.Add(bodyName);
             }
 
-            candidateNames.AddRange(EnumPartModelViewNames(partModel));
+            // 只使用3个正交视图，不包含零件中定义的其他视图（如斜二视图）
             candidateNames.AddRange(new[] { "*前视", "*Front", "*上视", "*Top", "*右视", "*Right" });
 
             string? bestName = null;
