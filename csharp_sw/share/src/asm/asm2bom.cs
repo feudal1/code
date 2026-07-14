@@ -2592,7 +2592,7 @@ namespace tools
                 }
             }
 
-            return componentName;
+            return componentName.Trim();
         }
 
         private static void RegisterComponentAliasForBomMap(
@@ -4060,6 +4060,23 @@ namespace tools
                     Console.WriteLine(embedThumbnailsInExcel
                         ? "=== BOM：开始写入 Excel（第一列零件名、第二列缩略图：优先库 BLOB，其次 data 目录 PNG；无图则留空）==="
                         : "=== BOM：开始写入 Excel（不含缩略图插图，仅表格）===");
+
+                    // 写 Excel 前杀掉可能锁定文件的 Excel 进程
+                    try
+                    {
+                        var excelProcs = Process.GetProcessesByName("EXCEL");
+                        if (excelProcs.Length > 0)
+                        {
+                            Console.WriteLine($"[BOM] 关闭 {excelProcs.Length} 个 Excel 进程（避免文件锁定）...");
+                            foreach (var proc in excelProcs)
+                            {
+                                try { proc.Kill(); proc.WaitForExit(3000); }
+                                catch { /* already gone */ }
+                            }
+                            Console.WriteLine("[BOM] Excel 进程已关闭。");
+                        }
+                    }
+                    catch (Exception killEx) { Console.WriteLine($"[BOM] 关闭 Excel 进程异常（忽略）: {killEx.Message}"); }
                     Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? expansionsForExcel = sheetMetalSplitByEntity && sheetMetalExcelRowExpansions.Count > 0
                         ? sheetMetalExcelRowExpansions
                         : null;
@@ -4130,17 +4147,78 @@ namespace tools
 
                         if (tubeRows.Count > 0)
                         {
+                            // 交叉对比：主 BOM 管件 vs 整机扫描管件
+                            var mainBomTubeNames = new HashSet<string>(
+                                bomPartsForExport.Values
+                                    .Where(p => p.Category == "管件")
+                                    .Select(p => p.PartName ?? ""),
+                                StringComparer.OrdinalIgnoreCase);
+                            var scanTubeNames = new HashSet<string>(
+                                tubeRows.Select(r => r.PartName),
+                                StringComparer.OrdinalIgnoreCase);
+
+                            var inMainBomNotInScan = new List<string>();
+                            foreach (string n in mainBomTubeNames)
+                                if (!string.IsNullOrWhiteSpace(n) && !scanTubeNames.Contains(n))
+                                    inMainBomNotInScan.Add(n);
+                            if (inMainBomNotInScan.Count > 0)
+                            {
+                                Console.WriteLine($"[方管整机] ⚠ 主BOM有但整机扫描未找到的管件（{inMainBomNotInScan.Count} 种）:");
+                                foreach (string n in inMainBomNotInScan.OrderBy(x => x))
+                                    Console.WriteLine($"  - {n}");
+                            }
+
+                            var inScanNotInMainBom = new List<string>();
+                            foreach (string n in scanTubeNames)
+                                if (!string.IsNullOrWhiteSpace(n) && !mainBomTubeNames.Contains(n))
+                                    inScanNotInMainBom.Add(n);
+                            if (inScanNotInMainBom.Count > 0)
+                            {
+                                Console.WriteLine($"[方管整机] ⚠ 整机扫描有但主BOM未找到的管件（{inScanNotInMainBom.Count} 种）:");
+                                foreach (string n in inScanNotInMainBom.OrderBy(x => x))
+                                {
+                                    int cnt = tubeRows.Count(r => string.Equals(r.PartName, n, StringComparison.OrdinalIgnoreCase));
+                                    Console.WriteLine($"  - {n} (整机扫描中出现 {cnt} 次)");
+                                }
+                            }
+
+                            if (inMainBomNotInScan.Count == 0 && inScanNotInMainBom.Count == 0)
+                                Console.WriteLine("[方管整机] ✓ 主BOM与整机扫描管件列表完全一致。");
+
                             string displayName = GetAssemblyDisplayName(swModel, fullPath);
                             List<TubeWholeMachineSection> sections = BuildTubeWholeMachineSections(
                                 tubeRows,
                                 displayName);
                             Console.WriteLine($"方管整机分组完成，共 {sections.Count} 个分组。");
 
+                            int mainBomKindCount = partCountDict.Count;
+                            int mainBomTotalCount = 0;
+                            foreach (int qty in partCountDict.Values)
+                                mainBomTotalCount += qty;
+
+                            // 校验：分组汇总根数 必须等于 主BOM管件总根数
+                            int sectionTotal = sections.Sum(s => s.TotalTubeCount);
+                            if (sectionTotal != mainBomTotalCount)
+                            {
+                                string errMsg = $"方管整机分组汇总根数 {sectionTotal} ≠ 主BOM管件总根数 {mainBomTotalCount}，差异 {Math.Abs(sectionTotal - mainBomTotalCount)} 根！可能漏了管件。";
+                                Console.WriteLine($"[方管整机] ❌ {errMsg}");
+                                MessageBox.Show(errMsg, "方管整机数量校验失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            }
+                            else
+                            {
+                                Console.WriteLine($"[方管整机] ✓ 分组汇总根数 {sectionTotal} = 主BOM管件 {mainBomTotalCount} 根，数量对得上。");
+                            }
+
+                            foreach (TubeWholeMachineSection sec in sections)
+                                Console.WriteLine($"  [{sec.SectionTitle}] {sec.TubeKindCount} 种 {sec.TotalTubeCount} 根");
+
                             TryAppendTubeWholeMachineSheet(
                                 excelpath,
                                 sections,
                                 displayName,
-                                out string? wholeMachineErr);
+                                out string? wholeMachineErr,
+                                mainBomKindCount,
+                                mainBomTotalCount);
 
                             if (wholeMachineErr != null)
                                 Console.WriteLine($"方管整机 sheet 写入失败: {wholeMachineErr}");
@@ -5087,7 +5165,21 @@ namespace tools
         {
             try
             {
-                // 直接遍历所有程序集找 AddinStudy 类型，绕过 assembly 实例匹配问题
+                // 优先从自己的 assembly 取 AddinStudy（编译在同一个 sw_plugin.dll 里，Load(byte[]) 后也不会找错旧 assembly）
+                Type? selfAddinType = typeof(asm2bom).Assembly.GetType(
+                    "SolidWorksAddinStudy.AddinStudy",
+                    throwOnError: false);
+                if (selfAddinType != null)
+                {
+                    string? dir = TryReadSlotDirectoryFromAddinType(selfAddinType);
+                    if (dir != null)
+                    {
+                        Console.WriteLine($"[BOM 模板] 从自身 Assembly 解析到插件目录: {dir}");
+                        return dir;
+                    }
+                }
+
+                // 回退：遍历所有程序集找 AddinStudy 类型（兼容旧版 / 跨程序集场景）
                 foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
                 {
                     try
@@ -5100,30 +5192,11 @@ namespace tools
                             continue;
                         }
 
-                        // 优先取 InstanceSlotDirectory（sw_plugin 运行时必定已初始化）
-                        PropertyInfo? currentProp = addinType.GetProperty(
-                            "Current",
-                            BindingFlags.Public | BindingFlags.Static);
-                        object? current = currentProp?.GetValue(null);
-                        if (current != null)
+                        string? dir = TryReadSlotDirectoryFromAddinType(addinType);
+                        if (dir != null)
                         {
-                            PropertyInfo? instanceProp = addinType.GetProperty(
-                                "InstanceSlotDirectory",
-                                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                            if (instanceProp?.GetValue(current) is string instanceSlot
-                                && !string.IsNullOrWhiteSpace(instanceSlot))
-                            {
-                                return instanceSlot;
-                            }
-                        }
-
-                        // 回退：PluginRootDirectory
-                        PropertyInfo? rootProp = addinType.GetProperty(
-                            "PluginRootDirectory",
-                            BindingFlags.Public | BindingFlags.Static);
-                        if (rootProp?.GetValue(null) is string root && !string.IsNullOrWhiteSpace(root))
-                        {
-                            return root;
+                            Console.WriteLine($"[BOM 模板] 从遍历 Assembly 解析到插件目录: {dir} (asm={asm.GetName().Name})");
+                            return dir;
                         }
                     }
                     catch
@@ -5134,7 +5207,46 @@ namespace tools
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"TryGetInjectedPluginRootDirectory: {ex.Message}");
+                Console.WriteLine($"[BOM 模板] TryGetInjectedPluginRootDirectory 异常: {ex.Message}");
+            }
+
+            Console.WriteLine("[BOM 模板] 无法从任何 Assembly 解析插件目录。");
+            return null;
+        }
+
+        private static string? TryReadSlotDirectoryFromAddinType(Type addinType)
+        {
+            // 优先取 InstanceSlotDirectory（sw_plugin 运行时必定已初始化）
+            PropertyInfo? currentProp = addinType.GetProperty(
+                "Current",
+                BindingFlags.Public | BindingFlags.Static);
+            object? current = currentProp?.GetValue(null);
+            if (current != null)
+            {
+                PropertyInfo? instanceProp = addinType.GetProperty(
+                    "InstanceSlotDirectory",
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (instanceProp?.GetValue(current) is string instanceSlot
+                    && !string.IsNullOrWhiteSpace(instanceSlot))
+                {
+                    if (Directory.Exists(instanceSlot))
+                        return instanceSlot;
+                    else
+                        Console.WriteLine($"[BOM 模板] InstanceSlotDirectory 目录不存在（已 prune）: {instanceSlot}");
+                }
+            }
+
+            // 回退：PluginRootDirectory
+            PropertyInfo? rootProp = addinType.GetProperty(
+                "PluginRootDirectory",
+                BindingFlags.Public | BindingFlags.Static);
+            if (rootProp?.GetValue(null) is string root
+                && !string.IsNullOrWhiteSpace(root))
+            {
+                if (Directory.Exists(root))
+                    return root;
+                else
+                    Console.WriteLine($"[BOM 模板] PluginRootDirectory 目录不存在（已 prune）: {root}");
             }
 
             return null;
@@ -12528,7 +12640,7 @@ namespace tools
 
             foreach (string group in groupOrder)
             {
-                // 跳过不属于任何整机装配体的孤立管件（group 为空），不输出"其它"分组
+                // 不属于任何整机装配体的孤立管件：作为顶层装配体分组输出
                 if (string.IsNullOrEmpty(group))
                     continue;
 
@@ -12546,7 +12658,9 @@ namespace tools
             string excelPath,
             IReadOnlyList<TubeWholeMachineSection> sections,
             string assemblyDisplayName,
-            out string? failureReason)
+            out string? failureReason,
+            int mainBomKindCount = 0,
+            int mainBomTotalCount = 0)
         {
             failureReason = null;
             if (sections == null || sections.Count == 0 || string.IsNullOrWhiteSpace(excelPath) || !File.Exists(excelPath))
@@ -12658,6 +12772,38 @@ namespace tools
                             sumRow.CreateCell(c).CellStyle = titleMerged;
                         sheet.AddMergedRegion(new CellRangeAddress(excelRowIndex, excelRowIndex, 0, lastCol));
                         excelRowIndex++;
+                    }
+
+                    // 总计行（多分组时输出汇总）
+                    if (sections.Count > 1)
+                    {
+                        int totalKinds = sections.Sum(s => s.TubeKindCount);
+                        int totalCount = sections.Sum(s => s.TotalTubeCount);
+                        IRow grandSumRow = sheet.CreateRow(excelRowIndex);
+                        grandSumRow.CreateCell(colPartName).SetCellValue($"总计 {totalKinds} 种 {totalCount} 根");
+                        grandSumRow.GetCell(colPartName)!.CellStyle = titleMerged;
+                        for (int c = 1; c <= lastCol; c++)
+                            grandSumRow.CreateCell(c).CellStyle = titleMerged;
+                        sheet.AddMergedRegion(new CellRangeAddress(excelRowIndex, excelRowIndex, 0, lastCol));
+                        excelRowIndex++;
+                    }
+
+                    // 主 BOM 页面合计行
+                    if (mainBomKindCount > 0 || mainBomTotalCount > 0)
+                    {
+                        INpoiSheet? bomSheet = wb.GetSheet("BOM");
+                        if (bomSheet != null)
+                        {
+                            int bomLastRow = bomSheet.LastRowNum;
+                            int bomSumRow0 = bomLastRow + 2;
+                            IRow bomSumRow = bomSheet.CreateRow(bomSumRow0);
+                            bomSumRow.CreateCell(0).SetCellValue($"合计 {mainBomKindCount} 种 {mainBomTotalCount} 根");
+                            bomSumRow.GetCell(0)!.CellStyle = titleMerged;
+                            for (int c = 1; c <= lastCol; c++)
+                                bomSumRow.CreateCell(c).CellStyle = titleMerged;
+                            bomSheet.AddMergedRegion(new CellRangeAddress(bomSumRow0, bomSumRow0, 0, lastCol));
+                            Console.WriteLine($"主 BOM 合计行已写入: {mainBomKindCount} 种 {mainBomTotalCount} 根");
+                        }
                     }
 
                     // 用独立 FileStream 写出，覆盖原文件
