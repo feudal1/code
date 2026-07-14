@@ -1594,10 +1594,17 @@ namespace tools
         /// <summary>装配体文档属性「装配体类型」= 整机。</summary>
         public const string WholeMachineAssemblyTypeValue = "整机";
 
-        /// <summary>装配体是否已标注为整机（读文档属性「装配体类型」）。</summary>
+        /// <summary>装配体/零件是否已标注为整机（读文档属性「装配体类型」）。</summary>
         public static bool IsWholeMachineAssembly(ModelDoc2? doc)
         {
-            if (doc == null || doc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            if (doc == null)
+            {
+                return false;
+            }
+
+            int docType = doc.GetType();
+            if (docType != (int)swDocumentTypes_e.swDocASSEMBLY
+                && docType != (int)swDocumentTypes_e.swDocPART)
             {
                 return false;
             }
@@ -1624,6 +1631,97 @@ namespace tools
             return component.GetModelDoc2() is ModelDoc2 doc && IsWholeMachineAssembly(doc);
         }
 
+        /// <summary>
+        /// 按文件路径判定装配体/零件是否标了「装配体类型」= 整机。
+        /// 不依赖 component 是否已解析（导出时零件可能为轻量未解析、<c>GetModelDoc2</c> 返回 null）；
+        /// 必要时静默 <c>OpenDoc6</c> 打开 → 读 custom prop → 关闭。
+        /// </summary>
+        public static bool IsWholeMachineAssemblyByPath(SldWorks? swApp, string filePath)
+        {
+            if (swApp == null || string.IsNullOrWhiteSpace(filePath))
+            {
+                return false;
+            }
+
+            string path = filePath.Trim();
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            if (!path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                && !path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            int docType = path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                ? (int)swDocumentTypes_e.swDocPART
+                : (int)swDocumentTypes_e.swDocASSEMBLY;
+
+            bool openedHere = false;
+            ModelDoc2? doc = null;
+            try
+            {
+                doc = swApp.GetOpenDocumentByName(path) as ModelDoc2;
+                if (doc == null)
+                {
+                    try
+                    {
+                        string fileName = Path.GetFileName(path);
+                        if (!string.IsNullOrEmpty(fileName))
+                        {
+                            doc = swApp.GetOpenDocumentByName(fileName) as ModelDoc2;
+                        }
+                    }
+                    catch
+                    {
+                        // 忽略,继续尝试 OpenDoc6
+                    }
+                }
+
+                if (doc == null)
+                {
+                    int errors = 0;
+                    int warnings = 0;
+                    doc = swApp.OpenDoc6(
+                        path,
+                        docType,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                        string.Empty,
+                        ref errors,
+                        ref warnings) as ModelDoc2;
+                    openedHere = doc != null;
+                }
+
+                if (doc == null)
+                {
+                    return false;
+                }
+
+                return IsWholeMachineAssembly(doc);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"IsWholeMachineAssemblyByPath({path}): {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                if (openedHere && doc != null)
+                {
+                    try
+                    {
+                        swApp.CloseDoc(doc.GetTitle());
+                    }
+                    catch (Exception closeEx)
+                    {
+                        Debug.WriteLine($"IsWholeMachineAssemblyByPath 关闭临时文档失败：{closeEx.Message}");
+                    }
+                }
+            }
+        }
+
         private static bool TryWriteDocumentTextCustomProperty(ModelDoc2 model, string propertyKey, string propertyValue)
         {
             if (model == null || string.IsNullOrWhiteSpace(propertyKey))
@@ -1646,7 +1744,7 @@ namespace tools
             }
         }
 
-        /// <summary>为已保存装配体写入「装配体类型」= 整机（必要时静默打开、保存后关闭）。</summary>
+        /// <summary>为已保存的装配体/零件写入「装配体类型」= 整机（必要时静默打开、保存后关闭）。</summary>
         public static bool TryMarkWholeMachineAssemblyByPath(SldWorks swApp, string filePath, out string message)
         {
             return TryWriteAssemblyTextCustomPropertyByPath(
@@ -1658,7 +1756,7 @@ namespace tools
                 out message);
         }
 
-        /// <summary>清除装配体「装配体类型」整机标注。</summary>
+        /// <summary>清除「装配体类型」整机标注（支持 .sldasm 子装配体与 .sldprt 零件）。</summary>
         public static bool TryClearWholeMachineAssemblyMarkByPath(SldWorks swApp, string filePath, out string message)
         {
             message = string.Empty;
@@ -1670,11 +1768,16 @@ namespace tools
 
             string normalizedPath = filePath?.Trim() ?? string.Empty;
             if (string.IsNullOrEmpty(normalizedPath)
-                || !normalizedPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+                || !(normalizedPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)
+                     || normalizedPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)))
             {
-                message = "仅支持 .sldasm 装配体文件";
+                message = "仅支持 .sldasm / .sldprt 文档";
                 return false;
             }
+
+            int docType = normalizedPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                ? (int)swDocumentTypes_e.swDocPART
+                : (int)swDocumentTypes_e.swDocASSEMBLY;
 
             bool openedHere = false;
             ModelDoc2? model = TryGetAlreadyOpenModelByPath(swApp, normalizedPath);
@@ -1686,7 +1789,7 @@ namespace tools
                     int warnings = 0;
                     model = swApp.OpenDoc6(
                         normalizedPath,
-                        (int)swDocumentTypes_e.swDocASSEMBLY,
+                        docType,
                         (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
                         string.Empty,
                         ref errors,
@@ -1702,7 +1805,7 @@ namespace tools
 
             if (model == null)
             {
-                message = "无法打开目标装配体";
+                message = "无法打开目标文档";
                 return false;
             }
 
@@ -1758,11 +1861,16 @@ namespace tools
 
             string normalizedPath = filePath?.Trim() ?? string.Empty;
             if (string.IsNullOrEmpty(normalizedPath)
-                || !normalizedPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+                || !(normalizedPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)
+                     || normalizedPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)))
             {
-                message = "仅支持 .sldasm 装配体文件";
+                message = "仅支持 .sldasm / .sldprt 文档";
                 return false;
             }
+
+            int docType = normalizedPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                ? (int)swDocumentTypes_e.swDocPART
+                : (int)swDocumentTypes_e.swDocASSEMBLY;
 
             bool openedHere = false;
             ModelDoc2? model = TryGetAlreadyOpenModelByPath(swApp, normalizedPath);
@@ -1774,7 +1882,7 @@ namespace tools
                     int warnings = 0;
                     model = swApp.OpenDoc6(
                         normalizedPath,
-                        (int)swDocumentTypes_e.swDocASSEMBLY,
+                        docType,
                         (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
                         string.Empty,
                         ref errors,
@@ -1790,7 +1898,7 @@ namespace tools
 
             if (model == null)
             {
-                message = "无法打开目标装配体";
+                message = "无法打开目标文档";
                 return false;
             }
 
@@ -1801,7 +1909,7 @@ namespace tools
                     fast_document_close.CloseWithoutSave(swApp, model, normalizedPath);
                 }
 
-                message = $"写入装配体文档属性「{propertyKey}」失败";
+                message = $"写入文档属性「{propertyKey}」失败";
                 return false;
             }
 
@@ -4296,7 +4404,8 @@ namespace tools
             bool writeBackToIndexLink = false,
             string indexSheetName = "目录",
             ICellStyle? hyperlinkStyle = null,
-            HashSet<string>? usedSheetNames = null)
+            HashSet<string>? usedSheetNames = null,
+            Dictionary<string, string>? partWholeMachineSheetNameByPath = null)
         {
             int excelRow0 = startRow0;
             IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
@@ -4375,6 +4484,39 @@ namespace tools
                     link.Address = BuildExcelInternalSheetHyperlinkAddress(childSheetName);
                     nameCell.Hyperlink = link;
                     nameCell.CellStyle = hyperlinkStyle;
+                }
+                else if (!string.IsNullOrEmpty(row.PartWholeMachineBomPath)
+                    && hyperlinkStyle != null
+                    && wb != null
+                    && partWholeMachineSheetNameByPath != null
+                    && partWholeMachineSheetNameByPath.TryGetValue(row.PartWholeMachineBomPath, out string? wholeMachineSheetName)
+                    && !string.IsNullOrEmpty(wholeMachineSheetName))
+                {
+                    IHyperlink link = wb.GetCreationHelper().CreateHyperlink(HyperlinkType.Document);
+                    link.Address = BuildExcelInternalSheetHyperlinkAddress(wholeMachineSheetName);
+                    nameCell.Hyperlink = link;
+                    nameCell.CellStyle = hyperlinkStyle;
+                }
+
+                // 零件整机行：缩略图从 PartDrawingDimensionDatabase 取（与子件共用查表逻辑；不写库、不 SaveBMP）。
+                if (!string.IsNullOrEmpty(row.PartWholeMachineBomPath)
+                    && wb != null
+                    && drawingPatriarch != null)
+                {
+                    byte[]? dbPng = TryGetThumbnailPngBytesFromDatabaseForBomDisplayName(
+                        row.PartName,
+                        thumbnailExportFallback);
+                    if (dbPng != null && dbPng.Length > 0)
+                    {
+                        TryEmbedBomThumbnailInExcelCell(
+                            wb,
+                            drawingPatriarch,
+                            dataRow,
+                            BomExcelThumbnailColumnIndex,
+                            excelRow0,
+                            dbPng,
+                            $"零件整机「{row.PartName}」");
+                    }
                 }
 
                 ICell qtyCell = dataRow.CreateCell(2);
@@ -5339,17 +5481,21 @@ namespace tools
             public string PaintColor { get; }
             /// <summary>零件 BOM：所属整机装配体显示名（空 = 未归属整机）。</summary>
             public string WholeMachineGroup { get; }
+            /// <summary>仅对“零件整机”行有效：数据库(bom_workflow.db)中同名导出记录的 Excel 路径（空 = 未找到，导出时不加超链接）。</summary>
+            public string PartWholeMachineBomPath { get; }
 
             public TopLevelBomExportRow(
                 string displayName,
                 int quantity,
                 string paintColor = "",
-                string wholeMachineGroup = "")
+                string wholeMachineGroup = "",
+                string partWholeMachineBomPath = "")
             {
                 DisplayName = displayName ?? "";
                 Quantity = quantity;
                 PaintColor = paintColor ?? "";
                 WholeMachineGroup = wholeMachineGroup ?? "";
+                PartWholeMachineBomPath = partWholeMachineBomPath ?? "";
             }
         }
 
@@ -5403,7 +5549,8 @@ namespace tools
 
                 string path = comp.GetPathName()?.Trim() ?? string.Empty;
                 if (string.IsNullOrEmpty(path)
-                    || !path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+                    || !(path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)
+                         || path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)))
                 {
                     continue;
                 }
@@ -5619,6 +5766,47 @@ namespace tools
         private static bool IsPartBomAutoIncludeByMachiningOrPurchased(Component2 component)
         {
             // 机加件、外购件均不自动纳入喷漆 BOM
+            return false;
+        }
+
+        /// <summary>
+        /// 喷漆 BOM 名字兜底规则：装配体文件名（不含扩展名）包含下列任一关键字时，默认视为喷漆件。
+        /// 仅在「未被人工标注」（即喷漆件向量库中无记录）时生效；命中后不写回向量库，也不覆盖人工标注。
+        /// 当前关键字：装配中间杆、前后支撑。
+        /// </summary>
+        private static readonly string[] DefaultPaintedAssemblyNameKeywords =
+        {
+            "装配中间杆",
+            "前后支撑",
+        };
+
+        /// <summary>喷漆 BOM 名字兜底判定：仅对 .sldasm 装配体生效，按文件名子串匹配关键字。</summary>
+        private static bool IsDefaultPaintedAssemblyByNameRule(string partPath)
+        {
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                return false;
+            }
+
+            if (!partPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string? name = PaintedPartVectorStore.ExtractDocumentNameFromPath(partPath);
+            if (string.IsNullOrEmpty(name))
+            {
+                return false;
+            }
+
+            foreach (string keyword in DefaultPaintedAssemblyNameKeywords)
+            {
+                if (name.IndexOf(keyword, StringComparison.Ordinal) >= 0)
+                {
+                    return true;
+                }
+            }
+
             return false;
         }
 
@@ -5949,6 +6137,11 @@ namespace tools
                 isPainted = IsDefaultPaintPartBySheetMetal(component, includeStainlessSheetMetal)
                     || IsPartBomAutoIncludeByMachiningOrPurchased(component);
             }
+            if (!isPainted && isAsm)
+            {
+                // 名字兜底：装配体名含「装配中间杆」/「前后支撑」按喷漆件；不写回向量库，不覆盖人工标注。
+                isPainted = IsDefaultPaintedAssemblyByNameRule(partPath);
+            }
 
             if (isPainted)
             {
@@ -6005,7 +6198,9 @@ namespace tools
             List<string> rowOrder,
             Dictionary<string, int> qtyByKey,
             Dictionary<string, string> paintColorByKey,
-            string wholeMachineGroup)
+            string wholeMachineGroup,
+            Dictionary<string, string> partWholeMachineBomPathByKey,
+            string partWholeMachineBomPath = "")
         {
             string name = NormalizeComponentLeafNameForBomMatch(component.Name2);
             if (string.IsNullOrWhiteSpace(name))
@@ -6030,10 +6225,50 @@ namespace tools
                 {
                     paintColorByKey[key] = paintColor;
                 }
+
+                if (!string.IsNullOrWhiteSpace(partWholeMachineBomPath))
+                {
+                    partWholeMachineBomPathByKey[key] = partWholeMachineBomPath;
+                }
             }
 
             qtyByKey.TryGetValue(key, out int existingQty);
             qtyByKey[key] = existingQty + 1;
+        }
+
+        /// <summary>在 BomWorkflowDatabase 中按零件名查最近的导出 Excel（可能为空）。</summary>
+        private static string TryResolvePartWholeMachineBomFromDatabase(string partName)
+        {
+            if (string.IsNullOrWhiteSpace(partName))
+            {
+                return "";
+            }
+
+            try
+            {
+                BomWorkflowExportRecord? rec = new BomWorkflowDatabase().FindExportByPartName(partName);
+                if (rec == null)
+                {
+                    return "";
+                }
+
+                string path = (rec.ExcelPath ?? "").Trim();
+                if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                {
+                    Console.WriteLine(
+                        $"[零件整机] 数据库命中「{partName}」#{rec.Id}（{rec.AssemblyDisplayName}），但 Excel 不存在: {path}");
+                    return "";
+                }
+
+                Console.WriteLine(
+                    $"[零件整机] 数据库命中「{partName}」#{rec.Id} → {path}");
+                return path;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"查询零件整机的 BomWorkflowDatabase 失败({partName}): {ex.Message}");
+                return "";
+            }
         }
 
         /// <summary>
@@ -6042,6 +6277,7 @@ namespace tools
         /// </summary>
         private static List<TopLevelBomExportRow> BuildPartBomDescendantRowsFromTree(
             AssemblyDoc swAssembly,
+            SldWorks? swApp,
             string mainAssemblyFullPath,
             Dictionary<string, BomPartExportInfo> bomPartsForExport,
             HashSet<string> paintedNameSet,
@@ -6050,6 +6286,7 @@ namespace tools
             var rowOrder = new List<string>();
             var qtyByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var paintColorByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var partWholeMachineBomPathByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             wholeMachineGroupToAssemblyPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
             object[]? topComponents = swAssembly.GetComponents(true) as object[];
@@ -6061,12 +6298,14 @@ namespace tools
                     {
                         CollectPartBomDescendantsFromComponent(
                             topComp,
+                            swApp,
                             mainAssemblyFullPath,
                             bomPartsForExport,
                             paintedNameSet,
                             rowOrder,
                             qtyByKey,
                             paintColorByKey,
+                            partWholeMachineBomPathByKey,
                             currentWholeMachineGroup: null,
                             wholeMachineGroupToAssemblyPath);
                     }
@@ -6078,8 +6317,14 @@ namespace tools
             {
                 qtyByKey.TryGetValue(key, out int qty);
                 paintColorByKey.TryGetValue(key, out string? paintColor);
+                partWholeMachineBomPathByKey.TryGetValue(key, out string? partWholeMachineBomPath);
                 SplitPartBomAggregationKey(key, out string group, out string name);
-                result.Add(new TopLevelBomExportRow(name, qty, paintColor ?? "", group));
+                result.Add(new TopLevelBomExportRow(
+                    name,
+                    qty,
+                    paintColor ?? "",
+                    group,
+                    partWholeMachineBomPath ?? ""));
             }
 
             int wholeMachineGroupCount = wholeMachineGroupToAssemblyPath.Count;
@@ -6106,12 +6351,14 @@ namespace tools
 
         private static void CollectPartBomDescendantsFromComponent(
             Component2 component,
+            SldWorks? swApp,
             string mainAssemblyFullPath,
             Dictionary<string, BomPartExportInfo> bomPartsForExport,
             HashSet<string> paintedNameSet,
             List<string> rowOrder,
             Dictionary<string, int> qtyByKey,
             Dictionary<string, string> paintColorByKey,
+            Dictionary<string, string> partWholeMachineBomPathByKey,
             string? currentWholeMachineGroup,
             Dictionary<string, string> wholeMachineGroupToAssemblyPath)
         {
@@ -6153,6 +6400,28 @@ namespace tools
                 }
             }
 
+            string? partWholeMachineBomPath = null;
+            if (isPart)
+            {
+                bool isPartWholeMachine = IsWholeMachineAssemblyComponent(component);
+                if (!isPartWholeMachine)
+                {
+                    // 导出场景下零件可能为轻量未解析 → fallback: 按文件路径直接读 custom prop
+                    isPartWholeMachine = IsWholeMachineAssemblyByPath(swApp, partPath);
+                }
+
+                if (isPartWholeMachine)
+                {
+                    string partName = NormalizeComponentLeafNameForBomMatch(component.Name2);
+                    if (!string.IsNullOrWhiteSpace(partName))
+                    {
+                        groupForThisNode = partName;
+                        wholeMachineGroupToAssemblyPath[partName] = partPath;
+                        partWholeMachineBomPath = TryResolvePartWholeMachineBomFromDatabase(partName);
+                    }
+                }
+            }
+
             string groupForRows = groupForThisNode?.Trim() ?? string.Empty;
 
             if (isPart)
@@ -6164,7 +6433,9 @@ namespace tools
                     rowOrder,
                     qtyByKey,
                     paintColorByKey,
-                    groupForRows);
+                    groupForRows,
+                    partWholeMachineBomPathByKey,
+                    partWholeMachineBomPath ?? "");
                 return;
             }
 
@@ -6177,7 +6448,9 @@ namespace tools
                     rowOrder,
                     qtyByKey,
                     paintColorByKey,
-                    groupForRows);
+                    groupForRows,
+                    partWholeMachineBomPathByKey,
+                    partWholeMachineBomPath ?? "");
                 return;
             }
 
@@ -6194,12 +6467,14 @@ namespace tools
                 {
                     CollectPartBomDescendantsFromComponent(
                         childComp,
+                        swApp,
                         mainAssemblyFullPath,
                         bomPartsForExport,
                         paintedNameSet,
                         rowOrder,
                         qtyByKey,
                         paintColorByKey,
+                        partWholeMachineBomPathByKey,
                         groupForThisNode,
                         wholeMachineGroupToAssemblyPath);
                 }
@@ -6211,6 +6486,7 @@ namespace tools
         /// </summary>
         private static List<PaintUnitPartBomRow> BuildInnerPartBomRowsForSubAssembly(
             Component2 subAsmComp,
+            SldWorks? swApp,
             string mainAssemblyFullPath,
             HashSet<string> paintedNameSet,
             Dictionary<string, BomPartExportInfo> bomPartsForExport)
@@ -6224,6 +6500,7 @@ namespace tools
             var rowOrder = new List<string>();
             var qtyByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var paintColorByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var partWholeMachineBomPathByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var wholeMachineGroupToAssemblyPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
             TryResolveLightweightComponentForBomFilter(subAsmComp);
@@ -6242,12 +6519,14 @@ namespace tools
 
                 CollectPartBomDescendantsFromComponent(
                     childComp,
+                    swApp,
                     mainAssemblyFullPath,
                     bomPartsForExport,
                     paintedNameSet,
                     rowOrder,
                     qtyByKey,
                     paintColorByKey,
+                    partWholeMachineBomPathByKey,
                     currentWholeMachineGroup: null,
                     wholeMachineGroupToAssemblyPath);
             }
@@ -6280,6 +6559,7 @@ namespace tools
                 if (TryBuildPaintUnitPartBomRow(
                         unit,
                         unitComp,
+                        swApp,
                         paintedNameSet,
                         bomPartsForExport,
                         mainAssemblyFullPath,
@@ -6295,6 +6575,7 @@ namespace tools
         /// <summary>1063 专用：装配树递归收集零件 BOM 行（含未标注零件；喷漆/外购装配体不展开子件）。</summary>
         private static bool TryCollectPartBomDescendantRows(
             ModelDoc2 asmModel,
+            SldWorks? swApp,
             string fullPath,
             Dictionary<string, BomPartExportInfo> bomPartsForExport,
             out List<TopLevelBomExportRow> rows,
@@ -6312,6 +6593,7 @@ namespace tools
 
             rows = BuildPartBomDescendantRowsFromTree(
                 (AssemblyDoc)asmModel,
+                swApp,
                 fullPath,
                 bomPartsForExport,
                 paintedNameSet,
@@ -6584,6 +6866,8 @@ namespace tools
             public string PaintColor { get; }
             /// <summary>所属整机装配体显示名（空 = 未归属整机）。</summary>
             public string WholeMachineGroup { get; }
+            /// <summary>仅对“零件整机”行有效：数据库(bom_workflow.db)中同名导出记录的 Excel 路径（空 = 未找到，导出时不加超链接）。</summary>
+            public string PartWholeMachineBomPath { get; }
             /// <summary>子装配体磁盘路径（.sldasm）；可展开查看内部子件时为非空。</summary>
             public string PartPath { get; }
             /// <summary>子装配体 / 组合件内部子项（主表不展开，点链接或 UI 展开查看）。</summary>
@@ -6599,7 +6883,8 @@ namespace tools
                 string paintColor = "",
                 string wholeMachineGroup = "",
                 string partPath = "",
-                IReadOnlyList<PaintUnitPartBomRow>? children = null)
+                IReadOnlyList<PaintUnitPartBomRow>? children = null,
+                string partWholeMachineBomPath = "")
             {
                 PartName = partName ?? "";
                 Quantity = quantity;
@@ -6611,6 +6896,7 @@ namespace tools
                 WholeMachineGroup = wholeMachineGroup ?? "";
                 PartPath = partPath ?? "";
                 Children = children ?? Array.Empty<PaintUnitPartBomRow>();
+                PartWholeMachineBomPath = partWholeMachineBomPath ?? "";
             }
 
             public bool HasExpandableChildren => Children != null && Children.Count > 0;
@@ -6679,6 +6965,7 @@ namespace tools
         private static bool TryBuildPaintUnitPartBomRow(
             TopLevelBomExportRow unit,
             Component2 unitComp,
+            SldWorks? swApp,
             HashSet<string> paintedNameSet,
             Dictionary<string, BomPartExportInfo> bomPartsForExport,
             string mainAssemblyFullPath,
@@ -6709,6 +6996,7 @@ namespace tools
                 bool isPurchased = IsPurchasedAssemblyBomUnit(unitComp, asmPath);
                 List<PaintUnitPartBomRow> innerRows = BuildInnerPartBomRowsForSubAssembly(
                     unitComp,
+                    swApp,
                     mainAssemblyFullPath,
                     paintedNameSet,
                     bomPartsForExport);
@@ -6723,7 +7011,8 @@ namespace tools
                     paintColor,
                     unit.WholeMachineGroup,
                     asmPath,
-                    innerRows);
+                    innerRows,
+                    partWholeMachineBomPath: unit.PartWholeMachineBomPath);
                 return true;
             }
 
@@ -6757,12 +7046,14 @@ namespace tools
                 painted ? "喷漆" : "非喷漆",
                 categoryGroup,
                 paintColor,
-                unit.WholeMachineGroup);
+                unit.WholeMachineGroup,
+                partWholeMachineBomPath: unit.PartWholeMachineBomPath);
             return true;
         }
 
         private static List<PaintUnitPartBomRow> BuildPaintUnitPartBomRows(
             AssemblyDoc swAssembly,
+            SldWorks? swApp,
             string mainAssemblyFullPath,
             IReadOnlyList<TopLevelBomExportRow> paintUnits,
             Dictionary<string, BomPartExportInfo> bomPartsForExport,
@@ -6787,6 +7078,7 @@ namespace tools
                 if (!TryBuildPaintUnitPartBomRow(
                         unit,
                         unitComp,
+                        swApp,
                         paintedNameSet,
                         bomPartsForExport,
                         mainAssemblyFullPath,
@@ -6893,6 +7185,7 @@ namespace tools
 
             if (!TryCollectPartBomDescendantRows(
                     swModel,
+                    swApp,
                     fullPath,
                     bomPartsForExport,
                     out List<TopLevelBomExportRow> paintUnits,
@@ -6908,6 +7201,7 @@ namespace tools
             HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
             List<PaintUnitPartBomRow> partRows = BuildPaintUnitPartBomRows(
                 (AssemblyDoc)swModel,
+                swApp,
                 fullPath,
                 paintUnits,
                 bomPartsForExport,
@@ -6999,6 +7293,150 @@ namespace tools
             return bomExcelWriteOk ? 0 : -1;
         }
 
+        /// <summary>从源 xlsx 复制所有 sheet 到目标 workbook（NPOI 不提供原生跨 workbook 复制，故逐 cell 复制值与样式）。</summary>
+        private static bool TryCloneSheetsFromXlsx(
+            XSSFWorkbook targetWb,
+            string sourceXlsxPath,
+            string newSheetNamePrefix,
+            HashSet<string> usedSheetNames,
+            out List<string> clonedSheetNames,
+            out string? error)
+        {
+            clonedSheetNames = new List<string>();
+            error = null;
+
+            if (string.IsNullOrWhiteSpace(sourceXlsxPath) || !File.Exists(sourceXlsxPath))
+            {
+                error = $"源 BOM 文件不存在: {sourceXlsxPath}";
+                return false;
+            }
+
+            try
+            {
+                using var stream = new FileStream(sourceXlsxPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Read);
+                using var sourceWb = new XSSFWorkbook(stream);
+                int sheetCount = sourceWb.NumberOfSheets;
+                for (int i = 0; i < sheetCount; i++)
+                {
+                    NPOI.SS.UserModel.ISheet src = sourceWb.GetSheetAt(i);
+                    if (src == null)
+                    {
+                        continue;
+                    }
+
+                    string srcName = string.IsNullOrWhiteSpace(src.SheetName) ? $"Sheet{i}" : src.SheetName;
+                    string baseName = $"{newSheetNamePrefix}-{srcName}";
+                    string newName = MakeUniqueExcelSheetName(baseName, usedSheetNames);
+                    INpoiSheet dst = targetWb.CreateSheet(newName);
+                    clonedSheetNames.Add(newName);
+
+                    for (int c = 0; c < 32; c++)
+                    {
+                        try { dst.SetColumnWidth(c, src.GetColumnWidth(c)); }
+                        catch { }
+                    }
+
+                    int lastRow = src.LastRowNum;
+                    for (int r = 0; r <= lastRow; r++)
+                    {
+                        IRow? srcRow = src.GetRow(r);
+                        if (srcRow == null)
+                        {
+                            continue;
+                        }
+
+                        IRow dstRow = dst.CreateRow(r);
+                        try { dstRow.Height = srcRow.Height; } catch { }
+                        short lastCell = srcRow.LastCellNum;
+                        for (int c = 0; c < lastCell; c++)
+                        {
+                            ICell? srcCell = srcRow.GetCell(c);
+                            if (srcCell == null)
+                            {
+                                continue;
+                            }
+
+                            ICell dstCell = dstRow.CreateCell(c);
+                            CopyBomCellValue(srcCell, dstCell);
+                            if (srcCell.CellStyle != null)
+                            {
+                                try
+                                {
+                                    var newStyle = targetWb.CreateCellStyle();
+                                    newStyle.CloneStyleFrom(srcCell.CellStyle);
+                                    dstCell.CellStyle = newStyle;
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = $"克隆源 BOM 失败({sourceXlsxPath}): {ex.Message}";
+                return false;
+            }
+        }
+
+        private static void CopyBomCellValue(ICell src, ICell dst)
+        {
+            if (src == null || dst == null)
+            {
+                return;
+            }
+
+            try
+            {
+                switch (src.CellType)
+                {
+                    case CellType.Numeric:
+                        if (DateUtil.IsCellDateFormatted(src))
+                        {
+                            try
+                            {
+                                DateTime? dt = src.DateCellValue;
+                                if (dt.HasValue)
+                                {
+                                    dst.SetCellValue(dt.Value);
+                                }
+                                else
+                                {
+                                    dst.SetCellValue(src.NumericCellValue);
+                                }
+                            }
+                            catch { dst.SetCellValue(src.NumericCellValue); }
+                        }
+                        else
+                        {
+                            dst.SetCellValue(src.NumericCellValue);
+                        }
+                        break;
+                    case CellType.String:
+                        dst.SetCellValue(src.StringCellValue ?? "");
+                        break;
+                    case CellType.Boolean:
+                        dst.SetCellValue(src.BooleanCellValue);
+                        break;
+                    case CellType.Formula:
+                        try { dst.SetCellFormula(src.CellFormula); } catch { }
+                        break;
+                    case CellType.Error:
+                        try { dst.SetCellErrorValue(src.ErrorCellValue); } catch { }
+                        break;
+                    case CellType.Blank:
+                    default:
+                        break;
+                }
+            }
+            catch
+            {
+                // 单元格复制失败不阻塞整表
+            }
+        }
+
         private static bool TryWritePaintUnitPartBomExcel(
             SldWorks? swApp,
             string assemblyDisplayName,
@@ -7050,6 +7488,51 @@ namespace tools
 
                 string[] headers = { "零件号", "缩略图", "数量", "尺寸", "规格尺寸", "喷漆/非喷漆", "类别", "喷漆颜色" };
                 const int lastCol = 7;
+
+                // 预先克隆所有「零件整机」对应的源 BOM sheet 到主 workbook；
+                // 仅在创建目录 / 整机分段 sheet 之前建好,确保主 BOM 行超链接目标已存在。
+                var partWholeMachineSheetNameByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var preCloneUsedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "目录" };
+                var uniqueWholeMachinePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (PaintUnitPartBomSection section in sections)
+                {
+                    if (section?.Rows == null)
+                    {
+                        continue;
+                    }
+
+                    foreach (PaintUnitPartBomRow row in section.Rows)
+                    {
+                        string p = (row.PartWholeMachineBomPath ?? "").Trim();
+                        if (!string.IsNullOrEmpty(p))
+                        {
+                            uniqueWholeMachinePaths.Add(p);
+                        }
+                    }
+                }
+
+                if (uniqueWholeMachinePaths.Count > 0)
+                {
+                    int cloneIndex = 0;
+                    foreach (string srcPath in uniqueWholeMachinePaths)
+                    {
+                        cloneIndex++;
+                        string prefix = $"零件整机{cloneIndex}";
+                        if (TryCloneSheetsFromXlsx(wb, srcPath, prefix, preCloneUsedNames, out List<string> cloned, out string? cloneErr))
+                        {
+                            if (cloned.Count > 0)
+                            {
+                                partWholeMachineSheetNameByPath[srcPath] = cloned[0];
+                                Console.WriteLine($"[零件整机] 已合并源 BOM: {srcPath} → sheet「{cloned[0]}」");
+                            }
+                        }
+                        else
+                        {
+                            Console.WriteLine($"[零件整机] 合并源 BOM 失败（行将不连接）: {cloneErr}");
+                        }
+                    }
+                }
+
                 bool multipleSections = sections.Count > 1
                     || (sections.Count == 1
                         && !string.Equals(
@@ -7061,6 +7544,13 @@ namespace tools
                 {
                     var sectionSheets = new List<(PaintUnitPartBomSection Section, string SheetName)>();
                     var usedSheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "目录" };
+                    foreach (string preName in preCloneUsedNames)
+                    {
+                        if (!preName.Equals("目录", StringComparison.OrdinalIgnoreCase))
+                        {
+                            usedSheetNames.Add(preName);
+                        }
+                    }
 
                     foreach (PaintUnitPartBomSection section in sections)
                     {
@@ -7111,7 +7601,8 @@ namespace tools
                             writeBackToIndexLink: true,
                             indexSheetName: "目录",
                             hyperlinkStyle,
-                            usedSheetNames);
+                            usedSheetNames,
+                            partWholeMachineSheetNameByPath);
                     }
                 }
                 else
@@ -7119,6 +7610,13 @@ namespace tools
                     INpoiSheet sheet = wb.CreateSheet("零件BOM");
                     ApplyPaintUnitPartBomSheetColumnWidths(sheet);
                     var usedSheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "零件BOM" };
+                    foreach (string preName in preCloneUsedNames)
+                    {
+                        if (!preName.Equals("零件BOM", StringComparison.OrdinalIgnoreCase))
+                        {
+                            usedSheetNames.Add(preName);
+                        }
+                    }
 
                     int excelRow0 = 0;
                     IRow rootTitleRow = sheet.CreateRow(excelRow0);
@@ -7155,9 +7653,37 @@ namespace tools
                             writeBackToIndexLink: false,
                             indexSheetName: "目录",
                             hyperlinkStyle,
-                            usedSheetNames);
+                            usedSheetNames,
+                            partWholeMachineSheetNameByPath);
                     }
                 }
+
+                // 收尾：把「目录」sheet 调到第 0 位（预克隆的「零件整机N-…」、section sheet 创建顺序可能排在目录前面），
+                // 同时把活动 sheet 设为「目录」，让用户打开 Excel 直接看到目录而不是某个预克隆 sheet。
+                int totalSheets = wb.NumberOfSheets;
+                string firstSheetName = multipleSections ? "目录" : "零件BOM";
+                if (totalSheets > 1)
+                {
+                    try
+                    {
+                        if (multipleSections)
+                        {
+                            int idx = wb.GetSheetIndex("目录");
+                            if (idx > 0)
+                            {
+                                wb.SetSheetOrder("目录", 0);
+                            }
+                        }
+
+                        wb.SetActiveSheet(0);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[零件BOM] 调整 sheet 顺序/活动 sheet 失败：{ex.Message}");
+                    }
+                }
+
+                _ = firstSheetName; // 仅用于可读性,实际顺序由 multipleSections 分支决定
 
                 using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
                 {

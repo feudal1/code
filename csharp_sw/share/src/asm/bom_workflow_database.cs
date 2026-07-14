@@ -140,6 +140,33 @@ namespace tools
     {
         public static readonly string DefaultDbPath = @"E:\my_data\bom_workflow.db";
 
+        /// <summary>
+        /// 数据库路径配置覆盖（最高优先）。为空时退回到 <see cref="EnvironmentDbPathVariable"/> 环境变量，
+        /// 再退回到 <see cref="DefaultDbPath"/>。支持在插件代码或外部脚本中临时切换。
+        /// </summary>
+        public static string? OverrideDbPath { get; set; }
+
+        /// <summary>环境变量名：在不修改代码的情况下，可通过 set BOM_WORKFLOW_DB_PATH=... 切换数据库文件。</summary>
+        public const string EnvironmentDbPathVariable = "BOM_WORKFLOW_DB_PATH";
+
+        /// <summary>解析当前实际生效的数据库路径（Override &gt; 环境变量 &gt; 默认）。</summary>
+        public static string ResolveDbPath()
+        {
+            string? overridePath = OverrideDbPath;
+            if (!string.IsNullOrWhiteSpace(overridePath))
+            {
+                return overridePath.Trim();
+            }
+
+            string? envPath = Environment.GetEnvironmentVariable(EnvironmentDbPathVariable);
+            if (!string.IsNullOrWhiteSpace(envPath))
+            {
+                return envPath.Trim();
+            }
+
+            return DefaultDbPath;
+        }
+
         private static readonly string[] CategorySortOrder =
         {
             "钣金", "方管", "机加", "外购", "喷漆", "装配体", "组合件", "其他", "",
@@ -149,7 +176,7 @@ namespace tools
 
         public BomWorkflowDatabase(string? dbPath = null)
         {
-            string path = dbPath ?? DefaultDbPath;
+            string path = string.IsNullOrWhiteSpace(dbPath) ? ResolveDbPath() : dbPath.Trim();
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
             {
@@ -336,6 +363,51 @@ namespace tools
                     ? $"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 + {childRows} 子件 → {excel}"
                     : $"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 → {excel}");
             return exportId;
+        }
+
+        /// <summary>
+        /// 按零件/总装名查最近的导出记录。匹配优先级：
+        /// 1) <c>assembly_display_name</c> 完全匹配（COLLATE NOCASE）；
+        /// 2) <c>assembly_path</c> 等于 <c>&lt;name&gt;.sldprt</c>；
+        /// 3) <c>assembly_path</c> 等于 <c>&lt;name&gt;.sldasm</c>。
+        /// 返回最近一次（按 <c>exported_at DESC</c>）。
+        /// </summary>
+        public BomWorkflowExportRecord? FindExportByPartName(string partName)
+        {
+            if (string.IsNullOrWhiteSpace(partName))
+            {
+                return null;
+            }
+
+            string name = partName.Trim();
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            using var cmd = new SQLiteCommand(@"
+                SELECT id, assembly_path, export_type, excel_path, assembly_display_name, exported_at
+                FROM bom_exports
+                WHERE assembly_display_name = @name COLLATE NOCASE
+                   OR lower(assembly_path) = lower(@path_prt)
+                   OR lower(assembly_path) = lower(@path_asm)
+                ORDER BY exported_at DESC
+                LIMIT 1;", connection);
+            cmd.Parameters.AddWithValue("@name", name);
+            cmd.Parameters.AddWithValue("@path_prt", name + ".sldprt");
+            cmd.Parameters.AddWithValue("@path_asm", name + ".sldasm");
+            using var reader = cmd.ExecuteReader();
+            if (!reader.Read())
+            {
+                return null;
+            }
+
+            return new BomWorkflowExportRecord
+            {
+                Id = reader.GetInt64(0),
+                AssemblyPath = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                ExportType = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                ExcelPath = reader.IsDBNull(3) ? "" : reader.GetString(3),
+                AssemblyDisplayName = reader.IsDBNull(4) ? "" : reader.GetString(4),
+                ExportedAt = reader.IsDBNull(5) ? "" : reader.GetString(5),
+            };
         }
 
         public List<BomWorkflowItemRecord> QueryItemsByExportId(long exportId)

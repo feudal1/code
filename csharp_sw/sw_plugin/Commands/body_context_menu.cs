@@ -1630,7 +1630,7 @@ namespace SolidWorksAddinStudy
           return MarkPartCategoryWithValue("外购件");
       }
 
-      [SolidWorksAddinStudy.Command(2024, "标注为整机", "将当前选中的子装配体标注为整机（写入文档属性「装配体类型」；导出零件 BOM 时按整机分段）", "mark_whole_machine_assembly", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2024, "标注为整机", "将当前选中的零件/子装配体标注为整机（写入文档属性「装配体类型」；导出零件 BOM 时按整机分段）", "mark_whole_machine_assembly", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string MarkWholeMachineAssemblyFromContextMenu()
       {
           if (swApp == null)
@@ -1640,15 +1640,8 @@ namespace SolidWorksAddinStudy
 
           if (!TryResolvePaintTargetPathFromContextSelection(out string asmPath, out string err))
           {
-              swApp.SendMsgToUser(err ?? "请先选中一个子装配体");
-              return err ?? "未选中子装配体";
-          }
-
-          if (!asmPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
-          {
-              const string msg = "「标注为整机」仅适用于子装配体（.sldasm）";
-              swApp.SendMsgToUser(msg);
-              return msg;
+              swApp.SendMsgToUser(err ?? "请先选中一个对象");
+              return err ?? "未选中目标文档";
           }
 
           if (!asm2bom.TryMarkWholeMachineAssemblyByPath(swApp, asmPath, out string displayName))
@@ -1658,7 +1651,41 @@ namespace SolidWorksAddinStudy
               return fail;
           }
 
-          string result = $"已标注整机: {displayName}（装配体文档属性）";
+          string kind = asmPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase) ? "零件" : "装配体";
+          string result = $"已标注整机: {displayName}（{kind}文档属性）";
+          Debug.WriteLine(result);
+          swApp.SendMsgToUser(result);
+          return result;
+      }
+
+      public string clear_whole_machine_assembly()
+      {
+          return ClearWholeMachineAssemblyFromContextMenu();
+      }
+
+      [SolidWorksAddinStudy.Command(2025, "清除整机标注", "清除当前选中的零件/子装配体的「装配体类型」整机标注（文档属性）", "clear_whole_machine_assembly", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string ClearWholeMachineAssemblyFromContextMenu()
+      {
+          if (swApp == null)
+          {
+              return "SolidWorks 未初始化";
+          }
+
+          if (!TryResolvePaintTargetPathFromContextSelection(out string targetPath, out string err))
+          {
+              swApp.SendMsgToUser(err ?? "请先选中一个对象");
+              return err ?? "未选中目标文档";
+          }
+
+          if (!asm2bom.TryClearWholeMachineAssemblyMarkByPath(swApp, targetPath, out string displayName))
+          {
+              string fail = string.IsNullOrWhiteSpace(displayName) ? "清除整机标注失败" : displayName;
+              swApp.SendMsgToUser(fail);
+              return fail;
+          }
+
+          string kind = targetPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase) ? "零件" : "装配体";
+          string result = $"已清除整机标注: {displayName}（{kind}文档属性）";
           Debug.WriteLine(result);
           swApp.SendMsgToUser(result);
           return result;
@@ -2485,7 +2512,8 @@ namespace SolidWorksAddinStudy
                 ["mark_other_part"] = ("拓扑库", 1, 6),
                 ["mark_purchased_part"] = ("拓扑库", 1, 7),
                 ["mark_whole_machine_assembly"] = ("拓扑库", 1, 8),
-                ["mark_part_for_deletion"] = ("拓扑库", 1, 9),
+                ["clear_whole_machine_assembly"] = ("拓扑库", 1, 9),
+                ["mark_part_for_deletion"] = ("拓扑库", 1, 10),
 
                 ["mark_painted_part_menu"] = ("喷漆", 2, 0),
                 ["query_painted_part_menu"] = ("喷漆", 2, 1),

@@ -5972,7 +5972,11 @@ namespace SolidWorksAddinStudy
 
             TryPrepareAssemblyBeforeRegisteredCommand(request, commandName);
 
-            // new_drw_menu 命令：右键选中组件新建工程图，零件由命令内部从选中区解析（无需此处预处理）
+            // new_drw_menu 命令：确保零件处于非平板型配置，避免 benddim 每次都要切换配置
+            if (string.Equals(commandName, "new_drw_menu", StringComparison.OrdinalIgnoreCase))
+            {
+                EnsureTargetPartInDefaultNonFlatPatternConfig();
+            }
 
             if (request.UseAssemblyDwgOutput)
             {
@@ -6035,6 +6039,67 @@ namespace SolidWorksAddinStudy
                 app,
                 string.IsNullOrEmpty(asmHint) ? null : asmHint,
                 out _);
+        }
+
+        /// <summary>确保目标零件处于非平板型配置（避免 benddim 每次都要切换配置）。</summary>
+        private void EnsureTargetPartInDefaultNonFlatPatternConfig()
+        {
+            var app = GetSwApp();
+            if (app == null) return;
+
+            var activeModel = (ModelDoc2)app.ActiveDoc;
+            if (activeModel == null) return;
+
+            ModelDoc2 targetPart = null;
+
+            // 零件模式直接使用活动文档
+            if (activeModel.GetType() == (int)swDocumentTypes_e.swDocPART)
+            {
+                targetPart = activeModel;
+            }
+            // 装配体模式从选中组件解析
+            else if (activeModel.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                var selMgr = (SelectionMgr)activeModel.SelectionManager;
+                int n = selMgr.GetSelectedObjectCount2(-1);
+                if (n > 0)
+                {
+                    for (int i = 1; i <= n; i++)
+                    {
+                        var comp = (Component2)selMgr.GetSelectedObjectsComponent3(i, -1);
+                        if (comp != null)
+                        {
+                            targetPart = comp.GetModelDoc2() as ModelDoc2;
+                            if (targetPart != null) break;
+                        }
+                    }
+                }
+            }
+
+            if (targetPart == null) return;
+
+            string[] configNames = targetPart.GetConfigurationNames() as string[] ?? Array.Empty<string>();
+            string current = app.GetActiveConfigurationName(targetPart.GetPathName() ?? "") ?? "";
+
+            // 已是"默认"或非平板型配置，无需切换
+            if (!current.EndsWith("SM-FLAT-PATTERN", StringComparison.OrdinalIgnoreCase)) return;
+
+            // 找到第一个非平板型配置
+            foreach (var cfg in configNames)
+            {
+                if (!cfg.EndsWith("SM-FLAT-PATTERN", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.WriteLine($"[CommandBridgeServer] 零件「{targetPart.GetTitle()}」当前配置={current}，切换到={cfg}");
+                    try
+                    {
+                        targetPart.ShowConfiguration2(cfg);
+                        targetPart.EditRebuild3();
+                    }
+                    catch { }
+                    return;
+                }
+            }
+            Console.WriteLine($"[CommandBridgeServer] 零件「{targetPart.GetTitle()}」仅有平板型配置，跳过");
         }
 
         private bool IsAssemblyOnlyRegisteredCommand(string commandName)

@@ -139,6 +139,10 @@ namespace tools
 
 	private static bool SlotSketchCreateLineAddToDb;
 
+	// 方管插槽几何可视化弹窗开关：false=不弹窗(只写 JSON 文件), true=每次跑命令都弹窗
+	// 调试时改成 true,调完改回 false。需要重启 SolidWorks 才会重新读到这个字段。
+	private static bool _showSlotVisualizationPopup = false;
+
 	private static string LogFileHint => PathHint(Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData), "SolidWorksAddinStudy", "plugin_runtime_log.txt"));
 
 	private static double SlotCutThickMm(double thicknessMm)
@@ -1972,26 +1976,26 @@ namespace tools
 		// 后 2 条 = 上端注册（zMid 最大）
 		double topZ = (shortEdges[shortEdges.Count - 1].zMid + shortEdges[shortEdges.Count - 2].zMid) / 2.0;
 		double yConst = shortEdges[0].yFaceConst;
-		// X 范围 = 4 条 2mm 边的 X 范围（跨过 patch face 间隙）
-		double xMinAll = shortEdges.Min(e => e.xMin);
-		double xMaxAll = shortEdges.Max(e => e.xMax);
+		// X 范围 = 4 条 2mm 边的 X 范围（跨过 patch face 间隙），左右各加 1mm 边距
+		double xMinAll = shortEdges.Min(e => e.xMin) - 0.001;
+		double xMaxAll = shortEdges.Max(e => e.xMax) + 0.001;
 		Log($"Registration 矩形: X=[{xMinAll * 1000:F2}, {xMaxAll * 1000:F2}]mm W={(xMaxAll - xMinAll) * 1000:F2}mm " +
 			$"上端 Z={topZ * 1000:F2}mm 下端 Z={bottomZ * 1000:F2}mm Y={yConst * 1000:F2}mm");
-		// 顶注册矩形（Z 上端 ±1mm）
+		// 顶注册矩形（Z 上端 ±1mm，向内再扩 1mm：外沿贴 patch face 上沿不动，内沿多伸 1mm）
 		topCorners = new[]
 		{
-			new double[] { xMinAll, yConst, topZ - 0.001 },
-			new double[] { xMaxAll, yConst, topZ - 0.001 },
+			new double[] { xMinAll, yConst, topZ - 0.002 },
+			new double[] { xMaxAll, yConst, topZ - 0.002 },
 			new double[] { xMaxAll, yConst, topZ + 0.001 },
 			new double[] { xMinAll, yConst, topZ + 0.001 }
 		};
-		// 底注册矩形（Z 下端 ±1mm）
+		// 底注册矩形（Z 下端 ±1mm，向内再扩 1mm：外沿贴 patch face 下沿不动，内沿多伸 1mm）
 		bottomCorners = new[]
 		{
 			new double[] { xMinAll, yConst, bottomZ - 0.001 },
 			new double[] { xMaxAll, yConst, bottomZ - 0.001 },
-			new double[] { xMaxAll, yConst, bottomZ + 0.001 },
-			new double[] { xMinAll, yConst, bottomZ + 0.001 }
+			new double[] { xMaxAll, yConst, bottomZ + 0.002 },
+			new double[] { xMinAll, yConst, bottomZ + 0.002 }
 		};
 		return true;
 	}
@@ -2057,6 +2061,11 @@ namespace tools
 		string jsonPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "slot_visualization.json");
 		System.IO.File.WriteAllText(jsonPath, sb.ToString(), System.Text.Encoding.UTF8);
 		Log($"DumpSlotVisualization → {jsonPath}（patchA {patchASegs.Count} 边, patchB {patchBSegs.Count} 边, topReg {topSegs.Count} 边, botReg {bottomSegs.Count} 边）");
+		if (!_showSlotVisualizationPopup)
+		{
+			Log($"DumpSlotVisualization → 弹窗已禁用（_showSlotVisualizationPopup=false），如需打开请改源码后重编插件");
+			return;
+		}
 		// 弹窗：内联 HTML，写到临时文件，用默认浏览器打开
 		try
 		{
@@ -2167,10 +2176,11 @@ namespace tools
 		sb.AppendLine("    svg.appendChild(lt);");
 		sb.AppendLine("  });");
 		sb.AppendLine("}");
-		sb.AppendLine("drawSegs(DATA.patchFaceA,'#d62728','A');");
-		sb.AppendLine("drawSegs(DATA.patchFaceB,'#d62728','B');");
-		sb.AppendLine("drawSegs(DATA.slotRectA,'#1f77b4','a');");
-		sb.AppendLine("drawSegs(DATA.slotRectB,'#1f77b4','b');");
+		sb.AppendLine("function safeDraw(name,color,prefix){if(!DATA[name]){console.warn('skip:',name);return}drawSegs(DATA[name],color,prefix)}");
+		sb.AppendLine("safeDraw('patchFaceA','#d62728','A');");
+		sb.AppendLine("safeDraw('patchFaceB','#d62728','B');");
+		sb.AppendLine("safeDraw('topRegRect','#1f77b4','top');");
+		sb.AppendLine("safeDraw('botRegRect','#1f77b4','bot');");
 		// 轴标签
 		sb.AppendLine("var xl=el('text',{x:mm(minX+1),y:mm(maxZ-1.5),'text-anchor':'start','font-size':10,fill:'#888'});xl.textContent='+X (方管长向) →';svg.appendChild(xl);");
 		sb.AppendLine("var zl=el('text',{x:mm(maxX-1),y:mm(minZ+1.5),'text-anchor':'end','font-size':10,fill:'#888'});zl.textContent='↑ +Z (截面短边)';svg.appendChild(zl);");
