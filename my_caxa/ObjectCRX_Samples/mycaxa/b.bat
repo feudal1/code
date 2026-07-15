@@ -33,22 +33,24 @@ if not defined MSBUILD (
 )
 
 echo 使用 MSBuild: %MSBUILD%
-echo 正在编译 mycaxa (Debug ^| x64)...
-echo 提示: 在 my_caxa\BuildProfile.props 中切换 BuildProfile（见 configs 目录）
+echo 正在编译 mycaxa (Debug-VS2026 ^| x64, 工具集 v145)...
+echo 提示: 旧电脑仅装 v143 MFC 时，把下面的 CONFIG 改成 Debug-VS2022
 echo.
 
-"%MSBUILD%" "%PROJECT_DIR%mycaxa.vcxproj" /p:Configuration=Debug /p:Platform=x64 /t:Rebuild /v:minimal
+rem 编译配置：与 mycaxa.sln 中解决方案配置同名（Debug-VS2026 / Debug-VS2022 / Debug）
+set "CONFIG=Debug-VS2026"
+"%MSBUILD%" "%PROJECT_DIR%mycaxa.vcxproj" /p:Configuration=%CONFIG% /p:Platform=x64 /t:Rebuild /v:minimal
 
 if errorlevel 1 (
     echo.
     echo [失败] 若提示 MSB8041 / 找不到 afx*.h：
     echo   1. 运行 add_mfc.bat 安装与当前工具集匹配的 MFC（v145 或 v143）
-    echo   2. VS 2022 旧电脑：BuildProfile.props 改为 VS2022-CAXA2015，并安装 v143 MFC
+    echo   2. VS 2022 旧电脑：把脚本里 CONFIG 改为 Debug-VS2022，并安装 v143 MFC
     pause
     exit /b 1
 )
 
-set "OUTPUT=%PROJECT_DIR%x64\Debug\mycaxa.crx"
+set "OUTPUT=%PROJECT_DIR%x64\%CONFIG%\mycaxa.crx"
 if exist "%OUTPUT%" (
     echo.
     echo [成功] 已生成: %OUTPUT%
@@ -61,7 +63,7 @@ if exist "%OUTPUT%" (
     echo 若要用 F5 启动 CAXA：在 configs\*.props 中设置 CAXA_HOST，BuildProfile.props 选对配置。
 ) else (
     echo.
-    echo [警告] 编译完成但未找到输出文件，请检查 x64\Debug 目录。
+    echo [警告] 编译完成但未找到输出文件，请检查 x64\%CONFIG% 目录。
 )
 
 echo.
