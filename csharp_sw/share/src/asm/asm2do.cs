@@ -335,8 +335,8 @@ namespace tools
                                 skippedNonSheetMetal++;
                                 Console.WriteLine(
                                     skippedExpandErrorLive
-                                        ? $"[{processedCount}/{totalCount}] 跳过钣金件展开错误: {partName}（现场分类 {category}）"
-                                        : $"[{processedCount}/{totalCount}] 跳过非钣金件: {partName}（无 BOM 类别缓存，现场分类 {category}）");
+                                        ? $"[{processedCount}/{totalCount}] 跳过钣金件展开错误: {partName}（现场分类 {category}） 耗时 {partSw.ElapsedMilliseconds}ms"
+                                        : $"[{processedCount}/{totalCount}] 跳过非钣金件: {partName}（无 BOM 类别缓存，现场分类 {category}） 耗时 {partSw.ElapsedMilliseconds}ms");
                                 PartCloseTiming skipCloseTiming = ClosePartAfterProcessing(
                                     swApp,
                                     partDoc,
@@ -378,7 +378,7 @@ namespace tools
                             {
                                 skippedNonSheetMetal++;
                                 Console.WriteLine(
-                                    $"[{processedCount}/{totalCount}] 跳过非管件: {partName}（无 BOM 类别缓存，现场分类 {category}）");
+                                    $"[{processedCount}/{totalCount}] 跳过非管件: {partName}（无 BOM 类别缓存，现场分类 {category}） 耗时 {partSw.ElapsedMilliseconds}ms");
                                 PartCloseTiming skipCloseTiming = ClosePartAfterProcessing(
                                     swApp,
                                     partDoc,
@@ -468,7 +468,12 @@ namespace tools
                             totalMs: partSw.ElapsedMilliseconds,
                             exported: exportedCount,
                             note: FormatCloseNote(closeTiming, $"[{processedCount}/{totalCount}]"));
-                        Console.WriteLine($"进度: {processedCount}/{totalCount} ({(processedCount * 100.0 / totalCount):F1}%)");
+                        string closeLabel = closeTiming.UsedReload
+                            ? $"close(r={closeTiming.ReloadMs}ms+doc={closeTiming.CloseDocMs}ms)"
+                            : $"close={closeTiming.TotalMs}ms";
+                        Console.WriteLine(
+                            $"[{processedCount}/{totalCount}] {partName} 耗时 {partSw.ElapsedMilliseconds}ms (open={openSw.ElapsedMilliseconds}ms action={actionSw.ElapsedMilliseconds}ms {closeLabel}) exp={exportedCount} "
+                            + $"进度: {(processedCount * 100.0 / totalCount):F1}%");
                     }
                     else
                     {
@@ -517,6 +522,10 @@ namespace tools
                     Console.WriteLine($"{partName}: 引用 {refCount} 次，导出 {exportCount} 个文件");
                 }
                 Console.WriteLine($"\n总计：{docnameCount.Count} 个零件，共导出 {dwgExportCount.Values.Sum()} 个文件");
+                Console.WriteLine("---------- 批量耗时汇总 ----------");
+                Console.WriteLine($"  打开: {totalOpenMs}ms  分类检查: {totalCategoryMs}ms  Action: {totalActionMs}ms");
+                Console.WriteLine($"  关闭合计: {totalCloseMs}ms  (Reload={totalReloadMs}ms Activate={totalActivateMs}ms CloseDoc={totalCloseDocMs}ms)");
+                Console.WriteLine($"  批处理总耗时: {batchSw.ElapsedMilliseconds}ms");
                 Console.WriteLine("====================================\n");
 
                 List<string> resultList = new List<string>(docnameCount.Keys);

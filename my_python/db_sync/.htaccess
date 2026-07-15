@@ -1,0 +1,27 @@
+# InfinityFree .htaccess - 禁用 bot 保护以允许 API 访问
+# 放在 htdocs/ 目录下
+
+# 禁用 ModSecurity
+<IfModule mod_security.c>
+    SecRuleEngine Off
+</IfModule>
+
+<IfModule mod_security2.c>
+    SecRuleEngine Off
+</IfModule>
+
+# CORS 头
+<IfModule mod_headers.c>
+    Header set Access-Control-Allow-Origin "*"
+    Header set Access-Control-Allow-Methods "GET, POST, OPTIONS"
+    Header set Access-Control-Allow-Headers "Content-Type, X-Auth-Token"
+</IfModule>
+
+# PHP 设置
+<IfModule mod_php.c>
+    php_flag display_errors Off
+    php_value max_execution_time 300
+    php_value max_input_time 300
+    php_value post_max_size 64M
+    php_value upload_max_filesize 64M
+</IfModule>

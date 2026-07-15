@@ -15,6 +15,9 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="AutoDimension.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="CaxaCommandBridge.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

@@ -34,6 +34,7 @@ static const BridgeApiDef kApis[] = {
 	{ 1002, "cluster_obb", _T("线段聚类 OBB"), _T("线段聚类 OBB（同命令 ClusterObb）"), &CmdClusterObb, true },
 	{ 1003, "bridge_status", _T("桥状态"), _T("检查 HTTP 命令桥是否在监听"), &CmdBridgeStatus, false },
 	{ 1004, "open_dwg", _T("打开 DWG"), _T("在已运行的 CAXA 中打开指定图纸文件"), &CmdOpenDwg, false },
+	{ 1005, "auto_dim", _T("自动标注"), _T("对选中的直线标长度、对圆标直径及到图形左下角的距离（同命令 AutoDim）"), &CmdAutoDimension, true },
 };
 
 static const int kDefaultPort = 8791;
@@ -407,6 +408,8 @@ static const TCHAR* BridgeApiCrxCommandName(const BridgeApiDef* api)
 		return _T("CrossCenter");
 	if (_stricmp(api->action, "cluster_obb") == 0)
 		return _T("ClusterObb");
+	if (_stricmp(api->action, "auto_dim") == 0)
+		return _T("AutoDim");
 	return NULL;
 }
 
@@ -556,6 +559,10 @@ static const BridgeApiDef* FindApiByLegacyName(const std::wstring& name)
 		|| _wcsicmp(name.c_str(), _T("ClusterObb")) == 0
 		|| _wcsicmp(name.c_str(), _T("GClusterObb")) == 0)
 		return &kApis[1];
+	if (_wcsicmp(name.c_str(), _T("auto_dim")) == 0
+		|| _wcsicmp(name.c_str(), _T("AutoDim")) == 0
+		|| _wcsicmp(name.c_str(), _T("GAutoDim")) == 0)
+		return &kApis[4];
 	if (_wcsicmp(name.c_str(), _T("bridge_status")) == 0
 		|| _wcsicmp(name.c_str(), _T("BridgeStatus")) == 0
 		|| _wcsicmp(name.c_str(), _T("GBridgeStatus")) == 0)

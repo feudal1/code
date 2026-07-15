@@ -4045,9 +4045,16 @@ namespace tools
                 bool bomExcelWriteOk = true;
 
                 // 只在需要导出 Excel 时保存：从 TableAnnotation 读单元格用 NPOI 写 xlsx，不调用 BomTableAnnotation.SaveAsExcel。
-                // embedThumbnailsInExcel 为 true 时：写 Excel 时直接从库嵌入缩略图（不预先批量写 PNG、不 SaveBMP）。
+                // embedThumbnailsInExcel 为 true 时：导出前先补全缺失缩略图，写 Excel 时直接从库嵌入（不预先批量写 PNG、不 SaveBMP）。
                 if (exportExcel)
                 {
+                    // BOM 导出前确保零件数据库中已有缩略图（无则生成并入库）
+                    if (embedThumbnailsInExcel && !taskPaneCollectionMode)
+                    {
+                        Console.WriteLine("=== BOM：导出前检查并补全缺失的零件缩略图 ===");
+                        EnsureBomThumbnailsInDatabase(swApp, bomPartsForExport.Values, fullPath);
+                    }
+
                     string? thumbDirForExcel = taskPaneCollectionMode
                         ? null
                         : (embedThumbnailsInExcel
@@ -12831,6 +12838,84 @@ namespace tools
             failureReason = $"方管整机 sheet 写入重试 {maxAttempts} 次后仍失败(文件可能被其他进程长期占用)";
             Console.WriteLine(failureReason);
             return false;
+        }
+
+        /// <summary>
+        /// BOM 导出前确保所有零件都有缩略图存于统一缩略图库（<see cref="PartThumbnailStore"/>）。
+        /// 对每个零件先查库，若无图则调用 SaveBMP / GetPreviewBitmapFile 生成并入库。
+        /// 仅处理零件路径有效且存在于磁盘的项；跳过已存在缩略图的项（去重）。
+        /// </summary>
+        /// <returns>新生成的缩略图数量。</returns>
+        private static int EnsureBomThumbnailsInDatabase(
+            SldWorks swApp,
+            IEnumerable<BomPartExportInfo> bomParts,
+            string? assemblyPath)
+        {
+            if (swApp == null || bomParts == null)
+            {
+                return 0;
+            }
+
+            int generated = 0;
+            int alreadyHad = 0;
+            int skippedNoPath = 0;
+            int failed = 0;
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (BomPartExportInfo part in bomParts)
+            {
+                string partPath = part?.PartPath?.Trim() ?? "";
+                string partName = part?.PartName?.Trim() ?? "";
+
+                // 跳过无效路径或已处理过的路径（去重）
+                if (string.IsNullOrEmpty(partPath) || !File.Exists(partPath))
+                {
+                    if (string.IsNullOrEmpty(partPath))
+                    {
+                        skippedNoPath++;
+                    }
+                    continue;
+                }
+
+                if (!seenPaths.Add(partPath))
+                {
+                    continue;
+                }
+
+                // 先查统一缩略图库，已有则跳过
+                if (PartThumbnailStore.Shared.HasThumbnail(partName, partPath))
+                {
+                    alreadyHad++;
+                    continue;
+                }
+
+                // 尝试生成缩略图
+                try
+                {
+                    if (TryExportPartThumbnailPngBytes(swApp, partPath, out byte[]? pngBytes)
+                        && pngBytes != null
+                        && pngBytes.Length > 0)
+                    {
+                        PartThumbnailStore.Shared.UpsertThumbnail(partName, partPath, pngBytes, "bom_export");
+                        generated++;
+                    }
+                    else
+                    {
+                        failed++;
+                        Console.WriteLine($"[BOM缩略图] 生成失败: {partName} ({partPath})");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    Console.WriteLine($"[BOM缩略图] 生成异常: {partName} ({partPath}): {ex.Message}");
+                }
+            }
+
+            Console.WriteLine(
+                $"[BOM缩略图] 导出前补图：扫描 {seenPaths.Count} 个唯一零件，新生成 {generated}，已有 {alreadyHad}，无路径跳过 {skippedNoPath}，失败 {failed}");
+
+            return generated;
         }
     }
 }

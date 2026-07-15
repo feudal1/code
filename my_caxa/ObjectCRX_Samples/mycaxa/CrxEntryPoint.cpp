@@ -198,39 +198,29 @@ static bool IsDashedLinetype(CRxDbEntity* pEnt)
 	if (!pEnt)
 		return false;
 
-	CRxDbObjectId ltId = pEnt->linetypeObjectId();
+	CRxDbObjectId ltId = pEnt->linetypeId();
 	if (ltId.isNull())
 		return false;
 
-	CRxDbDatabase* db = crxdbHostApplicationServices()->workingDatabase();
-	if (!db)
-		return false;
-
-	CRxDbLinetypeTable* pLtTbl = nullptr;
-	if (db->getLinetypeTable(pLtTbl, CRxDb::kForRead) != CDraft::eOk)
-		return false;
-
 	CRxDbLinetypeTableRecord* pLtRec = nullptr;
-	if (pLtTbl->openAcDbObject(pLtRec, ltId, CRxDb::kForRead) != CDraft::eOk)
-	{
-		pLtTbl->close();
+	if (crxdbOpenObject(pLtRec, ltId, CRxDb::kForRead) != CDraft::eOk)
 		return false;
-	}
 
-	const TCHAR* ltName = pLtRec->getName();
+	CxCHAR* pName = nullptr;
 	bool isDashed = false;
-
-	for (int i = 0; kDashedLinetypeNames[i]; ++i)
+	if (pLtRec->getName(pName) == CDraft::eOk && pName)
 	{
-		if (_tcscmp(ltName, kDashedLinetypeNames[i]) == 0)
+		for (int i = 0; kDashedLinetypeNames[i]; ++i)
 		{
-			isDashed = true;
-			break;
+			if (_tcscmp(pName, kDashedLinetypeNames[i]) == 0)
+			{
+				isDashed = true;
+				break;
+			}
 		}
 	}
 
 	pLtRec->close();
-	pLtTbl->close();
 	return isDashed;
 }
 
@@ -393,8 +383,15 @@ public:
 			ACRX_CMD_MODAL | CRX_CMD_USEPICKSET,
 			&CmdDeleteDashed);
 
+		crxedRegCmds->addCommand(
+			_T("MyCaxaApp"),
+			_T("GAutoDim"),
+			_T("AutoDim"),
+			ACRX_CMD_MODAL | CRX_CMD_USEPICKSET,
+			&CmdAutoDimension);
+
 		crxutPrintf(
-			_T("\n[MyCaxa] 插件已加载。可用命令: CrossCenter, ClusterObb, EntityObb, BridgeStatus, DeleteDashed"));
+			_T("\n[MyCaxa] 插件已加载。可用命令: CrossCenter, ClusterObb, EntityObb, BridgeStatus, DeleteDashed, AutoDim"));
 		ScheduleCaxaCommandBridgeStart();
 
 		return retCode;

@@ -117,6 +117,8 @@ using SolidWorksAddinStudy.Services;
                         fixBendsMs: fixMs,
                         exportMs: dwgSw.ElapsedMilliseconds,
                         exported: exported);
+                    Console.WriteLine(
+                        $"[批量导出] {partTitle} K检查={kSw.ElapsedMilliseconds}ms DWG导出={dwgSw.ElapsedMilliseconds}ms 已导出{exported}个");
                     return exported;
                 },
                 sheetMetalPartsOnly: true,
@@ -2182,7 +2184,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1013, "导出STEP（全部零件）", "将装配体中的全部零件批量导出为 STEP 并复制到剪贴板（可在资源管理器中粘贴）", "export_step_all_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1013, "导出STEP（全部零件）", "将装配体中的全部零件批量导出为 STEP", "export_step_all_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmBatchStep()
     {
         try
@@ -2211,7 +2213,6 @@ using SolidWorksAddinStudy.Services;
                 return one2step.run(model, null, asmParentDir, app);
             });
 
-            NotifyStepExportedToClipboard();
             Debug.WriteLine("装配体零件 STEP 导出完成");
         }
         catch (OperationCanceledException)
@@ -2225,7 +2226,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "各管件导出单个 STEP 并复制到剪贴板，并生成 #BatchImportNestPart 导入 BOM（数量在 Excel C 列）", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "各管件导出单个 STEP，并生成 #BatchImportNestPart 导入 BOM（数量在 Excel C 列）", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmSquareTubeStep()
     {
        
@@ -2259,7 +2260,6 @@ using SolidWorksAddinStudy.Services;
                 Debug.WriteLine($"管件导入 BOM 未生成：{outcome.ImportBomError}");
             }
 
-            NotifyStepExportedToClipboard();
             Debug.WriteLine("方管件 STEP 导出完成");
         }
         catch (OperationCanceledException)
@@ -2328,7 +2328,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1052, "导出STEP（所选SLDPRT）", "选择多个 .sldprt 批量导出 STEP 到各零件目录下「{文件夹名}step」并复制到剪贴板", "export_step_selected_sldprt", 0, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1052, "导出STEP（所选SLDPRT）", "选择多个 .sldprt 批量导出 STEP 到各零件目录下「{文件夹名}step」", "export_step_selected_sldprt", 0, ShowOutputWindow = true)]
     private void ExportSelectedSldprtBatchStep()
     {
         try
@@ -2425,7 +2425,9 @@ using SolidWorksAddinStudy.Services;
 
             if (exported > 0)
             {
-                NotifyStepExportedToClipboard($"STEP 导出完成：成功 {exported} 个，失败 {failed} 个");
+                string msg = $"STEP 导出完成：成功 {exported} 个，失败 {failed} 个。";
+                swApp.SendMsgToUser(msg);
+                Debug.WriteLine(msg);
             }
             else
             {

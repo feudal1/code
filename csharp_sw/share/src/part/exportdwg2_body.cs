@@ -490,6 +490,10 @@ namespace tools
         /// </param>
         static public int run(ModelDoc2 swModel, string? rootFolderName = null, string? outputBaseDirectoryOverride = null)
         {
+            var totalSw = Stopwatch.StartNew();
+            var prepSw = new Stopwatch();
+            var exportLoopSw = new Stopwatch();
+            var cleanupSw = new Stopwatch();
             bool shouldFoldFlatPatternsAfterExport = false;
             int prepChanged = 0;
             try
@@ -572,12 +576,15 @@ namespace tools
                     return 0;
                 }
 
+                prepSw.Start();
                 prepChanged += clear_thread_hole_near_countersink.Run(swModel, partname, "exportdwg2_body");
                 prepChanged += compress_chamfer_features.Run(swModel, partname, "exportdwg2_body");
                 prepChanged += flat_pattern_export_sketch_filter.Run(swModel, partname, "exportdwg2_body");
                 shouldFoldFlatPatternsAfterExport = true;
+                prepSw.Stop();
 
                 // 每导出一个实体后模型会重建；勿复用首次 GetBodies2 的 Body2 引用，否则易出现 RPC_E_DISCONNECTED。
+                exportLoopSw.Start();
                 int bodyCount = bodysInitial.Length;
                 for (int bi = 0; bi < bodyCount; bi++)
                 {
@@ -590,13 +597,20 @@ namespace tools
                             break;
                         }
 
+                        var bodySw = Stopwatch.StartNew();
                         exportfeature(bi, swModel);
+                        bodySw.Stop();
+                        if (bodySw.ElapsedMilliseconds > 200)
+                        {
+                            Console.WriteLine($"  [{bi+1}/{bodyCount}] 实体导出耗时 {bodySw.ElapsedMilliseconds}ms");
+                        }
                     }
                     catch (Exception exBody)
                     {
                         Console.WriteLine($"exportdwg2_body: 第 {bi + 1}/{bodyCount} 个实体导出异常: {exBody.Message}");
                     }
                 }
+                exportLoopSw.Stop();
 
                 if (successcount == 0)
                 {
@@ -624,15 +638,24 @@ namespace tools
             }
             finally
             {
+                cleanupSw.Start();
                 if (shouldFoldFlatPatternsAfterExport)
                 {
                     SuppressAllFlatPatternFeatures(swModel, partname);
                 }
+                cleanupSw.Stop();
             }
 
             if (prepChanged > 0)
             {
                 TrySavePartAfterExportPrep(swModel, partname);
+            }
+
+            totalSw.Stop();
+            if (exportLoopSw.ElapsedMilliseconds > 0)
+            {
+                Console.WriteLine(
+                    $"exportdwg2_body: 「{partname}」耗时 prep={prepSw.ElapsedMilliseconds}ms loop={exportLoopSw.ElapsedMilliseconds}ms cleanup={cleanupSw.ElapsedMilliseconds}ms total={totalSw.ElapsedMilliseconds}ms");
             }
 
             return successcount;

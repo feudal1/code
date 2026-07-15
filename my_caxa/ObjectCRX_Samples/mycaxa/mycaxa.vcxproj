@@ -251,6 +251,7 @@
     </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="AutoDimension.cpp" />
     <ClCompile Include="CaxaCommandBridge.cpp" />
     <ClCompile Include="CrxEntryPoint.cpp" />
     <ClCompile Include="LineClusterObb.cpp" />

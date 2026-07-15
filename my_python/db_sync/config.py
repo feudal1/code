@@ -1,0 +1,108 @@
+"""
+数据库同步配置
+将所有 SQLite 数据库同步到 InfinityFree MySQL，通过 PHP API 代理（每日 17:30）。
+"""
+
+# ============================================================
+# InfinityFree PHP API 代理
+# ============================================================
+# 替换为你的 InfinityFree 网站域名
+API_BASE_URL = "https://rjbbom.ifree.page/api_db_proxy.php"
+API_AUTH_TOKEN = "sw_sync_2026_8f3a"
+
+# ============================================================
+# 本地 SQLite 数据库列表
+# ============================================================
+LOCAL_DATA_DIR = r"E:\my_data"
+
+DATABASES = [
+    {
+        "name": "bom_workflow",
+        "file": "bom_workflow.db",
+        "tables": [
+            "bom_exports",
+            "bom_export_items",
+            "bom_export_item_children",
+            "bom_export_item_status_log",
+        ],
+    },
+    {
+        "name": "part_drawing_dimensions",
+        "file": "part_drawing_dimensions.db",
+        "tables": [
+            "part_drawing_dimensions",
+        ],
+    },
+    {
+        "name": "painted_parts_vector",
+        "file": "painted_parts_vector.db",
+        "tables": [
+            "painted_parts",
+        ],
+    },
+    {
+        "name": "part_dimension_changes",
+        "file": "part_dimension_changes.db",
+        "tables": [
+            "dimension_change_records",
+        ],
+    },
+    {
+        "name": "ai_equation_links",
+        "file": "ai_equation_links.db",
+        "tables": [
+            "ai_equation_links",
+        ],
+    },
+    {
+        "name": "part_thumbnails",
+        "file": "part_thumbnails.db",
+        "tables": [
+            "part_thumbnails",
+        ],
+    },
+    {
+        "name": "part_assembly_membership",
+        "file": "part_assembly_membership.db",
+        "tables": [
+            "part_assembly_members",
+            "assembly_registry",
+        ],
+    },
+    {
+        "name": "part_modifications",
+        "file": "part_modifications.db",
+        "tables": [
+            "part_modifications",
+        ],
+    },
+    {
+        "name": "assembly_refresh_records",
+        "file": "assembly_refresh_records.db",
+        "tables": [
+            "assembly_refresh_records",
+        ],
+    },
+    {
+        "name": "topology_labels",
+        "file": "topology_labels.db",
+        "tables": [
+            "parts",
+            "bodies",
+            "faces",
+            "wl_results",
+            "face_wl_results",
+            "user_labels",
+            "face_user_labels",
+            "assemblies",
+            "assembly_parts",
+            "assembly_wl_faces",
+        ],
+    },
+]
+
+# ============================================================
+# 日志
+# ============================================================
+LOG_DIR = r"E:\my_data\db_sync_logs"
+LOG_RETENTION_DAYS = 30

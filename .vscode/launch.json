@@ -93,6 +93,18 @@
             }
         },
         {
+            "name": "渲染: 方管插槽可视化",
+            "type": "node-terminal",
+            "request": "launch",
+            "purpose": ["run"],
+            "command": "${workspaceFolder}/my_python/.venv/Scripts/python.exe \"${workspaceFolder}/render_slot_viz.py\"",
+            "cwd": "${workspaceFolder}",
+            "presentation": {
+                "group": "脚本",
+                "order": 5
+            }
+        },
+        {
             "name": "Git: commit a & push",
             "type": "node-terminal",
             "request": "launch",

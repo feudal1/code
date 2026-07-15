@@ -177,6 +177,8 @@ namespace SolidWorksAddinStudy
 
             // 工具栏仍由 TS/Electron 经 HTTP 桥调用；实体右键菜单在 SW 图形区注册（AddMenuPopupItem3，@ 子菜单折叠）。
             PopupMenuInitialize();
+            // 方管 BOM 等命令注册到 SolidWorks 顶部菜单栏（AddMenuItem2）。
+            TopMenuInitialize();
             ShowWelcomeImage();
             
             // 热重载后 SW 主线程上的 Current 可能仍指向已 Dispose 的旧宿主窗体，Send 会报「目标线程不再存在」。
@@ -358,6 +360,7 @@ namespace SolidWorksAddinStudy
 
             StopCommandBridgeServer();
             PopupMenuCleanup();
+            TopMenuCleanup();
 
             CleanupPluginControlHost();
             EscCancelKeyboardHook.Uninstall();

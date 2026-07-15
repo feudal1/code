@@ -2,6 +2,7 @@ namespace tools;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 public class one2step
 {
@@ -203,6 +204,7 @@ public class one2step
 
     static public int run(ModelDoc2 swModel, string? rootFolderName = null, string? squareTubeAssemblyParentDirectory = null, SldWorks? swApp = null)
     {
+        var stepSw = Stopwatch.StartNew();
         string fullPath = swModel.GetPathName();
         
         if (string.IsNullOrEmpty(fullPath))
@@ -225,11 +227,16 @@ public class one2step
         }
 
         string partname = Path.GetFileNameWithoutExtension(fullPath);
+        var clearSw = Stopwatch.StartNew();
         clear_thread_hole_near_countersink.Run(swModel, partname, "one2step");
+        clearSw.Stop();
 
+        var saveSw = Stopwatch.StartNew();
         int result = SaveStepFile(swModel, outputPath, swApp);
+        saveSw.Stop();
 
-        Console.WriteLine($"{result}，已导出 STEP AP214 文件到：{outputPath}");
+        stepSw.Stop();
+        Console.WriteLine($"{result}，已导出 STEP AP214 文件到：{outputPath} (clear={clearSw.ElapsedMilliseconds}ms save={saveSw.ElapsedMilliseconds}ms total={stepSw.ElapsedMilliseconds}ms)");
         return 1;
     }
 

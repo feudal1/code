@@ -1706,7 +1706,7 @@ namespace SolidWorksAddinStudy
           return MarkPartCategoryWithValue("机加件");
       }
 
-      [SolidWorksAddinStudy.Command(2021, "方管插槽", "选中两个方管实体：求结合面，投影插入管端面外轮廓并按壁厚切除", "create_square_tube_slot", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2021, "方管插槽", "选中两个方管实体：求结合面，投影插入管端面外轮廓并按壁厚切除", "create_square_tube_slot", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string CreateSquareTubeSlotFromContextMenu()
       {
           if (swApp == null)
