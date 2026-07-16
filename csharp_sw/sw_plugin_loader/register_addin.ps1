@@ -38,7 +38,7 @@ if ($env:SW_ADDIN_REG_ELEVATED -ne '1' -and -not (Test-HklmWritable)) {
 }
 
 try {
-    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $scriptDir = $PSScriptRoot
     $dllPath = Join-Path $scriptDir 'sw_plugin_loader.dll'
 
     Write-Host '===================================' -ForegroundColor Cyan

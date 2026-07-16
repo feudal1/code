@@ -1,4 +1,4 @@
-# build_distribution.ps1 - 构建分发包
+﻿# build_distribution.ps1 - 构建分发包
 # 用于生成可分发的工作项目助手安装包
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -21,9 +21,9 @@ function Write-Error { Write-ColorOutput Red @args }
 function Write-Warning { Write-ColorOutput Yellow @args }
 function Write-Info { Write-ColorOutput Cyan @args }
 
-# 获取脚本所在目录
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$rootPath = Split-Path -Parent $scriptDir
+# 获取脚本所在目录（脚本放在项目根目录）
+$scriptDir = $PSScriptRoot
+$rootPath = $scriptDir
 
 # 输出目录
 $distDir = Join-Path $rootPath "distribution"
@@ -186,18 +186,23 @@ Write-Info "========================================"
 
 if ($swBuildSuccess -and $swLoaderBuildSuccess) {
     $swDestDir = Join-Path $packageDir "sw_plugin"
+    $swCoreDestDir = Join-Path $swDestDir "core"
     New-Item -ItemType Directory -Path $swDestDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $swCoreDestDir -Force | Out-Null
     
-    # 复制SW插件DLL和依赖
+    # 复制SW核心业务插件DLL和依赖到 core 子目录
     $swCoreDir = Join-Path $swOutputDir "core"
     if (Test-Path $swCoreDir) {
-        Copy-DistributionFiles -SourceDir $swCoreDir -DestDir $swDestDir -IncludePatterns @("*.dll", "*.json", "*.config", "*.ps1", "*.png", "*.DRWDOT", "*.prtdot", "*.asmdot", "*.slddrt", "*.sldbomtbt") -ExcludePatterns @("*.pdb", "refint", "ref")
+        Copy-DistributionFiles -SourceDir $swCoreDir -DestDir $swCoreDestDir -IncludePatterns @("*.dll", "*.json", "*.config", "*.ps1", "*.png", "*.DRWDOT", "*.prtdot", "*.asmdot", "*.slddrt", "*.sldbomtbt") -ExcludePatterns @("*.pdb", "refint", "ref")
+    } else {
+        # 如果没有 core 子目录，直接从输出目录复制到 core
+        Copy-DistributionFiles -SourceDir $swOutputDir -DestDir $swCoreDestDir -IncludePatterns @("*.dll", "*.json", "*.config", "*.ps1", "*.png", "*.DRWDOT", "*.prtdot", "*.asmdot", "*.slddrt", "*.sldbomtbt") -ExcludePatterns @("*.pdb", "refint", "ref")
     }
     
-    # 复制SW插件加载器
+    # 复制SW插件加载器到 sw_plugin 根目录
     Copy-DistributionFiles -SourceDir $swLoaderOutputDir -DestDir $swDestDir -IncludePatterns @("*.dll", "*.ps1") -ExcludePatterns @("*.pdb", "refint", "ref")
     
-    # 复制SW注册脚本
+    # 复制SW注册脚本到 sw_plugin 根目录
     Copy-Item (Join-Path $rootPath "csharp_sw\sw_plugin_loader\register_addin.ps1") -Destination (Join-Path $swDestDir "register_addin.ps1") -Force
     Copy-Item (Join-Path $rootPath "csharp_sw\sw_plugin_loader\unregister_addin.ps1") -Destination (Join-Path $swDestDir "unregister_addin.ps1") -Force
     
@@ -254,7 +259,7 @@ function Request-Admin {
 
 # 注册CAD插件
 function Register-CADPlugin {
-    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $scriptDir = $PSScriptRoot
     $cadDir = Join-Path $scriptDir "cad_plugin"
     $registerScript = Join-Path $cadDir "register.ps1"
     
@@ -271,7 +276,7 @@ function Register-CADPlugin {
 
 # 注册SW插件
 function Register-SWPlugin {
-    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $scriptDir = $PSScriptRoot
     $swDir = Join-Path $scriptDir "sw_plugin"
     $registerScript = Join-Path $swDir "register_addin.ps1"
     
@@ -310,7 +315,7 @@ function Create-DesktopShortcut {
 
 # 创建快捷方式
 function Create-Shortcuts {
-    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $scriptDir = $PSScriptRoot
     
     # CAD快捷方式
     $cadDllPath = Join-Path $scriptDir "cad_plugin\cad_plugin.dll"
@@ -345,7 +350,7 @@ function Main {
     
     Request-Admin
     
-    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $scriptDir = $PSScriptRoot
     Write-Info "安装目录: $scriptDir"
     Write-Info ""
     
@@ -435,7 +440,7 @@ function Request-Admin {
 }
 
 function Unregister-CADPlugin {
-    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $scriptDir = $PSScriptRoot
     $cadDir = Join-Path $scriptDir "cad_plugin"
     $unregisterScript = Join-Path $cadDir "unregister.ps1"
     
@@ -448,7 +453,7 @@ function Unregister-CADPlugin {
 }
 
 function Unregister-SWPlugin {
-    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $scriptDir = $PSScriptRoot
     $swDir = Join-Path $scriptDir "sw_plugin"
     $unregisterScript = Join-Path $swDir "unregister_addin.ps1"
     
@@ -568,23 +573,20 @@ $zipPath = Join-Path $distDir "$packageName.zip"
 
 Write-Info "正在创建压缩包: $zipPath"
 
+# 如果ZIP文件已存在，先删除它
+if (Test-Path $zipPath) {
+    Remove-Item $zipPath -Force
+}
+
 try {
-    # 使用PowerShell的ComObject创建ZIP
-    $shell = New-Object -ComObject Shell.Application
-    $zipFile = $shell.NameSpace((Split-Path $zipPath -Parent)).ParseName((Split-Path $zipPath -Leaf))
-    
-    # 如果ZIP文件已存在，删除它
-    if (Test-Path $zipPath) {
-        Remove-Item $zipPath -Force
-    }
-    
     # 创建空的ZIP文件
     Set-Content $zipPath ("PK" + [char]5 + [char]6 + ("$([char]0)" * 18))
     
     # 等待文件创建
     Start-Sleep -Milliseconds 500
     
-    # 打开ZIP文件
+    # 使用PowerShell的ComObject创建ZIP
+    $shell = New-Object -ComObject Shell.Application
     $zipFolder = $shell.NameSpace($zipPath)
     
     # 复制文件到ZIP
@@ -612,6 +614,11 @@ try {
     Write-Error "使用ComObject打包失败，尝试使用.NET压缩..."
     
     try {
+        # 确保旧的ZIP文件不存在
+        if (Test-Path $zipPath) {
+            Remove-Item $zipPath -Force
+        }
+        
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [System.IO.Compression.ZipFile]::CreateFromDirectory($packageDir, $zipPath)
         Write-Success "压缩包创建完成: $zipPath"

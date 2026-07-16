@@ -380,36 +380,59 @@ using SolidWorksAddinStudy.Services;
     private static string? ResolveDrawingDwgOutputRootDirectoryOverride(ModelDoc2 drawingModel, out bool noScopedAssembly)
     {
         noScopedAssembly = false;
+        string drawingPath = drawingModel?.GetPathName()?.Trim() ?? string.Empty;
+        Debug.WriteLine($"ResolveDrawingDwgOutputRoot: drawingPath={drawingPath}");
+        Console.WriteLine($"[DWG输出根] 工程图: {drawingPath}");
+
         if (PartDrawingExportOutputScope.UseAssemblyOutputRoot)
         {
+            Debug.WriteLine("ResolveDrawingDwgOutputRoot: 尝试作用域装配体目录");
             string? assemblyOutputDir = TryGetAssemblyFolderPath(drawingModel);
             if (!string.IsNullOrEmpty(assemblyOutputDir))
             {
+                Debug.WriteLine($"ResolveDrawingDwgOutputRoot: 使用作用域装配体目录 {assemblyOutputDir}");
+                Console.WriteLine($"[DWG输出根] 使用作用域装配体目录: {assemblyOutputDir}");
                 return assemblyOutputDir;
             }
 
             noScopedAssembly = true;
+            Debug.WriteLine("ResolveDrawingDwgOutputRoot: 作用域装配体目录未解析到");
+            Console.WriteLine("[DWG输出根] 作用域装配体目录未解析到");
         }
 
         if (PartAssemblyMembershipResolver.TryResolveAssemblyDirectoryForDrawing(drawingModel, out string? membershipAssemblyDir)
             && !string.IsNullOrEmpty(membershipAssemblyDir))
         {
+            Debug.WriteLine($"ResolveDrawingDwgOutputRoot: 使用所属装配体目录 {membershipAssemblyDir}");
+            Console.WriteLine($"[DWG输出根] 使用所属装配体目录: {membershipAssemblyDir}");
             return membershipAssemblyDir;
         }
 
         if (drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refDoc))
         {
             string rp = refDoc.GetPathName()?.Trim() ?? string.Empty;
+            int refType = refDoc.GetType();
+            Debug.WriteLine($"ResolveDrawingDwgOutputRoot: 引用模型 path={rp}, type={refType}");
+            Console.WriteLine($"[DWG输出根] 引用模型: {rp} (类型={refType})");
             if (!string.IsNullOrEmpty(rp) && File.Exists(rp))
             {
                 string? rd = Path.GetDirectoryName(rp);
                 if (!string.IsNullOrEmpty(rd))
                 {
+                    Debug.WriteLine($"ResolveDrawingDwgOutputRoot: 使用引用模型目录 {rd}");
+                    Console.WriteLine($"[DWG输出根] 使用引用模型目录: {rd}");
                     return rd;
                 }
             }
         }
+        else
+        {
+            Debug.WriteLine("ResolveDrawingDwgOutputRoot: 未解析到引用模型");
+            Console.WriteLine("[DWG输出根] 未解析到引用模型");
+        }
 
+        Debug.WriteLine("ResolveDrawingDwgOutputRoot: 无可用输出根覆盖，使用工程图所在目录");
+        Console.WriteLine("[DWG输出根] 无可用输出根覆盖，使用工程图所在目录");
         return null;
     }
 
@@ -3013,21 +3036,35 @@ using SolidWorksAddinStudy.Services;
             if (filePath.ToLower().EndsWith(".slddrw"))
             {
                 Console.WriteLine($"检测到DRW文件: {filePath}");
+                Debug.WriteLine($"copyfile: 检测到DRW文件 {filePath}");
                 try
                 {
                     Console.WriteLine($"正在导出DWG...");
                     string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out _);
+                    Debug.WriteLine($"copyfile: dwgRootOverride={dwgRootOverride ?? "(null)"}");
+                    Console.WriteLine($"[copyfile] DWG输出根覆盖: {dwgRootOverride ?? "(无)"}");
                     string exportedDwgPath = drw2dwg.run(swModel, swApp, dwgRootOverride);
-                    // 仅复制主工程图 DWG（钣金\工程图）；不含 drw2dwg 为含焊接工艺零件额外写入的「焊接」目录副本
+                    Debug.WriteLine($"copyfile: drw2dwg.run 返回 {exportedDwgPath}");
+                    Console.WriteLine($"[copyfile] drw2dwg.run 返回: {exportedDwgPath}");
+                    // 仅复制主工程图 DWG（钣金\工程图）；不含 drw2dwg 为含焊接工艺零件额外写入的「钣金\焊接」目录副本
                     IReadOnlyList<string> dwgPathsToCopy = Array.Empty<string>();
                     if (drw2dwg.TryFindAllExistingDwgFiles(swModel, out IReadOnlyList<string> primaryPaths, dwgRootOverride)
                         && primaryPaths.Count > 0)
                     {
                         dwgPathsToCopy = primaryPaths;
+                        Debug.WriteLine($"copyfile: TryFindAllExistingDwgFiles 找到 {primaryPaths.Count} 个 DWG: {string.Join(";", primaryPaths)}");
+                        Console.WriteLine($"[copyfile] 找到已存在 DWG {primaryPaths.Count} 个: {string.Join(";", primaryPaths)}");
                     }
                     else if (!string.IsNullOrWhiteSpace(exportedDwgPath))
                     {
                         dwgPathsToCopy = new[] { exportedDwgPath };
+                        Debug.WriteLine($"copyfile: 使用 drw2dwg.run 返回值 {exportedDwgPath}");
+                        Console.WriteLine($"[copyfile] 使用导出返回值: {exportedDwgPath}");
+                    }
+                    else
+                    {
+                        Debug.WriteLine("copyfile: 未找到已存在 DWG，且 drw2dwg.run 返回空");
+                        Console.WriteLine("[copyfile] 未找到已存在 DWG，且 drw2dwg.run 返回空");
                     }
 
                     if (dwgPathsToCopy.Count > 0)
@@ -4162,6 +4199,7 @@ using SolidWorksAddinStudy.Services;
     [SolidWorksAddinStudy.Command(1028, "刷新模型", "刷新 BOM 出图状态并同步 AppData 流程 XML（管件 STEP 请用「导出STEP（方管）」）", "refresh_model_and_workflow", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false)]
     private void ToolbarRefreshPartDrawingStatus()
     {
+        var cmdSw = Stopwatch.StartNew();
         try
         {
             StartCancelableCommand();
@@ -4191,6 +4229,7 @@ using SolidWorksAddinStudy.Services;
             }
 
             PartDrawingRefreshOutcome outcome = PartDrawingStatusService.RefreshFromAssemblyModel(swApp, swModel);
+            cmdSw.Stop();
             if (!outcome.Ok)
             {
                 swApp.SendMsgToUser(outcome.ErrorMessage);
@@ -4198,9 +4237,10 @@ using SolidWorksAddinStudy.Services;
             }
 
             string tip = string.IsNullOrEmpty(outcome.WorkflowSummary)
-                ? $"已刷新 {outcome.Parts.Count} 条零件出图状态。"
-                : $"已刷新 {outcome.Parts.Count} 条；{outcome.WorkflowSummary}";
+                ? $"已刷新 {outcome.Parts.Count} 条零件出图状态（{cmdSw.ElapsedMilliseconds}ms）。"
+                : $"已刷新 {outcome.Parts.Count} 条；{outcome.WorkflowSummary}（{cmdSw.ElapsedMilliseconds}ms）。";
             swApp.SendMsgToUser(tip);
+            Debug.WriteLine($"ToolbarRefreshPartDrawingStatus: 总耗时 {cmdSw.ElapsedMilliseconds}ms");
         }
         catch (OperationCanceledException)
         {

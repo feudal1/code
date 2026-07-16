@@ -56,6 +56,7 @@ namespace tools
                     var existingDrawing = (ModelDoc2)swApp.ActiveDoc;
                     if (existingDrawing != null)
                     {
+                        SyncQuantityToDrawing(existingDrawing, target.Quantity);
                         PartCustomProperties.SyncBelongingAssemblyToDrawing(existingDrawing, belongingAssemblyPath);
                         drawing_process_flow.ApplyPaintColorToAssemblyDrawing(
                             asmDoc, existingDrawing, insertDrawingNote: false);
@@ -137,6 +138,7 @@ namespace tools
                 drawingDoc.ActivateSheet("图纸 1");
                 drawing_process_flow.ApplyPaintColorToAssemblyDrawing(asmDoc, swModel);
                 PartCustomProperties.SyncBelongingAssemblyToDrawing(swModel, belongingAssemblyPath);
+                SyncQuantityToDrawing(swModel, target.Quantity);
 
                 swApp.SetUserPreferenceIntegerValue(
                     (int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
@@ -149,6 +151,30 @@ namespace tools
             {
                 Console.WriteLine($"发生错误：{ex.Message}");
                 Console.WriteLine("提示：请确保 SolidWorks 正在运行。");
+            }
+        }
+
+        /// <summary>将子装配体在父装配体中的出现次数写入工程图「数量」自定义属性。</summary>
+        private static void SyncQuantityToDrawing(ModelDoc2 drawingDoc, int quantity)
+        {
+            if (drawingDoc == null || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return;
+            }
+
+            string quantityValue = quantity > 0 ? quantity.ToString(System.Globalization.CultureInfo.InvariantCulture) : "1";
+            PartCustomProperties.TryWriteCustomInfoText(
+                drawingDoc,
+                PartCustomProperties.QuantityPropertyName,
+                quantityValue,
+                out string? errorMessage);
+            if (!string.IsNullOrWhiteSpace(errorMessage))
+            {
+                Console.WriteLine($"警告：写入工程图数量属性失败：{errorMessage}");
+            }
+            else
+            {
+                Console.WriteLine($"已写入工程图数量属性：{quantityValue}");
             }
         }
     }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -18,6 +19,9 @@ namespace tools
 
             /// <summary>写入工程图「所属装配体」：在已打开装配体树中向上解析到的顶层装配体路径。</summary>
             public string BelongingAssemblyPath { get; set; } = string.Empty;
+
+            /// <summary>子装配体在父装配体中出现的总次数；非子装配体出图时默认为 1。</summary>
+            public int Quantity { get; set; } = 1;
         }
 
         /// <summary>当前活动、已保存装配体文档的完整路径；非装配体或未保存时返回 null。</summary>
@@ -74,17 +78,23 @@ namespace tools
                     out string? subLabel,
                     out errorMessage))
             {
+                string? belongingPath = TryResolveBelongingAssemblyPath(swApp, activeAssembly, subPath)
+                    ?? TryNormalizeExistingAssemblyPath(activeAssembly.GetPathName());
+                int quantity = CountSubAssemblyOccurrencesInTopAssembly(
+                    swApp,
+                    activeAssembly,
+                    subPath!,
+                    belongingPath);
                 target = new AssemblyDrawingTarget
                 {
                     AsmDoc = subDoc!,
                     AsmPath = subPath!,
                     Configuration = subConfig!,
                     FromSelectedSubAssembly = true,
+                    Quantity = quantity,
                 };
-                target.BelongingAssemblyPath = TryResolveBelongingAssemblyPath(
-                        swApp, activeAssembly, target)
-                    ?? string.Empty;
-                Console.WriteLine($"目标装配体：选中的子装配体「{subLabel}」→ {subPath}");
+                target.BelongingAssemblyPath = belongingPath ?? string.Empty;
+                Console.WriteLine($"目标装配体：选中的子装配体「{subLabel}」→ {subPath}，数量={quantity}");
                 if (!string.IsNullOrWhiteSpace(target.BelongingAssemblyPath))
                 {
                     Console.WriteLine($"所属装配体（顶层）：{target.BelongingAssemblyPath}");
@@ -113,7 +123,7 @@ namespace tools
                 FromSelectedSubAssembly = false,
             };
             target.BelongingAssemblyPath = TryResolveBelongingAssemblyPath(
-                    swApp, activeAssembly, target)
+                    swApp, activeAssembly, target.AsmPath)
                 ?? activePath;
             Console.WriteLine($"目标装配体：当前装配体 {activePath}");
             if (!string.IsNullOrWhiteSpace(target.BelongingAssemblyPath)
@@ -132,12 +142,12 @@ namespace tools
         public static string? TryResolveBelongingAssemblyPath(
             SldWorks swApp,
             ModelDoc2 activeAssembly,
-            AssemblyDrawingTarget target)
+            string? targetAssemblyPath = null)
         {
             string? startPath = TryGetActiveSavedAssemblyPath(activeAssembly);
             if (string.IsNullOrWhiteSpace(startPath))
             {
-                startPath = TryNormalizeExistingAssemblyPath(target.AsmPath);
+                startPath = TryNormalizeExistingAssemblyPath(targetAssemblyPath);
             }
 
             if (string.IsNullOrWhiteSpace(startPath))
@@ -295,6 +305,85 @@ namespace tools
             {
                 return string.Equals(left.Trim(), right.Trim(), StringComparison.OrdinalIgnoreCase);
             }
+        }
+
+        /// <summary>
+        /// 统计指定子装配体在父装配体中的所有层级出现次数。
+        /// </summary>
+        public static int CountSubAssemblyOccurrences(ModelDoc2 parentAssembly, string subAssemblyPath)
+        {
+            if (parentAssembly == null || parentAssembly.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return 1;
+            }
+
+            string? normalizedSubPath = TryNormalizeExistingAssemblyPath(subAssemblyPath);
+            if (string.IsNullOrWhiteSpace(normalizedSubPath))
+            {
+                return 1;
+            }
+
+            try
+            {
+                var assemblyDoc = (AssemblyDoc)parentAssembly;
+                object[]? comps = assemblyDoc.GetComponents(false) as object[];
+                if (comps == null || comps.Length == 0)
+                {
+                    return 1;
+                }
+
+                int count = 0;
+                foreach (object compObj in comps)
+                {
+                    if (compObj is not Component2 comp)
+                    {
+                        continue;
+                    }
+
+                    string? compPath = TryNormalizeExistingAssemblyPath(comp.GetPathName());
+                    if (string.Equals(compPath, normalizedSubPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        count++;
+                    }
+                }
+
+                return count > 0 ? count : 1;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"CountSubAssemblyOccurrences: {ex.Message}");
+                return 1;
+            }
+        }
+
+        /// <summary>
+        /// 在总装配体中统计子装配体出现次数。若总装配体未打开则尝试静默打开。
+        /// </summary>
+        public static int CountSubAssemblyOccurrencesInTopAssembly(
+            SldWorks swApp,
+            ModelDoc2 activeAssembly,
+            string subAssemblyPath,
+            string? topAssemblyPath)
+        {
+            string? normalizedTopPath = TryNormalizeExistingAssemblyPath(topAssemblyPath);
+            string? normalizedActivePath = TryNormalizeExistingAssemblyPath(activeAssembly?.GetPathName());
+            ModelDoc2? assemblyForCount = activeAssembly;
+            if (!string.IsNullOrWhiteSpace(normalizedTopPath)
+                && !string.Equals(normalizedTopPath, normalizedActivePath, StringComparison.OrdinalIgnoreCase))
+            {
+                ModelDoc2? topDoc = TryOpenAssemblySilent(swApp, normalizedTopPath);
+                if (topDoc != null)
+                {
+                    assemblyForCount = topDoc;
+                    Console.WriteLine($"已打开总装配体用于数量统计：{normalizedTopPath}");
+                }
+                else
+                {
+                    Debug.WriteLine($"CountSubAssemblyOccurrencesInTopAssembly: 无法打开总装配体 {normalizedTopPath}，回退到当前装配体");
+                }
+            }
+
+            return CountSubAssemblyOccurrences(assemblyForCount, subAssemblyPath);
         }
 
         static bool TryResolveSelectedSubAssembly(

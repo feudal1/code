@@ -30,6 +30,7 @@ namespace SolidWorksAddinStudy.Services
     {
         /// <summary>
         /// 须在 SolidWorks COM/插件主线程调用：从装配体 BOM 采集，经工程图/STEP 等磁盘校验与流程 XML 同步后，写项目快照与 assistant JSON（不合并历史缓存）。
+        /// 流程图见 <c>share/docs/refresh_model_flow.md</c>。
         /// </summary>
         /// <param name="runKFactorBatchCheck">为 true 时经 asm2do 逐件执行 K 因子检查并写入 <see cref="PartStatusInfo.CheckError"/>（与 asm2check 一致）；「刷新模型」应传 false。</param>
         /// <param name="generateThumbnails">为 true 时批量补缺失缩略图；批量导出工程图时应传 false。</param>
@@ -62,6 +63,7 @@ namespace SolidWorksAddinStudy.Services
             }
 
             var refreshSessionSw = Stopwatch.StartNew();
+            var runtimeTimings = new List<RefreshTimingRow>();
             try
             {
                 CommandCancelManager.ThrowIfCancellationRequested();
@@ -75,6 +77,13 @@ namespace SolidWorksAddinStudy.Services
                     "refresh_bom_collect",
                     totalMs: refreshSw.ElapsedMilliseconds,
                     note: "CollectPartRowsForTaskPaneAsync");
+                runtimeTimings.Add(new RefreshTimingRow
+                {
+                    Stage = "refresh_bom_collect",
+                    Ms = refreshSw.ElapsedMilliseconds,
+                    QueueCount = rows?.Count,
+                    Note = "CollectPartRowsForTaskPaneAsync",
+                });
                 if (rows == null)
                 {
                     outcome.ErrorMessage = "采集 BOM 失败（返回为空）";
@@ -85,6 +94,7 @@ namespace SolidWorksAddinStudy.Services
 
                 var partInfoList = new List<PartStatusInfo>(rows.Count);
 
+                var buildListSw = Stopwatch.StartNew();
                 foreach (TaskPaneBomPartRow r in rows)
                 {
                     CommandCancelManager.ThrowIfCancellationRequested();
@@ -97,6 +107,18 @@ namespace SolidWorksAddinStudy.Services
                             r.Quantity ?? string.Empty,
                             r.PartPath ?? string.Empty));
                 }
+
+                buildListSw.Stop();
+                PerfTimingLog.WriteRow(
+                    "refresh_build_part_info_list",
+                    totalMs: buildListSw.ElapsedMilliseconds,
+                    queueCount: partInfoList.Count);
+                runtimeTimings.Add(new RefreshTimingRow
+                {
+                    Stage = "refresh_build_part_info_list",
+                    Ms = buildListSw.ElapsedMilliseconds,
+                    QueueCount = partInfoList.Count,
+                });
 
                 // 刷新仅信任本次 BOM 采集 + 下方磁盘校验（工程图/STEP 等），不再合并项目库或旧的 assistant JSON，
                 // 避免删图后仍被历史「已出图」抬回。
@@ -113,13 +135,44 @@ namespace SolidWorksAddinStudy.Services
                     "refresh_expand_disk_scan",
                     totalMs: expandDiskSw.ElapsedMilliseconds,
                     queueCount: partInfoList.Count);
+                runtimeTimings.Add(new RefreshTimingRow
+                {
+                    Stage = "refresh_expand_disk_scan",
+                    Ms = expandDiskSw.ElapsedMilliseconds,
+                    QueueCount = partInfoList.Count,
+                });
 
+                var drwFileSw = Stopwatch.StartNew();
                 PartDrawingDrwFileStatus.ApplyFromDisk(partInfoList);
+                drwFileSw.Stop();
+                PerfTimingLog.WriteRow(
+                    "refresh_drw_file_status",
+                    totalMs: drwFileSw.ElapsedMilliseconds,
+                    queueCount: partInfoList.Count);
+                runtimeTimings.Add(new RefreshTimingRow
+                {
+                    Stage = "refresh_drw_file_status",
+                    Ms = drwFileSw.ElapsedMilliseconds,
+                    QueueCount = partInfoList.Count,
+                });
 
+                var sanitizeSw = Stopwatch.StartNew();
                 PartDrawingStatusSanitizer.ClampDrawnWhenSiblingEngineeringDrawingMissing(partInfoList, asmDirForDwg, swApp);
+                sanitizeSw.Stop();
+                PerfTimingLog.WriteRow(
+                    "refresh_sanitize_drawn_status",
+                    totalMs: sanitizeSw.ElapsedMilliseconds,
+                    queueCount: partInfoList.Count);
+                runtimeTimings.Add(new RefreshTimingRow
+                {
+                    Stage = "refresh_sanitize_drawn_status",
+                    Ms = sanitizeSw.ElapsedMilliseconds,
+                    QueueCount = partInfoList.Count,
+                });
 
                 if (runKFactorBatchCheck)
                 {
+                    var kCheckSw = Stopwatch.StartNew();
                     try
                     {
                         ApplyKCheckErrorsFromAsm2Do(swApp, assemblyModel, partInfoList);
@@ -128,9 +181,24 @@ namespace SolidWorksAddinStudy.Services
                     {
                         Debug.WriteLine($"PartDrawingStatusService: K 因子批量检查未完全执行: {kEx.Message}");
                     }
+                    finally
+                    {
+                        kCheckSw.Stop();
+                        PerfTimingLog.WriteRow(
+                            "refresh_k_factor_check",
+                            totalMs: kCheckSw.ElapsedMilliseconds,
+                            queueCount: partInfoList.Count);
+                        runtimeTimings.Add(new RefreshTimingRow
+                        {
+                            Stage = "refresh_k_factor_check",
+                            Ms = kCheckSw.ElapsedMilliseconds,
+                            QueueCount = partInfoList.Count,
+                        });
+                    }
                 }
 
                 string workflowSummary;
+                var configWriteSw = Stopwatch.StartNew();
                 if (skipConfigWrite)
                 {
                     workflowSummary = "（跳过写入配置）";
@@ -144,8 +212,43 @@ namespace SolidWorksAddinStudy.Services
                     PartDrawingStatusPublisher.WriteLatest(assemblyPath, partInfoList);
                 }
 
+                configWriteSw.Stop();
+                PerfTimingLog.WriteRow(
+                    "refresh_config_write",
+                    totalMs: configWriteSw.ElapsedMilliseconds,
+                    queueCount: partInfoList.Count,
+                    note: skipConfigWrite ? "skipped" : "workflow+marks+snapshot+latest");
+                runtimeTimings.Add(new RefreshTimingRow
+                {
+                    Stage = "refresh_config_write",
+                    Ms = configWriteSw.ElapsedMilliseconds,
+                    QueueCount = partInfoList.Count,
+                    Note = skipConfigWrite ? "skipped" : "workflow+marks+snapshot+latest",
+                });
+
+                var warmIndexSw = Stopwatch.StartNew();
                 PartDrawingAssemblySelection.WarmIndex(swApp, assemblyModel);
+                warmIndexSw.Stop();
+                PerfTimingLog.WriteRow(
+                    "refresh_warm_index",
+                    totalMs: warmIndexSw.ElapsedMilliseconds);
+                runtimeTimings.Add(new RefreshTimingRow
+                {
+                    Stage = "refresh_warm_index",
+                    Ms = warmIndexSw.ElapsedMilliseconds,
+                });
+
+                var recordRefreshSw = Stopwatch.StartNew();
                 AssemblyRefreshRecordRecorder.TryRecordFirstRefresh(swApp, assemblyModel, assemblyPath);
+                recordRefreshSw.Stop();
+                PerfTimingLog.WriteRow(
+                    "refresh_record_first_refresh",
+                    totalMs: recordRefreshSw.ElapsedMilliseconds);
+                runtimeTimings.Add(new RefreshTimingRow
+                {
+                    Stage = "refresh_record_first_refresh",
+                    Ms = recordRefreshSw.ElapsedMilliseconds,
+                });
 
                 if (generateThumbnails)
                 {
@@ -170,6 +273,28 @@ namespace SolidWorksAddinStudy.Services
                         totalMs: thumbSw.ElapsedMilliseconds,
                         queueCount: partInfoList.Count,
                         note: $"generated={thumbsGenerated}");
+                    runtimeTimings.Add(new RefreshTimingRow
+                    {
+                        Stage = "refresh_missing_thumbnails",
+                        Ms = thumbSw.ElapsedMilliseconds,
+                        QueueCount = partInfoList.Count,
+                        Note = $"generated={thumbsGenerated}",
+                    });
+                }
+                else
+                {
+                    PerfTimingLog.WriteRow(
+                        "refresh_missing_thumbnails",
+                        totalMs: 0,
+                        queueCount: partInfoList.Count,
+                        note: "skipped");
+                    runtimeTimings.Add(new RefreshTimingRow
+                    {
+                        Stage = "refresh_missing_thumbnails",
+                        Ms = 0,
+                        QueueCount = partInfoList.Count,
+                        Note = "skipped",
+                    });
                 }
 
                 outcome.Ok = true;
@@ -178,6 +303,10 @@ namespace SolidWorksAddinStudy.Services
                 outcome.WorkflowSummary = workflowSummary ?? string.Empty;
                 refreshSessionSw.Stop();
                 PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds);
+                RefreshModelFlowDoc.WriteRuntimeTiming(
+                    assemblyPath,
+                    runtimeTimings,
+                    refreshSessionSw.ElapsedMilliseconds);
                 return outcome;
             }
             catch (OperationCanceledException)

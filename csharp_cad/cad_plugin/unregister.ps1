@@ -11,7 +11,7 @@ if (-not $isAdmin) {
     exit
 }
 
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$scriptDir = $PSScriptRoot
 $dllPath = Join-Path $scriptDir "bin\Debug\net48\cad_plugin.dll"
 
 Write-Host "========================================" -ForegroundColor Cyan

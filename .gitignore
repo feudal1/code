@@ -19,3 +19,8 @@ my_typescript/bom-tunnel-watcher.log
 my_typescript/bom-tunnel-watcher.err.log
 my_typescript/bom-tunnel.log
 my_typescript/bom-tunnel.err.log
+
+# Tunnel binaries (downloaded third-party tools, not source)
+my_typescript/ngrok.exe
+my_typescript/cpolar.exe
+my_typescript/cloudflared.exe

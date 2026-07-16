@@ -23,7 +23,7 @@ if ($env:SW_ADDIN_REG_ELEVATED -ne '1') {
 }
 
 try {
-    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $scriptDir = $PSScriptRoot
     $dllPath = Join-Path $scriptDir 'sw_plugin_loader.dll'
     if (-not (Test-Path $dllPath)) { throw "DLL not found: $dllPath" }
 

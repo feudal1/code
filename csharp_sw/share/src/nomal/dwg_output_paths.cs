@@ -13,7 +13,7 @@ namespace tools
         public string FallbackRootName { get; set; } = "钣金";
         public string LegacyTestRootFolder { get; set; } = "测试";
         public string WeldmentFolder { get; set; } = "焊接图";
-        /// <summary>含焊接工艺的零件工程图 DWG 额外输出目录（与「钣金」根目录同级，非其子目录）。</summary>
+        /// <summary>含焊接工艺的零件工程图 DWG 额外输出目录（位于「钣金」根目录下）。</summary>
         public string WeldingProcessFolder { get; set; } = "焊接";
         public string CncFolder { get; set; } = "CNC";
         public string EngineeringFolder { get; set; } = "工程图";
@@ -189,7 +189,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 含焊接工艺的零件工程图 DWG 额外输出路径：与 <see cref="ResolveOutputRoot"/> 的「钣金」根目录同级（例如 …\焊接\xxx.dwg）。
+        /// 含焊接工艺的零件工程图 DWG 额外输出路径：位于 <see cref="ResolveOutputRoot"/> 的「钣金」根目录下（例如 …\钣金\焊接\xxx.dwg）。
         /// </summary>
         public static string GetWeldingProcessDrawingDwgFilePath(
             string drawingFullPath,
@@ -207,7 +207,7 @@ namespace tools
                 : dir;
             var pathSettings = Get();
             string folder = Path.Combine(
-                rootModelDir,
+                ResolveOutputRoot(rootModelDir),
                 string.IsNullOrWhiteSpace(pathSettings.WeldingProcessFolder)
                     ? "焊接"
                     : pathSettings.WeldingProcessFolder.Trim());

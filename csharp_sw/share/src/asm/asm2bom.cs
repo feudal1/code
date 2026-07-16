@@ -806,6 +806,38 @@ namespace tools
 
             string partLogName = string.IsNullOrWhiteSpace(logPartName) ? (partDoc.GetTitle() ?? "") : logPartName;
 
+            string partPath = partDoc.GetPathName()?.Trim() ?? "";
+            string configName = targetComponent?.ReferencedConfiguration?.Trim()
+                ?? partDoc.ConfigurationManager?.ActiveConfiguration?.Name?.Trim()
+                ?? "";
+
+            if (BomCategoryCache.TryGetCached(
+                partPath,
+                configName,
+                out string cachedCategory,
+                out string cachedDimension,
+                out string cachedUnfoldedDimension,
+                out double cachedCutListBlankAreaSum,
+                out bool cachedHasCutListBlankAreaProp,
+                out double cachedSheetMetalThicknessMm,
+                out bool cachedIsStainlessSheetMetal,
+                out string cachedMaterialDisplay))
+            {
+                Console.WriteLine($"BOM 类别缓存命中: {partLogName} ({configName}) -> {cachedCategory}");
+                return new BomPartCategoryResolution(
+                    cachedCategory,
+                    cachedDimension,
+                    cachedUnfoldedDimension,
+                    cachedCutListBlankAreaSum,
+                    cachedHasCutListBlankAreaProp,
+                    cachedSheetMetalThicknessMm,
+                    cachedMaterialDisplay,
+                    cachedIsStainlessSheetMetal,
+                    0,
+                    null,
+                    partLogName);
+            }
+
             // 标注/文档指定的「机加件」「管件」「外购件」等优先于切割清单钣金推断
             bool materialPropertyWriteAllowed = allowMaterialPropertyWrite;
             if (TryResolveForcedBomCategory(partDoc, out string forcedCategoryEarly)
@@ -1015,7 +1047,7 @@ namespace tools
             bool isStainlessSheetMetal = isSheetMetal && IsStainlessSheetMetalPart(partDoc, targetComponent);
             string materialDisplay = ResolveSheetMetalBomMaterialDisplay(partDoc, targetComponent, thickness, isSheetMetal);
 
-            return new BomPartCategoryResolution(
+            var resolution = new BomPartCategoryResolution(
                 categoryStr,
                 dimensionStr,
                 unfoldedDimensionStr,
@@ -1027,6 +1059,25 @@ namespace tools
                 materialWrites,
                 nonSheetMinDim,
                 partLogName);
+
+            // 仅当本次计算已执行材料属性写入（或本就不需要）时才缓存，避免缓存跳过后续需要的材料写入副作用。
+            if (!string.IsNullOrEmpty(partPath) && allowMaterialPropertyWrite)
+            {
+                BomCategoryCache.SetCached(
+                    partPath,
+                    configName,
+                    categoryStr,
+                    dimensionStr,
+                    unfoldedDimensionStr,
+                    cutListBlankAreaSum,
+                    hasCutListBlankAreaProp,
+                    thickness,
+                    isStainlessSheetMetal,
+                    materialDisplay,
+                    materialWrites);
+            }
+
+            return resolution;
         }
 
         /// <summary>零件 solid body 数量（含隐藏）。</summary>
@@ -3463,6 +3514,23 @@ namespace tools
                 int quantityPropWriteCount = 0;
                 int assemblyPropWriteCount = 0;
 
+                var perfInsertSw = Stopwatch.StartNew();
+                var perfBuildIndexSw = new Stopwatch();
+                var perfDwgScanSw = new Stopwatch();
+                var perfMainLoopSw = new Stopwatch();
+                var perfCategorySw = new Stopwatch();
+                var perfCustomPropSw = new Stopwatch();
+                var perfDeleteRowsSw = new Stopwatch();
+                var perfExtractRowsSw = new Stopwatch();
+                long perfInsertMs = 0;
+                long perfBuildIndexMs = 0;
+                long perfDwgScanMs = 0;
+                long perfMainLoopMs = 0;
+                long perfCategoryMs = 0;
+                long perfCustomPropMs = 0;
+                long perfDeleteRowsMs = 0;
+                long perfExtractRowsMs = 0;
+
                 // 根据导出类型选择 BOM 类型
                 bool DetailedCutList=false;
                 if (isAssemblyMode)
@@ -3484,6 +3552,8 @@ namespace tools
                     (int)swNumberingType_e.swNumberingType_Detailed, 
                     DetailedCutList
                 );
+                perfInsertSw.Stop();
+                perfInsertMs = perfInsertSw.ElapsedMilliseconds;
 
                 if (swBOMAnnotation == null)
                 {
@@ -3530,6 +3600,7 @@ namespace tools
                 Component2 targetComponent = null;
                                 
                 // 获取所有组件
+                perfBuildIndexSw.Start();
                 object[] allComponents = (object[])swAssembly.GetComponents(false);
                 
                 // 创建字典用于累加每个零件的数量
@@ -3550,9 +3621,12 @@ namespace tools
                     Component2 component = (Component2)compObj;
                     RegisterComponentForBomMap(componentMap, component);
                 }
-                Console.WriteLine($"组件索引构建完成，共 {componentMap.Count} 个唯一组件，耗时: {stopwatch.ElapsedMilliseconds}ms");
+                perfBuildIndexSw.Stop();
+                perfBuildIndexMs = perfBuildIndexSw.ElapsedMilliseconds;
+                Console.WriteLine($"组件索引构建完成，共 {componentMap.Count} 个唯一组件，耗时: {perfBuildIndexMs}ms");
 
                 // 优化1: 预先扫描DWG文件，构建快速查找字典
+                perfDwgScanSw.Start();
                 Console.WriteLine("正在预扫描DWG文件...");
                 Dictionary<string, bool> dwgFileCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
                 foreach (string searchRoot in drawingSearchRoots)
@@ -3579,15 +3653,18 @@ namespace tools
                         string cleanName = fileNameWithoutExt.Replace(" ", "").Replace("-", "").Replace("_", "");
                         dwgFileCache[cleanName] = true;
                     }
-                    Console.WriteLine($"预扫描目录: {searchRoot}，新增 {dwgFoundInRoot} 个DWG文件，耗时: {stopwatch.ElapsedMilliseconds}ms");
+                    Console.WriteLine($"预扫描目录: {searchRoot}，新增 {dwgFoundInRoot} 个DWG文件，耗时: {perfDwgScanSw.ElapsedMilliseconds}ms");
                 }
-                Console.WriteLine($"预扫描结束，DWG索引共 {dwgFileCache.Count} 条，耗时: {stopwatch.ElapsedMilliseconds}ms");
+                perfDwgScanSw.Stop();
+                perfDwgScanMs = perfDwgScanSw.ElapsedMilliseconds;
+                Console.WriteLine($"预扫描结束，DWG索引共 {dwgFileCache.Count} 条，耗时: {perfDwgScanMs}ms");
                 
                 int currentRowCount = count;
                 var categoryCache = new Dictionary<string, BomPartCategoryResolution>(StringComparer.OrdinalIgnoreCase);
                 var deletedRowIndices = new List<int>();
                 // 正向遍历BOM表行
                 int asmfactor = 1;
+                perfMainLoopSw.Start();
                 PumpStaMessagesIfHosted();
                 for (int i = 1; i <= currentRowCount; i++)
                 {
@@ -3748,6 +3825,7 @@ namespace tools
                                         && sheetMetalEntities.Count > 1;
 
                                     BomPartCategoryResolution catRes;
+                                    perfCategorySw.Start();
                                     if (categoryCache.TryGetValue(partPath, out BomPartCategoryResolution cached))
                                     {
                                         catRes = cached;
@@ -3761,6 +3839,7 @@ namespace tools
                                             partname);
                                         categoryCache[partPath] = catRes;
                                     }
+                                    perfCategorySw.Stop();
                                     materialPropWriteCount += catRes.MaterialCustomPropertyWrites;
                                     string dimensionStr = catRes.DimensionDisplay;
                                     string unfoldedDimensionStr = catRes.UnfoldedDimensionDisplay;
@@ -3932,6 +4011,7 @@ namespace tools
 
                                     if (!taskPaneCollectionMode || writePartCustomPropertiesInTaskPaneMode)
                                     {
+                                        perfCustomPropSw.Start();
                                         partDoc.DeleteCustomInfo2("", PartCustomProperties.QuantityPropertyName);
                                         int accumulatedCount = partCountDict.ContainsKey(partname) ? partCountDict[partname] : itemcount;
                                         bool result = partDoc.AddCustomInfo2(
@@ -3949,6 +4029,7 @@ namespace tools
                                         {
                                             assemblyPropWriteCount++;
                                         }
+                                        perfCustomPropSw.Stop();
                                     }
 
                                     foreach (var update in pendingUpdates)
@@ -4006,7 +4087,11 @@ namespace tools
                             }
                     }
 
+                perfMainLoopSw.Stop();
+                perfMainLoopMs = perfMainLoopSw.ElapsedMilliseconds;
+
                 // 批量删除非匹配行（从底向上，避免逐行删除时的索引偏移和多次 BOM 重建）
+                perfDeleteRowsSw.Start();
                 if (deletedRowIndices.Count > 0)
                 {
                     var swBatch = System.Diagnostics.Stopwatch.StartNew();
@@ -4023,6 +4108,8 @@ namespace tools
                 {
                     Console.WriteLine($"=== BOM 无需删除任何行，最终行数: {currentRowCount} ===");
                 }
+                perfDeleteRowsSw.Stop();
+                perfDeleteRowsMs = perfDeleteRowsSw.ElapsedMilliseconds;
 
                 Console.WriteLine($"=== BOM 类别解析缓存统计: {categoryCache.Count} 个独立零件路径被缓存 ===");
 
@@ -4114,8 +4201,11 @@ namespace tools
 
                 if (taskPaneCollectionMode)
                 {
+                    perfExtractRowsSw.Start();
                     _lastTaskPaneCollection = ExtractTaskPaneRowsFromBomTable(swTableAnnotation);
                     AttachPartPathsToTaskPaneRows(_lastTaskPaneCollection, bomPartsForExport);
+                    perfExtractRowsSw.Stop();
+                    perfExtractRowsMs = perfExtractRowsSw.ElapsedMilliseconds;
                 }
                 else
                 {
@@ -4276,6 +4366,40 @@ namespace tools
                 Console.WriteLine($"\n=== BOM导出完成 ===");
                 Console.WriteLine($"属性写入统计: 材料 {materialPropWriteCount} 项, 数量 {quantityPropWriteCount} 项, 所属装配体 {assemblyPropWriteCount} 项");
                 Console.WriteLine($"总耗时: {stopwatch.ElapsedMilliseconds}ms ({stopwatch.Elapsed.TotalSeconds:F2}秒)");
+
+                try
+                {
+                    BomCategoryCache.Save();
+                }
+                catch (Exception cacheSaveEx)
+                {
+                    Debug.WriteLine($"BOM 类别缓存保存失败: {cacheSaveEx.Message}");
+                }
+
+                try
+                {
+                    string perfNote = $"insert={perfInsertMs}ms, buildIndex={perfBuildIndexMs}ms, dwgScan={perfDwgScanMs}ms, mainLoop={perfMainLoopMs}ms, category={perfCategoryMs}ms, customProp={perfCustomPropMs}ms, deleteRows={perfDeleteRowsMs}ms, extractRows={perfExtractRowsMs}ms";
+                    Console.WriteLine($"[BOM 性能明细] {perfNote}");
+                    PerfTimingLog.WriteRow(
+                        "bom_run_internal",
+                        partName: Path.GetFileNameWithoutExtension(fullPath),
+                        totalMs: stopwatch.ElapsedMilliseconds,
+                        queueCount: currentRowCount,
+                        note: perfNote);
+                    PerfTimingLog.WriteRow("bom_insert_table", totalMs: perfInsertMs, queueCount: currentRowCount, note: exportType);
+                    PerfTimingLog.WriteRow("bom_build_component_index", totalMs: perfBuildIndexMs, queueCount: componentMap.Count, note: $"allComponents={allComponents?.Length ?? 0}");
+                    PerfTimingLog.WriteRow("bom_scan_dwg", totalMs: perfDwgScanMs, queueCount: dwgFileCache.Count, note: $"roots={drawingSearchRoots.Count}");
+                    PerfTimingLog.WriteRow("bom_main_loop", totalMs: perfMainLoopMs, queueCount: currentRowCount, note: exportType);
+                    PerfTimingLog.WriteRow("bom_category_compute", totalMs: perfCategoryMs, queueCount: categoryCache.Count, note: exportType);
+                    PerfTimingLog.WriteRow("bom_custom_prop_write", totalMs: perfCustomPropMs, queueCount: quantityPropWriteCount, note: exportType);
+                    PerfTimingLog.WriteRow("bom_delete_rows", totalMs: perfDeleteRowsMs, queueCount: deletedRowIndices.Count, note: exportType);
+                    PerfTimingLog.WriteRow("bom_extract_rows", totalMs: perfExtractRowsMs, queueCount: _lastTaskPaneCollection?.Count, note: exportType);
+                }
+                catch (Exception perfEx)
+                {
+                    Debug.WriteLine($"BOM 性能日志写入失败: {perfEx.Message}");
+                }
+
                 return 0;
             }
             catch (Exception ex)
