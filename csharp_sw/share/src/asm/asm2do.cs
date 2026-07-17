@@ -109,14 +109,6 @@ namespace tools
                 int skippedExistingDrawing = 0;
                 int skippedSuppressed = 0;
                 string? assemblyTitleForClose = swModel.GetTitle();
-                HashSet<string>? unsuppressedPartPaths = null;
-                if (pipePartsOnly && swModel is AssemblyDoc assemblyForPipeFilter)
-                {
-                    unsuppressedPartPaths = new HashSet<string>(
-                        asm2bom.BuildUnsuppressedPartPathQuantityMap(assemblyForPipeFilter).Keys,
-                        StringComparer.OrdinalIgnoreCase);
-                }
-
                 // 存储需要处理的零件信息：零件路径 -> 零件名称
                 Dictionary<string, string> partsToProcess = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (BomPartExportInfo bomPart in bomParts)
@@ -202,19 +194,6 @@ namespace tools
                                 note: $"已有工程图 {existingDrwPath}");
                             continue;
                         }
-                    }
-
-                    if (pipePartsOnly
-                        && unsuppressedPartPaths != null
-                        && !unsuppressedPartPaths.Contains(resolvedPath))
-                    {
-                        skippedSuppressed++;
-                        PerfTimingLog.WriteRow(
-                            "part_skip_suppressed",
-                            partName,
-                            totalMs: 0,
-                            note: "装配体中该零件无未压缩实例");
-                        continue;
                     }
 
                     if (partsToProcess.TryGetValue(resolvedPath, out string? alreadyQueuedName))

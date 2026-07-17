@@ -1,0 +1,12 @@
+{
+  "plugins": [
+    {
+      "id": "my-plugin",
+      "source": "..\\my-plugin\\bin\\Release",
+      "include": ["*.dll", "*.json", "*.config"],
+      "exclude": ["*.pdb"],
+      "registerScript": "..\\my-plugin\\register.ps1",
+      "unregisterScript": "..\\my-plugin\\unregister.ps1"
+    }
+  ]
+}

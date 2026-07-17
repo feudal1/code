@@ -1,6 +1,13 @@
 ﻿# build_distribution.ps1 - 构建分发包
 # 用于生成可分发的工作项目助手安装包
 
+param(
+    # 可选的外部 DLL 插件清单。清单格式见 INSTALL_README.md。
+    [string]$PluginManifest = "",
+    # 仅在不需要桌面前端时使用。
+    [switch]$SkipTypeScript
+)
+
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -11,7 +18,7 @@ function Write-ColorOutput($ForegroundColor) {
     $fc = $host.UI.RawUI.ForegroundColor
     $host.UI.RawUI.ForegroundColor = $ForegroundColor
     if ($args) {
-        Write-Output $args
+        Write-Host ($args -join ' ')
     }
     $host.UI.RawUI.ForegroundColor = $fc
 }
@@ -33,6 +40,66 @@ $packageDir = Join-Path $distDir "package"
 # 版本信息
 $version = Get-Date -Format "yyyyMMdd_HHmmss"
 $packageName = "工作项目助手_v$version"
+
+function Copy-ExternalDllPlugins {
+    param(
+        [string]$ManifestPath,
+        [string]$DestinationRoot
+    )
+
+    if ([string]::IsNullOrWhiteSpace($ManifestPath)) {
+        return @()
+    }
+    if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
+        throw "DLL插件清单不存在: $ManifestPath"
+    }
+
+    $manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
+    if ($null -eq $manifest.plugins -or $manifest.plugins.Count -eq 0) {
+        throw "DLL插件清单必须包含非空 plugins 数组: $ManifestPath"
+    }
+
+    $result = @()
+    foreach ($plugin in @($manifest.plugins)) {
+        $id = [string]$plugin.id
+        $source = [string]$plugin.source
+        if ([string]::IsNullOrWhiteSpace($id) -or [string]::IsNullOrWhiteSpace($source)) {
+            throw "每个 DLL 插件必须提供 id 和 source"
+        }
+        if ($id -notmatch '^[a-zA-Z0-9._-]+$') {
+            throw "DLL 插件 id 只能包含字母、数字、点、下划线和连字符: $id"
+        }
+
+        $sourcePath = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $ManifestPath) $source))
+        $pluginDir = Join-Path $DestinationRoot $id
+        New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
+        $include = if ($plugin.include) { @($plugin.include) } else { @('*.dll', '*.json', '*.config', '*.ps1') }
+        $exclude = if ($plugin.exclude) { @($plugin.exclude) } else { @('*.pdb') }
+
+        if (Test-Path -LiteralPath $sourcePath -PathType Container) {
+            Copy-DistributionFiles -SourceDir $sourcePath -DestDir $pluginDir -IncludePatterns $include -ExcludePatterns $exclude
+        } elseif (Test-Path -LiteralPath $sourcePath -PathType Leaf) {
+            Copy-Item -LiteralPath $sourcePath -Destination (Join-Path $pluginDir ([IO.Path]::GetFileName($sourcePath))) -Force
+        } else {
+            throw "DLL 插件 source 不存在: $sourcePath"
+        }
+
+        $register = [string]$plugin.registerScript
+        $unregister = [string]$plugin.unregisterScript
+        if ($register) {
+            $registerPath = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $ManifestPath) $register))
+            if (-not (Test-Path -LiteralPath $registerPath -PathType Leaf)) { throw "注册脚本不存在: $registerPath" }
+            Copy-Item -LiteralPath $registerPath -Destination (Join-Path $pluginDir 'register.ps1') -Force
+        }
+        if ($unregister) {
+            $unregisterPath = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $ManifestPath) $unregister))
+            if (-not (Test-Path -LiteralPath $unregisterPath -PathType Leaf)) { throw "卸载脚本不存在: $unregisterPath" }
+            Copy-Item -LiteralPath $unregisterPath -Destination (Join-Path $pluginDir 'unregister.ps1') -Force
+        }
+        $result += [ordered]@{ id = $id; directory = "plugins/$id"; register = [bool]$register; unregister = [bool]$unregister }
+    }
+    return $result
+}
 
 Write-Info "========================================"
 Write-Info "工作项目助手 - 分发包构建脚本"
@@ -149,10 +216,32 @@ Write-Info "========================================"
 $cadOutputDir = Join-Path $tempBuildDir "cad_plugin"
 $swOutputDir = Join-Path $tempBuildDir "sw_plugin"
 $swLoaderOutputDir = Join-Path $tempBuildDir "sw_plugin_loader"
+$tsOutputDir = Join-Path $tempBuildDir "typescript"
 
 $cadBuildSuccess = Build-Project -ProjectPath (Join-Path $rootPath "csharp_cad\cad_plugin") -Configuration "Release" -OutputDir $cadOutputDir
 $swBuildSuccess = Build-Project -ProjectPath (Join-Path $rootPath "csharp_sw\sw_plugin") -Configuration "Release" -OutputDir $swOutputDir
 $swLoaderBuildSuccess = Build-Project -ProjectPath (Join-Path $rootPath "csharp_sw\sw_plugin_loader") -Configuration "Release" -OutputDir $swLoaderOutputDir
+$tsBuildSuccess = $false
+if (-not $SkipTypeScript) {
+    $tsProjectPath = Join-Path $rootPath "my_typescript"
+    Write-Info "正在构建 TypeScript/Electron 项目: $tsProjectPath"
+    # 分发构建需要可运行的 Vite 产物；类型检查单独通过 npm run typecheck 执行。
+    & npm.cmd run build:bundle --prefix $tsProjectPath
+    $tsBuildSuccess = ($LASTEXITCODE -eq 0)
+    if ($tsBuildSuccess) {
+        New-Item -ItemType Directory -Path $tsOutputDir -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $tsProjectPath "dist") -Destination (Join-Path $tsOutputDir "dist") -Recurse -Force
+        if (Test-Path (Join-Path $tsProjectPath "dist-electron")) {
+            Copy-Item -LiteralPath (Join-Path $tsProjectPath "dist-electron") -Destination (Join-Path $tsOutputDir "dist-electron") -Recurse -Force
+        }
+        Copy-Item -LiteralPath (Join-Path $tsProjectPath "package.json") -Destination $tsOutputDir -Force
+        Copy-Item -LiteralPath (Join-Path $tsProjectPath "package-lock.json") -Destination $tsOutputDir -Force
+        Copy-Item -LiteralPath (Join-Path $tsProjectPath "run-electron.bat") -Destination $tsOutputDir -Force
+        Write-Success "TypeScript/Electron 构建成功"
+    } else {
+        Write-Error "TypeScript/Electron 构建失败"
+    }
+}
 
 Write-Info ""
 
@@ -211,11 +300,36 @@ if ($swBuildSuccess -and $swLoaderBuildSuccess) {
     Write-Warning "SolidWorks插件构建失败，跳过文件复制"
 }
 
+# 步骤4: 复制外部 DLL 插件
+Write-Info "========================================"
+Write-Info "步骤 4/7: 复制外部 DLL 插件"
+Write-Info "========================================"
+$externalPlugins = @()
+if ($PluginManifest) {
+    $externalPlugins = Copy-ExternalDllPlugins -ManifestPath ([IO.Path]::GetFullPath($PluginManifest)) -DestinationRoot (Join-Path $packageDir "plugins")
+    $externalPlugins | ConvertTo-Json -Depth 5 | Out-File (Join-Path $packageDir "plugins\plugins.json") -Encoding UTF8
+    Write-Success "外部 DLL 插件复制完成: $($externalPlugins.Count) 个"
+} else {
+    Write-Info "未提供外部 DLL 插件清单，跳过"
+}
+
+# 步骤5: 复制 TypeScript/Electron 产物
+Write-Info "========================================"
+Write-Info "步骤 5/7: 复制 TypeScript/Electron 产物"
+Write-Info "========================================"
+if ($tsBuildSuccess) {
+    $tsDestDir = Join-Path $packageDir "typescript"
+    Copy-Item -LiteralPath $tsOutputDir -Destination $tsDestDir -Recurse -Force
+    Write-Success "TypeScript/Electron 文件复制完成"
+} elseif (-not $SkipTypeScript) {
+    Write-Warning "TypeScript/Electron 构建失败，跳过文件复制"
+}
+
 Write-Info ""
 
-# 步骤4: 创建安装脚本
+# 步骤6: 创建安装脚本
 Write-Info "========================================"
-Write-Info "步骤 4/5: 创建安装脚本"
+Write-Info "步骤 6/7: 创建安装脚本"
 Write-Info "========================================"
 
 $installScript = @'
@@ -231,7 +345,7 @@ function Write-ColorOutput($ForegroundColor) {
     $fc = $host.UI.RawUI.ForegroundColor
     $host.UI.RawUI.ForegroundColor = $ForegroundColor
     if ($args) {
-        Write-Output $args
+        Write-Host ($args -join ' ')
     }
     $host.UI.RawUI.ForegroundColor = $fc
 }
@@ -289,6 +403,16 @@ function Register-SWPlugin {
         }
     }
     return $false
+}
+
+function Register-ExternalPlugins {
+    $pluginsDir = Join-Path $PSScriptRoot "plugins"
+    if (-not (Test-Path $pluginsDir)) { return }
+    foreach ($script in Get-ChildItem $pluginsDir -Filter register.ps1 -Recurse -File) {
+        Write-Info "注册外部插件: $($script.Directory.Name)"
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $script.FullName
+        if ($LASTEXITCODE -ne 0) { Write-Warning "外部插件注册失败: $($script.FullName)" }
+    }
 }
 
 # 创建桌面快捷方式
@@ -361,6 +485,7 @@ function Main {
     
     $cadRegSuccess = Register-CADPlugin
     $swRegSuccess = Register-SWPlugin
+    Register-ExternalPlugins
     
     Write-Info ""
     
@@ -416,7 +541,7 @@ function Write-ColorOutput($ForegroundColor) {
     $fc = $host.UI.RawUI.ForegroundColor
     $host.UI.RawUI.ForegroundColor = $ForegroundColor
     if ($args) {
-        Write-Output $args
+        Write-Host ($args -join ' ')
     }
     $host.UI.RawUI.ForegroundColor = $fc
 }
@@ -465,6 +590,47 @@ function Unregister-SWPlugin {
     return $false
 }
 
+function Unregister-ExternalPlugins {
+    $pluginsDir = Join-Path $PSScriptRoot "plugins"
+    if (-not (Test-Path $pluginsDir)) { return }
+    $scripts = @(Get-ChildItem $pluginsDir -Filter unregister.ps1 -Recurse -File)
+    [array]::Reverse($scripts)
+    foreach ($script in $scripts) {
+        Write-Info "卸载外部插件: $($script.Directory.Name)"
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $script.FullName
+        if ($LASTEXITCODE -ne 0) { Write-Warning "外部插件卸载失败: $($script.FullName)" }
+    }
+}
+
+function Remove-PluginData {
+    Write-Info "清理插件数据缓存..."
+
+    $appDataRoots = @(
+        [Environment]::GetFolderPath("ApplicationData"),
+        [Environment]::GetFolderPath("LocalApplicationData")
+    )
+    foreach ($root in $appDataRoots) {
+        $dataDir = Join-Path $root "SolidWorksAddinStudy"
+        if (Test-Path $dataDir) {
+            Remove-Item $dataDir -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Success "已清理: $dataDir"
+        }
+    }
+
+    # 只清理插件维护的索引库，不删除 E:\my_data 下的用户工程数据。
+    $dataFiles = @(
+        "E:\my_data\part_assembly_membership.db",
+        "E:\my_data\part_assembly_membership.db-wal",
+        "E:\my_data\part_assembly_membership.db-shm"
+    )
+    foreach ($dataFile in $dataFiles) {
+        if (Test-Path $dataFile) {
+            Remove-Item $dataFile -Force -ErrorAction SilentlyContinue
+            Write-Success "已清理: $dataFile"
+        }
+    }
+}
+
 function Remove-Shortcuts {
     $desktopPath = [Environment]::GetFolderPath("Desktop")
     
@@ -497,8 +663,10 @@ function Main {
     
     Write-Info ""
     
+    Remove-PluginData
     Unregister-CADPlugin
     Unregister-SWPlugin
+    Unregister-ExternalPlugins
     Remove-Shortcuts
     
     Write-Info ""
@@ -545,6 +713,20 @@ $readmeContent = @'
 ## 卸载
 
 运行 `uninstall.ps1` 即可卸载插件。
+
+## TypeScript/Electron 前端
+
+`typescript/` 包含已编译的前端和 Electron 主进程。首次运行前进入该目录执行：
+
+```powershell
+npm ci
+npm run electron:start
+```
+
+## 外部 DLL 插件
+
+`plugins/` 中的 DLL 插件由构建时的插件清单复制。若插件带有 `register.ps1` 或
+`unregister.ps1`，安装/卸载时会自动调用。未知 DLL 不会被自动注册，注册逻辑由插件提供者负责。
 
 ## 功能说明
 

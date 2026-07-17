@@ -32,8 +32,21 @@ namespace SolidWorksAddinStudy.Services
             string assemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty;
             string? asmParentDir = Path.GetDirectoryName(assemblyPath);
             string assemblyBaseName = Path.GetFileNameWithoutExtension(assemblyPath);
-            var assemblyDoc = (AssemblyDoc)assemblyModel;
-            Dictionary<string, int> pathToQuantity = asm2bom.BuildUnsuppressedPartPathQuantityMap(assemblyDoc);
+            List<BomPartExportInfo> cachedBomParts = asm2bom.GetLastBomParts();
+            bool bomNeedsRefresh = !asm2bom.HasBomPartListForAssembly(assemblyModel)
+                || (cachedBomParts.Count > 0
+                    && cachedBomParts.TrueForAll(p => p == null || string.IsNullOrWhiteSpace(p.Category)));
+            if (bomNeedsRefresh)
+            {
+                int bomResult = asm2bom.run(swApp, assemblyModel, "零件", false).GetAwaiter().GetResult();
+                if (bomResult != 0)
+                {
+                    outcome.ImportBomError = "无法从 BOM 表建立方管 STEP 零件清单。";
+                    return outcome;
+                }
+            }
+
+            Dictionary<string, int> pathToQuantity = BuildPipePartQuantityMapFromBom();
             Dictionary<string, string> pathToPartName = BuildPartPathDisplayNameMap();
             var importRows = new List<pipe_step_batch_import_bom_excel.Row>();
 
@@ -134,6 +147,30 @@ namespace SolidWorksAddinStudy.Services
                 {
                     result[path] = name;
                 }
+            }
+
+            return result;
+        }
+
+        private static Dictionary<string, int> BuildPipePartQuantityMapFromBom()
+        {
+            var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (BomPartExportInfo part in asm2bom.GetLastBomParts())
+            {
+                if (part == null
+                    || string.IsNullOrWhiteSpace(part.PartPath)
+                    || !asm2bom.IsPipePartCategory(part.Category))
+                {
+                    continue;
+                }
+
+                string path = NormalizePartPathKey(part.PartPath);
+                if (string.IsNullOrEmpty(path))
+                {
+                    continue;
+                }
+
+                result[path] = part.Quantity > 0 ? part.Quantity : 1;
             }
 
             return result;

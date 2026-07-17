@@ -185,6 +185,16 @@ cd e:\code\code
 .\build_distribution.ps1
 ```
 
+默认会同时构建并打包 `my_typescript` 的 TypeScript/Electron 产物。若需要加入外部 DLL 插件，使用插件清单：
+
+```powershell
+.\build_distribution.ps1 -PluginManifest .\dll-plugins.example.json
+```
+
+清单中的 `source` 可以是 DLL 文件或输出目录；`include`/`exclude` 控制复制文件，`registerScript` 和
+`unregisterScript` 是可选的安装/卸载脚本。插件会被放到包内 `plugins/<id>/`，并在安装时自动调用注册脚本。
+未知 DLL 不会被强制注册，插件提供者应自行实现对应宿主（AutoCAD、SolidWorks 等）的注册逻辑。
+
 脚本会执行以下操作：
 
 1. **构建所有项目**：编译CAD插件、SW插件和加载器
@@ -211,6 +221,8 @@ cd e:\code\code
 - `install.ps1` - 一键安装脚本
 - `uninstall.ps1` - 一键卸载脚本
 - `README.txt` - 安装说明文档
+- `typescript/` - 已编译的 TypeScript/Electron 前端与主进程
+- `plugins/` - 外部 DLL 插件及其可选注册脚本
 
 ### 用户安装步骤
 
@@ -228,6 +240,14 @@ cd e:\code\code
 3. **完成安装**
    - 脚本会自动注册插件到系统
    - 在桌面创建快捷方式
+
+4. **启动 TypeScript/Electron 前端（首次）**
+   ```powershell
+   cd typescript
+   npm ci
+   npm run electron:start
+   ```
+   也可以直接双击 `typescript\run-electron.bat`。不要直接双击 `dist-electron\main.js`，否则 Windows 会用 Windows Script Host 打开它。
 
 ### 用户卸载步骤
 

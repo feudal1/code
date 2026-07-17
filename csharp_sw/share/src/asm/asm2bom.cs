@@ -3434,7 +3434,7 @@ namespace tools
                     return -1;
                 }
 
-                // 装配体层级表：装配树递归喷漆件；缩略图 SaveBMP → PNG。
+                // 装配体层级表：读取 SolidWorks 缩进 BOM 表筛选喷漆件；不递归装配树。
                 if (isHierarchicalAssemblyBom)
                 {
                     return RunHierarchicalAssemblyBomDirectExcel(
@@ -4132,7 +4132,7 @@ namespace tools
                 bool bomExcelWriteOk = true;
 
                 // 只在需要导出 Excel 时保存：从 TableAnnotation 读单元格用 NPOI 写 xlsx，不调用 BomTableAnnotation.SaveAsExcel。
-                // embedThumbnailsInExcel 为 true 时：导出前先补全缺失缩略图，写 Excel 时直接从库嵌入（不预先批量写 PNG、不 SaveBMP）。
+                // embedThumbnailsInExcel 为 true 时：导出前补全缺失缩略图，写 Excel 时直接从库嵌入。
                 if (exportExcel)
                 {
                     // BOM 导出前确保零件数据库中已有缩略图（无则生成并入库）
@@ -4149,7 +4149,7 @@ namespace tools
                             : null);
                     if (!taskPaneCollectionMode && embedThumbnailsInExcel)
                     {
-                        Console.WriteLine("=== BOM：写 Excel 时从库嵌入缩略图（不预先写 PNG、不 SaveBMP）===");
+                        Console.WriteLine("=== BOM：缺失缩略图用 SaveBMP/预览图补库，再从库嵌入 Excel ===");
                     }
                     Console.WriteLine(embedThumbnailsInExcel
                         ? "=== BOM：开始写入 Excel（第一列零件名、第二列缩略图：优先库 BLOB，其次 data 目录 PNG；无图则留空）==="
@@ -4235,11 +4235,12 @@ namespace tools
                 {
                     try
                     {
-                        Console.WriteLine("=== 方管 BOM：开始收集整机分组数据 ===");
-                        List<TubeWholeMachineRow> tubeRows = CollectTubeWholeMachineRows(
-                            (AssemblyDoc)swModel,
+                        Console.WriteLine("=== 方管 BOM：按 SW 缩进 BOM 表收集整机分组数据 ===");
+                        List<TubeWholeMachineRow> tubeRows = CollectTubeWholeMachineRowsFromBomTable(
                             swApp,
-                            fullPath);
+                            swModel,
+                            fullPath,
+                            bomPartsForExport.Values);
                         Console.WriteLine($"方管整机数据收集完成，共 {tubeRows.Count} 行。");
 
                         if (tubeRows.Count > 0)
@@ -6863,6 +6864,7 @@ namespace tools
                         paintedNameSet,
                         bomPartsForExport,
                         mainAssemblyFullPath,
+                        true,
                         out PaintUnitPartBomRow innerRow))
                 {
                     rows.Add(innerRow);
@@ -6872,7 +6874,413 @@ namespace tools
             return rows;
         }
 
-        /// <summary>1063 专用：装配树递归收集零件 BOM 行（含未标注零件；喷漆/外购装配体不展开子件）。</summary>
+        /// <summary>读取 SolidWorks 缩进 BOM 表；仅按 BOM 行处理，不调用 GetChildren 递归装配树。</summary>
+        private static bool TryReadIndentedBomRowsForPaintExport(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            out List<HierarchicalBomTableRow> rows,
+            out Dictionary<string, Component2> componentMap,
+            out string? failureReason)
+        {
+            rows = new List<HierarchicalBomTableRow>();
+            componentMap = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
+            failureReason = null;
+
+            string? template = ResolveBomTableTemplatePath();
+            if (string.IsNullOrEmpty(template))
+            {
+                failureReason = "未找到 bom-standard.sldbomtbt 模板文件。";
+                return false;
+            }
+
+            try
+            {
+                string configuration = swApp.GetActiveConfigurationName(swModel.GetPathName());
+                BomTableAnnotation? bomAnnotation = (BomTableAnnotation)swModel.Extension.InsertBomTable3(
+                    template,
+                    0,
+                    0,
+                    (int)swBomType_e.swBomType_Indented,
+                    configuration,
+                    true,
+                    (int)swNumberingType_e.swNumberingType_Detailed,
+                    false);
+                if (bomAnnotation == null)
+                {
+                    failureReason = $"无法插入缩进 BOM 表（模板：{template}）。";
+                    return false;
+                }
+
+                PumpStaMessagesIfHosted();
+                TableAnnotation table = (TableAnnotation)bomAnnotation;
+                int rowCount = table.RowCount;
+                var itemNumbersByRow = new Dictionary<int, string>();
+                CaptureBomItemNumbersByRow(table, rowCount, itemNumbersByRow);
+                TryDeleteBomDescriptionColumn(table, swModel);
+                TryDeleteBomItemNumberColumn(table, swModel);
+
+                componentMap = BuildComponentMapForBomMatch((AssemblyDoc)swModel);
+                BomColumnIndices bomCols = ResolveBomColumnIndicesFromTitles(table);
+                rows = CollectHierarchicalBomTableRows(
+                    table,
+                    bomCols,
+                    rowCount,
+                    itemNumbersByRow,
+                    componentMap);
+
+                if (rows.Count == 0)
+                {
+                    failureReason = "缩进 BOM 表无有效数据行。";
+                    return false;
+                }
+
+                Console.WriteLine($"喷漆 BOM：已从 SW 缩进 BOM 表读取 {rows.Count} 行（非装配树递归）。");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failureReason = ex.Message;
+                Debug.WriteLine($"TryReadIndentedBomRowsForPaintExport: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static bool IsPaintBomRootAssemblyRow(
+            HierarchicalBomTableRow row,
+            string assemblyFullPath,
+            string assemblyDisplayName)
+        {
+            string partName = row.PartName?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(partName))
+            {
+                return true;
+            }
+
+            string fileName = Path.GetFileNameWithoutExtension(assemblyFullPath) ?? string.Empty;
+            return string.Equals(partName, assemblyDisplayName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(partName, fileName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>1045：按缩进 BOM 表筛选喷漆件；已标注喷漆装配体保留一行并跳过其 BOM 子项。</summary>
+        private static bool TryCollectPaintedBomRowsFromBomTable(
+            SldWorks swApp,
+            ModelDoc2 asmModel,
+            string fullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            out List<TopLevelBomExportRow> rows)
+        {
+            rows = new List<TopLevelBomExportRow>();
+            if (swApp == null)
+            {
+                return false;
+            }
+
+            if (!TryReadIndentedBomRowsForPaintExport(
+                    swApp,
+                    asmModel,
+                    out List<HierarchicalBomTableRow> bomRows,
+                    out Dictionary<string, Component2> componentMap,
+                    out string? failureReason))
+            {
+                Console.WriteLine($"喷漆 BOM：{failureReason ?? "无法读取缩进 BOM 表。"}");
+                return false;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
+            string assemblyDisplayName = GetAssemblyDisplayName(asmModel, fullPath);
+            var nameOrder = new List<string>();
+            var qtyByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var paintColorByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            int skipChildrenAtIndent = -1;
+
+            foreach (HierarchicalBomTableRow bomRow in bomRows)
+            {
+                if (skipChildrenAtIndent >= 0)
+                {
+                    if (bomRow.IndentLevel > skipChildrenAtIndent)
+                    {
+                        continue;
+                    }
+
+                    skipChildrenAtIndent = -1;
+                }
+
+                if (IsPaintBomRootAssemblyRow(bomRow, fullPath, assemblyDisplayName))
+                {
+                    continue;
+                }
+
+                if (!componentMap.TryGetValue(bomRow.PartName, out Component2? component)
+                    || component == null
+                    || !TryResolveBomComponentDiskPath(component, out string partPath)
+                    || ShouldSkipBomComponentBecauseMainAssembly(partPath, fullPath))
+                {
+                    continue;
+                }
+
+                bool isPart = partPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+                bool isAsm = partPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+                if (!isPart && !isAsm)
+                {
+                    continue;
+                }
+
+                bool isPainted = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet);
+                if (!isPainted && isPart)
+                {
+                    isPainted = IsDefaultPaintPartBySheetMetal(component);
+                }
+                if (!isPainted && isAsm)
+                {
+                    isPainted = IsDefaultPaintedAssemblyByNameRule(partPath);
+                }
+                if (!isPainted)
+                {
+                    continue;
+                }
+
+                string name = bomRow.PartName.Trim();
+                TryRegisterHierarchicalComponentForThumbnail(component, name, bomPartsForExport, fullPath);
+                if (!qtyByName.ContainsKey(name))
+                {
+                    nameOrder.Add(name);
+                    string color = TryGetPaintColorFromComponent(component);
+                    if (!string.IsNullOrEmpty(color))
+                    {
+                        paintColorByName[name] = color;
+                    }
+                }
+
+                qtyByName.TryGetValue(name, out int existingQty);
+                qtyByName[name] = existingQty + (bomRow.Quantity > 0 ? bomRow.Quantity : 1);
+                if (isAsm)
+                {
+                    skipChildrenAtIndent = bomRow.IndentLevel;
+                }
+            }
+
+            foreach (string name in nameOrder)
+            {
+                qtyByName.TryGetValue(name, out int quantity);
+                paintColorByName.TryGetValue(name, out string? color);
+                rows.Add(new TopLevelBomExportRow(name, quantity > 0 ? quantity : 1, color ?? ""));
+            }
+
+            Console.WriteLine($"=== 层级 BOM：按 SW 缩进 BOM 表筛选出 {rows.Count} 个喷漆单位 ===");
+            return rows.Count > 0;
+        }
+
+        /// <summary>1063：按缩进 BOM 表收集零件与整件喷漆装配体，不递归 GetChildren。</summary>
+        private static bool TryCollectPartBomRowsFromBomTable(
+            ModelDoc2 asmModel,
+            SldWorks? swApp,
+            string fullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            out List<TopLevelBomExportRow> rows,
+            out Dictionary<string, string> wholeMachineGroupToAssemblyPath)
+        {
+            rows = new List<TopLevelBomExportRow>();
+            wholeMachineGroupToAssemblyPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            List<HierarchicalBomTableRow> bomRows = new List<HierarchicalBomTableRow>();
+            Dictionary<string, Component2> componentMap = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
+            string? failureReason = null;
+            if (asmModel == null
+                || asmModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY
+                || swApp == null
+                || !TryReadIndentedBomRowsForPaintExport(
+                    swApp,
+                    asmModel,
+                    out bomRows,
+                    out componentMap,
+                    out failureReason))
+            {
+                if (!string.IsNullOrWhiteSpace(failureReason))
+                {
+                    Console.WriteLine($"零件 BOM：{failureReason}");
+                }
+
+                return false;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
+            string assemblyDisplayName = GetAssemblyDisplayName(asmModel, fullPath);
+            var rowOrder = new List<string>();
+            var qtyByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var paintColorByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var partWholeMachineBomPathByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var wholeMachineStack = new List<(int Indent, string Name, string Path)>();
+            int skipChildrenAtIndent = -1;
+
+            foreach (HierarchicalBomTableRow bomRow in bomRows)
+            {
+                while (wholeMachineStack.Count > 0
+                    && bomRow.IndentLevel <= wholeMachineStack[wholeMachineStack.Count - 1].Indent)
+                {
+                    wholeMachineStack.RemoveAt(wholeMachineStack.Count - 1);
+                }
+
+                if (skipChildrenAtIndent >= 0)
+                {
+                    if (bomRow.IndentLevel > skipChildrenAtIndent)
+                    {
+                        continue;
+                    }
+
+                    skipChildrenAtIndent = -1;
+                }
+
+                if (IsPaintBomRootAssemblyRow(bomRow, fullPath, assemblyDisplayName)
+                    || !componentMap.TryGetValue(bomRow.PartName, out Component2? component)
+                    || component == null
+                    || !TryResolveBomComponentDiskPath(component, out string partPath)
+                    || ShouldSkipBomComponentBecauseMainAssembly(partPath, fullPath))
+                {
+                    continue;
+                }
+
+                bool isPart = partPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+                bool isAsm = partPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+                if (!isPart && !isAsm)
+                {
+                    continue;
+                }
+
+                string group = wholeMachineStack.Count > 0
+                    ? wholeMachineStack[wholeMachineStack.Count - 1].Name
+                    : string.Empty;
+
+                if (isAsm)
+                {
+                    bool isPaintedAssembly = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet);
+                    bool isPurchasedAssembly = IsPurchasedAssemblyBomUnit(component, partPath);
+                    if (isPaintedAssembly || isPurchasedAssembly)
+                    {
+                        string key = MakePartBomAggregationKey(group, bomRow.PartName);
+                        AddPaintBomAggregationRow(
+                            key,
+                            bomRow.PartName,
+                            bomRow.Quantity,
+                            component,
+                            bomPartsForExport,
+                            fullPath,
+                            rowOrder,
+                            qtyByKey,
+                            paintColorByKey,
+                            group,
+                            partWholeMachineBomPathByKey,
+                            "");
+                        skipChildrenAtIndent = bomRow.IndentLevel;
+                        continue;
+                    }
+
+                    if (IsWholeMachineAssemblyComponent(component))
+                    {
+                        string wholeMachineName = bomRow.PartName.Trim();
+                        if (!string.IsNullOrWhiteSpace(wholeMachineName))
+                        {
+                            wholeMachineStack.Add((bomRow.IndentLevel, wholeMachineName, partPath));
+                            wholeMachineGroupToAssemblyPath[wholeMachineName] = partPath;
+                        }
+                    }
+
+                    continue;
+                }
+
+                string partGroup = group;
+                string partWholeMachineBomPath = "";
+                if (IsWholeMachineAssemblyByPath(swApp, partPath))
+                {
+                    string partName = bomRow.PartName.Trim();
+                    if (!string.IsNullOrWhiteSpace(partName))
+                    {
+                        partGroup = partName;
+                        wholeMachineGroupToAssemblyPath[partName] = partPath;
+                        partWholeMachineBomPath = TryResolvePartWholeMachineBomFromDatabase(partName);
+                    }
+                }
+
+                string rowKey = MakePartBomAggregationKey(partGroup, bomRow.PartName);
+                AddPaintBomAggregationRow(
+                    rowKey,
+                    bomRow.PartName,
+                    bomRow.Quantity,
+                    component,
+                    bomPartsForExport,
+                    fullPath,
+                    rowOrder,
+                    qtyByKey,
+                    paintColorByKey,
+                    partGroup,
+                    partWholeMachineBomPathByKey,
+                    partWholeMachineBomPath);
+            }
+
+            foreach (string key in rowOrder)
+            {
+                qtyByKey.TryGetValue(key, out int quantity);
+                paintColorByKey.TryGetValue(key, out string? color);
+                partWholeMachineBomPathByKey.TryGetValue(key, out string? wholeMachineBomPath);
+                SplitPartBomAggregationKey(key, out string group, out string name);
+                rows.Add(new TopLevelBomExportRow(
+                    name,
+                    quantity > 0 ? quantity : 1,
+                    color ?? "",
+                    group,
+                    wholeMachineBomPath ?? ""));
+            }
+
+            Console.WriteLine($"=== 零件 BOM：按 SW 缩进 BOM 表收集 {rows.Count} 行（喷漆装配体保留整件） ===");
+            return rows.Count > 0;
+        }
+
+        private static void AddPaintBomAggregationRow(
+            string key,
+            string name,
+            int quantity,
+            Component2 component,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            string mainAssemblyFullPath,
+            List<string> rowOrder,
+            Dictionary<string, int> qtyByKey,
+            Dictionary<string, string> paintColorByKey,
+            string wholeMachineGroup,
+            Dictionary<string, string> partWholeMachineBomPathByKey,
+            string partWholeMachineBomPath)
+        {
+            name = name?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return;
+            }
+
+            TryRegisterHierarchicalComponentForThumbnail(
+                component,
+                name,
+                bomPartsForExport,
+                mainAssemblyFullPath);
+
+            if (!qtyByKey.ContainsKey(key))
+            {
+                rowOrder.Add(key);
+                string paintColor = TryGetPaintColorFromComponent(component);
+                if (!string.IsNullOrEmpty(paintColor))
+                {
+                    paintColorByKey[key] = paintColor;
+                }
+
+                if (!string.IsNullOrWhiteSpace(partWholeMachineBomPath))
+                {
+                    partWholeMachineBomPathByKey[key] = partWholeMachineBomPath;
+                }
+            }
+
+            qtyByKey.TryGetValue(key, out int existingQty);
+            qtyByKey[key] = existingQty + (quantity > 0 ? quantity : 1);
+        }
+
+        /// <summary>旧实现：装配树递归收集零件 BOM 行（保留供其它旧调用，不再用于 1063）。</summary>
         private static bool TryCollectPartBomDescendantRows(
             ModelDoc2 asmModel,
             SldWorks? swApp,
@@ -7049,7 +7457,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 装配体层级 BOM：首行当前装配体名称 + 仅一级子装配体数据行（无二级零件）；缩略图 SaveBMP → PNG。
+        /// 装配体层级 BOM：首行当前装配体名称 + BOM 表筛选出的喷漆件行，不递归装配树。
         /// </summary>
         private static int RunHierarchicalAssemblyBomDirectExcel(
             SldWorks swApp,
@@ -7076,7 +7484,8 @@ namespace tools
             Dictionary<string, bool> dwgFileCache = ScanDwgFilesForBomExport(drawingSearchRoots);
             Console.WriteLine($"层级 BOM：DWG 预扫描「{outputRootName}」共 {dwgFileCache.Count} 条索引（不逐件解析板厚）。");
 
-            if (!TryCollectPaintedDescendantBomRows(
+            if (!TryCollectPaintedBomRowsFromBomTable(
+                    swApp,
                     swModel,
                     fullPath,
                     bomPartsForExport,
@@ -7104,7 +7513,8 @@ namespace tools
                         : null);
                 if (!taskPaneCollectionMode && embedThumbnailsInExcel)
                 {
-                    Console.WriteLine("=== 层级 BOM：写 Excel 时从库嵌入缩略图（不预先写 PNG、不 SaveBMP）===");
+                    Console.WriteLine("=== 层级 BOM：缺失缩略图用 SaveBMP/预览图补库，再从库嵌入 Excel ===");
+                    EnsureBomThumbnailsInDatabase(swApp, bomPartsForExport.Values, fullPath);
                 }
 
                 bomExcelWriteOk = TryWriteTopLevelAssemblyBomExcel(
@@ -7269,6 +7679,7 @@ namespace tools
             HashSet<string> paintedNameSet,
             Dictionary<string, BomPartExportInfo> bomPartsForExport,
             string mainAssemblyFullPath,
+            bool expandSubAssemblyChildren,
             out PaintUnitPartBomRow row)
         {
             row = default;
@@ -7294,12 +7705,14 @@ namespace tools
                 bool isPainted = !string.IsNullOrWhiteSpace(asmPath)
                     && PaintedPartVectorStore.IsFileMarkedAsPainted(asmPath, paintedNameSet);
                 bool isPurchased = IsPurchasedAssemblyBomUnit(unitComp, asmPath);
-                List<PaintUnitPartBomRow> innerRows = BuildInnerPartBomRowsForSubAssembly(
-                    unitComp,
-                    swApp,
-                    mainAssemblyFullPath,
-                    paintedNameSet,
-                    bomPartsForExport);
+                List<PaintUnitPartBomRow> innerRows = expandSubAssemblyChildren
+                    ? BuildInnerPartBomRowsForSubAssembly(
+                        unitComp,
+                        swApp,
+                        mainAssemblyFullPath,
+                        paintedNameSet,
+                        bomPartsForExport)
+                    : new List<PaintUnitPartBomRow>();
                 specDim = ResolveComponentBoundingBoxDimensionDisplay(unitComp);
                 row = new PaintUnitPartBomRow(
                     name,
@@ -7357,7 +7770,8 @@ namespace tools
             string mainAssemblyFullPath,
             IReadOnlyList<TopLevelBomExportRow> paintUnits,
             Dictionary<string, BomPartExportInfo> bomPartsForExport,
-            HashSet<string> paintedNameSet)
+            HashSet<string> paintedNameSet,
+            bool expandSubAssemblyChildren = true)
         {
             var rows = new List<PaintUnitPartBomRow>();
             Dictionary<string, Component2> componentMap = BuildComponentMapForBomMatch(swAssembly);
@@ -7382,6 +7796,7 @@ namespace tools
                         paintedNameSet,
                         bomPartsForExport,
                         mainAssemblyFullPath,
+                        expandSubAssemblyChildren,
                         out PaintUnitPartBomRow row))
                 {
                     Console.WriteLine($"零件 BOM：无法解析喷漆单位「{unit.DisplayName}」");
@@ -7483,7 +7898,7 @@ namespace tools
                 ResetPartListCache();
             }
 
-            if (!TryCollectPartBomDescendantRows(
+            if (!TryCollectPartBomRowsFromBomTable(
                     swModel,
                     swApp,
                     fullPath,
@@ -7505,7 +7920,8 @@ namespace tools
                 fullPath,
                 paintUnits,
                 bomPartsForExport,
-                paintedNameSet);
+                paintedNameSet,
+                expandSubAssemblyChildren: false);
             partRows.Sort((a, b) => BomWorkflowDatabase.CompareItemsByCategoryThenName(
                 new BomWorkflowItemRecord { CategoryGroup = a.CategoryGroup, PartName = a.PartName, ProductionStatus = BomProductionStatus.DefaultStatus },
                 new BomWorkflowItemRecord { CategoryGroup = b.CategoryGroup, PartName = b.PartName, ProductionStatus = BomProductionStatus.DefaultStatus }));
@@ -7549,7 +7965,8 @@ namespace tools
                         : null);
                 if (!taskPaneCollectionMode && embedThumbnailsInExcel)
                 {
-                    Console.WriteLine("=== 零件 BOM：写 Excel 时从库嵌入缩略图（不预先写 PNG、不 SaveBMP）===");
+                    Console.WriteLine("=== 零件 BOM：缺失缩略图用 SaveBMP/预览图补库，再从库嵌入 Excel ===");
+                    EnsureBomThumbnailsInDatabase(swApp, bomPartsForExport.Values, fullPath);
                 }
 
                 bomExcelWriteOk = TryWritePaintUnitPartBomExcel(
@@ -11057,7 +11474,7 @@ namespace tools
             return null;
         }
 
-        /// <summary>SaveBMP 优先，失败再用文档预览图；供 new_drw 等出图写库，BOM 导出不调用。</summary>
+        /// <summary>SaveBMP 优先，失败再用文档预览图；供 new_drw 与 BOM 导出补齐缩略图。</summary>
         public static bool TryExportPartThumbnailPngBytes(
             SldWorks swApp,
             string documentPath,
@@ -12540,6 +12957,144 @@ namespace tools
             }
         }
 
+        /// <summary>按缩进 BOM 表生成方管整机页，不递归 GetChildren。</summary>
+        private static List<TubeWholeMachineRow> CollectTubeWholeMachineRowsFromBomTable(
+            SldWorks swApp,
+            ModelDoc2 assemblyModel,
+            string mainAssemblyFullPath,
+            IEnumerable<BomPartExportInfo> bomParts)
+        {
+            var result = new List<TubeWholeMachineRow>();
+            if (swApp == null
+                || assemblyModel == null
+                || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return result;
+            }
+
+            if (!TryReadIndentedBomRowsForPaintExport(
+                    swApp,
+                    assemblyModel,
+                    out List<HierarchicalBomTableRow> bomRows,
+                    out Dictionary<string, Component2> componentMap,
+                    out string? failureReason))
+            {
+                Console.WriteLine($"方管整机：{failureReason ?? "无法读取缩进 BOM 表。"}");
+                return result;
+            }
+
+            var infoByPath = new Dictionary<string, BomPartExportInfo>(StringComparer.OrdinalIgnoreCase);
+            foreach (BomPartExportInfo info in bomParts ?? Array.Empty<BomPartExportInfo>())
+            {
+                if (info == null || string.IsNullOrWhiteSpace(info.PartPath))
+                {
+                    continue;
+                }
+
+                string key = NormalizePartPathKey(info.PartPath);
+                if (!string.IsNullOrEmpty(key))
+                {
+                    infoByPath[key] = info;
+                }
+            }
+
+            string assemblyDisplayName = GetAssemblyDisplayName(assemblyModel, mainAssemblyFullPath);
+            var wholeMachineStack = new List<(int Indent, string Name)>();
+            var categoryCache = new Dictionary<string, BomPartCategoryResolution>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (HierarchicalBomTableRow bomRow in bomRows)
+            {
+                while (wholeMachineStack.Count > 0
+                    && bomRow.IndentLevel <= wholeMachineStack[wholeMachineStack.Count - 1].Indent)
+                {
+                    wholeMachineStack.RemoveAt(wholeMachineStack.Count - 1);
+                }
+
+                if (IsPaintBomRootAssemblyRow(bomRow, mainAssemblyFullPath, assemblyDisplayName)
+                    || !componentMap.TryGetValue(bomRow.PartName, out Component2? component)
+                    || component == null
+                    || !TryResolveBomComponentDiskPath(component, out string partPath)
+                    || ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
+                {
+                    continue;
+                }
+
+                bool isPart = partPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+                bool isAsm = partPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+                if (!isPart && !isAsm)
+                {
+                    continue;
+                }
+
+                if (isAsm)
+                {
+                    if (IsWholeMachineAssemblyComponent(component))
+                    {
+                        string groupName = bomRow.PartName.Trim();
+                        if (!string.IsNullOrWhiteSpace(groupName))
+                        {
+                            wholeMachineStack.Add((bomRow.IndentLevel, groupName));
+                        }
+                    }
+
+                    continue;
+                }
+
+                string pathKey = NormalizePartPathKey(partPath);
+                infoByPath.TryGetValue(pathKey, out BomPartExportInfo? cachedInfo);
+                string category = cachedInfo?.Category?.Trim() ?? string.Empty;
+                BomPartCategoryResolution categoryResolution;
+                if (categoryCache.TryGetValue(pathKey, out BomPartCategoryResolution cachedResolution))
+                {
+                    categoryResolution = cachedResolution;
+                }
+                else
+                {
+                    TryResolveLightweightComponentForBomFilter(component);
+                    ModelDoc2? partDoc = component.GetModelDoc2() as ModelDoc2;
+                    if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                    {
+                        continue;
+                    }
+
+                    categoryResolution = ComputeBomStylePartCategory(
+                        partDoc,
+                        component,
+                        allowMaterialPropertyWrite: false,
+                        bomRow.PartName);
+                    categoryCache[pathKey] = categoryResolution;
+                }
+
+                if (string.IsNullOrWhiteSpace(category))
+                {
+                    category = categoryResolution.Category ?? string.Empty;
+                }
+                if (!IsPipePartCategory(category))
+                {
+                    continue;
+                }
+
+                int quantity = bomRow.Quantity > 0
+                    ? bomRow.Quantity
+                    : (cachedInfo?.Quantity > 0 ? cachedInfo.Quantity : 1);
+                string partName = string.IsNullOrWhiteSpace(cachedInfo?.PartName)
+                    ? bomRow.PartName.Trim()
+                    : cachedInfo!.PartName.Trim();
+                string group = wholeMachineStack.Count > 0
+                    ? wholeMachineStack[wholeMachineStack.Count - 1].Name
+                    : string.Empty;
+                result.Add(new TubeWholeMachineRow(
+                    partName,
+                    quantity,
+                    categoryResolution.DimensionDisplay ?? string.Empty,
+                    category,
+                    group));
+            }
+
+            Console.WriteLine($"方管整机 BOM 表收集完成：{result.Count} 行（非装配树递归）。");
+            return result;
+        }
+
         private static List<TubeWholeMachineRow> CollectTubeWholeMachineRows(
             AssemblyDoc rootAssembly,
             SldWorks swApp,
@@ -12965,9 +13520,9 @@ namespace tools
         }
 
         /// <summary>
-        /// BOM 导出前确保所有零件都有缩略图存于统一缩略图库（<see cref="PartThumbnailStore"/>）。
-        /// 对每个零件先查库，若无图则调用 SaveBMP / GetPreviewBitmapFile 生成并入库。
-        /// 仅处理零件路径有效且存在于磁盘的项；跳过已存在缩略图的项（去重）。
+        /// BOM 导出前确保所有 BOM 单位都有缩略图存于统一缩略图库（<see cref="PartThumbnailStore"/>）。
+        /// 对每个零件/装配体先查库，若无图则调用 SaveBMP / GetPreviewBitmapFile 生成并入库。
+        /// 仅处理模型路径有效且存在于磁盘的项；跳过已存在缩略图的项（去重）。
         /// </summary>
         /// <returns>新生成的缩略图数量。</returns>
         private static int EnsureBomThumbnailsInDatabase(
@@ -13037,7 +13592,7 @@ namespace tools
             }
 
             Console.WriteLine(
-                $"[BOM缩略图] 导出前补图：扫描 {seenPaths.Count} 个唯一零件，新生成 {generated}，已有 {alreadyHad}，无路径跳过 {skippedNoPath}，失败 {failed}");
+                $"[BOM缩略图] 导出前补图：扫描 {seenPaths.Count} 个唯一 BOM 单位，新生成 {generated}，已有 {alreadyHad}，无路径跳过 {skippedNoPath}，失败 {failed}");
 
             return generated;
         }

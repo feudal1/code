@@ -754,6 +754,40 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("open_part_folder_menu");
       }
 
+      public string open_plugin_log_menu()
+      {
+          return ExecuteContextMenuCommand("open_plugin_log_menu");
+      }
+
+      [SolidWorksAddinStudy.Command(2026, "打开插件日志", "用记事本打开 plugin_runtime_log.txt（Console 镜像日志）", "open_plugin_log_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+      private string OpenPluginLogFromContextMenu()
+      {
+          try
+          {
+              string logPath = SolidWorksAddinStudy.Services.PluginRuntimeLog.LogFilePath;
+              if (!File.Exists(logPath))
+              {
+                  swApp?.SendMsgToUser("插件日志文件尚不存在，可能插件刚启动还未写入。路径：" + logPath);
+                  return "日志不存在: " + logPath;
+              }
+
+              Process.Start(new ProcessStartInfo
+              {
+                  FileName = "notepad.exe",
+                  Arguments = $"\"{logPath}\"",
+                  UseShellExecute = true
+              });
+              Debug.WriteLine($"已打开插件日志: {logPath}");
+              return "ok";
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"打开插件日志失败: {ex.Message}");
+              swApp?.SendMsgToUser($"打开插件日志失败: {ex.Message}");
+              return ex.Message;
+          }
+      }
+
       [SolidWorksAddinStudy.Command(2022, "打开零件文件夹", "在资源管理器中打开当前或选中零件/子装配体所在目录", "open_part_folder_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
       private string OpenPartFolderFromContextMenu()
       {
@@ -2529,6 +2563,7 @@ namespace SolidWorksAddinStudy
                 ["exportdwg_menu"] = ("导出", 4, 1),
                 ["copy_current_sldprt_menu"] = ("导出", 4, 2),
                 ["open_part_folder_menu"] = ("导出", 4, 3),
+                ["open_plugin_log_menu"] = ("导出", 4, 4),
 
                 ["check_k_factor"] = ("钣金", 5, 0),
                 ["fix_bends_kcheck_menu"] = ("钣金", 5, 1),

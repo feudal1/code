@@ -1891,7 +1891,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1021, "导出BOM（方管）", "仅导出装配体中的管件BOM到Excel；写表前自动在 data 目录补充缺失 PNG再嵌入首列", "export_bom_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1021, "导出BOM（方管）", "按 SolidWorks BOM 表导出管件，不递归装配树；整机分组同样读取缩进 BOM；写表前自动补齐缺失缩略图", "export_bom_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void Tube2bom()
     {
         try
@@ -1993,7 +1993,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1045, "导出喷漆bom", "首行当前装配体名称；其下递归列出喷漆件：钣金非不锈钢默认纳入，装配体需向量库标注（标注后不展开子项）；未标注子装配体继续向下找；输出「钣金\\装配体名_喷漆.xlsx」；写表前自动在 data 目录补充缺失 PNG", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1045, "导出喷漆bom", "按 SolidWorks 缩进 BOM 表筛选喷漆件，不递归装配树；钣金非不锈钢默认纳入，整件喷漆装配体保留一行并跳过子项；输出「钣金\\装配体名_喷漆.xlsx」；缺失缩略图自动用 SaveBMP/预览图补齐", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmHierarchicalBom()
     {
         try
@@ -2043,7 +2043,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1063, "导出零件BOM（喷漆单位）", "全部零件纳入（含未标注喷漆件）；向量库标注的喷漆装配体只出装配体一行；子装配体标注「整机」时按整机分段写出；输出「钣金\\装配体名_零件BOM.xlsx」", "export_bom_paint_unit_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1063, "导出零件BOM（喷漆单位）", "按 SolidWorks 缩进 BOM 表收集，不递归装配树；全部零件纳入（含未标注喷漆件）；向量库标注的喷漆装配体只出装配体一行；子装配体标注「整机」时按整机分段写出；缺失缩略图自动补齐；输出「钣金\\装配体名_零件BOM.xlsx」", "export_bom_paint_unit_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void PaintUnitPartBom()
     {
         try
@@ -2249,7 +2249,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "各管件导出单个 STEP，并生成 #BatchImportNestPart 导入 BOM（数量在 Excel C 列）", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "按 BOM 缓存筛选管件并逐件导出 STEP，不用装配树补扫；生成 #BatchImportNestPart 导入 BOM（数量在 Excel C 列）", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmSquareTubeStep()
     {
        

@@ -54,8 +54,15 @@ namespace tools
                 fix_bends_kcheck.Run(swApp, swModel, verboseLog: false);
                 // 1058 圆弧折弯距：出图前对零件模型执行一次（仅违规弹窗）
                 bool mayPullHole = selected_view_arc_bend_clearance.runForPart(swApp, swModel);
-                // 尺寸变更记录库：匹配功能构件/零件名后检查拓扑圆直径是否仍残留旧值
-                PartDimensionChangeChecker.RunAndNotify(swApp, swModel);
+                // 尺寸变更记录库：匹配功能构件/零件名后检查拓扑圆直径是否仍残留旧值，
+                // 若存在则让用户选择「修改」或「继续出图」。
+                if (!PartDimensionChangeChecker.CheckAndConfirmForNewDrw(swApp, swModel, out string? dimensionChangeReason))
+                {
+                    LastAbortReason = string.IsNullOrWhiteSpace(dimensionChangeReason)
+                        ? "检测到尺寸变更遗留，已停止出图"
+                        : dimensionChangeReason;
+                    return;
+                }
 
                 var partdoc = swModel;
                 string fullpath = swModel.GetPathName()?.Trim() ?? "";

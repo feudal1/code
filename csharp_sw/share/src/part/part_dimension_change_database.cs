@@ -512,6 +512,56 @@ namespace tools
             return sb.ToString().TrimEnd();
         }
 
+        /// <summary>
+        /// new_drw 出图前：检查是否存在尺寸变更遗留记录，若存在则让用户选择「修改」或「继续出图」。
+        /// 返回 true 表示可以继续出图；返回 false 表示用户选择修改，需要中止。
+        /// </summary>
+        public static bool CheckAndConfirmForNewDrw(
+            SldWorks? swApp,
+            ModelDoc2? partDoc,
+            out string? blockedReason)
+        {
+            blockedReason = null;
+            if (partDoc == null)
+            {
+                return true;
+            }
+
+            List<PartDimensionChangeHit> hits = CheckPart(partDoc);
+            if (hits.Count == 0)
+            {
+                return true;
+            }
+
+            string path = partDoc.GetPathName()?.Trim() ?? "";
+            string partName = Path.GetFileNameWithoutExtension(path);
+            if (string.IsNullOrWhiteSpace(partName))
+            {
+                partName = partDoc.GetTitle()?.Trim() ?? "当前零件";
+            }
+
+            string message = FormatHitsMessage(partName, hits);
+            Debug.WriteLine($"[dimension_change] {message}");
+            Console.WriteLine($"[dimension_change] {message}");
+
+            // 与板厚/材质检查一致：trueButton = 修改，falseButton = 继续出图。
+            // 桥接抑制弹窗时默认停止出图（去修改），避免静默跳过尺寸变更遗留。
+            bool stopToModify = BridgeAutomationContext.AskUserTwoButtonChoice(
+                swApp,
+                message,
+                trueButtonText: "修改",
+                falseButtonText: "继续出图",
+                defaultWhenSuppressed: true);
+
+            if (stopToModify)
+            {
+                blockedReason = message;
+                Console.WriteLine("[new_drw] 用户选择停止出图以修改尺寸变更遗留。");
+            }
+
+            return !stopToModify;
+        }
+
         public static bool RunAndNotify(SldWorks? swApp, ModelDoc2? partDoc)
         {
             if (partDoc == null)

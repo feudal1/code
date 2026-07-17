@@ -56,6 +56,23 @@ public static class asm_pipe_assembly_step
             }
         }
 
+        var pipeBomPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (BomPartExportInfo bomPart in bomParts)
+        {
+            if (bomPart == null
+                || !asm2bom.IsPipePartCategory(bomPart.Category)
+                || string.IsNullOrWhiteSpace(bomPart.PartPath))
+            {
+                continue;
+            }
+
+            string normalized = NormalizePath(bomPart.PartPath);
+            if (!string.IsNullOrEmpty(normalized))
+            {
+                pipeBomPaths.Add(normalized);
+            }
+        }
+
         var asmDoc = (AssemblyDoc)swModel;
         object[]? allComponents = asmDoc.GetComponents(false) as object[];
         if (allComponents == null || allComponents.Length == 0)
@@ -91,7 +108,7 @@ public static class asm_pipe_assembly_step
                 // 保留原路径
             }
 
-            bool isPipe = one2step.ShouldUsePipeStepOutputFolder(compPath);
+            bool isPipe = pipeBomPaths.Contains(NormalizePath(compPath));
             int previousVisible;
             try
             {
@@ -177,8 +194,25 @@ public static class asm_pipe_assembly_step
         }
 
         Console.WriteLine(
-            $"管件装配体 STEP 已导出：隐藏 {hiddenCount} 个非管件实例，保留 {pipeVisibleCount} 个管件实例，重命名 {renamedCount} 个管件节点为 .sldprt 文件名。输出：{outputPath}");
+            $"管件装配体 STEP 已导出：按 BOM 保留 {pipeVisibleCount} 个管件实例，隐藏 {hiddenCount} 个非管件实例，重命名 {renamedCount} 个管件节点为 .sldprt 文件名。输出：{outputPath}");
         return 1;
+    }
+
+    private static string NormalizePath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return Path.GetFullPath(path.Trim());
+        }
+        catch
+        {
+            return path.Trim();
+        }
     }
 
     private static int AlignVisiblePipeComponentNamesForStepExport(
