@@ -2249,7 +2249,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "按 BOM 缓存筛选管件并逐件导出 STEP，不用装配树补扫；生成 #BatchImportNestPart 导入 BOM（数量在 Excel C 列）", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "按 BOM 缓存筛选管件并逐件导出 STEP，不用装配树补扫；进度显示已迁移到 TS 前端；生成 #BatchImportNestPart 导入 BOM（数量在 Excel C 列）", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmSquareTubeStep()
     {
        
@@ -2295,6 +2295,41 @@ using SolidWorksAddinStudy.Services;
             swApp?.SendMsgToUser($"方管 STEP 导出失败：{ex.Message}");
         }
        
+    }
+
+    [SolidWorksAddinStudy.Command(1076, "分析第一个零件耗时", "对当前装配体第一个可用零件执行 Open/ClearThreadHole/SaveStep/Close 并输出各阶段耗时（测试用）", "analyze_first_part_timing", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void AnalyzeFirstPartTimingCommand()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            string report = PipeStepExportService.AnalyzeFirstPartTiming(swApp, swModel);
+            Debug.WriteLine(report);
+            swApp.SendMsgToUser(report);
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"分析第一个零件耗时失败：{ex.Message}");
+            swApp?.SendMsgToUser($"分析第一个零件耗时失败：{ex.Message}");
+        }
     }
 
     [SolidWorksAddinStudy.Command(1064, "导出管件装配体STEP", "隐藏装配体中非管件零件，将整个装配体导出为单个 STEP（输出在「方管」目录）并复制到剪贴板", "export_pipe_assembly_step", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]

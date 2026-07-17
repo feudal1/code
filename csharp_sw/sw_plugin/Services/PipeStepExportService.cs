@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using SolidWorksAddinStudy;
 using tools;
 
@@ -20,7 +22,7 @@ namespace SolidWorksAddinStudy.Services
             public string? ImportBomError { get; set; }
         }
 
-        /// <summary>按 BOM 类别「管件」各导出单个 STEP，并生成 #BatchImportNestPart 导入 BOM（数量写在 Excel C 列）。</summary>
+        /// <summary>按文件名含「方管」直接枚举装配体组件导出单个 STEP，并生成 #BatchImportNestPart 导入 BOM（不写零件自定义属性）。</summary>
         public static ExportOutcome ExportFromAssembly(SldWorks swApp, ModelDoc2 assemblyModel)
         {
             var outcome = new ExportOutcome();
@@ -32,73 +34,113 @@ namespace SolidWorksAddinStudy.Services
             string assemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty;
             string? asmParentDir = Path.GetDirectoryName(assemblyPath);
             string assemblyBaseName = Path.GetFileNameWithoutExtension(assemblyPath);
-            List<BomPartExportInfo> cachedBomParts = asm2bom.GetLastBomParts();
-            bool bomNeedsRefresh = !asm2bom.HasBomPartListForAssembly(assemblyModel)
-                || (cachedBomParts.Count > 0
-                    && cachedBomParts.TrueForAll(p => p == null || string.IsNullOrWhiteSpace(p.Category)));
-            if (bomNeedsRefresh)
+
+            var asmDoc = (AssemblyDoc)assemblyModel;
+            object[] compObjs = asmDoc.GetComponents(false) as object[] ?? Array.Empty<object>();
+            var pathToInfo = new Dictionary<string, (string PartName, int Qty)>(StringComparer.OrdinalIgnoreCase);
+            foreach (object obj in compObjs)
             {
-                int bomResult = asm2bom.run(swApp, assemblyModel, "零件", false).GetAwaiter().GetResult();
-                if (bomResult != 0)
+                if (!(obj is Component2 comp))
                 {
-                    outcome.ImportBomError = "无法从 BOM 表建立方管 STEP 零件清单。";
-                    return outcome;
+                    continue;
+                }
+
+                string partPath = comp.GetPathName()?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(partPath))
+                {
+                    continue;
+                }
+
+                string partName = Path.GetFileNameWithoutExtension(partPath);
+                if (string.IsNullOrWhiteSpace(partName) || !partName.Contains("方管"))
+                {
+                    continue;
+                }
+
+                string key = NormalizePartPathKey(partPath);
+                if (string.IsNullOrEmpty(key))
+                {
+                    continue;
+                }
+
+                if (pathToInfo.TryGetValue(key, out var existing))
+                {
+                    pathToInfo[key] = (existing.PartName, existing.Qty + 1);
+                }
+                else
+                {
+                    pathToInfo[key] = (partName, 1);
                 }
             }
 
-            Dictionary<string, int> pathToQuantity = BuildPipePartQuantityMapFromBom();
-            Dictionary<string, string> pathToPartName = BuildPartPathDisplayNameMap();
-            var importRows = new List<pipe_step_batch_import_bom_excel.Row>();
-
-            string[]? processed = asm2do.run(
-                swApp,
-                assemblyModel,
-                (model, app) =>
-                {
-                    CommandCancelManager.ThrowIfCancellationRequested();
-                    string partPath = NormalizePartPathKey(model.GetPathName());
-                    int quantity = 1;
-                    if (!string.IsNullOrEmpty(partPath)
-                        && pathToQuantity.TryGetValue(partPath, out int qty)
-                        && qty > 0)
-                    {
-                        quantity = qty;
-                    }
-
-                    int exported = one2step.run(model, null, asmParentDir, app);
-                    if (exported <= 0 || string.IsNullOrEmpty(partPath))
-                    {
-                        return exported;
-                    }
-
-                    string? stepPath = one2step.GetExpectedStepOutputPath(partPath, null, asmParentDir);
-                    if (string.IsNullOrWhiteSpace(stepPath))
-                    {
-                        return exported;
-                    }
-
-                    string partName = pathToPartName.TryGetValue(partPath, out string? bomName) && !string.IsNullOrWhiteSpace(bomName)
-                        ? bomName
-                        : Path.GetFileNameWithoutExtension(partPath);
-
-                    importRows.Add(new pipe_step_batch_import_bom_excel.Row
-                    {
-                        StepFileName = Path.GetFileName(stepPath),
-                        PartName = partName,
-                        Quantity = quantity,
-                    });
-
-                    return exported;
-                },
-                pipePartsOnly: true);
-
-            if (processed == null)
+            if (pathToInfo.Count == 0)
             {
-                Debug.WriteLine("PipeStepExportService: asm2do 返回 null");
+                Debug.WriteLine("未找到名称含「方管」的零件，无需导出。");
                 return outcome;
             }
 
-            outcome.StepPartCount = processed.Length;
+            var importRows = new List<pipe_step_batch_import_bom_excel.Row>();
+            bool prevCommandInProgress = swApp.CommandInProgress;
+            swApp.CommandInProgress = true;
+            try
+            {
+                int processed = 0;
+                int total = pathToInfo.Count;
+                foreach (var kvp in pathToInfo)
+                {
+                    string partPath = kvp.Key;
+                    string partName = kvp.Value.PartName;
+                    processed++;
+                    Console.WriteLine($"[{processed}/{total}] 导出方管 STEP: {partName}");
+
+                    int openErrors = 0;
+                    int openWarnings = 0;
+                    ModelDoc2 partDoc = (ModelDoc2)swApp.OpenDoc6(
+                        partPath,
+                        (int)swDocumentTypes_e.swDocPART,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                        "",
+                        ref openErrors,
+                        ref openWarnings);
+                    if (partDoc == null)
+                    {
+                        Console.WriteLine($"无法打开零件 {partName}，errors={openErrors}, warnings={openWarnings}");
+                        continue;
+                    }
+
+                    try
+                    {
+                        int exported = one2step.run(partDoc, null, asmParentDir, swApp);
+                        if (exported <= 0)
+                        {
+                            continue;
+                        }
+
+                        string? stepPath = one2step.GetExpectedStepOutputPath(partPath, null, asmParentDir);
+                        if (string.IsNullOrWhiteSpace(stepPath))
+                        {
+                            continue;
+                        }
+
+                        importRows.Add(new pipe_step_batch_import_bom_excel.Row
+                        {
+                            StepFileName = Path.GetFileName(stepPath),
+                            PartName = partName,
+                            Quantity = kvp.Value.Qty,
+                        });
+                    }
+                    finally
+                    {
+                        fast_document_close.CloseWithoutSave(swApp, partDoc, partPath);
+                    }
+                }
+
+                outcome.StepPartCount = processed;
+            }
+            finally
+            {
+                swApp.CommandInProgress = prevCommandInProgress;
+            }
 
             if (importRows.Count > 0 && !string.IsNullOrWhiteSpace(asmParentDir))
             {
@@ -118,7 +160,110 @@ namespace SolidWorksAddinStudy.Services
                 }
             }
 
+            Debug.WriteLine($"完成：已处理 {outcome.StepPartCount} 个方管。");
             return outcome;
+        }
+
+        /// <summary>对第一个可用零件跑一次（不限制名称），输出 Open/ClearThreadHole/SaveStep/Close 各阶段耗时，用于测试。</summary>
+        public static string AnalyzeFirstPartTiming(SldWorks swApp, ModelDoc2 assemblyModel)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("=== AnalyzeFirstPartTiming ===");
+            if (swApp == null || assemblyModel == null)
+            {
+                sb.AppendLine("swApp 或 assemblyModel 为空");
+                return sb.ToString();
+            }
+
+            string assemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty;
+            string? asmParentDir = Path.GetDirectoryName(assemblyPath);
+            var asmDoc = (AssemblyDoc)assemblyModel;
+            object[] compObjs = asmDoc.GetComponents(false) as object[] ?? Array.Empty<object>();
+
+            string? firstPath = null;
+            string? firstName = null;
+            foreach (object obj in compObjs)
+            {
+                if (!(obj is Component2 comp))
+                {
+                    continue;
+                }
+
+                string partPath = comp.GetPathName()?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(partPath))
+                {
+                    continue;
+                }
+
+                string partName = Path.GetFileNameWithoutExtension(partPath);
+                string ext = Path.GetExtension(partPath);
+                if (string.IsNullOrWhiteSpace(partName)
+                    || !string.Equals(ext, ".sldprt", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                firstPath = NormalizePartPathKey(partPath);
+                firstName = partName;
+                break;
+            }
+
+            if (string.IsNullOrWhiteSpace(firstPath) || string.IsNullOrWhiteSpace(firstName))
+            {
+                sb.AppendLine("未找到可用的零件组件。");
+                return sb.ToString();
+            }
+
+            sb.AppendLine($"目标零件: {firstName} ({firstPath})");
+
+            int openErrors = 0;
+            int openWarnings = 0;
+            var openSw = Stopwatch.StartNew();
+            ModelDoc2 partDoc = (ModelDoc2)swApp.OpenDoc6(
+                firstPath,
+                (int)swDocumentTypes_e.swDocPART,
+                (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                "",
+                ref openErrors,
+                ref openWarnings);
+            openSw.Stop();
+            sb.AppendLine($"OpenDoc6: {openSw.ElapsedMilliseconds}ms, errors={openErrors}, warnings={openWarnings}");
+
+            if (partDoc == null)
+            {
+                sb.AppendLine("打开零件失败。");
+                return sb.ToString();
+            }
+
+            try
+            {
+                string? stepPath = one2step.GetExpectedStepOutputPath(firstPath, null, asmParentDir);
+                if (string.IsNullOrWhiteSpace(stepPath))
+                {
+                    sb.AppendLine("无法解析 STEP 输出路径。");
+                    return sb.ToString();
+                }
+
+                var clearSw = Stopwatch.StartNew();
+                clear_thread_hole_near_countersink.Run(partDoc, firstName, "one2step");
+                clearSw.Stop();
+                sb.AppendLine($"clear_thread_hole: {clearSw.ElapsedMilliseconds}ms");
+
+                var saveSw = Stopwatch.StartNew();
+                int saveRc = one2step.SaveStepAsAp214(partDoc, stepPath, swApp);
+                saveSw.Stop();
+                sb.AppendLine($"SaveStepAsAp214: {saveSw.ElapsedMilliseconds}ms, rc={saveRc}");
+            }
+            finally
+            {
+                var closeSw = Stopwatch.StartNew();
+                fast_document_close.CloseWithoutSave(swApp, partDoc, firstPath);
+                closeSw.Stop();
+                sb.AppendLine($"CloseWithoutSave: {closeSw.ElapsedMilliseconds}ms");
+                Console.WriteLine(sb.ToString());
+            }
+
+            return sb.ToString();
         }
 
         private static Dictionary<string, string> BuildPartPathDisplayNameMap()

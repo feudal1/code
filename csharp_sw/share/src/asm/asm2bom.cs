@@ -12188,21 +12188,21 @@ namespace tools
                 return false;
             }
 
-            // 1) WL 与库中已标方管/管件的 body 强匹配
+            // 1) 名称含「方管」：最快路径，与 STEP 路径、出图判定中的文件名回退一致
+            string title = partDoc.GetTitle() ?? string.Empty;
+            if (title.Length > 0 && title.Contains("方管"))
+            {
+                return true;
+            }
+
+            // 2) WL 与库中已标方管/管件的 body 强匹配
             if (IsTubePartByTopology(partDoc))
             {
                 return true;
             }
 
-            // 2) 与「查询标注」一致：零件在库中有「零件类别」用户标注（如 方管）时，仍按管件处理（镜像等导致 WL 不命中时）
+            // 3) 与「查询标注」一致：零件在库中有「零件类别」用户标注（如 方管）时，仍按管件处理（镜像等导致 WL 不命中时）
             if (IsTubePartByUserPartCategoryLabel(partDoc))
-            {
-                return true;
-            }
-
-            // 3) 名称含「方管」（与 STEP 路径、出图判定中的文件名回退一致）
-            string title = partDoc.GetTitle() ?? string.Empty;
-            if (title.Length > 0 && title.Contains("方管"))
             {
                 return true;
             }

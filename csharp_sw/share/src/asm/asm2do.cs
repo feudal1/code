@@ -34,7 +34,8 @@ namespace tools
             bool discardPartFileChangesOnClose = false,
             bool pipePartsOnly = false,
             bool sheetMetalExpandExportOnly = false,
-            bool skipPartsWithExistingDrawing = false)
+            bool skipPartsWithExistingDrawing = false,
+            Action<int, int, string>? progressCallback = null)
         {
             try
             {
@@ -268,6 +269,16 @@ namespace tools
                     
                     processedCount++;
                     Console.WriteLine($"[{processedCount}/{totalCount}] 正在处理: {partName}");
+                    try
+                    {
+                        // 进度窗回调（零件清单来自 BOM，不遍历特征树）：当前第几件/总件数/零件名。
+                        progressCallback?.Invoke(processedCount, totalCount, partName);
+                    }
+                    catch (Exception progressEx)
+                    {
+                        Debug.WriteLine($"asm2do progressCallback: {progressEx.Message}");
+                    }
+
                     var partSw = Stopwatch.StartNew();
                     
                     // 打开零件文档
