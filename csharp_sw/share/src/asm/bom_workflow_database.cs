@@ -134,11 +134,34 @@ namespace tools
     }
 
     /// <summary>
+    /// 数据根目录配置。通过环境变量 SW_DATA_DIR 可把所有 SQLite 数据库重定向到网络/公网共享目录。
+    /// </summary>
+    public static class DataPaths
+    {
+        public const string DefaultRoot = @"E:\my_data";
+        public const string EnvironmentVariableName = "SW_DATA_DIR";
+
+        public static string Root
+        {
+            get
+            {
+                string? env = Environment.GetEnvironmentVariable(EnvironmentVariableName)?.Trim();
+                return string.IsNullOrWhiteSpace(env) ? DefaultRoot : env;
+            }
+        }
+
+        public static string DbFile(string fileName)
+        {
+            return Path.Combine(Root, fileName);
+        }
+    }
+
+    /// <summary>
     /// 流程大厅 BOM 明细与生产状态。默认库：<c>E:\my_data\bom_workflow.db</c>。
     /// </summary>
     public sealed class BomWorkflowDatabase
     {
-        public static readonly string DefaultDbPath = @"E:\my_data\bom_workflow.db";
+        public static readonly string DefaultDbPath = DataPaths.DbFile("bom_workflow.db");
 
         /// <summary>
         /// 数据库路径配置覆盖（最高优先）。为空时退回到 <see cref="EnvironmentDbPathVariable"/> 环境变量，

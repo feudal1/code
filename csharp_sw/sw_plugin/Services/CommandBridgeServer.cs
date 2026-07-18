@@ -6014,12 +6014,6 @@ namespace SolidWorksAddinStudy
                 asmHint = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? "";
             }
 
-            if (string.IsNullOrEmpty(asmHint)
-                && PartDrawingStatusPublisher.TryReadLatestParts(out string cachedAsm, out _, out _))
-            {
-                asmHint = cachedAsm?.Trim() ?? "";
-            }
-
             if (!string.IsNullOrEmpty(asmHint) && File.Exists(asmHint))
             {
                 return asmHint;

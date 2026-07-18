@@ -400,14 +400,6 @@ using SolidWorksAddinStudy.Services;
             Console.WriteLine("[DWG输出根] 作用域装配体目录未解析到");
         }
 
-        if (PartAssemblyMembershipResolver.TryResolveAssemblyDirectoryForDrawing(drawingModel, out string? membershipAssemblyDir)
-            && !string.IsNullOrEmpty(membershipAssemblyDir))
-        {
-            Debug.WriteLine($"ResolveDrawingDwgOutputRoot: 使用所属装配体目录 {membershipAssemblyDir}");
-            Console.WriteLine($"[DWG输出根] 使用所属装配体目录: {membershipAssemblyDir}");
-            return membershipAssemblyDir;
-        }
-
         if (drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refDoc))
         {
             string rp = refDoc.GetPathName()?.Trim() ?? string.Empty;

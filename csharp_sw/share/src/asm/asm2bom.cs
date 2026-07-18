@@ -3371,7 +3371,8 @@ namespace tools
             bool exportExcel = true,
             bool taskPaneCollectionMode = false,
             bool writePartCustomPropertiesInTaskPaneMode = false,
-            bool embedThumbnailsInExcel = true)
+            bool embedThumbnailsInExcel = true,
+            Action? shouldCancel = null)
         {
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
             try
@@ -3670,6 +3671,7 @@ namespace tools
                 {
                     if ((i & 7) == 0)
                     {
+                        shouldCancel?.Invoke();
                         PumpStaMessagesIfHosted();
                     }
 
@@ -12744,7 +12746,7 @@ namespace tools
         /// <summary>
         /// 仅为任务窗格 / 刷新模型采集「零件」式 BOM 行：不写 Excel；会同步 <see cref="GetLastBomParts"/>（含数量）供管件 STEP 等复用。
         /// </summary>
-        public static async Task<List<TaskPaneBomPartRow>?> CollectPartRowsForTaskPaneAsync(SldWorks swApp, ModelDoc2 swModel)
+        public static async Task<List<TaskPaneBomPartRow>?> CollectPartRowsForTaskPaneAsync(SldWorks swApp, ModelDoc2 swModel, Action? shouldCancel = null)
         {
             _lastTaskPaneCollection = null;
             int code = await run(
@@ -12753,7 +12755,8 @@ namespace tools
                 "零件",
                 false,
                 taskPaneCollectionMode: true,
-                writePartCustomPropertiesInTaskPaneMode: true);
+                writePartCustomPropertiesInTaskPaneMode: false,
+                shouldCancel: shouldCancel);
             if (code != 0)
             {
                 return null;

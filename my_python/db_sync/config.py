@@ -3,6 +3,8 @@
 将所有 SQLite 数据库同步到 InfinityFree MySQL，通过 PHP API 代理（每日 17:30）。
 """
 
+import os
+
 # ============================================================
 # InfinityFree PHP API 代理
 # ============================================================
@@ -13,7 +15,7 @@ API_AUTH_TOKEN = "sw_sync_2026_8f3a"
 # ============================================================
 # 本地 SQLite 数据库列表
 # ============================================================
-LOCAL_DATA_DIR = r"E:\my_data"
+LOCAL_DATA_DIR = (os.environ.get("SW_DATA_DIR", r"E:\my_data") or r"E:\my_data").strip()
 
 DATABASES = [
     {

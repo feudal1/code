@@ -26,7 +26,7 @@ namespace tools
     /// </summary>
     public sealed class PartAssemblyMembershipDatabase
     {
-        public static readonly string DefaultDbPath = @"E:\my_data\part_assembly_membership.db";
+        public static readonly string DefaultDbPath = DataPaths.DbFile("part_assembly_membership.db");
 
         private static PartAssemblyMembershipDatabase? _shared;
         private static readonly object _sharedLock = new object();

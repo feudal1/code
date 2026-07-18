@@ -1,0 +1,220 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace tools
+{
+    /// <summary>
+    /// InfinityFree PHP API 代理的 C# 客户端。
+    /// 支持按条件查询(select_where)、删除(delete_where)、批量插入(insert_batch)等。
+    /// 自动处理 InfinityFree JS 挑战(__test cookie)。
+    /// </summary>
+    public sealed class ApiDbProxyClient : IDisposable
+    {
+        public const string DefaultBaseUrl = "https://rjbbom.ifree.page/api_db_proxy.php";
+        public const string DefaultAuthToken = "sw_sync_2026_8f3a";
+
+        private static readonly Regex ChallengeRegex = new Regex(
+            "toNumbers\\(\"([a-f0-9]+)\"\\)",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        private readonly string _baseUrl;
+        private readonly string _authToken;
+        private readonly HttpClient _httpClient;
+        private readonly CookieContainer _cookieContainer;
+
+        public ApiDbProxyClient(string? baseUrl = null, string? authToken = null)
+        {
+            _baseUrl = baseUrl
+                ?? Environment.GetEnvironmentVariable("SW_API_BASE_URL")?.Trim()
+                ?? DefaultBaseUrl;
+            _authToken = authToken
+                ?? Environment.GetEnvironmentVariable("SW_API_AUTH_TOKEN")?.Trim()
+                ?? DefaultAuthToken;
+
+            _cookieContainer = new CookieContainer();
+            var handler = new HttpClientHandler { CookieContainer = _cookieContainer };
+            _httpClient = new HttpClient(handler);
+            _httpClient.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36");
+            _httpClient.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json, text/html, */*");
+            _httpClient.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "en-US,en;q=0.9");
+            _httpClient.DefaultRequestHeaders.TryAddWithoutValidation("X-Auth-Token", _authToken);
+            _httpClient.Timeout = TimeSpan.FromMinutes(5);
+        }
+
+        public void Dispose()
+        {
+            _httpClient.Dispose();
+        }
+
+        public bool Ping()
+        {
+            try
+            {
+                var resp = Post(new Dictionary<string, object?> { ["action"] = "ping" });
+                return resp.Value<bool>("ok");
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public JArray? SelectWhere(string table, string column, string value, int limit = 100)
+        {
+            var resp = Post(new Dictionary<string, object?>
+            {
+                ["action"] = "select_where",
+                ["table"] = table,
+                ["column"] = column,
+                ["value"] = value,
+                ["limit"] = Math.Max(1, Math.Min(limit, 50000))
+            });
+            return resp["rows"] as JArray;
+        }
+
+        public int DeleteWhere(string table, string column, string value, int limit = 1000)
+        {
+            var resp = Post(new Dictionary<string, object?>
+            {
+                ["action"] = "delete_where",
+                ["table"] = table,
+                ["column"] = column,
+                ["value"] = value,
+                ["limit"] = Math.Max(1, Math.Min(limit, 50000))
+            });
+            return resp.Value<int?>("deleted") ?? 0;
+        }
+
+        public int InsertBatch(string table, IReadOnlyList<string> columns, IReadOnlyList<Dictionary<string, object?>> rows)
+        {
+            if (rows == null || rows.Count == 0)
+            {
+                return 0;
+            }
+
+            var resp = Post(new Dictionary<string, object?>
+            {
+                ["action"] = "insert_batch",
+                ["table"] = table,
+                ["columns"] = columns,
+                ["rows"] = rows
+            });
+            return resp.Value<int?>("inserted") ?? 0;
+        }
+
+        public void ExecDdl(string sql)
+        {
+            var resp = Post(new Dictionary<string, object?>
+            {
+                ["action"] = "exec_ddl",
+                ["sql"] = sql
+            });
+            if (resp.Value<bool?>("ddl_ok") != true)
+            {
+                throw new InvalidOperationException("DDL 未成功: " + resp.ToString());
+            }
+        }
+
+        private JObject Post(Dictionary<string, object?> body)
+        {
+            // 插件/同步场景多为同步调用，包一层 Task.Run 避免在 UI 线程死锁
+            return Task.Run(() => PostAsync(body)).GetAwaiter().GetResult();
+        }
+
+        private async Task<JObject> PostAsync(Dictionary<string, object?> body)
+        {
+            var json = JsonConvert.SerializeObject(body);
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            var response = await _httpClient.PostAsync(_baseUrl, content).ConfigureAwait(false);
+            var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+
+            if (IsChallengeResponse(text))
+            {
+                var cookieValue = SolveChallenge(text);
+                _cookieContainer.SetCookies(new Uri(_baseUrl), $"__test={cookieValue}");
+
+                using var retryContent = new StringContent(json, Encoding.UTF8, "application/json");
+                response = await _httpClient.PostAsync(_baseUrl, retryContent).ConfigureAwait(false);
+                text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            }
+
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return new JObject();
+            }
+
+            var result = JObject.Parse(text);
+            if (result["error"] != null)
+            {
+                throw new InvalidOperationException($"API error: {result["error"]}");
+            }
+
+            return result;
+        }
+
+        private static bool IsChallengeResponse(string text)
+        {
+            return text.Contains("aes.js") || text.Contains("toNumbers(");
+        }
+
+        private static string SolveChallenge(string html)
+        {
+            var matches = ChallengeRegex.Matches(html);
+            if (matches.Count < 3)
+            {
+                throw new InvalidOperationException("无法解析 InfinityFree JS 挑战");
+            }
+
+            byte[] key = HexToBytes(matches[0].Groups[1].Value);
+            byte[] iv = HexToBytes(matches[1].Groups[1].Value);
+            byte[] data = HexToBytes(matches[2].Groups[1].Value);
+
+            using (var aes = System.Security.Cryptography.Aes.Create())
+            {
+                aes.Key = key;
+                aes.IV = iv;
+                aes.Mode = System.Security.Cryptography.CipherMode.CBC;
+                aes.Padding = System.Security.Cryptography.PaddingMode.PKCS7;
+                using var decryptor = aes.CreateDecryptor();
+                byte[] decrypted = decryptor.TransformFinalBlock(data, 0, data.Length);
+                return BytesToHex(decrypted);
+            }
+        }
+
+        public static string BytesToHex(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+        }
+
+        public static byte[] HexToBytes(string hex)
+        {
+            if (string.IsNullOrEmpty(hex))
+            {
+                return Array.Empty<byte>();
+            }
+
+            string h = hex.Length % 2 == 1 ? "0" + hex : hex;
+            byte[] bytes = new byte[h.Length / 2];
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                bytes[i] = Convert.ToByte(h.Substring(i * 2, 2), 16);
+            }
+
+            return bytes;
+        }
+    }
+}

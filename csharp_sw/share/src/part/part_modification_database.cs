@@ -27,7 +27,7 @@ namespace tools
     /// </summary>
     public class PartModificationDatabase
     {
-        public static readonly string DefaultDbPath = @"E:\my_data\part_modifications.db";
+        public static readonly string DefaultDbPath = DataPaths.DbFile("part_modifications.db");
 
         private readonly string _connectionString;
 

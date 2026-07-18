@@ -50,7 +50,7 @@ namespace tools
     /// </summary>
     public sealed class PartDimensionChangeDatabase
     {
-        public static readonly string DefaultDbPath = @"E:\my_data\part_dimension_changes.db";
+        public static readonly string DefaultDbPath = DataPaths.DbFile("part_dimension_changes.db");
 
         private readonly string _connectionString;
 

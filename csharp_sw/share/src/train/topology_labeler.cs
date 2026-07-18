@@ -13,7 +13,7 @@ namespace tools
     public static class TopologyLabeler
     {
         private static TopologyDatabase? _database;
-        private static readonly string DefaultDbPath = @"E:\my_data\topology_labels.db";
+        private static readonly string DefaultDbPath = DataPaths.DbFile("topology_labels.db");
 
         /// <summary>
         /// 初始化数据库

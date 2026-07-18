@@ -1,10 +1,11 @@
 using System;
 using System.Data.SQLite;
 using System.IO;
+using tools;
 
 internal static class RecoverPartDrawingDbProgram
 {
-    private const string DefaultDbPath = @"E:\my_data\part_drawing_dimensions.db";
+    private static readonly string DefaultDbPath = DataPaths.DbFile("part_drawing_dimensions.db");
 
     private static int Main(string[] args)
     {

@@ -16,7 +16,7 @@ namespace tools
         public const string LegacySubfolderName = "(缩略图)";
 
         public static readonly string ThumbnailRoot = Path.Combine(
-            Path.GetDirectoryName(PartDrawingDimensionDatabase.DefaultDbPath) ?? @"E:\my_data",
+            Path.GetDirectoryName(PartDrawingDimensionDatabase.DefaultDbPath) ?? DataPaths.Root,
             "bom_thumbnails");
 
         /// <summary>写入/读取首选目录（不存在则创建）。</summary>

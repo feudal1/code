@@ -18,7 +18,7 @@ namespace tools
     public static class PaintedPartVectorStore
     {
         public const string LabelPaintedPart = "喷漆件";
-        private static readonly string DefaultDbPath = @"E:\my_data\painted_parts_vector.db";
+        private static readonly string DefaultDbPath = DataPaths.DbFile("painted_parts_vector.db");
         private static PaintedPartVectorDatabase? _database;
 
         public static void Initialize(string? dbPath = null)

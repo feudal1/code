@@ -189,6 +189,62 @@ try {
             }
             json_response(['ddl_ok' => true]);
 
+        case 'select_where':
+            $table = $body['table'] ?? '';
+            $column = $body['column'] ?? '';
+            $value = $body['value'] ?? null;
+            $limit = (int)($body['limit'] ?? 100);
+            if (!$table || !$column || $value === null) {
+                error_response(400, '缺少 table/column/value 参数');
+            }
+            if ($limit < 1) $limit = 1;
+            if ($limit > MAX_ROWS) $limit = MAX_ROWS;
+            $table = $conn->real_escape_string($table);
+            if (!table_exists($conn, $table)) {
+                error_response(404, "表不存在: $table");
+            }
+            if (!column_exists($conn, $table, $column)) {
+                error_response(400, "列不存在: $column");
+            }
+            $colEsc = '`' . $conn->real_escape_string($column) . '`';
+            $valEsc = "'" . $conn->real_escape_string((string)$value) . "'";
+            $sql = "SELECT * FROM `$table` WHERE $colEsc = $valEsc LIMIT $limit";
+            $result = $conn->query($sql);
+            if (!$result) {
+                error_response(500, "查询失败: " . $conn->error);
+            }
+            $rows = [];
+            while ($row = $result->fetch_assoc()) {
+                $rows[] = $row;
+            }
+            json_response(['table' => $table, 'rows' => $rows, 'count' => count($rows)]);
+
+        case 'delete_where':
+            $table = $body['table'] ?? '';
+            $column = $body['column'] ?? '';
+            $value = $body['value'] ?? null;
+            $limit = (int)($body['limit'] ?? 1000);
+            if (!$table || !$column || $value === null) {
+                error_response(400, '缺少 table/column/value 参数');
+            }
+            if ($limit < 1) $limit = 1;
+            if ($limit > MAX_ROWS) $limit = MAX_ROWS;
+            $table = $conn->real_escape_string($table);
+            if (!table_exists($conn, $table)) {
+                error_response(404, "表不存在: $table");
+            }
+            if (!column_exists($conn, $table, $column)) {
+                error_response(400, "列不存在: $column");
+            }
+            $colEsc = '`' . $conn->real_escape_string($column) . '`';
+            $valEsc = "'" . $conn->real_escape_string((string)$value) . "'";
+            $sql = "DELETE FROM `$table` WHERE $colEsc = $valEsc LIMIT $limit";
+            $conn->query($sql);
+            if ($conn->error) {
+                error_response(500, "删除失败: " . $conn->error);
+            }
+            json_response(['table' => $table, 'deleted' => $conn->affected_rows]);
+
         default:
             error_response(400, "未知 action: $action");
     }
@@ -208,6 +264,22 @@ function get_db() {
     }
     $conn->set_charset("utf8mb4");
     return $conn;
+}
+
+function table_exists($conn, $table) {
+    $check = $conn->query("SHOW TABLES LIKE '$table'");
+    return $check && $check->num_rows > 0;
+}
+
+function column_exists($conn, $table, $column) {
+    $result = $conn->query("SHOW COLUMNS FROM `$table`");
+    if (!$result) return false;
+    while ($row = $result->fetch_assoc()) {
+        if ($row['Field'] === $column) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function json_response($data) {

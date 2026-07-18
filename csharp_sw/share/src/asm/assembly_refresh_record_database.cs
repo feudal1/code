@@ -23,7 +23,7 @@ namespace tools
     /// </summary>
     public sealed class AssemblyRefreshRecordDatabase
     {
-        public static readonly string DefaultDbPath = @"E:\my_data\assembly_refresh_records.db";
+        public static readonly string DefaultDbPath = DataPaths.DbFile("assembly_refresh_records.db");
 
         private readonly string _connectionString;
 

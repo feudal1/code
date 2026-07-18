@@ -70,7 +70,7 @@ namespace SolidWorksAddinStudy.Services
                 PerfTimingLog.BeginSession("refresh_part_drawing_status", assemblyPath);
                 var refreshSw = Stopwatch.StartNew();
                 List<TaskPaneBomPartRow>? rows =
-                    asm2bom.CollectPartRowsForTaskPaneAsync(swApp, assemblyModel).GetAwaiter().GetResult();
+                    asm2bom.CollectPartRowsForTaskPaneAsync(swApp, assemblyModel, CommandCancelManager.ThrowIfCancellationRequested).GetAwaiter().GetResult();
                 refreshSw.Stop();
                 CommandCancelManager.ThrowIfCancellationRequested();
                 PerfTimingLog.WriteRow(
@@ -260,7 +260,12 @@ namespace SolidWorksAddinStudy.Services
                             swApp,
                             partInfoList.Select(p => (p.PartPath, p.PartName, p.PartType)),
                             assemblyPath,
-                            assemblyModel);
+                            assemblyModel,
+                            CommandCancelManager.ThrowIfCancellationRequested);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
                     }
                     catch (Exception thumbEx)
                     {

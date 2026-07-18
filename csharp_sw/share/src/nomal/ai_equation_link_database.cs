@@ -33,7 +33,7 @@ namespace tools
     /// </summary>
     public sealed class AiEquationLinkDatabase
     {
-        public static readonly string DefaultDbPath = @"E:\my_data\ai_equation_links.db";
+        public static readonly string DefaultDbPath = DataPaths.DbFile("ai_equation_links.db");
 
         private readonly string _connectionString;
 

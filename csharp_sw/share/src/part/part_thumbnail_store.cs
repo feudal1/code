@@ -1,20 +1,29 @@
 using System;
+using System.Collections.Generic;
 using System.Data.SQLite;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
+using Newtonsoft.Json.Linq;
 
 namespace tools
 {
     /// <summary>
-    /// 统一零件缩略图存储。独立数据库 <c>E:\my_data\part_thumbnails.db</c>，
+    /// 统一零件缩略图存储。默认本地 SQLite <c>part_thumbnails.db</c>，
+    /// 设置环境变量 SW_USE_REMOTE_DB=1 时直接读写远程 MySQL（通过 ApiDbProxyClient）。
     /// 供拓扑库、出图尺寸库、BOM 导出等共用同一份缩略图，避免重复生成。
     /// </summary>
     public sealed class PartThumbnailStore
     {
-        public static readonly string DefaultDbPath = @"E:\my_data\part_thumbnails.db";
+        public static readonly string DefaultDbPath = DataPaths.DbFile("part_thumbnails.db");
+        public const string RemoteTableName = "part_thumbnails__part_thumbnails";
 
         private static PartThumbnailStore? _shared;
         private static readonly object _sharedLock = new object();
+
+        private readonly bool _useRemote;
+        private readonly ApiDbProxyClient? _remote;
+        private readonly string _connectionString;
 
         /// <summary>全局共享实例，避免多连接导致 database is locked。</summary>
         public static PartThumbnailStore Shared
@@ -38,10 +47,17 @@ namespace tools
             }
         }
 
-        private readonly string _connectionString;
-
         public PartThumbnailStore(string? dbPath = null)
         {
+            string useRemote = (Environment.GetEnvironmentVariable("SW_USE_REMOTE_DB") ?? "").Trim();
+            _useRemote = useRemote == "1" || string.Equals(useRemote, "true", StringComparison.OrdinalIgnoreCase);
+            if (_useRemote)
+            {
+                _remote = new ApiDbProxyClient();
+                _connectionString = string.Empty;
+                return;
+            }
+
             string path = dbPath ?? DefaultDbPath;
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -118,6 +134,11 @@ namespace tools
                 return null;
             }
 
+            if (_useRemote)
+            {
+                return TryGetThumbnailRemote(normalizedName, normalizedPath, fileSize);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             EnsureFileSizeColumn(connection);
@@ -178,6 +199,11 @@ namespace tools
                 return null;
             }
 
+            if (_useRemote)
+            {
+                return TryGetThumbnailByPathRemote(normalizedPath);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(@"
@@ -211,6 +237,11 @@ namespace tools
                 return false;
             }
 
+            if (_useRemote)
+            {
+                return HasThumbnailRemote(normalizedName, normalizedPath);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(@"
@@ -242,6 +273,12 @@ namespace tools
 
             if (string.IsNullOrWhiteSpace(normalizedName))
             {
+                return;
+            }
+
+            if (_useRemote)
+            {
+                UpsertThumbnailRemote(normalizedName, normalizedPath, pngBytes, source, fileSize);
                 return;
             }
 
@@ -300,6 +337,168 @@ namespace tools
                 insertCmd.Parameters.AddWithValue("@file_size", fileSize.HasValue ? (object)fileSize.Value : DBNull.Value);
                 insertCmd.ExecuteNonQuery();
             }
+        }
+
+        private byte[]? TryGetThumbnailRemote(string normalizedName, string normalizedPath, long? fileSize)
+        {
+            if (_remote == null)
+            {
+                return null;
+            }
+
+            JArray? rows = null;
+            if (!string.IsNullOrWhiteSpace(normalizedPath))
+            {
+                rows = _remote.SelectWhere(RemoteTableName, "part_path", normalizedPath, 50);
+            }
+            if (rows == null || rows.Count == 0)
+            {
+                if (string.IsNullOrWhiteSpace(normalizedName))
+                {
+                    return null;
+                }
+                rows = _remote.SelectWhere(RemoteTableName, "part_name", normalizedName, 50);
+            }
+            if (rows == null || rows.Count == 0)
+            {
+                return null;
+            }
+
+            var candidates = new List<(int Score, string UpdatedAt, byte[] Bytes)>();
+            foreach (JToken row in rows)
+            {
+                string? pngHex = row["thumbnail_png"]?.ToString();
+                if (string.IsNullOrEmpty(pngHex))
+                {
+                    continue;
+                }
+
+                string rowName = row["part_name"]?.ToString() ?? "";
+                string rowPath = row["part_path"]?.ToString() ?? "";
+                long? rowSize = row["file_size"]?.Value<long?>();
+                string updatedAt = row["updated_at"]?.ToString() ?? "";
+
+                bool pathMatch = string.Equals(rowPath, normalizedPath, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(normalizedPath);
+                bool nameMatch = string.Equals(rowName, normalizedName, StringComparison.OrdinalIgnoreCase);
+
+                if (!pathMatch && !nameMatch)
+                {
+                    continue;
+                }
+
+                int score;
+                if (pathMatch && fileSize.HasValue && rowSize == fileSize.Value)
+                {
+                    score = 0;
+                }
+                else if (pathMatch)
+                {
+                    score = 1;
+                }
+                else if (nameMatch && fileSize.HasValue && rowSize == fileSize.Value)
+                {
+                    score = 2;
+                }
+                else
+                {
+                    score = 3;
+                }
+
+                byte[] bytes = ApiDbProxyClient.HexToBytes(pngHex);
+                if (bytes.Length > 0)
+                {
+                    candidates.Add((score, updatedAt, bytes));
+                }
+            }
+
+            if (candidates.Count == 0)
+            {
+                return null;
+            }
+
+            return candidates
+                .OrderBy(c => c.Score)
+                .ThenByDescending(c => c.UpdatedAt)
+                .First()
+                .Bytes;
+        }
+
+        private byte[]? TryGetThumbnailByPathRemote(string normalizedPath)
+        {
+            if (_remote == null || string.IsNullOrWhiteSpace(normalizedPath))
+            {
+                return null;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteTableName, "part_path", normalizedPath, 1);
+            if (rows == null || rows.Count == 0)
+            {
+                return null;
+            }
+
+            string? pngHex = rows[0]["thumbnail_png"]?.ToString();
+            if (string.IsNullOrEmpty(pngHex))
+            {
+                return null;
+            }
+
+            byte[] bytes = ApiDbProxyClient.HexToBytes(pngHex);
+            return bytes.Length > 0 ? bytes : null;
+        }
+
+        private bool HasThumbnailRemote(string normalizedName, string normalizedPath)
+        {
+            if (_remote == null)
+            {
+                return false;
+            }
+
+            JArray? rows = null;
+            if (!string.IsNullOrWhiteSpace(normalizedPath))
+            {
+                rows = _remote.SelectWhere(RemoteTableName, "part_path", normalizedPath, 1);
+            }
+            if (rows == null || rows.Count == 0)
+            {
+                if (string.IsNullOrWhiteSpace(normalizedName))
+                {
+                    return false;
+                }
+                rows = _remote.SelectWhere(RemoteTableName, "part_name", normalizedName, 1);
+            }
+
+            if (rows == null || rows.Count == 0)
+            {
+                return false;
+            }
+
+            string? pngHex = rows[0]["thumbnail_png"]?.ToString();
+            return !string.IsNullOrEmpty(pngHex) && pngHex.Length > 2;
+        }
+
+        private void UpsertThumbnailRemote(string normalizedName, string normalizedPath, byte[] pngBytes, string? source, long? fileSize)
+        {
+            if (_remote == null || pngBytes == null || pngBytes.Length == 0)
+            {
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(normalizedPath))
+            {
+                _remote.DeleteWhere(RemoteTableName, "part_path", normalizedPath, 1000);
+            }
+            _remote.DeleteWhere(RemoteTableName, "part_name", normalizedName, 1000);
+
+            var columns = new List<string> { "part_name", "part_path", "thumbnail_png", "source", "file_size" };
+            var row = new Dictionary<string, object?>
+            {
+                ["part_name"] = normalizedName,
+                ["part_path"] = string.IsNullOrWhiteSpace(normalizedPath) ? null : normalizedPath,
+                ["thumbnail_png"] = ApiDbProxyClient.BytesToHex(pngBytes),
+                ["source"] = source,
+                ["file_size"] = fileSize
+            };
+            _remote.InsertBatch(RemoteTableName, columns, new List<Dictionary<string, object?>> { row });
         }
 
         /// <summary>从另一个库迁移缩略图数据到统一库（一次性迁移工具）。</summary>

@@ -54,7 +54,8 @@ namespace tools
         public static string ResolveOutputRoot(string modelDirectory)
         {
             var settings = Get();
-            string currentFolder = Path.GetFileName(modelDirectory ?? string.Empty) ?? string.Empty;
+            string safeModelDir = (modelDirectory ?? string.Empty).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string currentFolder = Path.GetFileName(safeModelDir) ?? string.Empty;
             string template = settings.OutputRootTemplate ?? string.Empty;
             string rootName = template.Replace("{CurrentFolder}", currentFolder).Trim();
             if (string.IsNullOrWhiteSpace(rootName))
@@ -62,7 +63,12 @@ namespace tools
                 rootName = settings.FallbackRootName;
             }
 
-            return Path.Combine(modelDirectory, rootName);
+            if (string.Equals(currentFolder, rootName, StringComparison.OrdinalIgnoreCase))
+            {
+                return safeModelDir;
+            }
+
+            return Path.Combine(safeModelDir, rootName);
         }
 
         /// <summary>

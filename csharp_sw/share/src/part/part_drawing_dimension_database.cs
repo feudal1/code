@@ -53,7 +53,7 @@ namespace tools
     /// </summary>
     public class PartDrawingDimensionDatabase
     {
-        public static readonly string DefaultDbPath = @"E:\my_data\part_drawing_dimensions.db";
+        public static readonly string DefaultDbPath = DataPaths.DbFile("part_drawing_dimensions.db");
         public const int AutoBackupRetentionCount = 14;
         private static readonly TimeSpan AutoBackupIntervalBeforeWrite = TimeSpan.FromHours(1);
         private static readonly TimeSpan AutoBackupIntervalOnOpen = TimeSpan.FromHours(24);
@@ -1947,7 +1947,8 @@ namespace tools
             SldWorks? swApp,
             IEnumerable<(string PartPath, string PartName, string Category)>? parts,
             string? assemblyPath,
-            ModelDoc2? assemblyModel = null)
+            ModelDoc2? assemblyModel = null,
+            Action? shouldCancel = null)
         {
             if (swApp == null)
             {
@@ -1979,6 +1980,7 @@ namespace tools
 
             foreach ((string PartPath, string PartName, string Category) part in mergedParts)
             {
+                shouldCancel?.Invoke();
                 string path = (part.PartPath ?? "").Trim();
                 if (string.IsNullOrWhiteSpace(path))
                 {

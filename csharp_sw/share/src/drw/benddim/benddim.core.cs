@@ -214,8 +214,8 @@ namespace tools
         const string BendDimAttemptedPairSuffix = "|已尝试";
 
         const string FirstSecondaryFacePointDedupeLevel = "一级—二级面点";
-        const double DimensionTextPerpBaseOffsetM = 0.003;
-        const double DimensionTextPerpStaggerStepM = 0.0025;
+        const double DimensionTextPerpBaseOffsetM = 0.015;
+        const double DimensionTextPerpStaggerStepM = 0.002;
         /// <summary>PairNormalView 投到图纸 XY 的最小占比；低于此改走锚点连线法向。</summary>
         const double LeaderMeasureNormalMinInPlane = 0.15;
 

@@ -33,6 +33,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="src\common\**\*.cs" />
     <Compile Include="src\nomal\**\*.cs" />
     <Compile Include="src\asm\**\*.cs" />
     <Compile Include="src\drw\**\*.cs" />
