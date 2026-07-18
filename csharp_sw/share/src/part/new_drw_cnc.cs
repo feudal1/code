@@ -243,7 +243,7 @@ namespace tools
 
                 try
                 {
-                    annotation.SetPosition(0.005, 0.005, 0.0);
+                    annotation.SetPosition(0.015, 0.050, 0.0);
                 }
                 catch (Exception ex)
                 {
@@ -256,8 +256,8 @@ namespace tools
                     if (tf != null)
                     {
                         tf.TypeFaceName = "宋体";
-                        tf.CharHeight = 0.002;
-                        tf.CharHeightInPts = (int)Math.Round(0.002 * 1000.0 / 25.4 * 72.0);
+                        tf.CharHeight = 0.0045;
+                        tf.CharHeightInPts = (int)Math.Round(0.0045 * 1000.0 / 25.4 * 72.0);
                         annotation.SetTextFormat(0, false, tf);
                     }
                 }

@@ -1713,6 +1713,134 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1070, "板厚线圆角r3", "零件当前激活草图：把长度等于板厚的直线两端点倒圆角 r3", "fillet_thickness_lines_r3", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+    private void FilletThicknessLinesR3()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            var swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开零件文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                swApp.SendMsgToUser("当前文档不是零件");
+                return;
+            }
+
+            double thicknessMm = get_thickness.run(swModel);
+            if (thicknessMm <= 1e-9)
+            {
+                swApp.SendMsgToUser("无法取得板厚，请检查钣金或自定义属性「板厚」。");
+                return;
+            }
+
+            double thicknessM = thicknessMm / 1000.0;
+            const double tolM = 0.00005; // 0.05 mm
+
+            var sketch = swModel.SketchManager.ActiveSketch as Sketch;
+            if (sketch == null)
+            {
+                swApp.SendMsgToUser("请先进入要处理的草图。");
+                return;
+            }
+
+            object rawSegs = sketch.GetSketchSegments();
+            if (!(rawSegs is object[] segs) || segs.Length == 0)
+            {
+                swApp.SendMsgToUser("当前草图没有线段。");
+                return;
+            }
+
+            var processed = new HashSet<string>();
+            int matched = 0;
+            int filletCount = 0;
+            const double radiusM = 0.003; // r3
+
+            foreach (object obj in segs)
+            {
+                if (!(obj is SketchLine line))
+                    continue;
+
+                double lenM;
+                try
+                {
+                    lenM = ((SketchSegment)line).GetLength();
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (Math.Abs(lenM - thicknessM) > tolM)
+                    continue;
+
+                matched++;
+
+                var sp0 = line.GetStartPoint2() as SketchPoint;
+                var sp1 = line.GetEndPoint2() as SketchPoint;
+                foreach (var sp in new[] { sp0, sp1 })
+                {
+                    if (sp == null)
+                        continue;
+
+                    string key = $"{sp.X:F9},{sp.Y:F9},{sp.Z:F9}";
+                    if (!processed.Add(key))
+                        continue;
+
+                    swModel.ClearSelection2(true);
+                    bool selected;
+                    try
+                    {
+                        selected = sp.Select4(false, null);
+                    }
+                    catch
+                    {
+                        selected = false;
+                    }
+
+                    if (!selected)
+                        continue;
+
+                    try
+                    {
+                        SketchSegment result = swModel.SketchManager.CreateFillet(
+                            radiusM,
+                            (int)swConstrainedCornerAction_e.swConstrainedCornerDeleteGeometry);
+                        if (result != null)
+                            filletCount++;
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"板厚线圆角r3 圆角失败：{ex.Message}");
+                    }
+                }
+            }
+
+            swModel.ClearSelection2(true);
+            swApp.SendMsgToUser($"匹配到 {matched} 条长度≈{thicknessMm:F2}mm 的线，成功倒圆角 {filletCount} 处。");
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"板厚线圆角r3 失败：{ex.Message}");
+            swApp?.SendMsgToUser($"板厚线圆角r3 失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1069, "选中边inter/outer", "选中边：以面积较大相邻面的 Loop2.IsOuter 判断 outer 或 inter", "get_selected_edge_bend_role", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void GetSelectedEdgeBendRoleCommand()
     {

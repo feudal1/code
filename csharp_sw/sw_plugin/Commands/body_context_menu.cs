@@ -71,6 +71,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("asmnewdrw_menu");
       }
 
+      public string export_drw_to_pdf()
+      {
+          return ExecuteContextMenuCommand("export_drw_to_pdf");
+      }
+
       [SolidWorksAddinStudy.Command(2001, "实体新建工程图", "从装配体选中组件打开零件并创建工程图（钣金流程；右键 newdrw）", "new_drw_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private void NewDrwFromContextMenu()
       {
@@ -679,6 +684,11 @@ namespace SolidWorksAddinStudy
           return CreateSquareTubeSlotFromContextMenu();
       }
 
+      public string fillet_thickness_lines_r3()
+      {
+          return ExecuteContextMenuCommand("fillet_thickness_lines_r3");
+      }
+
       public string mark_square_tube()
       {
           return MarkPartCategoryWithValue("方管");
@@ -784,6 +794,70 @@ namespace SolidWorksAddinStudy
           {
               Debug.WriteLine($"打开插件日志失败: {ex.Message}");
               swApp?.SendMsgToUser($"打开插件日志失败: {ex.Message}");
+              return ex.Message;
+          }
+      }
+
+      [SolidWorksAddinStudy.Command(2027, "导出工程图PDF", "将当前工程图导出为 PDF 并复制到剪贴板", "export_drw_to_pdf", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+      private string ExportDrwToPdfFromContextMenu()
+      {
+          try
+          {
+              if (swApp == null)
+              {
+                  return "SolidWorks 未初始化";
+              }
+
+              var swModel = (ModelDoc2)swApp.ActiveDoc;
+              if (swModel == null)
+              {
+                  swApp.SendMsgToUser("请先打开一个工程图文档");
+                  return "没有打开的文档";
+              }
+
+              string drwPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+              if (string.IsNullOrEmpty(drwPath) || !drwPath.EndsWith(".slddrw", StringComparison.OrdinalIgnoreCase) || !File.Exists(drwPath))
+              {
+                  swApp.SendMsgToUser("请保存当前工程图后再导出");
+                  return "无效的工程图路径";
+              }
+
+              string pdfPath = Path.Combine(
+                  Path.GetDirectoryName(drwPath) ?? string.Empty,
+                  Path.GetFileNameWithoutExtension(drwPath) + ".pdf");
+
+              int saveErrors = 0;
+              int saveWarnings = 0;
+              bool saveOk = swModel.Extension.SaveAs(
+                  pdfPath,
+                  (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                  (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                  null,
+                  ref saveErrors,
+                  ref saveWarnings);
+
+              if (!saveOk || saveErrors != 0 || !File.Exists(pdfPath))
+              {
+                  string msg = $"导出 PDF 失败: saveOk={saveOk}, errors={saveErrors}, warnings={saveWarnings}";
+                  swApp.SendMsgToUser(msg);
+                  return msg;
+              }
+
+              if (!TryCopyFilePathsToClipboard(new[] { pdfPath }, out string? clipboardError))
+              {
+                  string msg = $"PDF 已导出到 {pdfPath}，但复制到剪贴板失败: {clipboardError}";
+                  swApp.SendMsgToUser(msg);
+                  return msg;
+              }
+
+              string fileName = Path.GetFileName(pdfPath);
+              swApp.SendMsgToUser($"已导出并复制到剪贴板: {fileName}");
+              return "ok";
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"导出工程图 PDF 失败: {ex.Message}");
+              swApp?.SendMsgToUser($"导出工程图 PDF 失败: {ex.Message}");
               return ex.Message;
           }
       }
@@ -2533,7 +2607,10 @@ namespace SolidWorksAddinStudy
         /// </summary>
         /// <summary>图形区空白处（selectType -1）也显示的右键项。</summary>
         private static readonly HashSet<string> ContextMenuIncludeBlankSelection =
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "fillet_thickness_lines_r3",
+            };
 
         private static readonly Dictionary<string, (string Group, int GroupOrder, int ItemOrder)> ContextMenuPlacements =
             new Dictionary<string, (string Group, int GroupOrder, int ItemOrder)>(StringComparer.OrdinalIgnoreCase)
@@ -2564,6 +2641,7 @@ namespace SolidWorksAddinStudy
                 ["copy_current_sldprt_menu"] = ("导出", 4, 2),
                 ["open_part_folder_menu"] = ("导出", 4, 3),
                 ["open_plugin_log_menu"] = ("导出", 4, 4),
+                ["export_drw_to_pdf"] = ("导出", 4, 5),
 
                 ["check_k_factor"] = ("钣金", 5, 0),
                 ["fix_bends_kcheck_menu"] = ("钣金", 5, 1),
@@ -2571,6 +2649,7 @@ namespace SolidWorksAddinStudy
                 ["modify_equations"] = ("编辑", 6, 0),
                 ["face_shortest_edge_rects"] = ("编辑", 6, 1),
                 ["create_square_tube_slot"] = ("编辑", 6, 2),
+                ["fillet_thickness_lines_r3"] = ("编辑", 6, 99),
 
                 ["opendwg"] = ("工程图", 10, 0),
                 ["copyfile"] = ("工程图", 10, 1),
@@ -2610,6 +2689,12 @@ namespace SolidWorksAddinStudy
             "upload_part_modification_dimension",
         };
 
+        /// <summary>须在选中草图对象（线段/点）时出现的右键项。</summary>
+        private static readonly HashSet<string> ContextMenuSketchSelectionCommands = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "fillet_thickness_lines_r3",
+        };
+
         /// <summary>
         /// 移除已注册的图形区右键菜单项（Disconnect 与再次 Initialize 前调用）。
         /// </summary>
@@ -2643,6 +2728,11 @@ namespace SolidWorksAddinStudy
                     if (ContextMenuDimensionSelectionCommands.Contains(attr.LocalizedName))
                     {
                         UnregisterDimensionContextMenu(popupText, attr.LocalizedName, docTypes);
+                    }
+
+                    if (ContextMenuSketchSelectionCommands.Contains(attr.LocalizedName))
+                    {
+                        UnregisterSketchContextMenu(popupText, attr.LocalizedName, partAsmDocTypes);
                     }
                 }
             }
@@ -2688,6 +2778,11 @@ namespace SolidWorksAddinStudy
                     if (ContextMenuDimensionSelectionCommands.Contains(attr.LocalizedName))
                     {
                         RegisterDimensionContextMenu(popupText, attr.LocalizedName, docTypes);
+                    }
+
+                    if (ContextMenuSketchSelectionCommands.Contains(attr.LocalizedName))
+                    {
+                        RegisterSketchContextMenu(popupText, attr.LocalizedName, partAsmDocTypes);
                     }
                 }
             }
@@ -2817,6 +2912,43 @@ namespace SolidWorksAddinStudy
                 if (ContextMenuIncludeBlankSelection.Contains(callbackName))
                 {
                     swApp.AddMenuPopupItem3(docType, addinCookieID, -1, menuText, callbackName, "", "", "");
+                }
+            }
+        }
+
+        /// <summary>零件 / 装配体：选中线段、点等草图对象时右键。</summary>
+        private void RegisterSketchContextMenu(string menuText, string callbackName, int[] documentTypes)
+        {
+            int[] docTypes = documentTypes?.Where(t => t > 0).Distinct().ToArray() ?? Array.Empty<int>();
+            int[] selectTypes =
+            {
+                (int)swSelectType_e.swSelSKETCHSEGS,
+                (int)swSelectType_e.swSelSKETCHPOINTS,
+            };
+
+            foreach (int docType in docTypes)
+            {
+                foreach (int selectType in selectTypes)
+                {
+                    swApp!.AddMenuPopupItem3(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
+                }
+            }
+        }
+
+        private void UnregisterSketchContextMenu(string menuText, string callbackName, int[] documentTypes)
+        {
+            int[] docTypes = documentTypes?.Where(t => t > 0).Distinct().ToArray() ?? Array.Empty<int>();
+            int[] selectTypes =
+            {
+                (int)swSelectType_e.swSelSKETCHSEGS,
+                (int)swSelectType_e.swSelSKETCHPOINTS,
+            };
+
+            foreach (int docType in docTypes)
+            {
+                foreach (int selectType in selectTypes)
+                {
+                    RemoveContextMenuPopupItems(docType, selectType, menuText, callbackName);
                 }
             }
         }
