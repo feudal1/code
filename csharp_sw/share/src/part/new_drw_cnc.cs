@@ -176,8 +176,11 @@ namespace tools
               if (docType == (int)swDocumentTypes_e.swDocPART)
               {
                   PartCustomProperties.SyncMaterialSpecificationToDrawing(partdoc, swModel);
+                  PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, swModel, assemblyPath);
               }
 
+              InsertBottomLeftPropertyNote(swModel, drawingDoc);
+              swModel.EditRebuild3();
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");
               if (bomCat != null)
@@ -193,6 +196,75 @@ namespace tools
             {
                 Console.WriteLine($"发生错误：{ex.Message}");
                 Console.WriteLine("提示：请确保 SolidWorks 正在运行。");
+            }
+        }
+
+        static void InsertBottomLeftPropertyNote(ModelDoc2 drawingDoc, DrawingDoc drawing)
+        {
+            if (drawingDoc == null || drawing == null)
+                return;
+
+            try
+            {
+                drawing.ActivateSheet(string.Empty);
+                drawing.ActivateView(string.Empty);
+            }
+            catch { }
+
+            drawingDoc.ClearSelection2(true);
+
+            char q = (char)34;
+            string noteText =
+                "名称：$PRP:" + q + "名称" + q + (char)10 +
+                "材料规格：$PRP:" + q + "材料规格" + q + (char)10 +
+                "表面处理：$PRP:" + q + "表面处理" + q + (char)10 +
+                "数量：$PRP:" + q + "数量" + q;
+
+            object? noteObj = drawingDoc.InsertNote(noteText);
+            if (noteObj is not Note note)
+            {
+                Console.WriteLine("[new_drw_cnc] 左下角注释插入失败");
+                return;
+            }
+
+            if (note.GetAnnotation() is Annotation annotation)
+            {
+                try
+                {
+                    annotation.SetLeader3(
+                        (int)swLeaderStyle_e.swNO_LEADER,
+                        0,
+                        true,
+                        false,
+                        false,
+                        false);
+                }
+                catch { }
+
+                try
+                {
+                    annotation.SetPosition(0.005, 0.005, 0.0);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[new_drw_cnc] 设置注释位置失败：{ex.Message}");
+                }
+
+                try
+                {
+                    TextFormat? tf = annotation.GetTextFormat(0) as TextFormat;
+                    if (tf != null)
+                    {
+                        tf.TypeFaceName = "宋体";
+                        tf.CharHeight = 0.002;
+                        tf.CharHeightInPts = (int)Math.Round(0.002 * 1000.0 / 25.4 * 72.0);
+                        annotation.SetTextFormat(0, false, tf);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[new_drw_cnc] 设置注释字体失败：{ex.Message}");
+                }
             }
         }
     }
