@@ -1,8 +1,11 @@
-# install_and_register.ps1 - 一键构建、注册DLL并创建桌面快捷方式
+﻿# install_and_register.ps1 - 一键构建、注册DLL并创建桌面快捷方式
 # 工作项目助手安装脚本
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
+
+# 补齐本机未加入 PATH 的 dotnet / node 路径（部分 IDE/CI 环境 PATH 被裁剪）
+$env:PATH = "C:\Program Files\dotnet;C:\Program Files\nodejs;" + $env:PATH
 
 $ErrorActionPreference = "Stop"
 
@@ -20,6 +23,28 @@ function Write-Success { Write-ColorOutput Green @args }
 function Write-Error { Write-ColorOutput Red @args }
 function Write-Warning { Write-ColorOutput Yellow @args }
 function Write-Info { Write-ColorOutput Cyan @args }
+
+# 将目录加入当前进程 PATH，并持久化到用户环境变量 PATH（去重）
+function Add-DirectoryToPath {
+    param([string]$Dir)
+    if (-not (Test-Path $Dir)) {
+        Write-Warning "目录不存在，无法加入 PATH: $Dir"
+        return
+    }
+    $pathSep = ';'
+    # 当前进程 PATH
+    if ($env:PATH -notlike "*$Dir*") {
+        $env:PATH = "$Dir$pathSep$env:PATH"
+        Write-Info "已加入当前进程 PATH: $Dir"
+    }
+    # 用户环境变量 PATH
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if ($userPath -notlike "*$Dir*") {
+        $newUserPath = "$Dir$pathSep$userPath"
+        [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
+        Write-Info "已加入用户环境变量 PATH: $Dir"
+    }
+}
 
 # 检查管理员权限
 function Test-Admin {
@@ -150,29 +175,74 @@ function Register-SWPlugin {
     Write-Info "注册 SolidWorks 插件"
     Write-Info "========================================"
     
-    # 使用 sw_plugin_loader 进行注册
-    $loaderPath = Join-Path (Split-Path $ProjectPath -Parent) "sw_plugin_loader"
-    $registerScript = Join-Path $loaderPath "register_addin.ps1"
+    $dllPath = Join-Path $ProjectPath "bin\Release\net48\sw_plugin_loader.dll"
     
-    if (-not (Test-Path $registerScript)) {
-        Write-Error "注册脚本不存在: $registerScript"
+    if (-not (Test-Path $dllPath)) {
+        Write-Error "SolidWorks加载器DLL不存在: $dllPath"
         return $false
     }
     
-    Write-Info "注册脚本: $registerScript"
+    Write-Info "DLL路径: $dllPath"
+    
+    $regasm64 = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\RegAsm.exe'
+    $regasm = if (Test-Path $regasm64) { $regasm64 } else { Join-Path $env:windir 'Microsoft.NET\Framework\v4.0.30319\RegAsm.exe' }
     
     try {
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $registerScript
+        & $regasm $dllPath /codebase
         if ($LASTEXITCODE -eq 0) {
             Write-Success "SolidWorks插件注册成功"
             return $true
         } else {
-            Write-Error "SolidWorks插件注册失败"
+            Write-Error "SolidWorks插件注册失败 (RegAsm exit $LASTEXITCODE)"
             return $false
         }
     } catch {
         Write-Error "注册SolidWorks插件出错: $_"
         return $false
+    }
+}
+
+# 构建 TypeScript/Electron 项目
+function Build-TypeScript {
+    param([string]$TsPath)
+    
+    Write-Info "========================================"
+    Write-Info "构建 TypeScript/Electron 项目"
+    Write-Info "========================================"
+    
+    $packageJson = Join-Path $TsPath "package.json"
+    if (-not (Test-Path $packageJson)) {
+        Write-Warning "未找到 package.json: $TsPath"
+        return $false
+    }
+    
+    Write-Info "项目路径: $TsPath"
+    
+    # 在 TypeScript 项目目录下执行 npm 命令
+    Push-Location $TsPath
+    try {
+        # 仅在 node_modules 缺失时安装依赖
+        if (-not (Test-Path "node_modules")) {
+            Write-Info "安装 npm 依赖..."
+            & npm.cmd install
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "npm install 失败，尝试继续构建"
+            }
+        } else {
+            Write-Info "node_modules 已存在，跳过 npm install"
+        }
+        
+        Write-Info "构建 TypeScript 产物..."
+        & npm.cmd run build:bundle
+        if ($LASTEXITCODE -eq 0) {
+            Write-Success "TypeScript/Electron 构建成功"
+            return $true
+        } else {
+            Write-Warning "TypeScript/Electron 构建失败"
+            return $false
+        }
+    } finally {
+        Pop-Location
     }
 }
 
@@ -212,20 +282,6 @@ function Create-WorkAssistantShortcuts {
     Write-Info "创建桌面快捷方式"
     Write-Info "========================================"
     
-    # CAD插件快捷方式 - 指向AutoCAD
-    $cadDllPath = Join-Path $RootPath "csharp_cad\cad_plugin\bin\Release\net48\cad_plugin.dll"
-    if (Test-Path $cadDllPath) {
-        # 尝试找到AutoCAD可执行文件
-        $acadExe = Get-ChildItem "C:\Program Files\Autodesk\AutoCAD *\acad.exe" -ErrorAction SilentlyContinue | 
-                   Select-Object -First 1 -ExpandProperty FullName
-        
-        if ($acadExe) {
-            Create-DesktopShortcut -Name "工作项目助手-CAD" -TargetPath $acadExe -Description "工作项目助手 - AutoCAD插件"
-        } else {
-            Write-Warning "未找到AutoCAD可执行文件，跳过CAD快捷方式创建"
-        }
-    }
-    
     # SolidWorks插件快捷方式 - 指向SolidWorks
     $swDllPath = Join-Path $RootPath "csharp_sw\sw_plugin\bin\Release\net48\core\sw_plugin.dll"
     if (Test-Path $swDllPath) {
@@ -239,9 +295,6 @@ function Create-WorkAssistantShortcuts {
             Write-Warning "未找到SolidWorks可执行文件，跳过SW快捷方式创建"
         }
     }
-    
-    # 项目文件夹快捷方式
-    Create-DesktopShortcut -Name "工作项目助手-项目目录" -TargetPath $RootPath -Description "工作项目助手 - 源代码目录"
 }
 
 # 主函数
@@ -254,15 +307,19 @@ function Main {
     # 请求管理员权限
     Request-Admin
     
-    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-    $rootPath = Split-Path -Parent $scriptDir
+    $scriptDir = $PSScriptRoot
+    $rootPath = $scriptDir
     
     Write-Info "项目根目录: $rootPath"
     Write-Info ""
     
+    # 将 my_typescript 加入 PATH
+    $tsPath = Join-Path $rootPath "my_typescript"
+    Add-DirectoryToPath -Dir $tsPath
+    
     # 构建CAD插件
     Write-Info "========================================"
-    Write-Info "步骤 1/4: 构建 AutoCAD 插件"
+    Write-Info "步骤 1/5: 构建 AutoCAD 插件"
     Write-Info "========================================"
     $cadProjectPath = Join-Path $rootPath "csharp_cad\cad_plugin"
     $cadBuildSuccess = Build-Project -ProjectPath $cadProjectPath -Configuration "Release"
@@ -276,7 +333,7 @@ function Main {
     
     # 构建SolidWorks插件
     Write-Info "========================================"
-    Write-Info "步骤 2/4: 构建 SolidWorks 插件"
+    Write-Info "步骤 2/5: 构建 SolidWorks 插件"
     Write-Info "========================================"
     $swProjectPath = Join-Path $rootPath "csharp_sw\sw_plugin"
     $swBuildSuccess = Build-Project -ProjectPath $swProjectPath -Configuration "Release"
@@ -290,7 +347,7 @@ function Main {
     
     # 构建SolidWorks插件加载器
     Write-Info "========================================"
-    Write-Info "步骤 3/4: 构建 SolidWorks 插件加载器"
+    Write-Info "步骤 3/5: 构建 SolidWorks 插件加载器"
     Write-Info "========================================"
     $swLoaderProjectPath = Join-Path $rootPath "csharp_sw\sw_plugin_loader"
     $swLoaderBuildSuccess = Build-Project -ProjectPath $swLoaderProjectPath -Configuration "Release"
@@ -302,9 +359,22 @@ function Main {
     }
     Write-Info ""
     
+    # 构建 TypeScript/Electron 项目
+    Write-Info "========================================"
+    Write-Info "步骤 4/5: 构建 TypeScript/Electron 项目"
+    Write-Info "========================================"
+    $tsProjectPath = Join-Path $rootPath "my_typescript"
+    $tsBuildSuccess = Build-TypeScript -TsPath $tsProjectPath
+    if ($tsBuildSuccess) {
+        Write-Success "TypeScript/Electron 构建成功"
+    } else {
+        Write-Warning "TypeScript/Electron 构建失败或跳过"
+    }
+    Write-Info ""
+    
     # 注册插件
     Write-Info "========================================"
-    Write-Info "步骤 4/4: 注册插件"
+    Write-Info "步骤 5/5: 注册插件"
     Write-Info "========================================"
     
     $cadRegSuccess = $false
@@ -344,11 +414,16 @@ function Main {
         Write-Error "✗ SolidWorks插件: 构建失败"
     }
     
+    if ($tsBuildSuccess) {
+        Write-Success "✓ TypeScript/Electron: 构建成功"
+    } else {
+        Write-Warning "⚠ TypeScript/Electron: 构建失败或跳过"
+    }
+    
     Write-Info ""
-    Write-Info "桌面快捷方式已创建，可以直接启动CAD或SolidWorks使用插件"
+    Write-Info "桌面快捷方式处理完成，可以直接启动CAD或SolidWorks使用插件"
     Write-Info ""
     
-    Read-Host "按Enter键退出"
 }
 
 # 执行主函数
