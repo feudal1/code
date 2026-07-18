@@ -886,6 +886,18 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("partCategoryType")]
         public string PartCategoryType { get; set; } = "";
+
+        [JsonProperty("partBBoxMin", NullValueHandling = NullValueHandling.Ignore)]
+        public List<double>? PartBBoxMin { get; set; }
+
+        [JsonProperty("partBBoxMax", NullValueHandling = NullValueHandling.Ignore)]
+        public List<double>? PartBBoxMax { get; set; }
+
+        [JsonProperty("assemblyBBoxMin", NullValueHandling = NullValueHandling.Ignore)]
+        public List<double>? AssemblyBBoxMin { get; set; }
+
+        [JsonProperty("assemblyBBoxMax", NullValueHandling = NullValueHandling.Ignore)]
+        public List<double>? AssemblyBBoxMax { get; set; }
     }
 
     internal sealed class BridgeAssemblyFaceSemanticRow
@@ -3109,7 +3121,11 @@ namespace SolidWorksAddinStudy
                     Points = c.Points ?? new List<double[]>(),
                     IsAnnotated = c.IsAnnotated,
                     TopologyRegistered = c.TopologyRegistered,
-                    PartCategoryType = c.FunctionalComponentType ?? ""
+                    PartCategoryType = c.FunctionalComponentType ?? "",
+                    PartBBoxMin = c.PartBBoxMin?.ToList(),
+                    PartBBoxMax = c.PartBBoxMax?.ToList(),
+                    AssemblyBBoxMin = c.AssemblyBBoxMin?.ToList(),
+                    AssemblyBBoxMax = c.AssemblyBBoxMax?.ToList()
                 })
                 .ToList();
 

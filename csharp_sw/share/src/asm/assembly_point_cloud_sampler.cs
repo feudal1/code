@@ -18,6 +18,14 @@ namespace tools
         public bool TopologyRegistered { get; set; }
         /// <summary>拓扑库用户标注的功能构件类型（如 连接支架板）；同类型零件预览同色。</summary>
         public string FunctionalComponentType { get; set; } = "";
+        /// <summary>零件坐标系下的包围盒最小角点 [x,y,z]（毫米，两位小数）。</summary>
+        public double[]? PartBBoxMin { get; set; }
+        /// <summary>零件坐标系下的包围盒最大角点 [x,y,z]（毫米，两位小数）。</summary>
+        public double[]? PartBBoxMax { get; set; }
+        /// <summary>装配体坐标系下的包围盒最小角点 [x,y,z]（毫米，两位小数）。</summary>
+        public double[]? AssemblyBBoxMin { get; set; }
+        /// <summary>装配体坐标系下的包围盒最大角点 [x,y,z]（毫米，两位小数）。</summary>
+        public double[]? AssemblyBBoxMax { get; set; }
     }
 
     /// <summary>为配合标注页预览：采样装配体各零件组件在装配坐标下的点云。</summary>
@@ -27,6 +35,9 @@ namespace tools
         private const int MaxPointsPerComponent = 480;
         /// <summary>不相关零件仅采样包围盒角点（8 点），显示为灰色。</summary>
         private const int BBoxMaxPoints = 8;
+
+        /// <summary>记录已经打印过坐标系调试信息的组件，避免日志刷屏。</summary>
+        private static readonly HashSet<string> _coordDebugPrintedComponents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public static List<AssemblyComponentPointCloud> SampleActiveAssembly(
             SldWorks swApp,
@@ -72,6 +83,9 @@ namespace tools
             var allComponents = new List<Component2>();
             CollectAllPartComponents(asmDoc, allComponents);
 
+            _coordDebugPrintedComponents.Clear();
+            Console.WriteLine($"[PointCloudCoord] SampleActiveAssembly: assemblyPath={assemblyDoc.GetPathName()}, mathUtil={(mathUtil == null ? "null" : "ok")}, totalComponents={allComponents.Count}");
+
             int totalParts = allComponents.Count;
             int relevantFull = 0;
             int irrelevantBBox = 0;
@@ -96,6 +110,7 @@ namespace tools
 
                 // 仅标注匹配或已绑定功能构件类型的零件做全量面采样；其余用包围盒（快速）
                 bool isRelevant = mateMatched || !string.IsNullOrEmpty(functionalType);
+                Console.WriteLine($"[PointCloudCoord] component={compName}, path={compPath}, mateMatched={mateMatched}, topologyRegistered={topologyRegistered}, functionalType={functionalType}, isRelevant={isRelevant}");
 
                 // 仅相关零件需要解析轻化并取几何；不相关零件直接用 GetBox（不需解析）
                 if (isRelevant)
@@ -104,32 +119,46 @@ namespace tools
                 }
 
                 // 相关零件：全量面采样；不相关零件：仅包围盒角点（快速，无需 ModelDoc）
-                List<double[]> points;
+                AssemblyComponentPointCloud cloud;
                 if (isRelevant)
                 {
                     ModelDoc2? partDoc = SafeGetModelDoc(comp);
                     if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
                         continue;
-                    points = SampleComponentPointCloud(partDoc, comp, mathUtil);
+                    cloud = SampleComponentPointCloud(partDoc, comp, mathUtil);
                 }
                 else
                 {
-                    points = SampleComponentBoundingBox(comp);
+                    cloud = SampleComponentBoundingBox(comp, mathUtil);
                 }
 
-                if (points.Count == 0) continue;
+                if (cloud.Points.Count == 0) continue;
 
                 if (isRelevant) relevantFull++; else irrelevantBBox++;
 
-                result.Add(new AssemblyComponentPointCloud
+                cloud.ComponentName = compName;
+                cloud.ComponentPath = compPath;
+                cloud.IsAnnotated = mateMatched;
+                cloud.TopologyRegistered = topologyRegistered;
+                cloud.FunctionalComponentType = functionalType;
+                result.Add(cloud);
+            }
+
+            if (result.Count > 0)
+            {
+                double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+                double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+                foreach (var c in result)
                 {
-                    ComponentName = compName,
-                    ComponentPath = compPath,
-                    Points = points,
-                    IsAnnotated = mateMatched,
-                    TopologyRegistered = topologyRegistered,
-                    FunctionalComponentType = functionalType
-                });
+                    if (c.Points == null) continue;
+                    foreach (var pt in c.Points)
+                    {
+                        if (pt == null || pt.Length < 3) continue;
+                        minX = Math.Min(minX, pt[0]); minY = Math.Min(minY, pt[1]); minZ = Math.Min(minZ, pt[2]);
+                        maxX = Math.Max(maxX, pt[0]); maxY = Math.Max(maxY, pt[1]); maxZ = Math.Max(maxZ, pt[2]);
+                    }
+                }
+                // 整体点云范围不再打印到日志
             }
 
             if (result.Count == 0)
@@ -347,21 +376,34 @@ namespace tools
             return false;
         }
 
-        private static List<double[]> SampleComponentPointCloud(
+        private static AssemblyComponentPointCloud SampleComponentPointCloud(
             ModelDoc2 partDoc,
             Component2 comp,
             MathUtility? mathUtil)
         {
-            var points = new List<double[]>();
+            var cloud = new AssemblyComponentPointCloud
+            {
+                ComponentName = comp.Name2?.Trim() ?? "",
+                ComponentPath = SafeComponentPath(comp)
+            };
             PartDoc part = (PartDoc)partDoc;
             object[]? bodies = part.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
             if (bodies == null)
             {
-                return points;
+                return cloud;
             }
 
+            try
+            {
+                Console.WriteLine($"[PointCloudCoord] Full sample for {comp.Name2}: bodies={bodies.Length}");
+            }
+            catch { }
+
+            var points = new List<double[]>();
+            bool reachedMax = false;
             foreach (object bodyObj in bodies)
             {
+                if (reachedMax) break;
                 if (bodyObj is not Body2 body)
                 {
                     continue;
@@ -383,45 +425,97 @@ namespace tools
                     points.AddRange(SampleFacePointCloud(face, comp, mathUtil));
                     if (points.Count >= MaxPointsPerComponent)
                     {
-                        return points.Take(MaxPointsPerComponent).ToList();
+                        points = points.Take(MaxPointsPerComponent).ToList();
+                        reachedMax = true;
+                        break;
                     }
                 }
             }
 
-            return points;
+            cloud.Points = points;
+
+            // 零件坐标系包围盒：直接从 Component2.GetBox 取得（零件坐标系，米→毫米两位小数）
+            try
+            {
+                object boxObj = comp.GetBox(false, false);
+                if (boxObj is double[] box && box.Length >= 6)
+                {
+                    cloud.PartBBoxMin = new[] { Math.Round(box[0] * 1000, 2), Math.Round(box[1] * 1000, 2), Math.Round(box[2] * 1000, 2) };
+                    cloud.PartBBoxMax = new[] { Math.Round(box[3] * 1000, 2), Math.Round(box[4] * 1000, 2), Math.Round(box[5] * 1000, 2) };
+                    // 不打印 BBox raw 日志
+                }
+            }
+            catch { }
+
+            // 装配体坐标系包围盒：从已转换的点云中取最小/最大
+            if (points.Count > 0)
+            {
+                cloud.AssemblyBBoxMin = new double[3];
+                cloud.AssemblyBBoxMax = new double[3];
+                for (int i = 0; i < 3; i++)
+                {
+                    cloud.AssemblyBBoxMin[i] = Math.Round(points.Min(p => p[i]), 2);
+                    cloud.AssemblyBBoxMax[i] = Math.Round(points.Max(p => p[i]), 2);
+                }
+            }
+
+            return cloud;
         }
 
         /// <summary>
         /// 仅采样零件第一个实体包围盒的 8 个角点（快速，用于不相关零件灰色显示）。
         /// </summary>
-        private static List<double[]> SampleComponentBoundingBox(Component2 comp)
+        private static AssemblyComponentPointCloud SampleComponentBoundingBox(Component2 comp, MathUtility? mathUtil)
         {
-            var points = new List<double[]>();
+            var cloud = new AssemblyComponentPointCloud
+            {
+                ComponentName = comp.Name2?.Trim() ?? "",
+                ComponentPath = SafeComponentPath(comp)
+            };
             try
             {
-                // 使用 Component2.GetBox 获取装配坐标下的包围盒（返回 double[6]: Xmin,Ymin,Zmin,Xmax,Ymax,Zmax，单位米）
+                // 使用 Component2.GetBox 获取零件坐标系下的包围盒（返回 double[6]: Xmin,Ymin,Zmin,Xmax,Ymax,Zmax，单位米）
                 object boxObj = comp.GetBox(false, false);
                 if (boxObj is double[] box && box.Length >= 6)
                 {
-                    double xmin = box[0] * 1000, ymin = box[1] * 1000, zmin = box[2] * 1000;
-                    double xmax = box[3] * 1000, ymax = box[4] * 1000, zmax = box[5] * 1000;
+                    // 零件坐标系包围盒（毫米两位小数）
+                    cloud.PartBBoxMin = new[] { Math.Round(box[0] * 1000, 2), Math.Round(box[1] * 1000, 2), Math.Round(box[2] * 1000, 2) };
+                    cloud.PartBBoxMax = new[] { Math.Round(box[3] * 1000, 2), Math.Round(box[4] * 1000, 2), Math.Round(box[5] * 1000, 2) };
+                    // 不打印 BBox raw 日志
 
+                    // 生成 8 个角点，通过 Transform2 转换到装配体坐标系
                     double[][] corners = new[]
                     {
-                        new[] { xmin, ymin, zmin },
-                        new[] { xmax, ymin, zmin },
-                        new[] { xmin, ymax, zmin },
-                        new[] { xmax, ymax, zmin },
-                        new[] { xmin, ymin, zmax },
-                        new[] { xmax, ymin, zmax },
-                        new[] { xmin, ymax, zmax },
-                        new[] { xmax, ymax, zmax },
+                        new[] { box[0], box[1], box[2] },
+                        new[] { box[3], box[1], box[2] },
+                        new[] { box[0], box[4], box[2] },
+                        new[] { box[3], box[4], box[2] },
+                        new[] { box[0], box[1], box[5] },
+                        new[] { box[3], box[1], box[5] },
+                        new[] { box[0], box[4], box[5] },
+                        new[] { box[3], box[4], box[5] },
                     };
 
+                    var asmPoints = new List<double[]>();
                     foreach (var c in corners)
                     {
-                        points.Add(new[] { Math.Round(c[0], 3), Math.Round(c[1], 3), Math.Round(c[2], 3) });
-                        if (points.Count >= BBoxMaxPoints) break;
+                        var pt = TransformPartPointToAssembly(c[0], c[1], c[2], comp, mathUtil);
+                        if (pt != null)
+                        {
+                            asmPoints.Add(pt);
+                        }
+                    }
+                    cloud.Points = asmPoints;
+
+                    if (asmPoints.Count > 0)
+                    {
+                        cloud.AssemblyBBoxMin = new double[3];
+                        cloud.AssemblyBBoxMax = new double[3];
+                        for (int i = 0; i < 3; i++)
+                        {
+                            cloud.AssemblyBBoxMin[i] = Math.Round(asmPoints.Min(p => p[i]), 2);
+                            cloud.AssemblyBBoxMax[i] = Math.Round(asmPoints.Max(p => p[i]), 2);
+                        }
                     }
                 }
             }
@@ -429,7 +523,7 @@ namespace tools
             {
                 Debug.WriteLine($"AssemblyPointCloudSampler.SampleComponentBoundingBox: {ex.Message}");
             }
-            return points;
+            return cloud;
         }
 
         private static List<double[]> SampleFacePointCloud(
@@ -558,7 +652,7 @@ namespace tools
             if (mathUtil == null)
             {
                 Debug.WriteLine($"[TransformPartPointToAssembly] mathUtil is null, returning raw coordinates");
-                return new[] { Math.Round(x * 1000, 3), Math.Round(y * 1000, 3), Math.Round(z * 1000, 3) };
+                return new[] { Math.Round(x * 1000, 2), Math.Round(y * 1000, 2), Math.Round(z * 1000, 2) };
             }
 
             try
@@ -569,9 +663,10 @@ namespace tools
                     return null;
                 }
 
+                MathTransform? xform = null;
                 if (comp != null)
                 {
-                    MathTransform? xform = comp.Transform2 as MathTransform;
+                    xform = comp.Transform2 as MathTransform;
                     if (xform != null)
                     {
                         mp = mp.MultiplyTransform(xform) as MathPoint;
@@ -588,12 +683,29 @@ namespace tools
                     return null;
                 }
 
-                return new[] { Math.Round(data[0] * 1000, 3), Math.Round(data[1] * 1000, 3), Math.Round(data[2] * 1000, 3) };
+                string compKey = $"{comp?.Name2?.Trim() ?? "?"}|{comp?.GetPathName()?.Trim() ?? "?"}";
+                if (!_coordDebugPrintedComponents.Contains(compKey))
+                {
+                    _coordDebugPrintedComponents.Add(compKey);
+                    double[]? xformData = xform?.ArrayData as double[];
+                    string xformStr;
+                    if (xformData == null || xformData.Length < 16)
+                    {
+                        xformStr = "N/A";
+                    }
+                    else
+                    {
+                        xformStr = $"{xformData[0]:F2},{xformData[1]:F2},{xformData[2]:F2},{xformData[3]:F2},{xformData[4]:F2},{xformData[5]:F2},{xformData[6]:F2},{xformData[7]:F2},{xformData[8]:F2}|T=[{xformData[9]*1000:F2},{xformData[10]*1000:F2},{xformData[11]*1000:F2}] mm|{xformData[12]:F2},{xformData[13]:F2},{xformData[14]:F2},{xformData[15]:F2}";
+                    }
+                    Console.WriteLine($"[PointCloudCoord] Transform for {compKey}: input=[{x * 1000:F2},{y * 1000:F2},{z * 1000:F2}] mm, output=[{data[0] * 1000:F2},{data[1] * 1000:F2},{data[2] * 1000:F2}] mm, matrix=[{xformStr}]");
+                }
+
+                return new[] { Math.Round(data[0] * 1000, 2), Math.Round(data[1] * 1000, 2), Math.Round(data[2] * 1000, 2) };
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"[TransformPartPointToAssembly] Exception: {ex.Message}");
-                return new[] { Math.Round(x * 1000, 3), Math.Round(y * 1000, 3), Math.Round(z * 1000, 3) };
+                return new[] { Math.Round(x * 1000, 2), Math.Round(y * 1000, 2), Math.Round(z * 1000, 2) };
             }
         }
     }
