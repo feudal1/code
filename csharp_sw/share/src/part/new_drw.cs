@@ -38,7 +38,7 @@ namespace tools
             {
                 Console.WriteLine($"[New_drw] 忽略传入的装配体上下文: {assemblyPath}");
             }
-            assemblyPath = null;
+            assemblyPath = string.Empty;
             bool prevCommandInProgress = swApp?.CommandInProgress ?? false;
             bool prevUserControl = swApp?.UserControl ?? true;
             if (swApp != null)

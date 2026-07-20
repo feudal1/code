@@ -130,10 +130,11 @@ namespace SolidWorksAddinStudy.AiBridge
             if (string.IsNullOrEmpty(fullName))
                 return null;
 
-            double sysValue = dim.SystemValue; // 米
-            double mm = sysValue * 1000.0;
-
+            double sysValue = dim.SystemValue;
             int dimType = dispDim.Type2;
+            // 阵列数（类型 13）为无量纲整数，SystemValue 本身即为实际个数，不要乘 1000
+            double mm = dimType == 13 ? sysValue : sysValue * 1000.0;
+
             string typeStr = DimensionTypeToString(dimType);
 
             return new AiFeatureDimensionRow
@@ -167,6 +168,8 @@ namespace SolidWorksAddinStudy.AiBridge
                     return "水平线性";
                 case (int)swDimensionType_e.swVertLinearDimension:
                     return "垂直线性";
+                case 13:
+                    return "阵列数";
                 default:
                     return dimType.ToString();
             }
@@ -399,16 +402,19 @@ namespace SolidWorksAddinStudy.AiBridge
             if (dim == null)
                 return (false, $"找不到尺寸: {dimensionFullName}", "");
 
-            // 设置新值（SW API 使用米为单位）
-            double valueM = valueMm / 1000.0;
-            int result = dim.SetSystemValue3(valueM, 0, null);
+            // 读取尺寸类型，阵列数/个数为无量纲，不要按毫米转换
+            var dimInfo = FindDimensionByName(swModel, dimensionFullName);
+            bool isCount = dimInfo?.DimensionType == 13;
+            double valueForSw = isCount ? valueMm : valueMm / 1000.0;
+            int result = dim.SetSystemValue3(valueForSw, 0, null);
             if (result != 0)
                 return (false, $"SetSystemValue3 返回错误码: {result} ({dimensionFullName})", "");
 
+            string unitText = isCount ? "个" : "mm";
             if (applyNow)
                 swModel.EditRebuild3();
 
-            return (true, $"已将 {dimensionFullName} 改为 {valueMm} mm", dimensionFullName);
+            return (true, $"已将 {dimensionFullName} 改为 {valueMm} {unitText}", dimensionFullName);
         }
 
         // ─────────────────────────── 记忆库写入 ───────────────────────────

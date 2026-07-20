@@ -209,7 +209,7 @@ namespace SolidWorksAddinStudy
         [JsonProperty("designLengthMm")]
         public double? DesignLengthMm { get; set; }
 
-        /// <summary><c>calc_fixed_beam_mount_hole_length</c>：链轮中心距/节距 (mm)，默认 95；如 120 → 11 齿 65–120、14 齿 75–120。</summary>
+        /// <summary><c>calc_fixed_beam_mount_hole_length</c>：链轮中心距/节距 (mm)，默认 95；如 120 → 11 齿总离边 65–120（单边离边 32.5–60）、14 齿总离边 75–120（单边离边 37.5–60）。</summary>
         [JsonProperty("centerDistanceMm")]
         public double? CenterDistanceMm { get; set; }
 
@@ -3359,8 +3359,20 @@ namespace SolidWorksAddinStudy
                 toothKey = FixedBeamEquationApplier.DefaultToothKey;
             }
 
-            string partPath = ResolvePartDocumentPathFromRequest(request);
-            if (string.IsNullOrWhiteSpace(partPath))
+            ModelDoc2? partDoc = null;
+            string? partPath = null;
+            string documentPath = ResolvePartDocumentPathFromRequest(request).Trim();
+            if (!string.IsNullOrWhiteSpace(documentPath))
+            {
+                BridgeResponse openResp = OpenDocumentBridgeCore(documentPath);
+                if (!openResp.Success)
+                {
+                    return openResp;
+                }
+
+                partDoc = swApp.ActiveDoc as ModelDoc2;
+            }
+            else
             {
                 string asmHint = (
                     request?.AssemblyPath
@@ -3373,37 +3385,88 @@ namespace SolidWorksAddinStudy
                     ?? request?.Query
                     ?? FixedBeamEquationApplier.DefaultPartKeyword).Trim();
 
-                ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
-                    swApp,
-                    string.IsNullOrEmpty(asmHint) ? null : asmHint,
-                    out string resolveErr);
-                if (assemblyModel == null)
+                ModelDoc2? activeDoc = swApp.ActiveDoc as ModelDoc2;
+                if (activeDoc != null)
                 {
-                    return BridgeResponse.Fail(
-                        resolveErr + "；或传 documentPath 指定固定梁零件");
+                    if (activeDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
+                    {
+                        string activeName = activeDoc.GetPathName()?.Trim()
+                            ?? activeDoc.GetTitle()?.Trim()
+                            ?? "";
+                        bool keywordIsDefault = string.Equals(
+                            partKeyword,
+                            FixedBeamEquationApplier.DefaultPartKeyword,
+                            StringComparison.OrdinalIgnoreCase);
+                        string activeBaseName = Path.GetFileNameWithoutExtension(activeName);
+                        if (keywordIsDefault
+                            || activeName.IndexOf(partKeyword, StringComparison.OrdinalIgnoreCase) >= 0
+                            || partKeyword.IndexOf(activeBaseName, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            partDoc = activeDoc;
+                            partPath = partDoc.GetPathName()?.Trim() ?? partDoc.GetTitle()?.Trim() ?? "";
+                        }
+                    }
+                    else if (activeDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY
+                        && string.IsNullOrEmpty(asmHint))
+                    {
+                        asmHint = activeDoc.GetPathName()?.Trim() ?? "";
+                    }
                 }
 
-                if (!FixedBeamEquationApplier.TryResolvePartPathFromAssembly(
+                if (partDoc == null)
+                {
+                    ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                        swApp,
+                        string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                        out string resolveErr);
+                    if (assemblyModel == null)
+                    {
+                        return BridgeResponse.Fail(
+                            resolveErr + "；或传 documentPath 指定固定梁零件");
+                    }
+
+                    List<string> candidates = FixedBeamEquationApplier.ListCandidatePartPathsFromAssembly(
                         swApp,
                         assemblyModel,
-                        partKeyword,
-                        out partPath,
-                        out string? findErr))
-                {
-                    return BridgeResponse.Fail(findErr ?? "未找到固定梁零件");
+                        partKeyword);
+                    if (candidates.Count == 0)
+                    {
+                        return BridgeResponse.Fail($"装配体中未找到名称含「{partKeyword}」的零件");
+                    }
+
+                    if (candidates.Count == 1)
+                    {
+                        partPath = candidates[0];
+                        BridgeResponse openResp = OpenDocumentBridgeCore(partPath);
+                        if (!openResp.Success)
+                        {
+                            return openResp;
+                        }
+
+                        partDoc = swApp.ActiveDoc as ModelDoc2;
+                    }
+                    else
+                    {
+                        var candidateData = new JObject
+                        {
+                            ["fixedBeamPartCandidates"] = JArray.FromObject(
+                                candidates.Select(p => new { path = p, name = Path.GetFileNameWithoutExtension(p) }).ToList())
+                        };
+                        return new BridgeResponse
+                        {
+                            Success = false,
+                            Message =
+                                $"找到 {candidates.Count} 个固定梁零件，请选择并重新请求 documentPath："
+                                + string.Join("；", candidates.Select(Path.GetFileNameWithoutExtension)),
+                            Data = candidateData
+                        };
+                    }
                 }
             }
 
-            BridgeResponse openResp = OpenDocumentBridgeCore(partPath);
-            if (!openResp.Success)
-            {
-                return openResp;
-            }
-
-            ModelDoc2? partDoc = swApp.ActiveDoc as ModelDoc2;
             if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
             {
-                return BridgeResponse.Fail("打开后活动文档不是零件");
+                return BridgeResponse.Fail("未能定位到有效的固定梁零件");
             }
 
             FixedBeamEquationApplier.ApplyResult applyResult = FixedBeamEquationApplier.ApplyToPart(
@@ -4890,6 +4953,61 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
+        /// 列出当前活动文档中所有匹配的固定梁零件（装配体取 BOM，零件取自身）。
+        /// </summary>
+        private BridgeResponse ListFixedBeamPartsBridge(BridgeRequest? request)
+        {
+            try
+            {
+                string keyword = CoalesceArg(
+                    request?.Keyword,
+                    request?.Argument,
+                    FixedBeamEquationApplier.DefaultPartKeyword).Trim();
+                if (string.IsNullOrEmpty(keyword))
+                    keyword = FixedBeamEquationApplier.DefaultPartKeyword;
+
+                SldWorks? swApp = GetSwApp();
+                ModelDoc2? active = swApp?.ActiveDoc as ModelDoc2;
+                if (active == null)
+                    return BridgeResponse.Fail("当前没有活动文档");
+
+                var candidates = new List<string>();
+                int docType = active.GetType();
+                if (docType == (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    candidates = FixedBeamEquationApplier.ListCandidatePartPathsFromAssembly(swApp!, active, keyword);
+                }
+                else if (docType == (int)swDocumentTypes_e.swDocPART)
+                {
+                    string path = active.GetPathName() ?? "";
+                    string? fileName = Path.GetFileNameWithoutExtension(path);
+                    if (!string.IsNullOrEmpty(path) &&
+                        ((fileName != null && fileName.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                         path.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        candidates.Add(path);
+                    }
+                }
+
+                var rows = candidates
+                    .Select(p => new { path = p, name = Path.GetFileNameWithoutExtension(p) })
+                    .ToList();
+                var data = new JObject();
+                data["fixedBeamPartCandidates"] = JArray.FromObject(rows);
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = candidates.Count > 0 ? $"找到 {candidates.Count} 个固定梁零件候选" : "未找到匹配的固定梁零件",
+                    Data = data,
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"列出固定梁零件失败: {ex.Message}");
+            }
+        }
+
+        /// <summary>
         /// 设置尺寸值。
         /// </summary>
         private BridgeResponse SetDimensionValueBridge(BridgeRequest? request)
@@ -6204,6 +6322,21 @@ namespace SolidWorksAddinStudy
             {
                 case "ping":
                     return BridgeResponse.Ok("pong");
+                case "log":
+                    {
+                        string logMsg = (request?.Argument ?? request?.Arguments?["message"]?.ToString() ?? "").Trim();
+                        if (!string.IsNullOrEmpty(logMsg))
+                        {
+                            PluginRuntimeLog.WriteLine($"[前端日志] {logMsg}");
+                        }
+                        return BridgeResponse.Ok("logged");
+                    }
+                case "list_fixed_beam_parts":
+                    return ListFixedBeamPartsBridge(request);
+                case "set_dimension_value":
+                    return RunOnMainThread(() => SetDimensionValueBridge(request));
+                case "rename_dimension":
+                    return RunOnMainThread(() => RenameDimensionBridge(request));
                 case "cancel_current_command":
                     return CancelCurrentCommandBridge();
                 case "list_commands":
@@ -6979,7 +7112,7 @@ namespace SolidWorksAddinStudy
                 new BridgeActionInfo
                 {
                     Name = "calc_fixed_beam_mount_hole_length",
-                    Description = "固定梁实际长度：中心距默认 95 mm（centerDistanceMm）；11 齿 65–中心距、14 齿 75–中心距；离边=调整量÷2（designLengthMm；不访问 SolidWorks）"
+                    Description = "固定梁实际长度：中心距默认 95 mm（centerDistanceMm）；11 齿总离边 65–中心距（单边离边 32.5–中心距/2）、14 齿总离边 75–中心距（单边离边 37.5–中心距/2）；总离边=2×单边离边（designLengthMm；不访问 SolidWorks）"
                 },
                 new BridgeActionInfo
                 {
@@ -7379,7 +7512,7 @@ namespace SolidWorksAddinStudy
                 new BridgeMcpToolInfo
                 {
                     Name = "calc_fixed_beam_mount_hole_length",
-                    Description = "固定梁实际长度：中心距默认 95 mm；11 齿 65–中心距、14 齿 75–中心距；离边=调整量÷2；如中心距 120、设计 2700",
+                    Description = "固定梁实际长度：中心距默认 95 mm；11 齿总离边 65–中心距（单边离边 32.5–中心距/2）、14 齿总离边 75–中心距（单边离边 37.5–中心距/2）；总离边=2×单边离边；如中心距 120、设计 2700",
                     InputSchema = McpObjectSchema(
                         "arguments.designLengthMm 必填（查询时）；centerDistanceMm 可选",
                         ("designLengthMm", "number", "设计长度 mm，如 2700、2000"),

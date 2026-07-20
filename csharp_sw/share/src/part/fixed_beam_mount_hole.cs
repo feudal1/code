@@ -16,10 +16,10 @@ public static class FixedBeamMountHole
     public const double PitchSpacingMm = DefaultCenterDistanceMm;
 
     public const string Description =
-        "固定梁：节距 = 中心距（默认 95 mm，可传 centerDistanceMm），实际长度 = n×中心距 + 调整量，离边距离 = 调整量 ÷ 2。"
-        + "11 齿调整量 65–中心距；14 齿 75–中心距（如中心距 120 → 11 齿 65–120、14 齿 75–120）。"
-        + "设计长与最近 n×中心距 之差若小于最小调整量，在「上抬 n×中心距+最小调整」与「下取 (n-1)×中心距+最大调整」中取更接近设计值；"
-        + "若差值大于最大调整量则取 n×中心距+最大调整；否则取 n×中心距+差值。";
+        "固定梁：节距 = 中心距（默认 95 mm，可传 centerDistanceMm），实际长度 = n×中心距 + 总离边，总离边 = 2×单边离边。"
+        + "11 齿总离边 65–中心距（单边离边 32.5–中心距/2）；14 齿总离边 75–中心距（单边离边 37.5–中心距/2）。"
+        + "设计长与最近 n×中心距 之差若小于最小总离边，在「上抬 n×中心距+最小总离边」与「下取 (n-1)×中心距+最大总离边」中取更接近设计值；"
+        + "若差值大于最大总离边则取 n×中心距+最大总离边；否则取 n×中心距+差值。";
 
     private static readonly (string Key, string Label, double MinAdjustmentMm)[] ProfileDefs =
     {
@@ -102,14 +102,14 @@ public static class FixedBeamMountHole
         public string Reason { get; }
     }
 
-    /// <summary>默认中心距 95 mm 下的齿型范围（11 齿 65–95、14 齿 75–95）。</summary>
+    /// <summary>默认中心距 95 mm 下的齿型范围（11 齿总离边 65–95、14 齿总离边 75–95）。</summary>
     public static IReadOnlyList<ToothProfile> Profiles { get; } =
         GetProfiles(DefaultCenterDistanceMm);
 
     public static IReadOnlyList<ToothProfile> GetProfiles(double centerDistanceMm)
     {
         return ProfileDefs
-            .Select(d => new ToothProfile(d.Key, d.Label, d.MinAdjustmentMm, centerDistanceMm))
+            .Select(d => new ToothProfile(d.Key, d.Label, d.MinAdjustmentMm, Math.Max(centerDistanceMm, d.MinAdjustmentMm)))
             .ToArray();
     }
 
@@ -145,19 +145,24 @@ public static class FixedBeamMountHole
             return false;
         }
 
-        double minRequiredCenterDistance = ProfileDefs.Max(d => d.MinAdjustmentMm);
-        if (centerDistanceMm + 1e-9 < minRequiredCenterDistance)
+        var profiles = GetProfiles(centerDistanceMm);
+        var list = new List<CalcResult>(profiles.Count);
+        foreach (var profile in profiles)
         {
-            error =
-                $"centerDistanceMm 须 >= {FormatMm(minRequiredCenterDistance)} mm（14 齿最小调整量 75 mm）";
-            return false;
+            // 当前中心距小于该齿型最小调整量时，该齿型无有效调整范围
+            if (profile.MaxAdjustmentMm + 1e-9 < profile.MinAdjustmentMm)
+            {
+                continue;
+            }
+
+            list.Add(CalculateForProfile(designLengthMm, centerDistanceMm, profile));
         }
 
-        var list = new List<CalcResult>(ProfileDefs.Length);
-        foreach ((string key, string label, double minAdjustmentMm) in ProfileDefs)
+        if (list.Count == 0)
         {
-            var profile = new ToothProfile(key, label, minAdjustmentMm, centerDistanceMm);
-            list.Add(CalculateForProfile(designLengthMm, centerDistanceMm, profile));
+            error =
+                $"中心距 {FormatMm(centerDistanceMm)} mm 小于所有齿型的最小调整量，没有可计算的齿型";
+            return false;
         }
 
         results = list;

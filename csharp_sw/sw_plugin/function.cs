@@ -456,6 +456,89 @@ using SolidWorksAddinStudy.Services;
         return null;
     }
 
+    /// <summary>多图纸工程图导出 DWG 时，弹出 sheet 选择并决定「导出」或「导出+复制到剪贴板」。</summary>
+    /// <returns>null 表示取消；否则返回选中的 sheet 名称与是否复制到剪贴板。</returns>
+    private static (IReadOnlyList<string> selectedSheets, bool copyToClipboard)? PromptDrawingSheetSelection(IReadOnlyList<string> sheetNames)
+    {
+        if (sheetNames == null || sheetNames.Count == 0)
+        {
+            return null;
+        }
+
+        if (sheetNames.Count == 1)
+        {
+            return (new[] { sheetNames[0] }, false);
+        }
+
+        using (var form = new Form())
+        {
+            form.Text = "选择要导出的工程图纸";
+            form.Width = 420;
+            form.Height = 480;
+            form.StartPosition = FormStartPosition.CenterScreen;
+            form.FormBorderStyle = FormBorderStyle.Sizable;
+            form.MinimizeBox = false;
+            form.MaximizeBox = false;
+            form.Padding = new Padding(10);
+
+            var listBox = new CheckedListBox
+            {
+                Dock = DockStyle.Fill,
+                CheckOnClick = true,
+                SelectionMode = SelectionMode.One
+            };
+            foreach (string sheetName in sheetNames)
+            {
+                listBox.Items.Add(sheetName, true);
+            }
+
+            var buttonPanel = new Panel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(0, 8, 0, 0) };
+            var allButton = new Button { Text = "全部", Width = 70 };
+            var exportButton = new Button { Text = "导出", Width = 70, DialogResult = DialogResult.OK };
+            var copyButton = new Button { Text = "复制到剪贴板", Width = 100, DialogResult = DialogResult.Yes };
+            var cancelButton = new Button { Text = "取消", Width = 70, DialogResult = DialogResult.Cancel };
+
+            allButton.Click += (s, e) =>
+            {
+                for (int i = 0; i < listBox.Items.Count; i++)
+                {
+                    listBox.SetItemChecked(i, true);
+                }
+            };
+
+            int x = 0;
+            allButton.Location = new Point(x, 5);
+            x += allButton.Width + 8;
+            exportButton.Location = new Point(x, 5);
+            x += exportButton.Width + 8;
+            copyButton.Location = new Point(x, 5);
+            x += copyButton.Width + 8;
+            cancelButton.Location = new Point(x, 5);
+
+            buttonPanel.Controls.AddRange(new Control[] { allButton, exportButton, copyButton, cancelButton });
+
+            form.Controls.Add(listBox);
+            form.Controls.Add(buttonPanel);
+
+            form.CancelButton = cancelButton;
+            form.AcceptButton = exportButton;
+
+            DialogResult result = form.ShowDialog();
+            if (result == DialogResult.Cancel)
+            {
+                return null;
+            }
+
+            var selected = listBox.CheckedItems.Cast<string>().ToList();
+            if (selected.Count == 0)
+            {
+                return null;
+            }
+
+            return (selected, result == DialogResult.Yes);
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1003, "工程图转DWG", "将当前工程图导出为 DWG（仅导出，不打开 CAD）", "drw2dwg", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = true)]
     private void Drw2Dwg()
     {
@@ -490,11 +573,49 @@ using SolidWorksAddinStudy.Services;
             }
         
             string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out bool noScopedAssembly);
-            string exportedDwgPath = drw2dwg.run(swModel, swApp, dwgRootOverride);
+
+            var drawingDoc = (DrawingDoc)swModel;
+            object[]? sheetNames = drawingDoc.GetSheetNames() as object[];
+            var sheetList = new List<string>();
+            if (sheetNames != null)
+            {
+                foreach (object sheetObj in sheetNames)
+                {
+                    string sheetName = sheetObj?.ToString()?.Trim() ?? string.Empty;
+                    if (!string.IsNullOrEmpty(sheetName))
+                    {
+                        sheetList.Add(sheetName);
+                    }
+                }
+            }
+
+            var selection = PromptDrawingSheetSelection(sheetList);
+            if (!selection.HasValue)
+            {
+                return;
+            }
+
+            string exportedDwgPath = drw2dwg.run(swModel, swApp, dwgRootOverride, selection.Value.selectedSheets);
             if (!string.IsNullOrEmpty(exportedDwgPath) && File.Exists(exportedDwgPath))
             {
                 Console.WriteLine($"已导出 DWG:\n{exportedDwgPath}");
                 UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
+
+                if (selection.Value.copyToClipboard && drw2dwg.LastExportedPaths.Count > 0)
+                {
+                    if (!TryCopyFilePathsToClipboard(drw2dwg.LastExportedPaths, out string? clipboardError))
+                    {
+                        BridgeAutomationContext.NotifyUser(swApp, $"已导出 DWG，但复制到剪贴板失败：{clipboardError}");
+                        return;
+                    }
+
+                    var names = drw2dwg.LastExportedPaths
+                        .Select(Path.GetFileName)
+                        .Where(n => !string.IsNullOrEmpty(n));
+                    BridgeAutomationContext.NotifyUser(swApp, $"已导出 {drw2dwg.LastExportedPaths.Count} 个 DWG 并复制到剪贴板:\n{string.Join("\n", names)}");
+                    return;
+                }
+
                 if (PartDrawingExportOutputScope.UseAssemblyOutputRoot && noScopedAssembly)
                 {
                     BridgeAutomationContext.NotifyUser(swApp,
@@ -3194,32 +3315,52 @@ using SolidWorksAddinStudy.Services;
                 Debug.WriteLine($"copyfile: 检测到DRW文件 {filePath}");
                 try
                 {
-                    Console.WriteLine($"正在导出DWG...");
                     string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out _);
                     Debug.WriteLine($"copyfile: dwgRootOverride={dwgRootOverride ?? "(null)"}");
                     Console.WriteLine($"[copyfile] DWG输出根覆盖: {dwgRootOverride ?? "(无)"}");
-                    string exportedDwgPath = drw2dwg.run(swModel, swApp, dwgRootOverride);
+
+                    var drawingDoc = (DrawingDoc)swModel;
+                    object[]? sheetNames = drawingDoc.GetSheetNames() as object[];
+                    var sheetList = new List<string>();
+                    if (sheetNames != null)
+                    {
+                        foreach (object sheetObj in sheetNames)
+                        {
+                            string sheetName = sheetObj?.ToString()?.Trim() ?? string.Empty;
+                            if (!string.IsNullOrEmpty(sheetName))
+                            {
+                                sheetList.Add(sheetName);
+                            }
+                        }
+                    }
+
+                    var selection = PromptDrawingSheetSelection(sheetList);
+                    if (!selection.HasValue)
+                    {
+                        return;
+                    }
+
+                    Console.WriteLine($"正在导出DWG...");
+                    string exportedDwgPath = drw2dwg.run(swModel, swApp, dwgRootOverride, selection.Value.selectedSheets);
                     Debug.WriteLine($"copyfile: drw2dwg.run 返回 {exportedDwgPath}");
                     Console.WriteLine($"[copyfile] drw2dwg.run 返回: {exportedDwgPath}");
-                    // 仅复制主工程图 DWG（钣金\工程图）；不含 drw2dwg 为含焊接工艺零件额外写入的「钣金\焊接」目录副本
-                    IReadOnlyList<string> dwgPathsToCopy = Array.Empty<string>();
-                    if (drw2dwg.TryFindAllExistingDwgFiles(swModel, out IReadOnlyList<string> primaryPaths, dwgRootOverride)
-                        && primaryPaths.Count > 0)
-                    {
-                        dwgPathsToCopy = primaryPaths;
-                        Debug.WriteLine($"copyfile: TryFindAllExistingDwgFiles 找到 {primaryPaths.Count} 个 DWG: {string.Join(";", primaryPaths)}");
-                        Console.WriteLine($"[copyfile] 找到已存在 DWG {primaryPaths.Count} 个: {string.Join(";", primaryPaths)}");
-                    }
-                    else if (!string.IsNullOrWhiteSpace(exportedDwgPath))
+                    // 复制本次导出的 DWG（用户选中的 sheet），包含焊接工艺零件额外写入的「钣金\焊接」目录副本
+                    IReadOnlyList<string> dwgPathsToCopy = drw2dwg.LastExportedPaths;
+                    if (dwgPathsToCopy.Count == 0 && !string.IsNullOrWhiteSpace(exportedDwgPath))
                     {
                         dwgPathsToCopy = new[] { exportedDwgPath };
                         Debug.WriteLine($"copyfile: 使用 drw2dwg.run 返回值 {exportedDwgPath}");
                         Console.WriteLine($"[copyfile] 使用导出返回值: {exportedDwgPath}");
                     }
-                    else
+                    else if (dwgPathsToCopy.Count == 0)
                     {
                         Debug.WriteLine("copyfile: 未找到已存在 DWG，且 drw2dwg.run 返回空");
                         Console.WriteLine("[copyfile] 未找到已存在 DWG，且 drw2dwg.run 返回空");
+                    }
+                    else
+                    {
+                        Debug.WriteLine($"copyfile: 使用 drw2dwg.LastExportedPaths {dwgPathsToCopy.Count} 个 DWG: {string.Join(";", dwgPathsToCopy)}");
+                        Console.WriteLine($"[copyfile] 使用导出结果 {dwgPathsToCopy.Count} 个: {string.Join(";", dwgPathsToCopy)}");
                     }
 
                     if (dwgPathsToCopy.Count > 0)

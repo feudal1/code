@@ -18,7 +18,7 @@ public static class FixedBeamEquationApplier
 
     private static readonly (string Key, string[] Keywords)[] EquationTargets =
     {
-        ("totalLength", new[] { "总长" }),
+        ("totalLength", new[] { "总长", "全长", "总长度" }),
         ("edgeDistance", new[] { "离边" }),
         ("holeCount", new[] { "孔数" }),
         ("centerDistance", new[] { "中心距" }),
@@ -46,22 +46,17 @@ public static class FixedBeamEquationApplier
     }
 
     /// <summary>
-    /// 从装配体 BOM 中按名称关键字定位唯一固定梁零件路径（须 .sldprt）。
+    /// 从装配体 BOM 中按名称关键字列出所有匹配的 .sldprt 路径（去重排序）。
     /// </summary>
-    public static bool TryResolvePartPathFromAssembly(
+    public static List<string> ListCandidatePartPathsFromAssembly(
         SldWorks swApp,
         ModelDoc2 assemblyModel,
-        string partKeyword,
-        out string partPath,
-        out string? error)
+        string partKeyword)
     {
-        partPath = "";
-        error = null;
-
+        var result = new List<string>();
         if (swApp == null || assemblyModel == null)
         {
-            error = "SolidWorks 或装配体无效";
-            return false;
+            return result;
         }
 
         string keyword = string.IsNullOrWhiteSpace(partKeyword) ? DefaultPartKeyword : partKeyword.Trim();
@@ -91,10 +86,33 @@ public static class FixedBeamEquationApplier
             }
         }
 
-        hits = hits
+        return hits
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>
+    /// 从装配体 BOM 中按名称关键字定位唯一固定梁零件路径（须 .sldprt）。
+    /// </summary>
+    public static bool TryResolvePartPathFromAssembly(
+        SldWorks swApp,
+        ModelDoc2 assemblyModel,
+        string partKeyword,
+        out string partPath,
+        out string? error)
+    {
+        partPath = "";
+        error = null;
+
+        if (swApp == null || assemblyModel == null)
+        {
+            error = "SolidWorks 或装配体无效";
+            return false;
+        }
+
+        List<string> hits = ListCandidatePartPathsFromAssembly(swApp, assemblyModel, partKeyword);
+        string keyword = string.IsNullOrWhiteSpace(partKeyword) ? DefaultPartKeyword : partKeyword.Trim();
 
         if (hits.Count == 0)
         {

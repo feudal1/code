@@ -642,6 +642,28 @@ static std::string ExecuteBridgeApi(const BridgeApiDef* api, const std::string& 
 		fail += "}";
 		return fail;
 	}
+	if (_stricmp(api->action, "open_dwg") == 0)
+	{
+		const bool openFailed =
+			output.find("打开失败") != std::string::npos
+			|| output.find("文件不存在") != std::string::npos
+			|| output.find("未指定文件路径") != std::string::npos
+			|| output.find("无法访问 CAXA 文档管理器") != std::string::npos;
+		if (openFailed)
+		{
+			std::string fail = "{\"success\":false,\"message\":\"";
+			JsonEscapeAppend(output.empty() ? "打开 DWG 失败。" : output, fail);
+			fail += "\"";
+			if (!output.empty())
+			{
+				fail += ",\"output\":\"";
+				JsonEscapeAppend(output, fail);
+				fail += "\"";
+			}
+			fail += "}";
+			return fail;
+		}
+	}
 	if (api->needsSelection && output.empty())
 	{
 		return "{\"success\":false,\"message\":\"命令未产生输出，可能未选择对象或选集无效。请在 CAXA 中预选图元、交互点选，或在 JSON 中传入 objectIds。\"}";
@@ -976,7 +998,25 @@ void CmdOpenDwg()
 		return;
 	}
 
-	const CDraft::ErrorStatus es = dm->appContextOpenDocument(g_pendingOpenFilePath.c_str());
+	CRxApDocument* doc = dm->mdiActiveDocument();
+	std::wstring openCmd = _T("_.OPEN \"") + g_pendingOpenFilePath + _T("\" ");
+	CDraft::ErrorStatus es;
+	if (doc)
+	{
+		es = dm->sendStringToExecute(doc, openCmd.c_str(), true, false, true);
+	}
+	else
+	{
+		TCHAR filePathBuf[2048] = {};
+		if (_tcscpy_s(filePathBuf, _countof(filePathBuf), g_pendingOpenFilePath.c_str()) != 0)
+		{
+			MyCaxaCmdMsg(_T("\n文件路径过长：%s"), g_pendingOpenFilePath.c_str());
+			return;
+		}
+		const int ret = crxedCommand(RTSTR, _T("_.OPEN"), RTSTR, filePathBuf, RTNONE);
+		es = (ret == RTNORM) ? CDraft::eOk : CDraft::eInvalidInput;
+	}
+
 	if (es != CDraft::eOk)
 	{
 		MyCaxaCmdMsg(_T("\n打开失败：%s (错误码 %d)"), g_pendingOpenFilePath.c_str(), (int)es);
@@ -990,7 +1030,7 @@ void CmdOpenDwg()
 		SetForegroundWindow(hwnd);
 	}
 
-	MyCaxaCmdMsg(_T("\n已打开：%s"), g_pendingOpenFilePath.c_str());
+	MyCaxaCmdMsg(_T("\n已发送打开命令：%s"), g_pendingOpenFilePath.c_str());
 }
 
 static DWORD WINAPI DelayedBridgeStartThread(LPVOID)

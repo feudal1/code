@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -14,7 +15,8 @@ namespace tools
         public static IReadOnlyList<string> LastExportedPaths { get; private set; } = Array.Empty<string>();
 
         /// <param name="dwgOutputRootModelDirectoryOverride">非空时 DWG 写到该目录下的「钣金\工程图」等（与主装配体 .sldasm 同文件夹）；空则按工程图 .slddrw 所在目录解析。</param>
-        static public string run(ModelDoc2 swModel, SldWorks swApp, string? dwgOutputRootModelDirectoryOverride = null)
+        /// <param name="selectedSheetNames">非空时只导出这些 sheet；空则导出全部。</param>
+        static public string run(ModelDoc2 swModel, SldWorks swApp, string? dwgOutputRootModelDirectoryOverride = null, IReadOnlyList<string>? selectedSheetNames = null)
         {
             LastExportedPaths = Array.Empty<string>();
             if (swApp == null)
@@ -83,6 +85,12 @@ namespace tools
             {
                 string sheetName = sheetObj?.ToString()?.Trim() ?? string.Empty;
                 if (string.IsNullOrEmpty(sheetName))
+                {
+                    continue;
+                }
+
+                if (selectedSheetNames != null && selectedSheetNames.Count > 0
+                    && !selectedSheetNames.Contains(sheetName, StringComparer.Ordinal))
                 {
                     continue;
                 }

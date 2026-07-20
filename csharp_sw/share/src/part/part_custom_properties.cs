@@ -218,20 +218,10 @@ namespace tools
                 TryWriteCustomInfoText(drawingDoc, MaterialPropertyName, material, out _);
             }
 
-            string assemblyName = ReadBelongingAssemblyCustomProperty(partDoc);
-            if (assemblyName.Length == 0)
-            {
-                assemblyName = NormalizeAssemblyPropertyValue(assemblyPathFallback);
-            }
-            else
-            {
-                assemblyName = NormalizeAssemblyPropertyValue(assemblyName);
-            }
-
-            if (assemblyName.Length > 0)
-            {
-                TryWriteCustomInfoText(drawingDoc, BelongingAssemblyPropertyName, assemblyName, out _);
-            }
+            string assemblyName = assemblyPathFallback != null
+                ? NormalizeAssemblyPropertyValue(assemblyPathFallback)
+                : NormalizeAssemblyPropertyValue(ReadBelongingAssemblyCustomProperty(partDoc));
+            TryWriteCustomInfoText(drawingDoc, BelongingAssemblyPropertyName, assemblyName, out _);
 
             int quantity = ReadQuantityCustomProperty(partDoc);
             TryWriteCustomInfoText(

@@ -39,10 +39,10 @@ namespace tools
             switch (selectedTarget.Value)
             {
                 case OpenTarget.Cad:
-                    OpenInRunningCad(dwgFileName);
+                    OpenWithCad(dwgFileName);
                     break;
                 case OpenTarget.Caxa:
-                    OpenInRunningCaxa(dwgFileName);
+                    OpenWithCaxa(dwgFileName);
                     break;
             }
         }
@@ -60,39 +60,100 @@ namespace tools
             }
         }
 
-        private static void OpenInRunningCad(string dwgFileName)
+        private static void OpenWithCad(string dwgFileName)
         {
             try
             {
                 if (open_cad_doc_by_name.run(dwgFileName))
                 {
+                    Console.WriteLine($"opendwg: 已通过运行中的 AutoCAD 打开 {dwgFileName}");
                     return;
                 }
-
-                ShowOpenFailure(
-                    "未找到运行中的 AutoCAD 实例，或打开图纸失败。\n\n请先手动启动 AutoCAD 后再试。");
             }
             catch (Exception ex)
             {
-                ShowOpenFailure($"通过 AutoCAD 打开失败：{ex.Message}");
+                Console.WriteLine($"通过 AutoCAD COM 打开失败：{ex.Message}");
+            }
+
+            string? cadExe = ResolveCadExe();
+            Console.WriteLine($"opendwg: AutoCAD 可执行文件解析结果 = {cadExe ?? "(未找到)"}");
+            try
+            {
+                ProcessStartInfo psi;
+                if (!string.IsNullOrEmpty(cadExe) && File.Exists(cadExe))
+                {
+                    psi = new ProcessStartInfo
+                    {
+                        FileName = cadExe,
+                        Arguments = $"\"{dwgFileName}\"",
+                        UseShellExecute = false,
+                        WorkingDirectory = Path.GetDirectoryName(cadExe) ?? string.Empty
+                    };
+                }
+                else
+                {
+                    psi = new ProcessStartInfo
+                    {
+                        FileName = dwgFileName,
+                        UseShellExecute = true
+                    };
+                }
+                var p = Process.Start(psi);
+                Console.WriteLine($"opendwg: 已启动 AutoCAD 进程 Id={p?.Id ?? 0}，File={psi.FileName}，Args={psi.Arguments}");
+            }
+            catch (Exception ex)
+            {
+                ShowOpenFailure($"启动 AutoCAD 打开失败：{ex.Message}");
             }
         }
 
-        private static void OpenInRunningCaxa(string dwgFileName)
+        private static void OpenWithCaxa(string dwgFileName)
         {
-            if (!EnsureCaxaBridgeReady(out string ensureError))
+            string bridgeError = string.Empty;
+            try
             {
-                string bridgeUrl = ResolveCaxaBridgeUrl();
-                ShowOpenFailure(
-                    $"通过 CAXA 打开失败：{ensureError}\n\n请确认 CAXA 已启动且已 CRXLOAD mycaxa.crx，命令桥地址：{bridgeUrl}");
-                return;
+                if (TryOpenViaCaxaBridge(dwgFileName, out bridgeError))
+                {
+                    Console.WriteLine($"opendwg: 已通过 CAXA 命令桥打开 {dwgFileName}");
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                bridgeError = ex.Message;
+                Console.WriteLine($"通过 CAXA 命令桥打开失败：{bridgeError}");
             }
 
-            if (!TryOpenViaCaxaBridge(dwgFileName, out string error))
+            string? caxaExe = ResolveCaxaExe();
+            Console.WriteLine($"opendwg: CAXA 可执行文件解析结果 = {caxaExe ?? "(未找到)"}");
+            try
             {
-                string bridgeUrl = ResolveCaxaBridgeUrl();
+                ProcessStartInfo psi;
+                if (!string.IsNullOrEmpty(caxaExe) && File.Exists(caxaExe))
+                {
+                    psi = new ProcessStartInfo
+                    {
+                        FileName = caxaExe,
+                        Arguments = $"\"{dwgFileName}\"",
+                        UseShellExecute = false,
+                        WorkingDirectory = Path.GetDirectoryName(caxaExe) ?? string.Empty
+                    };
+                }
+                else
+                {
+                    psi = new ProcessStartInfo
+                    {
+                        FileName = dwgFileName,
+                        UseShellExecute = true
+                    };
+                }
+                var p = Process.Start(psi);
+                Console.WriteLine($"opendwg: 已启动 CAXA 进程 Id={p?.Id ?? 0}，File={psi.FileName}，Args={psi.Arguments}");
+            }
+            catch (Exception ex)
+            {
                 ShowOpenFailure(
-                    $"通过 CAXA 打开失败：{error}\n\n请确认 CAXA 已启动且已 CRXLOAD mycaxa.crx，命令桥地址：{bridgeUrl}");
+                    $"启动 CAXA 打开失败：{ex.Message}\n命令桥错误：{bridgeError}");
             }
         }
 
@@ -149,6 +210,10 @@ namespace tools
             {
                 fromEnv ?? string.Empty,
                 @"D:\my_programs\2015\bin64\CDRAFT_M.exe",
+                @"C:\Program Files (x86)\CAXA\bin\Eb.exe",
+                @"C:\Program Files\CAXA\bin\Eb.exe",
+                @"C:\Program Files\CAXA\CAXA CAD 2024\bin64\CDRAFT_M.exe",
+                @"C:\Program Files (x86)\CAXA\CAXA CAD 2024\bin64\CDRAFT_M.exe",
             };
 
             foreach (string candidate in candidates)
@@ -164,6 +229,83 @@ namespace tools
                     return Path.GetFullPath(path);
                 }
             }
+
+            try
+            {
+                string[] roots =
+                {
+                    @"C:\Program Files\CAXA",
+                    @"C:\Program Files (x86)\CAXA",
+                    @"D:\my_programs",
+                    @"D:\CAXA",
+                };
+                string[] names = { "CDRAFT_M.exe", "Eb.exe", "CAXA.exe" };
+                foreach (string root in roots)
+                {
+                    if (!Directory.Exists(root))
+                    {
+                        continue;
+                    }
+                    foreach (string name in names)
+                    {
+                        string[] files = Directory.GetFiles(root, name, SearchOption.AllDirectories);
+                        if (files.Length > 0)
+                        {
+                            return Path.GetFullPath(files[0]);
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return null;
+        }
+
+        private static string? ResolveCadExe()
+        {
+            string? fromEnv = System.Environment.GetEnvironmentVariable("CAD_EXE");
+            string[] candidates =
+            {
+                fromEnv ?? string.Empty,
+                @"C:\Program Files\Autodesk\AutoCAD 2026\acad.exe",
+                @"C:\Program Files\Autodesk\AutoCAD 2025\acad.exe",
+                @"C:\Program Files\Autodesk\AutoCAD 2024\acad.exe",
+                @"C:\Program Files\Autodesk\AutoCAD 2023\acad.exe",
+                @"C:\Program Files\Autodesk\AutoCAD 2022\acad.exe",
+                @"C:\Program Files\Autodesk\AutoCAD 2021\acad.exe",
+                @"C:\Program Files\Autodesk\AutoCAD 2020\acad.exe",
+            };
+
+            foreach (string candidate in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(candidate))
+                {
+                    continue;
+                }
+
+                string path = candidate.Trim();
+                if (File.Exists(path))
+                {
+                    return Path.GetFullPath(path);
+                }
+            }
+
+            try
+            {
+                string baseDir = @"C:\Program Files\Autodesk";
+                if (Directory.Exists(baseDir))
+                {
+                    foreach (string dir in Directory.GetDirectories(baseDir, "AutoCAD*"))
+                    {
+                        string exe = Path.Combine(dir, "acad.exe");
+                        if (File.Exists(exe))
+                        {
+                            return Path.GetFullPath(exe);
+                        }
+                    }
+                }
+            }
+            catch { }
 
             return null;
         }

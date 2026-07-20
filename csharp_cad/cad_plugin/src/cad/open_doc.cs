@@ -8,10 +8,10 @@ namespace cad_tools
     {
         static public bool run(string filePath)
         {
-            AcadApplication? acadApp = CadConnect.GetExistingInstance();
+            AcadApplication? acadApp = CadConnect.GetOrCreateInstance();
             if (acadApp == null)
             {
-                Console.WriteLine("错误：无法连接到运行中的 AutoCAD 应用程序。");
+                Console.WriteLine("错误：无法连接或创建 AutoCAD 应用程序。");
                 return false;
             }
 
