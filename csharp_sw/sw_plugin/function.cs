@@ -601,18 +601,18 @@ using SolidWorksAddinStudy.Services;
                 Console.WriteLine($"已导出 DWG:\n{exportedDwgPath}");
                 UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
 
-                if (selection.Value.copyToClipboard && drw2dwg.LastExportedPaths.Count > 0)
+                if (selection.Value.copyToClipboard && drw2dwg.LastExportedPrimaryPaths.Count > 0)
                 {
-                    if (!TryCopyFilePathsToClipboard(drw2dwg.LastExportedPaths, out string? clipboardError))
+                    if (!TryCopyFilePathsToClipboard(drw2dwg.LastExportedPrimaryPaths, out string? clipboardError))
                     {
                         BridgeAutomationContext.NotifyUser(swApp, $"已导出 DWG，但复制到剪贴板失败：{clipboardError}");
                         return;
                     }
 
-                    var names = drw2dwg.LastExportedPaths
+                    var names = drw2dwg.LastExportedPrimaryPaths
                         .Select(Path.GetFileName)
                         .Where(n => !string.IsNullOrEmpty(n));
-                    BridgeAutomationContext.NotifyUser(swApp, $"已导出 {drw2dwg.LastExportedPaths.Count} 个 DWG 并复制到剪贴板:\n{string.Join("\n", names)}");
+                    BridgeAutomationContext.NotifyUser(swApp, $"已导出 {drw2dwg.LastExportedPrimaryPaths.Count} 个 DWG 并复制到剪贴板:\n{string.Join("\n", names)}");
                     return;
                 }
 
@@ -3344,8 +3344,8 @@ using SolidWorksAddinStudy.Services;
                     string exportedDwgPath = drw2dwg.run(swModel, swApp, dwgRootOverride, selection.Value.selectedSheets);
                     Debug.WriteLine($"copyfile: drw2dwg.run 返回 {exportedDwgPath}");
                     Console.WriteLine($"[copyfile] drw2dwg.run 返回: {exportedDwgPath}");
-                    // 复制本次导出的 DWG（用户选中的 sheet），包含焊接工艺零件额外写入的「钣金\焊接」目录副本
-                    IReadOnlyList<string> dwgPathsToCopy = drw2dwg.LastExportedPaths;
+                    // 复制本次导出的主工程图 DWG（用户选中的 sheet，不含焊接副本）
+                    IReadOnlyList<string> dwgPathsToCopy = drw2dwg.LastExportedPrimaryPaths;
                     if (dwgPathsToCopy.Count == 0 && !string.IsNullOrWhiteSpace(exportedDwgPath))
                     {
                         dwgPathsToCopy = new[] { exportedDwgPath };
@@ -3359,7 +3359,7 @@ using SolidWorksAddinStudy.Services;
                     }
                     else
                     {
-                        Debug.WriteLine($"copyfile: 使用 drw2dwg.LastExportedPaths {dwgPathsToCopy.Count} 个 DWG: {string.Join(";", dwgPathsToCopy)}");
+                        Debug.WriteLine($"copyfile: 使用 drw2dwg.LastExportedPrimaryPaths {dwgPathsToCopy.Count} 个 DWG: {string.Join(";", dwgPathsToCopy)}");
                         Console.WriteLine($"[copyfile] 使用导出结果 {dwgPathsToCopy.Count} 个: {string.Join(";", dwgPathsToCopy)}");
                     }
 

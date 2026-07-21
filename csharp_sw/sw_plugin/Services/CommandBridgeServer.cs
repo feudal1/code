@@ -274,6 +274,9 @@ namespace SolidWorksAddinStudy
         [JsonProperty("workProjectsXml", NullValueHandling = NullValueHandling.Ignore)]
         public string? WorkProjectsXml { get; set; }
 
+        [JsonProperty("progress", NullValueHandling = NullValueHandling.Ignore)]
+        public RefreshPlanProgress? Progress { get; set; }
+
         [JsonProperty("boundAssemblyPath", NullValueHandling = NullValueHandling.Ignore)]
         public string? BoundAssemblyPath { get; set; }
 
@@ -1523,6 +1526,11 @@ namespace SolidWorksAddinStudy
                 return ReadPartDrawingStatusLatestBridge();
             }
 
+            if (string.Equals(rawAction, "read_refresh_plan_progress", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadRefreshPlanProgressBridge();
+            }
+
             if (string.Equals(rawAction, "lookup_type4_deduction", StringComparison.OrdinalIgnoreCase))
             {
                 return LookupType4DeductionBridge(request);
@@ -1821,6 +1829,19 @@ namespace SolidWorksAddinStudy
                 PartDrawingRows = bridgeRows,
                 PartDrawingSnapshotUpdatedAt = updatedAt
             };
+        }
+
+        /// <summary>
+        /// 仅读取 %AppData%\SolidWorksAddinStudy\refresh_plan_progress.json，不访问 SolidWorks。
+        /// </summary>
+        private static BridgeResponse ReadRefreshPlanProgressBridge()
+        {
+            RefreshPlanProgress? progress = RefreshPlanProgressStore.ReadLatest();
+            if (progress == null)
+            {
+                return new BridgeResponse { Success = true, Message = "尚无刷新计划进度", Progress = null };
+            }
+            return new BridgeResponse { Success = true, Message = "ok", Progress = progress };
         }
 
         private static BridgePartDrawingRow ToBridgePartDrawingRow(PartStatusInfo p)
@@ -6441,6 +6462,8 @@ namespace SolidWorksAddinStudy
                     return RefreshPartDrawingStatusBridge(request);
                 case "read_part_drawing_status_latest":
                     return ReadPartDrawingStatusLatestBridge();
+                case "read_refresh_plan_progress":
+                    return ReadRefreshPlanProgressBridge();
                 case "lookup_type4_deduction":
                     return LookupType4DeductionBridge(request);
                 case "calc_fixed_beam_mount_hole_length":
@@ -7021,6 +7044,11 @@ namespace SolidWorksAddinStudy
                 },
                 new BridgeActionInfo
                 {
+                    Name = "read_refresh_plan_progress",
+                    Description = "仅读 %AppData% 下 refresh_plan_progress.json（刷新模型进度窗口轮询用）"
+                },
+                new BridgeActionInfo
+                {
                     Name = "list_assembly_part_file_paths",
                     Description = "从已打开装配体 BOM 列出各零件 SLDPRT/SLDASM 与同级 SLDDRW 完整路径（可选 assemblyPath、keyword 过滤零件名）"
                 },
@@ -7427,6 +7455,13 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "read_part_drawing_status_latest",
                     Description = "只读 part_drawing_status_latest.json，不打开 SolidWorks",
+                    InputSchema = McpNoArgsSchema("")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "read_refresh_plan_progress",
+                    Description = "读取刷新模型 plan 窗口进度 JSON，不打开 SolidWorks",
                     InputSchema = McpNoArgsSchema("")
                 });
             tools.Add(
@@ -7965,6 +8000,8 @@ namespace SolidWorksAddinStudy
                     return WithSwChatToolLog(name, RefreshPartDrawingStatusBridge(request));
                 case "read_part_drawing_status_latest":
                     return WithSwChatToolLog(name, ReadPartDrawingStatusLatestBridge());
+                case "read_refresh_plan_progress":
+                    return WithSwChatToolLog(name, ReadRefreshPlanProgressBridge());
                 case "read_part_drawing_dimensions":
                 {
                     string kw = (

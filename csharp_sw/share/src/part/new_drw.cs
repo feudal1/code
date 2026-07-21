@@ -89,6 +89,12 @@ namespace tools
                     partname = partTitle;
                 }
 
+                string? mirrorNote = DetectMirrorPartNote(partname, fullpath);
+                if (!string.IsNullOrWhiteSpace(mirrorNote))
+                {
+                    Console.WriteLine($"[newdrw] 检测到镜像零件，右下角信息表将添加：{mirrorNote}");
+                }
+
                 clear_thread_hole_near_countersink.Run(swModel, partname, "new_drw");
 
                 // 与 BOM 一致：识别钣金厚度后写入零件「材料」自定义属性（SPPC/SUS + 厚度）
@@ -484,7 +490,7 @@ namespace tools
                           PartCustomProperties.TryWriteCustomInfoText(
                               swModel, materialPropName, sheetMaterial, out _);
                       }
-                      drawing_part_info_table.ApplyToDrawing(swModel, sheetPartName, materialPropName);
+                      drawing_part_info_table.ApplyToDrawing(swModel, sheetPartName, materialPropName, mirrorNote);
                       if (sheetResult.FlatPattern != null)
                       {
                           selected_view_note_text_size.runForView(swApp, swModel, sheetResult.FlatPattern);
@@ -494,7 +500,7 @@ namespace tools
               else
               {
                   drawing_process_flow.ApplyToDrawing(swApp, partdoc, swModel, assemblyPath, insertDrawingNotes: true);
-                  drawing_part_info_table.ApplyToDrawing(swModel);
+                  drawing_part_info_table.ApplyToDrawing(swModel, mirrorNote: mirrorNote);
                   if (view4 != null)
                   {
                       selected_view_note_text_size.runForView(swApp, swModel, view4);
@@ -1168,6 +1174,49 @@ namespace tools
             {
                 Console.WriteLine($"删除视图[{view.Name}]失败：{ex.Message}");
             }
+        }
+
+        static readonly string[] MirrorPartPrefixes = { "镜像", "镜向" };
+
+        /// <summary>
+        /// 检查零件所在目录是否存在以“镜像”或“镜向”开头、
+        /// 去掉前缀后与本零件名相同的 .sldprt 文件。
+        /// 若存在则返回要在工程图右下角信息表顶部添加的备注文本。
+        /// </summary>
+        static string? DetectMirrorPartNote(string partname, string fullpath)
+        {
+            if (string.IsNullOrWhiteSpace(fullpath) || string.IsNullOrWhiteSpace(partname))
+            {
+                return null;
+            }
+
+            string? dir = Path.GetDirectoryName(fullpath);
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+            {
+                return null;
+            }
+
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(dir, "*.sldprt"))
+                {
+                    string name = Path.GetFileNameWithoutExtension(file);
+                    foreach (string prefix in MirrorPartPrefixes)
+                    {
+                        if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(name.Substring(prefix.Length), partname, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return "镜像各一件";
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[newdrw] 检测镜像零件失败：{ex.Message}");
+            }
+
+            return null;
         }
 
     }

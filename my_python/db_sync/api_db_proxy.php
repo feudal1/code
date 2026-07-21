@@ -90,7 +90,36 @@ try {
             $table = $body['table'] ?? '';
             if (!$table) error_response(400, '缺少 table 参数');
             $table = $conn->real_escape_string($table);
-            $result = $conn->query("SELECT * FROM `$table` LIMIT " . MAX_ROWS);
+            if (!table_exists($conn, $table)) {
+                error_response(404, "表不存在: $table");
+            }
+
+            // 可选 columns/computed：避免列表查询拉取大体积 BLOB 列。
+            // columns: 直接选取的实际列名；computed: 为该列生成非空标志 has_<列名>（不返回原始内容）。
+            $columns = $body['columns'] ?? [];
+            $computed = $body['computed'] ?? [];
+            if (empty($columns) && empty($computed)) {
+                $selectExpr = '*';
+            } else {
+                $parts = [];
+                foreach ($columns as $col) {
+                    if (column_exists($conn, $table, $col)) {
+                        $parts[] = '`' . $conn->real_escape_string($col) . '`';
+                    }
+                }
+                foreach ($computed as $col) {
+                    if (column_exists($conn, $table, $col)) {
+                        $colEsc = '`' . $conn->real_escape_string($col) . '`';
+                        $parts[] = "(CASE WHEN $colEsc IS NOT NULL AND LENGTH($colEsc) > 0 THEN 1 ELSE 0 END) AS `has_$col`";
+                    }
+                }
+                if (empty($parts)) {
+                    error_response(400, 'columns/computed 均无匹配的有效列');
+                }
+                $selectExpr = implode(', ', $parts);
+            }
+
+            $result = $conn->query("SELECT $selectExpr FROM `$table` LIMIT " . MAX_ROWS);
             if (!$result) {
                 error_response(500, "查询失败: " . $conn->error);
             }
@@ -218,6 +247,47 @@ try {
                 $rows[] = $row;
             }
             json_response(['table' => $table, 'rows' => $rows, 'count' => count($rows)]);
+
+        case 'update_where':
+            $table = $body['table'] ?? '';
+            $set = $body['set'] ?? [];
+            $whereColumn = $body['where_column'] ?? '';
+            $whereValue = $body['where_value'] ?? null;
+            if (!$table || empty($set) || !$whereColumn || $whereValue === null) {
+                error_response(400, '缺少 table/set/where_column/where_value 参数');
+            }
+            $table = $conn->real_escape_string($table);
+            if (!table_exists($conn, $table)) {
+                error_response(404, "表不存在: $table");
+            }
+            if (!column_exists($conn, $table, $whereColumn)) {
+                error_response(400, "列不存在: $whereColumn");
+            }
+
+            $setParts = [];
+            foreach ($set as $col => $val) {
+                if (!column_exists($conn, $table, $col)) {
+                    continue;
+                }
+                $colEsc = '`' . $conn->real_escape_string($col) . '`';
+                if ($val === null) {
+                    $setParts[] = "$colEsc = NULL";
+                } else {
+                    $setParts[] = "$colEsc = '" . $conn->real_escape_string((string)$val) . "'";
+                }
+            }
+            if (empty($setParts)) {
+                error_response(400, 'set 中没有匹配的有效列');
+            }
+
+            $whereColEsc = '`' . $conn->real_escape_string($whereColumn) . '`';
+            $whereValEsc = "'" . $conn->real_escape_string((string)$whereValue) . "'";
+            $sql = "UPDATE `$table` SET " . implode(', ', $setParts) . " WHERE $whereColEsc = $whereValEsc";
+            $conn->query($sql);
+            if ($conn->error) {
+                error_response(500, "更新失败: " . $conn->error);
+            }
+            json_response(['table' => $table, 'updated' => $conn->affected_rows]);
 
         case 'delete_where':
             $table = $body['table'] ?? '';

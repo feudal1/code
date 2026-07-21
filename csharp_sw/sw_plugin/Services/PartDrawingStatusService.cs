@@ -68,9 +68,27 @@ namespace SolidWorksAddinStudy.Services
             {
                 CommandCancelManager.ThrowIfCancellationRequested();
                 PerfTimingLog.BeginSession("refresh_part_drawing_status", assemblyPath);
+                RefreshPlanProgressStore.Start(assemblyPath, new List<string>());
+                RefreshPlanProgressStore.SetDynamicStageRunning("读取原始BOM", "从装配体 BOM 表提取原始行");
                 var refreshSw = Stopwatch.StartNew();
                 List<TaskPaneBomPartRow>? rows =
-                    asm2bom.CollectPartRowsForTaskPaneAsync(swApp, assemblyModel, CommandCancelManager.ThrowIfCancellationRequested).GetAwaiter().GetResult();
+                    asm2bom.CollectPartRowsForTaskPaneAsync(
+                        swApp,
+                        assemblyModel,
+                        CommandCancelManager.ThrowIfCancellationRequested,
+                        onRawBomRows: rawRows =>
+                        {
+                            RefreshPlanProgressStore.SetTotalParts(rawRows.Count);
+                            RefreshPlanProgressStore.SetRawParts(
+                                rawRows.Select(r => new RefreshPlanPart
+                                {
+                                    PartName = r.PartName ?? string.Empty,
+                                    PartPath = r.PartPath ?? string.Empty,
+                                    Category = r.PartType ?? string.Empty,
+                                }));
+                            RefreshPlanProgressStore.SetDynamicStageDone("读取原始BOM", $"{rawRows.Count} 行");
+                            RefreshPlanProgressStore.SetDynamicStageRunning("识别零件类别", "逐个计算零件类别与尺寸");
+                        }).GetAwaiter().GetResult();
                 refreshSw.Stop();
                 CommandCancelManager.ThrowIfCancellationRequested();
                 PerfTimingLog.WriteRow(
@@ -89,6 +107,7 @@ namespace SolidWorksAddinStudy.Services
                     outcome.ErrorMessage = "采集 BOM 失败（返回为空）";
                     refreshSessionSw.Stop();
                     PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: "BOM null");
+                    RefreshPlanProgressStore.Finish(false, outcome.ErrorMessage);
                     return outcome;
                 }
 
@@ -119,6 +138,9 @@ namespace SolidWorksAddinStudy.Services
                     Ms = buildListSw.ElapsedMilliseconds,
                     QueueCount = partInfoList.Count,
                 });
+                RefreshPlanProgressStore.SetStageDone("采集BOM");
+                RefreshPlanProgressStore.SetParts(partInfoList);
+                RefreshPlanProgressStore.SetStageRunning("扫描磁盘出图");
 
                 // 刷新仅信任本次 BOM 采集 + 下方磁盘校验（工程图/STEP 等），不再合并项目库或旧的 assistant JSON，
                 // 避免删图后仍被历史「已出图」抬回。
@@ -169,6 +191,8 @@ namespace SolidWorksAddinStudy.Services
                     Ms = sanitizeSw.ElapsedMilliseconds,
                     QueueCount = partInfoList.Count,
                 });
+                RefreshPlanProgressStore.SetStageDone("扫描磁盘出图");
+                RefreshPlanProgressStore.SetStageRunning("同步流程与快照");
 
                 if (runKFactorBatchCheck)
                 {
@@ -225,6 +249,8 @@ namespace SolidWorksAddinStudy.Services
                     QueueCount = partInfoList.Count,
                     Note = skipConfigWrite ? "skipped" : "workflow+marks+snapshot+latest",
                 });
+                RefreshPlanProgressStore.SetStageDone("同步流程与快照");
+                RefreshPlanProgressStore.SetStageRunning("预热索引");
 
                 var warmIndexSw = Stopwatch.StartNew();
                 PartDrawingAssemblySelection.WarmIndex(swApp, assemblyModel);
@@ -237,6 +263,8 @@ namespace SolidWorksAddinStudy.Services
                     Stage = "refresh_warm_index",
                     Ms = warmIndexSw.ElapsedMilliseconds,
                 });
+                RefreshPlanProgressStore.SetStageDone("预热索引");
+                RefreshPlanProgressStore.SetStageRunning("记录首次刷新");
 
                 var recordRefreshSw = Stopwatch.StartNew();
                 AssemblyRefreshRecordRecorder.TryRecordFirstRefresh(swApp, assemblyModel, assemblyPath);
@@ -249,9 +277,11 @@ namespace SolidWorksAddinStudy.Services
                     Stage = "refresh_record_first_refresh",
                     Ms = recordRefreshSw.ElapsedMilliseconds,
                 });
+                RefreshPlanProgressStore.SetStageDone("记录首次刷新");
 
                 if (generateThumbnails)
                 {
+                    RefreshPlanProgressStore.SetStageRunning("补全缺失缩略图");
                     var thumbSw = Stopwatch.StartNew();
                     int thumbsGenerated = 0;
                     try
@@ -285,6 +315,7 @@ namespace SolidWorksAddinStudy.Services
                         QueueCount = partInfoList.Count,
                         Note = $"generated={thumbsGenerated}",
                     });
+                    RefreshPlanProgressStore.SetStageDone("补全缺失缩略图", $"generated={thumbsGenerated}");
                 }
                 else
                 {
@@ -300,6 +331,7 @@ namespace SolidWorksAddinStudy.Services
                         QueueCount = partInfoList.Count,
                         Note = "skipped",
                     });
+                    RefreshPlanProgressStore.SetStageDone("补全缺失缩略图", "已跳过");
                 }
 
                 outcome.Ok = true;
@@ -312,6 +344,7 @@ namespace SolidWorksAddinStudy.Services
                     assemblyPath,
                     runtimeTimings,
                     refreshSessionSw.ElapsedMilliseconds);
+                RefreshPlanProgressStore.Finish(true, "刷新完成");
                 return outcome;
             }
             catch (OperationCanceledException)
@@ -319,6 +352,7 @@ namespace SolidWorksAddinStudy.Services
                 outcome.ErrorMessage = "任务已中止";
                 refreshSessionSw.Stop();
                 PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: "cancelled");
+                RefreshPlanProgressStore.Finish(false, outcome.ErrorMessage);
                 return outcome;
             }
             catch (Exception ex)
@@ -327,6 +361,7 @@ namespace SolidWorksAddinStudy.Services
                 outcome.ErrorMessage = $"采集或合并失败: {ex.Message}";
                 refreshSessionSw.Stop();
                 PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: ex.Message);
+                RefreshPlanProgressStore.Finish(false, outcome.ErrorMessage);
                 return outcome;
             }
         }

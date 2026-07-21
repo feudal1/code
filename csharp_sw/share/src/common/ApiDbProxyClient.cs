@@ -81,6 +81,24 @@ namespace tools
             return resp["rows"] as JArray;
         }
 
+        public int UpdateWhere(string table, Dictionary<string, object?> set, string whereColumn, string whereValue)
+        {
+            if (set == null || set.Count == 0)
+            {
+                return 0;
+            }
+
+            var resp = Post(new Dictionary<string, object?>
+            {
+                ["action"] = "update_where",
+                ["table"] = table,
+                ["set"] = set,
+                ["where_column"] = whereColumn,
+                ["where_value"] = whereValue
+            });
+            return resp.Value<int?>("updated") ?? 0;
+        }
+
         public int DeleteWhere(string table, string column, string value, int limit = 1000)
         {
             var resp = Post(new Dictionary<string, object?>

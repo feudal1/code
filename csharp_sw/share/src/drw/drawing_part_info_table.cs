@@ -30,7 +30,8 @@ namespace tools
         public static void ApplyToDrawing(
             ModelDoc2 drawingDoc,
             string? partNameOverride = null,
-            string? materialPropertyNameOverride = null)
+            string? materialPropertyNameOverride = null,
+            string? mirrorNote = null)
         {
             if (drawingDoc == null || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
             {
@@ -45,14 +46,14 @@ namespace tools
             ActivateDrawingSheetSpace(drawing, drawingDoc);
             RemoveManagedPartInfoTables(drawingDoc, drawing);
 
-            TableAnnotation? table = InsertPartInfoTable(drawing);
+            TableAnnotation? table = InsertPartInfoTable(drawing, mirrorNote);
             if (table == null)
             {
                 Console.WriteLine("[part_info_table] InsertTableAnnotation2 失败。");
                 return;
             }
 
-            PopulatePartInfoTable(table, partNameOverride, materialPropertyNameOverride);
+            PopulatePartInfoTable(table, partNameOverride, materialPropertyNameOverride, mirrorNote);
             drawingDoc.EditRebuild3();
             string nameNote = string.IsNullOrWhiteSpace(partNameOverride)
                 ? "链接 $PRP"
@@ -60,20 +61,24 @@ namespace tools
             string matNote = string.IsNullOrWhiteSpace(materialPropertyNameOverride)
                 ? ""
                 : $"，材质链接=$PRP:\"{materialPropertyNameOverride.Trim()}\"";
-            Console.WriteLine($"[part_info_table] 已生成右下角零件信息表（所属/材质/名称/数量，{nameNote}{matNote}）。");
+            string mirrorLog = string.IsNullOrWhiteSpace(mirrorNote)
+                ? ""
+                : $"，镜像备注={mirrorNote.Trim()}";
+            Console.WriteLine($"[part_info_table] 已生成右下角零件信息表（所属/材质/名称/数量，{nameNote}{matNote}{mirrorLog}）。");
         }
 
-        static TableAnnotation? InsertPartInfoTable(DrawingDoc drawing)
+        static TableAnnotation? InsertPartInfoTable(DrawingDoc drawing, string? mirrorNote = null)
         {
             try
             {
+                int rowCount = Rows.Length + (string.IsNullOrWhiteSpace(mirrorNote) ? 0 : 1);
                 object? tableObj = drawing.InsertTableAnnotation2(
                     false,
                     AnchorXM,
                     AnchorYM,
                     (int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_BottomRight,
                     string.Empty,
-                    Rows.Length,
+                    rowCount,
                     2);
                 return tableObj as TableAnnotation;
             }
@@ -87,11 +92,20 @@ namespace tools
         static void PopulatePartInfoTable(
             TableAnnotation table,
             string? partNameOverride = null,
-            string? materialPropertyNameOverride = null)
+            string? materialPropertyNameOverride = null,
+            string? mirrorNote = null)
         {
-            for (int row = 0; row < Rows.Length; row++)
+            int headerRows = string.IsNullOrWhiteSpace(mirrorNote) ? 0 : 1;
+            if (headerRows > 0)
             {
-                (string label, string propertyName) = Rows[row];
+                table.set_Text(0, 0, string.Empty);
+                table.set_Text(0, 1, mirrorNote!.Trim());
+            }
+
+            for (int i = 0; i < Rows.Length; i++)
+            {
+                int row = i + headerRows;
+                (string label, string propertyName) = Rows[i];
                 table.set_Text(row, 0, label);
                 if (string.Equals(propertyName, PartCustomProperties.PartNamePropertyName, StringComparison.Ordinal)
                     && !string.IsNullOrWhiteSpace(partNameOverride))
@@ -190,8 +204,16 @@ namespace tools
         {
             try
             {
-                string label = table.get_Text(0, 0)?.Trim() ?? string.Empty;
-                return string.Equals(label, ManagedLabelCell, StringComparison.Ordinal);
+                // 旧表无镜像备注行，新表备注行在首行，"所属"可能位于第 1 行
+                for (int r = 0; r < 2; r++)
+                {
+                    string label = table.get_Text(r, 0)?.Trim() ?? string.Empty;
+                    if (string.Equals(label, ManagedLabelCell, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+                return false;
             }
             catch
             {

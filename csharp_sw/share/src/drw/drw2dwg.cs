@@ -11,14 +11,18 @@ namespace tools
 {
     public class drw2dwg
     {
-        /// <summary>最近一次 <see cref="run"/> 成功导出的全部 DWG 路径（多图纸时有多条）。</summary>
+        /// <summary>最近一次 <see cref="run"/> 成功导出的全部 DWG 路径（多图纸时有多条，含焊接副本）。</summary>
         public static IReadOnlyList<string> LastExportedPaths { get; private set; } = Array.Empty<string>();
+
+        /// <summary>最近一次 <see cref="run"/> 成功导出的主工程图 DWG 路径（不含焊接副本，用于剪贴板）。</summary>
+        public static IReadOnlyList<string> LastExportedPrimaryPaths { get; private set; } = Array.Empty<string>();
 
         /// <param name="dwgOutputRootModelDirectoryOverride">非空时 DWG 写到该目录下的「钣金\工程图」等（与主装配体 .sldasm 同文件夹）；空则按工程图 .slddrw 所在目录解析。</param>
         /// <param name="selectedSheetNames">非空时只导出这些 sheet；空则导出全部。</param>
         static public string run(ModelDoc2 swModel, SldWorks swApp, string? dwgOutputRootModelDirectoryOverride = null, IReadOnlyList<string>? selectedSheetNames = null)
         {
             LastExportedPaths = Array.Empty<string>();
+            LastExportedPrimaryPaths = Array.Empty<string>();
             if (swApp == null)
             {
                 Console.WriteLine("错误：SolidWorks 应用对象为空。");
@@ -79,6 +83,7 @@ namespace tools
             }
 
             var exportedPaths = new List<string>(sheetNames.Length);
+            var exportedPrimaryPaths = new List<string>(sheetNames.Length);
             string? preferredReturnPath = null;
 
             foreach (object sheetObj in sheetNames)
@@ -123,6 +128,7 @@ namespace tools
                 }
 
                 exportedPaths.Add(dwgFileName);
+                exportedPrimaryPaths.Add(dwgFileName);
                 if (partDoc.GetType() == (int)swDocumentTypes_e.swDocPART
                     && drawing_process_flow.HasWeldingProcessStep(swApp, partDoc, swModel)
                     && TryCopyToWeldingProcessFolder(
@@ -150,6 +156,7 @@ namespace tools
             }
 
             LastExportedPaths = exportedPaths;
+            LastExportedPrimaryPaths = exportedPrimaryPaths;
             string returnPath = preferredReturnPath ?? exportedPaths[exportedPaths.Count - 1];
             if (exportEachSheetSeparately)
             {

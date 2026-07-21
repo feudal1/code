@@ -4,6 +4,8 @@ using System.Data.SQLite;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
+using Newtonsoft.Json.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -63,6 +65,133 @@ namespace tools
         private readonly string _dbPath;
 
         internal string ConnectionString => _connectionString;
+
+        /// <summary>公网 MySQL（经 InfinityFree PHP 代理）中的表名：{库名}__{表名}。</summary>
+        public const string RemoteTableName = "part_drawing_dimensions__part_drawing_dimensions";
+
+        private static ApiDbProxyClient? _remoteClient;
+        private static readonly object _remoteClientLock = new object();
+
+        private static ApiDbProxyClient RemoteClient
+        {
+            get
+            {
+                if (_remoteClient != null)
+                {
+                    return _remoteClient;
+                }
+
+                lock (_remoteClientLock)
+                {
+                    return _remoteClient ??= new ApiDbProxyClient();
+                }
+            }
+        }
+
+        /// <summary>本地写入后异步、best-effort 推送到公网 MySQL（本地库始终为准，公网失败不影响本地）。</summary>
+        private static void PushUpsertToRemote(PartDrawingDimensionRecord record)
+        {
+            string filePath = (record.FilePath ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                return;
+            }
+
+            var fields = new Dictionary<string, object?>
+            {
+                ["part_name"] = record.PartName ?? "",
+                ["part_path"] = string.IsNullOrWhiteSpace(record.PartPath) ? null : record.PartPath,
+                ["drw_path"] = record.DrwPath,
+                ["category"] = record.Category ?? "",
+                ["spec_dimension"] = record.SpecDimension ?? "",
+                ["unfolded_dimension"] = record.UnfoldedDimension ?? "",
+                ["surface_area"] = record.SurfaceArea,
+                ["thickness_mm"] = record.ThicknessMm.HasValue && record.ThicknessMm.Value > 0 ? record.ThicknessMm : null,
+                ["is_stainless"] = record.IsStainless ? 1 : 0,
+                ["material_display"] = record.MaterialDisplay,
+                ["quantity"] = record.Quantity < 1 ? 1 : record.Quantity,
+                ["assembly_path"] = record.AssemblyPath,
+                ["paint_color"] = record.PaintColor,
+                ["is_painted"] = record.IsPainted ? 1 : 0,
+                ["part_modification_time"] = record.PartModificationTime,
+                ["source"] = record.Source ?? "",
+            };
+            if (record.ThumbnailPng != null && record.ThumbnailPng.Length > 0)
+            {
+                fields["thumbnail_png"] = ApiDbProxyClient.BytesToHex(record.ThumbnailPng);
+            }
+
+            Task.Run(() =>
+            {
+                try
+                {
+                    MergeAndPushRemote(filePath, fields, preserveThumbnailIfEmpty: true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[part_drawing_dimensions] 推送公网失败: {ex.Message}");
+                    Console.WriteLine($"[part_drawing_dimensions] 推送公网失败: {ex.Message}");
+                }
+            });
+        }
+
+        /// <summary>按 <paramref name="filePath"/> 异步 best-effort 推送局部字段更新（如 is_cut / quantity）到公网。</summary>
+        private static void PushFieldsToRemote(string? filePath, Dictionary<string, object?> fields)
+        {
+            string fp = (filePath ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(fp) || fields.Count == 0)
+            {
+                return;
+            }
+
+            Task.Run(() =>
+            {
+                try
+                {
+                    MergeAndPushRemote(fp, fields, preserveThumbnailIfEmpty: true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[part_drawing_dimensions] 推送公网失败: {ex.Message}");
+                    Console.WriteLine($"[part_drawing_dimensions] 推送公网失败: {ex.Message}");
+                }
+            });
+        }
+
+        /// <summary>按 file_path 读取远端已有行；存在则原地 UPDATE（保留 id），否则 INSERT 新行。</summary>
+        private static void MergeAndPushRemote(string filePath, Dictionary<string, object?> fields, bool preserveThumbnailIfEmpty)
+        {
+            var client = RemoteClient;
+            JArray? existingRows = client.SelectWhere(RemoteTableName, "file_path", filePath, 1);
+            bool hasExisting = existingRows != null && existingRows.Count > 0 && existingRows[0] is JObject;
+
+            var setFields = new Dictionary<string, object?>();
+            foreach (KeyValuePair<string, object?> kv in fields)
+            {
+                if (preserveThumbnailIfEmpty
+                    && string.Equals(kv.Key, "thumbnail_png", StringComparison.OrdinalIgnoreCase)
+                    && (kv.Value == null || string.IsNullOrEmpty(kv.Value as string)))
+                {
+                    continue;
+                }
+                setFields[kv.Key] = kv.Value;
+            }
+
+            if (hasExisting)
+            {
+                setFields["file_path"] = filePath;
+                client.UpdateWhere(RemoteTableName, setFields, "file_path", filePath);
+                return;
+            }
+
+            setFields["file_path"] = filePath;
+            if (!setFields.TryGetValue("created_at", out object? createdAtVal) || string.IsNullOrWhiteSpace(createdAtVal as string))
+            {
+                setFields["created_at"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            }
+            List<string> columns = setFields.Keys.ToList();
+            client.InsertBatch(RemoteTableName, columns, new List<Dictionary<string, object?>> { setFields });
+        }
 
         public PartDrawingDimensionDatabase(string? dbPath = null)
         {
@@ -568,6 +697,7 @@ namespace tools
                 ? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
                 : record.CreatedAt);
             object? rowId = cmd.ExecuteScalar();
+            PushUpsertToRemote(record);
             return rowId == null || rowId == DBNull.Value ? 0 : Convert.ToInt64(rowId);
         }
 
@@ -886,12 +1016,18 @@ namespace tools
             int safeQty = quantity < 1 ? 1 : quantity;
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
+            string? filePath = TryGetFilePathById(connection, id);
             using var cmd = new SQLiteCommand(
                 "UPDATE part_drawing_dimensions SET quantity = @quantity WHERE id = @id",
                 connection);
             cmd.Parameters.AddWithValue("@quantity", safeQty);
             cmd.Parameters.AddWithValue("@id", id);
-            return cmd.ExecuteNonQuery() > 0;
+            bool ok = cmd.ExecuteNonQuery() > 0;
+            if (ok)
+            {
+                PushFieldsToRemote(filePath, new Dictionary<string, object?> { ["quantity"] = safeQty });
+            }
+            return ok;
         }
 
         /// <summary>更新单条记录「是否已切割」（供 TS 页面人工勾选）。</summary>
@@ -906,12 +1042,28 @@ namespace tools
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             EnsureSchema(connection);
+            string? filePath = TryGetFilePathById(connection, id);
             using var cmd = new SQLiteCommand(
                 "UPDATE part_drawing_dimensions SET is_cut = @is_cut WHERE id = @id",
                 connection);
             cmd.Parameters.AddWithValue("@is_cut", isCut ? 1 : 0);
             cmd.Parameters.AddWithValue("@id", id);
-            return cmd.ExecuteNonQuery() > 0;
+            bool ok = cmd.ExecuteNonQuery() > 0;
+            if (ok)
+            {
+                PushFieldsToRemote(filePath, new Dictionary<string, object?> { ["is_cut"] = isCut ? 1 : 0 });
+            }
+            return ok;
+        }
+
+        private static string? TryGetFilePathById(SQLiteConnection connection, long id)
+        {
+            using var cmd = new SQLiteCommand(
+                "SELECT file_path FROM part_drawing_dimensions WHERE id = @id LIMIT 1",
+                connection);
+            cmd.Parameters.AddWithValue("@id", id);
+            object? value = cmd.ExecuteScalar();
+            return value == null || value == DBNull.Value ? null : Convert.ToString(value);
         }
 
         private static string NormalizePartFilePath(string? filePath)
