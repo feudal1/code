@@ -60,7 +60,9 @@ public static class FixedBeamMountHole
             double edgeDistanceMm,
             string formula,
             double deltaFromDesignMm,
-            string reason)
+            string reason,
+            IReadOnlyList<double> mountScrewPositionsMm,
+            string mountScrewReason)
         {
             ToothKey = toothKey;
             ToothLabel = toothLabel;
@@ -77,6 +79,9 @@ public static class FixedBeamMountHole
             Formula = formula;
             DeltaFromDesignMm = deltaFromDesignMm;
             Reason = reason;
+            MountScrewPositionsMm = mountScrewPositionsMm;
+            MountScrewCount = mountScrewPositionsMm.Count;
+            MountScrewReason = mountScrewReason;
         }
 
         public string ToothKey { get; }
@@ -100,6 +105,9 @@ public static class FixedBeamMountHole
         public string Formula { get; }
         public double DeltaFromDesignMm { get; }
         public string Reason { get; }
+        public IReadOnlyList<double> MountScrewPositionsMm { get; }
+        public int MountScrewCount { get; }
+        public string MountScrewReason { get; }
     }
 
     /// <summary>默认中心距 95 mm 下的齿型范围（11 齿总离边 65–95、14 齿总离边 75–95）。</summary>
@@ -234,6 +242,8 @@ public static class FixedBeamMountHole
         double designRangeMinMm = segmentCount * centerDistanceMm + profile.MinAdjustmentMm;
         double designRangeMaxMm = segmentCount * centerDistanceMm + profile.MaxAdjustmentMm;
         string designRangeText = BuildRangeText(designRangeMinMm, designRangeMaxMm);
+        var (mountScrewPositions, mountScrewReason) =
+            ComputeMountScrewPositions(profile.Key, actualLengthMm, edgeDistanceMm, centerDistanceMm, segmentCount);
 
         return new CalcResult(
             profile.Key,
@@ -250,7 +260,179 @@ public static class FixedBeamMountHole
             edgeDistanceMm,
             formula,
             deltaFromDesign,
-            reason);
+            reason,
+            mountScrewPositions,
+            mountScrewReason);
+    }
+
+    /// <summary>
+    /// 计算安装螺丝位置列表：尽可能多的螺丝，所有位置均按距梁左边输出。
+    /// 每颗螺丝距梁端 ≥200 mm，相邻螺丝间距 200–400 mm，且距滚筒孔中心 ≥35 mm。
+    /// 在最多颗数的前提下，位置尽量均匀分布。
+    /// </summary>
+    private static (IReadOnlyList<double> positions, string reason) ComputeMountScrewPositions(
+        string toothKey,
+        double actualLengthMm,
+        double edgeDistanceMm,
+        double centerDistanceMm,
+        int segmentCount)
+    {
+        const double rollerHoleClearanceMm = 35.0;
+        const double minSpacingMm = 250.0;
+        const double maxSpacingMm = 500.0;
+        const double edgeLimitMm = 100.0; // 螺丝离边上限，遇滚筒孔时可放到 hole±35
+
+        // 滚筒孔中心位置：edge + i * 中心距，共 segmentCount + 1 个
+        double[] rollerHoles = Enumerable.Range(0, segmentCount + 1)
+            .Select(i => edgeDistanceMm + i * centerDistanceMm)
+            .ToArray();
+
+        int maxT = (int)Math.Round(actualLengthMm);
+        int minS = (int)minSpacingMm;
+        int maxS = (int)maxSpacingMm;
+
+        // 仅按滚筒孔间隙判断位置是否可用；端部允许放到 hole±35 处
+        bool IsClearOfHoles(int t)
+        {
+            if (t < 0 || t > maxT) return false;
+            foreach (double h in rollerHoles)
+            {
+                if (Math.Abs(t - h) < rollerHoleClearanceMm - 1e-9) return false;
+            }
+            return true;
+        }
+
+        var valid = new bool[maxT + 1];
+        for (int t = 0; t <= maxT; t++)
+        {
+            valid[t] = IsClearOfHoles(t);
+        }
+
+        // 两端目标位置：优先离边 ≤ edgeLimit，若滚筒孔更近则取 hole±35
+        double firstTarget = rollerHoles[0] - rollerHoleClearanceMm;
+        if (firstTarget < 0) firstTarget = 0;
+        if (firstTarget > edgeLimitMm) firstTarget = edgeLimitMm;
+
+        double lastTarget = rollerHoles[rollerHoles.Length - 1] + rollerHoleClearanceMm;
+        if (lastTarget > maxT) lastTarget = maxT;
+        if (lastTarget < maxT - edgeLimitMm) lastTarget = maxT - edgeLimitMm;
+
+        if (lastTarget - firstTarget < minS)
+        {
+            return (Array.Empty<double>(), "梁长或滚筒孔分布无法放置两颗及以上满足条件的螺丝");
+        }
+
+        // 第一遍 DP：求全梁范围内最多可放几颗
+        var maxCount = new int[maxT + 1];
+        for (int t = 0; t <= maxT; t++)
+        {
+            maxCount[t] = valid[t] ? 1 : 0;
+        }
+
+        int bestN = 0;
+        for (int p = 0; p <= maxT; p++)
+        {
+            if (!valid[p]) continue;
+            int start = Math.Max(0, p - maxS);
+            int end = Math.Min(maxT, p - minS);
+            for (int q = start; q <= end; q++)
+            {
+                if (maxCount[q] + 1 > maxCount[p])
+                {
+                    maxCount[p] = maxCount[q] + 1;
+                }
+            }
+            if (maxCount[p] > bestN)
+            {
+                bestN = maxCount[p];
+            }
+        }
+
+        if (bestN < 2)
+        {
+            return (Array.Empty<double>(), "梁长或滚筒孔分布无法放置两颗及以上满足条件的螺丝");
+        }
+
+        // 第二遍 DP：从 bestN 往下，找与 firstTarget..lastTarget 均匀分布最接近的序列
+        for (int n = bestN; n >= 2; n--)
+        {
+            double span = lastTarget - firstTarget;
+            double[] ideal = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                ideal[i] = firstTarget + i * span / (n - 1);
+            }
+
+            var score = new double[n, maxT + 1];
+            var prev = new int[n, maxT + 1];
+            for (int i = 0; i < n; i++)
+            {
+                for (int t = 0; t <= maxT; t++)
+                {
+                    score[i, t] = double.MaxValue;
+                    prev[i, t] = -1;
+                }
+            }
+
+            for (int p = 0; p <= maxT; p++)
+            {
+                if (valid[p]) score[0, p] = Math.Pow(p - ideal[0], 2);
+            }
+
+            for (int i = 1; i < n; i++)
+            {
+                for (int p = 0; p <= maxT; p++)
+                {
+                    if (!valid[p]) continue;
+                    double best = double.MaxValue;
+                    int bestQ = -1;
+                    int start = Math.Max(0, p - maxS);
+                    int end = Math.Min(maxT, p - minS);
+                    for (int q = start; q <= end; q++)
+                    {
+                        if (score[i - 1, q] >= best) continue;
+                        double candidate = score[i - 1, q] + Math.Pow(p - ideal[i], 2);
+                        if (candidate < best)
+                        {
+                            best = candidate;
+                            bestQ = q;
+                        }
+                    }
+                    if (bestQ >= 0)
+                    {
+                        score[i, p] = best;
+                        prev[i, p] = bestQ;
+                    }
+                }
+            }
+
+            int scoringBestLast = -1;
+            double bestTotal = double.MaxValue;
+            for (int p = 0; p <= maxT; p++)
+            {
+                if (score[n - 1, p] < bestTotal)
+                {
+                    bestTotal = score[n - 1, p];
+                    scoringBestLast = p;
+                }
+            }
+
+            if (scoringBestLast < 0) continue;
+
+            var positions = new int[n];
+            int current = scoringBestLast;
+            for (int i = n - 1; i >= 0; i--)
+            {
+                positions[i] = current;
+                current = prev[i, current];
+            }
+
+            double[] result = positions.Select(p => (double)p).ToArray();
+            string reason = $"共 {n} 颗安装螺丝，位置（距左边）{string.Join("、", result.Select(p => $"{FormatMm(p)} mm"))}；相邻间距 {minS}–{maxS} mm、距滚筒孔 ≥{rollerHoleClearanceMm} mm、两端尽量 ≤{edgeLimitMm} mm（遇滚筒孔时取 hole±{rollerHoleClearanceMm}）";
+            return (result, reason);
+        }
+
+        return (Array.Empty<double>(), "未找到满足约束的螺丝位置序列");
     }
 
     public static string BuildAdjustmentRangeText(double minAdjustmentMm, double maxAdjustmentMm)

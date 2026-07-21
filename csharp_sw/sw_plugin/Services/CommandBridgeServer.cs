@@ -1064,6 +1064,15 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("reason")]
         public string Reason { get; set; } = "";
+
+        [JsonProperty("mountScrewCount")]
+        public int MountScrewCount { get; set; }
+
+        [JsonProperty("mountScrewPositionsMm")]
+        public List<double> MountScrewPositionsMm { get; set; } = new List<double>();
+
+        [JsonProperty("mountScrewReason")]
+        public string MountScrewReason { get; set; } = "";
     }
 
     internal sealed class BridgeFixedBeamEquationUpdateRow
@@ -1539,6 +1548,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "calc_fixed_beam_mount_hole_length", StringComparison.OrdinalIgnoreCase))
             {
                 return CalcFixedBeamMountHoleLengthBridge(request);
+            }
+
+            if (string.Equals(rawAction, "copy_sketch_entities_by_screw_positions", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => CopySketchEntitiesByScrewPositionsBridge(request));
             }
 
             if (string.Equals(rawAction, "apply_fixed_beam_equations", StringComparison.OrdinalIgnoreCase))
@@ -3322,7 +3336,10 @@ namespace SolidWorksAddinStudy
                     EdgeDistanceMm = r.EdgeDistanceMm,
                     Formula = r.Formula,
                     DeltaFromDesignMm = r.DeltaFromDesignMm,
-                    Reason = r.Reason
+                    Reason = r.Reason,
+                    MountScrewCount = r.MountScrewCount,
+                    MountScrewPositionsMm = new List<double>(r.MountScrewPositionsMm),
+                    MountScrewReason = r.MountScrewReason
                 })
                 .ToList();
 
@@ -3531,7 +3548,10 @@ namespace SolidWorksAddinStudy
                         EdgeDistanceMm = c.EdgeDistanceMm,
                         Formula = c.Formula,
                         DeltaFromDesignMm = c.DeltaFromDesignMm,
-                        Reason = c.Reason
+                        Reason = c.Reason,
+                        MountScrewCount = c.MountScrewCount,
+                        MountScrewPositionsMm = new List<double>(c.MountScrewPositionsMm),
+                        MountScrewReason = c.MountScrewReason
                     }
                 };
             }
@@ -3650,7 +3670,10 @@ namespace SolidWorksAddinStudy
                             EdgeDistanceMm = c.EdgeDistanceMm,
                             Formula = c.Formula,
                             DeltaFromDesignMm = c.DeltaFromDesignMm,
-                            Reason = c.Reason
+                            Reason = c.Reason,
+                            MountScrewCount = c.MountScrewCount,
+                            MountScrewPositionsMm = new List<double>(c.MountScrewPositionsMm),
+                            MountScrewReason = c.MountScrewReason
                         };
                     }
 
@@ -4398,6 +4421,172 @@ namespace SolidWorksAddinStudy
                 ResolvedPartPath = partPath,
                 ResolvedPartName = Path.GetFileNameWithoutExtension(partPath),
             };
+        }
+
+        /// <summary>
+        /// 复制当前草图中选中的线段到每个螺丝位置。最后一个选中对象为方向线（ISketchLine），其余为要复制的线段。
+        /// </summary>
+        private BridgeResponse CopySketchEntitiesByScrewPositionsBridge(BridgeRequest? request)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            JObject? args = request?.Arguments;
+            JArray? positionsArray = args?["mountScrewPositionsMm"] as JArray;
+            if (positionsArray == null || positionsArray.Count == 0)
+            {
+                return BridgeResponse.Fail("未传入 mountScrewPositionsMm（螺丝位置数组）");
+            }
+
+            double[] positions = positionsArray
+                .Select(t => (double)t)
+                .OrderBy(p => p)
+                .ToArray();
+
+            ModelDoc2? modelDoc = swApp.ActiveDoc as ModelDoc2;
+            if (modelDoc == null)
+            {
+                return BridgeResponse.Fail("当前无活动文档");
+            }
+
+            SelectionMgr? selMgr = modelDoc.SelectionManager as SelectionMgr;
+            if (selMgr == null)
+            {
+                return BridgeResponse.Fail("无法获取选择管理器");
+            }
+
+            int count = selMgr.GetSelectedObjectCount2(-1);
+            if (count < 1)
+            {
+                return BridgeResponse.Fail("请至少选择一条要复制的草图线段");
+            }
+
+            string? direction = args?["direction"]?.ToString()?.Trim().ToUpperInvariant();
+            if (string.IsNullOrEmpty(direction))
+            {
+                return BridgeResponse.Fail("未传入 direction（如 X+、X-、Y+、Y-、Z+、Z-）");
+            }
+
+            double ux, uy, uz;
+            switch (direction)
+            {
+                case "X+": ux = 1.0; uy = 0.0; uz = 0.0; break;
+                case "X-": ux = -1.0; uy = 0.0; uz = 0.0; break;
+                case "Y+": ux = 0.0; uy = 1.0; uz = 0.0; break;
+                case "Y-": ux = 0.0; uy = -1.0; uz = 0.0; break;
+                case "Z+": ux = 0.0; uy = 0.0; uz = 1.0; break;
+                case "Z-": ux = 0.0; uy = 0.0; uz = -1.0; break;
+                default:
+                    return BridgeResponse.Fail("direction 必须是 X+、X-、Y+、Y-、Z+、Z- 之一");
+            }
+
+            double[]? GetCoords(object? pointObj)
+            {
+                if (pointObj is ISketchPoint p)
+                    return new[] { p.X, p.Y, p.Z };
+                if (pointObj is double[] arr && arr.Length >= 3)
+                    return new[] { arr[0], arr[1], arr[2] };
+                return null;
+            }
+
+            var sourceShapes = new List<(bool isArc, double[] anchor, double[] p1, double[] p2, double[]? p3, short dir, bool construction)>();
+            for (int i = 1; i <= count; i++)
+            {
+                object? obj = selMgr.GetSelectedObject6(i, -1);
+                if (!(obj is ISketchSegment segment))
+                {
+                    continue;
+                }
+
+                bool construction = segment.ConstructionGeometry;
+                if (obj is ISketchLine line)
+                {
+                    double[]? sArr = GetCoords(line.GetStartPoint());
+                    double[]? eArr = GetCoords(line.GetEndPoint());
+                    if (sArr == null || eArr == null)
+                        continue;
+                    sourceShapes.Add((false, sArr, sArr, eArr, null, 0, construction));
+                }
+                else if (obj is ISketchArc arc)
+                {
+                    double[]? cArr = GetCoords(arc.GetCenterPoint());
+                    double[]? sArr = GetCoords(arc.GetStartPoint());
+                    double[]? eArr = GetCoords(arc.GetEndPoint());
+                    if (cArr == null || sArr == null || eArr == null)
+                        continue;
+                    short dir = 1;
+                    sourceShapes.Add((true, sArr, cArr, sArr, eArr, dir, construction));
+                }
+            }
+
+            if (sourceShapes.Count == 0)
+            {
+                return BridgeResponse.Fail("未选择要复制的草图线段或圆弧（ISketchSegment）");
+            }
+
+            double[] anchor = sourceShapes[0].anchor;
+            double s0 = anchor[0] * ux + anchor[1] * uy + anchor[2] * uz;
+
+            SketchManager skMgr = modelDoc.SketchManager;
+            if (skMgr.ActiveSketch == null)
+            {
+                return BridgeResponse.Fail("当前没有进入草图编辑状态，请先双击草图进入编辑");
+            }
+
+            // SolidWorks API 坐标/长度为米；前端螺丝位置为 mm
+            const double MmToM = 0.001;
+            int created = 0;
+            foreach (double pMm in positions)
+            {
+                double pM = pMm * MmToM;
+                double delta = pM - s0;
+                if (Math.Abs(delta) < 1e-6)
+                {
+                    continue;
+                }
+
+                foreach (var shape in sourceShapes)
+                {
+                    object? seg;
+                    if (shape.isArc)
+                    {
+                        double[] c = shape.p1;
+                        double[] s = shape.p2;
+                        double[]? e = shape.p3;
+                        if (e == null) continue;
+                        seg = skMgr.CreateArc(
+                            c[0] + delta * ux, c[1] + delta * uy, c[2] + delta * uz,
+                            s[0] + delta * ux, s[1] + delta * uy, s[2] + delta * uz,
+                            e[0] + delta * ux, e[1] + delta * uy, e[2] + delta * uz,
+                            shape.dir);
+                    }
+                    else
+                    {
+                        double[] s = shape.p1;
+                        double[] e = shape.p2;
+                        seg = skMgr.CreateLine(
+                            s[0] + delta * ux, s[1] + delta * uy, s[2] + delta * uz,
+                            e[0] + delta * ux, e[1] + delta * uy, e[2] + delta * uz);
+                    }
+
+                    if (seg is ISketchSegment newSeg)
+                    {
+                        newSeg.ConstructionGeometry = shape.construction;
+                        created++;
+                    }
+                }
+            }
+
+            if (created == 0)
+            {
+                return BridgeResponse.Fail("未能在草图中创建任何线段/圆弧");
+            }
+
+            int segCount = sourceShapes.Count;
+            return BridgeResponse.Ok($"已按 {positions.Length} 个螺丝位置、方向 {direction} 复制 {segCount} 个草图实体，新建 {created} 个");
         }
 
         private BridgeResponse GetSelectedFaceNormalsBridge()
