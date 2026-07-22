@@ -281,6 +281,7 @@ public static class FixedBeamMountHole
         const double minSpacingMm = 250.0;
         const double maxSpacingMm = 500.0;
         const double edgeLimitMm = 100.0; // 螺丝离边上限，遇滚筒孔时可放到 hole±35
+        const double edgeClearanceMm = 20.0; // 两端最近螺丝距边最小距离
 
         // 滚筒孔中心位置：edge + i * 中心距，共 segmentCount + 1 个
         double[] rollerHoles = Enumerable.Range(0, segmentCount + 1)
@@ -291,10 +292,10 @@ public static class FixedBeamMountHole
         int minS = (int)minSpacingMm;
         int maxS = (int)maxSpacingMm;
 
-        // 仅按滚筒孔间隙判断位置是否可用；端部允许放到 hole±35 处
+        // 按滚筒孔间隙判断位置是否可用；同时保证两端距边 ≥ edgeClearanceMm
         bool IsClearOfHoles(int t)
         {
-            if (t < 0 || t > maxT) return false;
+            if (t < edgeClearanceMm - 1e-9 || t + edgeClearanceMm > actualLengthMm + 1e-9) return false;
             foreach (double h in rollerHoles)
             {
                 if (Math.Abs(t - h) < rollerHoleClearanceMm - 1e-9) return false;
@@ -310,12 +311,12 @@ public static class FixedBeamMountHole
 
         // 两端目标位置：优先离边 ≤ edgeLimit，若滚筒孔更近则取 hole±35
         double firstTarget = rollerHoles[0] - rollerHoleClearanceMm;
-        if (firstTarget < 0) firstTarget = 0;
+        if (firstTarget < edgeClearanceMm) firstTarget = edgeClearanceMm;
         if (firstTarget > edgeLimitMm) firstTarget = edgeLimitMm;
 
         double lastTarget = rollerHoles[rollerHoles.Length - 1] + rollerHoleClearanceMm;
-        if (lastTarget > maxT) lastTarget = maxT;
-        if (lastTarget < maxT - edgeLimitMm) lastTarget = maxT - edgeLimitMm;
+        if (lastTarget > actualLengthMm - edgeClearanceMm) lastTarget = actualLengthMm - edgeClearanceMm;
+        if (lastTarget < actualLengthMm - edgeLimitMm) lastTarget = actualLengthMm - edgeLimitMm;
 
         if (lastTarget - firstTarget < minS)
         {
@@ -428,7 +429,7 @@ public static class FixedBeamMountHole
             }
 
             double[] result = positions.Select(p => (double)p).ToArray();
-            string reason = $"共 {n} 颗安装螺丝，位置（距左边）{string.Join("、", result.Select(p => $"{FormatMm(p)} mm"))}；相邻间距 {minS}–{maxS} mm、距滚筒孔 ≥{rollerHoleClearanceMm} mm、两端尽量 ≤{edgeLimitMm} mm（遇滚筒孔时取 hole±{rollerHoleClearanceMm}）";
+            string reason = $"共 {n} 颗安装螺丝，位置（距左边）{string.Join("、", result.Select(p => $"{FormatMm(p)} mm"))}；相邻间距 {minS}–{maxS} mm、距滚筒孔 ≥{rollerHoleClearanceMm} mm、两端尽量 ≤{edgeLimitMm} mm（遇滚筒孔时取 hole±{rollerHoleClearanceMm}）、两端距边 ≥{edgeClearanceMm} mm";
             return (result, reason);
         }
 

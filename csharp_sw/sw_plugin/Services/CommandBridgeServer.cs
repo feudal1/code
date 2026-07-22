@@ -6769,6 +6769,8 @@ namespace SolidWorksAddinStudy
                     };
                 case "call_tool":
                     return CallToolBridge(request);
+                case "calculate_drum_vertical_motor_h":
+                    return CalculateDrumVerticalMotorHBridge(request);
                 case "calculate_chain_transmission":
                     return CalculateChainTransmissionBridge(request);
                 default:
@@ -9247,6 +9249,172 @@ namespace SolidWorksAddinStudy
             {
                 return BridgeResponse.Fail($"链传动计算失败: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// 滚筒垂直电机位置 h 计算：直接调用仓库 calc_vertical_general.py。
+        /// </summary>
+        private static BridgeResponse CalculateDrumVerticalMotorHBridge(BridgeRequest? request)
+        {
+            try
+            {
+                JObject? args = request?.Arguments;
+                if (args == null)
+                {
+                    return BridgeResponse.Fail("请提供 arguments 参数");
+                }
+
+                double? a = TryGetDouble(args["centerDistanceMm"]) ?? TryGetDouble(args["a"]);
+                int? teeth = TryGetInt(args["teeth"]) ?? TryGetInt(args["z"]) ?? TryGetInt(args["齿数"]);
+                int? links = TryGetInt(args["links"]) ?? TryGetInt(args["n"]) ?? TryGetInt(args["节数"]);
+                double? pitch = TryGetDouble(args["pitchMm"]) ?? TryGetDouble(args["pitch"]) ?? TryGetDouble(args["p"]);
+
+                if (!a.HasValue || a.Value <= 0)
+                    return BridgeResponse.Fail("中心距 centerDistanceMm 必须为正数");
+                if (!teeth.HasValue || teeth.Value <= 0)
+                    return BridgeResponse.Fail("齿数 teeth 必须为正整数");
+                if (!links.HasValue || links.Value <= 0)
+                    return BridgeResponse.Fail("节数 links 必须为正整数");
+                double pitchValue = (pitch.HasValue && pitch.Value > 0) ? pitch.Value : 12.7;
+
+                string? scriptPath = FindCalcVerticalGeneralScriptPath();
+                if (string.IsNullOrWhiteSpace(scriptPath))
+                    return BridgeResponse.Fail("未找到仓库脚本 calc_vertical_general.py");
+
+                var sb = new StringBuilder();
+                sb.Append('"').Append(scriptPath).Append("\" --a ")
+                  .Append(a.Value.ToString(CultureInfo.InvariantCulture))
+                  .Append(" --teeth ").Append(teeth.Value)
+                  .Append(" --links ").Append(links.Value)
+                  .Append(" --pitch ").Append(pitchValue.ToString(CultureInfo.InvariantCulture))
+                  .Append(" --json");
+                string scriptArgs = sb.ToString();
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "python",
+                    Arguments = scriptArgs,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+
+                using var process = Process.Start(psi);
+                if (process == null)
+                    return BridgeResponse.Fail("无法启动 Python 进程");
+
+                string output = process.StandardOutput.ReadToEnd();
+                string error = process.StandardError.ReadToEnd();
+                process.WaitForExit();
+
+                if (process.ExitCode != 0)
+                {
+                    return BridgeResponse.Fail($"calc_vertical_general.py 执行失败: {error.Trim()}");
+                }
+
+                var result = JObject.Parse(output);
+                return new BridgeResponse
+                {
+                    Success = (bool)(result["success"] ?? false),
+                    Message = (string)(result["message"] ?? ""),
+                    Data = result
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"滚筒垂直电机位置 h 计算失败: {ex.Message}");
+            }
+        }
+
+        private static string? FindCalcVerticalGeneralScriptPath()
+        {
+            // 1. 优先从嵌入资源释放到临时目录（保证随 dll 分发，不用依赖外部文件）
+            try
+            {
+                using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("calc_vertical_general.py");
+                if (stream != null)
+                {
+                    string tempDir = Path.Combine(Path.GetTempPath(), "SolidWorksAddinStudy");
+                    Directory.CreateDirectory(tempDir);
+                    string tempPath = Path.Combine(tempDir, "calc_vertical_general.py");
+                    using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.Read))
+                    {
+                        stream.CopyTo(fs);
+                    }
+                    if (File.Exists(tempPath))
+                        return tempPath;
+                }
+            }
+            catch { }
+
+            // 2. core/active.txt 指向的最新 slot
+            if (PluginHotReload.TryGetActiveSlotDirectory(out string activeDir))
+            {
+                string candidate = Path.Combine(activeDir, "calc_vertical_general.py");
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+
+            // 2. 当前运行实例的 slot
+            string? instanceDir = AddinStudy.Current?.InstanceSlotDirectory;
+            if (!string.IsNullOrWhiteSpace(instanceDir))
+            {
+                string candidate = Path.Combine(instanceDir, "calc_vertical_general.py");
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+
+            // 3. 常规 fallback
+            foreach (string root in new[] { Assembly.GetExecutingAssembly().Location, AppDomain.CurrentDomain.BaseDirectory })
+            {
+                if (string.IsNullOrWhiteSpace(root))
+                    continue;
+
+                string? baseDir = File.Exists(root) ? Path.GetDirectoryName(root) : root;
+                if (string.IsNullOrWhiteSpace(baseDir))
+                    continue;
+
+                string sideBySide = Path.Combine(baseDir, "calc_vertical_general.py");
+                if (File.Exists(sideBySide))
+                    return sideBySide;
+
+                var dir = new DirectoryInfo(baseDir);
+                while (dir != null)
+                {
+                    foreach (string candidate in new[]
+                    {
+                        Path.Combine(dir.FullName, "share", "tools", "calc_vertical_general.py"),
+                        Path.Combine(dir.FullName, "csharp_sw", "share", "tools", "calc_vertical_general.py"),
+                    })
+                    {
+                        if (File.Exists(candidate))
+                            return candidate;
+                    }
+                    dir = dir.Parent;
+                }
+            }
+            return null;
+        }
+
+        private static double? TryGetDouble(JToken? token)
+        {
+            string? s = token?.ToString();
+            if (string.IsNullOrWhiteSpace(s))
+                return null;
+            if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+                return v;
+            return null;
+        }
+
+        private static int? TryGetInt(JToken? token)
+        {
+            string? s = token?.ToString();
+            if (string.IsNullOrWhiteSpace(s))
+                return null;
+            if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
+                return v;
+            return null;
         }
     }
 }

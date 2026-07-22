@@ -7008,7 +7008,7 @@ namespace tools
                 || string.Equals(partName, fileName, StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>1045：按缩进 BOM 表筛选喷漆件；已标注喷漆装配体保留一行并跳过其 BOM 子项。</summary>
+        /// <summary>1045：按缩进 BOM 表筛选喷漆件；已标注喷漆装配体保留一行并跳过其 BOM 子项；标为「整机」的子装配体作为分组，其下喷漆件归属该机。</summary>
         private static bool TryCollectPaintedBomRowsFromBomTable(
             SldWorks swApp,
             ModelDoc2 asmModel,
@@ -7036,13 +7036,20 @@ namespace tools
             PaintedPartVectorStore.Initialize();
             HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
             string assemblyDisplayName = GetAssemblyDisplayName(asmModel, fullPath);
-            var nameOrder = new List<string>();
-            var qtyByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var paintColorByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var wholeMachineStack = new List<(int Indent, string Name)>();
+            var rowOrder = new List<string>();
+            var qtyByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var paintColorByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             int skipChildrenAtIndent = -1;
 
             foreach (HierarchicalBomTableRow bomRow in bomRows)
             {
+                while (wholeMachineStack.Count > 0
+                    && bomRow.IndentLevel <= wholeMachineStack[wholeMachineStack.Count - 1].Indent)
+                {
+                    wholeMachineStack.RemoveAt(wholeMachineStack.Count - 1);
+                }
+
                 if (skipChildrenAtIndent >= 0)
                 {
                     if (bomRow.IndentLevel > skipChildrenAtIndent)
@@ -7073,6 +7080,21 @@ namespace tools
                     continue;
                 }
 
+                string group = wholeMachineStack.Count > 0
+                    ? wholeMachineStack[wholeMachineStack.Count - 1].Name
+                    : string.Empty;
+
+                if (isAsm && IsWholeMachineAssemblyComponent(component))
+                {
+                    string wholeMachineName = bomRow.PartName.Trim();
+                    if (!string.IsNullOrWhiteSpace(wholeMachineName))
+                    {
+                        wholeMachineStack.Add((bomRow.IndentLevel, wholeMachineName));
+                    }
+
+                    continue;
+                }
+
                 bool isPainted = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet);
                 if (!isPainted && isPart)
                 {
@@ -7088,30 +7110,32 @@ namespace tools
                 }
 
                 string name = bomRow.PartName.Trim();
+                string key = MakePartBomAggregationKey(group, name);
                 TryRegisterHierarchicalComponentForThumbnail(component, name, bomPartsForExport, fullPath);
-                if (!qtyByName.ContainsKey(name))
+                if (!qtyByKey.ContainsKey(key))
                 {
-                    nameOrder.Add(name);
+                    rowOrder.Add(key);
                     string color = TryGetPaintColorFromComponent(component);
                     if (!string.IsNullOrEmpty(color))
                     {
-                        paintColorByName[name] = color;
+                        paintColorByKey[key] = color;
                     }
                 }
 
-                qtyByName.TryGetValue(name, out int existingQty);
-                qtyByName[name] = existingQty + (bomRow.Quantity > 0 ? bomRow.Quantity : 1);
+                qtyByKey.TryGetValue(key, out int existingQty);
+                qtyByKey[key] = existingQty + (bomRow.Quantity > 0 ? bomRow.Quantity : 1);
                 if (isAsm)
                 {
                     skipChildrenAtIndent = bomRow.IndentLevel;
                 }
             }
 
-            foreach (string name in nameOrder)
+            foreach (string key in rowOrder)
             {
-                qtyByName.TryGetValue(name, out int quantity);
-                paintColorByName.TryGetValue(name, out string? color);
-                rows.Add(new TopLevelBomExportRow(name, quantity > 0 ? quantity : 1, color ?? ""));
+                qtyByKey.TryGetValue(key, out int quantity);
+                paintColorByKey.TryGetValue(key, out string? color);
+                SplitPartBomAggregationKey(key, out string group, out string name);
+                rows.Add(new TopLevelBomExportRow(name, quantity > 0 ? quantity : 1, color ?? "", group));
             }
 
             Console.WriteLine($"=== 层级 BOM：按 SW 缩进 BOM 表筛选出 {rows.Count} 个喷漆单位 ===");
@@ -8594,36 +8618,84 @@ namespace tools
                     hc.CellStyle = titleMerged;
                 }
 
+                bool hasWholeMachineGroups = false;
                 foreach (TopLevelBomExportRow row in topRows)
                 {
-                    excelRow0++;
-                    IRow dataRow = sheet.CreateRow(excelRow0);
+                    if (!string.IsNullOrWhiteSpace(row.WholeMachineGroup))
+                    {
+                        hasWholeMachineGroups = true;
+                        break;
+                    }
+                }
 
-                    ICell nameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
-                    nameCell.SetCellValue(row.DisplayName);
-                    nameCell.CellStyle = centered;
+                var groupOrder = new List<string>();
+                var rowsByGroup = new Dictionary<string, List<TopLevelBomExportRow>>(StringComparer.OrdinalIgnoreCase);
+                foreach (TopLevelBomExportRow row in topRows)
+                {
+                    string group = row.WholeMachineGroup?.Trim() ?? string.Empty;
+                    if (!rowsByGroup.TryGetValue(group, out List<TopLevelBomExportRow>? bucket))
+                    {
+                        bucket = new List<TopLevelBomExportRow>();
+                        rowsByGroup[group] = bucket;
+                        groupOrder.Add(group);
+                    }
 
-                    string qtyText = row.Quantity > 0 ? row.Quantity.ToString() : "";
+                    bucket.Add(row);
+                }
 
-                    ICell qtyCell = dataRow.CreateCell(2);
-                    qtyCell.SetCellValue(qtyText);
-                    qtyCell.CellStyle = centered;
+                foreach (string group in groupOrder)
+                {
+                    if (!rowsByGroup.TryGetValue(group, out List<TopLevelBomExportRow>? bucket) || bucket.Count == 0)
+                    {
+                        continue;
+                    }
 
-                    ICell paintColorCell = dataRow.CreateCell(3);
-                    paintColorCell.SetCellValue(row.PaintColor);
-                    paintColorCell.CellStyle = centered;
+                    if (hasWholeMachineGroups)
+                    {
+                        excelRow0++;
+                        IRow groupRow = sheet.CreateRow(excelRow0);
+                        ICell groupCell = groupRow.CreateCell(0);
+                        groupCell.SetCellValue(string.IsNullOrEmpty(group) ? "其它" : group);
+                        groupCell.CellStyle = titleMerged;
+                        for (int c = 1; c <= lastCol; c++)
+                        {
+                            groupRow.CreateCell(c).CellStyle = titleMerged;
+                        }
 
-                    TryEmbedTopLevelRowThumbnailFromSavedPng(
-                        wb,
-                        drawingPatriarch,
-                        dataRow,
-                        excelRow0,
-                        row.DisplayName,
-                        thumbnailDirectory,
-                        thumbnailExportFallback,
-                        assemblyFullPath: assemblyFullPath);
+                        sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 0, lastCol));
+                    }
 
-                    EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
+                    foreach (TopLevelBomExportRow row in bucket)
+                    {
+                        excelRow0++;
+                        IRow dataRow = sheet.CreateRow(excelRow0);
+
+                        ICell nameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
+                        nameCell.SetCellValue(row.DisplayName);
+                        nameCell.CellStyle = centered;
+
+                        string qtyText = row.Quantity > 0 ? row.Quantity.ToString() : "";
+
+                        ICell qtyCell = dataRow.CreateCell(2);
+                        qtyCell.SetCellValue(qtyText);
+                        qtyCell.CellStyle = centered;
+
+                        ICell paintColorCell = dataRow.CreateCell(3);
+                        paintColorCell.SetCellValue(row.PaintColor);
+                        paintColorCell.CellStyle = centered;
+
+                        TryEmbedTopLevelRowThumbnailFromSavedPng(
+                            wb,
+                            drawingPatriarch,
+                            dataRow,
+                            excelRow0,
+                            row.DisplayName,
+                            thumbnailDirectory,
+                            thumbnailExportFallback,
+                            assemblyFullPath: assemblyFullPath);
+
+                        EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
+                    }
                 }
 
                 using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
@@ -13657,6 +13729,7 @@ namespace tools
             int skippedNoPath = 0;
             int failed = 0;
             var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var missingThumbnails = new List<(string PartName, string? PartPath, byte[] PngBytes, string? Source, long? FileSize)>();
 
             foreach (BomPartExportInfo part in bomParts)
             {
@@ -13692,7 +13765,7 @@ namespace tools
                         && pngBytes != null
                         && pngBytes.Length > 0)
                     {
-                        PartThumbnailStore.Shared.UpsertThumbnail(partName, partPath, pngBytes, "bom_export");
+                        missingThumbnails.Add((partName, partPath, pngBytes, "bom_export", null));
                         generated++;
                     }
                     else
@@ -13706,6 +13779,11 @@ namespace tools
                     failed++;
                     Console.WriteLine($"[BOM缩略图] 生成异常: {partName} ({partPath}): {ex.Message}");
                 }
+            }
+
+            if (missingThumbnails.Count > 0)
+            {
+                PartThumbnailStore.Shared.UpsertThumbnails(missingThumbnails);
             }
 
             Console.WriteLine(

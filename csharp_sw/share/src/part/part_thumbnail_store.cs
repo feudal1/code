@@ -339,6 +339,83 @@ namespace tools
             }
         }
 
+        /// <summary>批量写入或更新缩略图。远程模式先按路径/名称去重删除，再一次性批量插入，减少 HTTP 往返。</summary>
+        public void UpsertThumbnails(IEnumerable<(string PartName, string? PartPath, byte[] PngBytes, string? Source, long? FileSize)> items)
+        {
+            if (items == null)
+            {
+                return;
+            }
+
+            if (_useRemote)
+            {
+                UpsertThumbnailsRemote(items);
+                return;
+            }
+
+            foreach (var item in items)
+            {
+                if (item.PngBytes == null || item.PngBytes.Length == 0)
+                {
+                    continue;
+                }
+
+                UpsertThumbnail(item.PartName, item.PartPath, item.PngBytes, item.Source, item.FileSize);
+            }
+        }
+
+        private void UpsertThumbnailsRemote(IEnumerable<(string PartName, string? PartPath, byte[] PngBytes, string? Source, long? FileSize)> items)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            var columns = new List<string> { "part_name", "part_path", "thumbnail_png", "source", "file_size" };
+            var rowsByName = new Dictionary<string, Dictionary<string, object?>>(StringComparer.OrdinalIgnoreCase);
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var item in items)
+            {
+                if (item.PngBytes == null || item.PngBytes.Length == 0)
+                {
+                    continue;
+                }
+
+                string normalizedName = NormalizePartName(item.PartName, item.PartPath);
+                string normalizedPath = NormalizePartPath(item.PartPath);
+                if (string.IsNullOrWhiteSpace(normalizedName))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(normalizedPath) && seenPaths.Add(normalizedPath))
+                {
+                    _remote.DeleteWhere(RemoteTableName, "part_path", normalizedPath, 1000);
+                }
+
+                if (seenNames.Add(normalizedName))
+                {
+                    _remote.DeleteWhere(RemoteTableName, "part_name", normalizedName, 1000);
+                }
+
+                rowsByName[normalizedName] = new Dictionary<string, object?>
+                {
+                    ["part_name"] = normalizedName,
+                    ["part_path"] = string.IsNullOrWhiteSpace(normalizedPath) ? null : normalizedPath,
+                    ["thumbnail_png"] = ApiDbProxyClient.BytesToHex(item.PngBytes),
+                    ["source"] = item.Source,
+                    ["file_size"] = item.FileSize
+                };
+            }
+
+            if (rowsByName.Count > 0)
+            {
+                _remote.InsertBatch(RemoteTableName, columns, rowsByName.Values.ToList());
+            }
+        }
+
         private byte[]? TryGetThumbnailRemote(string normalizedName, string normalizedPath, long? fileSize)
         {
             if (_remote == null)

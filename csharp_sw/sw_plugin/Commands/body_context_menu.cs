@@ -2261,12 +2261,12 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2005, "实体修改方程式", "修改当前选中对象相关零件/装配体的方程式", "modify_equations", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2005, "实体修改零件尺寸", "修改当前选中对象相关零件/装配体的尺寸", "modify_equations", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string ModifyEquationsCore()
       {
           try
           {
-              Debug.WriteLine("开始修改方程式");
+              Debug.WriteLine("开始修改零件尺寸");
               if (swApp == null)
               {
                   Debug.WriteLine("SolidWorks 未初始化");
@@ -2285,7 +2285,7 @@ namespace SolidWorksAddinStudy
               if (parts.Count == 0)
               {
                   Debug.WriteLine("未选中有效对象或无法解析为零件");
-                  swApp.SendMsgToUser("请在零件或装配体中选中一个或多个对象（面/实体/组件等），或在装配体中直接右键以修改装配体方程式");
+                  swApp.SendMsgToUser("请在零件或装配体中选中一个或多个对象（面/实体/组件等），或在装配体中直接右键以修改装配体尺寸");
                   return "未选中实体";
               }
 
@@ -2294,9 +2294,9 @@ namespace SolidWorksAddinStudy
           }
           catch (Exception ex)
           {
-              Debug.WriteLine($"修改方程式失败：{ex.Message}");
-              swApp?.SendMsgToUser($"修改方程式失败：{ex.Message}");
-              return $"修改方程式失败：{ex.Message}";
+              Debug.WriteLine($"修改零件尺寸失败：{ex.Message}");
+              swApp?.SendMsgToUser($"修改零件尺寸失败：{ex.Message}");
+              return $"修改零件尺寸失败：{ex.Message}";
           }
       }
 

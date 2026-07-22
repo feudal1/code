@@ -68,7 +68,11 @@ namespace SolidWorksAddinStudy.Services
             {
                 CommandCancelManager.ThrowIfCancellationRequested();
                 PerfTimingLog.BeginSession("refresh_part_drawing_status", assemblyPath);
-                RefreshPlanProgressStore.Start(assemblyPath, new List<string>());
+                if (!RefreshPlanProgressStore.TryStart(assemblyPath, new List<string>()))
+                {
+                    outcome.ErrorMessage = "已有刷新任务正在运行";
+                    return outcome;
+                }
                 RefreshPlanProgressStore.SetDynamicStageRunning("读取原始BOM", "从装配体 BOM 表提取原始行");
                 var refreshSw = Stopwatch.StartNew();
                 List<TaskPaneBomPartRow>? rows =

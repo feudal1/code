@@ -100,11 +100,16 @@ namespace SolidWorksAddinStudy.Services
 
         private static long NowMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-        /// <summary>启动一次刷新计划。stageNames 为阶段顺序列表。</summary>
-        public static void Start(string assemblyPath, IEnumerable<string> stageNames)
+        /// <summary>启动一次刷新计划。stageNames 为阶段顺序列表。若已有未完成的任务在运行，则返回 false。</summary>
+        public static bool TryStart(string assemblyPath, IEnumerable<string> stageNames)
         {
             lock (_lock)
             {
+                if (_current != null && !_current.Finished)
+                {
+                    return false;
+                }
+
                 _current = new RefreshPlanProgress
                 {
                     AssemblyPath = assemblyPath ?? string.Empty,
@@ -119,6 +124,7 @@ namespace SolidWorksAddinStudy.Services
                     Parts = new List<RefreshPlanPart>(),
                 };
                 SaveLocked();
+                return true;
             }
         }
 

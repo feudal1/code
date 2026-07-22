@@ -70,6 +70,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\share\tools\calc_vertical_general.py" LogicalName="calc_vertical_general.py" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Compile Include="..\share\src\common\**\*.cs" Link="share\src\common\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\share\src\nomal\**\*.cs" Link="share\src\nomal\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\share\src\asm\**\*.cs" Link="share\src\asm\%(RecursiveDir)%(Filename)%(Extension)" />
@@ -187,6 +191,16 @@
           DestinationFiles="$(OutDir)SQLite.Interop.dll"
           SkipUnchangedFiles="true"
           Condition="Exists('$(OutDir)x64\SQLite.Interop.dll')" />
+  </Target>
+
+  <Target Name="CopyCalcVerticalGeneralScript" AfterTargets="Build">
+    <PropertyGroup>
+      <_CalcScriptSource>$(MSBuildProjectDirectory)\..\share\tools\calc_vertical_general.py</_CalcScriptSource>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_CalcScriptSource)"
+          DestinationFolder="$(OutDir)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(_CalcScriptSource)')" />
   </Target>
 
   <!-- dotnet build Debug 成功后：部署 core slot + reload_plugin（SW 未开时仅警告，不失败构建） -->
