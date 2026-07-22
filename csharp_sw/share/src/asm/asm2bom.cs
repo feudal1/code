@@ -7008,15 +7008,17 @@ namespace tools
                 || string.Equals(partName, fileName, StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>1045：按缩进 BOM 表筛选喷漆件；已标注喷漆装配体保留一行并跳过其 BOM 子项；标为「整机」的子装配体作为分组，其下喷漆件归属该机。</summary>
+        /// <summary>1045：按缩进 BOM 表筛选喷漆件；已标注喷漆装配体保留一行并跳过其 BOM 子项；标为「整机」的子装配体作为分组，其下喷漆件归属该机并乘以该机套数；镜向钣金件也视为喷漆件。</summary>
         private static bool TryCollectPaintedBomRowsFromBomTable(
             SldWorks swApp,
             ModelDoc2 asmModel,
             string fullPath,
             Dictionary<string, BomPartExportInfo> bomPartsForExport,
-            out List<TopLevelBomExportRow> rows)
+            out List<TopLevelBomExportRow> rows,
+            out Dictionary<string, int> wholeMachineSetCountByName)
         {
             rows = new List<TopLevelBomExportRow>();
+            wholeMachineSetCountByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             if (swApp == null)
             {
                 return false;
@@ -7041,6 +7043,7 @@ namespace tools
             var qtyByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var paintColorByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             int skipChildrenAtIndent = -1;
+            const string MirrorPrefix = "镜向";
 
             foreach (HierarchicalBomTableRow bomRow in bomRows)
             {
@@ -7090,15 +7093,28 @@ namespace tools
                     if (!string.IsNullOrWhiteSpace(wholeMachineName))
                     {
                         wholeMachineStack.Add((bomRow.IndentLevel, wholeMachineName));
+                        int machineSetCount = CountAssemblyInstancesInParent(asmModel as AssemblyDoc, partPath);
+                        wholeMachineSetCountByName[wholeMachineName] = Math.Max(machineSetCount, 1);
                     }
 
                     continue;
                 }
 
+                string name = bomRow.PartName.Trim();
                 bool isPainted = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet);
                 if (!isPainted && isPart)
                 {
                     isPainted = IsDefaultPaintPartBySheetMetal(component);
+                }
+                if (!isPainted && isPart && name.StartsWith(MirrorPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    string originalName = name.Substring(MirrorPrefix.Length).TrimStart();
+                    if (!string.IsNullOrWhiteSpace(originalName)
+                        && componentMap.TryGetValue(originalName, out Component2? originalComponent)
+                        && originalComponent != null)
+                    {
+                        isPainted = IsDefaultPaintPartBySheetMetal(originalComponent);
+                    }
                 }
                 if (!isPainted && isAsm)
                 {
@@ -7109,7 +7125,6 @@ namespace tools
                     continue;
                 }
 
-                string name = bomRow.PartName.Trim();
                 string key = MakePartBomAggregationKey(group, name);
                 TryRegisterHierarchicalComponentForThumbnail(component, name, bomPartsForExport, fullPath);
                 if (!qtyByKey.ContainsKey(key))
@@ -7123,7 +7138,11 @@ namespace tools
                 }
 
                 qtyByKey.TryGetValue(key, out int existingQty);
-                qtyByKey[key] = existingQty + (bomRow.Quantity > 0 ? bomRow.Quantity : 1);
+                int rowQty = bomRow.Quantity > 0 ? bomRow.Quantity : 1;
+                int groupSetCount = string.IsNullOrEmpty(group)
+                    ? 1
+                    : (wholeMachineSetCountByName.TryGetValue(group, out int sc) ? sc : 1);
+                qtyByKey[key] = existingQty + rowQty * groupSetCount;
                 if (isAsm)
                 {
                     skipChildrenAtIndent = bomRow.IndentLevel;
@@ -7555,7 +7574,8 @@ namespace tools
                     swModel,
                     fullPath,
                     bomPartsForExport,
-                    out List<TopLevelBomExportRow> topRows))
+                    out List<TopLevelBomExportRow> topRows,
+                    out Dictionary<string, int> wholeMachineSetCountByName))
             {
                 string msg = "未找到喷漆件子项（钣金非不锈钢件会自动纳入；装配体需标注喷漆件；请确认零件/子装配体已保存到磁盘）。";
                 Console.WriteLine(msg);
@@ -7593,7 +7613,8 @@ namespace tools
                     dwgFileCache,
                     out string? writeErr,
                     dwgAssemblyDirectory: assemblyDirectory,
-                    assemblyFullPath: fullPath);
+                    assemblyFullPath: fullPath,
+                    wholeMachineSetCountByName: wholeMachineSetCountByName);
 
                 if (!bomExcelWriteOk)
                 {
@@ -8562,7 +8583,8 @@ namespace tools
             Dictionary<string, bool> dwgFileCache,
             out string? failureReason,
             string? dwgAssemblyDirectory = null,
-            string? assemblyFullPath = null)
+            string? assemblyFullPath = null,
+            IReadOnlyDictionary<string, int>? wholeMachineSetCountByName = null)
         {
             failureReason = null;
             if (topRows == null || topRows.Count == 0 || string.IsNullOrWhiteSpace(excelPath))
@@ -8655,7 +8677,15 @@ namespace tools
                         excelRow0++;
                         IRow groupRow = sheet.CreateRow(excelRow0);
                         ICell groupCell = groupRow.CreateCell(0);
-                        groupCell.SetCellValue(string.IsNullOrEmpty(group) ? "其它" : group);
+                        string groupTitle = string.IsNullOrEmpty(group) ? "其它" : group;
+                        if (!string.IsNullOrEmpty(group)
+                            && wholeMachineSetCountByName?.TryGetValue(group, out int groupSetCount) == true
+                            && groupSetCount > 1)
+                        {
+                            groupTitle = $"{group}  {groupSetCount}套";
+                        }
+
+                        groupCell.SetCellValue(groupTitle);
                         groupCell.CellStyle = titleMerged;
                         for (int c = 1; c <= lastCol; c++)
                         {

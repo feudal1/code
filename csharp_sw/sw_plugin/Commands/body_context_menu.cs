@@ -2628,6 +2628,7 @@ namespace SolidWorksAddinStudy
                 ["mark_whole_machine_assembly"] = ("拓扑库", 1, 8),
                 ["clear_whole_machine_assembly"] = ("拓扑库", 1, 9),
                 ["mark_part_for_deletion"] = ("拓扑库", 1, 10),
+                ["delete_public_thumbnail"] = ("拓扑库", 1, 11),
 
                 ["mark_painted_part_menu"] = ("喷漆", 2, 0),
                 ["query_painted_part_menu"] = ("喷漆", 2, 1),
@@ -2985,6 +2986,53 @@ namespace SolidWorksAddinStudy
                 }
             }
         }
+
+      public string delete_public_thumbnail()
+      {
+          return ExecuteContextMenuCommand("delete_public_thumbnail");
+      }
+
+      [SolidWorksAddinStudy.Command(2028, "删除公网缩略图", "删除所选零件在公网数据库中的缩略图缓存", "delete_public_thumbnail", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+      private string DeleteSelectedPartPublicThumbnailFromContextMenu()
+      {
+          try
+          {
+              if (swApp == null)
+              {
+                  return "SolidWorks 未初始化";
+              }
+
+              if (!TryGetTargetPartFromContextSelection(out var targetPart) || targetPart == null)
+              {
+                  Debug.WriteLine("未选中可解析的零件对象");
+                  swApp.SendMsgToUser("请先选中一个对象（面/实体/组件）");
+                  return "未选中有效对象";
+              }
+
+              string fullPath = targetPart.GetPathName()?.Trim() ?? string.Empty;
+              if (string.IsNullOrEmpty(fullPath))
+              {
+                  Debug.WriteLine("文档尚未保存");
+                  swApp.SendMsgToUser("请先保存文档");
+                  return "文档尚未保存";
+              }
+
+              string partName = Path.GetFileNameWithoutExtension(fullPath);
+              int deleted = PartThumbnailStore.Shared.DeletePublicThumbnail(partName, fullPath);
+              string msg = deleted > 0
+                  ? $"已删除 {deleted} 条公网缩略图记录"
+                  : "未找到公网缩略图记录";
+              Debug.WriteLine(msg);
+              swApp.SendMsgToUser(msg);
+              return msg;
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"删除公网缩略图失败：{ex.Message}");
+              swApp?.SendMsgToUser($"删除公网缩略图失败：{ex.Message}");
+              return $"删除公网缩略图失败：{ex.Message}";
+          }
+      }
 
     }
 }

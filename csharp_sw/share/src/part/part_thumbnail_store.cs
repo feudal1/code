@@ -260,6 +260,42 @@ namespace tools
             return value != null && value != DBNull.Value;
         }
 
+        /// <summary>删除公网（远程）缩略图。按 part_path 与 part_name 在远程表中删除。</summary>
+        public int DeletePublicThumbnail(string partName, string? partPath = null)
+        {
+            string normalizedName = NormalizePartName(partName, partPath);
+            string normalizedPath = NormalizePartPath(partPath);
+
+            if (string.IsNullOrWhiteSpace(normalizedName) && string.IsNullOrWhiteSpace(normalizedPath))
+            {
+                return 0;
+            }
+
+            try
+            {
+                int deleted = 0;
+                using (var remote = new ApiDbProxyClient())
+                {
+                    if (!string.IsNullOrWhiteSpace(normalizedPath))
+                    {
+                        deleted += remote.DeleteWhere(RemoteTableName, "part_path", normalizedPath, 1000);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(normalizedName))
+                    {
+                        deleted += remote.DeleteWhere(RemoteTableName, "part_name", normalizedName, 1000);
+                    }
+                }
+
+                return deleted;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[DeletePublicThumbnail] 公网缩略图删除失败: {ex.Message}");
+                return 0;
+            }
+        }
+
         /// <summary>写入或更新缩略图。按 part_path 匹配已有行；无路径则按 part_name 匹配。</summary>
         public void UpsertThumbnail(string partName, string? partPath, byte[] pngBytes, string? source = null, long? fileSize = null)
         {

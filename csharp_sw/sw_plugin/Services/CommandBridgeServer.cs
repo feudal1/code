@@ -9308,16 +9308,23 @@ namespace SolidWorksAddinStudy
                 string error = process.StandardError.ReadToEnd();
                 process.WaitForExit();
 
-                if (process.ExitCode != 0)
+                JObject? result = null;
+                try
                 {
-                    return BridgeResponse.Fail($"calc_vertical_general.py 执行失败: {error.Trim()}");
+                    result = JObject.Parse(output);
+                }
+                catch
+                {
+                    return BridgeResponse.Fail(
+                        $"calc_vertical_general.py 输出不是有效 JSON。exit={process.ExitCode}, stderr={error.Trim()}, stdout={output.Trim()}");
                 }
 
-                var result = JObject.Parse(output);
+                bool ok = (bool)(result["ok"] ?? false);
+                string message = (string?)(result["reason"] ?? result["message"] ?? "") ?? "";
                 return new BridgeResponse
                 {
-                    Success = (bool)(result["success"] ?? false),
-                    Message = (string)(result["message"] ?? ""),
+                    Success = ok,
+                    Message = message,
                     Data = result
                 };
             }
