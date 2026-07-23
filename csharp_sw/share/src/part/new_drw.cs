@@ -156,6 +156,11 @@ namespace tools
                      drawing_process_flow.ApplyToDrawing(swApp, partdoc, existingDrawing, assemblyPath, insertDrawingNotes: false);
                      PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, existingDrawing, assemblyPath);
                      PartCustomProperties.TrySavePartSilent(existingDrawing, out string? drwPropSaveWarn);
+                     PartCustomProperties.TrySavePartSilent(partdoc, out string? partSaveWarn);
+                     if (!string.IsNullOrWhiteSpace(partSaveWarn))
+                     {
+                         Console.WriteLine($"newdrw 零件修改已保存: {partSaveWarn}");
+                     }
                      if (!string.IsNullOrWhiteSpace(drwPropSaveWarn))
                      {
                          Console.WriteLine($"工程图属性同步后保存: {drwPropSaveWarn}");
@@ -513,6 +518,11 @@ namespace tools
               }
 
               swModel.SaveAs3(drwpath, 0, 0);
+              PartCustomProperties.TrySavePartSilent(partdoc, out string? partSaveWarn);
+              if (!string.IsNullOrWhiteSpace(partSaveWarn))
+              {
+                  Console.WriteLine($"newdrw 零件修改已保存: {partSaveWarn}");
+              }
   Console.WriteLine($"成功，已创建工程图{drwpath}");
               PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw", assemblyPath);
               ReportPanelBendDimCheck(swApp, swModel);
