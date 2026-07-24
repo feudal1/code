@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json.Linq;
 using System.Data.SQLite;
 using System.Diagnostics;
 using System.IO;
@@ -24,11 +26,23 @@ namespace tools
     public sealed class AssemblyRefreshRecordDatabase
     {
         public static readonly string DefaultDbPath = DataPaths.DbFile("assembly_refresh_records.db");
+        public const string RemoteTableName = "assembly_refresh_records__assembly_refresh_records";
 
         private readonly string _connectionString;
+        private readonly ApiDbProxyClient? _remote;
+        private readonly bool _useRemote;
 
         public AssemblyRefreshRecordDatabase(string? dbPath = null)
         {
+            _useRemote = true;
+            if (_useRemote)
+            {
+                _remote = new ApiDbProxyClient();
+                _connectionString = string.Empty;
+                EnsureRemoteTable();
+                return;
+            }
+
             string path = dbPath ?? DefaultDbPath;
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -67,6 +81,12 @@ namespace tools
                 return false;
             }
 
+            if (_useRemote)
+            {
+                JArray? rows = _remote?.SelectWhere(RemoteTableName, "assembly_path", normalized, 1);
+                return rows != null && rows.Count > 0;
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(
@@ -88,6 +108,11 @@ namespace tools
             if (ExistsByPath(normalized))
             {
                 return 0;
+            }
+
+            if (_useRemote)
+            {
+                return InsertIfAbsentRemote(record, normalized);
             }
 
             using var connection = new SQLiteConnection(_connectionString);
@@ -119,6 +144,11 @@ namespace tools
 
         public List<AssemblyRefreshRecord> QueryAllWithThumbnails(int limit = 5000, string? search = null)
         {
+            if (_useRemote)
+            {
+                return QueryAllWithThumbnailsRemote(limit, search);
+            }
+
             int safeLimit = Math.Max(1, Math.Min(limit, 5000));
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
@@ -161,6 +191,124 @@ namespace tools
             }
 
             return rows;
+        }
+
+        private void EnsureRemoteTable()
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            _remote.ExecDdl(@"
+                CREATE TABLE IF NOT EXISTS assembly_refresh_records__assembly_refresh_records (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    assembly_name TEXT NOT NULL,
+                    assembly_path TEXT NOT NULL,
+                    thumbnail_png TEXT,
+                    first_refreshed_at TEXT NOT NULL
+                );");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_arr_assembly_path ON assembly_refresh_records__assembly_refresh_records(assembly_path(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_arr_first_refreshed_at ON assembly_refresh_records__assembly_refresh_records(first_refreshed_at(255));");
+        }
+
+        private long InsertIfAbsentRemote(AssemblyRefreshRecord record, string normalizedPath)
+        {
+            if (_remote == null)
+            {
+                return 0;
+            }
+
+            string firstRefreshedAt = string.IsNullOrWhiteSpace(record.FirstRefreshedAt)
+                ? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                : record.FirstRefreshedAt;
+
+            var columns = new List<string> { "assembly_name", "assembly_path", "thumbnail_png", "first_refreshed_at" };
+            var row = new Dictionary<string, object?>
+            {
+                ["assembly_name"] = record.AssemblyName ?? "",
+                ["assembly_path"] = normalizedPath,
+                ["thumbnail_png"] = record.ThumbnailPng != null && record.ThumbnailPng.Length > 0
+                    ? ApiDbProxyClient.BytesToHex(record.ThumbnailPng)
+                    : null,
+                ["first_refreshed_at"] = firstRefreshedAt
+            };
+            int inserted = _remote.InsertBatch(RemoteTableName, columns, new List<Dictionary<string, object?>> { row });
+            if (inserted <= 0)
+            {
+                return 0;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteTableName, "assembly_path", normalizedPath, 1);
+            if (rows != null && rows.Count > 0)
+            {
+                return rows[0]["id"]?.Value<long>() ?? 0;
+            }
+            return 0;
+        }
+
+        private List<AssemblyRefreshRecord> QueryAllWithThumbnailsRemote(int limit, string? search)
+        {
+            if (_remote == null)
+            {
+                return new List<AssemblyRefreshRecord>();
+            }
+
+            JArray? rows = _remote.SelectAll(RemoteTableName);
+            if (rows == null)
+            {
+                return new List<AssemblyRefreshRecord>();
+            }
+
+            var all = new List<AssemblyRefreshRecord>();
+            foreach (JToken token in rows)
+            {
+                if (token is JObject o)
+                {
+                    all.Add(ReadRemoteRow(o));
+                }
+            }
+
+            string q = (search ?? "").Trim().ToLowerInvariant();
+            if (!string.IsNullOrEmpty(q))
+            {
+                all = all.Where(r =>
+                    (r.AssemblyName ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.AssemblyPath ?? "").ToLowerInvariant().Contains(q)
+                ).ToList();
+            }
+
+            int safeLimit = Math.Max(1, Math.Min(limit, 5000));
+            return all
+                .OrderByDescending(r => r.FirstRefreshedAt)
+                .ThenByDescending(r => r.Id)
+                .Take(safeLimit)
+                .ToList();
+        }
+
+        private static AssemblyRefreshRecord ReadRemoteRow(JObject o)
+        {
+            byte[]? thumb = null;
+            string? thumbHex = o["thumbnail_png"]?.Value<string>();
+            if (!string.IsNullOrEmpty(thumbHex))
+            {
+                byte[] bytes = ApiDbProxyClient.HexToBytes(thumbHex);
+                if (bytes.Length > 0)
+                {
+                    thumb = bytes;
+                }
+            }
+
+            return new AssemblyRefreshRecord
+            {
+                Id = o["id"]?.Value<long>() ?? 0,
+                AssemblyName = o["assembly_name"]?.Value<string>() ?? "",
+                AssemblyPath = o["assembly_path"]?.Value<string>() ?? "",
+                FirstRefreshedAt = o["first_refreshed_at"]?.Value<string>() ?? "",
+                ThumbnailPng = thumb
+            };
         }
 
         private static string NormalizeAssemblyPath(string assemblyPath)

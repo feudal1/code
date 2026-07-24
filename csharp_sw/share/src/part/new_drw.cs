@@ -39,6 +39,8 @@ namespace tools
                 Console.WriteLine($"[New_drw] 忽略传入的装配体上下文: {assemblyPath}");
             }
             assemblyPath = string.Empty;
+            ModelDoc2 partdoc = swModel;
+            string? originalConfigurationName = partdoc.ConfigurationManager?.ActiveConfiguration?.Name?.Trim();
             bool prevCommandInProgress = swApp?.CommandInProgress ?? false;
             bool prevUserControl = swApp?.UserControl ?? true;
             if (swApp != null)
@@ -64,7 +66,7 @@ namespace tools
                     return;
                 }
 
-                var partdoc = swModel;
+                partdoc = swModel;
                 string fullpath = swModel.GetPathName()?.Trim() ?? "";
                 string partTitle = partdoc.GetTitle()?.Trim() ?? "当前零件";
                 if (string.IsNullOrWhiteSpace(fullpath))
@@ -543,6 +545,20 @@ namespace tools
             }
             finally
             {
+                if (!string.IsNullOrWhiteSpace(originalConfigurationName) && partdoc != null)
+                {
+                    try
+                    {
+                        partdoc.ShowConfiguration2(originalConfigurationName);
+                        partdoc.EditRebuild3();
+                        Console.WriteLine($"[newdrw] 已恢复零件配置「{originalConfigurationName}」");
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
+                }
+
                 if (swApp != null)
                 {
                     swApp.CommandInProgress = prevCommandInProgress;

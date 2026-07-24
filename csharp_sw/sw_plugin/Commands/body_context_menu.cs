@@ -2629,6 +2629,7 @@ namespace SolidWorksAddinStudy
                 ["clear_whole_machine_assembly"] = ("拓扑库", 1, 9),
                 ["mark_part_for_deletion"] = ("拓扑库", 1, 10),
                 ["delete_public_thumbnail"] = ("拓扑库", 1, 11),
+                ["modify_part_stock"] = ("拓扑库", 1, 12),
 
                 ["mark_painted_part_menu"] = ("喷漆", 2, 0),
                 ["query_painted_part_menu"] = ("喷漆", 2, 1),
@@ -3032,6 +3033,325 @@ namespace SolidWorksAddinStudy
               swApp?.SendMsgToUser($"删除公网缩略图失败：{ex.Message}");
               return $"删除公网缩略图失败：{ex.Message}";
           }
+      }
+
+      public string modify_part_stock()
+      {
+          return ExecuteContextMenuCommand("modify_part_stock");
+      }
+
+      [SolidWorksAddinStudy.Command(2030, "修改零件库存数量", "修改当前选中零件的库存数量（写入公网 part_inventory 表，按 partName+partType 联合主键，零件/装配体右键都可用）", "modify_part_stock", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+      private string ModifyPartStockFromContextMenu()
+      {
+          try
+          {
+              if (swApp == null)
+              {
+                  return "SolidWorks 未初始化";
+              }
+
+              if (!TryGetTargetPartFromContextSelection(out var targetPart) || targetPart == null)
+              {
+                  Debug.WriteLine("未选中可解析的零件对象");
+                  swApp.SendMsgToUser("请先选中一个对象（面/实体/组件）");
+                  return "未选中有效对象";
+              }
+
+              string fullPath = targetPart.GetPathName()?.Trim() ?? string.Empty;
+              if (string.IsNullOrEmpty(fullPath))
+              {
+                  Debug.WriteLine("文档尚未保存");
+                  swApp.SendMsgToUser("请先保存文档");
+                  return "文档尚未保存";
+              }
+
+              string partName = Path.GetFileNameWithoutExtension(fullPath);
+              string defaultPartType = ReadDefaultPartTypeFromDoc(targetPart);
+              string normalizedDefaultType = PartStockService.NormalizePartType(defaultPartType);
+
+              int currentStock = 0;
+              string currentNote = string.Empty;
+              bool hasRemote = PartStockService.TryGetStock(partName, normalizedDefaultType, out int remoteStock, out string? remoteNote);
+              if (hasRemote)
+              {
+                  currentStock = remoteStock;
+                  currentNote = remoteNote ?? string.Empty;
+              }
+
+              if (!TryPromptPartStock(
+                      partName,
+                      fullPath,
+                      defaultPartType,
+                      currentStock,
+                      currentNote,
+                      hasRemote,
+                      out int newStock,
+                      out string newPartType,
+                      out string newNote,
+                      out bool cancelled))
+              {
+                  if (cancelled)
+                  {
+                      swApp?.SendMsgToUser("已取消修改库存数量");
+                      return "已取消";
+                  }
+
+                  swApp?.SendMsgToUser("库存数量输入无效，未修改");
+                  return "输入无效";
+              }
+
+              string finalPartType = PartStockService.NormalizePartType(newPartType);
+              string finalNote = (newNote ?? string.Empty).Trim();
+
+              if (hasRemote
+                  && newStock == currentStock
+                  && string.Equals(finalPartType, normalizedDefaultType, StringComparison.OrdinalIgnoreCase)
+                  && string.Equals(finalNote, currentNote ?? string.Empty, StringComparison.Ordinal))
+              {
+                  string noChange = $"库存数量未变更：{partName}（{finalPartType}）= {newStock}";
+                  Debug.WriteLine(noChange);
+                  swApp?.SendMsgToUser(noChange);
+                  return noChange;
+              }
+
+              if (!PartStockService.TrySetStock(
+                      partName,
+                      finalPartType,
+                      newStock,
+                      finalNote,
+                      out string? stockErr))
+              {
+                  string fail = $"写入公网库存失败：{stockErr}";
+                  Debug.WriteLine(fail);
+                  swApp?.SendMsgToUser(fail);
+                  return fail;
+              }
+
+              string ok = $"已更新库存数量：{partName}（{finalPartType}）{currentStock} → {newStock}（公网）";
+              Debug.WriteLine(ok);
+              swApp?.SendMsgToUser(ok);
+              return ok;
+          }
+          catch (Exception ex)
+          {
+              string err = $"修改零件库存数量失败：{ex.Message}";
+              Debug.WriteLine(err);
+              swApp?.SendMsgToUser(err);
+              return err;
+          }
+      }
+
+      private static readonly string[] PartStockPartTypeCandidates =
+      {
+          "文档类别",
+          "零件类别",
+          "类别",
+      };
+
+      private static string ReadDefaultPartTypeFromDoc(ModelDoc2 partDoc)
+      {
+          if (partDoc == null)
+          {
+              return "其他";
+          }
+
+          foreach (string scope in new[] { string.Empty, "Default" })
+          {
+              foreach (string key in PartStockPartTypeCandidates)
+              {
+                  try
+                  {
+                      string raw = partDoc.GetCustomInfoValue(scope, key)?.Trim() ?? string.Empty;
+                      if (!string.IsNullOrEmpty(raw))
+                      {
+                          return raw;
+                      }
+                  }
+                  catch
+                  {
+                      // ignore
+                  }
+              }
+          }
+
+          return "其他";
+      }
+
+      private static bool TryPromptPartStock(
+          string partName,
+          string partPath,
+          string defaultPartType,
+          int currentStock,
+          string currentNote,
+          bool hasRemote,
+          out int newStock,
+          out string newPartType,
+          out string newNote,
+          out bool cancelled)
+      {
+          newStock = 0;
+          newPartType = string.Empty;
+          newNote = string.Empty;
+          cancelled = false;
+
+          using var form = new Form
+          {
+              Text = "修改零件库存数量",
+              Size = new System.Drawing.Size(560, 280),
+              StartPosition = FormStartPosition.CenterScreen,
+              FormBorderStyle = FormBorderStyle.FixedDialog,
+              MaximizeBox = false,
+              MinimizeBox = false,
+          };
+
+          var docLabel = new Label
+          {
+              Text = $"零件：{partName}",
+              Left = 12,
+              Top = 12,
+              Width = 520,
+              Font = new System.Drawing.Font(System.Drawing.SystemFonts.MessageBoxFont ?? System.Drawing.SystemFonts.DefaultFont, System.Drawing.FontStyle.Bold),
+          };
+          form.Controls.Add(docLabel);
+
+          var pathLabel = new Label
+          {
+              Text = $"路径：{partPath}",
+              Left = 12,
+              Top = 34,
+              Width = 520,
+              AutoEllipsis = true,
+          };
+          form.Controls.Add(pathLabel);
+
+          var currentLabel = new Label
+          {
+              Text = hasRemote
+                  ? $"公网当前库存：{currentStock}（备注：{(string.IsNullOrEmpty(currentNote) ? "—" : currentNote)}）"
+                  : "公网无该零件（按 partName + partType 联合主键）记录",
+              Left = 12,
+              Top = 58,
+              Width = 520,
+          };
+          form.Controls.Add(currentLabel);
+
+          var typeLabel = new Label
+          {
+              Text = "零件类型：",
+              Left = 12,
+              Top = 92,
+              Width = 90,
+          };
+          form.Controls.Add(typeLabel);
+
+          var typeBox = new ComboBox
+          {
+              Left = 110,
+              Top = 88,
+              Width = 200,
+              DropDownStyle = ComboBoxStyle.DropDown,
+          };
+          typeBox.Items.AddRange(PartStockService.KnownPartTypes);
+          string trimmedDefault = (defaultPartType ?? string.Empty).Trim();
+          if (string.IsNullOrEmpty(trimmedDefault))
+          {
+              trimmedDefault = "其他";
+          }
+
+          int defaultIdx = typeBox.Items.IndexOf(trimmedDefault);
+          if (defaultIdx < 0)
+          {
+              typeBox.Items.Add(trimmedDefault);
+              defaultIdx = typeBox.Items.IndexOf(trimmedDefault);
+          }
+
+          typeBox.SelectedIndex = defaultIdx >= 0 ? defaultIdx : 0;
+          form.Controls.Add(typeBox);
+
+          var qtyLabel = new Label
+          {
+              Text = "新库存数量：",
+              Left = 320,
+              Top = 92,
+              Width = 100,
+          };
+          form.Controls.Add(qtyLabel);
+
+          var qtyBox = new NumericUpDown
+          {
+              Left = 420,
+              Top = 88,
+              Width = 120,
+              Minimum = 0,
+              Maximum = 999999,
+              Value = currentStock < 0 ? 0 : (currentStock > 999999 ? 999999 : currentStock),
+          };
+          form.Controls.Add(qtyBox);
+
+          var noteLabel = new Label
+          {
+              Text = "备注：",
+              Left = 12,
+              Top = 128,
+              Width = 60,
+          };
+          form.Controls.Add(noteLabel);
+
+          var noteBox = new TextBox
+          {
+              Left = 80,
+              Top = 124,
+              Width = 460,
+              Text = currentNote ?? string.Empty,
+          };
+          form.Controls.Add(noteBox);
+
+          var okButton = new Button
+          {
+              Text = "确定",
+              Left = 360,
+              Top = 188,
+              Width = 80,
+              Height = 32,
+              DialogResult = DialogResult.OK,
+          };
+
+          var cancelButton = new Button
+          {
+              Text = "取消",
+              Left = 450,
+              Top = 188,
+              Width = 80,
+              Height = 32,
+              DialogResult = DialogResult.Cancel,
+          };
+
+          form.Controls.Add(okButton);
+          form.Controls.Add(cancelButton);
+          form.AcceptButton = okButton;
+          form.CancelButton = cancelButton;
+
+          DialogResult result = form.ShowDialog();
+          if (result != DialogResult.OK)
+          {
+              cancelled = true;
+              return false;
+          }
+
+          newStock = (int)qtyBox.Value;
+          if (newStock < 0)
+          {
+              newStock = 0;
+          }
+
+          newPartType = (typeBox.SelectedItem?.ToString() ?? trimmedDefault).Trim();
+          if (string.IsNullOrEmpty(newPartType))
+          {
+              newPartType = "其他";
+          }
+
+          newNote = noteBox.Text ?? string.Empty;
+          return true;
       }
 
     }

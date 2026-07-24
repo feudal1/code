@@ -4,6 +4,7 @@ using System.Data.SQLite;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using Newtonsoft.Json.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -27,6 +28,8 @@ namespace tools
     public sealed class PartAssemblyMembershipDatabase
     {
         public static readonly string DefaultDbPath = DataPaths.DbFile("part_assembly_membership.db");
+        public const string MembersRemoteTableName = "part_assembly_membership__part_assembly_members";
+        public const string RegistryRemoteTableName = "part_assembly_membership__assembly_registry";
 
         private static PartAssemblyMembershipDatabase? _shared;
         private static readonly object _sharedLock = new object();
@@ -43,10 +46,21 @@ namespace tools
         }
 
         private readonly string _connectionString;
+        private readonly ApiDbProxyClient? _remote;
+        private readonly bool _useRemote;
         private readonly object _writeLock = new object();
 
         public PartAssemblyMembershipDatabase(string? dbPath = null)
         {
+            _useRemote = true;
+            if (_useRemote)
+            {
+                _remote = new ApiDbProxyClient();
+                _connectionString = string.Empty;
+                EnsureRemoteTable();
+                return;
+            }
+
             string path = dbPath ?? DefaultDbPath;
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -93,6 +107,45 @@ namespace tools
             cmd.ExecuteNonQuery();
         }
 
+        private void EnsureRemoteTable()
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            _remote.ExecDdl(@"
+                CREATE TABLE IF NOT EXISTS part_assembly_membership__part_assembly_members (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    part_name TEXT NOT NULL DEFAULT '',
+                    part_path TEXT NOT NULL,
+                    drw_path TEXT,
+                    assembly_name TEXT NOT NULL DEFAULT '',
+                    assembly_path TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_pam_part_path ON part_assembly_membership__part_assembly_members(part_path(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_pam_assembly_name ON part_assembly_membership__part_assembly_members(assembly_name(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_pam_assembly_path ON part_assembly_membership__part_assembly_members(assembly_path(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_pam_drw_path ON part_assembly_membership__part_assembly_members(drw_path(255));");
+
+            _remote.ExecDdl(@"
+                CREATE TABLE IF NOT EXISTS part_assembly_membership__assembly_registry (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    assembly_name TEXT NOT NULL,
+                    assembly_path TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_ar_assembly_name ON part_assembly_membership__assembly_registry(assembly_name(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_ar_assembly_path ON part_assembly_membership__assembly_registry(assembly_path(255));");
+        }
+
         public void UpsertMembership(
             string partName,
             string partPath,
@@ -117,6 +170,15 @@ namespace tools
             if (string.IsNullOrWhiteSpace(normalizedDrw))
             {
                 normalizedDrw = TryGuessDrwPath(normalizedPart);
+            }
+
+            if (_useRemote)
+            {
+                lock (_writeLock)
+                {
+                    UpsertMembershipRemote(name, normalizedPart, normalizedDrw, assemblyName, normalizedAssembly);
+                }
+                return;
             }
 
             lock (_writeLock)
@@ -165,6 +227,15 @@ namespace tools
                 .ToList();
             if (validParts.Count == 0)
             {
+                return;
+            }
+
+            if (_useRemote)
+            {
+                lock (_writeLock)
+                {
+                    UpsertBatchRemote(normalizedAssembly, assemblyName, validParts);
+                }
                 return;
             }
 
@@ -225,6 +296,11 @@ namespace tools
                 return false;
             }
 
+            if (_useRemote)
+            {
+                return TryResolveAssemblyPathByPartPathRemote(normalizedPart, out assemblyPath);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(
@@ -251,6 +327,11 @@ namespace tools
             if (name.Length == 0)
             {
                 return false;
+            }
+
+            if (_useRemote)
+            {
+                return TryResolveAssemblyPathByAssemblyNameRemote(name, hintPartPath, out assemblyPath);
             }
 
             using var connection = new SQLiteConnection(_connectionString);
@@ -361,6 +442,11 @@ namespace tools
 
         public List<PartAssemblyMembershipRecord> Query(string? search, int limit = 500)
         {
+            if (_useRemote)
+            {
+                return QueryRemote(search, limit);
+            }
+
             int safeLimit = Math.Max(1, Math.Min(limit, 5000));
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
@@ -402,6 +488,300 @@ namespace tools
             }
 
             return rows;
+        }
+
+        private void RegisterAssemblyRemote(string assemblyName, string assemblyPath)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            _remote.DeleteWhere(RegistryRemoteTableName, "assembly_path", assemblyPath, 10);
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            var columns = new List<string> { "assembly_name", "assembly_path", "updated_at" };
+            var row = new Dictionary<string, object?>
+            {
+                ["assembly_name"] = assemblyName,
+                ["assembly_path"] = assemblyPath,
+                ["updated_at"] = now
+            };
+            _remote.InsertBatch(RegistryRemoteTableName, columns, new List<Dictionary<string, object?>> { row });
+        }
+
+        private void UpsertMemberRemote(string name, string normalizedPart, string? normalizedDrw, string assemblyName, string normalizedAssembly)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            long existingId = 0;
+            JArray? existing = _remote.SelectWhere(MembersRemoteTableName, "part_path", normalizedPart, 200);
+            if (existing != null)
+            {
+                foreach (JToken t in existing)
+                {
+                    if (string.Equals(t["assembly_path"]?.Value<string>(), normalizedAssembly, StringComparison.OrdinalIgnoreCase))
+                    {
+                        existingId = t["id"]?.Value<long>() ?? 0;
+                        break;
+                    }
+                }
+            }
+
+            var set = new Dictionary<string, object?>
+            {
+                ["part_name"] = name,
+                ["part_path"] = normalizedPart,
+                ["drw_path"] = normalizedDrw,
+                ["assembly_name"] = assemblyName,
+                ["assembly_path"] = normalizedAssembly,
+                ["updated_at"] = now
+            };
+
+            if (existingId > 0)
+            {
+                _remote.UpdateWhere(MembersRemoteTableName, set, "id", existingId.ToString());
+                return;
+            }
+
+            var columns = new List<string>(set.Keys);
+            _remote.InsertBatch(MembersRemoteTableName, columns, new List<Dictionary<string, object?>> { set });
+        }
+
+        private void UpsertMembershipRemote(string name, string normalizedPart, string? normalizedDrw, string assemblyName, string normalizedAssembly)
+        {
+            RegisterAssemblyRemote(assemblyName, normalizedAssembly);
+            UpsertMemberRemote(name, normalizedPart, normalizedDrw, assemblyName, normalizedAssembly);
+        }
+
+        private void UpsertBatchRemote(string normalizedAssembly, string assemblyName, List<BomPartExportInfo> validParts)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            RegisterAssemblyRemote(assemblyName, normalizedAssembly);
+            _remote.DeleteWhere(MembersRemoteTableName, "assembly_path", normalizedAssembly, 100000);
+
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            var columns = new List<string> { "part_name", "part_path", "drw_path", "assembly_name", "assembly_path", "updated_at" };
+            var rows = new List<Dictionary<string, object?>>();
+            foreach (BomPartExportInfo part in validParts)
+            {
+                string partPath = NormalizePartPath(part.PartPath);
+                if (string.IsNullOrWhiteSpace(partPath))
+                {
+                    continue;
+                }
+
+                string name = (part.PartName ?? string.Empty).Trim();
+                if (name.Length == 0)
+                {
+                    name = Path.GetFileNameWithoutExtension(partPath);
+                }
+
+                string? drw = TryGuessDrwPath(partPath);
+                rows.Add(new Dictionary<string, object?>
+                {
+                    ["part_name"] = name,
+                    ["part_path"] = partPath,
+                    ["drw_path"] = drw,
+                    ["assembly_name"] = assemblyName,
+                    ["assembly_path"] = normalizedAssembly,
+                    ["updated_at"] = now
+                });
+            }
+
+            if (rows.Count > 0)
+            {
+                _remote.InsertBatch(MembersRemoteTableName, columns, rows);
+            }
+        }
+
+        private bool TryResolveAssemblyPathByPartPathRemote(string normalizedPart, out string assemblyPath)
+        {
+            assemblyPath = string.Empty;
+            if (_remote == null)
+            {
+                return false;
+            }
+
+            JArray? rows = _remote.SelectWhere(MembersRemoteTableName, "part_path", normalizedPart, 1000);
+            if (rows == null)
+            {
+                return false;
+            }
+
+            var candidates = new List<PartAssemblyMembershipRecord>();
+            foreach (JToken token in rows)
+            {
+                if (token is JObject o)
+                {
+                    candidates.Add(ReadRemoteRow(o));
+                }
+            }
+
+            candidates = candidates
+                .OrderByDescending(r => r.UpdatedAt)
+                .ThenByDescending(r => r.Id)
+                .ToList();
+
+            foreach (PartAssemblyMembershipRecord r in candidates)
+            {
+                string p = r.AssemblyPath.Trim();
+                if (p.Length > 0 && File.Exists(p))
+                {
+                    assemblyPath = p;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool TryResolveAssemblyPathByAssemblyNameRemote(string name, string? hintPartPath, out string assemblyPath)
+        {
+            assemblyPath = string.Empty;
+            if (_remote == null)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(hintPartPath))
+            {
+                string normalizedPart = NormalizePartPath(hintPartPath);
+                if (!string.IsNullOrWhiteSpace(normalizedPart))
+                {
+                    JArray? byPart = _remote.SelectWhere(MembersRemoteTableName, "part_path", normalizedPart, 1000);
+                    if (byPart != null)
+                    {
+                        PartAssemblyMembershipRecord? direct = byPart
+                            .OfType<JObject>()
+                            .Select(ReadRemoteRow)
+                            .Where(r => string.Equals(r.AssemblyName, name, StringComparison.OrdinalIgnoreCase))
+                            .OrderByDescending(r => r.UpdatedAt)
+                            .ThenByDescending(r => r.Id)
+                            .FirstOrDefault();
+                        if (direct != null)
+                        {
+                            string p = direct.AssemblyPath.Trim();
+                            if (p.Length > 0 && File.Exists(p))
+                            {
+                                assemblyPath = p;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            var candidates = new List<string>();
+            JArray? registryRows = _remote.SelectWhere(RegistryRemoteTableName, "assembly_name", name, 5000);
+            if (registryRows != null)
+            {
+                candidates.AddRange(registryRows.OfType<JObject>().Select(ReadRemoteRow).Select(r => r.AssemblyPath));
+            }
+
+            if (candidates.Count == 0)
+            {
+                JArray? memberRows = _remote.SelectWhere(MembersRemoteTableName, "assembly_name", name, 5000);
+                if (memberRows != null)
+                {
+                    candidates.AddRange(memberRows.OfType<JObject>().Select(ReadRemoteRow).Select(r => r.AssemblyPath));
+                }
+            }
+
+            candidates = candidates
+                .Select(NormalizeAssemblyPath)
+                .Where(p => p.Length > 0 && File.Exists(p))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (candidates.Count == 0)
+            {
+                return false;
+            }
+
+            if (candidates.Count == 1)
+            {
+                assemblyPath = candidates[0];
+                return true;
+            }
+
+            string? hintDir = string.IsNullOrWhiteSpace(hintPartPath)
+                ? null
+                : Path.GetDirectoryName(NormalizePartPath(hintPartPath));
+            if (!string.IsNullOrWhiteSpace(hintDir))
+            {
+                foreach (string candidate in candidates)
+                {
+                    string? asmDir = Path.GetDirectoryName(candidate);
+                    if (string.IsNullOrWhiteSpace(asmDir))
+                    {
+                        continue;
+                    }
+
+                    if (hintDir.StartsWith(asmDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        assemblyPath = candidate;
+                        return true;
+                    }
+                }
+            }
+
+            assemblyPath = candidates[0];
+            return true;
+        }
+
+        private List<PartAssemblyMembershipRecord> QueryRemote(string? search, int limit)
+        {
+            if (_remote == null)
+            {
+                return new List<PartAssemblyMembershipRecord>();
+            }
+
+            JArray? rows = _remote.SelectAll(MembersRemoteTableName);
+            if (rows == null)
+            {
+                return new List<PartAssemblyMembershipRecord>();
+            }
+
+            var all = rows.OfType<JObject>().Select(ReadRemoteRow).ToList();
+            string q = (search ?? string.Empty).Trim().ToLowerInvariant();
+            if (q.Length > 0)
+            {
+                all = all.Where(r =>
+                    (r.PartName ?? string.Empty).ToLowerInvariant().Contains(q) ||
+                    (r.PartPath ?? string.Empty).ToLowerInvariant().Contains(q) ||
+                    (r.DrwPath ?? string.Empty).ToLowerInvariant().Contains(q) ||
+                    (r.AssemblyName ?? string.Empty).ToLowerInvariant().Contains(q) ||
+                    (r.AssemblyPath ?? string.Empty).ToLowerInvariant().Contains(q)
+                ).ToList();
+            }
+
+            int safeLimit = Math.Max(1, Math.Min(limit, 5000));
+            return all
+                .OrderByDescending(r => r.UpdatedAt)
+                .ThenByDescending(r => r.Id)
+                .Take(safeLimit)
+                .ToList();
+        }
+
+        private static PartAssemblyMembershipRecord ReadRemoteRow(JObject o)
+        {
+            return new PartAssemblyMembershipRecord
+            {
+                Id = o["id"]?.Value<long>() ?? 0,
+                PartName = o["part_name"]?.Value<string>() ?? "",
+                PartPath = o["part_path"]?.Value<string>() ?? "",
+                DrwPath = o["drw_path"]?.Value<string>(),
+                AssemblyName = o["assembly_name"]?.Value<string>() ?? "",
+                AssemblyPath = o["assembly_path"]?.Value<string>() ?? "",
+                UpdatedAt = o["updated_at"]?.Value<string>() ?? ""
+            };
         }
 
         private static void RegisterAssembly(SQLiteConnection connection, SQLiteTransaction tx, string assemblyName, string assemblyPath)

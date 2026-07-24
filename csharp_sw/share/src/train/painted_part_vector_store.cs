@@ -310,10 +310,23 @@ namespace tools
 
     public sealed class PaintedPartVectorDatabase
     {
+        private const string RemoteTableName = "painted_parts_vector__painted_parts";
+
         private readonly string _connectionString;
+        private readonly ApiDbProxyClient? _remote;
+        private readonly bool _useRemote;
 
         public PaintedPartVectorDatabase(string dbPath)
         {
+            _useRemote = true;
+            if (_useRemote)
+            {
+                _remote = new ApiDbProxyClient();
+                _connectionString = string.Empty;
+                EnsureRemoteTable();
+                return;
+            }
+
             _connectionString = $"Data Source={dbPath};Version=3;";
             InitializeDatabase();
         }
@@ -342,6 +355,32 @@ namespace tools
             cmd.ExecuteNonQuery();
             TryMigrateToDocumentNameUniqueKey(connection);
             EnsurePaintColorColumn(connection);
+        }
+
+        private void EnsureRemoteTable()
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            _remote.ExecDdl(@"
+                CREATE TABLE IF NOT EXISTS painted_parts_vector__painted_parts (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    document_name TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    doc_type TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '喷漆件',
+                    embed_text TEXT NOT NULL,
+                    embedding_json TEXT,
+                    paint_color TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_painted_document_name ON painted_parts_vector__painted_parts(document_name(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_painted_doc_type ON painted_parts_vector__painted_parts(doc_type(255));");
         }
 
         private static void EnsurePaintColorColumn(SQLiteConnection connection)
@@ -408,6 +447,12 @@ namespace tools
                 ? JsonConvert.SerializeObject(embedding)
                 : null;
 
+            if (_useRemote)
+            {
+                UpsertPaintedPartRemote(documentName, filePath, docType, label, embedText, embeddingJson, paintColor);
+                return;
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var tx = connection.BeginTransaction();
@@ -451,6 +496,11 @@ namespace tools
                 return false;
             }
 
+            if (_useRemote)
+            {
+                return TryGetPaintColorByDocumentNameRemote(documentName, out paintColor);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             EnsurePaintColorColumn(connection);
@@ -475,6 +525,11 @@ namespace tools
                 return false;
             }
 
+            if (_useRemote)
+            {
+                return ExistsByDocumentNameRemote(documentName);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(
@@ -492,6 +547,11 @@ namespace tools
                 return false;
             }
 
+            if (_useRemote)
+            {
+                return DeleteByDocumentNameRemote(documentName);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(
@@ -503,6 +563,11 @@ namespace tools
 
         public HashSet<string> LoadAllDocumentNames()
         {
+            if (_useRemote)
+            {
+                return LoadAllDocumentNamesRemote();
+            }
+
             var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
@@ -529,6 +594,11 @@ namespace tools
             string keyword,
             int topK)
         {
+            if (_useRemote)
+            {
+                return SearchByDocumentNameKeywordRemote(keyword, topK);
+            }
+
             var result = new List<(string, string, string, double)>();
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
@@ -554,6 +624,11 @@ namespace tools
             float[] query,
             int topK)
         {
+            if (_useRemote)
+            {
+                return SearchByEmbeddingRemote(query, topK);
+            }
+
             var scored = new List<(string DocumentName, string FilePath, string DocType, double Score)>();
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
@@ -586,6 +661,209 @@ namespace tools
 
                 double score = CosineSimilarity(query, vec);
                 scored.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), score));
+            }
+
+            return scored
+                .OrderByDescending(x => x.Score)
+                .Take(Math.Max(1, topK))
+                .ToList();
+        }
+
+        private void UpsertPaintedPartRemote(
+            string documentName,
+            string filePath,
+            string docType,
+            string label,
+            string embedText,
+            string? embeddingJson,
+            string paintColor)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            _remote.DeleteWhere(RemoteTableName, "document_name", documentName.Trim(), 10);
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            var columns = new List<string>
+            {
+                "document_name", "file_path", "doc_type", "label", "embed_text", "embedding_json", "paint_color", "created_at", "updated_at"
+            };
+            var row = new Dictionary<string, object?>
+            {
+                ["document_name"] = documentName.Trim(),
+                ["file_path"] = filePath,
+                ["doc_type"] = docType,
+                ["label"] = label,
+                ["embed_text"] = embedText,
+                ["embedding_json"] = embeddingJson,
+                ["paint_color"] = paintColor?.Trim() ?? string.Empty,
+                ["created_at"] = now,
+                ["updated_at"] = now
+            };
+            _remote.InsertBatch(RemoteTableName, columns, new List<Dictionary<string, object?>> { row });
+        }
+
+        private bool TryGetPaintColorByDocumentNameRemote(string documentName, out string paintColor)
+        {
+            paintColor = string.Empty;
+            if (_remote == null)
+            {
+                return false;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteTableName, "document_name", documentName.Trim(), 1);
+            if (rows == null || rows.Count == 0)
+            {
+                return false;
+            }
+
+            paintColor = rows[0]["paint_color"]?.Value<string>()?.Trim() ?? string.Empty;
+            return true;
+        }
+
+        private bool ExistsByDocumentNameRemote(string documentName)
+        {
+            if (_remote == null)
+            {
+                return false;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteTableName, "document_name", documentName.Trim(), 1);
+            return rows != null && rows.Count > 0;
+        }
+
+        private bool DeleteByDocumentNameRemote(string documentName)
+        {
+            if (_remote == null)
+            {
+                return false;
+            }
+
+            return _remote.DeleteWhere(RemoteTableName, "document_name", documentName.Trim(), 10) > 0;
+        }
+
+        private HashSet<string> LoadAllDocumentNamesRemote()
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (_remote == null)
+            {
+                return set;
+            }
+
+            JArray? rows = _remote.SelectAll(RemoteTableName);
+            if (rows == null)
+            {
+                return set;
+            }
+
+            foreach (JToken token in rows)
+            {
+                if (token is JObject o)
+                {
+                    string? name = o["document_name"]?.Value<string>()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(name))
+                    {
+                        set.Add(name);
+                    }
+                }
+            }
+
+            return set;
+        }
+
+        private List<(string DocumentName, string FilePath, string DocType, double Score)> SearchByDocumentNameKeywordRemote(string keyword, int topK)
+        {
+            var result = new List<(string, string, string, double)>();
+            if (_remote == null)
+            {
+                return result;
+            }
+
+            JArray? rows = _remote.SelectAll(RemoteTableName);
+            if (rows == null)
+            {
+                return result;
+            }
+
+            string kw = keyword.Trim().ToLowerInvariant();
+            var matched = new List<(string DocumentName, string FilePath, string DocType, string UpdatedAt)>();
+            foreach (JToken token in rows)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                string? docName = o["document_name"]?.Value<string>()?.ToLowerInvariant();
+                string? embed = o["embed_text"]?.Value<string>()?.ToLowerInvariant();
+                if (!string.IsNullOrEmpty(docName) && docName.Contains(kw)
+                    || !string.IsNullOrEmpty(embed) && embed.Contains(kw))
+                {
+                    matched.Add((
+                        o["document_name"]?.Value<string>() ?? "",
+                        o["file_path"]?.Value<string>() ?? "",
+                        o["doc_type"]?.Value<string>() ?? "",
+                        o["updated_at"]?.Value<string>() ?? ""));
+                }
+            }
+
+            int safeTop = Math.Max(1, topK);
+            return matched
+                .OrderByDescending(x => x.UpdatedAt)
+                .Take(safeTop)
+                .Select(x => (x.DocumentName, x.FilePath, x.DocType, 1.0))
+                .ToList();
+        }
+
+        private List<(string DocumentName, string FilePath, string DocType, double Score)> SearchByEmbeddingRemote(float[] query, int topK)
+        {
+            var scored = new List<(string DocumentName, string FilePath, string DocType, double Score)>();
+            if (_remote == null)
+            {
+                return scored;
+            }
+
+            JArray? rows = _remote.SelectAll(RemoteTableName);
+            if (rows == null)
+            {
+                return scored;
+            }
+
+            foreach (JToken token in rows)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                string? json = o["embedding_json"]?.Value<string>();
+                if (string.IsNullOrWhiteSpace(json))
+                {
+                    continue;
+                }
+
+                float[]? vec;
+                try
+                {
+                    vec = JsonConvert.DeserializeObject<float[]>(json);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (vec == null || vec.Length == 0)
+                {
+                    continue;
+                }
+
+                double score = CosineSimilarity(query, vec);
+                scored.Add((
+                    o["document_name"]?.Value<string>() ?? "",
+                    o["file_path"]?.Value<string>() ?? "",
+                    o["doc_type"]?.Value<string>() ?? "",
+                    score));
             }
 
             return scored

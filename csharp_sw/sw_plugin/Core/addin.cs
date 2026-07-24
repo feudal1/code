@@ -179,6 +179,8 @@ namespace SolidWorksAddinStudy
             PopupMenuInitialize();
             // 方管 BOM 等命令注册到 SolidWorks 顶部菜单栏（AddMenuItem2）。
             TopMenuInitialize();
+            // 把 [Command(CommandBar)] 命令挂到 SW CommandManager（Ribbon 工具栏/菜单）。
+            AddCommandMgr();
             ShowWelcomeImage();
             
             // 热重载后 SW 主线程上的 Current 可能仍指向已 Dispose 的旧宿主窗体，Send 会报「目标线程不再存在」。

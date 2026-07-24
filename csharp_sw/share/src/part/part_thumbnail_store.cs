@@ -49,8 +49,7 @@ namespace tools
 
         public PartThumbnailStore(string? dbPath = null)
         {
-            string useRemote = (Environment.GetEnvironmentVariable("SW_USE_REMOTE_DB") ?? "").Trim();
-            _useRemote = useRemote == "1" || string.Equals(useRemote, "true", StringComparison.OrdinalIgnoreCase);
+            _useRemote = true;
             if (_useRemote)
             {
                 _remote = new ApiDbProxyClient();

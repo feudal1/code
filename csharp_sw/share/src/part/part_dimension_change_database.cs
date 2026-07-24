@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using Newtonsoft.Json.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -51,11 +52,24 @@ namespace tools
     public sealed class PartDimensionChangeDatabase
     {
         public static readonly string DefaultDbPath = DataPaths.DbFile("part_dimension_changes.db");
+        public const string RemoteTableName = "part_dimension_changes__dimension_change_records";
 
         private readonly string _connectionString;
+        private readonly ApiDbProxyClient? _remote;
+        private readonly bool _useRemote;
 
         public PartDimensionChangeDatabase(string? dbPath = null)
         {
+            _useRemote = true;
+            if (_useRemote)
+            {
+                _remote = new ApiDbProxyClient();
+                _connectionString = string.Empty;
+                EnsureRemoteTable();
+                SeedDefaultsIfEmpty();
+                return;
+            }
+
             string path = dbPath ?? DefaultDbPath;
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -94,6 +108,34 @@ namespace tools
             cmd.ExecuteNonQuery();
         }
 
+        private void EnsureRemoteTable()
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            _remote.ExecDdl(@"
+                CREATE TABLE IF NOT EXISTS part_dimension_changes__dimension_change_records (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    match_key TEXT NOT NULL,
+                    match_type TEXT NOT NULL DEFAULT 'functional_component_contains',
+                    feature_description TEXT NOT NULL DEFAULT '',
+                    geometry_type TEXT NOT NULL DEFAULT 'circle_diameter',
+                    old_value_mm DOUBLE NOT NULL,
+                    new_value_mm DOUBLE NOT NULL,
+                    tolerance_mm DOUBLE NOT NULL DEFAULT 0.05,
+                    note TEXT,
+                    enabled INT NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_dcr_match_key ON part_dimension_changes__dimension_change_records(match_key(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_dcr_enabled ON part_dimension_changes__dimension_change_records(enabled);");
+        }
+
         private void SeedDefaultsIfEmpty()
         {
             if (CountAll() > 0)
@@ -125,6 +167,12 @@ namespace tools
             }
 
             string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+
+            if (_useRemote)
+            {
+                return InsertRemote(record, matchKey, now);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             string sql = @"
@@ -143,6 +191,11 @@ namespace tools
 
         public List<PartDimensionChangeRecord> QueryEnabled()
         {
+            if (_useRemote)
+            {
+                return QueryEnabledRemote();
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(
@@ -157,6 +210,11 @@ namespace tools
 
         public List<PartDimensionChangeRecord> QueryRecent(int limit = 500, string? search = null)
         {
+            if (_useRemote)
+            {
+                return QueryRecentRemote(limit, search);
+            }
+
             int safeLimit = Math.Max(1, Math.Min(limit, 5000));
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
@@ -183,10 +241,146 @@ namespace tools
 
         private int CountAll()
         {
+            if (_useRemote)
+            {
+                return _remote?.TableInfo(RemoteTableName).RowCount ?? 0;
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand("SELECT COUNT(1) FROM dimension_change_records", connection);
             return Convert.ToInt32(cmd.ExecuteScalar());
+        }
+
+        private long InsertRemote(PartDimensionChangeRecord record, string matchKey, string timestamp)
+        {
+            if (_remote == null)
+            {
+                return 0;
+            }
+
+            var columns = new List<string>
+            {
+                "match_key", "match_type", "feature_description", "geometry_type",
+                "old_value_mm", "new_value_mm", "tolerance_mm", "note", "enabled", "created_at", "updated_at"
+            };
+            var row = new Dictionary<string, object?>
+            {
+                ["match_key"] = matchKey,
+                ["match_type"] = NormalizeMatchType(record.MatchType),
+                ["feature_description"] = record.FeatureDescription ?? "",
+                ["geometry_type"] = NormalizeGeometryType(record.GeometryType),
+                ["old_value_mm"] = record.OldValueMm,
+                ["new_value_mm"] = record.NewValueMm,
+                ["tolerance_mm"] = record.ToleranceMm > 0 ? record.ToleranceMm : 0.05,
+                ["note"] = record.Note,
+                ["enabled"] = record.Enabled ? 1 : 0,
+                ["created_at"] = string.IsNullOrWhiteSpace(record.CreatedAt) ? timestamp : record.CreatedAt,
+                ["updated_at"] = string.IsNullOrWhiteSpace(record.UpdatedAt) ? timestamp : record.UpdatedAt
+            };
+
+            int inserted = _remote.InsertBatch(RemoteTableName, columns, new List<Dictionary<string, object?>> { row });
+            if (inserted <= 0)
+            {
+                return 0;
+            }
+
+            long id = 0;
+            JArray? rows = _remote.SelectWhere(RemoteTableName, "match_key", matchKey, 100);
+            if (rows != null)
+            {
+                foreach (JToken t in rows)
+                {
+                    id = Math.Max(id, t["id"]?.Value<long>() ?? 0);
+                }
+            }
+            return id;
+        }
+
+        private List<PartDimensionChangeRecord> QueryEnabledRemote()
+        {
+            if (_remote == null)
+            {
+                return new List<PartDimensionChangeRecord>();
+            }
+
+            JArray? rows = _remote.SelectAll(RemoteTableName);
+            if (rows == null)
+            {
+                return new List<PartDimensionChangeRecord>();
+            }
+
+            var all = new List<PartDimensionChangeRecord>();
+            foreach (JToken token in rows)
+            {
+                if (token is JObject o)
+                {
+                    all.Add(ReadRemoteRow(o));
+                }
+            }
+            return all
+                .Where(r => r.Enabled)
+                .OrderBy(r => r.Id)
+                .ToList();
+        }
+
+        private List<PartDimensionChangeRecord> QueryRecentRemote(int limit, string? search)
+        {
+            if (_remote == null)
+            {
+                return new List<PartDimensionChangeRecord>();
+            }
+
+            JArray? rows = _remote.SelectAll(RemoteTableName);
+            if (rows == null)
+            {
+                return new List<PartDimensionChangeRecord>();
+            }
+
+            var all = new List<PartDimensionChangeRecord>();
+            foreach (JToken token in rows)
+            {
+                if (token is JObject o)
+                {
+                    all.Add(ReadRemoteRow(o));
+                }
+            }
+
+            string q = (search ?? "").Trim().ToLowerInvariant();
+            if (!string.IsNullOrEmpty(q))
+            {
+                all = all.Where(r =>
+                    (r.MatchKey ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.FeatureDescription ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.Note ?? "").ToLowerInvariant().Contains(q)
+                ).ToList();
+            }
+
+            int safeLimit = Math.Max(1, Math.Min(limit, 5000));
+            return all
+                .OrderByDescending(r => r.UpdatedAt)
+                .ThenByDescending(r => r.Id)
+                .Take(safeLimit)
+                .ToList();
+        }
+
+        private static PartDimensionChangeRecord ReadRemoteRow(JObject o)
+        {
+            return new PartDimensionChangeRecord
+            {
+                Id = o["id"]?.Value<long>() ?? 0,
+                MatchKey = o["match_key"]?.Value<string>() ?? "",
+                MatchType = o["match_type"]?.Value<string>() ?? PartDimensionChangeMatchTypes.FunctionalComponentContains,
+                FeatureDescription = o["feature_description"]?.Value<string>() ?? "",
+                GeometryType = o["geometry_type"]?.Value<string>() ?? PartDimensionChangeGeometryTypes.CircleDiameter,
+                OldValueMm = o["old_value_mm"]?.Value<double>() ?? 0,
+                NewValueMm = o["new_value_mm"]?.Value<double>() ?? 0,
+                ToleranceMm = o["tolerance_mm"]?.Value<double>() ?? 0,
+                Note = o["note"]?.Value<string>(),
+                Enabled = (o["enabled"]?.Value<int?>() ?? 0) != 0,
+                CreatedAt = o["created_at"]?.Value<string>() ?? "",
+                UpdatedAt = o["updated_at"]?.Value<string>() ?? ""
+            };
         }
 
         private static void BindRecord(SQLiteCommand cmd, PartDimensionChangeRecord record, string timestamp)

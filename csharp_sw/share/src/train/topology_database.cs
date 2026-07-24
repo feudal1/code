@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace tools
 {
@@ -72,13 +73,151 @@ namespace tools
     {
         private readonly string _connectionString;
         private readonly string _dbPath;
+        private readonly bool _useRemote;
+        private readonly ApiDbProxyClient? _remote;
+
+        private const string RemotePartsTable = "topology__parts";
+        private const string RemoteBodiesTable = "topology__bodies";
+        private const string RemoteFacesTable = "topology__faces";
+        private const string RemoteWlResultsTable = "topology__wl_results";
+        private const string RemoteFaceWlResultsTable = "topology__face_wl_results";
+        private const string RemoteUserLabelsTable = "topology__user_labels";
+        private const string RemoteFaceUserLabelsTable = "topology__face_user_labels";
+        private const string RemoteAssembliesTable = "topology__assemblies";
+        private const string RemoteAssemblyPartsTable = "topology__assembly_parts";
+        private const string RemoteAssemblyWlFacesTable = "topology__assembly_wl_faces";
 
         public TopologyDatabase(string dbPath = "topology_labels.db")
         {
+            _useRemote = true;
+            if (_useRemote)
+            {
+                _dbPath = string.Empty;
+                _connectionString = string.Empty;
+                _remote = new ApiDbProxyClient();
+                EnsureRemoteTable();
+                return;
+            }
+
             _dbPath = dbPath;
             _connectionString = $"Data Source={dbPath};Version=3;";
             InitializeDatabase();
             UpgradeDatabase(); // 升级数据库表结构
+        }
+
+        private void EnsureRemoteTable()
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            _remote.ExecDdl($@"
+                CREATE TABLE IF NOT EXISTS {RemotePartsTable} (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    part_name TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    created_at TEXT,
+                    updated_at TEXT,
+                    thumbnail_png LONGTEXT,
+                    UNIQUE(part_name(255), file_path(255))
+                );");
+            _remote.ExecDdl($@"
+                CREATE TABLE IF NOT EXISTS {RemoteBodiesTable} (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    part_id INT NOT NULL,
+                    body_name TEXT NOT NULL,
+                    created_at TEXT,
+                    UNIQUE(part_id, body_name(255))
+                );");
+            _remote.ExecDdl($@"
+                CREATE TABLE IF NOT EXISTS {RemoteFacesTable} (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    body_id INT NOT NULL,
+                    face_index INT NOT NULL,
+                    created_at TEXT,
+                    UNIQUE(body_id, face_index)
+                );");
+            _remote.ExecDdl($@"
+                CREATE TABLE IF NOT EXISTS {RemoteWlResultsTable} (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    body_id INT NOT NULL,
+                    iteration INT NOT NULL,
+                    label_frequencies TEXT NOT NULL,
+                    UNIQUE(body_id, iteration)
+                );");
+            _remote.ExecDdl($@"
+                CREATE TABLE IF NOT EXISTS {RemoteFaceWlResultsTable} (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    face_id INT NOT NULL,
+                    iteration INT NOT NULL,
+                    label_frequencies TEXT NOT NULL,
+                    UNIQUE(face_id, iteration)
+                );");
+            _remote.ExecDdl($@"
+                CREATE TABLE IF NOT EXISTS {RemoteUserLabelsTable} (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    body_id INT NOT NULL,
+                    label_category TEXT NOT NULL,
+                    label_value TEXT NOT NULL,
+                    confidence REAL DEFAULT 1.0,
+                    notes TEXT,
+                    created_at TEXT,
+                    UNIQUE(body_id, label_category(255))
+                );");
+            _remote.ExecDdl($@"
+                CREATE TABLE IF NOT EXISTS {RemoteFaceUserLabelsTable} (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    face_id INT NOT NULL,
+                    label_category TEXT NOT NULL,
+                    label_value TEXT NOT NULL,
+                    confidence REAL DEFAULT 1.0,
+                    notes TEXT,
+                    created_at TEXT,
+                    UNIQUE(face_id, label_category(255))
+                );");
+            _remote.ExecDdl($@"
+                CREATE TABLE IF NOT EXISTS {RemoteAssembliesTable} (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    assembly_name TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    part_count INT NOT NULL DEFAULT 0,
+                    face_count INT NOT NULL DEFAULT 0,
+                    wl_iteration INT NOT NULL DEFAULT 1,
+                    created_at TEXT,
+                    updated_at TEXT,
+                    UNIQUE(assembly_name(255), file_path(255))
+                );");
+            _remote.ExecDdl($@"
+                CREATE TABLE IF NOT EXISTS {RemoteAssemblyPartsTable} (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    assembly_id INT NOT NULL,
+                    part_name TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    UNIQUE(assembly_id, file_path(255))
+                );");
+            _remote.ExecDdl($@"
+                CREATE TABLE IF NOT EXISTS {RemoteAssemblyWlFacesTable} (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    assembly_part_id INT NOT NULL,
+                    body_name TEXT NOT NULL,
+                    face_index INT NOT NULL,
+                    face_type TEXT NOT NULL,
+                    area REAL NOT NULL,
+                    wl_label TEXT NOT NULL,
+                    UNIQUE(assembly_part_id, body_name(255), face_index)
+                );");
+
+            _remote.ExecDdl($@"
+                CREATE INDEX IF NOT EXISTS idx_topology_part_name ON {RemotePartsTable}(part_name(255));");
+            _remote.ExecDdl($@"
+                CREATE INDEX IF NOT EXISTS idx_topology_body_part ON {RemoteBodiesTable}(part_id);");
+            _remote.ExecDdl($@"
+                CREATE INDEX IF NOT EXISTS idx_topology_wl_body ON {RemoteWlResultsTable}(body_id);");
+            _remote.ExecDdl($@"
+                CREATE INDEX IF NOT EXISTS idx_topology_label_category ON {RemoteUserLabelsTable}(label_category(255));");
+            _remote.ExecDdl($@"
+                CREATE INDEX IF NOT EXISTS idx_topology_label_value ON {RemoteUserLabelsTable}(label_value(255));");
         }
 
         /// <summary>
@@ -343,6 +482,137 @@ namespace tools
             }
         }
 
+        private int GetOrCreatePartRemote(string partName, string filePath)
+        {
+            if (_remote == null)
+            {
+                return 0;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemotePartsTable, "part_name", partName, 50);
+            if (rows != null)
+            {
+                foreach (JToken token in rows)
+                {
+                    if (token is JObject o && string.Equals(o["file_path"]?.Value<string>(), filePath, StringComparison.Ordinal))
+                    {
+                        return o["id"]?.Value<int>() ?? 0;
+                    }
+                }
+            }
+
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            var columns = new List<string> { "part_name", "file_path", "created_at", "updated_at" };
+            var row = new Dictionary<string, object?>
+            {
+                ["part_name"] = partName,
+                ["file_path"] = filePath,
+                ["created_at"] = now,
+                ["updated_at"] = now
+            };
+            _remote.InsertBatch(RemotePartsTable, columns, new List<Dictionary<string, object?>> { row });
+
+            rows = _remote.SelectWhere(RemotePartsTable, "part_name", partName, 50);
+            if (rows != null)
+            {
+                foreach (JToken token in rows)
+                {
+                    if (token is JObject o && string.Equals(o["file_path"]?.Value<string>(), filePath, StringComparison.Ordinal))
+                    {
+                        return o["id"]?.Value<int>() ?? 0;
+                    }
+                }
+            }
+
+            return 0;
+        }
+
+        private int GetOrCreateBodyRemote(int partId, string bodyName)
+        {
+            if (_remote == null)
+            {
+                return 0;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteBodiesTable, "part_id", partId.ToString(), 100);
+            if (rows != null)
+            {
+                foreach (JToken token in rows)
+                {
+                    if (token is JObject o && string.Equals(o["body_name"]?.Value<string>(), bodyName, StringComparison.Ordinal))
+                    {
+                        return o["id"]?.Value<int>() ?? 0;
+                    }
+                }
+            }
+
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            var columns = new List<string> { "part_id", "body_name", "created_at" };
+            var row = new Dictionary<string, object?>
+            {
+                ["part_id"] = partId,
+                ["body_name"] = bodyName,
+                ["created_at"] = now
+            };
+            _remote.InsertBatch(RemoteBodiesTable, columns, new List<Dictionary<string, object?>> { row });
+
+            rows = _remote.SelectWhere(RemoteBodiesTable, "part_id", partId.ToString(), 100);
+            if (rows != null)
+            {
+                foreach (JToken token in rows)
+                {
+                    if (token is JObject o && string.Equals(o["body_name"]?.Value<string>(), bodyName, StringComparison.Ordinal))
+                    {
+                        return o["id"]?.Value<int>() ?? 0;
+                    }
+                }
+            }
+
+            return 0;
+        }
+
+        private List<int> UpsertPartWithBodiesRemote(string partNameWithoutExtension, string filePath, List<BodyGraph> bodyGraphs)
+        {
+            if (_remote == null)
+            {
+                return new List<int>();
+            }
+
+            int partId = GetOrCreatePartRemote(partNameWithoutExtension, filePath);
+            var bodyIds = new List<int>();
+
+            foreach (BodyGraph bodyGraph in bodyGraphs ?? new List<BodyGraph>())
+            {
+                int bodyId = GetOrCreateBodyRemote(partId, bodyGraph.FullBodyName);
+
+                _remote.DeleteWhere(RemoteWlResultsTable, "body_id", bodyId.ToString(), 100000);
+
+                List<Dictionary<string, int>> allIterations = WLGraphKernel.PerformWLIterations(bodyGraph, iterations: 1);
+                if (allIterations.Count > 0)
+                {
+                    var columns = new List<string> { "body_id", "iteration", "label_frequencies" };
+                    var rows = new List<Dictionary<string, object?>>();
+                    for (int iter = 0; iter < allIterations.Count; iter++)
+                    {
+                        rows.Add(new Dictionary<string, object?>
+                        {
+                            ["body_id"] = bodyId,
+                            ["iteration"] = iter,
+                            ["label_frequencies"] = JsonConvert.SerializeObject(allIterations[iter])
+                        });
+                    }
+
+                    _remote.InsertBatch(RemoteWlResultsTable, columns, rows);
+                }
+
+                bodyIds.Add(bodyId);
+                Console.WriteLine($"✓ Body '{bodyGraph.FullBodyName}' 已存入云端数据库 ({bodyGraph.Nodes.Count} 个面)");
+            }
+
+            Console.WriteLine($"✓ 零件 '{partNameWithoutExtension}' 的 {bodyGraphs?.Count ?? 0} 个 body 已全部存储到云端");
+            return bodyIds;
+        }
+
         /// <summary>
         /// 添加或更新零件及其所有 body 的 WL 结果（保存所有迭代轮次）
         /// </summary>
@@ -350,6 +620,11 @@ namespace tools
         {
             // 去掉文件名后缀
             string partNameWithoutExtension = System.IO.Path.GetFileNameWithoutExtension(partName);
+
+            if (_useRemote)
+            {
+                return UpsertPartWithBodiesRemote(partNameWithoutExtension, filePath, bodyGraphs);
+            }
             
             using (var connection = new SQLiteConnection(_connectionString))
             {
@@ -488,6 +763,11 @@ namespace tools
         /// </summary>
         public int GetOrCreateBodyByNames(int partId, string bodyName)
         {
+            if (_useRemote)
+            {
+                return GetOrCreateBodyRemote(partId, bodyName);
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -495,11 +775,60 @@ namespace tools
             }
         }
 
+        private int GetOrCreateFaceRemote(int bodyId, int faceIndex)
+        {
+            if (_remote == null)
+            {
+                return 0;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteFacesTable, "body_id", bodyId.ToString(), 1000);
+            if (rows != null)
+            {
+                foreach (JToken token in rows)
+                {
+                    if (token is JObject o && o["face_index"]?.Value<int>() == faceIndex)
+                    {
+                        return o["id"]?.Value<int>() ?? 0;
+                    }
+                }
+            }
+
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            var columns = new List<string> { "body_id", "face_index", "created_at" };
+            var row = new Dictionary<string, object?>
+            {
+                ["body_id"] = bodyId,
+                ["face_index"] = faceIndex,
+                ["created_at"] = now
+            };
+            _remote.InsertBatch(RemoteFacesTable, columns, new List<Dictionary<string, object?>> { row });
+
+            rows = _remote.SelectWhere(RemoteFacesTable, "body_id", bodyId.ToString(), 1000);
+            if (rows != null)
+            {
+                foreach (JToken token in rows)
+                {
+                    if (token is JObject o && o["face_index"]?.Value<int>() == faceIndex)
+                    {
+                        return o["id"]?.Value<int>() ?? 0;
+                    }
+                }
+            }
+
+            return 0;
+        }
+
         /// <summary>
         /// 获取或创建 face 记录
         /// </summary>
         public int GetOrCreateFace(int bodyId, int faceIndex)
         {
+            if (_useRemote)
+            {
+                return GetOrCreateFaceRemote(bodyId, faceIndex);
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -535,11 +864,52 @@ namespace tools
             }
         }
 
+        private void SaveFaceWLResultRemote(int faceId, int iteration, Dictionary<string, int> frequencies)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteFaceWlResultsTable, "face_id", faceId.ToString(), 1000);
+            if (rows != null)
+            {
+                foreach (JToken token in rows)
+                {
+                    if (token is JObject o && o["iteration"]?.Value<int>() == iteration)
+                    {
+                        long id = o["id"]?.Value<long>() ?? 0;
+                        if (id > 0)
+                        {
+                            _remote.DeleteWhere(RemoteFaceWlResultsTable, "id", id.ToString(), 1);
+                        }
+
+                        break;
+                    }
+                }
+            }
+
+            var columns = new List<string> { "face_id", "iteration", "label_frequencies" };
+            var row = new Dictionary<string, object?>
+            {
+                ["face_id"] = faceId,
+                ["iteration"] = iteration,
+                ["label_frequencies"] = JsonConvert.SerializeObject(frequencies)
+            };
+            _remote.InsertBatch(RemoteFaceWlResultsTable, columns, new List<Dictionary<string, object?>> { row });
+        }
+
         /// <summary>
         /// 保存 Face 的 WL 结果
         /// </summary>
         public void SaveFaceWLResult(int faceId, int iteration, Dictionary<string, int> frequencies)
         {
+            if (_useRemote)
+            {
+                SaveFaceWLResultRemote(faceId, iteration, frequencies);
+                return;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -568,11 +938,68 @@ namespace tools
             }
         }
 
+        private void AddFaceLabelRemote(int faceId, string category, string value, double confidence, string? notes)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteFaceUserLabelsTable, "face_id", faceId.ToString(), 100);
+            long existingId = 0;
+            if (rows != null)
+            {
+                foreach (JToken token in rows)
+                {
+                    if (token is JObject o && string.Equals(o["label_category"]?.Value<string>(), category, StringComparison.Ordinal))
+                    {
+                        existingId = o["id"]?.Value<long>() ?? 0;
+                        break;
+                    }
+                }
+            }
+
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            if (existingId > 0)
+            {
+                _remote.UpdateWhere(RemoteFaceUserLabelsTable, new Dictionary<string, object?>
+                {
+                    ["label_value"] = value,
+                    ["confidence"] = confidence,
+                    ["notes"] = notes,
+                    ["created_at"] = now
+                }, "id", existingId.ToString());
+            }
+            else
+            {
+                _remote.InsertBatch(RemoteFaceUserLabelsTable, new List<string> { "face_id", "label_category", "label_value", "confidence", "notes", "created_at" }, new List<Dictionary<string, object?>>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["face_id"] = faceId,
+                        ["label_category"] = category,
+                        ["label_value"] = value,
+                        ["confidence"] = confidence,
+                        ["notes"] = notes,
+                        ["created_at"] = now
+                    }
+                });
+            }
+
+            Console.WriteLine($"✓ 已标注：{category} = {value} (置信度：{confidence})");
+        }
+
         /// <summary>
         /// 添加 Face 标注
         /// </summary>
         public void AddFaceLabel(int faceId, string category, string value, double confidence = 1.0, string? notes = null)
         {
+            if (_useRemote)
+            {
+                AddFaceLabelRemote(faceId, category, value, confidence, notes);
+                return;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -610,6 +1037,192 @@ namespace tools
         /// </summary>
         /// <param name="wlFrequencies">待查询零件的 WL 标签频率列表</param>
         /// <param name="topK">返回最相似的 K 个结果</param>
+        private List<(int PartId, string PartName, int BodyId, string BodyName, int FaceId, int FaceIndex,
+                      string LabelCategory, string LabelValue, 
+                      double Similarity, double Confidence, string Notes)> 
+            FindFacesByWLTagsRemote(
+                List<Dictionary<string, int>> wlFrequencies, 
+                int topK = 10, 
+                double minSimilarity = 0.3)
+        {
+            var results = new List<(int, string, int, string, int, int, string, string, double, double, string)>();
+            if (_remote == null)
+            {
+                return results;
+            }
+            
+            if (wlFrequencies.Count == 0)
+            {
+                Console.WriteLine("警告：WL 频率数据为空");
+                return results;
+            }
+
+            // 使用最后一轮迭代进行比较
+            int queryIteration = wlFrequencies.Count - 1;
+            
+            Debug.WriteLine($"\n[调试] 查询参数：minSimilarity={minSimilarity}, topK={topK}, iteration={queryIteration}");
+            Debug.WriteLine($"[调试] 查询的 WL 频率：{JsonConvert.SerializeObject(wlFrequencies[queryIteration])}");
+
+            JArray? parts = _remote.SelectAll(RemotePartsTable, new[] { "id", "part_name" });
+            JArray? bodies = _remote.SelectAll(RemoteBodiesTable, new[] { "id", "body_name", "part_id" });
+            JArray? faces = _remote.SelectAll(RemoteFacesTable, new[] { "id", "face_index", "body_id" });
+            JArray? faceWlResults = _remote.SelectWhere(RemoteFaceWlResultsTable, "iteration", queryIteration.ToString(), 100000);
+            JArray? faceUserLabels = _remote.SelectAll(RemoteFaceUserLabelsTable, new[] { "face_id", "label_category", "label_value", "confidence", "notes" });
+
+            var bodyInfo = new Dictionary<int, (int PartId, string PartName, int BodyId, string BodyName)>();
+            if (parts != null && bodies != null)
+            {
+                var partNames = new Dictionary<int, string>();
+                foreach (JToken t in parts)
+                {
+                    if (t is JObject o)
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        string name = o["part_name"]?.Value<string>() ?? "";
+                        if (id > 0)
+                        {
+                            partNames[id] = name;
+                        }
+                    }
+                }
+
+                foreach (JToken t in bodies)
+                {
+                    if (t is JObject o)
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        int partId = o["part_id"]?.Value<int>() ?? 0;
+                        string bodyName = o["body_name"]?.Value<string>() ?? "";
+                        if (id > 0 && partNames.TryGetValue(partId, out string partName))
+                        {
+                            bodyInfo[id] = (partId, partName, id, bodyName);
+                        }
+                    }
+                }
+            }
+
+            var faceInfo = new Dictionary<int, (int PartId, string PartName, int BodyId, string BodyName, int FaceIndex)>();
+            if (faces != null)
+            {
+                foreach (JToken t in faces)
+                {
+                    if (t is JObject o)
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                        int faceIndex = o["face_index"]?.Value<int>() ?? 0;
+                        if (id > 0 && bodyInfo.TryGetValue(bodyId, out var body))
+                        {
+                            faceInfo[id] = (body.PartId, body.PartName, body.BodyId, body.BodyName, faceIndex);
+                        }
+                    }
+                }
+            }
+
+            var faceData = new Dictionary<int, BodyWLData>();
+
+            if (faceWlResults != null)
+            {
+                foreach (JToken t in faceWlResults)
+                {
+                    if (t is not JObject o)
+                    {
+                        continue;
+                    }
+
+                    int faceId = o["face_id"]?.Value<int>() ?? 0;
+                    if (!faceInfo.ContainsKey(faceId))
+                    {
+                        continue;
+                    }
+
+                    string freqJson = o["label_frequencies"]?.Value<string>() ?? "";
+                    var frequencies = JsonConvert.DeserializeObject<Dictionary<string, int>>(freqJson);
+                    if (frequencies == null)
+                    {
+                        continue;
+                    }
+
+                    if (!faceData.ContainsKey(faceId))
+                    {
+                        faceData[faceId] = new BodyWLData();
+                    }
+
+                    if (faceData[faceId].WLFreqs.Count == 0)
+                    {
+                        faceData[faceId].WLFreqs.Add(frequencies);
+                    }
+                }
+            }
+
+            if (faceUserLabels != null)
+            {
+                foreach (JToken t in faceUserLabels)
+                {
+                    if (t is not JObject o)
+                    {
+                        continue;
+                    }
+
+                    int faceId = o["face_id"]?.Value<int>() ?? 0;
+                    if (!faceInfo.ContainsKey(faceId))
+                    {
+                        continue;
+                    }
+
+                    if (!faceData.ContainsKey(faceId))
+                    {
+                        faceData[faceId] = new BodyWLData();
+                    }
+
+                    string category = o["label_category"]?.Value<string>() ?? "";
+                    string value = o["label_value"]?.Value<string>() ?? "";
+                    double confidence = o["confidence"]?.Value<double>() ?? 1.0;
+                    string notes = o["notes"]?.Value<string>() ?? "";
+                    faceData[faceId].Labels.Add(new LabelData(category, value, confidence, notes));
+                }
+            }
+
+            // 计算与每个 face 的相似度
+            Debug.WriteLine($"\n[调试] 从数据库加载了 {faceData.Count} 个已标注 face");
+            
+            foreach (var kvp in faceData)
+            {
+                int faceId = kvp.Key;
+                if (!faceInfo.TryGetValue(faceId, out var info))
+                {
+                    continue;
+                }
+
+                var data = kvp.Value;
+                if (data.WLFreqs.Count == 0)
+                {
+                    continue;
+                }
+                
+                double similarity = WLGraphKernel.CalculateSimilarity(wlFrequencies[queryIteration], data.WLFreqs[0]);
+                
+                // 获取第一个标注的 label_value 用于显示
+                string labelValue = data.Labels.Count > 0 ? data.Labels[0].Value : "无标注";
+                Debug.WriteLine($"[调试] {info.PartName}+{info.BodyName}+Face{info.FaceIndex}: 相似度={similarity:F3}, labelValue={labelValue} (阈值={minSimilarity})");
+                
+                if (similarity >= minSimilarity)
+                {
+                    foreach (var label in data.Labels)
+                    {
+                        results.Add((info.PartId, info.PartName, info.BodyId, info.BodyName, faceId, info.FaceIndex, label.Category, label.Value, similarity, label.Confidence, label.Notes));
+                    }
+                }
+            }
+
+            // 按相似度降序排序并取 Top-K
+            return results
+                .OrderByDescending(r => r.Item9)  // Similarity
+                .ThenByDescending(r => r.Item10)  // Confidence
+                .Take(topK)
+                .ToList();
+        }
+
         /// <param name="minSimilarity">最小相似度阈值</param>
         /// <returns>face 及其标注、相似度的列表</returns>
         public List<(int PartId, string PartName, int BodyId, string BodyName, int FaceId, int FaceIndex,
@@ -620,6 +1233,11 @@ namespace tools
                 int topK = 10, 
                 double minSimilarity = 0.3)
         {
+            if (_useRemote)
+            {
+                return FindFacesByWLTagsRemote(wlFrequencies, topK, minSimilarity);
+            }
+
             var results = new List<(int, string, int, string, int, int, string, string, double, double, string)>();
             
             if (wlFrequencies.Count == 0)
@@ -741,6 +1359,34 @@ namespace tools
         /// </summary>
         private int GetFaceId(int bodyId, int faceIndex)
         {
+            if (_useRemote)
+            {
+                if (_remote == null)
+                {
+                    return -1;
+                }
+
+                JArray? rows = _remote.SelectWhere(RemoteFacesTable, "body_id", bodyId.ToString(), 1000);
+                if (rows == null)
+                {
+                    return -1;
+                }
+
+                foreach (JToken t in rows)
+                {
+                    if (t is JObject o && o["face_index"]?.Value<int>() == faceIndex)
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        if (id > 0)
+                        {
+                            return id;
+                        }
+                    }
+                }
+
+                return -1;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -756,11 +1402,68 @@ namespace tools
         }
 
         /// <summary>
+        private void AddLabelRemote(int bodyId, string category, string value, double confidence, string? notes)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteUserLabelsTable, "body_id", bodyId.ToString(), 100);
+            long existingId = 0;
+            if (rows != null)
+            {
+                foreach (JToken token in rows)
+                {
+                    if (token is JObject o && string.Equals(o["label_category"]?.Value<string>(), category, StringComparison.Ordinal))
+                    {
+                        existingId = o["id"]?.Value<long>() ?? 0;
+                        break;
+                    }
+                }
+            }
+
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            if (existingId > 0)
+            {
+                _remote.UpdateWhere(RemoteUserLabelsTable, new Dictionary<string, object?>
+                {
+                    ["label_value"] = value,
+                    ["confidence"] = confidence,
+                    ["notes"] = notes,
+                    ["created_at"] = now
+                }, "id", existingId.ToString());
+            }
+            else
+            {
+                _remote.InsertBatch(RemoteUserLabelsTable, new List<string> { "body_id", "label_category", "label_value", "confidence", "notes", "created_at" }, new List<Dictionary<string, object?>>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["body_id"] = bodyId,
+                        ["label_category"] = category,
+                        ["label_value"] = value,
+                        ["confidence"] = confidence,
+                        ["notes"] = notes,
+                        ["created_at"] = now
+                    }
+                });
+            }
+
+            Console.WriteLine($"✓ 已标注：{category} = {value} (置信度：{confidence})");
+        }
+
         /// 添加用户标注（body 级别）
         /// 注意：同一个 label_category 只能对应一个 label_value，新的标注会覆盖旧的标注
         /// </summary>
         public void AddLabel(int bodyId, string category, string value, double confidence = 1.0, string? notes = null)
         {
+            if (_useRemote)
+            {
+                AddLabelRemote(bodyId, category, value, confidence, notes);
+                return;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -798,6 +1501,26 @@ namespace tools
         /// </summary>
         public void DeleteLabel(int labelId)
         {
+            if (_useRemote)
+            {
+                if (_remote == null)
+                {
+                    return;
+                }
+
+                int rowsAffected = _remote.DeleteWhere(RemoteUserLabelsTable, "id", labelId.ToString(), 1);
+                if (rowsAffected > 0)
+                {
+                    Console.WriteLine($"✓ 标注 ID {labelId} 已删除");
+                }
+                else
+                {
+                    Console.WriteLine($"× 未找到标注 ID {labelId}");
+                }
+
+                return;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -827,11 +1550,80 @@ namespace tools
             }
         }
 
+        private void DeletePartDataRemote(int partId)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            JArray? bodyRows = _remote.SelectWhere(RemoteBodiesTable, "part_id", partId.ToString(), 1000);
+            if (bodyRows != null)
+            {
+                foreach (JToken t in bodyRows)
+                {
+                    if (t is not JObject bo)
+                    {
+                        continue;
+                    }
+
+                    int bodyId = bo["id"]?.Value<int>() ?? 0;
+                    if (bodyId <= 0)
+                    {
+                        continue;
+                    }
+
+                    _remote.DeleteWhere(RemoteWlResultsTable, "body_id", bodyId.ToString(), 100000);
+                    _remote.DeleteWhere(RemoteUserLabelsTable, "body_id", bodyId.ToString(), 100000);
+
+                    JArray? faceRows = _remote.SelectWhere(RemoteFacesTable, "body_id", bodyId.ToString(), 10000);
+                    if (faceRows != null)
+                    {
+                        foreach (JToken ft in faceRows)
+                        {
+                            if (ft is not JObject fo)
+                            {
+                                continue;
+                            }
+
+                            int faceId = fo["id"]?.Value<int>() ?? 0;
+                            if (faceId <= 0)
+                            {
+                                continue;
+                            }
+
+                            _remote.DeleteWhere(RemoteFaceWlResultsTable, "face_id", faceId.ToString(), 100000);
+                            _remote.DeleteWhere(RemoteFaceUserLabelsTable, "face_id", faceId.ToString(), 100000);
+                        }
+                    }
+
+                    _remote.DeleteWhere(RemoteFacesTable, "body_id", bodyId.ToString(), 100000);
+                }
+            }
+
+            _remote.DeleteWhere(RemoteBodiesTable, "part_id", partId.ToString(), 100000);
+            int rowsAffected = _remote.DeleteWhere(RemotePartsTable, "id", partId.ToString(), 1);
+            if (rowsAffected > 0)
+            {
+                Console.WriteLine($"✓ 零件 ID {partId} 及其所有关联数据已删除");
+            }
+            else
+            {
+                Console.WriteLine($"× 未找到零件 ID {partId}");
+            }
+        }
+
         /// <summary>
         /// 删除零件 ID 为 x 的所有数据（包括 WL 结果和标注）
         /// </summary>
         public void DeletePartData(int partId)
         {
+            if (_useRemote)
+            {
+                DeletePartDataRemote(partId);
+                return;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -886,6 +1678,51 @@ namespace tools
                 return 0;
             }
 
+            if (_useRemote)
+            {
+                if (_remote == null)
+                {
+                    return 0;
+                }
+
+                JArray? bodyRows = _remote.SelectWhere(RemoteBodiesTable, "part_id", pid.Value.ToString(), 1000);
+                var bodyIds = new HashSet<int>();
+                if (bodyRows != null)
+                {
+                    foreach (JToken t in bodyRows)
+                    {
+                        if (t is JObject o)
+                        {
+                            int id = o["id"]?.Value<int>() ?? 0;
+                            if (id > 0)
+                            {
+                                bodyIds.Add(id);
+                            }
+                        }
+                    }
+                }
+
+                int totalDeleted = 0;
+                JArray? labelRows = _remote.SelectWhere(RemoteUserLabelsTable, "label_category", categoryKey, 100000);
+                if (labelRows != null)
+                {
+                    foreach (JToken t in labelRows)
+                    {
+                        if (t is JObject o)
+                        {
+                            int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                            int labelId = o["id"]?.Value<int>() ?? 0;
+                            if (bodyIds.Contains(bodyId) && labelId > 0)
+                            {
+                                totalDeleted += _remote.DeleteWhere(RemoteUserLabelsTable, "id", labelId.ToString(), 1);
+                            }
+                        }
+                    }
+                }
+
+                return totalDeleted;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -911,6 +1748,60 @@ namespace tools
                 return 0;
             }
 
+            if (_useRemote)
+            {
+                if (_remote == null)
+                {
+                    return 0;
+                }
+
+                JArray? bodyRows = _remote.SelectWhere(RemoteBodiesTable, "part_id", pid.Value.ToString(), 1000);
+                int bodyId = 0;
+                if (bodyRows != null)
+                {
+                    foreach (JToken t in bodyRows)
+                    {
+                        if (t is JObject o && string.Equals(o["body_name"]?.Value<string>(), bodyName.Trim(), StringComparison.Ordinal))
+                        {
+                            bodyId = o["id"]?.Value<int>() ?? 0;
+                            break;
+                        }
+                    }
+                }
+
+                if (bodyId == 0)
+                {
+                    return 0;
+                }
+
+                var allowedCats = new HashSet<string>
+                {
+                    TopologyPartTaxonomy.LegacyPartCategoryLabelKey,
+                    TopologyPartTaxonomy.BaseProfileLabelKey,
+                    TopologyPartTaxonomy.FunctionalComponentLabelKey
+                };
+
+                int totalDeleted = 0;
+                JArray? labelRows = _remote.SelectWhere(RemoteUserLabelsTable, "body_id", bodyId.ToString(), 1000);
+                if (labelRows != null)
+                {
+                    foreach (JToken t in labelRows)
+                    {
+                        if (t is JObject o)
+                        {
+                            string cat = o["label_category"]?.Value<string>() ?? "";
+                            int labelId = o["id"]?.Value<int>() ?? 0;
+                            if (allowedCats.Contains(cat) && labelId > 0)
+                            {
+                                totalDeleted += _remote.DeleteWhere(RemoteUserLabelsTable, "id", labelId.ToString(), 1);
+                            }
+                        }
+                    }
+                }
+
+                return totalDeleted;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -932,9 +1823,65 @@ namespace tools
             }
         }
 
+        private string? TryGetUserLabelValueForBodyRemote(string partName, string filePath, string bodyName, string labelCategory)
+        {
+            if (_remote == null)
+            {
+                return null;
+            }
+
+            int? pid = TryGetPartIdByNameAndPathRemote(partName, filePath);
+            if (pid == null || string.IsNullOrWhiteSpace(bodyName))
+            {
+                return null;
+            }
+
+            JArray? bodyRows = _remote.SelectWhere(RemoteBodiesTable, "part_id", pid.Value.ToString(), 100);
+            if (bodyRows == null)
+            {
+                return null;
+            }
+
+            int bodyId = 0;
+            foreach (JToken t in bodyRows)
+            {
+                if (t is JObject o && string.Equals(o["body_name"]?.Value<string>(), bodyName.Trim(), StringComparison.Ordinal))
+                {
+                    bodyId = o["id"]?.Value<int>() ?? 0;
+                    break;
+                }
+            }
+
+            if (bodyId == 0)
+            {
+                return null;
+            }
+
+            JArray? labelRows = _remote.SelectWhere(RemoteUserLabelsTable, "body_id", bodyId.ToString(), 100);
+            if (labelRows == null)
+            {
+                return null;
+            }
+
+            foreach (JToken t in labelRows)
+            {
+                if (t is JObject o && string.Equals(o["label_category"]?.Value<string>(), labelCategory, StringComparison.Ordinal))
+                {
+                    return o["label_value"]?.Value<string>()?.Trim();
+                }
+            }
+
+            return null;
+        }
+
         /// <summary>读取指定 body 的用户标注；无记录时返回 null。</summary>
         public string? TryGetUserLabelValueForBody(string partName, string filePath, string bodyName, string labelCategory)
         {
+            if (_useRemote)
+            {
+                return TryGetUserLabelValueForBodyRemote(partName, filePath, bodyName, labelCategory);
+            }
+
             int? pid = TryGetPartIdByNameAndPath(partName, filePath);
             if (pid == null || string.IsNullOrWhiteSpace(bodyName))
             {
@@ -984,11 +1931,79 @@ namespace tools
             return null;
         }
 
+        private string? TryGetUserLabelValueRemote(string partName, string filePath, string labelCategory)
+        {
+            if (_remote == null)
+            {
+                return null;
+            }
+
+            int? pid = TryGetPartIdByPathFlexibleRemote(filePath);
+            if (pid == null)
+            {
+                pid = TryGetPartIdByNameAndPathRemote(partName, filePath);
+            }
+
+            if (pid == null)
+            {
+                return null;
+            }
+
+            JArray? bodyRows = _remote.SelectWhere(RemoteBodiesTable, "part_id", pid.Value.ToString(), 1000);
+            if (bodyRows == null)
+            {
+                return null;
+            }
+
+            var bodyIds = new HashSet<int>();
+            foreach (JToken t in bodyRows)
+            {
+                if (t is JObject o)
+                {
+                    int bodyId = o["id"]?.Value<int>() ?? 0;
+                    if (bodyId > 0)
+                    {
+                        bodyIds.Add(bodyId);
+                    }
+                }
+            }
+
+            if (bodyIds.Count == 0)
+            {
+                return null;
+            }
+
+            JArray? labelRows = _remote.SelectWhere(RemoteUserLabelsTable, "label_category", labelCategory, 100000);
+            if (labelRows == null)
+            {
+                return null;
+            }
+
+            foreach (JToken t in labelRows)
+            {
+                if (t is JObject o)
+                {
+                    int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                    if (bodyIds.Contains(bodyId))
+                    {
+                        return o["label_value"]?.Value<string>()?.Trim();
+                    }
+                }
+            }
+
+            return null;
+        }
+
         /// <summary>
         /// 读取拓扑库中该零件指定 label_category 的值；无记录时返回 null。
         /// </summary>
         public string? TryGetUserLabelValue(string partName, string filePath, string labelCategory)
         {
+            if (_useRemote)
+            {
+                return TryGetUserLabelValueRemote(partName, filePath, labelCategory);
+            }
+
             int? pid = TryGetPartIdByPathFlexible(filePath);
             if (pid == null)
             {
@@ -1075,11 +2090,45 @@ namespace tools
             return TryGetUserFunctionalComponentType(partName, filePath);
         }
 
+        private int? TryGetPartIdByNameAndPathRemote(string partName, string filePath)
+        {
+            if (_remote == null)
+            {
+                return null;
+            }
+
+            string partNameWithoutExtension = Path.GetFileNameWithoutExtension(partName);
+            JArray? rows = _remote.SelectWhere(RemotePartsTable, "part_name", partNameWithoutExtension, 50);
+            if (rows == null)
+            {
+                return null;
+            }
+
+            foreach (JToken t in rows)
+            {
+                if (t is JObject o && string.Equals(o["file_path"]?.Value<string>(), filePath, StringComparison.Ordinal))
+                {
+                    int id = o["id"]?.Value<int>() ?? 0;
+                    if (id > 0)
+                    {
+                        return id;
+                    }
+                }
+            }
+
+            return null;
+        }
+
         /// <summary>
         /// 按与 <see cref="UpsertPartWithBodies"/> 一致的零件名、文件路径查找零件主键；无记录时返回 null。
         /// </summary>
         public int? TryGetPartIdByNameAndPath(string partName, string filePath)
         {
+            if (_useRemote)
+            {
+                return TryGetPartIdByNameAndPathRemote(partName, filePath);
+            }
+
             string partNameWithoutExtension = Path.GetFileNameWithoutExtension(partName);
             using (var connection = new SQLiteConnection(_connectionString))
             {
@@ -1147,11 +2196,96 @@ namespace tools
                 && string.Equals(fileA, fileB, StringComparison.OrdinalIgnoreCase);
         }
 
+        private int? TryGetPartIdByPathFlexibleRemote(string filePath)
+        {
+            if (_remote == null)
+            {
+                return null;
+            }
+
+            string path = filePath?.Trim() ?? "";
+            if (string.IsNullOrEmpty(path))
+            {
+                return null;
+            }
+
+            string partName = Path.GetFileNameWithoutExtension(path);
+            int? id = TryGetPartIdByNameAndPathRemote(partName, path);
+            if (id != null)
+            {
+                return id;
+            }
+
+            JArray? rows = _remote.SelectAll(RemotePartsTable, new[] { "id", "part_name", "file_path" });
+            if (rows == null)
+            {
+                return null;
+            }
+
+            var parts = new List<(int Id, string PartName, string FilePath)>();
+            foreach (JToken t in rows)
+            {
+                if (t is not JObject o)
+                {
+                    continue;
+                }
+
+                int rid = o["id"]?.Value<int>() ?? 0;
+                string rname = o["part_name"]?.Value<string>() ?? "";
+                string rpath = o["file_path"]?.Value<string>() ?? "";
+                if (rid > 0)
+                {
+                    parts.Add((rid, rname, rpath));
+                }
+            }
+
+            var caseInsensitive = parts
+                .Where(p => string.Equals(p.PartName, partName, StringComparison.OrdinalIgnoreCase) && string.Equals(p.FilePath, path, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (caseInsensitive.Count == 1)
+            {
+                return caseInsensitive[0].Id;
+            }
+
+            var sameNameMatches = parts
+                .Where(p => string.Equals(p.PartName, partName, StringComparison.OrdinalIgnoreCase) && TopologyPathsEquivalent(path, p.FilePath))
+                .ToList();
+            if (sameNameMatches.Count == 1)
+            {
+                return sameNameMatches[0].Id;
+            }
+
+            var byName = parts.Where(p => string.Equals(p.PartName, partName, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (byName.Count == 1)
+            {
+                return byName[0].Id;
+            }
+
+            string fileName = Path.GetFileName(path);
+            if (!string.IsNullOrEmpty(fileName))
+            {
+                var byFile = parts
+                    .Where(p => !string.IsNullOrEmpty(p.FilePath) && p.FilePath.IndexOf(fileName, StringComparison.OrdinalIgnoreCase) >= 0 && TopologyPathsEquivalent(path, p.FilePath))
+                    .ToList();
+                if (byFile.Count == 1)
+                {
+                    return byFile[0].Id;
+                }
+            }
+
+            return null;
+        }
+
         /// <summary>
         /// 按零件路径查找拓扑库记录：精确路径 → 大小写不敏感路径 → 路径等价 → 唯一 part_name → 唯一文件名。
         /// </summary>
         public int? TryGetPartIdByPathFlexible(string filePath)
         {
+            if (_useRemote)
+            {
+                return TryGetPartIdByPathFlexibleRemote(filePath);
+            }
+
             string path = filePath?.Trim() ?? "";
             if (string.IsNullOrEmpty(path))
             {
@@ -1217,9 +2351,83 @@ namespace tools
             return null;
         }
 
+        private List<(string PartName, string FilePath)> ListPartFilesByFunctionalComponentRemote(string functionalType)
+        {
+            var result = new List<(string PartName, string FilePath)>();
+            string target = functionalType?.Trim() ?? "";
+            if (string.IsNullOrEmpty(target) || _remote == null)
+            {
+                return result;
+            }
+
+            var bodiesDict = LoadRemoteBodiesById();
+            var partsDict = LoadRemotePartsById();
+            var seen = new HashSet<string>();
+
+            foreach (string category in new[] { TopologyPartTaxonomy.FunctionalComponentLabelKey, TopologyPartTaxonomy.LegacyPartCategoryLabelKey })
+            {
+                JArray? rows = _remote.SelectWhere(RemoteUserLabelsTable, "label_category", category, 100000);
+                if (rows == null)
+                {
+                    continue;
+                }
+
+                foreach (JToken t in rows)
+                {
+                    if (t is not JObject o)
+                    {
+                        continue;
+                    }
+
+                    string labelValue = o["label_value"]?.Value<string>()?.Trim() ?? "";
+                    if (!string.Equals(labelValue, target, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (category == TopologyPartTaxonomy.LegacyPartCategoryLabelKey && TopologyPartTaxonomy.IsBaseProfile(labelValue))
+                    {
+                        continue;
+                    }
+
+                    int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                    if (!bodiesDict.TryGetValue(bodyId, out JObject? bodyObj) || bodyObj == null)
+                    {
+                        continue;
+                    }
+
+                    int partId = bodyObj["part_id"]?.Value<int>() ?? 0;
+                    if (!partsDict.TryGetValue(partId, out JObject? partObj) || partObj == null)
+                    {
+                        continue;
+                    }
+
+                    string name = partObj["part_name"]?.Value<string>()?.Trim() ?? "";
+                    string filePath = partObj["file_path"]?.Value<string>()?.Trim() ?? "";
+                    if (string.IsNullOrWhiteSpace(filePath))
+                    {
+                        continue;
+                    }
+
+                    string key = $"{name}|{filePath}";
+                    if (seen.Add(key))
+                    {
+                        result.Add((name, filePath));
+                    }
+                }
+            }
+
+            return result;
+        }
+
         /// <summary>列出拓扑库中绑定指定功能构件类型的零件（配合重建按类型匹配，不看零件文件名）。</summary>
         public List<(string PartName, string FilePath)> ListPartFilesByFunctionalComponent(string functionalType)
         {
+            if (_useRemote)
+            {
+                return ListPartFilesByFunctionalComponentRemote(functionalType);
+            }
+
             var result = new List<(string PartName, string FilePath)>();
             string target = functionalType?.Trim() ?? "";
             if (string.IsNullOrEmpty(target))
@@ -1371,6 +2579,17 @@ namespace tools
 
         public int TryCountBodiesForPart(int partId)
         {
+            if (_useRemote)
+            {
+                if (_remote == null)
+                {
+                    return 0;
+                }
+
+                JArray? rows = _remote.SelectWhere(RemoteBodiesTable, "part_id", partId.ToString(), 10000);
+                return rows?.Count ?? 0;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -1415,7 +2634,47 @@ namespace tools
 
         private List<string> ListDistinctLabelValues(string labelCategory, bool excludeBaseProfiles)
         {
-            var values = new List<string>();
+            if (_useRemote)
+            {
+                var values = new List<string>();
+                if (_remote == null)
+                {
+                    return values;
+                }
+
+                JArray? rows = _remote.SelectWhere(RemoteUserLabelsTable, "label_category", labelCategory, 100000);
+                if (rows != null)
+                {
+                    foreach (JToken t in rows)
+                    {
+                        if (t is not JObject o)
+                        {
+                            continue;
+                        }
+
+                        string? v = o["label_value"]?.Value<string>();
+                        if (string.IsNullOrWhiteSpace(v))
+                        {
+                            continue;
+                        }
+
+                        string trimmed = v.Trim();
+                        if (excludeBaseProfiles && TopologyPartTaxonomy.IsBaseProfile(trimmed))
+                        {
+                            continue;
+                        }
+
+                        if (!values.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                        {
+                            values.Add(trimmed);
+                        }
+                    }
+                }
+
+                return values.OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList();
+            }
+
+            var localValues = new List<string>();
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -1443,18 +2702,45 @@ namespace tools
                                 continue;
                             }
 
-                            values.Add(trimmed);
+                            localValues.Add(trimmed);
                         }
                     }
                 }
             }
 
-            return values;
+            return localValues;
+        }
+
+        private void UpsertPartThumbnailRemote(int partId, byte[]? pngBytes)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            object? thumbValue = null;
+            if (pngBytes != null && pngBytes.Length > 0)
+            {
+                thumbValue = ApiDbProxyClient.BytesToHex(pngBytes);
+            }
+
+            _remote.UpdateWhere(RemotePartsTable, new Dictionary<string, object?>
+            {
+                ["thumbnail_png"] = thumbValue,
+                ["updated_at"] = now
+            }, "id", partId.ToString());
         }
 
         /// <summary>保存零件缩略图 PNG 字节。</summary>
         public void UpsertPartThumbnail(int partId, byte[]? pngBytes)
         {
+            if (_useRemote)
+            {
+                UpsertPartThumbnailRemote(partId, pngBytes);
+                return;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -1479,9 +2765,43 @@ namespace tools
             }
         }
 
+        private byte[]? TryGetPartThumbnailRemote(int partId)
+        {
+            if (_remote == null)
+            {
+                return null;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemotePartsTable, "id", partId.ToString(), 1);
+            if (rows == null || rows.Count == 0 || rows[0] is not JObject o)
+            {
+                return null;
+            }
+
+            string? hex = o["thumbnail_png"]?.Value<string>();
+            if (string.IsNullOrWhiteSpace(hex))
+            {
+                return null;
+            }
+
+            try
+            {
+                return ApiDbProxyClient.HexToBytes(hex);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         /// <summary>按零件主键读取缩略图 PNG。</summary>
         public byte[]? TryGetPartThumbnail(int partId)
         {
+            if (_useRemote)
+            {
+                return TryGetPartThumbnailRemote(partId);
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -1505,9 +2825,301 @@ namespace tools
             return ListFunctionalComponentSummaries();
         }
 
+        private List<TopologyPartCategorySummary> ListFunctionalComponentSummariesRemote()
+        {
+            var map = new Dictionary<string, TopologyPartCategorySummary>(StringComparer.OrdinalIgnoreCase);
+            var bodiesDict = LoadRemoteBodiesById();
+            var partsDict = LoadRemotePartsById();
+            var baseLabelsByBodyId = LoadRemoteBaseProfileLabelsByBodyId();
+
+            CollectFunctionalSummariesFromLabelCategoryRemote(
+                map,
+                TopologyPartTaxonomy.FunctionalComponentLabelKey,
+                bodiesDict,
+                partsDict,
+                baseLabelsByBodyId);
+            CollectFunctionalSummariesFromLegacyPartCategoryRemote(
+                map,
+                bodiesDict,
+                partsDict,
+                baseLabelsByBodyId);
+
+            return map.Values.OrderBy(v => v.CategoryName, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        private Dictionary<int, JObject> LoadRemoteBodiesById()
+        {
+            var dict = new Dictionary<int, JObject>();
+            if (_remote == null)
+            {
+                return dict;
+            }
+
+            JArray? rows = _remote.SelectAll(RemoteBodiesTable);
+            if (rows == null)
+            {
+                return dict;
+            }
+
+            foreach (JToken t in rows)
+            {
+                if (t is not JObject o)
+                {
+                    continue;
+                }
+
+                int id = o["id"]?.Value<int>() ?? 0;
+                if (id > 0)
+                {
+                    dict[id] = o;
+                }
+            }
+
+            return dict;
+        }
+
+        private Dictionary<int, JObject> LoadRemotePartsById()
+        {
+            var dict = new Dictionary<int, JObject>();
+            if (_remote == null)
+            {
+                return dict;
+            }
+
+            JArray? rows = _remote.SelectAll(RemotePartsTable);
+            if (rows == null)
+            {
+                return dict;
+            }
+
+            foreach (JToken t in rows)
+            {
+                if (t is not JObject o)
+                {
+                    continue;
+                }
+
+                int id = o["id"]?.Value<int>() ?? 0;
+                if (id > 0)
+                {
+                    dict[id] = o;
+                }
+            }
+
+            return dict;
+        }
+
+        private Dictionary<int, List<(string Category, string Value)>> LoadRemoteBaseProfileLabelsByBodyId()
+        {
+            var dict = new Dictionary<int, List<(string Category, string Value)>>();
+            if (_remote == null)
+            {
+                return dict;
+            }
+
+            foreach (string category in new[] { TopologyPartTaxonomy.BaseProfileLabelKey, TopologyPartTaxonomy.LegacyPartCategoryLabelKey })
+            {
+                JArray? rows = _remote.SelectWhere(RemoteUserLabelsTable, "label_category", category, 100000);
+                if (rows == null)
+                {
+                    continue;
+                }
+
+                foreach (JToken t in rows)
+                {
+                    if (t is not JObject o)
+                    {
+                        continue;
+                    }
+
+                    int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                    string value = o["label_value"]?.Value<string>()?.Trim() ?? "";
+                    if (bodyId <= 0)
+                    {
+                        continue;
+                    }
+
+                    if (!dict.TryGetValue(bodyId, out var list))
+                    {
+                        list = new List<(string, string)>();
+                        dict[bodyId] = list;
+                    }
+
+                    list.Add((category, value));
+                }
+            }
+
+            return dict;
+        }
+
+        private void CollectFunctionalSummariesFromLabelCategoryRemote(
+            Dictionary<string, TopologyPartCategorySummary> map,
+            string labelCategory,
+            Dictionary<int, JObject> bodiesDict,
+            Dictionary<int, JObject> partsDict,
+            Dictionary<int, List<(string Category, string Value)>> baseLabelsByBodyId)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteUserLabelsTable, "label_category", labelCategory, 100000);
+            if (rows == null)
+            {
+                return;
+            }
+
+            foreach (JToken t in rows)
+            {
+                if (t is not JObject labelObj)
+                {
+                    continue;
+                }
+
+                int bodyId = labelObj["body_id"]?.Value<int>() ?? 0;
+                if (!bodiesDict.TryGetValue(bodyId, out JObject? bodyObj) || bodyObj == null)
+                {
+                    continue;
+                }
+
+                int partId = bodyObj["part_id"]?.Value<int>() ?? 0;
+                if (!partsDict.TryGetValue(partId, out JObject? partObj) || partObj == null)
+                {
+                    continue;
+                }
+
+                string category = labelObj["label_value"]?.Value<string>()?.Trim() ?? "";
+                if (string.IsNullOrWhiteSpace(category) || map.ContainsKey(category))
+                {
+                    continue;
+                }
+
+                AddFunctionalSummaryRowRemote(map, category, partObj, partId, baseLabelsByBodyId, bodiesDict);
+            }
+        }
+
+        private void CollectFunctionalSummariesFromLegacyPartCategoryRemote(
+            Dictionary<string, TopologyPartCategorySummary> map,
+            Dictionary<int, JObject> bodiesDict,
+            Dictionary<int, JObject> partsDict,
+            Dictionary<int, List<(string Category, string Value)>> baseLabelsByBodyId)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteUserLabelsTable, "label_category", TopologyPartTaxonomy.LegacyPartCategoryLabelKey, 100000);
+            if (rows == null)
+            {
+                return;
+            }
+
+            foreach (JToken t in rows)
+            {
+                if (t is not JObject labelObj)
+                {
+                    continue;
+                }
+
+                int bodyId = labelObj["body_id"]?.Value<int>() ?? 0;
+                if (!bodiesDict.TryGetValue(bodyId, out JObject? bodyObj) || bodyObj == null)
+                {
+                    continue;
+                }
+
+                int partId = bodyObj["part_id"]?.Value<int>() ?? 0;
+                if (!partsDict.TryGetValue(partId, out JObject? partObj) || partObj == null)
+                {
+                    continue;
+                }
+
+                string category = labelObj["label_value"]?.Value<string>()?.Trim() ?? "";
+                if (string.IsNullOrWhiteSpace(category) || map.ContainsKey(category) || TopologyPartTaxonomy.IsBaseProfile(category))
+                {
+                    continue;
+                }
+
+                AddFunctionalSummaryRowRemote(map, category, partObj, partId, baseLabelsByBodyId, bodiesDict);
+            }
+        }
+
+        private void AddFunctionalSummaryRowRemote(
+            Dictionary<string, TopologyPartCategorySummary> map,
+            string category,
+            JObject partObj,
+            int partId,
+            Dictionary<int, List<(string Category, string Value)>> baseLabelsByBodyId,
+            Dictionary<int, JObject> bodiesDict)
+        {
+            byte[]? thumb = null;
+            string? thumbHex = partObj["thumbnail_png"]?.Value<string>();
+            if (!string.IsNullOrWhiteSpace(thumbHex))
+            {
+                try
+                {
+                    thumb = ApiDbProxyClient.HexToBytes(thumbHex);
+                }
+                catch
+                {
+                    thumb = null;
+                }
+            }
+
+            string? baseProfile = TryGetBaseProfileForPartIdRemote(partId, baseLabelsByBodyId, bodiesDict);
+
+            map[category] = new TopologyPartCategorySummary
+            {
+                CategoryName = category,
+                SamplePartName = partObj["part_name"]?.Value<string>() ?? "",
+                BaseProfile = baseProfile ?? "",
+                ThumbnailPng = thumb
+            };
+        }
+
+        private string? TryGetBaseProfileForPartIdRemote(
+            int partId,
+            Dictionary<int, List<(string Category, string Value)>> baseLabelsByBodyId,
+            Dictionary<int, JObject> bodiesDict)
+        {
+            foreach (var kv in bodiesDict)
+            {
+                if (kv.Value["part_id"]?.Value<int>() != partId)
+                {
+                    continue;
+                }
+
+                if (!baseLabelsByBodyId.TryGetValue(kv.Key, out var labels))
+                {
+                    continue;
+                }
+
+                foreach (var (cat, val) in labels)
+                {
+                    if (string.Equals(cat, TopologyPartTaxonomy.BaseProfileLabelKey, StringComparison.Ordinal))
+                    {
+                        return TopologyPartTaxonomy.NormalizeBaseProfile(val);
+                    }
+
+                    if (TopologyPartTaxonomy.IsBaseProfile(val))
+                    {
+                        return TopologyPartTaxonomy.NormalizeBaseProfile(val);
+                    }
+                }
+            }
+
+            return null;
+        }
+
         /// <summary>列出功能构件类型汇总（优先有缩略图的零件；附带代表基础型材）。</summary>
         public List<TopologyPartCategorySummary> ListFunctionalComponentSummaries()
         {
+            if (_useRemote)
+            {
+                return ListFunctionalComponentSummariesRemote();
+            }
+
             var map = new Dictionary<string, TopologyPartCategorySummary>(StringComparer.OrdinalIgnoreCase);
             CollectFunctionalSummariesFromLabelCategory(map, TopologyPartTaxonomy.FunctionalComponentLabelKey);
             CollectFunctionalSummariesFromLegacyPartCategory(map);
@@ -1639,9 +3251,117 @@ namespace tools
             return null;
         }
 
+        private string ExportLabeledPartsTrainingJsonRemote()
+        {
+            var rows = new List<object>();
+            if (_remote == null)
+            {
+                return JsonConvert.SerializeObject(new
+                {
+                    exportedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    dbPath = _dbPath,
+                    rowCount = 0,
+                    rows
+                }, Formatting.Indented);
+            }
+
+            JArray? partsRows = _remote.SelectAll(RemotePartsTable, new[] { "id", "part_name", "file_path" });
+            JArray? bodiesRows = _remote.SelectAll(RemoteBodiesTable, new[] { "id", "body_name", "part_id" });
+            JArray? userLabels = _remote.SelectAll(RemoteUserLabelsTable, new[] { "body_id", "label_value", "label_category" });
+
+            var partNames = new Dictionary<int, string>();
+            var partPaths = new Dictionary<int, string>();
+            if (partsRows != null)
+            {
+                foreach (JToken t in partsRows)
+                {
+                    if (t is not JObject o) continue;
+                    int id = o["id"]?.Value<int>() ?? 0;
+                    if (id <= 0) continue;
+                    partNames[id] = o["part_name"]?.Value<string>() ?? "";
+                    partPaths[id] = o["file_path"]?.Value<string>() ?? "";
+                }
+            }
+
+            var bodyPartIds = new Dictionary<int, int>();
+            var bodyNames = new Dictionary<int, string>();
+            if (bodiesRows != null)
+            {
+                foreach (JToken t in bodiesRows)
+                {
+                    if (t is not JObject o) continue;
+                    int id = o["id"]?.Value<int>() ?? 0;
+                    int partId = o["part_id"]?.Value<int>() ?? 0;
+                    if (id <= 0 || partId <= 0) continue;
+                    bodyPartIds[id] = partId;
+                    bodyNames[id] = o["body_name"]?.Value<string>() ?? "";
+                }
+            }
+
+            var wlJsonCache = new Dictionary<int, string>();
+            var baseProfileCache = new Dictionary<int, string?>();
+
+            if (userLabels != null)
+            {
+                foreach (JToken t in userLabels)
+                {
+                    if (t is not JObject o) continue;
+                    int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                    if (!bodyPartIds.TryGetValue(bodyId, out int partId)) continue;
+                    if (!partNames.TryGetValue(partId, out string partName)) continue;
+                    string filePath = partPaths.TryGetValue(partId, out string? fp) ? fp ?? "" : "";
+                    string category = o["label_value"]?.Value<string>() ?? "";
+                    string labelCategory = o["label_category"]?.Value<string>() ?? "";
+
+                    if (string.Equals(labelCategory, TopologyPartTaxonomy.LegacyPartCategoryLabelKey, StringComparison.Ordinal)
+                        && TopologyPartTaxonomy.IsBaseProfile(category))
+                    {
+                        continue;
+                    }
+
+                    if (!baseProfileCache.TryGetValue(partId, out string? baseProfile))
+                    {
+                        baseProfile = TryGetUserBaseProfileType(partName, filePath);
+                        baseProfileCache[partId] = baseProfile;
+                    }
+
+                    if (!wlJsonCache.TryGetValue(bodyId, out string? wlJson))
+                    {
+                        wlJson = ExportWLResultRemote(bodyId);
+                        wlJsonCache[bodyId] = wlJson;
+                    }
+
+                    rows.Add(new
+                    {
+                        partId,
+                        partName,
+                        filePath,
+                        partCategoryType = category,
+                        functionalComponentType = category,
+                        baseProfileType = baseProfile ?? "",
+                        bodyId,
+                        wlFrequenciesJson = wlJson
+                    });
+                }
+            }
+
+            return JsonConvert.SerializeObject(new
+            {
+                exportedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                dbPath = _dbPath,
+                rowCount = rows.Count,
+                rows
+            }, Formatting.Indented);
+        }
+
         /// <summary>导出带功能构件标注的零件 WL 特征，供 Python 训练。</summary>
         public string ExportLabeledPartsTrainingJson()
         {
+            if (_useRemote)
+            {
+                return ExportLabeledPartsTrainingJsonRemote();
+            }
+
             var rows = new List<object>();
             using (var connection = new SQLiteConnection(_connectionString))
             {
@@ -1705,7 +3425,40 @@ namespace tools
         /// </summary>
         public Dictionary<string, List<(string Value, double Confidence, string Notes)>> GetBodyLabels(int bodyId)
         {
-            var result = new Dictionary<string, List<(string, double, string)>>();
+            if (_useRemote)
+            {
+                var result = new Dictionary<string, List<(string, double, string)>>();
+                if (_remote == null)
+                {
+                    return result;
+                }
+
+                JArray? rows = _remote.SelectWhere(RemoteUserLabelsTable, "body_id", bodyId.ToString(), 1000);
+                if (rows != null)
+                {
+                    foreach (JToken t in rows)
+                    {
+                        if (t is not JObject o)
+                        {
+                            continue;
+                        }
+
+                        string category = o["label_category"]?.Value<string>() ?? "";
+                        string value = o["label_value"]?.Value<string>() ?? "";
+                        double confidence = o["confidence"]?.Value<double>() ?? 1.0;
+                        string notes = o["notes"]?.Value<string>() ?? "";
+
+                        if (!result.ContainsKey(category))
+                            result[category] = new List<(string, double, string)>();
+
+                        result[category].Add((value, confidence, notes));
+                    }
+                }
+
+                return result;
+            }
+
+            var localResult = new Dictionary<string, List<(string, double, string)>>();
 
             using (var connection = new SQLiteConnection(_connectionString))
             {
@@ -1728,16 +3481,146 @@ namespace tools
                             double confidence = reader.GetDouble(2);
                             string notes = reader.IsDBNull(3) ? "" : reader.GetString(3);
 
-                            if (!result.ContainsKey(category))
-                                result[category] = new List<(string, double, string)>();
+                            if (!localResult.ContainsKey(category))
+                                localResult[category] = new List<(string, double, string)>();
 
-                            result[category].Add((value, confidence, notes));
+                            localResult[category].Add((value, confidence, notes));
                         }
                     }
                 }
             }
 
+            return localResult;
+        }
+
+        private List<(int PartId, string PartName, int BodyId, string BodyName, Dictionary<string, string> Labels)> GetAllBodiesWithLabelsRemote()
+        {
+            var result = new List<(int, string, int, string, Dictionary<string, string>)>();
+            if (_remote == null)
+            {
+                return result;
+            }
+
+            var partsDict = LoadRemotePartsById();
+            var bodiesDict = LoadRemoteBodiesById();
+            var labelsByBody = LoadRemoteLatestLabelsByBody();
+
+            var bodiesByPart = new Dictionary<int, List<(int BodyId, string BodyName)>>();
+            foreach (var kv in bodiesDict.OrderBy(b => b.Value["body_name"]?.Value<string>() ?? "", StringComparer.OrdinalIgnoreCase))
+            {
+                int partId = kv.Value["part_id"]?.Value<int>() ?? 0;
+                if (partId <= 0)
+                {
+                    continue;
+                }
+
+                if (!bodiesByPart.TryGetValue(partId, out var list))
+                {
+                    list = new List<(int, string)>();
+                    bodiesByPart[partId] = list;
+                }
+
+                list.Add((kv.Key, kv.Value["body_name"]?.Value<string>() ?? ""));
+            }
+
+            foreach (JObject part in partsDict.Values.OrderBy(p => p["part_name"]?.Value<string>() ?? "", StringComparer.OrdinalIgnoreCase))
+            {
+                int partId = part["id"]?.Value<int>() ?? 0;
+                string partName = part["part_name"]?.Value<string>() ?? "";
+                if (!bodiesByPart.TryGetValue(partId, out var bodyList))
+                {
+                    continue;
+                }
+
+                foreach (var (bodyId, bodyName) in bodyList)
+                {
+                    labelsByBody.TryGetValue(bodyId, out var labels);
+                    result.Add((partId, partName, bodyId, bodyName, labels ?? new Dictionary<string, string>()));
+                }
+            }
+
             return result;
+        }
+
+        private Dictionary<int, Dictionary<string, string>> LoadRemoteLatestLabelsByBody()
+        {
+            var dict = new Dictionary<int, Dictionary<string, string>>();
+            if (_remote == null)
+            {
+                return dict;
+            }
+
+            JArray? rows = _remote.SelectAll(RemoteUserLabelsTable, new[] { "body_id", "label_category", "label_value", "created_at" });
+            if (rows == null)
+            {
+                return dict;
+            }
+
+            var sorted = rows
+                .OfType<JObject>()
+                .OrderByDescending(o => o["created_at"]?.Value<string>() ?? "")
+                .ToList();
+
+            foreach (JObject o in sorted)
+            {
+                int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                string category = o["label_category"]?.Value<string>() ?? "";
+                string value = o["label_value"]?.Value<string>() ?? "";
+                if (bodyId <= 0 || string.IsNullOrWhiteSpace(category) || string.IsNullOrWhiteSpace(value))
+                {
+                    continue;
+                }
+
+                if (!dict.TryGetValue(bodyId, out var labels))
+                {
+                    labels = new Dictionary<string, string>();
+                    dict[bodyId] = labels;
+                }
+
+                if (!labels.ContainsKey(category))
+                {
+                    labels[category] = value;
+                }
+            }
+
+            return dict;
+        }
+
+        private Dictionary<string, string> GetLatestLabelsRemote(int bodyId)
+        {
+            var labels = new Dictionary<string, string>();
+            if (_remote == null)
+            {
+                return labels;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteUserLabelsTable, "body_id", bodyId.ToString(), 1000);
+            if (rows == null)
+            {
+                return labels;
+            }
+
+            var sorted = rows
+                .OfType<JObject>()
+                .OrderByDescending(o => o["created_at"]?.Value<string>() ?? "")
+                .ToList();
+
+            foreach (JObject o in sorted)
+            {
+                string category = o["label_category"]?.Value<string>() ?? "";
+                string value = o["label_value"]?.Value<string>() ?? "";
+                if (string.IsNullOrWhiteSpace(category) || string.IsNullOrWhiteSpace(value))
+                {
+                    continue;
+                }
+
+                if (!labels.ContainsKey(category))
+                {
+                    labels[category] = value;
+                }
+            }
+
+            return labels;
         }
 
         /// <summary>
@@ -1745,6 +3628,11 @@ namespace tools
         /// </summary>
         public List<(int PartId, string PartName, int BodyId, string BodyName, Dictionary<string, string> Labels)> GetAllBodiesWithLabels()
         {
+            if (_useRemote)
+            {
+                return GetAllBodiesWithLabelsRemote();
+            }
+
             var result = new List<(int, string, int, string, Dictionary<string, string>)>();
 
             using (var connection = new SQLiteConnection(_connectionString))
@@ -1821,11 +3709,73 @@ namespace tools
             return labels;
         }
 
+        private List<(int PartId, string PartName, int BodyId, string BodyName, string LabelValue)> SearchByLabelRemote(string category, string? value)
+        {
+            var result = new List<(int, string, int, string, string)>();
+            if (_remote == null)
+            {
+                return result;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteUserLabelsTable, "label_category", category, 100000);
+            if (rows == null)
+            {
+                return result;
+            }
+
+            var partsDict = LoadRemotePartsById();
+            var bodiesDict = LoadRemoteBodiesById();
+
+            foreach (JToken t in rows)
+            {
+                if (t is not JObject o)
+                {
+                    continue;
+                }
+
+                string labelValue = o["label_value"]?.Value<string>() ?? "";
+                if (!string.IsNullOrEmpty(value) && !string.Equals(labelValue, value, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                if (!bodiesDict.TryGetValue(bodyId, out JObject? bodyObj) || bodyObj == null)
+                {
+                    continue;
+                }
+
+                int partId = bodyObj["part_id"]?.Value<int>() ?? 0;
+                if (!partsDict.TryGetValue(partId, out JObject? partObj) || partObj == null)
+                {
+                    continue;
+                }
+
+                result.Add((
+                    partId,
+                    partObj["part_name"]?.Value<string>() ?? "",
+                    bodyId,
+                    bodyObj["body_name"]?.Value<string>() ?? "",
+                    labelValue
+                ));
+            }
+
+            return result
+                .OrderBy(r => r.Item2, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(r => r.Item4, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
         /// <summary>
         /// 根据标注类别查询 body
         /// </summary>
         public List<(int PartId, string PartName, int BodyId, string BodyName, string LabelValue)> SearchByLabel(string category, string? value = null)
         {
+            if (_useRemote)
+            {
+                return SearchByLabelRemote(category, value);
+            }
+
             var result = new List<(int, string, int, string, string)>();
 
             using (var connection = new SQLiteConnection(_connectionString))
@@ -1873,11 +3823,47 @@ namespace tools
             return result;
         }
 
+        private string ExportWLResultRemote(int bodyId)
+        {
+            var result = new
+            {
+                BodyId = bodyId,
+                Iterations = new List<object>()
+            };
+
+            if (_remote != null)
+            {
+                JArray? rows = _remote.SelectWhere(RemoteWlResultsTable, "body_id", bodyId.ToString(), 1000);
+                if (rows != null)
+                {
+                    foreach (JObject o in rows.OfType<JObject>().OrderBy(o => o["iteration"]?.Value<int>() ?? 0))
+                    {
+                        string? freqJson = o["label_frequencies"]?.Value<string>();
+                        var frequencies = string.IsNullOrWhiteSpace(freqJson)
+                            ? null
+                            : JsonConvert.DeserializeObject<Dictionary<string, int>>(freqJson);
+                        result.Iterations.Add(new
+                        {
+                            Iteration = o["iteration"]?.Value<int>() ?? 0,
+                            Frequencies = frequencies
+                        });
+                    }
+                }
+            }
+
+            return JsonConvert.SerializeObject(result, Formatting.Indented);
+        }
+
         /// <summary>
         /// 导出 body 的 WL 结果为 JSON
         /// </summary>
         public string ExportWLResult(int bodyId)
         {
+            if (_useRemote)
+            {
+                return ExportWLResultRemote(bodyId);
+            }
+
             var result = new
             {
                 BodyId = bodyId,
@@ -1909,6 +3895,79 @@ namespace tools
             return JsonConvert.SerializeObject(result, Formatting.Indented);
         }
 
+        private string GetLabelsByPartNameRemote(string partName)
+        {
+            var result = new System.Text.StringBuilder();
+            if (_remote == null)
+            {
+                return result.ToString();
+            }
+
+            string partNameWithoutExtension = Path.GetFileNameWithoutExtension(partName);
+            JArray? parts = _remote.SelectWhere(RemotePartsTable, "part_name", partNameWithoutExtension, 50);
+            if (parts == null || parts.Count == 0)
+            {
+                return result.ToString();
+            }
+
+            int partId = 0;
+            foreach (JToken t in parts)
+            {
+                if (t is JObject o && string.Equals(o["part_name"]?.Value<string>(), partNameWithoutExtension, StringComparison.Ordinal))
+                {
+                    partId = o["id"]?.Value<int>() ?? 0;
+                    break;
+                }
+            }
+
+            if (partId == 0 && parts.Count == 1 && parts[0] is JObject first)
+            {
+                partId = first["id"]?.Value<int>() ?? 0;
+            }
+
+            if (partId == 0)
+            {
+                return result.ToString();
+            }
+
+            JArray? bodyRows = _remote.SelectWhere(RemoteBodiesTable, "part_id", partId.ToString(), 1000);
+            if (bodyRows == null)
+            {
+                return result.ToString();
+            }
+
+            foreach (JToken t in bodyRows)
+            {
+                if (t is not JObject bodyObj)
+                {
+                    continue;
+                }
+
+                int bodyId = bodyObj["id"]?.Value<int>() ?? 0;
+                string bodyName = bodyObj["body_name"]?.Value<string>() ?? "";
+                if (bodyId <= 0)
+                {
+                    continue;
+                }
+
+                var labels = GetLatestLabelsRemote(bodyId);
+                if (labels.Count > 0)
+                {
+                    foreach (var label in labels.Values)
+                    {
+                        if (result.Length > 0)
+                        {
+                            result.Append(";");
+                        }
+
+                        result.Append($"{bodyName},{label}");
+                    }
+                }
+            }
+
+            return result.ToString();
+        }
+
         /// <summary>
         /// 根据零件名获取所有标签并返回 join 后的字符串
         /// </summary>
@@ -1916,6 +3975,11 @@ namespace tools
         /// <returns>所有标签的 join 字符串，格式：bodyName1,label1;bodyName2,label2</returns>
         public string GetLabelsByPartName(string partName)
         {
+            if (_useRemote)
+            {
+                return GetLabelsByPartNameRemote(partName);
+            }
+
             // 去掉文件名后缀
             string partNameWithoutExtension = partName;
                     
@@ -1982,6 +4046,42 @@ namespace tools
         /// </summary>
         public (int PartCount, int BodyCount, int LabelCount, Dictionary<string, int> CategoryStats) GetStatistics()
         {
+            if (_useRemote)
+            {
+                var categoryStats = new Dictionary<string, int>();
+                int partCount = 0;
+                int bodyCount = 0;
+                int labelCount = 0;
+
+                if (_remote != null)
+                {
+                    partCount = _remote.SelectAll(RemotePartsTable, new[] { "id" })?.Count ?? 0;
+                    bodyCount = _remote.SelectAll(RemoteBodiesTable, new[] { "id" })?.Count ?? 0;
+                    JArray? labelRows = _remote.SelectAll(RemoteUserLabelsTable, new[] { "label_category" });
+                    if (labelRows != null)
+                    {
+                        labelCount = labelRows.Count;
+                        foreach (JToken t in labelRows)
+                        {
+                            if (t is not JObject o)
+                            {
+                                continue;
+                            }
+
+                            string category = o["label_category"]?.Value<string>() ?? "";
+                            if (string.IsNullOrEmpty(category))
+                            {
+                                continue;
+                            }
+
+                            categoryStats[category] = categoryStats.TryGetValue(category, out int c) ? c + 1 : 1;
+                        }
+                    }
+                }
+
+                return (partCount, bodyCount, labelCount, categoryStats);
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -2029,7 +4129,34 @@ namespace tools
         /// </summary>
         public List<string> GetAllCategories()
         {
-            var categories = new List<string>();
+            if (_useRemote)
+            {
+                var categories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (_remote != null)
+                {
+                    JArray? rows = _remote.SelectAll(RemoteUserLabelsTable, new[] { "label_category" });
+                    if (rows != null)
+                    {
+                        foreach (JToken t in rows)
+                        {
+                            if (t is not JObject o)
+                            {
+                                continue;
+                            }
+
+                            string category = o["label_category"]?.Value<string>() ?? "";
+                            if (!string.IsNullOrWhiteSpace(category))
+                            {
+                                categories.Add(category);
+                            }
+                        }
+                    }
+                }
+
+                return categories.OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
+            }
+
+            var localCategories = new List<string>();
 
             using (var connection = new SQLiteConnection(_connectionString))
             {
@@ -2041,12 +4168,12 @@ namespace tools
                 {
                     while (reader.Read())
                     {
-                        categories.Add(reader.GetString(0));
+                        localCategories.Add(reader.GetString(0));
                     }
                 }
             }
 
-            return categories;
+            return localCategories;
         }
 
         /// <summary>列出拓扑库中所有零件及其功能构件 / 基础型材标注。</summary>
@@ -2072,7 +4199,38 @@ namespace tools
         /// </summary>
         public List<(int PartId, string Name, string Path)> GetAllParts()
         {
-            var parts = new List<(int, string, string)>();
+            if (_useRemote)
+            {
+                var parts = new List<(int, string, string)>();
+                if (_remote == null)
+                {
+                    return parts;
+                }
+
+                JArray? rows = _remote.SelectAll(RemotePartsTable, new[] { "id", "part_name", "file_path" });
+                if (rows != null)
+                {
+                    foreach (JToken t in rows)
+                    {
+                        if (t is not JObject o)
+                        {
+                            continue;
+                        }
+
+                        int partId = o["id"]?.Value<int>() ?? 0;
+                        string partName = o["part_name"]?.Value<string>() ?? "";
+                        string filePath = o["file_path"]?.Value<string>() ?? "";
+                        if (partId > 0)
+                        {
+                            parts.Add((partId, partName, filePath));
+                        }
+                    }
+                }
+
+                return parts.OrderBy(p => p.Item2, StringComparer.OrdinalIgnoreCase).ToList();
+            }
+
+            var localParts = new List<(int, string, string)>();
 
             using (var connection = new SQLiteConnection(_connectionString))
             {
@@ -2087,12 +4245,12 @@ namespace tools
                         int partId = reader.GetInt32(0);
                         string partName = reader.GetString(1);
                         string filePath = reader.GetString(2);
-                        parts.Add((partId, partName, filePath));
+                        localParts.Add((partId, partName, filePath));
                     }
                 }
             }
 
-            return parts;
+            return localParts;
         }
 
         /// <summary>
@@ -2100,6 +4258,13 @@ namespace tools
         /// </summary>
         public void ClearAllWLResults()
         {
+            if (_useRemote)
+            {
+                int rowsAffected = _remote?.DeleteAll(RemoteWlResultsTable) ?? 0;
+                Console.WriteLine($"✓ 已删除 {rowsAffected} 条 WL 结果记录");
+                return;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -2117,6 +4282,15 @@ namespace tools
         /// </summary>
         public void ClearAllLabels()
         {
+            if (_useRemote)
+            {
+                int faceRows = _remote?.DeleteAll(RemoteFaceUserLabelsTable) ?? 0;
+                int bodyRows = _remote?.DeleteAll(RemoteUserLabelsTable) ?? 0;
+                int total = faceRows + bodyRows;
+                Console.WriteLine($"✓ 已删除 {total} 条标注记录");
+                return;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -2134,6 +4308,38 @@ namespace tools
         /// </summary>
         public void ClearAll()
         {
+            if (_useRemote)
+            {
+                if (_remote == null)
+                {
+                    return;
+                }
+
+                try
+                {
+                    int faceLabelsDeleted = _remote.DeleteAll(RemoteFaceUserLabelsTable);
+                    int bodyLabelsDeleted = _remote.DeleteAll(RemoteUserLabelsTable);
+                    int faceWlDeleted = _remote.DeleteAll(RemoteFaceWlResultsTable);
+                    int wlDeleted = _remote.DeleteAll(RemoteWlResultsTable);
+                    int facesDeleted = _remote.DeleteAll(RemoteFacesTable);
+                    int bodiesDeleted = _remote.DeleteAll(RemoteBodiesTable);
+                    int partsDeleted = _remote.DeleteAll(RemotePartsTable);
+
+                    Console.WriteLine($"✓ 已删除 {bodyLabelsDeleted + faceLabelsDeleted} 条标注记录");
+                    Console.WriteLine($"✓ 已删除 {wlDeleted + faceWlDeleted} 条 WL 结果记录");
+                    Console.WriteLine($"✓ 已删除 {bodiesDeleted + facesDeleted} 个 body 记录");
+                    Console.WriteLine($"✓ 已删除 {partsDeleted} 个零件记录");
+                    Console.WriteLine("✓ 数据库已完全清空");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"× 清空数据库失败：{ex.Message}");
+                    throw;
+                }
+
+                return;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -2196,6 +4402,11 @@ namespace tools
         {
             // 去掉文件名后缀
             string partNameWithoutExtension = System.IO.Path.GetFileNameWithoutExtension(partName);
+
+            if (_useRemote)
+            {
+                return GetOrCreatePartRemote(partNameWithoutExtension, filePath);
+            }
             
             using (var connection = new SQLiteConnection(_connectionString))
             {
@@ -2232,6 +4443,169 @@ namespace tools
             }
         }
 
+        private List<(string Category, string PartName, string BodyName, double Similarity, double Confidence, string Notes)> 
+            FindCategoriesByWLTagsRemote(
+                List<Dictionary<string, int>> wlFrequencies, 
+                int topK = 10, 
+                double minSimilarity = 0.3)
+        {
+            var results = new List<(string, string, string, double, double, string)>();
+            if (_remote == null)
+            {
+                return results;
+            }
+            
+            if (wlFrequencies.Count == 0)
+            {
+                Console.WriteLine("警告：WL 频率数据为空");
+                return results;
+            }
+
+            // 使用最后一轮迭代进行比较
+            int queryIteration = wlFrequencies.Count - 1;
+            
+            Debug.WriteLine($"\n[调试] 查询参数：minSimilarity={minSimilarity}, topK={topK}, iteration={queryIteration}");
+            Debug.WriteLine($"[调试] 查询的 WL 频率：{JsonConvert.SerializeObject(wlFrequencies[queryIteration])}");
+
+            // 加载远程数据
+            JArray? parts = _remote.SelectAll(RemotePartsTable, new[] { "id", "part_name" });
+            JArray? bodies = _remote.SelectAll(RemoteBodiesTable, new[] { "id", "body_name", "part_id" });
+            JArray? wlResults = _remote.SelectWhere(RemoteWlResultsTable, "iteration", queryIteration.ToString(), 100000);
+            JArray? userLabels = _remote.SelectAll(RemoteUserLabelsTable, new[] { "body_id", "label_category", "label_value", "confidence", "notes" });
+
+            var bodyInfo = new Dictionary<int, (string PartName, string BodyName)>();
+            if (parts != null && bodies != null)
+            {
+                var partNames = new Dictionary<int, string>();
+                foreach (JToken t in parts)
+                {
+                    if (t is JObject o)
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        string name = o["part_name"]?.Value<string>() ?? "";
+                        if (id > 0)
+                        {
+                            partNames[id] = name;
+                        }
+                    }
+                }
+
+                foreach (JToken t in bodies)
+                {
+                    if (t is JObject o)
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        int partId = o["part_id"]?.Value<int>() ?? 0;
+                        string bodyName = o["body_name"]?.Value<string>() ?? "";
+                        if (id > 0 && partNames.TryGetValue(partId, out string partName))
+                        {
+                            bodyInfo[id] = (partName, bodyName);
+                        }
+                    }
+                }
+            }
+
+            var bodyData = new Dictionary<(string, string), BodyWLData>();
+
+            if (wlResults != null)
+            {
+                foreach (JToken t in wlResults)
+                {
+                    if (t is not JObject o)
+                    {
+                        continue;
+                    }
+
+                    int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                    if (!bodyInfo.TryGetValue(bodyId, out var info))
+                    {
+                        continue;
+                    }
+
+                    string freqJson = o["label_frequencies"]?.Value<string>() ?? "";
+                    var frequencies = JsonConvert.DeserializeObject<Dictionary<string, int>>(freqJson);
+                    if (frequencies == null)
+                    {
+                        Console.WriteLine($"警告：无法解析 body {info.PartName}/{info.BodyName} 的 WL 频率数据");
+                        continue;
+                    }
+
+                    var key = (info.PartName, info.BodyName);
+                    if (!bodyData.ContainsKey(key))
+                    {
+                        bodyData[key] = new BodyWLData();
+                    }
+
+                    bodyData[key].WLFreqs.Add(frequencies);
+                }
+            }
+
+            if (userLabels != null)
+            {
+                foreach (JToken t in userLabels)
+                {
+                    if (t is not JObject o)
+                    {
+                        continue;
+                    }
+
+                    int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                    if (!bodyInfo.TryGetValue(bodyId, out var info))
+                    {
+                        continue;
+                    }
+
+                    string category = o["label_category"]?.Value<string>() ?? "";
+                    string value = o["label_value"]?.Value<string>() ?? "";
+                    double confidence = o["confidence"]?.Value<double>() ?? 1.0;
+                    string notes = o["notes"]?.Value<string>() ?? "";
+
+                    var key = (info.PartName, info.BodyName);
+                    if (!bodyData.ContainsKey(key))
+                    {
+                        bodyData[key] = new BodyWLData();
+                    }
+
+                    bodyData[key].Labels.Add(new LabelData(category, value, confidence, notes));
+                }
+            }
+
+            // 计算与每个 body 的相似度
+            Debug.WriteLine($"\n[调试] 从数据库加载了 {bodyData.Count} 个已标注 body");
+            
+            foreach (var kvp in bodyData)
+            {
+                string partName = kvp.Key.Item1;
+                string bodyName = kvp.Key.Item2;
+                BodyWLData data = kvp.Value;
+
+                if (data.WLFreqs.Count == 0)
+                {
+                    continue;
+                }
+                
+                double similarity = WLGraphKernel.CalculateSimilarity(wlFrequencies[queryIteration], data.WLFreqs[0]);
+                
+                Debug.WriteLine($"[调试] {bodyName}: 相似度={similarity:F3} (阈值={minSimilarity})");
+                
+                if (similarity >= minSimilarity)
+                {
+                    foreach (var label in data.Labels)
+                    {
+                        // 返回 label_value 而不是 label_category
+                        results.Add((label.Value, partName, bodyName, similarity, label.Confidence, label.Notes));
+                    }
+                }
+            }
+
+            // 按相似度降序排序并取 Top-K
+            return results
+                .OrderByDescending(r => r.Item4)  // Similarity
+                .ThenByDescending(r => r.Item5)  // Confidence
+                .Take(topK)
+                .ToList();
+        }
+
         /// <summary>
         /// 根据 WL 标签频率查找具有相似拓扑特征的 body 类别（使用指定迭代轮次）
         /// </summary>
@@ -2245,6 +4619,11 @@ namespace tools
                 int topK = 10, 
                 double minSimilarity = 0.3)
         {
+            if (_useRemote)
+            {
+                return FindCategoriesByWLTagsRemote(wlFrequencies, topK, minSimilarity);
+            }
+
             var results = new List<(string, string, string, double, double, string)>();
             
             if (wlFrequencies.Count == 0)
@@ -2397,6 +4776,168 @@ namespace tools
                     .ToList();
         }
 
+        private List<(int PartId, string PartName, int BodyId, string BodyName, 
+                      string LabelCategory, string LabelValue, 
+                      double Similarity, double Confidence, string Notes)> 
+            FindBodiesByWLTagsRemote(
+                List<Dictionary<string, int>> wlFrequencies, 
+                int topK = 10, 
+                double minSimilarity = 0.3,
+                string? labelValueKeyword = null)
+        {
+            var results = new List<(int, string, int, string, string, string, double, double, string)>();
+            if (_remote == null)
+            {
+                return results;
+            }
+            
+            if (wlFrequencies.Count == 0)
+            {
+                Console.WriteLine("警告：WL 频率数据为空");
+                return results;
+            }
+
+            int queryIteration = wlFrequencies.Count - 1;
+            Debug.WriteLine($"\n[调试] 查询参数：minSimilarity={minSimilarity}, topK={topK}, iteration={queryIteration}");
+            Debug.WriteLine($"[调试] 查询的 WL 频率：{JsonConvert.SerializeObject(wlFrequencies[queryIteration])}");
+
+            JArray? parts = _remote.SelectAll(RemotePartsTable, new[] { "id", "part_name" });
+            JArray? bodies = _remote.SelectAll(RemoteBodiesTable, new[] { "id", "body_name", "part_id" });
+            JArray? wlResults = _remote.SelectWhere(RemoteWlResultsTable, "iteration", queryIteration.ToString(), 100000);
+            JArray? userLabels = _remote.SelectAll(RemoteUserLabelsTable, new[] { "body_id", "label_category", "label_value", "confidence", "notes" });
+
+            var bodyInfo = new Dictionary<int, (int PartId, string PartName, int BodyId, string BodyName)>();
+            if (parts != null && bodies != null)
+            {
+                var partNames = new Dictionary<int, string>();
+                foreach (JToken t in parts)
+                {
+                    if (t is JObject o)
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        string name = o["part_name"]?.Value<string>() ?? "";
+                        if (id > 0)
+                        {
+                            partNames[id] = name;
+                        }
+                    }
+                }
+
+                foreach (JToken t in bodies)
+                {
+                    if (t is JObject o)
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        int partId = o["part_id"]?.Value<int>() ?? 0;
+                        string bodyName = o["body_name"]?.Value<string>() ?? "";
+                        if (id > 0 && partNames.TryGetValue(partId, out string partName))
+                        {
+                            bodyInfo[id] = (partId, partName, id, bodyName);
+                        }
+                    }
+                }
+            }
+
+            var bodyData = new Dictionary<(int PartId, int BodyId, string PartName, string BodyName), BodyWLData>();
+            string? keyword = labelValueKeyword?.Trim();
+
+            if (userLabels != null)
+            {
+                foreach (JToken t in userLabels)
+                {
+                    if (t is not JObject o)
+                    {
+                        continue;
+                    }
+
+                    int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                    if (!bodyInfo.TryGetValue(bodyId, out var info))
+                    {
+                        continue;
+                    }
+
+                    string value = o["label_value"]?.Value<string>() ?? "";
+                    if (!string.IsNullOrWhiteSpace(keyword) && value.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        continue;
+                    }
+
+                    string category = o["label_category"]?.Value<string>() ?? "";
+                    double confidence = o["confidence"]?.Value<double>() ?? 1.0;
+                    string notes = o["notes"]?.Value<string>() ?? "";
+
+                    var key = (info.PartId, info.BodyId, info.PartName, info.BodyName);
+                    if (!bodyData.ContainsKey(key))
+                    {
+                        bodyData[key] = new BodyWLData();
+                    }
+
+                    bodyData[key].Labels.Add(new LabelData(category, value, confidence, notes));
+                }
+            }
+
+            if (wlResults != null)
+            {
+                foreach (JToken t in wlResults)
+                {
+                    if (t is not JObject o)
+                    {
+                        continue;
+                    }
+
+                    int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                    if (!bodyInfo.TryGetValue(bodyId, out var info))
+                    {
+                        continue;
+                    }
+
+                    var key = (info.PartId, info.BodyId, info.PartName, info.BodyName);
+                    if (!bodyData.ContainsKey(key))
+                    {
+                        continue;
+                    }
+
+                    if (bodyData[key].WLFreqs.Count == 0)
+                    {
+                        string freqJson = o["label_frequencies"]?.Value<string>() ?? "";
+                        var frequencies = JsonConvert.DeserializeObject<Dictionary<string, int>>(freqJson);
+                        if (frequencies != null)
+                        {
+                            bodyData[key].WLFreqs.Add(frequencies);
+                        }
+                    }
+                }
+            }
+
+            foreach (var kvp in bodyData)
+            {
+                var key = kvp.Key;
+                BodyWLData data = kvp.Value;
+                if (data.WLFreqs.Count == 0)
+                {
+                    continue;
+                }
+                
+                double similarity = WLGraphKernel.CalculateSimilarity(wlFrequencies[queryIteration], data.WLFreqs[0]);
+                string labelValue = data.Labels.Count > 0 ? data.Labels[0].Value : "无标注";
+                Debug.WriteLine($"[调试] {key.PartName}+{key.BodyName}: 相似度={similarity:F3}, labelValue={labelValue} (阈值={minSimilarity})");
+                
+                if (similarity >= minSimilarity)
+                {
+                    foreach (var label in data.Labels)
+                    {
+                        results.Add((key.PartId, key.PartName, key.BodyId, key.BodyName, label.Category, label.Value, similarity, label.Confidence, label.Notes));
+                    }
+                }
+            }
+
+            return results
+                .OrderByDescending(r => r.Item7)  // Similarity
+                .ThenByDescending(r => r.Item8)  // Confidence
+                .Take(topK)
+                .ToList();
+        }
+
         /// <summary>
         /// 根据 WL 标签频率查找具有相似拓扑特征的 body 及其标注（直接返回标注信息）
         /// </summary>
@@ -2413,6 +4954,11 @@ namespace tools
                 double minSimilarity = 0.3,
                 string? labelValueKeyword = null)
         {
+            if (_useRemote)
+            {
+                return FindBodiesByWLTagsRemote(wlFrequencies, topK, minSimilarity, labelValueKeyword);
+            }
+
             var results = new List<(int, string, int, string, string, string, double, double, string)>();
             var totalSw = System.Diagnostics.Stopwatch.StartNew();
             
@@ -2543,6 +5089,34 @@ namespace tools
         {
             // 去掉文件名后缀
             string partNameWithoutExtension = System.IO.Path.GetFileNameWithoutExtension(partName);
+
+            if (_useRemote)
+            {
+                if (_remote == null)
+                {
+                    return -1;
+                }
+
+                JArray? rows = _remote.SelectWhere(RemotePartsTable, "part_name", partNameWithoutExtension, 10);
+                if (rows == null)
+                {
+                    return -1;
+                }
+
+                foreach (JToken t in rows)
+                {
+                    if (t is JObject o && string.Equals(o["part_name"]?.Value<string>(), partNameWithoutExtension, StringComparison.Ordinal))
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        if (id > 0)
+                        {
+                            return id;
+                        }
+                    }
+                }
+
+                return -1;
+            }
                     
             using (var connection = new SQLiteConnection(_connectionString))
             {
@@ -2562,6 +5136,34 @@ namespace tools
         /// </summary>
         private int GetBodyId(int partId, string bodyName)
         {
+            if (_useRemote)
+            {
+                if (_remote == null)
+                {
+                    return -1;
+                }
+
+                JArray? rows = _remote.SelectWhere(RemoteBodiesTable, "part_id", partId.ToString(), 1000);
+                if (rows == null)
+                {
+                    return -1;
+                }
+
+                foreach (JToken t in rows)
+                {
+                    if (t is JObject o && string.Equals(o["body_name"]?.Value<string>(), bodyName, StringComparison.Ordinal))
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        if (id > 0)
+                        {
+                            return id;
+                        }
+                    }
+                }
+
+                return -1;
+            }
+
             using (var connection = new SQLiteConnection(_connectionString))
             {
                 connection.Open();
@@ -2576,6 +5178,165 @@ namespace tools
             }
         }
 
+        private int GetOrCreateAssemblyRemote(
+            string assemblyName,
+            string filePath,
+            int partCount,
+            int faceCount,
+            int wlIteration)
+        {
+            if (_remote == null)
+            {
+                return -1;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteAssembliesTable, "assembly_name", assemblyName, 100);
+            if (rows != null)
+            {
+                foreach (JToken t in rows)
+                {
+                    if (t is JObject o && string.Equals(o["file_path"]?.Value<string>(), filePath, StringComparison.Ordinal))
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        if (id > 0)
+                        {
+                            _remote.UpdateWhere(RemoteAssembliesTable, new Dictionary<string, object?>
+                            {
+                                { "part_count", partCount },
+                                { "face_count", faceCount },
+                                { "wl_iteration", wlIteration },
+                                { "updated_at", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") }
+                            }, "id", id.ToString());
+                            return id;
+                        }
+                    }
+                }
+            }
+
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            _remote.InsertBatch(RemoteAssembliesTable,
+                new[] { "assembly_name", "file_path", "part_count", "face_count", "wl_iteration", "created_at", "updated_at" },
+                new List<Dictionary<string, object?>>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        { "assembly_name", assemblyName },
+                        { "file_path", filePath },
+                        { "part_count", partCount },
+                        { "face_count", faceCount },
+                        { "wl_iteration", wlIteration },
+                        { "created_at", now },
+                        { "updated_at", now }
+                    }
+                });
+
+            rows = _remote.SelectWhere(RemoteAssembliesTable, "assembly_name", assemblyName, 100);
+            if (rows != null)
+            {
+                foreach (JToken t in rows)
+                {
+                    if (t is JObject o && string.Equals(o["file_path"]?.Value<string>(), filePath, StringComparison.Ordinal))
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        if (id > 0)
+                        {
+                            return id;
+                        }
+                    }
+                }
+            }
+
+            return -1;
+        }
+
+        private void ClearAssemblyChildRowsRemote(int assemblyId)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            JArray? partRows = _remote.SelectWhere(RemoteAssemblyPartsTable, "assembly_id", assemblyId.ToString(), 10000);
+            if (partRows != null)
+            {
+                foreach (JToken t in partRows)
+                {
+                    if (t is JObject o)
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        if (id > 0)
+                        {
+                            _remote.DeleteWhere(RemoteAssemblyWlFacesTable, "assembly_part_id", id.ToString(), 1);
+                        }
+                    }
+                }
+            }
+
+            _remote.DeleteWhere(RemoteAssemblyPartsTable, "assembly_id", assemblyId.ToString(), 1000);
+        }
+
+        private int InsertAssemblyPartRemote(int assemblyId, string partName, string filePath)
+        {
+            if (_remote == null)
+            {
+                return -1;
+            }
+
+            _remote.InsertBatch(RemoteAssemblyPartsTable,
+                new[] { "assembly_id", "part_name", "file_path" },
+                new List<Dictionary<string, object?>>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        { "assembly_id", assemblyId },
+                        { "part_name", partName },
+                        { "file_path", filePath }
+                    }
+                });
+
+            JArray? rows = _remote.SelectWhere(RemoteAssemblyPartsTable, "assembly_id", assemblyId.ToString(), 1000);
+            if (rows != null)
+            {
+                foreach (JToken t in rows)
+                {
+                    if (t is JObject o && string.Equals(o["part_name"]?.Value<string>(), partName, StringComparison.Ordinal)
+                                       && string.Equals(o["file_path"]?.Value<string>(), filePath, StringComparison.Ordinal))
+                    {
+                        int id = o["id"]?.Value<int>() ?? 0;
+                        if (id > 0)
+                        {
+                            return id;
+                        }
+                    }
+                }
+            }
+
+            return -1;
+        }
+
+        private void InsertAssemblyWlFaceRemote(int assemblyPartId, WlTopologyFaceInfo face)
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            _remote.InsertBatch(RemoteAssemblyWlFacesTable,
+                new[] { "assembly_part_id", "body_name", "face_index", "face_type", "area", "wl_label" },
+                new List<Dictionary<string, object?>>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        { "assembly_part_id", assemblyPartId },
+                        { "body_name", face.FullBodyName },
+                        { "face_index", face.FaceIndex },
+                        { "face_type", face.FaceType },
+                        { "area", face.Area },
+                        { "wl_label", face.WlLabel }
+                    }
+                });
+        }
+
         /// <summary>
         /// 记录装配体拓扑：写入装配体、所含零件及 WL 拓扑面。
         /// </summary>
@@ -2584,6 +5345,38 @@ namespace tools
             if (record == null)
             {
                 throw new ArgumentNullException(nameof(record));
+            }
+
+            if (_useRemote)
+            {
+                int assemblyId = GetOrCreateAssemblyRemote(
+                    record.AssemblyName,
+                    record.AssemblyPath,
+                    record.PartNames.Count,
+                    record.TotalFaceCount,
+                    record.WlIterationCount);
+
+                if (assemblyId <= 0)
+                {
+                    throw new InvalidOperationException("无法在云端创建装配体记录");
+                }
+
+                ClearAssemblyChildRowsRemote(assemblyId);
+
+                foreach (AssemblyPartTopologyInfo part in record.Parts)
+                {
+                    int assemblyPartId = InsertAssemblyPartRemote(assemblyId, part.PartName, part.FilePath);
+                    if (assemblyPartId > 0)
+                    {
+                        foreach (WlTopologyFaceInfo face in part.WlFaces)
+                        {
+                            InsertAssemblyWlFaceRemote(assemblyPartId, face);
+                        }
+                    }
+                }
+
+                Console.WriteLine($"✓ 装配体 '{record.AssemblyName}' 已记录：{record.PartNames.Count} 零件, {record.TotalFaceCount} WL 面");
+                return assemblyId;
             }
 
             using (var connection = new SQLiteConnection(_connectionString))

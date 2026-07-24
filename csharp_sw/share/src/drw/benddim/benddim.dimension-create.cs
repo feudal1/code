@@ -1583,7 +1583,18 @@ namespace tools
 
             if (TryGetDisplayDimensionSystemValueM(added, out var measuredRad))
             {
-                double measuredDeg = NormalizeDisplayAngleDeg(measuredRad * 180.0 / Math.PI);
+                double rawMeasuredDeg = measuredRad * 180.0 / Math.PI;
+                if (rawMeasuredDeg > 180.0 + 1e-6)
+                {
+                    bool reverted = TryRevertErroneousDimension(drawingDoc, added);
+                    failReason = $"角度{rawMeasuredDeg:F1}°超过180°";
+                    BendDimLogVerbose(
+                        $"[benddim {logTag}] 已丢弃: {failReason}" +
+                        (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
+                    return false;
+                }
+
+                double measuredDeg = NormalizeDisplayAngleDeg(rawMeasuredDeg);
                 if (!double.IsNaN(expectedAngleDeg) && expectedAngleDeg > 0 &&
                     !IsAngularValuePlausibleDeg(measuredDeg, expectedAngleDeg, out var why))
                 {

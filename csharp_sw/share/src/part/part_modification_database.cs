@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json.Linq;
 using System.Data.SQLite;
 using System.Diagnostics;
 using System.IO;
@@ -28,11 +30,23 @@ namespace tools
     public class PartModificationDatabase
     {
         public static readonly string DefaultDbPath = DataPaths.DbFile("part_modifications.db");
+        public const string RemoteTableName = "part_modifications__part_modifications";
 
         private readonly string _connectionString;
+        private readonly ApiDbProxyClient? _remote;
+        private readonly bool _useRemote;
 
         public PartModificationDatabase(string? dbPath = null)
         {
+            _useRemote = true;
+            if (_useRemote)
+            {
+                _remote = new ApiDbProxyClient();
+                _connectionString = string.Empty;
+                EnsureRemoteTable();
+                return;
+            }
+
             string path = dbPath ?? DefaultDbPath;
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -69,6 +83,32 @@ namespace tools
             cmd.ExecuteNonQuery();
         }
 
+        private void EnsureRemoteTable()
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            _remote.ExecDdl(@"
+                CREATE TABLE IF NOT EXISTS part_modifications__part_modifications (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    part_name TEXT NOT NULL,
+                    part_path TEXT,
+                    drw_path TEXT,
+                    dimension_mm DOUBLE,
+                    dimension_display TEXT NOT NULL DEFAULT '',
+                    dimension_name TEXT,
+                    annotation_name TEXT,
+                    source TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_pm_part_name ON part_modifications__part_modifications(part_name(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_pm_created_at ON part_modifications__part_modifications(created_at(255));");
+        }
+
         /// <summary>按零件名 upsert（同名覆盖为最新标注）。</summary>
         public long Upsert(PartModificationRecord record)
         {
@@ -76,6 +116,11 @@ namespace tools
             if (string.IsNullOrWhiteSpace(partName))
             {
                 return 0;
+            }
+
+            if (_useRemote)
+            {
+                return UpsertRemote(record, partName);
             }
 
             string? partPath = NormalizeOptionalPath(record.PartPath);
@@ -120,6 +165,11 @@ namespace tools
 
         public List<PartModificationRecord> QueryRecent(int limit = 500, string? search = null)
         {
+            if (_useRemote)
+            {
+                return QueryRecentRemote(limit, search);
+            }
+
             int safeLimit = Math.Max(1, Math.Min(limit, 5000));
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
@@ -153,6 +203,112 @@ namespace tools
             }
 
             return rows;
+        }
+
+        private long UpsertRemote(PartModificationRecord record, string partName)
+        {
+            if (_remote == null)
+            {
+                return 0;
+            }
+
+            string? partPath = NormalizeOptionalPath(record.PartPath);
+            string? drwPath = NormalizeOptionalPath(record.DrwPath);
+            string createdAt = string.IsNullOrWhiteSpace(record.CreatedAt)
+                ? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                : record.CreatedAt;
+
+            _remote.DeleteWhere(RemoteTableName, "part_name", partName, 1000);
+
+            var columns = new List<string>
+            {
+                "part_name", "part_path", "drw_path", "dimension_mm",
+                "dimension_display", "dimension_name", "annotation_name", "source", "created_at"
+            };
+            var row = new Dictionary<string, object?>
+            {
+                ["part_name"] = partName,
+                ["part_path"] = partPath,
+                ["drw_path"] = drwPath,
+                ["dimension_mm"] = record.DimensionMm,
+                ["dimension_display"] = record.DimensionDisplay ?? "",
+                ["dimension_name"] = record.DimensionName,
+                ["annotation_name"] = record.AnnotationName,
+                ["source"] = record.Source ?? "",
+                ["created_at"] = createdAt
+            };
+            int inserted = _remote.InsertBatch(RemoteTableName, columns, new List<Dictionary<string, object?>> { row });
+            if (inserted <= 0)
+            {
+                return 0;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteTableName, "part_name", partName, 1);
+            if (rows != null && rows.Count > 0)
+            {
+                return rows[0]["id"]?.Value<long>() ?? 0;
+            }
+            return 0;
+        }
+
+        private List<PartModificationRecord> QueryRecentRemote(int limit, string? search)
+        {
+            if (_remote == null)
+            {
+                return new List<PartModificationRecord>();
+            }
+
+            JArray? rows = _remote.SelectAll(RemoteTableName);
+            if (rows == null)
+            {
+                return new List<PartModificationRecord>();
+            }
+
+            var all = new List<PartModificationRecord>();
+            foreach (JToken token in rows)
+            {
+                if (token is JObject o)
+                {
+                    all.Add(ReadRemoteRow(o));
+                }
+            }
+
+            string q = (search ?? "").Trim().ToLowerInvariant();
+            if (!string.IsNullOrEmpty(q))
+            {
+                all = all.Where(r =>
+                    (r.PartName ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.PartPath ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.DimensionDisplay ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.DimensionName ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.AnnotationName ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.Source ?? "").ToLowerInvariant().Contains(q)
+                ).ToList();
+            }
+
+            int safeLimit = Math.Max(1, Math.Min(limit, 5000));
+            return all
+                .OrderByDescending(r => r.CreatedAt)
+                .ThenByDescending(r => r.Id)
+                .Take(safeLimit)
+                .ToList();
+        }
+
+        private static PartModificationRecord ReadRemoteRow(JObject o)
+        {
+            return new PartModificationRecord
+            {
+                Id = o["id"]?.Value<long>() ?? 0,
+                PartName = o["part_name"]?.Value<string>() ?? "",
+                PartPath = o["part_path"]?.Value<string>(),
+                DrwPath = o["drw_path"]?.Value<string>(),
+                DimensionMm = o["dimension_mm"]?.Value<double?>(),
+                DimensionDisplay = o["dimension_display"]?.Value<string>() ?? "",
+                DimensionName = o["dimension_name"]?.Value<string>(),
+                AnnotationName = o["annotation_name"]?.Value<string>(),
+                Source = o["source"]?.Value<string>() ?? "",
+                CreatedAt = o["created_at"]?.Value<string>() ?? ""
+            };
         }
 
         private static PartModificationRecord ReadRow(SQLiteDataReader reader)

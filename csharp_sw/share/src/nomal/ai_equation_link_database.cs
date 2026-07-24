@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Data.SQLite;
 using System.IO;
 using System.Linq;
+using Newtonsoft.Json.Linq;
 
 namespace tools
 {
@@ -34,11 +35,23 @@ namespace tools
     public sealed class AiEquationLinkDatabase
     {
         public static readonly string DefaultDbPath = DataPaths.DbFile("ai_equation_links.db");
+        public const string RemoteTableName = "ai_equation_links__ai_equation_links";
 
         private readonly string _connectionString;
+        private readonly ApiDbProxyClient? _remote;
+        private readonly bool _useRemote;
 
         public AiEquationLinkDatabase(string? dbPath = null)
         {
+            _useRemote = true;
+            if (_useRemote)
+            {
+                _remote = new ApiDbProxyClient();
+                _connectionString = string.Empty;
+                EnsureRemoteTable();
+                return;
+            }
+
             string path = dbPath ?? DefaultDbPath;
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -80,6 +93,38 @@ namespace tools
             cmd.ExecuteNonQuery();
         }
 
+        private void EnsureRemoteTable()
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            _remote.ExecDdl(@"
+                CREATE TABLE IF NOT EXISTS ai_equation_links__ai_equation_links (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    part_path TEXT NOT NULL DEFAULT '',
+                    part_name TEXT NOT NULL DEFAULT '',
+                    feature_name TEXT NOT NULL DEFAULT '',
+                    feature_type_name TEXT NOT NULL DEFAULT '',
+                    dimension_full_name TEXT NOT NULL DEFAULT '',
+                    dimension_name TEXT NOT NULL DEFAULT '',
+                    dimension_value_mm DOUBLE NOT NULL DEFAULT 0,
+                    dimension_type TEXT NOT NULL DEFAULT '',
+                    variable_name TEXT NOT NULL DEFAULT '',
+                    equation_expression TEXT NOT NULL DEFAULT '',
+                    equation_index INT NOT NULL DEFAULT -1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_ael_part_path ON ai_equation_links__ai_equation_links(part_path(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_ael_dim_full_name ON ai_equation_links__ai_equation_links(dimension_full_name(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_ael_variable ON ai_equation_links__ai_equation_links(variable_name(255));");
+        }
+
         /// <summary>
         /// 插入或更新一条关联记录（按 part_path + dimension_full_name 去重）。
         /// </summary>
@@ -91,6 +136,12 @@ namespace tools
                 return 0;
 
             string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+
+            if (_useRemote)
+            {
+                return UpsertRemote(record, partPath, dimFullName, now);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
 
@@ -146,6 +197,11 @@ namespace tools
         /// </summary>
         public List<AiEquationLinkRecord> QueryByPartPath(string partPath)
         {
+            if (_useRemote)
+            {
+                return QueryByPartPathRemote(partPath);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(@"
@@ -161,6 +217,11 @@ namespace tools
         /// </summary>
         public List<AiEquationLinkRecord> QueryRecent(int limit = 500, string? search = null)
         {
+            if (_useRemote)
+            {
+                return QueryRecentRemote(limit, search);
+            }
+
             int safeLimit = Math.Max(1, Math.Min(limit, 5000));
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
@@ -189,6 +250,11 @@ namespace tools
         /// </summary>
         public List<AiEquationLinkRecord> QueryByDimensionFullName(string dimensionFullName)
         {
+            if (_useRemote)
+            {
+                return QueryByDimensionFullNameRemote(dimensionFullName);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(@"
@@ -204,6 +270,11 @@ namespace tools
         /// </summary>
         public int DeleteByPartPath(string partPath)
         {
+            if (_useRemote)
+            {
+                return DeleteByPartPathRemote(partPath);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(
@@ -211,6 +282,197 @@ namespace tools
                 connection);
             cmd.Parameters.AddWithValue("@part_path", (partPath ?? "").Trim());
             return cmd.ExecuteNonQuery();
+        }
+
+        private long UpsertRemote(AiEquationLinkRecord record, string partPath, string dimFullName, string now)
+        {
+            if (_remote == null)
+            {
+                return 0;
+            }
+
+            long existingId = 0;
+            JArray? existingRows = _remote.SelectWhere(RemoteTableName, "part_path", partPath, 200);
+            if (existingRows != null)
+            {
+                foreach (JToken t in existingRows)
+                {
+                    string? rowDim = t["dimension_full_name"]?.Value<string>();
+                    if (string.Equals(rowDim, dimFullName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        existingId = t["id"]?.Value<long>() ?? 0;
+                        break;
+                    }
+                }
+            }
+
+            var set = new Dictionary<string, object?>
+            {
+                ["part_name"] = (record.PartName ?? "").Trim(),
+                ["feature_name"] = (record.FeatureName ?? "").Trim(),
+                ["feature_type_name"] = (record.FeatureTypeName ?? "").Trim(),
+                ["dimension_name"] = (record.DimensionName ?? "").Trim(),
+                ["dimension_value_mm"] = record.DimensionValueMm,
+                ["dimension_type"] = (record.DimensionType ?? "").Trim(),
+                ["variable_name"] = (record.VariableName ?? "").Trim(),
+                ["equation_expression"] = (record.EquationExpression ?? "").Trim(),
+                ["equation_index"] = record.EquationIndex,
+                ["updated_at"] = now
+            };
+
+            if (existingId > 0)
+            {
+                _remote.UpdateWhere(RemoteTableName, set, "id", existingId.ToString());
+                return existingId;
+            }
+
+            set["part_path"] = partPath;
+            set["dimension_full_name"] = dimFullName;
+            set["created_at"] = string.IsNullOrWhiteSpace(record.CreatedAt) ? now : record.CreatedAt;
+
+            var columns = new List<string>(set.Keys);
+            int inserted = _remote.InsertBatch(RemoteTableName, columns, new List<Dictionary<string, object?>> { set });
+            if (inserted <= 0)
+            {
+                return 0;
+            }
+
+            long id = 0;
+            JArray? rows = _remote.SelectWhere(RemoteTableName, "part_path", partPath, 200);
+            if (rows != null)
+            {
+                foreach (JToken t in rows)
+                {
+                    string? rowDim = t["dimension_full_name"]?.Value<string>();
+                    if (string.Equals(rowDim, dimFullName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        id = Math.Max(id, t["id"]?.Value<long>() ?? 0);
+                    }
+                }
+            }
+            return id;
+        }
+
+        private List<AiEquationLinkRecord> QueryByPartPathRemote(string partPath)
+        {
+            if (_remote == null)
+            {
+                return new List<AiEquationLinkRecord>();
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteTableName, "part_path", partPath.Trim(), 5000);
+            if (rows == null)
+            {
+                return new List<AiEquationLinkRecord>();
+            }
+
+            var all = new List<AiEquationLinkRecord>();
+            foreach (JToken token in rows)
+            {
+                if (token is JObject o)
+                {
+                    all.Add(ReadRemoteRow(o));
+                }
+            }
+            return all.OrderByDescending(r => r.UpdatedAt).ToList();
+        }
+
+        private List<AiEquationLinkRecord> QueryByDimensionFullNameRemote(string dimensionFullName)
+        {
+            if (_remote == null)
+            {
+                return new List<AiEquationLinkRecord>();
+            }
+
+            string dim = (dimensionFullName ?? "").Trim();
+            JArray? rows = _remote.SelectWhere(RemoteTableName, "dimension_full_name", dim, 5000);
+            if (rows == null)
+            {
+                return new List<AiEquationLinkRecord>();
+            }
+
+            var all = new List<AiEquationLinkRecord>();
+            foreach (JToken token in rows)
+            {
+                if (token is JObject o)
+                {
+                    all.Add(ReadRemoteRow(o));
+                }
+            }
+            return all.OrderByDescending(r => r.UpdatedAt).ToList();
+        }
+
+        private List<AiEquationLinkRecord> QueryRecentRemote(int limit, string? search)
+        {
+            if (_remote == null)
+            {
+                return new List<AiEquationLinkRecord>();
+            }
+
+            JArray? rows = _remote.SelectAll(RemoteTableName);
+            if (rows == null)
+            {
+                return new List<AiEquationLinkRecord>();
+            }
+
+            var all = new List<AiEquationLinkRecord>();
+            foreach (JToken token in rows)
+            {
+                if (token is JObject o)
+                {
+                    all.Add(ReadRemoteRow(o));
+                }
+            }
+
+            string q = (search ?? "").Trim().ToLowerInvariant();
+            if (!string.IsNullOrEmpty(q))
+            {
+                all = all.Where(r =>
+                    (r.PartPath ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.PartName ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.FeatureName ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.DimensionFullName ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.VariableName ?? "").ToLowerInvariant().Contains(q) ||
+                    (r.EquationExpression ?? "").ToLowerInvariant().Contains(q)
+                ).ToList();
+            }
+
+            int safeLimit = Math.Max(1, Math.Min(limit, 5000));
+            return all
+                .OrderByDescending(r => r.UpdatedAt)
+                .Take(safeLimit)
+                .ToList();
+        }
+
+        private int DeleteByPartPathRemote(string partPath)
+        {
+            if (_remote == null)
+            {
+                return 0;
+            }
+
+            return _remote.DeleteWhere(RemoteTableName, "part_path", partPath.Trim(), 100000);
+        }
+
+        private static AiEquationLinkRecord ReadRemoteRow(JObject o)
+        {
+            return new AiEquationLinkRecord
+            {
+                Id = o["id"]?.Value<long>() ?? 0,
+                PartPath = o["part_path"]?.Value<string>() ?? "",
+                PartName = o["part_name"]?.Value<string>() ?? "",
+                FeatureName = o["feature_name"]?.Value<string>() ?? "",
+                FeatureTypeName = o["feature_type_name"]?.Value<string>() ?? "",
+                DimensionFullName = o["dimension_full_name"]?.Value<string>() ?? "",
+                DimensionName = o["dimension_name"]?.Value<string>() ?? "",
+                DimensionValueMm = o["dimension_value_mm"]?.Value<double>() ?? 0,
+                DimensionType = o["dimension_type"]?.Value<string>() ?? "",
+                VariableName = o["variable_name"]?.Value<string>() ?? "",
+                EquationExpression = o["equation_expression"]?.Value<string>() ?? "",
+                EquationIndex = o["equation_index"]?.Value<int>() ?? -1,
+                CreatedAt = o["created_at"]?.Value<string>() ?? "",
+                UpdatedAt = o["updated_at"]?.Value<string>() ?? ""
+            };
         }
 
         private static void BindRecord(SQLiteCommand cmd, AiEquationLinkRecord record, string timestamp)

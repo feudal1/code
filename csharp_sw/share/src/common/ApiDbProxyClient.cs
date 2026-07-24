@@ -142,6 +142,61 @@ namespace tools
             }
         }
 
+        public JArray? SelectAll(string table, IReadOnlyList<string>? columns = null, IReadOnlyList<string>? computed = null)
+        {
+            var body = new Dictionary<string, object?>
+            {
+                ["action"] = "select_all",
+                ["table"] = table
+            };
+            if (columns != null && columns.Count > 0)
+            {
+                body["columns"] = columns;
+            }
+            if (computed != null && computed.Count > 0)
+            {
+                body["computed"] = computed;
+            }
+            var resp = Post(body);
+            return resp["rows"] as JArray;
+        }
+
+        public int DeleteAll(string table)
+        {
+            var resp = Post(new Dictionary<string, object?>
+            {
+                ["action"] = "delete_all",
+                ["table"] = table
+            });
+            return resp.Value<bool?>("deleted") == true ? 1 : 0;
+        }
+
+        public IReadOnlyList<string> ListTables()
+        {
+            var resp = Post(new Dictionary<string, object?>
+            {
+                ["action"] = "list_tables"
+            });
+            var tables = resp["tables"] as JArray;
+            return tables?.Select(t => t.ToString()).Where(s => !string.IsNullOrEmpty(s)).Select(s => s!).ToList() ?? new List<string>();
+        }
+
+        public (int RowCount, IReadOnlyList<(string Name, string Type)> Columns) TableInfo(string table)
+        {
+            var resp = Post(new Dictionary<string, object?>
+            {
+                ["action"] = "table_info",
+                ["table"] = table
+            });
+            int rowCount = resp.Value<int?>("row_count") ?? 0;
+            var columns = resp["columns"] as JArray;
+            var list = columns?.Select(c => (
+                Name: c["name"]?.ToString() ?? "",
+                Type: c["type"]?.ToString() ?? "")).ToList()
+                ?? new List<(string, string)>();
+            return (rowCount, list);
+        }
+
         private JObject Post(Dictionary<string, object?> body)
         {
             // 插件/同步场景多为同步调用，包一层 Task.Run 避免在 UI 线程死锁

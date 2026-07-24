@@ -4,6 +4,7 @@ using System.Data.SQLite;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using Newtonsoft.Json.Linq;
 
 namespace tools
 {
@@ -195,10 +196,26 @@ namespace tools
             "钣金", "方管", "机加", "外购", "喷漆", "装配体", "组合件", "其他", "",
         };
 
+        private const string RemoteExportsTable = "bom_workflow__bom_exports";
+        private const string RemoteItemsTable = "bom_workflow__bom_export_items";
+        private const string RemoteChildrenTable = "bom_workflow__bom_export_item_children";
+        private const string RemoteStatusLogTable = "bom_workflow__bom_export_item_status_log";
+
         private readonly string _connectionString;
+        private readonly ApiDbProxyClient? _remote;
+        private readonly bool _useRemote;
 
         public BomWorkflowDatabase(string? dbPath = null)
         {
+            _useRemote = true;
+            if (_useRemote)
+            {
+                _remote = new ApiDbProxyClient();
+                _connectionString = string.Empty;
+                EnsureRemoteTable();
+                return;
+            }
+
             string path = string.IsNullOrWhiteSpace(dbPath) ? ResolveDbPath() : dbPath.Trim();
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -326,6 +343,80 @@ namespace tools
             return value != null && value != DBNull.Value && Convert.ToInt32(value) > 0;
         }
 
+        private void EnsureRemoteTable()
+        {
+            if (_remote == null)
+            {
+                return;
+            }
+
+            _remote.ExecDdl(@"
+                CREATE TABLE IF NOT EXISTS bom_workflow__bom_exports (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    assembly_path TEXT NOT NULL,
+                    export_type TEXT NOT NULL,
+                    excel_path TEXT NOT NULL,
+                    assembly_display_name TEXT,
+                    exported_at TEXT NOT NULL
+                );");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_be_assembly_path ON bom_workflow__bom_exports(assembly_path(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_be_excel_path ON bom_workflow__bom_exports(excel_path(255));");
+
+            _remote.ExecDdl(@"
+                CREATE TABLE IF NOT EXISTS bom_workflow__bom_export_items (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    export_id INT NOT NULL,
+                    row_index INT NOT NULL,
+                    part_name TEXT NOT NULL,
+                    quantity INT NOT NULL DEFAULT 1,
+                    dimension TEXT,
+                    category_group TEXT NOT NULL DEFAULT '',
+                    paint_status TEXT,
+                    paint_color TEXT,
+                    production_status TEXT NOT NULL DEFAULT '未提交'
+                );");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_bei_export_id ON bom_workflow__bom_export_items(export_id);");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_bei_category ON bom_workflow__bom_export_items(category_group(255));");
+
+            _remote.ExecDdl(@"
+                CREATE TABLE IF NOT EXISTS bom_workflow__bom_export_item_children (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    export_id INT NOT NULL,
+                    parent_part_name TEXT NOT NULL,
+                    row_index INT NOT NULL DEFAULT 0,
+                    part_name TEXT NOT NULL,
+                    quantity INT NOT NULL DEFAULT 1,
+                    dimension TEXT,
+                    category_group TEXT NOT NULL DEFAULT '',
+                    paint_status TEXT,
+                    paint_color TEXT
+                );");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_beic_export_id ON bom_workflow__bom_export_item_children(export_id);");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_beic_parent ON bom_workflow__bom_export_item_children(parent_part_name(255));");
+
+            _remote.ExecDdl(@"
+                CREATE TABLE IF NOT EXISTS bom_workflow__bom_export_item_status_log (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    export_id INT NOT NULL,
+                    part_name TEXT NOT NULL,
+                    category_group TEXT NOT NULL,
+                    production_status TEXT NOT NULL,
+                    changed_at TEXT NOT NULL
+                );");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_beisl_export_id ON bom_workflow__bom_export_item_status_log(export_id);");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_beisl_part ON bom_workflow__bom_export_item_status_log(part_name(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_beisl_category ON bom_workflow__bom_export_item_status_log(category_group(255));");
+        }
+
         public long UpsertExportWithItems(
             string assemblyPath,
             string exportType,
@@ -339,6 +430,11 @@ namespace tools
             if (string.IsNullOrEmpty(excel))
             {
                 return 0;
+            }
+
+            if (_useRemote)
+            {
+                return UpsertExportWithItemsRemote(asm, type, excel, assemblyDisplayName, items);
             }
 
             using var connection = new SQLiteConnection(_connectionString);
@@ -403,6 +499,12 @@ namespace tools
             }
 
             string name = partName.Trim();
+
+            if (_useRemote)
+            {
+                return FindExportByPartNameRemote(name);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(@"
@@ -440,6 +542,11 @@ namespace tools
                 return new List<BomWorkflowItemRecord>();
             }
 
+            if (_useRemote)
+            {
+                return QueryItemsByExportIdRemote(exportId);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             bool hasLegacy = ColumnExists(connection, "is_produced");
@@ -468,6 +575,11 @@ namespace tools
             if (itemId <= 0)
             {
                 return false;
+            }
+
+            if (_useRemote)
+            {
+                return UpdateItemProductionStatusRemote(itemId, categoryGroup, productionStatus);
             }
 
             using var connection = new SQLiteConnection(_connectionString);
@@ -515,6 +627,12 @@ namespace tools
 
             string cat = (categoryGroup ?? "").Trim();
             string status = BomProductionStatus.Coerce(cat, productionStatus);
+
+            if (_useRemote)
+            {
+                return MarkCategoryProductionStatusRemote(exportId, cat, status);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             var beforeItems = QueryItemsByExportId(exportId)
@@ -834,6 +952,424 @@ namespace tools
             }
 
             return inserted;
+        }
+
+        private long UpsertExportWithItemsRemote(
+            string asm,
+            string type,
+            string excel,
+            string assemblyDisplayName,
+            IReadOnlyList<BomWorkflowItemRecord> items)
+        {
+            if (_remote == null)
+            {
+                return 0;
+            }
+
+            long exportId = EnsureExportHeaderRemote(asm, type, excel, assemblyDisplayName);
+            if (exportId <= 0)
+            {
+                return 0;
+            }
+
+            Dictionary<string, string> preserved = LoadProductionStatusesRemote(exportId);
+
+            _remote.DeleteWhere(RemoteItemsTable, "export_id", exportId.ToString(), 100000);
+            _remote.DeleteWhere(RemoteChildrenTable, "export_id", exportId.ToString(), 100000);
+
+            var itemColumns = new List<string>
+            {
+                "export_id", "row_index", "part_name", "quantity", "dimension",
+                "category_group", "paint_status", "paint_color", "production_status"
+            };
+            var childColumns = new List<string>
+            {
+                "export_id", "parent_part_name", "row_index", "part_name", "quantity",
+                "dimension", "category_group", "paint_status", "paint_color"
+            };
+
+            var itemRows = new List<Dictionary<string, object?>>();
+            var childRows = new List<Dictionary<string, object?>>();
+            int rowIndex = 0;
+            int childRowsCount = 0;
+
+            foreach (BomWorkflowItemRecord item in items ?? Array.Empty<BomWorkflowItemRecord>())
+            {
+                if (string.IsNullOrWhiteSpace(item.PartName))
+                {
+                    continue;
+                }
+
+                string cat = (item.CategoryGroup ?? "").Trim();
+                string key = BuildItemKey(item.PartName, cat);
+                string status = preserved.TryGetValue(key, out string prev)
+                    ? prev
+                    : BomProductionStatus.Coerce(cat, item.ProductionStatus);
+
+                itemRows.Add(new Dictionary<string, object?>
+                {
+                    ["export_id"] = exportId,
+                    ["row_index"] = rowIndex,
+                    ["part_name"] = item.PartName ?? "",
+                    ["quantity"] = item.Quantity < 1 ? 1 : item.Quantity,
+                    ["dimension"] = item.Dimension ?? "",
+                    ["category_group"] = cat,
+                    ["paint_status"] = item.PaintStatus ?? "",
+                    ["paint_color"] = item.PaintColor ?? "",
+                    ["production_status"] = status
+                });
+
+                if (item.Children != null && item.Children.Count > 0)
+                {
+                    int childRow = 0;
+                    foreach (BomWorkflowItemChildRecord child in item.Children)
+                    {
+                        if (string.IsNullOrWhiteSpace(child.PartName))
+                        {
+                            continue;
+                        }
+
+                        childRows.Add(new Dictionary<string, object?>
+                        {
+                            ["export_id"] = exportId,
+                            ["parent_part_name"] = item.PartName ?? "",
+                            ["row_index"] = childRow,
+                            ["part_name"] = child.PartName ?? "",
+                            ["quantity"] = child.Quantity < 1 ? 1 : child.Quantity,
+                            ["dimension"] = child.Dimension ?? "",
+                            ["category_group"] = child.CategoryGroup ?? "",
+                            ["paint_status"] = child.PaintStatus ?? "",
+                            ["paint_color"] = child.PaintColor ?? ""
+                        });
+                        childRow++;
+                        childRowsCount++;
+                    }
+                }
+
+                rowIndex++;
+            }
+
+            if (itemRows.Count > 0)
+            {
+                _remote.InsertBatch(RemoteItemsTable, itemColumns, itemRows);
+            }
+
+            if (childRows.Count > 0)
+            {
+                _remote.InsertBatch(RemoteChildrenTable, childColumns, childRows);
+            }
+
+            Console.WriteLine(
+                childRowsCount > 0
+                    ? $"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 + {childRowsCount} 子件 → {excel}"
+                    : $"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 → {excel}");
+            return exportId;
+        }
+
+        private long EnsureExportHeaderRemote(string assemblyPath, string exportType, string excelPath, string assemblyDisplayName)
+        {
+            if (_remote == null)
+            {
+                return 0;
+            }
+
+            JArray? existing = _remote.SelectWhere(RemoteExportsTable, "assembly_path", assemblyPath, 100);
+            long exportId = 0;
+            if (existing != null)
+            {
+                foreach (JToken t in existing)
+                {
+                    if (string.Equals(t["export_type"]?.Value<string>(), exportType, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exportId = t["id"]?.Value<long>() ?? 0;
+                        break;
+                    }
+                }
+            }
+
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            var set = new Dictionary<string, object?>
+            {
+                ["assembly_path"] = assemblyPath,
+                ["export_type"] = exportType,
+                ["excel_path"] = excelPath,
+                ["assembly_display_name"] = assemblyDisplayName ?? "",
+                ["exported_at"] = now
+            };
+
+            if (exportId > 0)
+            {
+                _remote.UpdateWhere(RemoteExportsTable, set, "id", exportId.ToString());
+                return exportId;
+            }
+
+            var columns = new List<string>(set.Keys);
+            int inserted = _remote.InsertBatch(RemoteExportsTable, columns, new List<Dictionary<string, object?>> { set });
+            if (inserted <= 0)
+            {
+                return 0;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteExportsTable, "assembly_path", assemblyPath, 100);
+            if (rows != null)
+            {
+                foreach (JToken t in rows)
+                {
+                    if (string.Equals(t["export_type"]?.Value<string>(), exportType, StringComparison.OrdinalIgnoreCase))
+                    {
+                        long id = t["id"]?.Value<long>() ?? 0;
+                        if (id > 0)
+                        {
+                            exportId = Math.Max(exportId, id);
+                        }
+                    }
+                }
+            }
+
+            return exportId;
+        }
+
+        private Dictionary<string, string> LoadProductionStatusesRemote(long exportId)
+        {
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (_remote == null)
+            {
+                return map;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteItemsTable, "export_id", exportId.ToString(), 5000);
+            if (rows == null)
+            {
+                return map;
+            }
+
+            foreach (JToken token in rows)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                string part = o["part_name"]?.Value<string>() ?? "";
+                string cat = o["category_group"]?.Value<string>() ?? "";
+                string current = o["production_status"]?.Value<string>() ?? "";
+                if (!string.IsNullOrWhiteSpace(current))
+                {
+                    map[BuildItemKey(part, cat)] = BomProductionStatus.Coerce(cat, current);
+                }
+            }
+
+            return map;
+        }
+
+        private void AppendStatusLogIfNeededRemote(long exportId, string partName, string categoryGroup, string previousStatus, string nextStatus)
+        {
+            string prev = (previousStatus ?? "").Trim();
+            string next = (nextStatus ?? "").Trim();
+            if (string.IsNullOrEmpty(next) || string.Equals(prev, next, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (_remote == null)
+            {
+                return;
+            }
+
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            var columns = new List<string> { "export_id", "part_name", "category_group", "production_status", "changed_at" };
+            var row = new Dictionary<string, object?>
+            {
+                ["export_id"] = exportId,
+                ["part_name"] = partName ?? "",
+                ["category_group"] = categoryGroup ?? "",
+                ["production_status"] = next,
+                ["changed_at"] = now
+            };
+            _remote.InsertBatch(RemoteStatusLogTable, columns, new List<Dictionary<string, object?>> { row });
+        }
+
+        private static BomWorkflowItemRecord ReadRemoteItem(JObject o)
+        {
+            string categoryGroup = o["category_group"]?.Value<string>() ?? "";
+            string productionStatus = o["production_status"]?.Value<string>() ?? "";
+            return new BomWorkflowItemRecord
+            {
+                Id = o["id"]?.Value<long>() ?? 0,
+                ExportId = o["export_id"]?.Value<long>() ?? 0,
+                RowIndex = o["row_index"]?.Value<int>() ?? 0,
+                PartName = o["part_name"]?.Value<string>() ?? "",
+                Quantity = o["quantity"]?.Value<int>() ?? 1,
+                Dimension = o["dimension"]?.Value<string>() ?? "",
+                CategoryGroup = categoryGroup,
+                PaintStatus = o["paint_status"]?.Value<string>() ?? "",
+                PaintColor = o["paint_color"]?.Value<string>() ?? "",
+                ProductionStatus = BomProductionStatus.Coerce(categoryGroup, productionStatus),
+            };
+        }
+
+        private static BomWorkflowExportRecord ReadRemoteExport(JObject o)
+        {
+            return new BomWorkflowExportRecord
+            {
+                Id = o["id"]?.Value<long>() ?? 0,
+                AssemblyPath = o["assembly_path"]?.Value<string>() ?? "",
+                ExportType = o["export_type"]?.Value<string>() ?? "",
+                ExcelPath = o["excel_path"]?.Value<string>() ?? "",
+                AssemblyDisplayName = o["assembly_display_name"]?.Value<string>() ?? "",
+                ExportedAt = o["exported_at"]?.Value<string>() ?? ""
+            };
+        }
+
+        private BomWorkflowExportRecord? FindExportByPartNameRemote(string name)
+        {
+            if (_remote == null)
+            {
+                return null;
+            }
+
+            string prt = (name + ".sldprt").ToLowerInvariant();
+            string asm = (name + ".sldasm").ToLowerInvariant();
+            JArray? rows = _remote.SelectAll(RemoteExportsTable);
+            if (rows == null)
+            {
+                return null;
+            }
+
+            var matched = new List<BomWorkflowExportRecord>();
+            foreach (JToken token in rows)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                string? displayName = o["assembly_display_name"]?.Value<string>();
+                string? path = o["assembly_path"]?.Value<string>();
+                if (string.Equals(displayName, name, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals((path ?? "").ToLowerInvariant(), prt, StringComparison.Ordinal)
+                    || string.Equals((path ?? "").ToLowerInvariant(), asm, StringComparison.Ordinal))
+                {
+                    matched.Add(ReadRemoteExport(o));
+                }
+            }
+
+            return matched
+                .OrderByDescending(r => r.ExportedAt)
+                .FirstOrDefault();
+        }
+
+        private List<BomWorkflowItemRecord> QueryItemsByExportIdRemote(long exportId)
+        {
+            if (_remote == null)
+            {
+                return new List<BomWorkflowItemRecord>();
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteItemsTable, "export_id", exportId.ToString(), 5000);
+            if (rows == null)
+            {
+                return new List<BomWorkflowItemRecord>();
+            }
+
+            var items = new List<BomWorkflowItemRecord>();
+            foreach (JToken token in rows)
+            {
+                if (token is JObject o)
+                {
+                    items.Add(ReadRemoteItem(o));
+                }
+            }
+
+            items.Sort(CompareItemsByCategoryThenName);
+            return items;
+        }
+
+        private bool TryReadItemByIdRemote(long itemId, out BomWorkflowItemRecord? item)
+        {
+            item = null;
+            if (_remote == null)
+            {
+                return false;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteItemsTable, "id", itemId.ToString(), 1);
+            if (rows == null || rows.Count == 0 || rows[0] is not JObject o)
+            {
+                return false;
+            }
+
+            item = ReadRemoteItem(o);
+            return true;
+        }
+
+        private bool UpdateItemProductionStatusRemote(long itemId, string categoryGroup, string productionStatus)
+        {
+            string cat = (categoryGroup ?? "").Trim();
+            string status = BomProductionStatus.Coerce(cat, productionStatus);
+
+            if (!TryReadItemByIdRemote(itemId, out BomWorkflowItemRecord? current) || current == null)
+            {
+                return false;
+            }
+
+            if (string.Equals(current.ProductionStatus, status, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (_remote == null)
+            {
+                return false;
+            }
+
+            _remote.UpdateWhere(RemoteItemsTable, new Dictionary<string, object?> { ["production_status"] = status }, "id", itemId.ToString());
+            AppendStatusLogIfNeededRemote(current.ExportId, current.PartName, current.CategoryGroup, current.ProductionStatus, status);
+            return true;
+        }
+
+        private int MarkCategoryProductionStatusRemote(long exportId, string cat, string status)
+        {
+            if (_remote == null)
+            {
+                return 0;
+            }
+
+            JArray? rows = _remote.SelectWhere(RemoteItemsTable, "export_id", exportId.ToString(), 5000);
+            if (rows == null)
+            {
+                return 0;
+            }
+
+            var items = new List<(long Id, string PartName, string Category, string OldStatus)>();
+            foreach (JToken token in rows)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                string categoryGroup = o["category_group"]?.Value<string>() ?? "";
+                if (string.Equals(categoryGroup, cat, StringComparison.Ordinal))
+                {
+                    items.Add((o["id"]?.Value<long>() ?? 0, o["part_name"]?.Value<string>() ?? "", categoryGroup, o["production_status"]?.Value<string>() ?? ""));
+                }
+            }
+
+            int changed = 0;
+            foreach (var item in items)
+            {
+                if (item.Id <= 0 || string.Equals(item.OldStatus, status, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                _remote.UpdateWhere(RemoteItemsTable, new Dictionary<string, object?> { ["production_status"] = status }, "id", item.Id.ToString());
+                AppendStatusLogIfNeededRemote(exportId, item.PartName, item.Category, item.OldStatus, status);
+                changed++;
+            }
+
+            return changed;
         }
 
         private static BomWorkflowItemRecord ReadItem(SQLiteDataReader reader, bool hasLegacy)

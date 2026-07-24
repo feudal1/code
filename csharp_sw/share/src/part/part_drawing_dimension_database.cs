@@ -71,8 +71,9 @@ namespace tools
 
         private static ApiDbProxyClient? _remoteClient;
         private static readonly object _remoteClientLock = new object();
+        internal readonly bool _useRemote;
 
-        private static ApiDbProxyClient RemoteClient
+        internal static ApiDbProxyClient RemoteClient
         {
             get
             {
@@ -88,15 +89,8 @@ namespace tools
             }
         }
 
-        /// <summary>本地写入后异步、best-effort 推送到公网 MySQL（本地库始终为准，公网失败不影响本地）。</summary>
-        private static void PushUpsertToRemote(PartDrawingDimensionRecord record)
+        private static Dictionary<string, object?> BuildRemoteFields(PartDrawingDimensionRecord record)
         {
-            string filePath = (record.FilePath ?? "").Trim();
-            if (string.IsNullOrWhiteSpace(filePath))
-            {
-                return;
-            }
-
             var fields = new Dictionary<string, object?>
             {
                 ["part_name"] = record.PartName ?? "",
@@ -115,17 +109,31 @@ namespace tools
                 ["is_painted"] = record.IsPainted ? 1 : 0,
                 ["part_modification_time"] = record.PartModificationTime,
                 ["source"] = record.Source ?? "",
+                ["is_cut"] = record.IsCut ? 1 : 0,
+                ["updated_at"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
             };
             if (record.ThumbnailPng != null && record.ThumbnailPng.Length > 0)
             {
                 fields["thumbnail_png"] = ApiDbProxyClient.BytesToHex(record.ThumbnailPng);
             }
 
+            return fields;
+        }
+
+        /// <summary>本地写入后异步、best-effort 推送到公网 MySQL（本地库始终为准，公网失败不影响本地）。</summary>
+        private static void PushUpsertToRemote(PartDrawingDimensionRecord record)
+        {
+            string filePath = (record.FilePath ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                return;
+            }
+
             Task.Run(() =>
             {
                 try
                 {
-                    MergeAndPushRemote(filePath, fields, preserveThumbnailIfEmpty: true);
+                    MergeAndPushRemote(filePath, BuildRemoteFields(record), preserveThumbnailIfEmpty: true);
                 }
                 catch (Exception ex)
                 {
@@ -193,8 +201,94 @@ namespace tools
             client.InsertBatch(RemoteTableName, columns, new List<Dictionary<string, object?>> { setFields });
         }
 
+        private static void EnsureRemoteTable()
+        {
+            var client = RemoteClient;
+            client.ExecDdl($@"
+                CREATE TABLE IF NOT EXISTS {RemoteTableName} (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    file_path TEXT NOT NULL,
+                    part_name TEXT,
+                    part_path TEXT,
+                    drw_path TEXT,
+                    category TEXT,
+                    spec_dimension TEXT,
+                    unfolded_dimension TEXT,
+                    surface_area INT,
+                    thickness_mm DOUBLE,
+                    is_stainless INT,
+                    material_display TEXT,
+                    thumbnail_png LONGTEXT,
+                    source TEXT,
+                    created_at TEXT,
+                    updated_at TEXT,
+                    quantity INT,
+                    assembly_path TEXT,
+                    paint_color TEXT,
+                    is_painted INT,
+                    part_modification_time TEXT,
+                    is_cut INT NOT NULL DEFAULT 0
+                );");
+            client.ExecDdl($@"
+                CREATE INDEX IF NOT EXISTS idx_pdd_file_path ON {RemoteTableName}(file_path(255));");
+            client.ExecDdl($@"
+                CREATE INDEX IF NOT EXISTS idx_pdd_part_name ON {RemoteTableName}(part_name(255));");
+            client.ExecDdl($@"
+                CREATE INDEX IF NOT EXISTS idx_pdd_part_path ON {RemoteTableName}(part_path(255));");
+
+            try
+            {
+                var (_, columns) = client.TableInfo(RemoteTableName);
+                var existing = new HashSet<string>(columns.Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+                var required = new Dictionary<string, string>
+                {
+                    ["file_path"] = "TEXT NOT NULL",
+                    ["part_name"] = "TEXT",
+                    ["part_path"] = "TEXT",
+                    ["drw_path"] = "TEXT",
+                    ["category"] = "TEXT",
+                    ["spec_dimension"] = "TEXT",
+                    ["unfolded_dimension"] = "TEXT",
+                    ["surface_area"] = "INT",
+                    ["thickness_mm"] = "DOUBLE",
+                    ["is_stainless"] = "INT",
+                    ["material_display"] = "TEXT",
+                    ["thumbnail_png"] = "LONGTEXT",
+                    ["source"] = "TEXT",
+                    ["created_at"] = "TEXT",
+                    ["updated_at"] = "TEXT",
+                    ["quantity"] = "INT",
+                    ["assembly_path"] = "TEXT",
+                    ["paint_color"] = "TEXT",
+                    ["is_painted"] = "INT",
+                    ["part_modification_time"] = "TEXT",
+                    ["is_cut"] = "INT NOT NULL DEFAULT 0"
+                };
+                foreach (var kv in required)
+                {
+                    if (!existing.Contains(kv.Key))
+                    {
+                        client.ExecDdl($"ALTER TABLE {RemoteTableName} ADD COLUMN {kv.Key} {kv.Value};");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[part_drawing_dimensions] 远端表结构检查/扩展失败: {ex.Message}");
+            }
+        }
+
         public PartDrawingDimensionDatabase(string? dbPath = null)
         {
+            _useRemote = true;
+            if (_useRemote)
+            {
+                _dbPath = string.Empty;
+                _connectionString = string.Empty;
+                EnsureRemoteTable();
+                return;
+            }
+
             string path = dbPath ?? DefaultDbPath;
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -533,9 +627,74 @@ namespace tools
             EnsureSchema(connection);
         }
 
+        private long UpsertRemote(PartDrawingDimensionRecord record)
+        {
+            string filePath = (record.FilePath ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                return 0;
+            }
+
+            try
+            {
+                filePath = Path.GetFullPath(filePath);
+            }
+            catch
+            {
+                // 保留原路径
+            }
+
+            record.FilePath = filePath;
+
+            string? partPath = (record.PartPath ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                partPath = null;
+            }
+            else
+            {
+                try
+                {
+                    partPath = Path.GetFullPath(partPath);
+                }
+                catch
+                {
+                    // 保留原路径
+                }
+
+                record.PartPath = partPath;
+            }
+
+            var fields = BuildRemoteFields(record);
+            try
+            {
+                MergeAndPushRemote(filePath, fields, preserveThumbnailIfEmpty: true);
+                JArray? rows = RemoteClient.SelectWhere(RemoteTableName, "file_path", filePath, 1);
+                if (rows != null && rows.Count > 0 && rows[0] is JObject o)
+                {
+                    long id = o["id"]?.Value<long>() ?? 0;
+                    if (id > 0)
+                    {
+                        return id;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[part_drawing_dimensions] 远端 upsert 失败: {ex.Message}");
+            }
+
+            return 0;
+        }
+
         /// <summary>按 <see cref="PartDrawingDimensionRecord.FilePath"/> 去重：已存在则覆盖，否则插入。</summary>
         public long Upsert(PartDrawingDimensionRecord record)
         {
+            if (_useRemote)
+            {
+                return UpsertRemote(record);
+            }
+
             TryAutoBackupBeforeWrite();
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
@@ -868,6 +1027,218 @@ namespace tools
             };
         }
 
+        private static PartDrawingDimensionRecord ReadRemoteRow(JObject o, bool includeThumbnail)
+        {
+            string? thumbnailHex = o["thumbnail_png"]?.Value<string>();
+            byte[]? thumbnail = null;
+            if (includeThumbnail && !string.IsNullOrWhiteSpace(thumbnailHex))
+            {
+                try
+                {
+                    thumbnail = ApiDbProxyClient.HexToBytes(thumbnailHex);
+                }
+                catch
+                {
+                    thumbnail = null;
+                }
+            }
+
+            int? ParseInt(string key)
+            {
+                JToken? t = o[key];
+                if (t == null || t.Type == JTokenType.Null)
+                {
+                    return null;
+                }
+                return t.Value<int?>();
+            }
+
+            double? ParseDouble(string key)
+            {
+                JToken? t = o[key];
+                if (t == null || t.Type == JTokenType.Null)
+                {
+                    return null;
+                }
+                return t.Value<double?>();
+            }
+
+            string Str(string key) => o[key]?.Value<string>() ?? "";
+            bool IntFlag(string key) => ParseInt(key) == 1;
+            string? OptStr(string key)
+            {
+                string? v = o[key]?.Value<string>();
+                return string.IsNullOrWhiteSpace(v) ? null : v;
+            }
+
+            return new PartDrawingDimensionRecord
+            {
+                Id = o["id"]?.Value<long>() ?? 0,
+                PartName = Str("part_name"),
+                FilePath = Str("file_path"),
+                PartPath = OptStr("part_path"),
+                DrwPath = OptStr("drw_path"),
+                Category = Str("category"),
+                SpecDimension = Str("spec_dimension"),
+                UnfoldedDimension = Str("unfolded_dimension"),
+                SurfaceArea = ParseInt("surface_area"),
+                ThicknessMm = ParseDouble("thickness_mm"),
+                IsStainless = IntFlag("is_stainless"),
+                MaterialDisplay = Str("material_display"),
+                Source = Str("source"),
+                CreatedAt = Str("created_at"),
+                Quantity = ParseInt("quantity") ?? 1,
+                AssemblyPath = OptStr("assembly_path"),
+                IsCut = IntFlag("is_cut"),
+                HasThumbnail = !string.IsNullOrWhiteSpace(thumbnailHex) && thumbnailHex.Length > 1,
+                IsPainted = IntFlag("is_painted"),
+                PaintColor = Str("paint_color"),
+                PartModificationTime = OptStr("part_modification_time"),
+                ThumbnailPng = thumbnail
+            };
+        }
+
+        private List<PartDrawingDimensionRecord> QueryRecentRemote(int limit, string? search, bool includeThumbnail)
+        {
+            var rows = new List<PartDrawingDimensionRecord>();
+            JArray? all = RemoteClient.SelectAll(RemoteTableName);
+            if (all == null)
+            {
+                return rows;
+            }
+
+            string q = (search ?? "").Trim().ToLowerInvariant();
+            foreach (JToken token in all)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                PartDrawingDimensionRecord row = ReadRemoteRow(o, includeThumbnail);
+                if (!string.IsNullOrEmpty(q))
+                {
+                    bool partName = (row.PartName ?? "").ToLowerInvariant().Contains(q);
+                    bool filePath = (row.FilePath ?? "").ToLowerInvariant().Contains(q);
+                    bool category = (row.Category ?? "").ToLowerInvariant().Contains(q);
+                    bool spec = (row.SpecDimension ?? "").ToLowerInvariant().Contains(q);
+                    bool unfolded = (row.UnfoldedDimension ?? "").ToLowerInvariant().Contains(q);
+                    bool source = (row.Source ?? "").ToLowerInvariant().Contains(q);
+                    bool partPath = (row.PartPath ?? "").ToLowerInvariant().Contains(q);
+                    bool material = (row.MaterialDisplay ?? "").ToLowerInvariant().Contains(q);
+                    bool assembly = (row.AssemblyPath ?? "").ToLowerInvariant().Contains(q);
+                    bool paint = (row.PaintColor ?? "").ToLowerInvariant().Contains(q);
+                    if (!partName && !filePath && !category && !spec && !unfolded && !source && !partPath && !material && !assembly && !paint)
+                    {
+                        continue;
+                    }
+                }
+
+                rows.Add(row);
+            }
+
+            rows = rows
+                .OrderByDescending(r => r.CreatedAt)
+                .ThenByDescending(r => r.Id)
+                .Take(limit)
+                .ToList();
+            EnrichPaintFromVectorStore(rows);
+            return rows;
+        }
+
+        private static string? TryGetFilePathByIdRemote(long id)
+        {
+            JArray? rows = RemoteClient.SelectWhere(RemoteTableName, "id", id.ToString(), 1);
+            if (rows == null || rows.Count == 0 || rows[0] is not JObject o)
+            {
+                return null;
+            }
+
+            return o["file_path"]?.Value<string>()?.Trim();
+        }
+
+        private bool UpdateQuantityRemote(long id, int quantity)
+        {
+            string? filePath = TryGetFilePathByIdRemote(id);
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                return false;
+            }
+
+            try
+            {
+                MergeAndPushRemote(filePath, new Dictionary<string, object?>
+                {
+                    ["quantity"] = quantity,
+                    ["updated_at"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                }, preserveThumbnailIfEmpty: true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[part_drawing_dimensions] 远端更新 quantity 失败: {ex.Message}");
+                return false;
+            }
+        }
+
+        private bool UpdateIsCutRemote(long id, bool isCut)
+        {
+            string? filePath = TryGetFilePathByIdRemote(id);
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                return false;
+            }
+
+            try
+            {
+                MergeAndPushRemote(filePath, new Dictionary<string, object?>
+                {
+                    ["is_cut"] = isCut ? 1 : 0,
+                    ["updated_at"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                }, preserveThumbnailIfEmpty: true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[part_drawing_dimensions] 远端更新 is_cut 失败: {ex.Message}");
+                return false;
+            }
+        }
+
+        private bool HasThumbnailInLocalDbRemote(string normalized, string? partPath)
+        {
+            string? pPath = string.IsNullOrWhiteSpace(partPath) ? null : partPath.Trim();
+            JArray? rows = !string.IsNullOrWhiteSpace(pPath)
+                ? RemoteClient.SelectWhere(RemoteTableName, "part_path", pPath, 50)
+                : RemoteClient.SelectWhere(RemoteTableName, "part_name", normalized, 50);
+            if (rows == null)
+            {
+                return false;
+            }
+
+            foreach (JToken token in rows)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                string? name = o["part_name"]?.Value<string>()?.Trim();
+                string? path = o["part_path"]?.Value<string>()?.Trim() ?? o["file_path"]?.Value<string>()?.Trim();
+                if (string.Equals(name, normalized, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(path, pPath, StringComparison.Ordinal))
+                {
+                    string? hex = o["thumbnail_png"]?.Value<string>();
+                    if (!string.IsNullOrWhiteSpace(hex) && hex.Length > 1)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
         /// <summary>查询结果用喷漆件向量库（拓扑注册时同步写入）补全 is_painted。</summary>
         public static void EnrichPaintFromVectorStore(IList<PartDrawingDimensionRecord> rows)
         {
@@ -939,6 +1310,12 @@ namespace tools
         public List<PartDrawingDimensionRecord> QueryRecent(int limit = 500, string? search = null)
         {
             int safeLimit = Math.Max(1, Math.Min(limit, 5000));
+
+            if (_useRemote)
+            {
+                return QueryRecentRemote(safeLimit, search, includeThumbnail: false);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             EnsureSchema(connection);
@@ -1012,8 +1389,14 @@ namespace tools
                 return false;
             }
 
-            TryAutoBackupBeforeWrite();
             int safeQty = quantity < 1 ? 1 : quantity;
+
+            if (_useRemote)
+            {
+                return UpdateQuantityRemote(id, safeQty);
+            }
+
+            TryAutoBackupBeforeWrite();
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             string? filePath = TryGetFilePathById(connection, id);
@@ -1036,6 +1419,11 @@ namespace tools
             if (id <= 0)
             {
                 return false;
+            }
+
+            if (_useRemote)
+            {
+                return UpdateIsCutRemote(id, isCut);
             }
 
             TryAutoBackupBeforeWrite();
@@ -1150,6 +1538,11 @@ namespace tools
                 Debug.WriteLine($"HasThumbnailByPartName: 统一库查询失败 {ex.Message}");
             }
 
+            if (_useRemote)
+            {
+                return HasThumbnailInLocalDbRemote(normalized, partPath);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             EnsureSchema(connection);
@@ -1180,6 +1573,11 @@ namespace tools
                 return false;
             }
 
+            if (_useRemote)
+            {
+                return HasThumbnailInLocalDbRemote(normalized, partPath);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             EnsureSchema(connection);
@@ -1203,6 +1601,11 @@ namespace tools
             if (string.IsNullOrWhiteSpace(normalizedPath) || string.IsNullOrWhiteSpace(canonical))
             {
                 return 0;
+            }
+
+            if (_useRemote)
+            {
+                return FixMisalignedPartNameFromPathRemote(normalizedPath, canonical);
             }
 
             TryAutoBackupBeforeWrite();
@@ -1234,6 +1637,11 @@ namespace tools
                 return 0;
             }
 
+            if (_useRemote)
+            {
+                return PropagateThumbnailToMissingRowsByPartNameRemote(normalized, partPath, png);
+            }
+
             TryAutoBackupBeforeWrite();
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
@@ -1248,6 +1656,231 @@ namespace tools
             return cmd.ExecuteNonQuery();
         }
 
+        private int FixMisalignedPartNameFromPathRemote(string normalizedPath, string canonical)
+        {
+            JArray? byFile = RemoteClient.SelectWhere(RemoteTableName, "file_path", normalizedPath, 50);
+            JArray? byPart = RemoteClient.SelectWhere(RemoteTableName, "part_path", normalizedPath, 50);
+            var ids = new HashSet<long>();
+            foreach (JArray? arr in new[] { byFile, byPart })
+            {
+                if (arr == null)
+                {
+                    continue;
+                }
+
+                foreach (JToken token in arr)
+                {
+                    if (token is not JObject o)
+                    {
+                        continue;
+                    }
+
+                    long id = o["id"]?.Value<long>() ?? 0;
+                    if (id <= 0)
+                    {
+                        continue;
+                    }
+
+                    string? existing = o["part_name"]?.Value<string>() ?? "";
+                    if (string.Equals(existing.Trim(), canonical.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    ids.Add(id);
+                }
+            }
+
+            int changed = 0;
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            foreach (long id in ids)
+            {
+                try
+                {
+                    RemoteClient.UpdateWhere(RemoteTableName, new Dictionary<string, object?> { ["part_name"] = canonical, ["updated_at"] = now }, "id", id.ToString());
+                    changed++;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[part_drawing_dimensions] 远端修正 part_name 失败: {ex.Message}");
+                }
+            }
+
+            return changed;
+        }
+
+        private int PropagateThumbnailToMissingRowsByPartNameRemote(string normalized, string? partPath, byte[] png)
+        {
+            JArray? rows = RemoteClient.SelectWhere(RemoteTableName, "part_name", normalized, 100);
+            if (rows == null || rows.Count == 0)
+            {
+                return 0;
+            }
+
+            string? pPath = string.IsNullOrWhiteSpace(partPath) ? null : partPath.Trim();
+            string hex = ApiDbProxyClient.BytesToHex(png);
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            int changed = 0;
+            foreach (JToken token in rows)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                long id = o["id"]?.Value<long>() ?? 0;
+                if (id <= 0)
+                {
+                    continue;
+                }
+
+                string? name = o["part_name"]?.Value<string>()?.Trim();
+                string? path = o["part_path"]?.Value<string>()?.Trim() ?? o["file_path"]?.Value<string>()?.Trim();
+                string? existingHex = o["thumbnail_png"]?.Value<string>();
+                if (!string.Equals(name, normalized, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(path, pPath, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(existingHex) && existingHex.Length > 1)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    RemoteClient.UpdateWhere(RemoteTableName, new Dictionary<string, object?> { ["thumbnail_png"] = hex, ["updated_at"] = now }, "id", id.ToString());
+                    changed++;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[part_drawing_dimensions] 远端传播缩略图失败: {ex.Message}");
+                }
+            }
+
+            return changed;
+        }
+
+        private bool TryWriteMissingThumbnailRemote(
+            string normalizedPartPath,
+            string normalizedPartName,
+            string category,
+            byte[] thumbnailPng,
+            string? assemblyPath,
+            string source,
+            bool syncToUnifiedStore)
+        {
+            if (HasThumbnailByPartName(normalizedPartName, normalizedPartPath))
+            {
+                FixMisalignedPartNameFromPathRemote(normalizedPartPath, normalizedPartName);
+                return false;
+            }
+
+            string? pPath = string.IsNullOrWhiteSpace(normalizedPartPath) ? null : normalizedPartPath;
+            JArray? byName = RemoteClient.SelectWhere(RemoteTableName, "part_name", normalizedPartName, 50);
+            JArray? byPath = string.IsNullOrWhiteSpace(pPath)
+                ? null
+                : RemoteClient.SelectWhere(RemoteTableName, "part_path", pPath, 50);
+            JObject? existing = null;
+            foreach (JArray? arr in new[] { byName, byPath })
+            {
+                if (arr == null)
+                {
+                    continue;
+                }
+
+                foreach (JToken token in arr)
+                {
+                    if (token is not JObject o)
+                    {
+                        continue;
+                    }
+
+                    string? name = o["part_name"]?.Value<string>()?.Trim();
+                    string? path = o["part_path"]?.Value<string>()?.Trim() ?? o["file_path"]?.Value<string>()?.Trim();
+                    if (string.Equals(name, normalizedPartName, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(path, pPath, StringComparison.Ordinal))
+                    {
+                        existing = o;
+                        break;
+                    }
+                }
+
+                if (existing != null)
+                {
+                    break;
+                }
+            }
+
+            string hex = ApiDbProxyClient.BytesToHex(thumbnailPng);
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            if (existing != null)
+            {
+                long id = existing["id"]?.Value<long>() ?? 0;
+                string? existingHex = existing["thumbnail_png"]?.Value<string>();
+                if (id > 0 && (string.IsNullOrWhiteSpace(existingHex) || existingHex.Length <= 1))
+                {
+                    try
+                    {
+                        RemoteClient.UpdateWhere(RemoteTableName, new Dictionary<string, object?>
+                        {
+                            ["thumbnail_png"] = hex,
+                            ["part_name"] = normalizedPartName,
+                            ["updated_at"] = now
+                        }, "id", id.ToString());
+                        if (syncToUnifiedStore)
+                        {
+                            TrySyncThumbnailToUnifiedStore(normalizedPartName, normalizedPartPath, thumbnailPng, source);
+                        }
+
+                        return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"[part_drawing_dimensions] 远端更新缺失缩略图失败: {ex.Message}");
+                        return false;
+                    }
+                }
+            }
+
+            string insertFilePath = string.IsNullOrWhiteSpace(normalizedPartPath)
+                ? normalizedPartName
+                : normalizedPartPath;
+            try
+            {
+                var fields = new Dictionary<string, object?>
+                {
+                    ["part_name"] = normalizedPartName,
+                    ["part_path"] = pPath,
+                    ["file_path"] = insertFilePath,
+                    ["category"] = category ?? "",
+                    ["thumbnail_png"] = hex,
+                    ["quantity"] = 1,
+                    ["source"] = source ?? "",
+                    ["created_at"] = now,
+                    ["updated_at"] = now
+                };
+                if (!string.IsNullOrWhiteSpace(assemblyPath))
+                {
+                    fields["assembly_path"] = assemblyPath.Trim();
+                }
+
+                RemoteClient.InsertBatch(RemoteTableName, fields.Keys.ToList(), new List<Dictionary<string, object?>> { fields });
+                if (syncToUnifiedStore)
+                {
+                    TrySyncThumbnailToUnifiedStore(normalizedPartName, normalizedPartPath, thumbnailPng, source);
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[part_drawing_dimensions] 远端插入缺失缩略图失败: {ex.Message}");
+                return false;
+            }
+        }
+
         /// <summary>
         /// 仅在尚无缩略图时写入：按零件名匹配已有行并只更新 <c>thumbnail_png</c>；无行则插入最小记录。
         /// </summary>
@@ -1257,7 +1890,8 @@ namespace tools
             string category,
             byte[] thumbnailPng,
             string? assemblyPath,
-            string source)
+            string source,
+            bool syncToUnifiedStore = true)
         {
             if (thumbnailPng == null || thumbnailPng.Length == 0)
             {
@@ -1275,6 +1909,11 @@ namespace tools
             {
                 FixMisalignedPartNameFromPath(normalizedPartPath, normalizedPartName);
                 return false;
+            }
+
+            if (_useRemote)
+            {
+                return TryWriteMissingThumbnailRemote(normalizedPartPath, normalizedPartName, category, thumbnailPng, assemblyPath, source, syncToUnifiedStore);
             }
 
             TryAutoBackupBeforeWrite();
@@ -1312,7 +1951,7 @@ namespace tools
                 updateCmd.Parameters.AddWithValue("@part_name", normalizedPartName);
                 updateCmd.Parameters.AddWithValue("@id", existingId);
                 bool updateOk = updateCmd.ExecuteNonQuery() > 0;
-                if (updateOk)
+                if (updateOk && syncToUnifiedStore)
                 {
                     TrySyncThumbnailToUnifiedStore(normalizedPartName, normalizedPartPath, thumbnailPng, source);
                 }
@@ -1373,7 +2012,7 @@ namespace tools
             }
 
             bool insertOk = insertCmd.ExecuteNonQuery() > 0;
-            if (insertOk)
+            if (insertOk && syncToUnifiedStore)
             {
                 TrySyncThumbnailToUnifiedStore(normalizedPartName, normalizedPartPath, thumbnailPng, source);
             }
@@ -1391,6 +2030,93 @@ namespace tools
             {
                 Debug.WriteLine($"TrySyncThumbnailToUnifiedStore: {ex.Message}");
             }
+        }
+
+        private byte[]? TryGetThumbnailPngByIdRemote(long id)
+        {
+            if (id <= 0)
+            {
+                return null;
+            }
+
+            JArray? rows = RemoteClient.SelectWhere(RemoteTableName, "id", id.ToString(), 1);
+            if (rows == null || rows.Count == 0 || rows[0] is not JObject o)
+            {
+                return null;
+            }
+
+            string? hex = o["thumbnail_png"]?.Value<string>();
+            if (string.IsNullOrWhiteSpace(hex) || hex.Length <= 1)
+            {
+                return null;
+            }
+
+            try
+            {
+                byte[] bytes = ApiDbProxyClient.HexToBytes(hex);
+                return bytes.Length > 0 ? bytes : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private Dictionary<long, byte[]> QueryThumbnailsByIdsRemote(IEnumerable<long> ids)
+        {
+            var result = new Dictionary<long, byte[]>();
+            if (ids == null)
+            {
+                return result;
+            }
+
+            List<long> validIds = ids.Where(id => id > 0).Distinct().ToList();
+            if (validIds.Count == 0)
+            {
+                return result;
+            }
+
+            JArray? all = RemoteClient.SelectAll(RemoteTableName);
+            if (all == null)
+            {
+                return result;
+            }
+
+            var idSet = new HashSet<long>(validIds);
+            foreach (JToken token in all)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                long rowId = o["id"]?.Value<long>() ?? 0;
+                if (!idSet.Contains(rowId))
+                {
+                    continue;
+                }
+
+                string? hex = o["thumbnail_png"]?.Value<string>();
+                if (string.IsNullOrWhiteSpace(hex) || hex.Length <= 1)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    byte[] bytes = ApiDbProxyClient.HexToBytes(hex);
+                    if (bytes.Length > 0)
+                    {
+                        result[rowId] = bytes;
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+
+            return result;
         }
 
         /// <summary>兼容旧调用：从路径取文件名作为零件名再查。</summary>
@@ -1422,54 +2148,7 @@ namespace tools
                 Debug.WriteLine($"TryGetLatestThumbnailByPartName: 统一库查询失败 {ex.Message}");
             }
 
-            // 回退到本地库
-            using var connection = new SQLiteConnection(_connectionString);
-            connection.Open();
-            EnsureSchema(connection);
-            using var cmd = new SQLiteCommand($@"
-                SELECT thumbnail_png
-                FROM part_drawing_dimensions
-                WHERE {ThumbnailLookupMatchSql}
-                  AND thumbnail_png IS NOT NULL
-                  AND length(thumbnail_png) > 0
-                ORDER BY created_at DESC, id DESC
-                LIMIT 1", connection);
-            BindThumbnailLookupParameters(cmd, normalized, partPath);
-            object? value = cmd.ExecuteScalar();
-            if (value == null || value == DBNull.Value)
-            {
-                return null;
-            }
-
-            byte[] bytes = (byte[])value;
-            if (bytes.Length <= 0)
-            {
-                return null;
-            }
-
-            // 同步到统一库
-            try
-            {
-                long? syncFileSize = null;
-                if (!string.IsNullOrWhiteSpace(partPath) && File.Exists(partPath))
-                {
-                    try
-                    {
-                        syncFileSize = new FileInfo(partPath).Length;
-                    }
-                    catch
-                    {
-                        // ignore
-                    }
-                }
-                PartThumbnailStore.Shared.UpsertThumbnail(normalized, partPath, bytes, "part_drawing_dimensions", syncFileSize);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"TryGetLatestThumbnailByPartName: 同步统一库失败 {ex.Message}");
-            }
-
-            return bytes;
+            return null;
         }
 
         /// <summary>
@@ -1497,6 +2176,11 @@ namespace tools
             if (id <= 0)
             {
                 return null;
+            }
+
+            if (_useRemote)
+            {
+                return TryGetThumbnailPngByIdRemote(id);
             }
 
             using var connection = new SQLiteConnection(_connectionString);
@@ -1532,6 +2216,11 @@ namespace tools
             if (validIds.Count == 0)
             {
                 return result;
+            }
+
+            if (_useRemote)
+            {
+                return QueryThumbnailsByIdsRemote(validIds);
             }
 
             using var connection = new SQLiteConnection(_connectionString);
@@ -1577,6 +2266,12 @@ namespace tools
         public List<PartDrawingDimensionRecord> QueryRecentWithThumbnails(int limit = 500, string? search = null)
         {
             int safeLimit = Math.Max(1, Math.Min(limit, 5000));
+
+            if (_useRemote)
+            {
+                return QueryRecentRemote(safeLimit, search, includeThumbnail: true);
+            }
+
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             EnsureSchema(connection);
@@ -2005,6 +2700,11 @@ namespace tools
                 var fileInfo = new FileInfo(normalizedPath);
                 string currentModTime = fileInfo.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss");
 
+                if (Db._useRemote)
+                {
+                    return IsPartModifiedSinceLastNewDrwRemote(normalizedPath, assemblyPath, currentModTime);
+                }
+
                 using var connection = new SQLiteConnection(DbConnectionString);
                 connection.Open();
                 PartDrawingDimensionDatabase.EnsureSchema(connection);
@@ -2048,6 +2748,71 @@ namespace tools
         /// 获取零件的工程图路径（考虑装配体上下文）。
         /// 装配体上下文时，工程图应生成在装配体文件夹而非零件文件夹。
         /// </summary>
+        private static bool IsPartModifiedSinceLastNewDrwRemote(string normalizedPath, string? assemblyPath, string currentModTime)
+        {
+            JArray? rows = PartDrawingDimensionDatabase.RemoteClient.SelectWhere(PartDrawingDimensionDatabase.RemoteTableName, "part_path", normalizedPath, 100);
+            if (rows == null || rows.Count == 0)
+            {
+                return true;
+            }
+
+            string? normalizedAssemblyPath = null;
+            if (!string.IsNullOrWhiteSpace(assemblyPath))
+            {
+                try
+                {
+                    normalizedAssemblyPath = Path.GetFullPath(assemblyPath);
+                }
+                catch
+                {
+                    normalizedAssemblyPath = assemblyPath;
+                }
+            }
+
+            var candidates = new List<(long Id, string ModTime)>();
+            foreach (JToken token in rows)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                string? rowPartPath = o["part_path"]?.Value<string>();
+                if (!string.Equals(rowPartPath, normalizedPath, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(normalizedAssemblyPath))
+                {
+                    string? rowAssembly = o["assembly_path"]?.Value<string>();
+                    if (!string.Equals(rowAssembly, normalizedAssemblyPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                }
+
+                string? mod = o["part_modification_time"]?.Value<string>();
+                if (string.IsNullOrWhiteSpace(mod))
+                {
+                    continue;
+                }
+
+                candidates.Add((o["id"]?.Value<long>() ?? 0, mod));
+            }
+
+            string? lastModTime = candidates
+                .OrderByDescending(c => c.Id)
+                .Select(c => c.ModTime)
+                .FirstOrDefault();
+            if (string.IsNullOrEmpty(lastModTime))
+            {
+                return true;
+            }
+
+            return !string.Equals(currentModTime, lastModTime, StringComparison.Ordinal);
+        }
+
         public static string? ResolveDrawingPathWithContext(
             string partPath,
             string? assemblyPath = null)
@@ -2115,7 +2880,7 @@ namespace tools
 
             if (assemblyModel != null)
             {
-                mergedParts.AddRange(asm2bom.CollectAllPartThumbnailCandidatesFromAssembly(assemblyModel));
+                mergedParts.AddRange(asm2bom.CollectAllPartThumbnailCandidatesFromAssembly(assemblyModel, swApp));
             }
 
             if (mergedParts.Count == 0)
@@ -2124,6 +2889,7 @@ namespace tools
             }
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var unifiedSyncBatch = new List<(string PartName, string? PartPath, byte[] PngBytes, string? Source, long? FileSize)>();
             int generated = 0;
             int propagated = 0;
             int alreadyHad = 0;
@@ -2188,7 +2954,7 @@ namespace tools
                             byte[]? unifiedThumb = PartThumbnailStore.Shared.TryGetThumbnail(partName, fullPath);
                             if (unifiedThumb != null && unifiedThumb.Length > 0)
                             {
-                                Db.TryWriteMissingThumbnail(fullPath, partName, part.Category ?? "", unifiedThumb, assemblyPath, "unified_thumbnail_store");
+                                Db.TryWriteMissingThumbnail(fullPath, partName, part.Category ?? "", unifiedThumb, assemblyPath, "unified_thumbnail_store", syncToUnifiedStore: false);
                             }
                         }
                         catch (Exception ex)
@@ -2223,9 +2989,11 @@ namespace tools
                             part.Category ?? "",
                             pngBytes,
                             assemblyPath,
-                            "refresh_model"))
+                            "refresh_model",
+                            syncToUnifiedStore: false))
                     {
                         generated++;
+                        unifiedSyncBatch.Add((partName, fullPath, pngBytes, "refresh_model", null));
                         Db.FixMisalignedPartNameFromPath(fullPath, partName);
                         int filled = Db.PropagateThumbnailToMissingRowsByPartName(partName, fullPath);
                         if (filled > 0)
@@ -2246,6 +3014,21 @@ namespace tools
                     failed++;
                     Debug.WriteLine($"EnsureMissingThumbnails: {fullPath}: {ex.Message}");
                     Console.WriteLine($"[part_drawing_dimensions] 刷新模型：缩略图异常 {fullPath}: {ex.Message}");
+                }
+            }
+
+            if (unifiedSyncBatch.Count > 0)
+            {
+                try
+                {
+                    PartThumbnailStore.Shared.UpsertThumbnails(unifiedSyncBatch);
+                    Console.WriteLine(
+                        $"[part_drawing_dimensions] 刷新模型：批量同步 {unifiedSyncBatch.Count} 条缩略图到统一库");
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"EnsureMissingThumbnails: 批量同步统一库失败 {ex.Message}");
+                    Console.WriteLine($"[part_drawing_dimensions] 刷新模型：批量同步统一库失败 {ex.Message}");
                 }
             }
 
