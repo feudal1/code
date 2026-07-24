@@ -29,6 +29,7 @@ namespace tools
         private readonly string _authToken;
         private readonly HttpClient _httpClient;
         private readonly CookieContainer _cookieContainer;
+        private bool _challengeCookieSet;
 
         public ApiDbProxyClient(string? baseUrl = null, string? authToken = null)
         {
@@ -38,6 +39,11 @@ namespace tools
             _authToken = authToken
                 ?? Environment.GetEnvironmentVariable("SW_API_AUTH_TOKEN")?.Trim()
                 ?? DefaultAuthToken;
+
+            // net48 下默认 TLS 协议可能不包含 TLS1.2，显式指定以避免 HTTPS 请求失败
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            ServicePointManager.Expect100Continue = false;
+            ServicePointManager.DefaultConnectionLimit = Math.Max(ServicePointManager.DefaultConnectionLimit, 20);
 
             _cookieContainer = new CookieContainer();
             var handler = new HttpClientHandler { CookieContainer = _cookieContainer };
@@ -205,6 +211,7 @@ namespace tools
 
         private async Task<JObject> PostAsync(Dictionary<string, object?> body)
         {
+            await EnsureChallengeCookieAsync().ConfigureAwait(false);
             var json = JsonConvert.SerializeObject(body);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
             var response = await _httpClient.PostAsync(_baseUrl, content).ConfigureAwait(false);
@@ -213,7 +220,7 @@ namespace tools
             if (IsChallengeResponse(text))
             {
                 var cookieValue = SolveChallenge(text);
-                _cookieContainer.SetCookies(new Uri(_baseUrl), $"__test={cookieValue}");
+                _cookieContainer.SetCookies(new Uri(_baseUrl), $"__test={cookieValue}; path=/");
 
                 using var retryContent = new StringContent(json, Encoding.UTF8, "application/json");
                 response = await _httpClient.PostAsync(_baseUrl, retryContent).ConfigureAwait(false);
@@ -232,6 +239,31 @@ namespace tools
             }
 
             return result;
+        }
+
+        private async Task EnsureChallengeCookieAsync()
+        {
+            if (_challengeCookieSet)
+            {
+                return;
+            }
+
+            try
+            {
+                using var response = await _httpClient.GetAsync(_baseUrl).ConfigureAwait(false);
+                var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                if (IsChallengeResponse(text))
+                {
+                    var cookieValue = SolveChallenge(text);
+                    _cookieContainer.SetCookies(new Uri(_baseUrl), $"__test={cookieValue}; path=/");
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[ApiDbProxyClient] challenge warm-up failed: {ex.Message}");
+            }
+
+            _challengeCookieSet = true;
         }
 
         private static bool IsChallengeResponse(string text)

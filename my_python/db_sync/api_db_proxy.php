@@ -38,6 +38,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit(0);
 }
 
+// 允许 GET 作为健康检查/预检（例如 JS 挑战、客户端 warm-up）
+if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    $token = $_SERVER['HTTP_X_AUTH_TOKEN'] ?? '';
+    if ($token !== AUTH_TOKEN) {
+        error_response(403, '认证失败');
+    }
+    json_response(['ok' => true, 'method' => 'GET']);
+}
+
 // 仅接受 POST
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     error_response(405, '仅接受 POST 请求');

@@ -110,6 +110,14 @@ namespace tools
                     return;
                 }
 
+                // 检查展开尺寸是否超过对应板厚的现货板材规格
+                string? plateSizeError = CheckSheetMetalPlateSize(partdoc);
+                if (!string.IsNullOrWhiteSpace(plateSizeError))
+                {
+                    LastCheckErrorForStatus = plateSizeError;
+                    BridgeAutomationContext.NotifyUser(swApp, $"展开尺寸检查：{plateSizeError}");
+                }
+
                 string drwpath;
                 try
                 {
@@ -1203,6 +1211,101 @@ namespace tools
         }
 
         static readonly string[] MirrorPartPrefixes = { "镜像", "镜向" };
+
+        /// <summary>
+        /// 现货板材规格：厚 x 宽 x 长（单位 mm）。
+        /// </summary>
+        static readonly (double Thickness, double Width, double Length)[] StandardPlateSizes = new (double Thickness, double Width, double Length)[]
+        {
+            (1.2, 1500.0, 2500.0),
+            (1.4, 1250.0, 2500.0),
+            (1.8, 1250.0, 3000.0),
+            (2.75, 1250.0, 3000.0),
+            (3.75, 1250.0, 3000.0),
+            (5.0, 1530.0, 3000.0),
+        };
+
+        const double PlateThicknessTolerance = 0.05;
+
+        /// <summary>
+        /// 检查钣金件切割清单的展开边界框是否超过对应板厚的现货板材规格。
+        /// 返回 null 表示无问题；否则返回可直接写入出图状态 CheckError 的说明文本。
+        /// </summary>
+        static string? CheckSheetMetalPlateSize(ModelDoc2 partdoc)
+        {
+            if (partdoc == null || partdoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return null;
+            }
+
+            Feature? feat = (Feature?)partdoc.FirstFeature();
+            while (feat != null)
+            {
+                if (string.Equals(feat.GetTypeName2(), "SolidBodyFolder", StringComparison.OrdinalIgnoreCase))
+                {
+                    BodyFolder? bodyFolder = feat.GetSpecificFeature2() as BodyFolder;
+                    CutListProperties.PrepareCutListFolder(bodyFolder);
+
+                    var errors = new List<string>();
+                    Feature? sub = (Feature?)feat.GetFirstSubFeature();
+                    while (sub != null)
+                    {
+                        if (CutListProperties.TryReadItemMeasurements(sub.CustomPropertyManager, out CutListItemMeasurements meas)
+                            && meas.IsSheetMetal
+                            && meas.BoundingBoxLength > 0
+                            && meas.BoundingBoxWidth > 0)
+                        {
+                            string? err = CheckSinglePlateSize(sub.Name, meas);
+                            if (!string.IsNullOrWhiteSpace(err))
+                            {
+                                errors.Add(err);
+                            }
+                        }
+
+                        sub = (Feature?)sub.GetNextSubFeature();
+                    }
+
+                    return errors.Count > 0 ? string.Join("；", errors) : null;
+                }
+
+                feat = (Feature?)feat.GetNextFeature();
+            }
+
+            return null;
+        }
+
+        static string? CheckSinglePlateSize(string? cutListName, CutListItemMeasurements meas)
+        {
+            double t = meas.SheetMetalThickness;
+            double len = meas.BoundingBoxLength;
+            double wid = meas.BoundingBoxWidth;
+            (double Thickness, double Width, double Length) stock = default;
+            bool found = false;
+            foreach (var s in StandardPlateSizes)
+            {
+                if (Math.Abs(t - s.Thickness) <= PlateThicknessTolerance)
+                {
+                    stock = s;
+                    found = true;
+                    break;
+                }
+            }
+
+            if (!found)
+            {
+                return null;
+            }
+
+            bool fits = (len <= stock.Width && wid <= stock.Length)
+                     || (len <= stock.Length && wid <= stock.Width);
+            if (fits)
+            {
+                return null;
+            }
+
+            string name = string.IsNullOrWhiteSpace(cutListName) ? "钣金展开" : cutListName.Trim();
+            return $"{name} 展开尺寸 {len:F1}x{wid:F1} 超过 {t:F2}mm 板材 {stock.Width:F0}x{stock.Length:F0}";
+        }
 
         /// <summary>
         /// 检查零件所在目录是否存在以“镜像”或“镜向”开头、

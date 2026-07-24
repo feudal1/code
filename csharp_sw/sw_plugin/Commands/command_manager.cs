@@ -95,7 +95,7 @@ namespace SolidWorksAddinStudy
                         displayText,
                         -1,
                         cmdAttr.Tooltip,
-                        cmdAttr.Name,
+                        displayText,
                         0,
                         $"FunctionProxy({cmdAttr.Id})",
                         $"EnableFunction({cmdAttr.Id})",

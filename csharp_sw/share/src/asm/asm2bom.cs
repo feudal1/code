@@ -4457,7 +4457,7 @@ namespace tools
                             : null);
                     if (!taskPaneCollectionMode && embedThumbnailsInExcel)
                     {
-                        Console.WriteLine("=== BOM：缺失缩略图用 SaveBMP/预览图补库，再从库嵌入 Excel ===");
+                        Console.WriteLine("=== BOM：缺失缩略图用 JPG 缩略图补库，再从库嵌入 Excel ===");
                     }
                     Console.WriteLine(embedThumbnailsInExcel
                         ? "=== BOM：开始写入 Excel（第一列零件名、第二列缩略图：优先库 BLOB，其次 data 目录 PNG；无图则留空）==="
@@ -7860,7 +7860,7 @@ namespace tools
                         : null);
                 if (!taskPaneCollectionMode && embedThumbnailsInExcel)
                 {
-                    Console.WriteLine("=== 层级 BOM：缺失缩略图用 SaveBMP/预览图补库，再从库嵌入 Excel ===");
+                    Console.WriteLine("=== 层级 BOM：缺失缩略图用 JPG 缩略图补库，再从库嵌入 Excel ===");
                     EnsureBomThumbnailsInDatabase(swApp, bomPartsForExport.Values, fullPath);
                 }
 
@@ -8313,7 +8313,7 @@ namespace tools
                         : null);
                 if (!taskPaneCollectionMode && embedThumbnailsInExcel)
                 {
-                    Console.WriteLine("=== 零件 BOM：缺失缩略图用 SaveBMP/预览图补库，再从库嵌入 Excel ===");
+                    Console.WriteLine("=== 零件 BOM：缺失缩略图用 JPG 缩略图补库，再从库嵌入 Excel ===");
                     EnsureBomThumbnailsInDatabase(swApp, bomPartsForExport.Values, fullPath);
                 }
 
@@ -11183,6 +11183,7 @@ namespace tools
                 using (MemoryStream ms = new MemoryStream())
                 {
                     img.Save(ms, ImageFormat.Png);
+                    Console.WriteLine($"[BOM缩略图] 来源 GetJPGThumbnail: {fileName}");
                     return ms.ToArray();
                 }
             }
@@ -11930,7 +11931,7 @@ namespace tools
             return null;
         }
 
-        /// <summary>优先使用 Windows 缩略图（GetJPGThumbnail），失败再 SaveBMP / 文档预览图；供 new_drw 与 BOM 导出补齐缩略图。</summary>
+        /// <summary>使用 Windows 缩略图（GetJPGThumbnail）导出 PNG 字节；不再调用 SaveBMP / 预览图提取。</summary>
         public static bool TryExportPartThumbnailPngBytes(
             SldWorks swApp,
             string documentPath,
@@ -12033,17 +12034,8 @@ namespace tools
             string documentPath,
             string pngOutPath)
         {
-            if (TryExportBomThumbnailViaJpgThumbnail(documentPath, pngOutPath))
-            {
-                return true;
-            }
-
-            if (TryExportBomThumbnailViaSaveBmp(swApp, info, documentPath, pngOutPath))
-            {
-                return true;
-            }
-
-            return TryExportBomThumbnailViaPreviewBitmapFile(swApp, info, documentPath, pngOutPath);
+            // 零件 BOM 缩略图直接通过 Windows 缩略图接口获取，不再调用 SaveBMP / 预览图提取。
+            return TryExportBomThumbnailViaJpgThumbnail(documentPath, pngOutPath);
         }
 
         /// <summary>使用 Windows 缩略图接口获取 JPG 预览，再转存为 PNG（不打开 SolidWorks）。</summary>
@@ -12062,7 +12054,7 @@ namespace tools
             string jpgPath = string.Empty;
             try
             {
-                jpgPath = ThumbnailHelper.GetInstance().GetJPGThumbnail(documentPath, 200, 200);
+                jpgPath = ThumbnailHelper.GetInstance().GetJPGThumbnail(documentPath);
                 if (string.IsNullOrWhiteSpace(jpgPath) || !File.Exists(jpgPath))
                 {
                     return false;
@@ -14100,9 +14092,9 @@ namespace tools
         }
 
         /// <summary>
-        /// BOM 导出前确保所有 BOM 单位都有缩略图存于统一缩略图库（<see cref="PartThumbnailStore"/>）。
-        /// 对每个零件/装配体先查库，若无图则调用 SaveBMP / GetPreviewBitmapFile 生成并入库。
-        /// 仅处理模型路径有效且存在于磁盘的项；跳过已存在缩略图的项（去重）。
+        /// BOM 导出前，为每个 BOM 单位重新生成缩略图 PNG 到本地 data 缩略图目录（不使用已有缓存文件）。
+        /// 仅通过 Windows 缩略图接口（ThumbnailHelper.GetJPGThumbnail）生成；不再调用 SaveBMP / 预览图提取，也不再访问远程 PartThumbnailStore。
+        /// 仅处理模型路径有效且存在于磁盘的项；同一路径在本次导出内只处理一次（去重）。
         /// </summary>
         /// <returns>新生成的缩略图数量。</returns>
         private static int EnsureBomThumbnailsInDatabase(
@@ -14110,22 +14102,36 @@ namespace tools
             IEnumerable<BomPartExportInfo> bomParts,
             string? assemblyPath)
         {
-            if (swApp == null || bomParts == null)
+            if (swApp == null || bomParts == null || string.IsNullOrWhiteSpace(assemblyPath))
             {
                 return 0;
             }
 
             int generated = 0;
-            int alreadyHad = 0;
             int skippedNoPath = 0;
             int failed = 0;
             var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var missingThumbnails = new List<(string PartName, string? PartPath, byte[] PngBytes, string? Source, long? FileSize)>();
+
+            string thumbDir;
+            try
+            {
+                thumbDir = BomThumbnailPaths.GetOrCreateThumbnailDirectoryForAssembly(assemblyPath);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[BOM缩略图] 创建缩略图目录失败: {ex.Message}");
+                return 0;
+            }
 
             foreach (BomPartExportInfo part in bomParts)
             {
-                string partPath = part?.PartPath?.Trim() ?? "";
-                string partName = part?.PartName?.Trim() ?? "";
+                if (part == null)
+                {
+                    continue;
+                }
+
+                string partPath = part.PartPath?.Trim() ?? "";
+                string partName = part.PartName?.Trim() ?? "";
 
                 // 跳过无效路径或已处理过的路径（去重）
                 if (string.IsNullOrEmpty(partPath) || !File.Exists(partPath))
@@ -14142,22 +14148,16 @@ namespace tools
                     continue;
                 }
 
-                // 先查统一缩略图库，已有则跳过
-                if (PartThumbnailStore.Shared.HasThumbnail(partName, partPath))
-                {
-                    alreadyHad++;
-                    continue;
-                }
+                string pngBase = SanitizeThumbnailBaseFileName(partName, partPath);
+                string pngPath = Path.Combine(thumbDir, pngBase + ".png");
 
-                // 尝试生成缩略图
+                // 不使用缓存，每次都直接调用 ThumbnailHelper.GetJPGThumbnail 重新生成 PNG
                 try
                 {
-                    if (TryExportPartThumbnailPngBytes(swApp, partPath, out byte[]? pngBytes)
-                        && pngBytes != null
-                        && pngBytes.Length > 0)
+                    if (TryExportBomThumbnailToPng(swApp, part, partPath, pngPath))
                     {
-                        missingThumbnails.Add((partName, partPath, pngBytes, "bom_export", null));
                         generated++;
+                        Console.WriteLine($"[BOM缩略图] 生成成功(GetJPGThumbnail): {partName} ({partPath})");
                     }
                     else
                     {
@@ -14172,13 +14172,8 @@ namespace tools
                 }
             }
 
-            if (missingThumbnails.Count > 0)
-            {
-                PartThumbnailStore.Shared.UpsertThumbnails(missingThumbnails);
-            }
-
             Console.WriteLine(
-                $"[BOM缩略图] 导出前补图：扫描 {seenPaths.Count} 个唯一 BOM 单位，新生成 {generated}，已有 {alreadyHad}，无路径跳过 {skippedNoPath}，失败 {failed}");
+                $"[BOM缩略图] 导出前补图：扫描 {seenPaths.Count} 个唯一 BOM 单位，新生成 {generated}，无路径跳过 {skippedNoPath}，失败 {failed}");
 
             return generated;
         }

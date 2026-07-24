@@ -321,7 +321,8 @@ namespace SolidWorksAddinStudy
         private static bool ShouldSkipHttpActionLog(string action)
         {
             return string.Equals(action, "ping", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(action, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase);
+                || string.Equals(action, "select_part_drawing_row", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(action, "get_plugin_host_info", StringComparison.OrdinalIgnoreCase);
         }
 
         private static void WritePlainTextUtf8(NetworkStream stream, string body)

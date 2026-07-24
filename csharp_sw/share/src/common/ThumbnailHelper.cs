@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace tools
 {
@@ -67,7 +68,7 @@ namespace tools
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"GetJPGThumbnail failed for '{filename}': {ex.Message}");
+                Console.WriteLine($"[ThumbnailHelper] GetJPGThumbnail failed for '{filename}': {ex.GetType().Name}: {ex.Message} (HR=0x{(ex is COMException cex ? cex.HResult : ex.HResult):X8})");
                 try
                 {
                     if (File.Exists(tempJpg))
@@ -83,8 +84,32 @@ namespace tools
             }
         }
 
+        [ThreadStatic]
+        private static bool _oleInitialized;
+
+        /// <summary>
+        /// IShellItemImageFactory 依赖 OLE 初始化（OleInitialize），仅 CoInitialize 不够；
+        /// 否则 QueryInterface 会返回 E_NOINTERFACE。OLE 初始化状态是按线程记录的，这里在当前线程按需初始化一次。
+        /// </summary>
+        private static void EnsureOleInitialized()
+        {
+            if (_oleInitialized)
+            {
+                return;
+            }
+            int hr = OleInitialize(IntPtr.Zero);
+            // S_OK=0, S_FALSE=1（当前线程已初始化过）均视为成功。
+            _oleInitialized = hr == 0 || hr == 1;
+            if (!_oleInitialized)
+            {
+                Console.WriteLine($"[ThumbnailHelper] OleInitialize failed on thread {Thread.CurrentThread.ManagedThreadId}: HR=0x{hr:X8}");
+            }
+        }
+
         private static Bitmap GetBitmapThumbnail(string fileName, int width, int height)
         {
+            EnsureOleInitialized();
+
             Guid shellItemGuid = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE");
             int hr = SHCreateItemFromParsingName(fileName, IntPtr.Zero, ref shellItemGuid, out object? ppv);
             if (hr != 0)
@@ -99,7 +124,12 @@ namespace tools
 
             var factory = (IShellItemImageFactory)ppv;
             NativeSize size = new NativeSize { Width = width, Height = height };
-            HResult hr2 = factory.GetImage(ref size, ThumbnailOptions.None, out IntPtr hBitmap);
+            // 优先尝试只取文件本身保存的缩略图（SolidWorks 模型等），没有时再回退到普通缩放/图标。
+            HResult hr2 = factory.GetImage(ref size, ThumbnailOptions.ThumbnailOnly, out IntPtr hBitmap);
+            if (hr2 != HResult.Ok)
+            {
+                hr2 = factory.GetImage(ref size, ThumbnailOptions.BiggerSizeOk, out hBitmap);
+            }
             Marshal.ReleaseComObject(factory);
             if (hr2 != HResult.Ok)
             {
@@ -181,6 +211,9 @@ namespace tools
 
         [DllImport("gdi32.dll")]
         private static extern bool DeleteObject(IntPtr hObject);
+
+        [DllImport("ole32.dll")]
+        private static extern int OleInitialize(IntPtr pvReserved);
 
         [ComImport]
         [Guid("BCC18B79-BA16-442F-80C4-8A59C30C4632")]

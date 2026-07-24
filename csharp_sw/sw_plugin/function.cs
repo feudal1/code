@@ -4397,6 +4397,9 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
+            // 先通知 TS 端打开进度弹窗（工具栏队列），再执行实际刷新
+            SwToolbarEnqueueClient.TryEnqueue("refresh_model_and_workflow");
+
             PartDrawingRefreshOutcome outcome = PartDrawingStatusService.RefreshFromAssemblyModel(swApp, swModel);
             cmdSw.Stop();
             if (!outcome.Ok)
