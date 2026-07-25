@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 using SolidWorks.Interop.sldworks;
 
@@ -154,15 +155,19 @@ namespace tools
             return PaintedPartVectorStore.GetPaintColorByFilePath(filePath);
         }
 
-        /// <summary>读取喷漆件向量库状态与库内喷漆颜色（供 HTTP 桥结构化返回）。</summary>
+        /// <summary>读取喷漆件向量库状态、库内喷漆颜色、相似度得分及最相似记录名（供 HTTP 桥结构化返回）。</summary>
         public static bool TryReadPaintInfo(
             SldWorks swApp,
             string filePath,
             out bool inVectorStore,
-            out string paintColor)
+            out string paintColor,
+            out double similarityScore,
+            out string? bestMatchName)
         {
             inVectorStore = false;
             paintColor = string.Empty;
+            similarityScore = 0.0;
+            bestMatchName = null;
             string normalizedPath = filePath?.Trim() ?? string.Empty;
             if (string.IsNullOrEmpty(normalizedPath))
             {
@@ -170,9 +175,43 @@ namespace tools
             }
 
             PaintedPartVectorStore.Initialize();
-            inVectorStore = PaintedPartVectorStore.TryIsPaintedPart(normalizedPath, out bool isPainted)
-                && isPainted;
-            paintColor = PaintedPartVectorStore.GetPaintColorByFilePath(normalizedPath);
+            string documentName = Path.GetFileNameWithoutExtension(normalizedPath);
+            if (PaintedPartVectorStore.TryIsPaintedPart(normalizedPath, out bool isPainted) && isPainted)
+            {
+                inVectorStore = true;
+                paintColor = PaintedPartVectorStore.GetPaintColorByFilePath(normalizedPath);
+                similarityScore = 1.0;
+                bestMatchName = documentName;
+                return true;
+            }
+
+            string ext = Path.GetExtension(normalizedPath);
+            if (!ext.Equals(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var matches = PaintedPartVectorStore.SearchSimilar(documentName, topK: 5);
+            if (matches.Count == 0)
+            {
+                return true;
+            }
+
+            var best = matches
+                .Where(m => string.Equals(m.DocType, "assembly", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(m => m.Score)
+                .FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(best.DocumentName))
+            {
+                bestMatchName = best.DocumentName;
+                similarityScore = best.Score;
+                if (best.Score >= 0.8)
+                {
+                    inVectorStore = true;
+                    paintColor = PaintedPartVectorStore.GetPaintColorByFilePath(best.FilePath);
+                }
+            }
+
             return true;
         }
 
@@ -194,7 +233,7 @@ namespace tools
                 return false;
             }
 
-            if (!TryReadPaintInfo(swApp, normalizedPath, out bool inVectorStore, out string paintColor))
+            if (!TryReadPaintInfo(swApp, normalizedPath, out bool inVectorStore, out string paintColor, out double similarityScore, out string? bestMatchName))
             {
                 message = "读取喷漆信息失败";
                 return false;
@@ -202,8 +241,9 @@ namespace tools
 
             string vectorStatus = inVectorStore ? "已标注" : "未标注";
             string colorDisplay = string.IsNullOrWhiteSpace(paintColor) ? "(空)" : paintColor.Trim();
+            string bestMatchDisplay = string.IsNullOrWhiteSpace(bestMatchName) ? "(无)" : bestMatchName.Trim();
             message =
-                $"{documentName}{System.Environment.NewLine}喷漆件库: {vectorStatus}{System.Environment.NewLine}喷漆颜色: {colorDisplay}";
+                $"{documentName}{System.Environment.NewLine}喷漆件库: {vectorStatus}{System.Environment.NewLine}喷漆颜色: {colorDisplay}{System.Environment.NewLine}最相似记录: {bestMatchDisplay}{System.Environment.NewLine}相似度得分: {similarityScore:F2}";
             return true;
         }
 

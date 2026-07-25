@@ -621,7 +621,10 @@ namespace tools
             return Math.Abs(diameterMm - targetMm) <= tol;
         }
 
-        public static List<PartDimensionChangeHit> CheckPart(ModelDoc2 partDoc)
+        /// <param name="allowTopologyLookup">
+        /// true：可触发拓扑库初始化并按功能构件匹配；false：仅按零件名匹配，不初始化拓扑（newdrw 用，避免卡住）。
+        /// </param>
+        public static List<PartDimensionChangeHit> CheckPart(ModelDoc2 partDoc, bool allowTopologyLookup = true)
         {
             var hits = new List<PartDimensionChangeHit>();
             if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
@@ -639,10 +642,13 @@ namespace tools
             string? functional = null;
             try
             {
-                TopologyDatabase? topo = TopologyLabeler.GetDatabase();
-                if (!string.IsNullOrWhiteSpace(path))
+                // allowTopologyLookup=false（newdrw）：绝不 Initialize，仅在已暖机时顺带取功能构件。
+                TopologyDatabase? topo = allowTopologyLookup
+                    ? TopologyLabeler.GetDatabase()
+                    : TopologyLabeler.TryGetDatabase();
+                if (topo != null && !string.IsNullOrWhiteSpace(path))
                 {
-                    functional = topo?.TryGetUserFunctionalComponentType(partName, path);
+                    functional = topo.TryGetUserFunctionalComponentType(partName, path);
                 }
             }
             catch
@@ -721,7 +727,8 @@ namespace tools
                 return true;
             }
 
-            List<PartDimensionChangeHit> hits = CheckPart(partDoc);
+            // 出图热路径：禁止拓扑库 Initialize（远程 DDL/建连很慢），仅按零件名匹配规则。
+            List<PartDimensionChangeHit> hits = CheckPart(partDoc, allowTopologyLookup: false);
             if (hits.Count == 0)
             {
                 return true;

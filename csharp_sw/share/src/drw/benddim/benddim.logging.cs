@@ -1014,7 +1014,7 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
                 swApp, view, model3ForDebug, rayTag, debugContext);
         }
 
-        /// <summary>棱 ModelToView 投影为线时，在端点投影中点处单次 SelectByRay（Z=0，-Z）。</summary>
+        /// <summary>棱 ModelToView 投影为线时，在端点投影中点处单次 SelectByRay（Z=0，-Z）；失败不沿棱重试。</summary>
         static bool TrySelectEdgeByProjectedMidpoint(
             ModelDoc2 swModel,
             ISldWorks swApp,
@@ -1165,8 +1165,9 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
             double[]? preferNearModel = null,
             bool preferLongerSlantEdge = false)
         {
+            _ = preferLongerSlantEdge;
             failDetail = "";
-            var alts = new List<(Edge e, bool vis, bool edgeOn, double len)>();
+            var alts = new List<(Edge e, bool vis, bool edgeOn, double len, bool onOuter)>();
             foreach (Edge e2 in (object[])hostFace.GetEdges())
             {
                 if (e2 == null || IsEdgeParallelToBendAxis(e2, bendAxis))
@@ -1177,11 +1178,15 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
                     continue;
                 bool vis = FindVisibleEdge(swApp, view, e2) != null;
                 bool edgeOn = IsEdgeEdgeOnInDrawingView(swApp, view, e2);
-                alts.Add((e2, vis, edgeOn, len2));
+                if (len2 < BendDimPairingMinEdgeLenM && !edgeOn)
+                    continue;
+                bool onOuter = EdgeIsOnFaceOuterLoop(e2, hostFace);
+                alts.Add((e2, vis, edgeOn, len2, onOuter));
             }
 
             alts.Sort((a, b) =>
             {
+                if (a.onOuter != b.onOuter) return b.onOuter.CompareTo(a.onOuter);
                 if (a.vis != b.vis) return b.vis.CompareTo(a.vis);
                 if (a.edgeOn != b.edgeOn) return a.edgeOn.CompareTo(b.edgeOn);
                 if (preferNearModel != null &&
@@ -1190,21 +1195,15 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
                 {
                     double da = Distance3D(preferNearModel, ma);
                     double db = Distance3D(preferNearModel, mb);
-                    int nearCmp = da.CompareTo(db);
-                    if (nearCmp != 0)
-                        return nearCmp;
+                    // 近点差超过同近档才比远近；同档再取长
+                    if (Math.Abs(da - db) > BendDimLinePairSameNearTolM)
+                        return da.CompareTo(db);
                 }
-
-                if (preferLongerSlantEdge)
-                    return b.len.CompareTo(a.len);
-
-                if (preferNearModel != null)
-                    return a.len.CompareTo(b.len);
 
                 return b.len.CompareTo(a.len);
             });
 
-            foreach (var (e2, vis, _, _) in alts)
+            foreach (var (e2, vis, _, _, _) in alts)
             {
                 if (TrySelectEdgeByProjectedMidpoint(swModel, swApp, view, e2, append, out failDetail))
                     return true;

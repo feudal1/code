@@ -391,7 +391,19 @@ namespace tools
             bool inVectorStore = !string.IsNullOrWhiteSpace(asmPath)
                 && PaintedPartVectorStore.TryIsPaintedPart(asmPath, out bool isPainted)
                 && isPainted;
-            string paintColor = PaintedPartVectorStore.GetPaintColorByFilePath(asmPath).Trim();
+            string paintColor = inVectorStore
+                ? PaintedPartVectorStore.GetPaintColorByFilePath(asmPath).Trim()
+                : string.Empty;
+
+            // 精确匹配未命中时，使用向量库语义搜索已注册的喷漆装配体
+            if (!inVectorStore
+                && !string.IsNullOrWhiteSpace(asmPath)
+                && PaintedPartVectorStore.TryFindPaintedAssembly(asmPath, out var vectorHit, threshold: 0.75))
+            {
+                inVectorStore = true;
+                paintColor = vectorHit.PaintColor;
+            }
+
             return new AssemblyPaintInfo
             {
                 IsPainted = inVectorStore,

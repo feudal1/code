@@ -1416,15 +1416,13 @@ namespace tools
             if (expectedDistM > 1e-6)
             {
                 double slack = GetNodeInternalSpanStepLineMatchSlackM(expectedDistM, expectedDistM);
-                pool = pool
-                    .Where(p => Math.Abs(p.sep - expectedDistM) <= slack)
-                    .OrderBy(p => Math.Abs(p.sep - expectedDistM))
-                    .ThenBy(p => p.tier)
-                    .ToList();
+                pool = SortCrossFaceLinePairsNearThenLong(
+                    pool.Where(p => Math.Abs(p.sep - expectedDistM) <= slack),
+                    expectedDistM);
             }
             else
             {
-                pool = pool.OrderBy(p => p.tier).ThenBy(p => p.sep).ToList();
+                pool = SortCrossFaceLinePairsNearThenLong(pool);
             }
 
             if (pool.Count == 0)
@@ -2261,10 +2259,7 @@ namespace tools
             {
                 LogCrossFaceParallelLinePairDiagnostics(
                     linesA, linesB, expectedFaceDistM);
-                if (TryDrawFaceEdgeLinesToViewSketch(swApp, swModel, view, linesA, linesB, out var drawn, out var drawFail))
-                    Console.WriteLine($"  [线—线] 无可用平行棱对，已将 {drawn} 条棱线画入草图（含全部 ∥折弯轴棱）");
-                else if (!string.IsNullOrEmpty(drawFail))
-                    Console.WriteLine($"  [线—线] 画棱入草图失败：{drawFail}");
+                // 禁止画辅助草图线对照；无平行棱对则直接失败，走后续 SelectByRay
                 failReason = pairs.Count == 0 &&
                              nodeInternalCtx != null &&
                              IsNodeInternalNormalPositionPairPlaced(nodeIndex, outerFirst, faceB)
@@ -2274,7 +2269,7 @@ namespace tools
             }
 
             BendDimLogVerbose(
-                $"  [线—线] 平行棱对 {pairs.Count} 组（优先 ⊥↔⊥，有 ExpectedFaceDistM 时按面距容差匹配）");
+                $"  [线—线] 平行棱对 {pairs.Count} 组（优先 ⊥↔⊥，有 ExpectedFaceDistM 时按面距容差匹配；不建草图线）");
 
             string? lastFail = null;
             for (int i = 0; i < pairs.Count; i++)
@@ -2284,18 +2279,7 @@ namespace tools
                 BendDimLogVerbose(
                     $"  [线—线尝试#{i + 1}/{pairs.Count}] {tierTag} · 两线距≈{lineSepM * 1000:F1}mm");
 
-                if (TryCreateFaceEdgeLinesSketchAndBetweenLinesDimension(
-                        swApp, swModel, view, linesA, linesB, pickA, pickB, lineSepM,
-                        ref textStaggerM, out var attemptFail, logTag: logTag,
-                        registerUniqueMeasure: !skipGlobalMeasureDedup, bendAxis: bendAxis))
-                {
-                    RecordNodeInternalNormalPositionPair(nodeIndex, outerFirst, faceB);
-                    LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB, pickA, pickB, lineSepM);
-                    BendDimLogVerbose(
-                        $"  [{logTag}] 草图线—线（A L={pickA.LenM * 1000:F1}mm ↔ B L={pickB.LenM * 1000:F1}mm · 两线距≈{lineSepM * 1000:F1}mm）");
-                    return true;
-                }
-
+                // 直接棱 Select4/SelectByRay，不画草图辅助线（避免残留构造线）
                 string? edgeRayFail = null;
                 if (pickA.Edge != null && pickB.Edge != null &&
                     TryAddExplicitEdgeLineLineDimension(
@@ -2306,10 +2290,12 @@ namespace tools
                 {
                     RecordNodeInternalNormalPositionPair(nodeIndex, outerFirst, faceB);
                     LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB, pickA, pickB, lineSepM);
+                    BendDimLogVerbose(
+                        $"  [{logTag}] 棱线—线（A L={pickA.LenM * 1000:F1}mm ↔ B L={pickB.LenM * 1000:F1}mm · 两线距≈{lineSepM * 1000:F1}mm）");
                     return true;
                 }
 
-                lastFail = !string.IsNullOrEmpty(edgeRayFail) ? edgeRayFail : attemptFail;
+                lastFail = edgeRayFail;
                 if (!string.IsNullOrEmpty(lastFail))
                     BendDimLogVerbose($"  [线—线尝试#{i + 1}] 失败: {lastFail}");
             }
@@ -3012,11 +2998,8 @@ namespace tools
             double[]? bendCenterB = null)
         {
             failReason = "";
-
-            if (TryAddInterNodeOuterFirstSketchLineLineDimension(
-                    swApp, swModel, view, face1, face2, faceDistM, axis, ref textStaggerM, out failReason,
-                    skipGlobalMeasureDedup, bendCenterA, bendCenterB))
-                return true;
+            // 节点间外一级：不建草图线/构造线，直接 ⊥ 棱 SelectByRay / 边—边
+            // bendCenterA/B 原供草图线—线顶点锚，已停用画线路径
 
             if (faceDistM >= InterNodeLargeVtxSpanMinM &&
                 ArePlanesParallelWithinTolerance(face1, face2, ParallelPlaneToleranceDeg) &&

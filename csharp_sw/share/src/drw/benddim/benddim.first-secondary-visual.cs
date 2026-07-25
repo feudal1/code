@@ -16,14 +16,17 @@ namespace tools
 {
     public partial class benddim
     {
-        const int BendFsVisualPaddingPx = 32;
-        const int BendFsVisualMinCanvasW = 1200;
-        const int BendFsVisualMinCanvasH = 900;
-        const int BendFsPairRowHeightPx = 110;
-        const int BendFsPairTitleBandPx = 52;
-        const int BendFsPairBottomPadPx = 40;
-        const int BendFsPairSideInsetPx = 64;
-        const float BendFsPairDimHalfLenPx = 72f;
+        const int BendFsVisualPaddingPx = 56;
+        /// <summary>节点间/图纸贴合可视化最小画布（提高清晰度，SVG 入库后缩放仍锐利）。</summary>
+        const int BendFsVisualMinCanvasW = 2400;
+        const int BendFsVisualMinCanvasH = 1800;
+        const int BendFsPairRowHeightPx = 140;
+        const int BendFsPairTitleBandPx = 64;
+        const int BendFsPairBottomPadPx = 48;
+        const int BendFsPairSideInsetPx = 80;
+        const float BendFsPairDimHalfLenPx = 96f;
+        /// <summary>本地 PNG 预览超采样倍率（入库以 SVG 为准）。</summary>
+        const float BendFsPngSupersample = 2f;
         /// <summary>等距坐标：仅合并浮点重复的端点（mm），不合并几何上相近的不同层级。</summary>
         const double BendFsEqualSpacingDedupeMm = 0.01;
 
@@ -67,6 +70,9 @@ namespace tools
             public double SheetAy = double.NaN;
             public double SheetBx = double.NaN;
             public double SheetBy = double.NaN;
+            /// <summary>与 AddDimension2 同公式的预期文字放置点（图纸米；无 stagger）。</summary>
+            public double LeaderSheetX = double.NaN;
+            public double LeaderSheetY = double.NaN;
         }
 
         static void SaveBendDimArtifactVisualizations(
@@ -74,7 +80,10 @@ namespace tools
             View? view,
             List<BendNode> nodes,
             List<BendEdge> graphEdges,
-            List<BendDimInterNodeFaceReservation>? interNodeReservations = null)
+            List<BendDimInterNodeFaceReservation>? interNodeReservations = null,
+            ModelDoc2? drawingModel = null,
+            ModelDoc2? partModel = null,
+            int dimensionCount = 0)
         {
             if (nodes == null || nodes.Count == 0)
                 return;
@@ -99,8 +108,46 @@ namespace tools
                 Console.WriteLine($"保存折弯图可视化失败: {ex.Message}");
             }
 
-            if (BendDimVerboseLog && BendDimExportSelectByRayVisualization)
+            if (swApp != null && view != null && pairs.Count > 0)
+            {
+                try
+                {
+                    SaveBendFirstSecondarySheetVisualization(swApp, view, pairs);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Console.WriteLine($"保存一级—二级标注可视化失败: {ex.Message}");
+                }
+            }
+
+            if (swApp != null && view != null && interPairs != null && interPairs.Count > 0)
+            {
+                try
+                {
+                    SaveInterNodeSheetVisualization(swApp, view, interPairs, graphEdges?.Count ?? 0);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Console.WriteLine($"保存节点间标注可视化失败: {ex.Message}");
+                }
+            }
+
+            if (BendDimExportSelectByRayVisualization)
                 BendDimLogSelectByRayProbeTable();
+
+            try
+            {
+                string artifactDir = GetBendDimSourceDirectory();
+                string partPath = partModel?.GetPathName()?.Trim() ?? "";
+                string drwPath = drawingModel?.GetPathName()?.Trim() ?? "";
+                string viewName = view?.Name?.Trim() ?? "";
+                BendDimVisualizationStore.TryUploadArtifacts(
+                    artifactDir, partPath, drwPath, viewName, dimensionCount);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Console.WriteLine($"[benddim 可视化入库] 异常: {ex.Message}");
+            }
         }
 
         static List<BendInterNodeVisualPair> CollectInterNodeVisualPairs(
@@ -149,11 +196,54 @@ namespace tools
                 TryResolveVisualPairSheetAnchors(
                     swApp, view, pickA.Face, pickB.Face, pickA.DistM, axis,
                     out pair.SheetAx, out pair.SheetAy, out pair.SheetBx, out pair.SheetBy);
+                TryComputeSheetLeaderFromTwoSheetAnchors(
+                    view,
+                    pair.SheetAx, pair.SheetAy, pair.SheetBx, pair.SheetBy,
+                    out pair.LeaderSheetX, out pair.LeaderSheetY);
 
                 pairs.Add(pair);
             }
 
             return pairs;
+        }
+
+        /// <summary>
+        /// 与 <see cref="TryGetDimensionLeaderSheetXYFromTwoModelPoints"/> 一致：
+        /// 两棱中点连线中点 + 垂直于面法向（锚点连线≈法向）× 15mm；符号按包围框外偏。
+        /// </summary>
+        static bool TryComputeSheetLeaderFromTwoSheetAnchors(
+            View view,
+            double sheetAx,
+            double sheetAy,
+            double sheetBx,
+            double sheetBy,
+            out double leaderX,
+            out double leaderY,
+            double offsetM = DimensionTextPerpBaseOffsetM)
+        {
+            leaderX = leaderY = double.NaN;
+            if (double.IsNaN(sheetAx) || double.IsNaN(sheetAy) ||
+                double.IsNaN(sheetBx) || double.IsNaN(sheetBy))
+                return false;
+
+            double mx = (sheetAx + sheetBx) * 0.5;
+            double my = (sheetAy + sheetBy) * 0.5;
+            // 节点间可视化：两锚点连线方向 ≈ 面法向（测量方向）
+            double faceNx = sheetBx - sheetAx;
+            double faceNy = sheetBy - sheetAy;
+            if (!TryComputeLeaderOffsetDirPerpToFaceNormal(
+                    view, mx, my, faceNx, faceNy, out var dirX, out var dirY))
+            {
+                double len = Math.Sqrt(faceNx * faceNx + faceNy * faceNy);
+                if (len < 1e-12)
+                    return false;
+                dirX = -faceNy / len;
+                dirY = faceNx / len;
+            }
+
+            leaderX = mx + dirX * offsetM;
+            leaderY = my + dirY * offsetM;
+            return true;
         }
 
         static void SaveInterNodeSheetVisualization(
@@ -163,8 +253,12 @@ namespace tools
             int graphEdgeCount)
         {
             var visibleLines = CollectBendFsVisibleStraightSegmentsSheet2D(swApp, view);
-            BuildBendFsSheetFitLayout(visibleLines, pairs.Select(ToFirstSecondaryVisualStub).ToList(),
-                out var minX, out var minY, out var maxX, out var maxY, out int canvasW, out int canvasH);
+            var placementMarks = _bendDimLeaderPlacementMarks ?? new List<BendDimLeaderPlacementMark>();
+            BuildBendFsSheetFitLayout(
+                visibleLines,
+                pairs.Select(ToFirstSecondaryVisualStub).ToList(),
+                out var minX, out var minY, out var maxX, out var maxY, out int canvasW, out int canvasH,
+                extraSheetPoints: EnumerateInterNodePlacementSheetPoints(pairs, placementMarks));
 
             var dir = GetBendDimSourceDirectory();
             Directory.CreateDirectory(dir);
@@ -172,21 +266,44 @@ namespace tools
             var svgPath = Path.Combine(dir, "benddim_inter_node_debug.svg");
 
             using (var bmp = RenderInterNodeSheetBitmap(
-                       visibleLines, pairs, minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount))
+                       visibleLines, pairs, placementMarks,
+                       minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount))
             {
                 bmp.Save(pngPath, ImageFormat.Png);
             }
 
             var svg = BuildInterNodeSheetSvg(
-                visibleLines, pairs, minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount);
+                visibleLines, pairs, placementMarks,
+                minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount);
             File.WriteAllText(svgPath, svg, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
             int withAnchors = pairs.Count(p =>
                 !double.IsNaN(p.SheetAx) && !double.IsNaN(p.SheetAy) &&
                 !double.IsNaN(p.SheetBx) && !double.IsNaN(p.SheetBy));
+            int withLeader = pairs.Count(p => !double.IsNaN(p.LeaderSheetX) && !double.IsNaN(p.LeaderSheetY));
+            int keptMarks = placementMarks.Count(m => m.Kept);
+            int dropMarks = placementMarks.Count(m => !m.Kept);
             Console.WriteLine(
-                $"节点间标注可视化已保存: {pngPath}（图边 {graphEdgeCount} 条，成功标注 {pairs.Count} 组，{withAnchors} 组已解析图纸锚点；非全排列）");
+                $"节点间标注可视化已保存: {pngPath}（图边 {graphEdgeCount} 条，成功标注 {pairs.Count} 组，" +
+                $"锚点 {withAnchors} · 预期放置 {withLeader} · 实际放置✓{keptMarks}/×{dropMarks}；非全排列）");
             Console.WriteLine($"节点间标注 SVG: {svgPath}");
+        }
+
+        static IEnumerable<(double x, double y)> EnumerateInterNodePlacementSheetPoints(
+            List<BendInterNodeVisualPair> pairs,
+            List<BendDimLeaderPlacementMark> placementMarks)
+        {
+            foreach (var p in pairs)
+            {
+                if (!double.IsNaN(p.LeaderSheetX) && !double.IsNaN(p.LeaderSheetY))
+                    yield return (p.LeaderSheetX, p.LeaderSheetY);
+            }
+
+            foreach (var m in placementMarks)
+            {
+                if (!double.IsNaN(m.SheetX) && !double.IsNaN(m.SheetY))
+                    yield return (m.SheetX, m.SheetY);
+            }
         }
 
         static BendFirstSecondaryVisualPair ToFirstSecondaryVisualStub(BendInterNodeVisualPair p) =>
@@ -804,7 +921,8 @@ namespace tools
             out double maxX,
             out double maxY,
             out int canvasW,
-            out int canvasH)
+            out int canvasH,
+            IEnumerable<(double x, double y)>? extraSheetPoints = null)
         {
             double bxMin = double.PositiveInfinity;
             double byMin = double.PositiveInfinity;
@@ -827,6 +945,19 @@ namespace tools
                 byMin = Math.Min(byMin, Math.Min(p.SheetAy, p.SheetBy));
                 bxMax = Math.Max(bxMax, Math.Max(p.SheetAx, p.SheetBx));
                 byMax = Math.Max(byMax, Math.Max(p.SheetAy, p.SheetBy));
+            }
+
+            if (extraSheetPoints != null)
+            {
+                foreach (var (x, y) in extraSheetPoints)
+                {
+                    if (double.IsNaN(x) || double.IsNaN(y))
+                        continue;
+                    bxMin = Math.Min(bxMin, x);
+                    byMin = Math.Min(byMin, y);
+                    bxMax = Math.Max(bxMax, x);
+                    byMax = Math.Max(byMax, y);
+                }
             }
 
             if (double.IsInfinity(bxMin))
@@ -873,8 +1004,14 @@ namespace tools
             double spanY = Math.Max(maxY - minY, 1e-9);
             double drawW = canvasW - BendFsVisualPaddingPx * 2.0;
             double drawH = canvasH - BendFsVisualPaddingPx * 2.0;
-            float px = BendFsVisualPaddingPx + (float)((x - minX) / spanX * drawW);
-            float py = BendFsVisualPaddingPx + (float)((maxY - y) / spanY * drawH);
+            // 等比缩放，避免图纸上垂直的放置偏移在预览里被拉成斜线
+            double scale = Math.Min(drawW / spanX, drawH / spanY);
+            double usedW = spanX * scale;
+            double usedH = spanY * scale;
+            float ox = BendFsVisualPaddingPx + (float)((drawW - usedW) * 0.5);
+            float oy = BendFsVisualPaddingPx + (float)((drawH - usedH) * 0.5);
+            float px = ox + (float)((x - minX) * scale);
+            float py = oy + (float)((maxY - y) * scale);
             return new PointF(px, py);
         }
 
@@ -910,25 +1047,42 @@ namespace tools
             lineB = new PointF(labelMid.X + ux * halfLenPx, labelMid.Y + uy * halfLenPx);
         }
 
+        static Bitmap CreateBendFsSupersampledBitmap(int canvasW, int canvasH, Action<Graphics> draw)
+        {
+            float s = BendFsPngSupersample;
+            int w = Math.Max(1, (int)Math.Ceiling(canvasW * s));
+            int h = Math.Max(1, (int)Math.Ceiling(canvasH * s));
+            var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.ScaleTransform(s, s);
+                draw(g);
+            }
+
+            return bmp;
+        }
+
         static Bitmap RenderBendFsPairGridBitmap(
             List<BendFsPairGridPlacement> placements,
             int totalPairCount,
             int canvasW,
             int canvasH)
         {
-            var bmp = new Bitmap(canvasW, canvasH, PixelFormat.Format32bppArgb);
-            using (var g = Graphics.FromImage(bmp))
+            return CreateBendFsSupersampledBitmap(canvasW, canvasH, g =>
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 g.Clear(Color.FromArgb(250, 252, 255));
 
-                using (var dimPen = new Pen(Color.FromArgb(220, 38, 38), 2f))
-                using (var rowPen = new Pen(Color.FromArgb(226, 232, 240), 1f))
+                using (var dimPen = new Pen(Color.FromArgb(220, 38, 38), 2.5f))
+                using (var rowPen = new Pen(Color.FromArgb(226, 232, 240), 1.25f))
                 using (var firstBrush = new SolidBrush(Color.FromArgb(37, 99, 235)))
                 using (var secBrush = new SolidBrush(Color.FromArgb(234, 88, 12)))
-                using (var labelFont = CreateBendGraphFont(8f))
-                using (var titleFont = CreateBendGraphFont(11f))
+                using (var labelFont = CreateBendGraphFont(11f))
+                using (var titleFont = CreateBendGraphFont(15f))
                 using (var titleBrush = new SolidBrush(Color.FromArgb(26, 32, 44)))
                 {
                     string title =
@@ -981,9 +1135,7 @@ namespace tools
                             new StringFormat { Alignment = StringAlignment.Far });
                     }
                 }
-            }
-
-            return bmp;
+            });
         }
 
         static string BuildBendFsPairGridSvg(
@@ -997,9 +1149,9 @@ namespace tools
                 $"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{canvasW}\" height=\"{canvasH}\" viewBox=\"0 0 {canvasW} {canvasH}\">");
             sb.AppendLine("<rect width=\"100%\" height=\"100%\" fill=\"#fafcff\"/>");
             sb.AppendLine(
-                $"<text x=\"{canvasW / 2}\" y=\"24\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#1a202c\">benddim 节点内一级—二级预期标注 · 配对={totalPairCount}（逐行等距排布）</text>");
+                $"<text x=\"{canvasW / 2}\" y=\"28\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"18\" fill=\"#1a202c\">benddim 节点内一级—二级预期标注 · 配对={totalPairCount}（逐行等距排布）</text>");
 
-            const float dotR = 5f;
+            const float dotR = 6.5f;
 
             for (int i = 0; i < placements.Count; i++)
             {
@@ -1012,13 +1164,13 @@ namespace tools
                 {
                     float sepY = BendFsPairTitleBandPx + i * BendFsPairRowHeightPx;
                     sb.AppendLine(
-                        $"<line x1=\"{BendFsPairSideInsetPx}\" y1=\"{sepY:F1}\" x2=\"{canvasW - BendFsPairSideInsetPx}\" y2=\"{sepY:F1}\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>");
+                        $"<line x1=\"{BendFsPairSideInsetPx}\" y1=\"{sepY:F1}\" x2=\"{canvasW - BendFsPairSideInsetPx}\" y2=\"{sepY:F1}\" stroke=\"#e2e8f0\" stroke-width=\"1.5\"/>");
                 }
 
                 BuildBendFsEqualLengthCanvasLine(
                     a, b, BendFsPairDimHalfLenPx, out var lineA, out var lineB, out var labelMid);
                 sb.AppendLine(
-                    $"<line x1=\"{lineA.X:F1}\" y1=\"{lineA.Y:F1}\" x2=\"{lineB.X:F1}\" y2=\"{lineB.Y:F1}\" stroke=\"#dc2626\" stroke-width=\"2\"/>");
+                    $"<line x1=\"{lineA.X:F1}\" y1=\"{lineA.Y:F1}\" x2=\"{lineB.X:F1}\" y2=\"{lineB.Y:F1}\" stroke=\"#dc2626\" stroke-width=\"3\"/>");
                 sb.AppendLine(
                     $"<circle cx=\"{a.X:F1}\" cy=\"{a.Y:F1}\" r=\"{dotR:F1}\" fill=\"#2563eb\"/>");
                 sb.AppendLine(
@@ -1027,13 +1179,13 @@ namespace tools
                 string label = FormatFirstSecondaryVisualPairLabel(p);
                 string distLabel = FormatFirstSecondaryVisualDistLabel(p);
                 sb.AppendLine(
-                    $"<text x=\"{labelMid.X:F1}\" y=\"{labelMid.Y - 18:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"11\" fill=\"#dc2626\">{EscapeSvgText(label)}</text>");
+                    $"<text x=\"{labelMid.X:F1}\" y=\"{labelMid.Y - 20:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#dc2626\">{EscapeSvgText(label)}</text>");
                 sb.AppendLine(
-                    $"<text x=\"{labelMid.X:F1}\" y=\"{labelMid.Y + 14:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"11\" font-weight=\"600\" fill=\"#dc2626\">{EscapeSvgText(distLabel)}</text>");
+                    $"<text x=\"{labelMid.X:F1}\" y=\"{labelMid.Y + 16:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" font-weight=\"600\" fill=\"#dc2626\">{EscapeSvgText(distLabel)}</text>");
                 sb.AppendLine(
-                    $"<text x=\"{a.X + 8:F1}\" y=\"{a.Y - 8:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"10\" fill=\"#2563eb\">{EscapeSvgText(FormatFirstSecondaryVisualFaceColumnLabel(p.OuterFirstAreaMm2, p.FirstFaceNormalLabel))}</text>");
+                    $"<text x=\"{a.X + 8:F1}\" y=\"{a.Y - 8:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"13\" fill=\"#2563eb\">{EscapeSvgText(FormatFirstSecondaryVisualFaceColumnLabel(p.OuterFirstAreaMm2, p.FirstFaceNormalLabel))}</text>");
                 sb.AppendLine(
-                    $"<text x=\"{b.X - 8:F1}\" y=\"{b.Y - 8:F1}\" text-anchor=\"end\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"10\" fill=\"#ea580c\">{EscapeSvgText(FormatFirstSecondaryVisualFaceColumnLabel(p.SecondaryAreaMm2, p.SecondaryNormalLabel))}</text>");
+                    $"<text x=\"{b.X - 8:F1}\" y=\"{b.Y - 8:F1}\" text-anchor=\"end\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"13\" fill=\"#ea580c\">{EscapeSvgText(FormatFirstSecondaryVisualFaceColumnLabel(p.SecondaryAreaMm2, p.SecondaryNormalLabel))}</text>");
             }
 
             sb.AppendLine("</svg>");
@@ -1043,6 +1195,7 @@ namespace tools
         static Bitmap RenderInterNodeSheetBitmap(
             List<BendFsLineSeg2D> visibleLines,
             List<BendInterNodeVisualPair> pairs,
+            List<BendDimLeaderPlacementMark> placementMarks,
             double minX,
             double minY,
             double maxX,
@@ -1051,25 +1204,32 @@ namespace tools
             int canvasH,
             int graphEdgeCount)
         {
-            var bmp = new Bitmap(canvasW, canvasH, PixelFormat.Format32bppArgb);
-            using (var g = Graphics.FromImage(bmp))
+            return CreateBendFsSupersampledBitmap(canvasW, canvasH, g =>
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 g.Clear(Color.FromArgb(250, 252, 255));
 
-                using (var visiblePen = new Pen(Color.FromArgb(148, 163, 184), 1f))
-                using (var dimPen = new Pen(Color.FromArgb(192, 86, 33), 2.5f))
+                using (var visiblePen = new Pen(Color.FromArgb(148, 163, 184), 1.5f))
+                using (var dimPen = new Pen(Color.FromArgb(192, 86, 33), 3f))
+                using (var leaderGuidePen = new Pen(Color.FromArgb(168, 85, 247), 1.6f) { DashStyle = DashStyle.Dash })
                 using (var nodeABrush = new SolidBrush(Color.FromArgb(37, 99, 235)))
                 using (var nodeBBrush = new SolidBrush(Color.FromArgb(234, 88, 12)))
-                using (var labelFont = CreateBendGraphFont(8f))
-                using (var titleFont = CreateBendGraphFont(11f))
+                using (var predictedBrush = new SolidBrush(Color.FromArgb(168, 85, 247)))
+                using (var keptBrush = new SolidBrush(Color.FromArgb(22, 163, 74)))
+                using (var droppedBrush = new SolidBrush(Color.FromArgb(220, 38, 38)))
+                using (var labelFont = CreateBendGraphFont(12f))
+                using (var titleFont = CreateBendGraphFont(16f))
                 using (var titleBrush = new SolidBrush(Color.FromArgb(26, 32, 44)))
                 {
+                    int keptN = placementMarks.Count(m => m.Kept);
+                    int dropN = placementMarks.Count(m => !m.Kept);
                     string title =
-                        $"benddim 节点间标注（仅图邻接边）  图边={graphEdgeCount}  成功={pairs.Count}  {DateTime.Now:yyyy-MM-dd HH:mm:ss}";
+                        $"benddim 节点间 · 图边={graphEdgeCount} · 对={pairs.Count} · 放置✓{keptN}/×{dropN}  " +
+                        $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}";
                     var titleSize = g.MeasureString(title, titleFont);
                     g.DrawString(title, titleFont, titleBrush, (canvasW - titleSize.Width) * 0.5f, 8f);
+                    g.DrawString(
+                        "灰=轮廓  橙线=锚点对  紫◇=预期放置(中点⊥面法向15mm，偏下往下)  绿●=实际保留  红●=Add后丢弃",
+                        labelFont, titleBrush, 12f, 28f);
 
                     foreach (var line in visibleLines)
                     {
@@ -1086,31 +1246,68 @@ namespace tools
                         var a = BendFsDataToCanvas(p.SheetAx, p.SheetAy, minX, minY, maxX, maxY, canvasW, canvasH);
                         var b = BendFsDataToCanvas(p.SheetBx, p.SheetBy, minX, minY, maxX, maxY, canvasW, canvasH);
                         g.DrawLine(dimPen, a, b);
-                        g.FillEllipse(nodeABrush, a.X - 5, a.Y - 5, 10, 10);
-                        g.FillEllipse(nodeBBrush, b.X - 5, b.Y - 5, 10, 10);
+                        g.FillEllipse(nodeABrush, a.X - 6.5f, a.Y - 6.5f, 13, 13);
+                        g.FillEllipse(nodeBBrush, b.X - 6.5f, b.Y - 6.5f, 13, 13);
 
+                        var mid = new PointF((a.X + b.X) * 0.5f, (a.Y + b.Y) * 0.5f);
                         string label = $"{p.DistMm:F1} mm";
                         var labelSize = g.MeasureString(label, labelFont);
-                        var mid = new PointF((a.X + b.X) * 0.5f, (a.Y + b.Y) * 0.5f - labelSize.Height);
                         using (var bg = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
                         {
-                            g.FillRectangle(bg, mid.X - 2, mid.Y - 2, labelSize.Width + 4, labelSize.Height + 4);
+                            g.FillRectangle(
+                                bg, mid.X - labelSize.Width * 0.5f - 2, mid.Y - labelSize.Height - 2,
+                                labelSize.Width + 4, labelSize.Height + 4);
                         }
 
-                        g.DrawString(label, labelFont, dimPen.Brush, mid.X, mid.Y);
+                        g.DrawString(
+                            label, labelFont, dimPen.Brush,
+                            mid.X - labelSize.Width * 0.5f, mid.Y - labelSize.Height);
                         g.DrawString(
                             $"{p.EdgeCtx} · {FormatFirstSecondaryVisualFaceColumnLabel(p.FaceAAreaMm2, p.FaceANormalLabel)}",
                             labelFont, titleBrush, a.X + 6, a.Y - 14);
+
+                        if (!double.IsNaN(p.LeaderSheetX) && !double.IsNaN(p.LeaderSheetY))
+                        {
+                            var lp = BendFsDataToCanvas(
+                                p.LeaderSheetX, p.LeaderSheetY, minX, minY, maxX, maxY, canvasW, canvasH);
+                            g.DrawLine(leaderGuidePen, mid, lp);
+                            DrawBendFsLeaderDiamond(g, predictedBrush, lp, 9f);
+                            g.DrawString("预期放", labelFont, predictedBrush, lp.X + 8, lp.Y - 6);
+                        }
+                    }
+
+                    foreach (var m in placementMarks)
+                    {
+                        if (double.IsNaN(m.SheetX) || double.IsNaN(m.SheetY))
+                            continue;
+                        var lp = BendFsDataToCanvas(
+                            m.SheetX, m.SheetY, minX, minY, maxX, maxY, canvasW, canvasH);
+                        var brush = m.Kept ? keptBrush : droppedBrush;
+                        g.FillEllipse(brush, lp.X - 7, lp.Y - 7, 14, 14);
+                        using (var ring = new Pen(Color.White, 1.8f))
+                            g.DrawEllipse(ring, lp.X - 7, lp.Y - 7, 14, 14);
+                        g.DrawString(m.Label, labelFont, brush, lp.X + 8, lp.Y + 2);
                     }
                 }
-            }
+            });
+        }
 
-            return bmp;
+        static void DrawBendFsLeaderDiamond(Graphics g, Brush brush, PointF c, float r)
+        {
+            var pts = new[]
+            {
+                new PointF(c.X, c.Y - r),
+                new PointF(c.X + r, c.Y),
+                new PointF(c.X, c.Y + r),
+                new PointF(c.X - r, c.Y),
+            };
+            g.FillPolygon(brush, pts);
         }
 
         static string BuildInterNodeSheetSvg(
             List<BendFsLineSeg2D> visibleLines,
             List<BendInterNodeVisualPair> pairs,
+            List<BendDimLeaderPlacementMark> placementMarks,
             double minX,
             double minY,
             double maxX,
@@ -1119,19 +1316,23 @@ namespace tools
             int canvasH,
             int graphEdgeCount)
         {
+            int keptN = placementMarks.Count(m => m.Kept);
+            int dropN = placementMarks.Count(m => !m.Kept);
             var sb = new StringBuilder();
             sb.AppendLine(
                 $"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{canvasW}\" height=\"{canvasH}\" viewBox=\"0 0 {canvasW} {canvasH}\">");
             sb.AppendLine("<rect width=\"100%\" height=\"100%\" fill=\"#fafcff\"/>");
             sb.AppendLine(
-                $"<text x=\"{canvasW / 2}\" y=\"24\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#1a202c\">benddim 节点间标注（仅图邻接边）· 图边={graphEdgeCount} · 成功={pairs.Count}</text>");
+                $"<text x=\"{canvasW / 2}\" y=\"28\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"18\" fill=\"#1a202c\">benddim 节点间 · 图边={graphEdgeCount} · 对={pairs.Count} · 放置✓{keptN}/×{dropN}</text>");
+            sb.AppendLine(
+                "<text x=\"16\" y=\"52\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#1a202c\">灰=轮廓 · 橙线=锚点对 · 紫◇=预期放置(中点⊥面法向，偏下往下) · 绿●=实际保留 · 红●=Add后丢弃</text>");
 
             foreach (var line in visibleLines)
             {
                 var a = BendFsDataToCanvas(line.X0, line.Y0, minX, minY, maxX, maxY, canvasW, canvasH);
                 var b = BendFsDataToCanvas(line.X1, line.Y1, minX, minY, maxX, maxY, canvasW, canvasH);
                 sb.AppendLine(
-                    $"<line x1=\"{a.X:F1}\" y1=\"{a.Y:F1}\" x2=\"{b.X:F1}\" y2=\"{b.Y:F1}\" stroke=\"#94a3b8\" stroke-width=\"1\"/>");
+                    $"<line x1=\"{a.X:F1}\" y1=\"{a.Y:F1}\" x2=\"{b.X:F1}\" y2=\"{b.Y:F1}\" stroke=\"#94a3b8\" stroke-width=\"1.5\"/>");
             }
 
             foreach (var p in pairs)
@@ -1142,18 +1343,42 @@ namespace tools
                 var a = BendFsDataToCanvas(p.SheetAx, p.SheetAy, minX, minY, maxX, maxY, canvasW, canvasH);
                 var b = BendFsDataToCanvas(p.SheetBx, p.SheetBy, minX, minY, maxX, maxY, canvasW, canvasH);
                 sb.AppendLine(
-                    $"<line x1=\"{a.X:F1}\" y1=\"{a.Y:F1}\" x2=\"{b.X:F1}\" y2=\"{b.Y:F1}\" stroke=\"#c05621\" stroke-width=\"2.5\"/>");
+                    $"<line x1=\"{a.X:F1}\" y1=\"{a.Y:F1}\" x2=\"{b.X:F1}\" y2=\"{b.Y:F1}\" stroke=\"#c05621\" stroke-width=\"3\"/>");
                 sb.AppendLine(
-                    $"<circle cx=\"{a.X:F1}\" cy=\"{a.Y:F1}\" r=\"5\" fill=\"#2563eb\"/>");
+                    $"<circle cx=\"{a.X:F1}\" cy=\"{a.Y:F1}\" r=\"6.5\" fill=\"#2563eb\"/>");
                 sb.AppendLine(
-                    $"<circle cx=\"{b.X:F1}\" cy=\"{b.Y:F1}\" r=\"5\" fill=\"#ea580c\"/>");
+                    $"<circle cx=\"{b.X:F1}\" cy=\"{b.Y:F1}\" r=\"6.5\" fill=\"#ea580c\"/>");
 
                 float mx = (a.X + b.X) * 0.5f;
-                float my = (a.Y + b.Y) * 0.5f - 6;
+                float my = (a.Y + b.Y) * 0.5f - 8;
                 sb.AppendLine(
-                    $"<text x=\"{mx:F1}\" y=\"{my:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"11\" fill=\"#c05621\">{EscapeSvgText($"{p.DistMm:F1} mm")}</text>");
+                    $"<text x=\"{mx:F1}\" y=\"{my:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#c05621\">{EscapeSvgText($"{p.DistMm:F1} mm")}</text>");
                 sb.AppendLine(
-                    $"<text x=\"{a.X + 6:F1}\" y=\"{a.Y - 8:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"10\" fill=\"#1a202c\">{EscapeSvgText($"{p.EdgeCtx} · {FormatFirstSecondaryVisualFaceColumnLabel(p.FaceAAreaMm2, p.FaceANormalLabel)}")}</text>");
+                    $"<text x=\"{a.X + 8:F1}\" y=\"{a.Y - 10:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"13\" fill=\"#1a202c\">{EscapeSvgText($"{p.EdgeCtx} · {FormatFirstSecondaryVisualFaceColumnLabel(p.FaceAAreaMm2, p.FaceANormalLabel)}")}</text>");
+
+                if (!double.IsNaN(p.LeaderSheetX) && !double.IsNaN(p.LeaderSheetY))
+                {
+                    var lp = BendFsDataToCanvas(
+                        p.LeaderSheetX, p.LeaderSheetY, minX, minY, maxX, maxY, canvasW, canvasH);
+                    sb.AppendLine(
+                        $"<line x1=\"{mx:F1}\" y1=\"{(a.Y + b.Y) * 0.5f:F1}\" x2=\"{lp.X:F1}\" y2=\"{lp.Y:F1}\" stroke=\"#a855f7\" stroke-width=\"1.6\" stroke-dasharray=\"5 4\"/>");
+                    sb.AppendLine(
+                        $"<polygon points=\"{lp.X:F1},{lp.Y - 9:F1} {lp.X + 9:F1},{lp.Y:F1} {lp.X:F1},{lp.Y + 9:F1} {lp.X - 9:F1},{lp.Y:F1}\" fill=\"#a855f7\"/>");
+                    sb.AppendLine(
+                        $"<text x=\"{lp.X + 11:F1}\" y=\"{lp.Y - 2:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"13\" fill=\"#a855f7\">预期放</text>");
+                }
+            }
+
+            foreach (var m in placementMarks)
+            {
+                if (double.IsNaN(m.SheetX) || double.IsNaN(m.SheetY))
+                    continue;
+                var lp = BendFsDataToCanvas(m.SheetX, m.SheetY, minX, minY, maxX, maxY, canvasW, canvasH);
+                string fill = m.Kept ? "#16a34a" : "#dc2626";
+                sb.AppendLine(
+                    $"<circle cx=\"{lp.X:F1}\" cy=\"{lp.Y:F1}\" r=\"7.5\" fill=\"{fill}\" stroke=\"#fff\" stroke-width=\"1.8\"/>");
+                sb.AppendLine(
+                    $"<text x=\"{lp.X + 11:F1}\" y=\"{lp.Y + 5:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"13\" fill=\"{fill}\">{EscapeSvgText(m.Label)}</text>");
             }
 
             sb.AppendLine("</svg>");

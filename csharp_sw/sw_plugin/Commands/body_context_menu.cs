@@ -714,6 +714,16 @@ namespace SolidWorksAddinStudy
           return MarkWholeMachineAssemblyFromContextMenu();
       }
 
+      public string mark_assembly_unit()
+      {
+          return MarkAssemblyUnitFromContextMenu();
+      }
+
+      public string clear_assembly_unit()
+      {
+          return ClearAssemblyUnitFromContextMenu();
+      }
+
       public string mark_part_category()
       {
           return ExecuteContextMenuCommand("mark_part_category");
@@ -1056,73 +1066,138 @@ namespace SolidWorksAddinStudy
               return false;
           }
 
-          if (!TryResolveTopologyTargetBodyName(activeModel, targetPart, out string? targetBodyName, out string? bodyResolveErr))
-          {
-              errorMessage = bodyResolveErr ?? "未能解析目标实体";
-              return false;
-          }
-
-          var allGraphs = FaceGraphBuilder.BuildGraphs(targetPart);
-          if (allGraphs == null || allGraphs.Count == 0)
-          {
-              swApp.SendMsgToUser("无法构建零件拓扑图，标注失败");
-              errorMessage = "构建拓扑图失败";
-              return false;
-          }
-
-          List<BodyGraph> graphs = allGraphs;
-          if (!string.IsNullOrEmpty(targetBodyName))
-          {
-              graphs = allGraphs.Where(g =>
-                      string.Equals(g.BodyName?.Trim(), targetBodyName, StringComparison.OrdinalIgnoreCase)
-                      || string.Equals(g.FullBodyName?.Trim(), targetBodyName, StringComparison.OrdinalIgnoreCase))
-                  .ToList();
-              if (graphs.Count == 0)
-              {
-                  swApp.SendMsgToUser($"未找到实体「{targetBodyName}」的拓扑图");
-                  errorMessage = "未找到目标实体拓扑图";
-                  return false;
-              }
-          }
-
-          TopologyLabeler.Initialize();
-          TopologyDatabase? db = TopologyLabeler.GetDatabase();
-          if (db == null)
-          {
-              swApp.SendMsgToUser("拓扑数据库未初始化，标注失败");
-              errorMessage = "拓扑数据库未初始化";
-              return false;
-          }
-
-          string partName = targetPart.GetTitle();
-          List<int> bodyIds = db.UpsertPartWithBodies(partName, partPath, graphs);
-          foreach (int bodyId in bodyIds)
-          {
-              string normalized = TopologyPartTaxonomy.NormalizeBaseProfile(labelValue);
-              if (TopologyPartTaxonomy.IsBaseProfile(normalized))
-              {
-                  db.AddLabel(bodyId, TopologyPartTaxonomy.BaseProfileLabelKey, normalized, 1.0, labelNote);
-              }
-
-              db.AddLabel(bodyId, labelCategory, normalized, 1.0, labelNote);
-              labeledCount++;
-          }
+          // 零件类别以「名称向量库 + 文档属性」为主；有实体才尝试写拓扑面标签，没有则不建图
+          int solidBodyCount = asm2bom.CountSolidBodies(targetPart);
+          string? targetBodyName = null;
 
           if (string.Equals(labelCategory, TopologyPartTaxonomy.LegacyPartCategoryLabelKey, StringComparison.Ordinal)
-              && asm2bom.CountSolidBodies(targetPart) <= 1)
+              && solidBodyCount <= 1)
           {
               asm2bom.TryWritePartDocumentCategoryCustomProperty(targetPart, labelValue);
               TrySavePartDocumentSilent(targetPart);
           }
 
+          string vectorCategory = TopologyPartTaxonomy.IsBaseProfile(TopologyPartTaxonomy.NormalizeBaseProfile(labelValue))
+              ? TopologyPartTaxonomy.BaseProfileLabelKey
+              : labelCategory;
+          string vectorValue = TopologyPartTaxonomy.NormalizeBaseProfile(labelValue);
+          if (string.IsNullOrWhiteSpace(vectorValue))
+          {
+              vectorValue = labelValue?.Trim() ?? string.Empty;
+          }
+
+          if (!TopologyPartVectorStore.TryMarkByFilePath(partPath, vectorCategory, vectorValue, out string vectorMsg))
+          {
+              string detail = string.IsNullOrWhiteSpace(vectorMsg) ? "未知错误" : vectorMsg;
+              errorMessage = $"名称标注失败：{detail}";
+              swApp.SendMsgToUser(errorMessage);
+              return false;
+          }
+
+          Console.WriteLine(vectorMsg);
+          labeledCount = 1;
+
+          // 有实体时附加写面标签；无实体/建图失败则跳过，不影响名称标注成功
+          if (solidBodyCount > 0)
+          {
+              if (solidBodyCount > 1)
+              {
+                  if (TryResolveTopologyTargetBodyName(activeModel, targetPart, out targetBodyName, out _)
+                      && !string.IsNullOrEmpty(targetBodyName))
+                  {
+                      TryAddFaceLabelsForGraphs(targetPart, partPath, targetBodyName, labelCategory, labelValue, labelNote, ref labeledCount);
+                  }
+                  else
+                  {
+                      Console.WriteLine("[零件类别标注] 多实体未点选具体 body，已完成名称标注，跳过面标签");
+                  }
+              }
+              else
+              {
+                  TryResolveTopologyTargetBodyName(activeModel, targetPart, out targetBodyName, out _);
+                  TryAddFaceLabelsForGraphs(targetPart, partPath, targetBodyName, labelCategory, labelValue, labelNote, ref labeledCount);
+              }
+          }
+          else
+          {
+              Console.WriteLine($"[零件类别标注] 无实体，跳过拓扑建图，仅名称标注: {Path.GetFileNameWithoutExtension(partPath)}");
+          }
+
           labeledPartFullPath = partPath;
           displayPartName = Path.GetFileNameWithoutExtension(partPath);
-          if (!string.IsNullOrEmpty(targetBodyName))
+          if (!string.IsNullOrEmpty(targetBodyName) && solidBodyCount > 1)
           {
               displayPartName += $" · {targetBodyName}";
           }
 
           return true;
+      }
+
+      /// <summary>有实体时尝试写拓扑面标签；建图失败则静默跳过。</summary>
+      private void TryAddFaceLabelsForGraphs(
+          ModelDoc2 targetPart,
+          string partPath,
+          string? targetBodyName,
+          string labelCategory,
+          string labelValue,
+          string labelNote,
+          ref int labeledCount)
+      {
+          try
+          {
+              var allGraphs = FaceGraphBuilder.BuildGraphs(targetPart);
+              if (allGraphs == null || allGraphs.Count == 0)
+              {
+                  Console.WriteLine("[零件类别标注] 建图结果为空，跳过面标签");
+                  return;
+              }
+
+              List<BodyGraph> graphs = allGraphs;
+              if (!string.IsNullOrEmpty(targetBodyName))
+              {
+                  graphs = allGraphs.Where(g =>
+                          string.Equals(g.BodyName?.Trim(), targetBodyName, StringComparison.OrdinalIgnoreCase)
+                          || string.Equals(g.FullBodyName?.Trim(), targetBodyName, StringComparison.OrdinalIgnoreCase))
+                      .ToList();
+                  if (graphs.Count == 0)
+                  {
+                      Console.WriteLine($"[零件类别标注] 未找到实体「{targetBodyName}」拓扑图，跳过面标签");
+                      return;
+                  }
+              }
+
+              TopologyLabeler.Initialize();
+              TopologyDatabase? db = TopologyLabeler.GetDatabase();
+              if (db == null)
+              {
+                  Console.WriteLine("[零件类别标注] 拓扑数据库未初始化，跳过面标签");
+                  return;
+              }
+
+              string partName = targetPart.GetTitle();
+              List<int> bodyIds = db.UpsertPartWithBodies(partName, partPath, graphs);
+              int faceLabeled = 0;
+              foreach (int bodyId in bodyIds)
+              {
+                  string normalized = TopologyPartTaxonomy.NormalizeBaseProfile(labelValue);
+                  if (TopologyPartTaxonomy.IsBaseProfile(normalized))
+                  {
+                      db.AddLabel(bodyId, TopologyPartTaxonomy.BaseProfileLabelKey, normalized, 1.0, labelNote);
+                  }
+
+                  db.AddLabel(bodyId, labelCategory, normalized, 1.0, labelNote);
+                  faceLabeled++;
+              }
+
+              if (faceLabeled > 0)
+              {
+                  labeledCount = faceLabeled;
+              }
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"[零件类别标注] 面标签跳过：{ex.Message}");
+          }
       }
 
       private static void TrySavePartDocumentSilent(ModelDoc2 partDoc)
@@ -1697,6 +1772,18 @@ namespace SolidWorksAddinStudy
               }
 
               string result = reg.Message;
+              string labelValue = !string.IsNullOrWhiteSpace(selectedBaseProfile) ? selectedBaseProfile : selectedFunctional;
+              string vectorMsg = string.Empty;
+              if (!string.IsNullOrWhiteSpace(labelValue)
+                  && TopologyPartVectorStore.TryMarkByFilePath(partPath, "基础型材", labelValue, out vectorMsg))
+              {
+                  result += System.Environment.NewLine + vectorMsg;
+              }
+              else
+              {
+                  result += System.Environment.NewLine + (string.IsNullOrWhiteSpace(vectorMsg) ? "向量库写入失败或无需写入" : $"向量库写入失败：{vectorMsg}");
+              }
+              Console.WriteLine(result);
               Debug.WriteLine(result);
               swApp.SendMsgToUser(result);
               return result;
@@ -1802,6 +1889,60 @@ namespace SolidWorksAddinStudy
           return result;
       }
 
+      [SolidWorksAddinStudy.Command(2031, "标注为装配体", "将当前选中的子装配体标注为装配体（写入文档属性「装配体类型」=装配体；零件 BOM 单独一行、不展开子件、不显示子链接）", "mark_assembly_unit", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string MarkAssemblyUnitFromContextMenu()
+      {
+          if (swApp == null)
+          {
+              return "SolidWorks 未初始化";
+          }
+
+          if (!TryResolvePaintTargetPathFromContextSelection(out string asmPath, out string err))
+          {
+              swApp.SendMsgToUser(err ?? "请先选中一个子装配体");
+              return err ?? "未选中目标文档";
+          }
+
+          if (!asm2bom.TryMarkAssemblyUnitByPath(swApp, asmPath, out string displayName))
+          {
+              string fail = string.IsNullOrWhiteSpace(displayName) ? "写入装配体标注失败" : displayName;
+              swApp.SendMsgToUser(fail);
+              return fail;
+          }
+
+          string result = $"已标注为装配体: {displayName}（文档属性「装配体类型」；零件 BOM 单独一行、无子链接）";
+          Debug.WriteLine(result);
+          swApp.SendMsgToUser(result);
+          return result;
+      }
+
+      [SolidWorksAddinStudy.Command(2032, "清除装配体标注", "清除当前选中子装配体的「装配体类型」=装配体标注（文档属性）", "clear_assembly_unit", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string ClearAssemblyUnitFromContextMenu()
+      {
+          if (swApp == null)
+          {
+              return "SolidWorks 未初始化";
+          }
+
+          if (!TryResolvePaintTargetPathFromContextSelection(out string targetPath, out string err))
+          {
+              swApp.SendMsgToUser(err ?? "请先选中一个子装配体");
+              return err ?? "未选中目标文档";
+          }
+
+          if (!asm2bom.TryClearAssemblyUnitMarkByPath(swApp, targetPath, out string displayName))
+          {
+              string fail = string.IsNullOrWhiteSpace(displayName) ? "清除装配体标注失败" : displayName;
+              swApp.SendMsgToUser(fail);
+              return fail;
+          }
+
+          string result = $"已清除装配体标注: {displayName}";
+          Debug.WriteLine(result);
+          swApp.SendMsgToUser(result);
+          return result;
+      }
+
       [SolidWorksAddinStudy.Command(2018, "标注为方管", "将当前选中零件标注为方管（写入拓扑库「零件类别」与 BOM 文档属性）", "mark_square_tube", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string MarkSquareTubeFromContextMenu()
       {
@@ -1887,7 +2028,7 @@ namespace SolidWorksAddinStudy
               return err;
           }
 
-          string result = $"已标注{normalized}: {displayName}，Body 数={labeledCount}";
+          string result = $"已标注{normalized}: {displayName}";
           Debug.WriteLine(result);
 
           string? activeAssemblyPath = TryGetActiveAssemblyPathForRecording();
@@ -1927,7 +2068,25 @@ namespace SolidWorksAddinStudy
               return err;
           }
 
-          string result = $"已标注{labelValue}: {displayName}（装配体文档属性）";
+          string vectorCategory = TopologyPartTaxonomy.IsBaseProfile(TopologyPartTaxonomy.NormalizeBaseProfile(labelValue))
+              ? TopologyPartTaxonomy.BaseProfileLabelKey
+              : TopologyPartTaxonomy.LegacyPartCategoryLabelKey;
+          string vectorValue = TopologyPartTaxonomy.NormalizeBaseProfile(labelValue);
+          if (string.IsNullOrWhiteSpace(vectorValue))
+          {
+              vectorValue = labelValue?.Trim() ?? string.Empty;
+          }
+
+          if (TopologyPartVectorStore.TryMarkByFilePath(asmFilePath, vectorCategory, vectorValue, out string vectorMsg))
+          {
+              Console.WriteLine(vectorMsg);
+          }
+          else
+          {
+              Console.WriteLine($"装配体向量库写入失败：{(string.IsNullOrWhiteSpace(vectorMsg) ? "未知错误" : vectorMsg)}");
+          }
+
+          string result = $"已标注{labelValue}: {displayName}（装配体文档属性 + 向量库）";
           Debug.WriteLine(result);
           swApp.SendMsgToUser(result);
           return result;
@@ -2095,6 +2254,10 @@ namespace SolidWorksAddinStudy
               clearedCount = db.ClearUserPartCategoryLabels(partName, partPath);
               asm2bom.TryClearPartDocumentCategoryCustomProperties(targetPart);
               TrySavePartDocumentSilent(targetPart);
+              if (TopologyPartVectorStore.TryDeleteByFilePath(partPath, out string vectorDelMsg))
+              {
+                  Console.WriteLine(vectorDelMsg);
+              }
           }
 
           displayPartName = Path.GetFileNameWithoutExtension(partPath);
@@ -2225,7 +2388,10 @@ namespace SolidWorksAddinStudy
               string reg = r.TopologyPartRegistered == true ? "已建档" : "未建档";
               string name = r.ResolvedPartName ?? "";
               string bodyHint = string.IsNullOrEmpty(r.ResolvedBodyName) ? "" : $"实体={r.ResolvedBodyName}；";
-              string msg = $"{bodyHint}{dim}BOM类别: {bomCat}；{topo}拓扑库: {reg}；{name}";
+              string vectorHint = r.PartCategoryVectorScore.HasValue
+                  ? $"向量: {r.PartCategoryVectorBestMatch ?? ""}({r.PartCategoryVectorScore:F3})；"
+                  : "";
+              string msg = $"{bodyHint}{dim}BOM类别: {bomCat}；{vectorHint}{topo}拓扑库: {reg}；{name}";
               Debug.WriteLine(msg);
               swApp?.SendMsgToUser(msg);
               return msg;
@@ -2627,9 +2793,12 @@ namespace SolidWorksAddinStudy
                 ["mark_purchased_part"] = ("拓扑库", 1, 7),
                 ["mark_whole_machine_assembly"] = ("拓扑库", 1, 8),
                 ["clear_whole_machine_assembly"] = ("拓扑库", 1, 9),
-                ["mark_part_for_deletion"] = ("拓扑库", 1, 10),
-                ["delete_public_thumbnail"] = ("拓扑库", 1, 11),
-                ["modify_part_stock"] = ("拓扑库", 1, 12),
+                ["mark_assembly_unit"] = ("拓扑库", 1, 10),
+                ["clear_assembly_unit"] = ("拓扑库", 1, 11),
+                ["mark_part_for_deletion"] = ("拓扑库", 1, 12),
+                ["generate_part_thumbnail"] = ("拓扑库", 1, 13),
+                ["delete_public_thumbnail"] = ("拓扑库", 1, 14),
+                ["modify_part_stock"] = ("拓扑库", 1, 15),
 
                 ["mark_painted_part_menu"] = ("喷漆", 2, 0),
                 ["query_painted_part_menu"] = ("喷漆", 2, 1),
@@ -2988,12 +3157,102 @@ namespace SolidWorksAddinStudy
             }
         }
 
+      public string generate_part_thumbnail()
+      {
+          return ExecuteContextMenuCommand("generate_part_thumbnail");
+      }
+
+      [SolidWorksAddinStudy.Command(2033, "生成缩略图", "等轴测居中 SaveBMP 截图并上传到缩略图数据库（part_thumbnails；单独给当前选中零件/子装配体）", "generate_part_thumbnail", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string GeneratePartThumbnailFromContextMenu()
+      {
+          try
+          {
+              if (swApp == null)
+              {
+                  return "SolidWorks 未初始化";
+              }
+
+              if (!TryResolvePaintTargetPathFromContextSelection(out string fullPath, out string err))
+              {
+                  Debug.WriteLine(err ?? "未选中可解析的零件/子装配体");
+                  swApp.SendMsgToUser(err ?? "请先选中一个零件或子装配体（面/实体/组件）");
+                  return err ?? "未选中有效对象";
+              }
+
+              string? entityName = null;
+              string? referencedConfig = null;
+              try
+              {
+                  var activeModel = (ModelDoc2)swApp.ActiveDoc;
+                  if (activeModel != null
+                      && activeModel.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                  {
+                      var selMgr = (SelectionMgr)activeModel.SelectionManager;
+                      int n = selMgr.GetSelectedObjectCount2(-1);
+                      for (int i = 1; i <= n; i++)
+                      {
+                          var comp = selMgr.GetSelectedObjectsComponent3(i, -1) as Component2;
+                          if (comp == null && selMgr.GetSelectedObject6(i, -1) is Component2 direct)
+                          {
+                              comp = direct;
+                          }
+
+                          if (comp == null)
+                          {
+                              continue;
+                          }
+
+                          string? cfg = comp.ReferencedConfiguration;
+                          if (!string.IsNullOrWhiteSpace(cfg))
+                          {
+                              referencedConfig = cfg.Trim();
+                          }
+
+                          break;
+                      }
+                  }
+
+                  if (fullPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                      && TryGetTargetPartFromContextSelection(out var targetPart)
+                      && targetPart != null)
+                  {
+                      entityName = TryGetSelectedSolidBodyName(targetPart);
+                  }
+              }
+              catch (Exception ex)
+              {
+                  Debug.WriteLine($"解析缩略图配置/实体名失败（可忽略）: {ex.Message}");
+              }
+
+              if (!asm2bom.TryGenerateAndUpsertThumbnailViaSaveBmp(
+                      swApp,
+                      fullPath,
+                      out string msg,
+                      referencedConfig,
+                      entityName))
+              {
+                  swApp.SendMsgToUser(msg);
+                  return msg;
+              }
+
+              Debug.WriteLine(msg);
+              swApp.SendMsgToUser(msg);
+              return msg;
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"右键生成缩略图失败：{ex.Message}");
+              swApp?.SendMsgToUser($"右键生成缩略图失败：{ex.Message}");
+              return $"右键生成缩略图失败：{ex.Message}";
+          }
+      }
+
       public string delete_public_thumbnail()
       {
           return ExecuteContextMenuCommand("delete_public_thumbnail");
       }
 
-      [SolidWorksAddinStudy.Command(2028, "删除公网缩略图", "删除所选零件在公网数据库中的缩略图缓存", "delete_public_thumbnail", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2028, "删除公网缩略图", "删除所选零件/子装配体在公网数据库中的缩略图缓存", "delete_public_thumbnail", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
       private string DeleteSelectedPartPublicThumbnailFromContextMenu()
       {
           try
@@ -3003,14 +3262,14 @@ namespace SolidWorksAddinStudy
                   return "SolidWorks 未初始化";
               }
 
-              if (!TryGetTargetPartFromContextSelection(out var targetPart) || targetPart == null)
+              // 与喷漆/装配体标注同源：支持选中零件或子装配体（勿用仅零件的 TryGetTargetPart…）
+              if (!TryResolvePaintTargetPathFromContextSelection(out string fullPath, out string err))
               {
-                  Debug.WriteLine("未选中可解析的零件对象");
-                  swApp.SendMsgToUser("请先选中一个对象（面/实体/组件）");
-                  return "未选中有效对象";
+                  Debug.WriteLine(err ?? "未选中可解析的零件/子装配体");
+                  swApp.SendMsgToUser(err ?? "请先选中一个零件或子装配体（面/实体/组件）");
+                  return err ?? "未选中有效对象";
               }
 
-              string fullPath = targetPart.GetPathName()?.Trim() ?? string.Empty;
               if (string.IsNullOrEmpty(fullPath))
               {
                   Debug.WriteLine("文档尚未保存");
@@ -3019,10 +3278,11 @@ namespace SolidWorksAddinStudy
               }
 
               string partName = Path.GetFileNameWithoutExtension(fullPath);
+              string kind = fullPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) ? "装配体" : "零件";
               int deleted = PartThumbnailStore.Shared.DeletePublicThumbnail(partName, fullPath);
               string msg = deleted > 0
-                  ? $"已删除 {deleted} 条公网缩略图记录"
-                  : "未找到公网缩略图记录";
+                  ? $"已删除 {deleted} 条公网缩略图记录（{kind}：{partName}）"
+                  : $"未找到公网缩略图记录（{kind}：{partName}）";
               Debug.WriteLine(msg);
               swApp.SendMsgToUser(msg);
               return msg;

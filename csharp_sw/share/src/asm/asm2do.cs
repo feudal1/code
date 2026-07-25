@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SolidWorksAddinStudy.Services;
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -23,6 +24,9 @@ namespace tools
         /// <summary>最近一次 <see cref="run"/> 中因 BOM「钣金件展开错误」跳过批量展开导出的零件名（去重保序）。</summary>
         public static IReadOnlyList<string> LastSkippedExpandErrorPartNames => LastSkippedExpandErrorPartNamesInternal;
 
+        /// <summary>当前正在处理零件的进度阶段键（供 action 回调追加耗时明细）。</summary>
+        public static string? CurrentProgressStageKey { get; private set; }
+
         public delegate int SolidWorksAction( ModelDoc2 swModel,SldWorks swApp=null);
 
         static public string[]? run(
@@ -35,7 +39,8 @@ namespace tools
             bool pipePartsOnly = false,
             bool sheetMetalExpandExportOnly = false,
             bool skipPartsWithExistingDrawing = false,
-            Action<int, int, string>? progressCallback = null)
+            Action<int, int, string>? progressCallback = null,
+            string? progressStagePrefix = null)
         {
             try
             {
@@ -43,6 +48,8 @@ namespace tools
                 docnameCount.Clear();
                 dwgExportCount.Clear();
                 LastSkippedExpandErrorPartNamesInternal.Clear();
+                bool reportPlan = !string.IsNullOrWhiteSpace(progressStagePrefix);
+                string stagePrefix = progressStagePrefix ?? string.Empty;
 
                 if (swModel == null)
                 {
@@ -227,6 +234,25 @@ namespace tools
                 }
 
                 Console.WriteLine($"筛选后共需处理 {partsToProcess.Count} 个零件");
+
+                if (reportPlan)
+                {
+                    RefreshPlanProgressStore.SetTotalParts(partsToProcess.Count);
+                    RefreshPlanProgressStore.SetRawParts(
+                        partsToProcess.Select(kvp =>
+                        {
+                            pathToBomCategory.TryGetValue(kvp.Key, out string? cat);
+                            return new RefreshPlanPart
+                            {
+                                PartName = kvp.Value ?? string.Empty,
+                                PartPath = kvp.Key ?? string.Empty,
+                                Category = cat ?? string.Empty,
+                            };
+                        }));
+                    RefreshPlanProgressStore.SetDynamicStageDone(
+                        "筛选钣金队列",
+                        $"{partsToProcess.Count} 件待处理");
+                }
                 
                 if (partsToProcess.Count == 0)
                 {
@@ -266,6 +292,7 @@ namespace tools
                 {
                     string partPath = kvp.Key;
                     string partName = kvp.Value;
+                    string stageKey = reportPlan ? $"{stagePrefix}{partName}" : string.Empty;
                     
                     processedCount++;
                     Console.WriteLine($"[{processedCount}/{totalCount}] 正在处理: {partName}");
@@ -277,6 +304,12 @@ namespace tools
                     catch (Exception progressEx)
                     {
                         Debug.WriteLine($"asm2do progressCallback: {progressEx.Message}");
+                    }
+
+                    if (reportPlan)
+                    {
+                        RefreshPlanProgressStore.SetCurrentPartIndex(processedCount, partName);
+                        RefreshPlanProgressStore.SetDynamicStageRunning(stageKey, "打开零件");
                     }
 
                     var partSw = Stopwatch.StartNew();
@@ -295,6 +328,14 @@ namespace tools
                     );
                     openSw.Stop();
                     totalOpenMs += openSw.ElapsedMilliseconds;
+                    if (reportPlan)
+                    {
+                        RefreshPlanProgressStore.AppendDynamicStageDetail(
+                            stageKey,
+                            "OpenDoc",
+                            partDoc != null ? "" : $"errors={openErrors}, warnings={openWarnings}",
+                            openSw.ElapsedMilliseconds);
+                    }
                     
                     if (partDoc != null)
                     {
@@ -327,6 +368,14 @@ namespace tools
                                     skippedExpandErrorLive
                                         ? $"[{processedCount}/{totalCount}] 跳过钣金件展开错误: {partName}（现场分类 {category}） 耗时 {partSw.ElapsedMilliseconds}ms"
                                         : $"[{processedCount}/{totalCount}] 跳过非钣金件: {partName}（无 BOM 类别缓存，现场分类 {category}） 耗时 {partSw.ElapsedMilliseconds}ms");
+                                if (reportPlan)
+                                {
+                                    RefreshPlanProgressStore.AppendDynamicStageDetail(
+                                        stageKey,
+                                        "CategoryCheck",
+                                        category,
+                                        catSw.ElapsedMilliseconds);
+                                }
                                 PartCloseTiming skipCloseTiming = ClosePartAfterProcessing(
                                     swApp,
                                     partDoc,
@@ -339,6 +388,17 @@ namespace tools
                                     ref totalReloadMs,
                                     ref totalActivateMs,
                                     ref totalCloseDocMs);
+                                if (reportPlan)
+                                {
+                                    RefreshPlanProgressStore.AppendDynamicStageDetail(
+                                        stageKey,
+                                        "Close",
+                                        FormatCloseNote(skipCloseTiming, category),
+                                        skipCloseTiming.TotalMs);
+                                    RefreshPlanProgressStore.SetDynamicStageDone(
+                                        stageKey,
+                                        skippedExpandErrorLive ? "跳过：钣金件展开错误" : "跳过：非钣金件");
+                                }
                                 string skipCloseNote = FormatCloseNote(skipCloseTiming, category);
                                 PerfTimingLog.WriteRow(
                                     "part_skip",
@@ -369,6 +429,14 @@ namespace tools
                                 skippedNonSheetMetal++;
                                 Console.WriteLine(
                                     $"[{processedCount}/{totalCount}] 跳过非管件: {partName}（无 BOM 类别缓存，现场分类 {category}） 耗时 {partSw.ElapsedMilliseconds}ms");
+                                if (reportPlan)
+                                {
+                                    RefreshPlanProgressStore.AppendDynamicStageDetail(
+                                        stageKey,
+                                        "CategoryCheck",
+                                        category,
+                                        catSw.ElapsedMilliseconds);
+                                }
                                 PartCloseTiming skipCloseTiming = ClosePartAfterProcessing(
                                     swApp,
                                     partDoc,
@@ -381,6 +449,15 @@ namespace tools
                                     ref totalReloadMs,
                                     ref totalActivateMs,
                                     ref totalCloseDocMs);
+                                if (reportPlan)
+                                {
+                                    RefreshPlanProgressStore.AppendDynamicStageDetail(
+                                        stageKey,
+                                        "Close",
+                                        FormatCloseNote(skipCloseTiming, category),
+                                        skipCloseTiming.TotalMs);
+                                    RefreshPlanProgressStore.SetDynamicStageDone(stageKey, "跳过：非管件");
+                                }
                                 string skipCloseNote = FormatCloseNote(skipCloseTiming, category);
                                 PerfTimingLog.WriteRow(
                                     "part_skip",
@@ -399,9 +476,22 @@ namespace tools
                         }
 
                         sheetMetalProcessed++;
+                        if (reportPlan)
+                        {
+                            RefreshPlanProgressStore.SetDynamicStageMessage(stageKey, "执行操作");
+                        }
                         // 执行操作
                         var actionSw = Stopwatch.StartNew();
-                        int exportedCount = action.Invoke(partDoc, swApp);
+                        CurrentProgressStageKey = reportPlan ? stageKey : null;
+                        int exportedCount;
+                        try
+                        {
+                            exportedCount = action.Invoke(partDoc, swApp);
+                        }
+                        finally
+                        {
+                            CurrentProgressStageKey = null;
+                        }
                         actionSw.Stop();
                         totalActionMs += actionSw.ElapsedMilliseconds;
 
@@ -445,6 +535,17 @@ namespace tools
                             ref totalReloadMs,
                             ref totalActivateMs,
                             ref totalCloseDocMs);
+                        if (reportPlan)
+                        {
+                            RefreshPlanProgressStore.AppendDynamicStageDetail(
+                                stageKey,
+                                "Close",
+                                FormatCloseNote(closeTiming, $"[{processedCount}/{totalCount}]"),
+                                closeTiming.TotalMs);
+                            RefreshPlanProgressStore.SetDynamicStageDone(
+                                stageKey,
+                                $"总 {partSw.ElapsedMilliseconds}ms · open={openSw.ElapsedMilliseconds} action={actionSw.ElapsedMilliseconds} close={closeTiming.TotalMs}");
+                        }
 
                         PerfTimingLog.WriteRow(
                             "part",
@@ -468,6 +569,10 @@ namespace tools
                     else
                     {
                         Console.WriteLine($"警告：无法打开零件 {partName}，路径: {partPath}，errors={openErrors}, warnings={openWarnings}");
+                        if (reportPlan)
+                        {
+                            RefreshPlanProgressStore.SetStageError(stageKey, $"无法打开 errors={openErrors}");
+                        }
                     }
                 }
 

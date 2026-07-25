@@ -15,6 +15,7 @@ namespace SolidWorksAddinStudy
         private static readonly (string CommandName, string TopMenu, string ItemText, int CommandId, int DocType)[] TopMenuBarItems =
         {
             ("export_bom_tube", "插件", "导出BOM（方管）", 1021, (int)swDocumentTypes_e.swDocASSEMBLY),
+            ("export_bom_purchased", "插件", "导出BOM（外购）", 1077, (int)swDocumentTypes_e.swDocASSEMBLY),
         };
 
         /// <summary>热重载时 SW 不会自动移除旧项，需循环 Remove 清掉历次重复注册。</summary>

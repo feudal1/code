@@ -39,7 +39,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 获取数据库实例（用于外部访问）
+        /// 获取数据库实例（用于外部访问）；未初始化时会触发初始化。
         /// </summary>
         public static TopologyDatabase? GetDatabase()
         {
@@ -49,6 +49,11 @@ namespace tools
             }
             return _database;
         }
+
+        /// <summary>
+        /// 仅在已初始化时返回数据库；不会触发远程/本地拓扑库初始化（出图等热路径用）。
+        /// </summary>
+        public static TopologyDatabase? TryGetDatabase() => _database;
 
         /// <summary>
         /// 标注当前打开的零件的所有 body
@@ -143,6 +148,8 @@ namespace tools
                         int targetBodyId = bodyIds[bodyIndex];
                         // 添加标注（值设为空）
                         _database!.AddLabel(targetBodyId, category!, value: "", confidence: 1.0, notes: "");
+                        // 同步写入拓扑向量库：与喷漆件向量库同源，用于 BOM 按相似度归并
+                        TopologyPartVectorStore.TryMarkByFilePath(fullPath, "拓扑类别", category!, out string _);
                         Console.WriteLine($"✓ 标注已添加：{category} (Body: {graphs[bodyIndex].BodyName})");
                     }
                     else

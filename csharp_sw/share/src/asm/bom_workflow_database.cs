@@ -201,6 +201,9 @@ namespace tools
         private const string RemoteChildrenTable = "bom_workflow__bom_export_item_children";
         private const string RemoteStatusLogTable = "bom_workflow__bom_export_item_status_log";
 
+        private static readonly object _ensureRemoteTablesLock = new object();
+        private static bool _remoteTablesEnsured;
+
         private readonly string _connectionString;
         private readonly ApiDbProxyClient? _remote;
         private readonly bool _useRemote;
@@ -345,12 +348,19 @@ namespace tools
 
         private void EnsureRemoteTable()
         {
-            if (_remote == null)
+            if (_remote == null || _remoteTablesEnsured)
             {
                 return;
             }
 
-            _remote.ExecDdl(@"
+            lock (_ensureRemoteTablesLock)
+            {
+                if (_remoteTablesEnsured)
+                {
+                    return;
+                }
+
+                _remote.ExecDdl(@"
                 CREATE TABLE IF NOT EXISTS bom_workflow__bom_exports (
                     id INT AUTO_INCREMENT PRIMARY KEY,
                     assembly_path TEXT NOT NULL,
@@ -415,6 +425,9 @@ namespace tools
                 CREATE INDEX IF NOT EXISTS idx_beisl_part ON bom_workflow__bom_export_item_status_log(part_name(255));");
             _remote.ExecDdl(@"
                 CREATE INDEX IF NOT EXISTS idx_beisl_category ON bom_workflow__bom_export_item_status_log(category_group(255));");
+
+                _remoteTablesEnsured = true;
+            }
         }
 
         public long UpsertExportWithItems(
@@ -966,6 +979,7 @@ namespace tools
                 return 0;
             }
 
+            var sw = Stopwatch.StartNew();
             long exportId = EnsureExportHeaderRemote(asm, type, excel, assemblyDisplayName);
             if (exportId <= 0)
             {
@@ -1061,8 +1075,8 @@ namespace tools
 
             Console.WriteLine(
                 childRowsCount > 0
-                    ? $"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 + {childRowsCount} 子件 → {excel}"
-                    : $"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 → {excel}");
+                    ? $"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 + {childRowsCount} 子件 → {excel} ({sw.ElapsedMilliseconds}ms)"
+                    : $"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 → {excel} ({sw.ElapsedMilliseconds}ms)");
             return exportId;
         }
 

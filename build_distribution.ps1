@@ -4,8 +4,12 @@
 param(
     # 可选的外部 DLL 插件清单。清单格式见 INSTALL_README.md。
     [string]$PluginManifest = "",
+    # 客户端共用服务器根地址（如内网穿透 http://106.15.47.59:41760）。空则读 distribution.client.env。
+    [string]$ClientServerBaseUrl = "",
     # 仅在不需要桌面前端时使用。
-    [switch]$SkipTypeScript
+    [switch]$SkipTypeScript,
+    # 不等待按键退出，供 Electron UI 调用。
+    [switch]$NoWait
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -40,6 +44,56 @@ $packageDir = Join-Path $distDir "package"
 # 版本信息
 $version = Get-Date -Format "yyyyMMdd_HHmmss"
 $packageName = "工作项目助手_v$version"
+
+# ---------- 客户端共用服务器环境变量 ----------
+function Read-ClientServerBaseUrlFromFile {
+    param([string]$EnvFilePath)
+    if (-not (Test-Path -LiteralPath $EnvFilePath -PathType Leaf)) { return "" }
+    foreach ($line in Get-Content -LiteralPath $EnvFilePath -Encoding UTF8) {
+        $t = $line.Trim()
+        if ($t.Length -eq 0 -or $t.StartsWith("#")) { continue }
+        if ($t -match '^\s*CLIENT_SERVER_BASE_URL\s*=\s*(.+)\s*$') {
+            return $Matches[1].Trim().Trim('"').Trim("'")
+        }
+    }
+    return ""
+}
+
+$clientEnvFileInRepo = Join-Path $rootPath "distribution.client.env"
+if ([string]::IsNullOrWhiteSpace($ClientServerBaseUrl)) {
+    $ClientServerBaseUrl = Read-ClientServerBaseUrlFromFile -EnvFilePath $clientEnvFileInRepo
+}
+if ([string]::IsNullOrWhiteSpace($ClientServerBaseUrl)) {
+    $ClientServerBaseUrl = "http://106.15.47.59:41760"
+}
+$ClientServerBaseUrl = $ClientServerBaseUrl.Trim().TrimEnd("/")
+
+# 写入 Windows 环境变量（安装时）+ 打包进 client.env；VITE_* 在构建时注入前端
+$ClientEnvMap = [ordered]@{
+    "WORK_PROJECT_SERVER_URL"     = $ClientServerBaseUrl
+    "SW_DB_PROXY_FORWARD_URL"     = "$ClientServerBaseUrl/api/db-proxy-forward"
+    "SW_USE_REMOTE_VECTOR_DB"     = "1"
+    "VITE_CHAT_API_URL"           = "$ClientServerBaseUrl/api/chat"
+    "VITE_GRAPH_API_URL"          = "$ClientServerBaseUrl/api/graph"
+    "VITE_TODO_API_URL"           = "$ClientServerBaseUrl/api/todo"
+    "VITE_CHAT_HISTORY_API_URL"   = "$ClientServerBaseUrl/api/chat-history"
+    "VITE_SW_QUEUE_PROXY_BASE"    = $ClientServerBaseUrl
+}
+
+Write-Info "客户端共用服务器: $ClientServerBaseUrl"
+Write-Info "将写入环境变量: $($ClientEnvMap.Keys -join ', ')"
+Write-Info ""
+
+function Get-ClientEnvFileText {
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine("# 分发客户端环境（由 build_distribution.ps1 生成）")
+    [void]$sb.AppendLine("# 安装时写入 Windows 用户/系统环境变量；Electron 启动时也会加载本文件")
+    [void]$sb.AppendLine("CLIENT_SERVER_BASE_URL=$ClientServerBaseUrl")
+    foreach ($key in $ClientEnvMap.Keys) {
+        [void]$sb.AppendLine("$key=$($ClientEnvMap[$key])")
+    }
+    return $sb.ToString()
+}
 
 function Copy-ExternalDllPlugins {
     param(
@@ -225,6 +279,13 @@ $tsBuildSuccess = $false
 if (-not $SkipTypeScript) {
     $tsProjectPath = Join-Path $rootPath "my_typescript"
     Write-Info "正在构建 TypeScript/Electron 项目: $tsProjectPath"
+    Write-Info "注入客户端 VITE_* → $ClientServerBaseUrl"
+    # Vite：进程环境变量优先于 .env.local，保证分发包打进共用服务器地址
+    foreach ($key in $ClientEnvMap.Keys) {
+        if ($key.StartsWith("VITE_")) {
+            Set-Item -Path "Env:$key" -Value ([string]$ClientEnvMap[$key])
+        }
+    }
     # 分发构建需要可运行的 Vite 产物；类型检查单独通过 npm run typecheck 执行。
     & npm.cmd run build:bundle --prefix $tsProjectPath
     $tsBuildSuccess = ($LASTEXITCODE -eq 0)
@@ -236,7 +297,44 @@ if (-not $SkipTypeScript) {
         }
         Copy-Item -LiteralPath (Join-Path $tsProjectPath "package.json") -Destination $tsOutputDir -Force
         Copy-Item -LiteralPath (Join-Path $tsProjectPath "package-lock.json") -Destination $tsOutputDir -Force
-        Copy-Item -LiteralPath (Join-Path $tsProjectPath "run-electron.bat") -Destination $tsOutputDir -Force
+        # 分发专用启动脚本：先加载 client.env，再启动 Electron
+        $runBatPath = Join-Path $tsOutputDir "run-electron.bat"
+        $runBatDist = @'
+@echo off
+cd /d "%~dp0"
+REM Load client.env (shared server) into process environment
+if exist "%~dp0client.env" for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%~dp0client.env") do if not "%%A"=="" if not "%%B"=="" set "%%A=%%B"
+if exist "%~dp0..\client.env" for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%~dp0..\client.env") do if not "%%A"=="" if not "%%B"=="" set "%%A=%%B"
+set "ELECTRON_OVERRIDE_DIST_PATH="
+set "ELECTRON_SKIP_BINARY_DOWNLOAD="
+set "ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/"
+if not exist "node_modules\electron\cli.js" (
+  echo First run: installing Electron dependencies...
+  where npm >nul 2>nul
+  if errorlevel 1 (
+    echo npm was not found. Install Node.js first.
+    pause
+    exit /b 1
+  )
+  call npm ci --ignore-scripts=false
+  if errorlevel 1 (
+    echo npm ci failed.
+    pause
+    exit /b 1
+  )
+)
+if not exist "node_modules\electron\dist\electron.exe" (
+  echo Electron binary is missing. Trying install.js...
+  call node node_modules\electron\install.js
+)
+if not exist "node_modules\electron\dist\electron.exe" (
+  echo Electron binary is still missing. Cannot start.
+  pause
+  exit /b 1
+)
+start "Work Project Assistant" "%~dp0node_modules\electron\dist\electron.exe" .
+'@
+        Set-Content -LiteralPath $runBatPath -Value $runBatDist -Encoding ASCII
         Write-Success "TypeScript/Electron 构建成功"
     } else {
         Write-Error "TypeScript/Electron 构建失败"
@@ -325,12 +423,26 @@ if ($tsBuildSuccess) {
     Write-Warning "TypeScript/Electron 构建失败，跳过文件复制"
 }
 
+# 写入 client.env（包根目录 + typescript 目录）
+$clientEnvText = Get-ClientEnvFileText
+$clientEnvPath = Join-Path $packageDir "client.env"
+Set-Content -LiteralPath $clientEnvPath -Value $clientEnvText -Encoding UTF8
+if (Test-Path (Join-Path $packageDir "typescript")) {
+    Set-Content -LiteralPath (Join-Path $packageDir "typescript\client.env") -Value $clientEnvText -Encoding UTF8
+}
+Write-Success "已生成 client.env → $ClientServerBaseUrl"
+
 Write-Info ""
 
 # 步骤6: 创建安装脚本
 Write-Info "========================================"
 Write-Info "步骤 6/7: 创建安装脚本"
 Write-Info "========================================"
+
+# 生成安装时写入的环境变量块（值在打包时已展开）
+$clientEnvPairsPs = ($ClientEnvMap.GetEnumerator() | ForEach-Object {
+    "        @{ Name = '$($_.Key)'; Value = '$($_.Value)' }"
+}) -join ",`n"
 
 $installScript = @'
 # install.ps1 - 工作项目助手安装脚本
@@ -415,6 +527,8 @@ function Register-ExternalPlugins {
     }
 }
 
+# @@CLIENT_ENV_SETUP@@
+
 # 创建桌面快捷方式
 function Create-DesktopShortcut {
     param(
@@ -477,6 +591,13 @@ function Main {
     $scriptDir = $PSScriptRoot
     Write-Info "安装目录: $scriptDir"
     Write-Info ""
+
+    # 客户端共用服务器环境变量（SolidWorks 插件 / Electron）
+    Write-Info "========================================"
+    Write-Info "写入客户端环境变量"
+    Write-Info "========================================"
+    Set-ClientEnvironmentVariables
+    Write-Info ""
     
     # 注册插件
     Write-Info "========================================"
@@ -517,6 +638,7 @@ function Main {
     
     Write-Info ""
     Write-Info "桌面快捷方式已创建"
+    Write-Info "客户端已指向共用服务器（见 client.env）。请重新打开 SolidWorks 使环境变量生效。"
     Write-Info ""
     
     Read-Host "按Enter键退出"
@@ -525,10 +647,72 @@ function Main {
 Main
 '@
 
+$clientEnvSetupBlock = @"
+# 直接写注册表，避免 [Environment]::SetEnvironmentVariable 对每个变量广播
+# WM_SETTINGCHANGE；SolidWorks/资源管理器未响应时会长时间卡住。
+function Set-PersistentEnvVar {
+    param(
+        [Parameter(Mandatory = `$true)][string]`$Name,
+        [AllowNull()][string]`$Value,
+        [Parameter(Mandatory = `$true)][ValidateSet('User', 'Machine')][string]`$Target
+    )
+    `$hivePath = if (`$Target -eq 'Machine') {
+        'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+    } else {
+        'HKEY_CURRENT_USER\Environment'
+    }
+    `$psPath = if (`$Target -eq 'Machine') {
+        'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+    } else {
+        'HKCU:\Environment'
+    }
+    if ([string]::IsNullOrEmpty(`$Value)) {
+        if (Get-ItemProperty -LiteralPath `$psPath -Name `$Name -ErrorAction SilentlyContinue) {
+            Remove-ItemProperty -LiteralPath `$psPath -Name `$Name -Force -ErrorAction SilentlyContinue
+        }
+    } else {
+        [Microsoft.Win32.Registry]::SetValue(`$hivePath, `$Name, `$Value, [Microsoft.Win32.RegistryValueKind]::String)
+    }
+}
+
+function Send-EnvironmentChangeBroadcast {
+    try {
+        if (-not ('Win32.EnvBroadcast' -as [type])) {
+            `$cs = '[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);'
+            Add-Type -Namespace Win32 -Name EnvBroadcast -MemberDefinition `$cs
+        }
+        `$result = [IntPtr]::Zero
+        # HWND_BROADCAST + WM_SETTINGCHANGE；短超时 + ABORTIFHUNG，避免安装卡住
+        [void][Win32.EnvBroadcast]::SendMessageTimeout(
+            [IntPtr]0xffff, [uint32]0x001A, [IntPtr]::Zero, 'Environment',
+            [uint32]0x0002, [uint32]500, [ref]`$result)
+    } catch {
+        # 广播失败不影响安装；新进程仍从注册表读取
+    }
+}
+
+function Set-ClientEnvironmentVariables {
+    `$pairs = @(
+$clientEnvPairsPs
+    )
+    foreach (`$p in `$pairs) {
+        Write-Info ("写入环境变量 " + `$p.Name + " ...")
+        Set-PersistentEnvVar -Name `$p.Name -Value `$p.Value -Target 'Machine'
+        Set-PersistentEnvVar -Name `$p.Name -Value `$p.Value -Target 'User'
+        Set-Item -Path ("Env:" + `$p.Name) -Value `$p.Value
+        Write-Success ("环境变量 " + `$p.Name + " = " + `$p.Value)
+    }
+    Write-Info "通知系统环境变量已变更..."
+    Send-EnvironmentChangeBroadcast
+}
+"@
+
+$installScript = $installScript.Replace('# @@CLIENT_ENV_SETUP@@', $clientEnvSetupBlock)
+
 $installScriptPath = Join-Path $packageDir "install.ps1"
 $installScript | Out-File -FilePath $installScriptPath -Encoding UTF8
 
-Write-Success "安装脚本创建完成: install.ps1"
+Write-Success "安装脚本创建完成: install.ps1（含客户端环境变量）"
 
 # 创建卸载脚本
 $uninstallScript = @'
@@ -602,6 +786,8 @@ function Unregister-ExternalPlugins {
     }
 }
 
+# @@CLIENT_ENV_REMOVE@@
+
 function Remove-PluginData {
     Write-Info "清理插件数据缓存..."
 
@@ -667,6 +853,7 @@ function Main {
     Unregister-CADPlugin
     Unregister-SWPlugin
     Unregister-ExternalPlugins
+    Remove-ClientEnvironmentVariables
     Remove-Shortcuts
     
     Write-Info ""
@@ -679,10 +866,67 @@ function Main {
 Main
 '@
 
+$clientEnvNamesPs = ($ClientEnvMap.Keys | ForEach-Object { "        '$_'" }) -join ",`n"
+$clientEnvRemoveBlock = @"
+function Set-PersistentEnvVar {
+    param(
+        [Parameter(Mandatory = `$true)][string]`$Name,
+        [AllowNull()][string]`$Value,
+        [Parameter(Mandatory = `$true)][ValidateSet('User', 'Machine')][string]`$Target
+    )
+    `$hivePath = if (`$Target -eq 'Machine') {
+        'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+    } else {
+        'HKEY_CURRENT_USER\Environment'
+    }
+    `$psPath = if (`$Target -eq 'Machine') {
+        'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+    } else {
+        'HKCU:\Environment'
+    }
+    if ([string]::IsNullOrEmpty(`$Value)) {
+        if (Get-ItemProperty -LiteralPath `$psPath -Name `$Name -ErrorAction SilentlyContinue) {
+            Remove-ItemProperty -LiteralPath `$psPath -Name `$Name -Force -ErrorAction SilentlyContinue
+        }
+    } else {
+        [Microsoft.Win32.Registry]::SetValue(`$hivePath, `$Name, `$Value, [Microsoft.Win32.RegistryValueKind]::String)
+    }
+}
+
+function Send-EnvironmentChangeBroadcast {
+    try {
+        if (-not ('Win32.EnvBroadcast' -as [type])) {
+            `$cs = '[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);'
+            Add-Type -Namespace Win32 -Name EnvBroadcast -MemberDefinition `$cs
+        }
+        `$result = [IntPtr]::Zero
+        [void][Win32.EnvBroadcast]::SendMessageTimeout(
+            [IntPtr]0xffff, [uint32]0x001A, [IntPtr]::Zero, 'Environment',
+            [uint32]0x0002, [uint32]500, [ref]`$result)
+    } catch { }
+}
+
+function Remove-ClientEnvironmentVariables {
+    `$names = @(
+$clientEnvNamesPs
+    )
+    foreach (`$name in `$names) {
+        Write-Info ("删除环境变量 " + `$name + " ...")
+        Set-PersistentEnvVar -Name `$name -Value `$null -Target 'Machine'
+        Set-PersistentEnvVar -Name `$name -Value `$null -Target 'User'
+        Remove-Item -Path ("Env:" + `$name) -ErrorAction SilentlyContinue
+        Write-Success ("已删除环境变量 " + `$name)
+    }
+    Write-Info "通知系统环境变量已变更..."
+    Send-EnvironmentChangeBroadcast
+}
+"@
+$uninstallScript = $uninstallScript.Replace('# @@CLIENT_ENV_REMOVE@@', $clientEnvRemoveBlock)
+
 $uninstallScriptPath = Join-Path $packageDir "uninstall.ps1"
 $uninstallScript | Out-File -FilePath $uninstallScriptPath -Encoding UTF8
 
-Write-Success "卸载脚本创建完成: uninstall.ps1"
+Write-Success "卸载脚本创建完成: uninstall.ps1（含清除客户端环境变量）"
 
 # 创建README
 $readmeContent = @'
@@ -700,28 +944,44 @@ $readmeContent = @'
 
 3. **完成安装**
    - 脚本会自动注册插件
+   - 写入客户端共用服务器环境变量（见 `client.env`）
    - 在桌面创建快捷方式
+   - **请重新打开 SolidWorks**，环境变量才会被插件进程读取
+
+## 客户端共用服务器
+
+本包已配置为连接共用服务器（内网穿透/局域网）。安装后会写入例如：
+
+- `SW_DB_PROXY_FORWARD_URL` → 向量库 / 数据库代理（类别/喷漆标注读写）
+- `SW_USE_REMOTE_VECTOR_DB=1` → SolidWorks 插件标注写入服务器库，不写客户端本机
+- `VITE_CHAT_API_URL` 等 → 前端「向量标注库」页经 `/api/vector-labels` 查看/删除服务器标注
+
+包内 `client.env` 可查看具体地址。SolidWorks 桥（8789）仍使用本机，不经穿透。
+服务器需保持 chat-proxy 运行，且本机 `E:\my_data\*_vector.db` 为权威库。
 
 ## 系统要求
 
 - Windows 7/8/10/11
 - .NET Framework 4.8 或更高版本
-- 管理员权限（用于注册插件）
+- 管理员权限（用于注册插件与写环境变量）
 - AutoCAD（可选，用于CAD插件）
 - SolidWorks（可选，用于SW插件）
+- 能访问共用服务器地址（见 client.env）
 
 ## 卸载
 
-运行 `uninstall.ps1` 即可卸载插件。
+运行 `uninstall.ps1` 即可卸载插件并清除本包写入的环境变量。
 
 ## TypeScript/Electron 前端
 
-`typescript/` 包含已编译的前端和 Electron 主进程。首次运行前进入该目录执行：
+`typescript/` 包含已编译的前端和 Electron 主进程。首次运行：
 
 ```powershell
-npm ci
-npm run electron:start
+cd typescript
+.\run-electron.bat
 ```
+
+（会自动加载 `client.env`）
 
 ## 外部 DLL 插件
 
@@ -827,11 +1087,16 @@ Write-Info ""
 Write-Info "分发内容:"
 Write-Info "  - CAD插件文件"
 Write-Info "  - SolidWorks插件文件"
+Write-Info "  - TypeScript/Electron 前端（已注入客户端服务器地址）"
+Write-Info "  - client.env / 安装时写入 Windows 环境变量"
 Write-Info "  - 安装脚本 (install.ps1)"
 Write-Info "  - 卸载脚本 (uninstall.ps1)"
 Write-Info "  - 说明文档 (README.txt)"
 Write-Info ""
-Write-Info "用户只需解压ZIP文件并运行 install.ps1 即可完成安装"
+Write-Info "客户端服务器: $ClientServerBaseUrl"
+Write-Info "用户解压后运行 install.ps1 即可；改服务器地址请编辑 distribution.client.env 后重新打包"
 Write-Info ""
 
-Read-Host "按Enter键退出"
+if (-not $NoWait) {
+    Read-Host "按Enter键退出"
+}

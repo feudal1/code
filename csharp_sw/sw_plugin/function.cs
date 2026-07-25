@@ -1260,6 +1260,7 @@ using SolidWorksAddinStudy.Services;
     [SolidWorksAddinStudy.Command(1067, "装配体批量新建工程图", "对 BOM 中每个钣金件执行 newdrw（含已有 SLDDRW；同工具栏 1004）", "asm2newdrw", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void Asm2NewDrw()
     {
+        bool planStarted = false;
         try
         {
             StartCancelableCommand();
@@ -1289,6 +1290,17 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
+            // 先通知 TS 打开进度弹窗，再写入 plan 进度（与刷新模型同源）
+            SwToolbarEnqueueClient.TryEnqueue("asm2newdrw");
+            if (!RefreshPlanProgressStore.TryStart(assemblyPath, new List<string>()))
+            {
+                swApp.SendMsgToUser("已有进度任务正在运行，请稍后再试批量 newdrw。");
+                return;
+            }
+
+            planStarted = true;
+            RefreshPlanProgressStore.SetDynamicStageRunning("筛选钣金队列", "从 BOM 缓存筛选钣金件");
+
             Console.WriteLine("\n=== 装配体批量新建工程图（钣金件 newdrw）===");
             PerfTimingLog.BeginSession("asm2newdrw", assemblyPath);
             var batchSw = Stopwatch.StartNew();
@@ -1300,7 +1312,9 @@ using SolidWorksAddinStudy.Services;
                 {
                     CommandCancelManager.ThrowIfCancellationRequested();
                     string partPath = model.GetPathName()?.Trim() ?? string.Empty;
-                    
+                    string stageKey = asm2do.CurrentProgressStageKey
+                        ?? $"newdrw：{(string.IsNullOrWhiteSpace(partPath) ? (model.GetTitle() ?? "零件") : Path.GetFileNameWithoutExtension(partPath))}";
+
                     // 批量导出时检查零件是否已修改，未修改则跳过
                     if (!PartDrawingDimensionRecorder.IsPartModifiedSinceLastNewDrw(partPath, assemblyPath))
                     {
@@ -1309,14 +1323,27 @@ using SolidWorksAddinStudy.Services;
                         if (!string.IsNullOrEmpty(drwPathCheck) && File.Exists(drwPathCheck))
                         {
                             skippedUnmodified++;
+                            RefreshPlanProgressStore.AppendDynamicStageDetail(
+                                stageKey,
+                                "SkipUnmodified",
+                                "零件未修改且已有工程图",
+                                0);
                             Console.WriteLine($"[批量跳过] 零件未修改，跳过 newdrw: {Path.GetFileName(partPath)}");
                             return 1; // 视为已处理
                         }
                     }
-                    
+
+                    var actionSw = Stopwatch.StartNew();
                     add_name2info.run(model);
                     New_drw.run(app ?? swApp, model, assemblyPath);
                     CloseOpenDrawingForPart(app ?? swApp, partPath);
+                    actionSw.Stop();
+                    RefreshPlanProgressStore.AppendDynamicStageDetail(
+                        stageKey,
+                        "New_drw",
+                        "",
+                        actionSw.ElapsedMilliseconds);
+
                     string drwPath = Path.ChangeExtension(partPath, ".slddrw");
                     if (!string.IsNullOrEmpty(drwPath) && File.Exists(drwPath))
                     {
@@ -1332,24 +1359,45 @@ using SolidWorksAddinStudy.Services;
                 },
                 sheetMetalPartsOnly: true,
                 discardPartFileChangesOnClose: false,
-                skipPartsWithExistingDrawing: false);
+                skipPartsWithExistingDrawing: false,
+                progressStagePrefix: "newdrw：");
             batchSw.Stop();
             PerfTimingLog.EndSession("asm2newdrw", batchSw.ElapsedMilliseconds);
 
             int count = processed?.Length ?? 0;
             string skipMsg = skippedUnmodified > 0 ? $"（跳过 {skippedUnmodified} 个未修改零件）" : "";
-            swApp.SendMsgToUser($"批量新建工程图完成：共处理 {count} 个钣金件{skipMsg}（详见输出窗口）");
-            batchSw.Stop();
-            PerfTimingLog.EndSession("asm2newdrw", batchSw.ElapsedMilliseconds);
+            string doneMsg = $"批量新建工程图完成：共处理 {count} 个钣金件{skipMsg}";
+            RefreshPlanProgressStore.Finish(true, doneMsg);
+            planStarted = false;
+            swApp.SendMsgToUser($"{doneMsg}（详见输出窗口与进度弹窗）");
         }
         catch (OperationCanceledException)
         {
+            if (planStarted)
+            {
+                RefreshPlanProgressStore.Finish(false, "命令已中止");
+                planStarted = false;
+            }
+
             swApp?.SendMsgToUser("命令已中止");
         }
         catch (Exception ex)
         {
+            if (planStarted)
+            {
+                RefreshPlanProgressStore.Finish(false, ex.Message);
+                planStarted = false;
+            }
+
             Debug.WriteLine($"装配体批量新建工程图失败：{ex.Message}");
             swApp?.SendMsgToUser($"装配体批量新建工程图失败：{ex.Message}");
+        }
+        finally
+        {
+            if (planStarted)
+            {
+                RefreshPlanProgressStore.Finish(false, "批量 newdrw 异常结束");
+            }
         }
     }
 
@@ -2073,6 +2121,40 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1077, "导出BOM（外购）", "按 SolidWorks BOM 表导出外购件（零件标注外购件，或名称/文档属性含外购的子装配体整行）；输出「外购\\装配体名_外购.xlsx」；写表前自动补齐缺失缩略图", "export_bom_purchased", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private async void Purchased2bom()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            await asm2bom.run(swApp, swModel, "外购件");
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"外购 BOM 导出失败：{ex.Message}");
+            swApp?.SendMsgToUser($"外购 BOM 导出失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1022, "导出BOM（钣金工程图）", "仅导出装配体中的钣金件BOM到Excel（一行/零件），文件名为「装配体名_工程图.xlsx」；缩略图优先从 part_drawing_dimensions 库嵌入，其次 data 目录已有 PNG", "export_bom_sheet_drawing", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void SheetMetalDrawing2bom()
     {
@@ -2786,14 +2868,38 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    private sealed class AssemblyBomDrw2DwgResult
+    {
+        public int SuccessCount;
+        public int MissingDrwCount;
+        public int FailedCount;
+        public string Message = string.Empty;
+    }
+
     /// <summary>
     /// 与 <see cref="AsmAllDrw2Dwg"/> 同源：按 BOM 零件路径打开同名 SLDDRW 并 <c>drw2dwg.run</c>；是否在装配体侧落盘由是否处于 <see cref="PartDrawingExportOutputScope"/> 决定。
     /// </summary>
-    private void RunAssemblyBomAllDrwToDwgCore(ModelDoc2 swModel)
+    /// <param name="reportPlanProgress">为 true 时写入刷新计划进度 JSON（供前端耗时弹窗）。</param>
+    /// <param name="refreshPartDrawingStatusAfter">为 false 时跳过结束后的全量刷新（避免覆盖进度弹窗数据）。</param>
+    /// <param name="sheetMetalDrawingsOnly">为 true 时仅处理 BOM 类别为钣金件（含展开错误）的工程图。</param>
+    private AssemblyBomDrw2DwgResult RunAssemblyBomAllDrwToDwgCore(
+        ModelDoc2 swModel,
+        bool reportPlanProgress = false,
+        bool refreshPartDrawingStatusAfter = true,
+        bool sheetMetalDrawingsOnly = false)
     {
+        var outcome = new AssemblyBomDrw2DwgResult();
         if (swApp == null)
         {
-            return;
+            outcome.Message = "SolidWorks 未初始化";
+            return outcome;
+        }
+
+        if (reportPlanProgress)
+        {
+            RefreshPlanProgressStore.SetDynamicStageRunning(
+                "读取BOM工程图队列",
+                sheetMetalDrawingsOnly ? "从 BOM 筛选钣金件同名 SLDDRW" : "从 BOM 缓存筛选同名 SLDDRW");
         }
 
         if (!asm2bom.HasBomPartListForAssembly(swModel))
@@ -2801,27 +2907,101 @@ using SolidWorksAddinStudy.Services;
             int bomResult = asm2bom.run(swApp, swModel, "零件", false).GetAwaiter().GetResult();
             if (bomResult != 0)
             {
-                swApp.SendMsgToUser("无法生成当前装配体的零件 BOM 缓存，终止批量转 DWG");
-                return;
+                outcome.Message = "无法生成当前装配体的零件 BOM 缓存，终止批量转 DWG";
+                swApp.SendMsgToUser(outcome.Message);
+                if (reportPlanProgress)
+                {
+                    RefreshPlanProgressStore.SetStageError("读取BOM工程图队列", outcome.Message);
+                }
+
+                return outcome;
             }
         }
 
         List<BomPartExportInfo> bomParts = asm2bom.GetLastBomParts();
+        if (sheetMetalDrawingsOnly
+            && bomParts != null
+            && bomParts.Count > 0
+            && bomParts.TrueForAll(p => p == null || string.IsNullOrWhiteSpace(p.Category)))
+        {
+            Console.WriteLine("BOM 缓存缺少「类别」，正在重新 asm2bom 以筛选钣金工程图…");
+            int bomRefresh = asm2bom.run(swApp, swModel, "零件", false).GetAwaiter().GetResult();
+            if (bomRefresh == 0)
+            {
+                bomParts = asm2bom.GetLastBomParts();
+            }
+        }
+
         if (bomParts == null || bomParts.Count == 0)
         {
-            swApp.SendMsgToUser("BOM缓存为空，未找到可处理零件");
-            return;
+            outcome.Message = "BOM缓存为空，未找到可处理零件";
+            swApp.SendMsgToUser(outcome.Message);
+            if (reportPlanProgress)
+            {
+                RefreshPlanProgressStore.SetStageError("读取BOM工程图队列", outcome.Message);
+            }
+
+            return outcome;
         }
 
         int successCount = 0;
         int missingDrwCount = 0;
         int failedCount = 0;
+        int skippedNonSheetMetal = 0;
         HashSet<string> processedDrwPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string assemblyPath = swModel.GetPathName()?.Trim() ?? string.Empty;
         Dictionary<string, int> partPathQuantityMap = asm2bom.BuildPartPathQuantityMap();
 
+        var queueParts = new List<RefreshPlanPart>();
+        foreach (var bomPart in bomParts)
+        {
+            string rawPartPath = bomPart?.PartPath ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(rawPartPath))
+            {
+                continue;
+            }
+
+            if (sheetMetalDrawingsOnly && !asm2bom.IsSheetMetalBomCategory(bomPart?.Category))
+            {
+                skippedNonSheetMetal++;
+                continue;
+            }
+
+            string partPath = NormalizePartPath(rawPartPath);
+            string drwPath = Path.ChangeExtension(partPath, ".slddrw");
+            if (string.IsNullOrWhiteSpace(drwPath) || !processedDrwPaths.Add(drwPath))
+            {
+                continue;
+            }
+
+            string partName = bomPart?.PartName;
+            if (string.IsNullOrWhiteSpace(partName))
+            {
+                partName = Path.GetFileNameWithoutExtension(partPath);
+            }
+
+            queueParts.Add(new RefreshPlanPart
+            {
+                PartName = partName ?? string.Empty,
+                PartPath = partPath,
+                Category = bomPart?.Category ?? string.Empty,
+            });
+        }
+
+        processedDrwPaths.Clear();
+        if (reportPlanProgress)
+        {
+            RefreshPlanProgressStore.SetTotalParts(queueParts.Count);
+            RefreshPlanProgressStore.SetRawParts(queueParts);
+            string queueDone = sheetMetalDrawingsOnly
+                ? $"{queueParts.Count} 张钣金工程图待处理"
+                : $"{queueParts.Count} 张工程图待处理";
+            RefreshPlanProgressStore.SetDynamicStageDone("读取BOM工程图队列", queueDone);
+        }
+
         bool prevCommandInProgress = swApp.CommandInProgress;
         swApp.CommandInProgress = true;
+        int processedIndex = 0;
         try
         {
             foreach (var bomPart in bomParts)
@@ -2834,6 +3014,11 @@ using SolidWorksAddinStudy.Services;
                     continue;
                 }
 
+                if (sheetMetalDrawingsOnly && !asm2bom.IsSheetMetalBomCategory(bomPart?.Category))
+                {
+                    continue;
+                }
+
                 string partPath = NormalizePartPath(rawPartPath);
                 string drwPath = Path.ChangeExtension(partPath, ".slddrw");
                 if (string.IsNullOrWhiteSpace(drwPath) || !processedDrwPaths.Add(drwPath))
@@ -2841,15 +3026,37 @@ using SolidWorksAddinStudy.Services;
                     continue;
                 }
 
+                string partName = bomPart?.PartName;
+                if (string.IsNullOrWhiteSpace(partName))
+                {
+                    partName = Path.GetFileNameWithoutExtension(partPath);
+                }
+
+                processedIndex++;
+                string stageKey = $"drw2dwg：{partName}";
+                if (reportPlanProgress)
+                {
+                    RefreshPlanProgressStore.SetCurrentPartIndex(processedIndex, partName ?? string.Empty);
+                    RefreshPlanProgressStore.SetDynamicStageRunning(stageKey, "打开工程图");
+                }
+
                 if (!File.Exists(drwPath))
                 {
                     missingDrwCount++;
                     Debug.WriteLine($"未找到工程图: {drwPath}");
+                    if (reportPlanProgress)
+                    {
+                        RefreshPlanProgressStore.AppendDynamicStageDetail(stageKey, "SkipMissingDrw", drwPath, 0);
+                        RefreshPlanProgressStore.SetDynamicStageDone(stageKey, "缺少工程图");
+                    }
+
                     continue;
                 }
 
+                var partSw = Stopwatch.StartNew();
                 int openErrors = 0;
                 int openWarnings = 0;
+                var openSw = Stopwatch.StartNew();
                 ModelDoc2 drwModel = swApp.OpenDoc6(
                     drwPath,
                     (int)swDocumentTypes_e.swDocDRAWING,
@@ -2857,14 +3064,29 @@ using SolidWorksAddinStudy.Services;
                     "",
                     ref openErrors,
                     ref openWarnings) as ModelDoc2;
+                openSw.Stop();
+                if (reportPlanProgress)
+                {
+                    RefreshPlanProgressStore.AppendDynamicStageDetail(
+                        stageKey,
+                        "OpenDoc",
+                        drwModel != null ? "" : $"errors={openErrors}, warnings={openWarnings}",
+                        openSw.ElapsedMilliseconds);
+                }
 
                 if (drwModel == null)
                 {
                     failedCount++;
                     Debug.WriteLine($"打开工程图失败: {drwPath}, errors={openErrors}, warnings={openWarnings}");
+                    if (reportPlanProgress)
+                    {
+                        RefreshPlanProgressStore.SetStageError(stageKey, $"无法打开 errors={openErrors}");
+                    }
+
                     continue;
                 }
 
+                bool stageFailed = false;
                 try
                 {
                     string qtyKey;
@@ -2884,18 +3106,55 @@ using SolidWorksAddinStudy.Services;
                         drwModel, assemblyPath, quantity);
                     // 与单文档「drw2dwg」一致：优先装配体目录，否则引用模型（零件）已保存路径所在目录；勿固定用当前装配体文件夹，否则会与在零件侧导出路径不一致。
                     string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(drwModel, out _);
+                    if (reportPlanProgress)
+                    {
+                        RefreshPlanProgressStore.SetDynamicStageMessage(stageKey, "导出 DWG");
+                    }
+
+                    var exportSw = Stopwatch.StartNew();
                     drw2dwg.run(drwModel, swApp, dwgRootOverride);
+                    exportSw.Stop();
+                    if (reportPlanProgress)
+                    {
+                        RefreshPlanProgressStore.AppendDynamicStageDetail(
+                            stageKey,
+                            "drw2dwg",
+                            "",
+                            exportSw.ElapsedMilliseconds);
+                    }
+
                     successCount++;
                     UpdatePartDrawnStatusFromDrawing(drwModel, dwgRootOverride);
                 }
                 catch (Exception ex)
                 {
+                    stageFailed = true;
                     failedCount++;
                     Debug.WriteLine($"转换失败: {drwPath}, {ex.Message}");
+                    if (reportPlanProgress)
+                    {
+                        RefreshPlanProgressStore.SetStageError(stageKey, ex.Message);
+                    }
                 }
                 finally
                 {
+                    var closeSw = Stopwatch.StartNew();
                     swApp.CloseDoc(drwModel.GetTitle());
+                    closeSw.Stop();
+                    if (reportPlanProgress)
+                    {
+                        RefreshPlanProgressStore.AppendDynamicStageDetail(
+                            stageKey,
+                            "CloseDoc",
+                            "",
+                            closeSw.ElapsedMilliseconds);
+                        if (!stageFailed)
+                        {
+                            RefreshPlanProgressStore.SetDynamicStageDone(
+                                stageKey,
+                                $"总 {partSw.ElapsedMilliseconds}ms");
+                        }
+                    }
                 }
             }
         }
@@ -2904,11 +3163,20 @@ using SolidWorksAddinStudy.Services;
             swApp.CommandInProgress = prevCommandInProgress;
         }
 
-        string resultMessage = $"批量完成：成功 {successCount}，缺少工程图 {missingDrwCount}，失败 {failedCount}";
+        string scopeLabel = sheetMetalDrawingsOnly ? "钣金工程图" : "工程图";
+        string skipMsg = sheetMetalDrawingsOnly && skippedNonSheetMetal > 0
+            ? $"，跳过非钣金 {skippedNonSheetMetal}"
+            : "";
+        string resultMessage =
+            $"批量完成（{scopeLabel}）：成功 {successCount}，缺少工程图 {missingDrwCount}，失败 {failedCount}{skipMsg}";
+        outcome.SuccessCount = successCount;
+        outcome.MissingDrwCount = missingDrwCount;
+        outcome.FailedCount = failedCount;
+        outcome.Message = resultMessage;
         swApp.SendMsgToUser(resultMessage);
         Debug.WriteLine(resultMessage);
 
-        if (successCount > 0)
+        if (refreshPartDrawingStatusAfter && successCount > 0)
         {
             try
             {
@@ -2927,6 +3195,8 @@ using SolidWorksAddinStudy.Services;
                 Debug.WriteLine($"批量转 DWG 后刷新出图状态失败: {rex.Message}");
             }
         }
+
+        return outcome;
     }
 
     [SolidWorksAddinStudy.Command(1019, "工程图转DWG（全部DRW）", "按零件同名SLDDRW直接打开并批量转DWG（不再打开零件）", "asm_all_drw2dwg", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
@@ -2975,11 +3245,13 @@ using SolidWorksAddinStudy.Services;
     }
 
     /// <summary>
-    /// 零件出图状态流程：导出前先执行一次装配体批量修正折弯 K，再与 <see cref="AsmAllDrw2Dwg"/> 相同批量转 DWG，且固定将 DWG 归集到装配体侧（与 Electron「一键导出全部工程图」一致）。
+    /// 零件出图状态流程：仅按 BOM 钣金件打开同名 SLDDRW 转 DWG，固定归集到装配体侧钣金目录（与 Electron「导出全部钣金工程图」一致）。
+    /// 不再前置批量修正折弯K；需要时请单独执行 asm2fix_bends。
     /// </summary>
-    [SolidWorksAddinStudy.Command(1043, "一键导出全部工程图（出图状态）", "先批量修正折弯K（asm2fix_bends 同源），再按 BOM 打开同名 SLDDRW 转 DWG，输出落在装配体侧钣金目录", "part_drawing_bulk_drw2dwg", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1043, "导出全部钣金工程图", "仅 BOM 钣金件：打开同名 SLDDRW 转 DWG，输出落在装配体侧钣金目录（不含展开下料）", "part_drawing_bulk_drw2dwg", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void PartDrawingBulkDrw2Dwg()
     {
+        bool planStarted = false;
         try
         {
             StartCancelableCommand();
@@ -3010,17 +3282,29 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
+            SwToolbarEnqueueClient.TryEnqueue("part_drawing_bulk_drw2dwg");
+            if (!RefreshPlanProgressStore.TryStart(assemblyPath, new List<string>()))
+            {
+                swApp.SendMsgToUser("已有进度任务正在运行，请稍后再试导出钣金工程图。");
+                return;
+            }
+
+            planStarted = true;
             swApp.CommandInProgress = true;
             try
             {
-                AssemblyFixBendsResult fixResult = RunAssemblyFixBendsCore(swModel);
-                Debug.WriteLine(
-                    $"工程图导出前批量修正折弯K：处理 {fixResult.PartsTouched} 个零件，钣金默认 {fixResult.SheetMetalUpdated}、折弯 {fixResult.BendsUpdated}，失败零件 {fixResult.ErrorParts}。");
-
+                AssemblyBomDrw2DwgResult exportResult;
                 using (PartDrawingExportOutputScope.Enter(assemblyPath))
                 {
-                    RunAssemblyBomAllDrwToDwgCore(swModel);
+                    exportResult = RunAssemblyBomAllDrwToDwgCore(
+                        swModel,
+                        reportPlanProgress: true,
+                        refreshPartDrawingStatusAfter: false,
+                        sheetMetalDrawingsOnly: true);
                 }
+
+                RefreshPlanProgressStore.Finish(true, exportResult.Message);
+                planStarted = false;
             }
             finally
             {
@@ -3029,12 +3313,31 @@ using SolidWorksAddinStudy.Services;
         }
         catch (OperationCanceledException)
         {
+            if (planStarted)
+            {
+                RefreshPlanProgressStore.Finish(false, "命令已中止");
+                planStarted = false;
+            }
+
             swApp?.SendMsgToUser("命令已中止");
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"零件出图状态批量转 DWG 失败：{ex.Message}");
-            swApp?.SendMsgToUser($"零件出图状态批量转 DWG 失败：{ex.Message}");
+            if (planStarted)
+            {
+                RefreshPlanProgressStore.Finish(false, ex.Message);
+                planStarted = false;
+            }
+
+            Debug.WriteLine($"导出全部钣金工程图失败：{ex.Message}");
+            swApp?.SendMsgToUser($"导出全部钣金工程图失败：{ex.Message}");
+        }
+        finally
+        {
+            if (planStarted)
+            {
+                RefreshPlanProgressStore.Finish(false, "导出全部钣金工程图异常结束");
+            }
         }
     }
 

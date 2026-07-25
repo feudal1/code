@@ -552,6 +552,26 @@ namespace SolidWorksAddinStudy.Services
 
             string successMessage = BuildSuccessMessage(partName, bodyIds.Count, storedFunctional, storedBase, resolvedBodyName);
 
+            // BOM / QueryCategory 依赖拓扑名称向量库；基础型材优先，否则写入功能构件名供语义匹配
+            string? vectorLabel = !string.IsNullOrWhiteSpace(storedBase) ? storedBase : storedFunctional;
+            string vectorMsg = string.Empty;
+            if (!string.IsNullOrWhiteSpace(vectorLabel)
+                && TopologyPartVectorStore.TryMarkByFilePath(
+                    path,
+                    !string.IsNullOrWhiteSpace(storedBase)
+                        ? TopologyPartTaxonomy.BaseProfileLabelKey
+                        : TopologyPartTaxonomy.FunctionalComponentLabelKey,
+                    vectorLabel,
+                    out vectorMsg))
+            {
+                successMessage += System.Environment.NewLine + vectorMsg;
+            }
+            else if (!string.IsNullOrWhiteSpace(vectorLabel))
+            {
+                successMessage += System.Environment.NewLine
+                    + (string.IsNullOrWhiteSpace(vectorMsg) ? "向量库写入失败或无需写入" : $"向量库写入失败：{vectorMsg}");
+            }
+
             result = new PartTopologyRegistrationResult
 
             {

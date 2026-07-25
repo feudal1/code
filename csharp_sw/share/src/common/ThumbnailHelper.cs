@@ -34,7 +34,7 @@ namespace tools
         }
 
         /// <summary>返回临时 JPG 缩略图路径；失败返回空字符串。调用方负责删除临时文件。</summary>
-        public string GetJPGThumbnail(string filename, int width = 80, int height = 80)
+        public string GetJPGThumbnail(string filename, int width = 1024, int height = 1024)
         {
             if (string.IsNullOrWhiteSpace(filename) || !File.Exists(filename))
             {
@@ -56,7 +56,7 @@ namespace tools
                 if (jpgCodec != null)
                 {
                     EncoderParameters eps = new EncoderParameters(1);
-                    eps.Param[0] = new EncoderParameter(Encoder.Quality, 90L);
+                    eps.Param[0] = new EncoderParameter(Encoder.Quality, 100L);
                     bmp.Save(tempJpg, jpgCodec, eps);
                 }
                 else
@@ -110,7 +110,7 @@ namespace tools
         {
             EnsureOleInitialized();
 
-            Guid shellItemGuid = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE");
+            Guid shellItemGuid = typeof(IShellItem).GUID;
             int hr = SHCreateItemFromParsingName(fileName, IntPtr.Zero, ref shellItemGuid, out object? ppv);
             if (hr != 0)
             {
@@ -122,24 +122,74 @@ namespace tools
                 throw new InvalidOperationException("SHCreateItemFromParsingName returned null");
             }
 
-            var factory = (IShellItemImageFactory)ppv;
-            NativeSize size = new NativeSize { Width = width, Height = height };
-            // 优先尝试只取文件本身保存的缩略图（SolidWorks 模型等），没有时再回退到普通缩放/图标。
-            HResult hr2 = factory.GetImage(ref size, ThumbnailOptions.ThumbnailOnly, out IntPtr hBitmap);
-            if (hr2 != HResult.Ok)
+            IntPtr hBitmap = IntPtr.Zero;
+            Exception? imageFactoryError = null;
+            Exception? thumbnailProviderError = null;
+
+            // 方式一：IShellItemImageFactory.GetImage（常规路径）。
+            try
             {
-                hr2 = factory.GetImage(ref size, ThumbnailOptions.BiggerSizeOk, out hBitmap);
+                var factory = (IShellItemImageFactory)ppv;
+                try
+                {
+                    NativeSize size = new NativeSize { Width = width, Height = height };
+                    HResult hr2 = factory.GetImage(ref size, ThumbnailOptions.ThumbnailOnly, out hBitmap);
+                    if (hr2 != HResult.Ok)
+                    {
+                        hr2 = factory.GetImage(ref size, ThumbnailOptions.BiggerSizeOk, out hBitmap);
+                    }
+                    if (hr2 != HResult.Ok || hBitmap == IntPtr.Zero)
+                    {
+                        imageFactoryError = Marshal.GetExceptionForHR((int)hr2)
+                            ?? new COMException("IShellItemImageFactory.GetImage failed", (int)hr2);
+                        hBitmap = IntPtr.Zero;
+                    }
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(factory);
+                }
             }
-            Marshal.ReleaseComObject(factory);
-            if (hr2 != HResult.Ok)
+            catch (Exception ex)
             {
-                Exception? e = Marshal.GetExceptionForHR((int)hr2);
-                throw e ?? new COMException("IShellItemImageFactory.GetImage failed", (int)hr2);
+                imageFactoryError = ex;
             }
+
+            // 方式二：IShellItemImageFactory 失败时，直接通过 IShellItem.BindToHandler(BHID_ThumbnailHandler) 拿 IThumbnailProvider，
+            // 绕开方式一在部分环境（无交互式桌面/受限会话）下 QueryInterface 返回 E_NOINTERFACE 的问题。
+            if (hBitmap == IntPtr.Zero)
+            {
+                try
+                {
+                    var shellItem = (IShellItem)ppv;
+                    Guid bhidThumbnailHandler = BHID_ThumbnailHandler;
+                    Guid iidThumbnailProvider = typeof(IThumbnailProvider).GUID;
+                    shellItem.BindToHandler(IntPtr.Zero, ref bhidThumbnailHandler, ref iidThumbnailProvider, out object providerObj);
+                    var provider = (IThumbnailProvider)providerObj;
+                    try
+                    {
+                        provider.GetThumbnail((uint)Math.Max(width, height), out hBitmap, out _);
+                    }
+                    finally
+                    {
+                        Marshal.ReleaseComObject(provider);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    thumbnailProviderError = ex;
+                }
+            }
+
+            Marshal.ReleaseComObject(ppv);
 
             if (hBitmap == IntPtr.Zero)
             {
-                throw new InvalidOperationException("GetImage returned null bitmap");
+                string msg = "IShellItemImageFactory: "
+                    + (imageFactoryError?.Message ?? "(未尝试)")
+                    + " | IThumbnailProvider: "
+                    + (thumbnailProviderError?.Message ?? "(未尝试)");
+                throw new InvalidOperationException(msg);
             }
 
             Bitmap? bmp = null;
@@ -222,6 +272,37 @@ namespace tools
         {
             [PreserveSig]
             HResult GetImage(ref NativeSize size, ThumbnailOptions flags, out IntPtr phbm);
+        }
+
+        /// <summary>BHID_ThumbnailHandler：传给 IShellItem.BindToHandler 以获取 IThumbnailProvider。</summary>
+        private static readonly Guid BHID_ThumbnailHandler = new Guid("7B2E650A-8E20-4F4A-B09E-6597AFC72FB0");
+
+        [ComImport]
+        [Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IShellItem
+        {
+            void BindToHandler(
+                IntPtr pbc,
+                ref Guid bhid,
+                ref Guid riid,
+                [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
+
+            void GetParent([MarshalAs(UnmanagedType.IUnknown)] out object ppsi);
+
+            void GetDisplayName(uint sigdnName, out IntPtr ppszName);
+
+            void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+
+            void Compare([MarshalAs(UnmanagedType.IUnknown)] object psi, uint hint, out int piOrder);
+        }
+
+        [ComImport]
+        [Guid("E357FCCD-A995-4576-B01F-234630154E96")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IThumbnailProvider
+        {
+            void GetThumbnail(uint cx, out IntPtr hBitmap, out uint alphaType);
         }
 
         [StructLayout(LayoutKind.Sequential)]

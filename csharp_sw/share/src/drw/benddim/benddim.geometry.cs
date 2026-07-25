@@ -587,7 +587,7 @@ namespace tools
                 list.Add(new FaceEdgeLineInfo(face, e, p0, p1, len, parallelBend, false));
             }
 
-            return list.OrderBy(l => l.ParallelToBendAxis ? 0 : 1).ThenBy(l => l.LenM).ToList();
+            return list.OrderBy(l => l.ParallelToBendAxis ? 0 : 1).ThenByDescending(l => l.LenM).ToList();
         }
 
         static bool TryGetBendAxisCenterForFace(Face face, double[] bendAxis, out double[]? center)
@@ -650,7 +650,8 @@ namespace tools
             double dist = bendAxis != null && bendCenter != null
                 ? PointToAxisDistance(line.Midpoint, bendCenter, bendAxis)
                 : 0;
-            return dist * 1e6 + line.LenM;
+            // 最长外环轮廓优先；同长度再偏离折弯远
+            return line.LenM * 1e6 + dist;
         }
 
         static List<FaceEdgeLineInfo> PruneFaceLineEdgesForPairing(
@@ -676,7 +677,7 @@ namespace tools
                 .ToList();
         }
 
-        /// <summary>线—线配对用外环直棱：≥3mm、离折弯远优先、每取向封顶。</summary>
+        /// <summary>线—线配对用外环直棱：≥8mm、最长轮廓优先、每取向封顶。</summary>
         static List<FaceEdgeLineInfo> CollectFaceLineEdgesForPairing(
             Face face,
             double[]? bendAxis,
@@ -699,7 +700,7 @@ namespace tools
             {
                 BendDimLogVerbose(
                     $"  [线—线棱裁剪] 面 {GetFaceAreaMm2(face):F2} mm² · {raw.Count}→{pruned.Count} 条" +
-                    $"（≥{BendDimPairingMinEdgeLenM * 1000:F0} mm · 离折弯远优先 · 每向≤{maxPer}）");
+                    $"（≥{BendDimPairingMinEdgeLenM * 1000:F0} mm · 最长轮廓优先 · 每向≤{maxPer}）");
             }
 
             return pruned;
@@ -747,7 +748,39 @@ namespace tools
             return 2;
         }
 
-        /// <summary>节点内线—线：优先 ⊥↔⊥；无则回退同折弯 ∥↔∥（按线距升序，不用 mm 腿长上限剔除）。</summary>
+        /// <summary>线距分档：同档视为同样近。</summary>
+        static double LinePairSepNearBucket(double sepM) =>
+            Math.Round(sepM / BendDimLinePairSameNearTolM);
+
+        /// <summary>同样近时优先更长棱（先抬短边，再抬总长）。</summary>
+        static double LinePairLengthPreferScore(FaceEdgeLineInfo la, FaceEdgeLineInfo lb) =>
+            Math.Min(la.LenM, lb.LenM) * 1000.0 + (la.LenM + lb.LenM);
+
+        /// <summary>线—线池排序：tier / 期望偏差 → 同近档 → 更长棱 → 精细线距。</summary>
+        static List<(FaceEdgeLineInfo la, FaceEdgeLineInfo lb, double sep, int tier)> SortCrossFaceLinePairsNearThenLong(
+            IEnumerable<(FaceEdgeLineInfo la, FaceEdgeLineInfo lb, double sep, int tier)> pairs,
+            double expectedFaceDistM = double.NaN)
+        {
+            bool byExpected = !double.IsNaN(expectedFaceDistM) && expectedFaceDistM > 1e-6;
+            if (byExpected)
+            {
+                return pairs
+                    .OrderBy(p => LinePairSepNearBucket(Math.Abs(p.sep - expectedFaceDistM)))
+                    .ThenBy(p => p.tier)
+                    .ThenByDescending(p => LinePairLengthPreferScore(p.la, p.lb))
+                    .ThenBy(p => Math.Abs(p.sep - expectedFaceDistM))
+                    .ToList();
+            }
+
+            return pairs
+                .OrderBy(p => p.tier)
+                .ThenBy(p => LinePairSepNearBucket(p.sep))
+                .ThenByDescending(p => LinePairLengthPreferScore(p.la, p.lb))
+                .ThenBy(p => p.sep)
+                .ToList();
+        }
+
+        /// <summary>节点内线—线：优先 ⊥↔⊥；无则回退同折弯 ∥↔∥（同近取长，不用 mm 腿长上限剔除）。</summary>
         static List<(FaceEdgeLineInfo la, FaceEdgeLineInfo lb, double sep, int tier)> SortNodeInternalLineLinePairs(
             List<(FaceEdgeLineInfo la, FaceEdgeLineInfo lb, double sep, int tier)> pairs)
         {
@@ -758,17 +791,16 @@ namespace tools
                 {
                     return perp
                         .OrderBy(p => NodeInternalLinePairLengthBalanceScore(p.la, p.lb))
+                        .ThenBy(p => LinePairSepNearBucket(p.sep))
+                        .ThenByDescending(p => LinePairLengthPreferScore(p.la, p.lb))
                         .ThenBy(p => p.sep)
                         .ToList();
                 }
 
-                return perp.OrderBy(p => p.sep).ToList();
+                return SortCrossFaceLinePairsNearThenLong(perp);
             }
 
-            return pairs
-                .Where(p => p.tier == 0)
-                .OrderBy(p => p.sep)
-                .ToList();
+            return SortCrossFaceLinePairsNearThenLong(pairs.Where(p => p.tier == 0));
         }
 
         static void LogStepBandFaceEdgeLinesTable(
@@ -871,17 +903,9 @@ namespace tools
             }
 
             if (filterByExpected)
-            {
-                return pool
-                    .OrderBy(p => Math.Abs(p.sep - expectedFaceDistM))
-                    .ThenBy(p => p.tier)
-                    .ToList();
-            }
+                return SortCrossFaceLinePairsNearThenLong(pool, expectedFaceDistM);
 
-            return pool
-                .OrderBy(p => p.tier)
-                .ThenBy(p => p.sep)
-                .ToList();
+            return SortCrossFaceLinePairsNearThenLong(pool);
         }
 
         static void LogCrossFaceParallelLinePairDiagnostics(

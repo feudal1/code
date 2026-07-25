@@ -23,6 +23,8 @@ namespace SolidWorksAddinStudy.Services
         public bool IsPainted { get; set; }
 
         public string PaintColor { get; set; } = string.Empty;
+
+        public double SimilarityScore { get; set; }
     }
 
     /// <summary>HTTP / AI 桥：批量或单件标注喷漆件（向量库 + 文档「喷漆颜色」）。</summary>
@@ -303,13 +305,15 @@ namespace SolidWorksAddinStudy.Services
                     Success = true,
                 };
 
-                if (PaintedPartMarkHelper.TryReadPaintInfo(swApp, path, out bool inVectorStore, out string paintColor))
+                if (PaintedPartMarkHelper.TryReadPaintInfo(swApp, path, out bool inVectorStore, out string paintColor, out double similarityScore, out string? bestMatchName))
                 {
                     row.IsPainted = inVectorStore;
                     row.PaintColor = paintColor;
+                    row.SimilarityScore = similarityScore;
+                    string best = string.IsNullOrWhiteSpace(bestMatchName) ? "(无)" : bestMatchName.Trim();
                     row.Message = inVectorStore
-                        ? $"喷漆件库已标注；喷漆颜色：{(string.IsNullOrWhiteSpace(paintColor) ? "(空)" : paintColor)}"
-                        : $"喷漆件库未标注；喷漆颜色：{(string.IsNullOrWhiteSpace(paintColor) ? "(空)" : paintColor)}";
+                        ? $"喷漆件库已标注（与 {best} 相似度 {similarityScore:F2}）；喷漆颜色：{(string.IsNullOrWhiteSpace(paintColor) ? "(空)" : paintColor)}"
+                        : $"喷漆件库未标注（与 {best} 最相似得分 {similarityScore:F2}）；喷漆颜色：{(string.IsNullOrWhiteSpace(paintColor) ? "(空)" : paintColor)}";
                 }
                 else
                 {

@@ -107,6 +107,7 @@ namespace tools
                 ResetBendDimFaceEdgeMidpointDebug();
                 _placedMeasureValueBuckets = new HashSet<int>();
                 _interNodeAttemptedMeasures = new List<(double distM, double areaAMm2, double areaBMm2)>();
+                _bendDimLeaderPlacementMarks = new List<BendDimLeaderPlacementMark>();
                 _interNodePlacedFacePairKeys = new HashSet<string>();
                 _placedNodeInternalNormalPositionPairKeys = new HashSet<string>();
                 if (!BendDimSelectByRayOnly)
@@ -262,7 +263,9 @@ namespace tools
 
                     if (!lightweightAutomation)
                     {
-                        SaveBendDimArtifactVisualizations(swApp, debugView, bendNodes, graphEdges, interNodeFaceReservations);
+                        SaveBendDimArtifactVisualizations(
+                            swApp, debugView, bendNodes, graphEdges, interNodeFaceReservations,
+                            drawingModel: swModel, partModel: partModel, dimensionCount: totalDimensions);
                     }
                 } // ActivateViewReferencedPartConfiguration
 

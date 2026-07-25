@@ -2944,9 +2944,8 @@ namespace tools
 
                 if (Db.HasThumbnailByPartName(partName, fullPath))
                 {
+                    // 已有缩略图：只做轻量校正。勿每次 Propagate（会拉整图 BLOB，远程库时极慢）。
                     Db.FixMisalignedPartNameFromPath(fullPath, partName);
-
-                    // 本地库没有但统一库有时，回填到本地库
                     if (!Db.HasThumbnailInLocalDb(partName, fullPath))
                     {
                         try
@@ -2954,7 +2953,15 @@ namespace tools
                             byte[]? unifiedThumb = PartThumbnailStore.Shared.TryGetThumbnail(partName, fullPath);
                             if (unifiedThumb != null && unifiedThumb.Length > 0)
                             {
-                                Db.TryWriteMissingThumbnail(fullPath, partName, part.Category ?? "", unifiedThumb, assemblyPath, "unified_thumbnail_store", syncToUnifiedStore: false);
+                                Db.TryWriteMissingThumbnail(
+                                    fullPath,
+                                    partName,
+                                    part.Category ?? "",
+                                    unifiedThumb,
+                                    assemblyPath,
+                                    "unified_thumbnail_store",
+                                    syncToUnifiedStore: false);
+                                propagated++;
                             }
                         }
                         catch (Exception ex)
@@ -2963,18 +2970,13 @@ namespace tools
                         }
                     }
 
-                    int filled = Db.PropagateThumbnailToMissingRowsByPartName(partName, fullPath);
-                    if (filled > 0)
-                    {
-                        propagated += filled;
-                    }
-
                     alreadyHad++;
                     continue;
                 }
 
                 try
                 {
+                    // 与零件 BOM 同源：库未命中时 SaveBMP 等轴测居中截图（非 Shell GetJPGThumbnail）
                     if (!asm2bom.TryExportPartThumbnailPngBytes(swApp, fullPath, out byte[]? pngBytes)
                         || pngBytes == null
                         || pngBytes.Length == 0)

@@ -7,6 +7,8 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SolidWorksAddinStudy;
+using SolidWorksAddinStudy.Services;
 using View = SolidWorks.Interop.sldworks.View;
 
 namespace tools
@@ -91,16 +93,45 @@ namespace tools
                     partname = partTitle;
                 }
 
-                string? mirrorNote = DetectMirrorPartNote(partname, fullpath);
+                // 数量优先取「刷新模型」出图状态 / 最近 BOM 缓存，避免零件自定义属性里的陈旧合计（如左右件加总成 4）。
+                int partQuantity = ResolvePartQuantityForDrawing(swModel, partname, fullpath, out string qtySource);
+                if (PartCustomProperties.ReadQuantityCustomProperty(swModel) != partQuantity)
+                {
+                    if (PartCustomProperties.TrySetQuantity(swModel, partQuantity, out _, out string? qtyWriteErr))
+                    {
+                        Console.WriteLine($"[newdrw] 已按{qtySource}回写零件「数量」={partQuantity}");
+                    }
+                    else if (!string.IsNullOrWhiteSpace(qtyWriteErr))
+                    {
+                        Console.WriteLine($"[newdrw] 回写零件「数量」失败：{qtyWriteErr}");
+                    }
+                }
+
+                string? mirrorNote = DetectMirrorPartNote(partname, fullpath, partQuantity);
                 if (!string.IsNullOrWhiteSpace(mirrorNote))
                 {
-                    Console.WriteLine($"[newdrw] 检测到镜像零件，右下角信息表将添加：{mirrorNote}");
+                    Console.WriteLine(
+                        $"[newdrw] 检测到镜像零件，将在信息表上方插入文本注释：{mirrorNote}（数量={partQuantity}，来源={qtySource}）");
                 }
 
                 clear_thread_hole_near_countersink.Run(swModel, partname, "new_drw");
 
                 // 与 BOM 一致：识别钣金厚度后写入零件「材料」自定义属性（SPPC/SUS + 厚度）
-                var bomCat = asm2bom.ComputeBomStylePartCategory(partdoc, null, allowMaterialPropertyWrite: true, partname);
+                // 出图不走拓扑向量（Ollama 慢）；类别优先取「刷新模型」JSON PartType
+                string? categoryHint = null;
+                if (TryGetPartTypeFromDrawingStatus(partname, fullpath, out string statusPartType))
+                {
+                    categoryHint = statusPartType;
+                    Console.WriteLine($"[newdrw] 类别取自刷新模型 JSON：{statusPartType}");
+                }
+
+                var bomCat = asm2bom.ComputeBomStylePartCategory(
+                    partdoc,
+                    null,
+                    allowMaterialPropertyWrite: true,
+                    partname,
+                    allowTopologyVectorLookup: false,
+                    preferredCategoryHint: categoryHint);
                 if (!checkk_factor.ConfirmNonStainlessIntegerPlateThicknessForNewDrw(
                         swApp, partdoc, out string? plateThicknessBlockedReason))
                 {
@@ -1308,11 +1339,198 @@ namespace tools
         }
 
         /// <summary>
+        /// 解析零件件数：刷新模型 JSON → 最近 BOM 缓存 → 零件自定义属性。
+        /// 不按路径累加多实体行，避免 2+2=4。
+        /// </summary>
+        static int ResolvePartQuantityForDrawing(
+            ModelDoc2 partDoc,
+            string partname,
+            string fullpath,
+            out string source)
+        {
+            if (TryGetQuantityFromDrawingStatus(partname, fullpath, out int statusQty))
+            {
+                source = "刷新模型出图状态";
+                return statusQty;
+            }
+
+            if (TryGetQuantityFromLastBom(partname, fullpath, out int bomQty))
+            {
+                source = "最近BOM缓存";
+                return bomQty;
+            }
+
+            int propQty = PartCustomProperties.ReadQuantityCustomProperty(partDoc);
+            source = "零件自定义属性";
+            return propQty < 1 ? 1 : propQty;
+        }
+
+        static bool TryGetQuantityFromDrawingStatus(string partname, string fullpath, out int quantity)
+        {
+            quantity = 0;
+            if (!TryFindDrawingStatusPart(partname, fullpath, out PartStatusInfo? hit) || hit == null)
+            {
+                return false;
+            }
+
+            if (!int.TryParse((hit.Quantity ?? string.Empty).Trim(), out int qty) || qty < 1)
+            {
+                return false;
+            }
+
+            quantity = qty;
+            return true;
+        }
+
+        /// <summary>从刷新模型出图状态 JSON 读取零件类别（PartType）。</summary>
+        static bool TryGetPartTypeFromDrawingStatus(string partname, string fullpath, out string partType)
+        {
+            partType = "";
+            if (!TryFindDrawingStatusPart(partname, fullpath, out PartStatusInfo? hit) || hit == null)
+            {
+                return false;
+            }
+
+            string t = hit.PartType?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(t))
+            {
+                return false;
+            }
+
+            partType = t;
+            return true;
+        }
+
+        static bool TryFindDrawingStatusPart(string partname, string fullpath, out PartStatusInfo? hit)
+        {
+            hit = null;
+            try
+            {
+                if (!PartDrawingStatusPublisher.TryReadLatestParts(out _, out _, out List<PartStatusInfo> parts)
+                    || parts == null
+                    || parts.Count == 0)
+                {
+                    return false;
+                }
+
+                string pathKey = NormalizePathKey(fullpath);
+                PartStatusInfo? byPath = null;
+                PartStatusInfo? byName = null;
+                foreach (PartStatusInfo p in parts)
+                {
+                    if (p == null)
+                    {
+                        continue;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(pathKey)
+                        && string.Equals(NormalizePathKey(p.PartPath), pathKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.Equals(p.PartName?.Trim(), partname, StringComparison.OrdinalIgnoreCase))
+                        {
+                            byPath = p;
+                            break;
+                        }
+
+                        byPath ??= p;
+                    }
+
+                    if (byName == null
+                        && string.Equals(p.PartName?.Trim(), partname, StringComparison.OrdinalIgnoreCase))
+                    {
+                        byName = p;
+                    }
+                }
+
+                hit = byPath ?? byName;
+                return hit != null;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[newdrw] 读出图状态失败：{ex.Message}");
+                return false;
+            }
+        }
+
+        static bool TryGetQuantityFromLastBom(string partname, string fullpath, out int quantity)
+        {
+            quantity = 0;
+            try
+            {
+                List<BomPartExportInfo> bomParts = asm2bom.GetLastBomParts();
+                if (bomParts == null || bomParts.Count == 0)
+                {
+                    return false;
+                }
+
+                string pathKey = NormalizePathKey(fullpath);
+                BomPartExportInfo? byPath = null;
+                BomPartExportInfo? byName = null;
+                foreach (BomPartExportInfo p in bomParts)
+                {
+                    if (p == null)
+                    {
+                        continue;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(pathKey)
+                        && string.Equals(NormalizePathKey(p.PartPath), pathKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.Equals(p.PartName?.Trim(), partname, StringComparison.OrdinalIgnoreCase))
+                        {
+                            byPath = p;
+                            break;
+                        }
+
+                        byPath ??= p;
+                    }
+
+                    if (byName == null
+                        && string.Equals(p.PartName?.Trim(), partname, StringComparison.OrdinalIgnoreCase))
+                    {
+                        byName = p;
+                    }
+                }
+
+                BomPartExportInfo? hit = byPath ?? byName;
+                if (hit == null || hit.Quantity < 1)
+                {
+                    return false;
+                }
+
+                quantity = hit.Quantity;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[newdrw] 读BOM缓存数量失败：{ex.Message}");
+                return false;
+            }
+        }
+
+        static string NormalizePathKey(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                return Path.GetFullPath(path.Trim());
+            }
+            catch
+            {
+                return path.Trim();
+            }
+        }
+
+        /// <summary>
         /// 检查零件所在目录是否存在以“镜像”或“镜向”开头、
         /// 去掉前缀后与本零件名相同的 .sldprt 文件。
-        /// 若存在则返回要在工程图右下角信息表顶部添加的备注文本。
+        /// 若存在则返回「镜像各N件」，N 与信息表「数量」同源（优先刷新模型）。
         /// </summary>
-        static string? DetectMirrorPartNote(string partname, string fullpath)
+        static string? DetectMirrorPartNote(string partname, string fullpath, int quantity = 1)
         {
             if (string.IsNullOrWhiteSpace(fullpath) || string.IsNullOrWhiteSpace(partname))
             {
@@ -1335,7 +1553,7 @@ namespace tools
                         if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
                             && string.Equals(name.Substring(prefix.Length), partname, StringComparison.OrdinalIgnoreCase))
                         {
-                            return "镜像各一件";
+                            return FormatMirrorEachNote(quantity);
                         }
                     }
                 }
@@ -1346,6 +1564,49 @@ namespace tools
             }
 
             return null;
+        }
+
+        /// <summary>数量 2 →「镜像各二件」；&lt;1 按 1 处理。</summary>
+        static string FormatMirrorEachNote(int quantity)
+        {
+            int qty = quantity < 1 ? 1 : quantity;
+            return $"镜像各{ToChineseCount(qty)}件";
+        }
+
+        static string ToChineseCount(int n)
+        {
+            if (n <= 0)
+            {
+                return "一";
+            }
+
+            string[] digits = { "零", "一", "二", "三", "四", "五", "六", "七", "八", "九" };
+            if (n < 10)
+            {
+                return digits[n];
+            }
+
+            if (n == 10)
+            {
+                return "十";
+            }
+
+            if (n < 20)
+            {
+                return "十" + digits[n % 10];
+            }
+
+            if (n < 100)
+            {
+                int tens = n / 10;
+                int ones = n % 10;
+                return ones == 0
+                    ? digits[tens] + "十"
+                    : digits[tens] + "十" + digits[ones];
+            }
+
+            // 百件及以上少见，退回阿拉伯数字避免误读
+            return n.ToString();
         }
 
     }

@@ -348,6 +348,14 @@ namespace SolidWorksAddinStudy
         [JsonProperty("bomPartDimensionDisplay", NullValueHandling = NullValueHandling.Ignore)]
         public string? BomPartDimensionDisplay { get; set; }
 
+        /// <summary>零件类别向量库中最高相似名称。</summary>
+        [JsonProperty("partCategoryVectorBestMatch", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PartCategoryVectorBestMatch { get; set; }
+
+        /// <summary>零件类别向量库中最高相似度分数。</summary>
+        [JsonProperty("partCategoryVectorScore", NullValueHandling = NullValueHandling.Ignore)]
+        public double? PartCategoryVectorScore { get; set; }
+
         /// <summary>解析到的零件是否已在拓扑库中有记录。</summary>
         [JsonProperty("topologyPartRegistered", NullValueHandling = NullValueHandling.Ignore)]
         public bool? TopologyPartRegistered { get; set; }
@@ -814,6 +822,9 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("paintColor")]
         public string PaintColor { get; set; } = "";
+
+        [JsonProperty("similarityScore")]
+        public double SimilarityScore { get; set; }
     }
 
     internal sealed class BridgeRegisteredMateEntityRow
@@ -1615,6 +1626,11 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => AssemblyPartByNameBridge(request));
             }
 
+            if (string.Equals(rawAction, "test_vector_similarity", StringComparison.OrdinalIgnoreCase))
+            {
+                return TestVectorSimilarityBridge(request);
+            }
+
             if (string.Equals(rawAction, "list_assembly_face_semantics", StringComparison.OrdinalIgnoreCase))
             {
                 string kw = (request?.Keyword ?? request?.Search ?? request?.Query ?? string.Empty).Trim();
@@ -2203,7 +2219,38 @@ namespace SolidWorksAddinStudy
                 Success = result.Success,
                 Message = result.Message ?? string.Empty,
                 IsPainted = result.IsPainted,
-                PaintColor = result.PaintColor ?? string.Empty
+                PaintColor = result.PaintColor ?? string.Empty,
+                SimilarityScore = result.SimilarityScore
+            };
+        }
+
+        /// <summary>
+        /// 调试：计算两段文本在去数字/ASCII字母/标点归一化后的向量相似度。
+        /// 参数 arguments.text1、arguments.text2；返回 data.score、normalized1、normalized2、error、dimension。
+        /// </summary>
+        private BridgeResponse TestVectorSimilarityBridge(BridgeRequest request)
+        {
+            string text1 = (request?.Arguments?["text1"]?.ToString() ?? string.Empty).Trim();
+            string text2 = (request?.Arguments?["text2"]?.ToString() ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(text1) || string.IsNullOrEmpty(text2))
+            {
+                return BridgeResponse.Fail("arguments.text1 和 arguments.text2 不能为空");
+            }
+
+            var result = PaintedPartVectorStore.ComputeEmbeddingSimilarity(text1, text2);
+            var data = new JObject
+            {
+                ["score"] = result.Score,
+                ["normalized1"] = result.Normalized1,
+                ["normalized2"] = result.Normalized2,
+                ["error"] = result.Error ?? "",
+                ["dimension"] = result.Score > 0 ? 0 : 0
+            };
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"相似度 {result.Score:F4}",
+                Data = data
             };
         }
 
@@ -6201,11 +6248,19 @@ namespace SolidWorksAddinStudy
                 ModelDoc2 activeModel = (ModelDoc2)swApp!.ActiveDoc;
                 string? entityCategory = null;
                 string? resolvedBodyName = null;
-                if (TryResolveTopologyTargetBodyName(activeModel, part, out string? bodyName, out _)
+                // 多实体才按实体推断；单实体用零件级 BOM（含向量强制外购件），避免实体默认「其他」盖掉标注
+                bool multiBody = asm2bom.CountSolidBodies(part) > 1;
+                if (multiBody
+                    && TryResolveTopologyTargetBodyName(activeModel, part, out string? bodyName, out _)
                     && !string.IsNullOrEmpty(bodyName))
                 {
                     resolvedBodyName = bodyName;
                     entityCategory = asm2bom.ComputeBomStyleEntityCategory(part, bomComponent, bodyName);
+                }
+                else if (TryResolveTopologyTargetBodyName(activeModel, part, out string? singleBodyName, out _)
+                    && !string.IsNullOrEmpty(singleBodyName))
+                {
+                    resolvedBodyName = singleBodyName;
                 }
 
                 asm2bom.BomPartCategoryResolution bomCat = asm2bom.ComputeBomStylePartCategory(
@@ -6214,18 +6269,64 @@ namespace SolidWorksAddinStudy
                     allowMaterialPropertyWrite: false,
                     logPartName: string.IsNullOrWhiteSpace(partPath) ? null : Path.GetFileNameWithoutExtension(partPath));
 
-                string displayCategory = !string.IsNullOrEmpty(entityCategory) ? entityCategory : bomCat.Category;
+                // 零件级 BOM（向量/文档强制外购件等）优先；实体默认「其他」不得覆盖
+                string displayCategory = bomCat.Category ?? "";
+                if (string.IsNullOrWhiteSpace(displayCategory))
+                {
+                    displayCategory = entityCategory ?? "";
+                }
+                else if (!string.IsNullOrWhiteSpace(entityCategory)
+                    && !string.Equals(entityCategory, "其他", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(displayCategory, "其他", StringComparison.OrdinalIgnoreCase))
+                {
+                    displayCategory = entityCategory;
+                }
 
-                TopologyLabeler.Initialize();
-                TopologyDatabase? db = TopologyLabeler.GetDatabase();
+                TopologyPartVectorStore.Initialize();
+                string queryText = Path.GetFileNameWithoutExtension(partPath) ?? partTitle;
+                var matches = TopologyPartVectorStore.SearchSimilar(queryText, topK: 5);
+                var top = matches.OrderByDescending(m => m.Score).FirstOrDefault();
+                string? vectorBestMatch = null;
+                double? vectorScore = null;
+                if (!string.IsNullOrWhiteSpace(top.DocumentName))
+                {
+                    Console.WriteLine($"[QueryCategory最近似] {partTitle} 最近似: {top.DocumentName} type={top.DocType} score={top.Score:F3} label={top.LabelValue ?? top.LabelCategory}");
+                    if (top.Score >= 0.8)
+                    {
+                        vectorBestMatch = top.DocumentName;
+                        vectorScore = top.Score;
+                        // 若零件级仍是空/其他，用向量标签补全显示类别
+                        string rawLabel = !string.IsNullOrWhiteSpace(top.LabelValue) ? top.LabelValue : top.LabelCategory;
+                        if (!string.IsNullOrWhiteSpace(rawLabel)
+                            && (string.IsNullOrWhiteSpace(displayCategory)
+                                || string.Equals(displayCategory, "其他", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            string mapped = TopologyPartTaxonomy.TryMapBomCategoryToBaseProfile(rawLabel)
+                                ?? (TopologyPartTaxonomy.IsBaseProfile(rawLabel)
+                                    ? TopologyPartTaxonomy.NormalizeBaseProfile(rawLabel)
+                                    : rawLabel.Trim());
+                            if (!string.IsNullOrWhiteSpace(mapped)
+                                && !string.Equals(mapped, "其他", StringComparison.OrdinalIgnoreCase))
+                            {
+                                // 方管 → 管件（与 BOM 列一致）
+                                if (string.Equals(mapped, "方管", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    mapped = "管件";
+                                }
 
-                bool registered = db != null && db.TryGetPartIdByNameAndPath(partTitle, partPath) != null;
-                string? functional = !string.IsNullOrEmpty(resolvedBodyName)
-                    ? db?.TryGetUserLabelValueForBody(partTitle, partPath, resolvedBodyName, TopologyPartTaxonomy.FunctionalComponentLabelKey)
-                    : db?.TryGetUserFunctionalComponentType(partTitle, partPath);
-                string? baseProfile = !string.IsNullOrEmpty(resolvedBodyName)
-                    ? db?.TryGetUserBaseProfileTypeForBody(partTitle, partPath, resolvedBodyName)
-                    : db?.TryGetUserBaseProfileType(partTitle, partPath);
+                                displayCategory = mapped;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    Console.WriteLine($"[QueryCategory向量] {partTitle} 未找到任何相似记录");
+                }
+
+                bool registered = false;
+                string? functional = null;
+                string? baseProfile = null;
 
                 var resp = new BridgeResponse
                 {
@@ -6236,6 +6337,8 @@ namespace SolidWorksAddinStudy
                     ResolvedPartName = Path.GetFileNameWithoutExtension(partPath),
                     PartCategoryType = string.IsNullOrEmpty(displayCategory) ? null : displayCategory,
                     BomPartDimensionDisplay = asm2bom.ResolveBomPartDimensionForUiDisplayOrNull(bomCat),
+                    PartCategoryVectorBestMatch = vectorBestMatch,
+                    PartCategoryVectorScore = vectorScore,
                 };
                 if (!string.IsNullOrEmpty(resolvedBodyName))
                 {
@@ -7257,6 +7360,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "assembly_part_by_name",
                     Description = "按装配体 BOM 零件名称查询或标注喷漆件：partName/keyword 必填；无 paintColor 时只查向量库；有 paintColor 时写入库内 paint_color；onlySubAssemblies 默认 false"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "test_vector_similarity",
+                    Description = "调试向量相似度：arguments.text1、arguments.text2；返回 data.score、normalized1、normalized2、error"
                 },
                 new BridgeActionInfo
                 {

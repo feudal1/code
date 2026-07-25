@@ -56,19 +56,20 @@ namespace tools
                     var existingDrawing = (ModelDoc2)swApp.ActiveDoc;
                     if (existingDrawing != null)
                     {
-                        SyncQuantityToDrawing(existingDrawing, target.Quantity);
-                        PartCustomProperties.SyncBelongingAssemblyToDrawing(existingDrawing, belongingAssemblyPath);
+                        SyncAssemblyInfoPropertiesToDrawing(
+                            existingDrawing, asmPath, belongingAssemblyPath, target.Quantity);
                         drawing_process_flow.ApplyPaintColorToAssemblyDrawing(
                             asmDoc, existingDrawing, insertDrawingNote: false);
+                        drawing_part_info_table.ApplyAssemblyInfoToDrawing(existingDrawing);
                     }
 
                     return;
                 }
 
-                string? templatePath = asm2bom.ResolveDrawingTemplatePath("my_a4");
+                string? templatePath = asm2bom.ResolveDrawingTemplatePath("all_space_a4");
                 if (string.IsNullOrWhiteSpace(templatePath))
                 {
-                    Console.WriteLine("错误：找不到工程图模板 my_a4.DRWDOT，请重新执行 reload-sw-plugin。");
+                    Console.WriteLine("错误：找不到工程图模板 all_space_a4.DRWDOT，请重新执行 reload-sw-plugin。");
                     return;
                 }
 
@@ -137,8 +138,8 @@ namespace tools
                 swModel.EditRebuild3();
                 drawingDoc.ActivateSheet("图纸 1");
                 drawing_process_flow.ApplyPaintColorToAssemblyDrawing(asmDoc, swModel);
-                PartCustomProperties.SyncBelongingAssemblyToDrawing(swModel, belongingAssemblyPath);
-                SyncQuantityToDrawing(swModel, target.Quantity);
+                SyncAssemblyInfoPropertiesToDrawing(swModel, asmPath, belongingAssemblyPath, target.Quantity);
+                drawing_part_info_table.ApplyAssemblyInfoToDrawing(swModel);
 
                 swApp.SetUserPreferenceIntegerValue(
                     (int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
@@ -154,23 +155,49 @@ namespace tools
             }
         }
 
-        /// <summary>将子装配体在父装配体中的出现次数写入工程图「数量」自定义属性。</summary>
-        private static void SyncQuantityToDrawing(ModelDoc2 drawingDoc, int quantity)
+        /// <summary>
+        /// 写入工程图文档属性「所属装配体」「名称」「数量」，供信息表 <c>$PRP</c> 链接（非 $PRPSHEET）。
+        /// </summary>
+        private static void SyncAssemblyInfoPropertiesToDrawing(
+            ModelDoc2 drawingDoc,
+            string asmPath,
+            string? belongingAssemblyPath,
+            int quantity)
         {
             if (drawingDoc == null || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
             {
                 return;
             }
 
-            string quantityValue = quantity > 0 ? quantity.ToString(System.Globalization.CultureInfo.InvariantCulture) : "1";
-            PartCustomProperties.TryWriteCustomInfoText(
-                drawingDoc,
-                PartCustomProperties.QuantityPropertyName,
-                quantityValue,
-                out string? errorMessage);
-            if (!string.IsNullOrWhiteSpace(errorMessage))
+            PartCustomProperties.SyncBelongingAssemblyToDrawing(drawingDoc, belongingAssemblyPath);
+
+            string asmName = Path.GetFileNameWithoutExtension(asmPath)?.Trim() ?? string.Empty;
+            if (asmName.Length > 0)
             {
-                Console.WriteLine($"警告：写入工程图数量属性失败：{errorMessage}");
+                if (!PartCustomProperties.TryWriteCustomInfoText(
+                        drawingDoc,
+                        PartCustomProperties.PartNamePropertyName,
+                        asmName,
+                        out string? nameErr))
+                {
+                    Console.WriteLine($"警告：写入工程图名称属性失败：{nameErr}");
+                }
+                else
+                {
+                    Console.WriteLine($"已写入工程图名称属性：{asmName}");
+                }
+            }
+
+            string quantityValue = quantity > 0
+                ? quantity.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : "1";
+            if (!PartCustomProperties.TryWriteCustomInfoText(
+                    drawingDoc,
+                    PartCustomProperties.QuantityPropertyName,
+                    quantityValue,
+                    out string? qtyErr))
+            {
+                Console.WriteLine($"警告：写入工程图数量属性失败：{qtyErr}");
             }
             else
             {

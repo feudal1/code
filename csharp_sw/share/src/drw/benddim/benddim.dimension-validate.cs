@@ -104,11 +104,46 @@ namespace tools
 
                 Console.WriteLine(
                     $"[benddim 已建尺寸] {context} · {measureStr} · 文字「{textJoined}」{typeStr}{nameStr}{placeStr}");
+
+                NoteBendDimLeaderPlacement(
+                    leaderSheetX, leaderSheetY, context, kept: true,
+                    measureMm: !double.IsNaN(systemMm) ? systemMm : valuePropMm);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Console.WriteLine($"[benddim 已建尺寸] {context} · 读取尺寸内容失败: {ex.Message}");
             }
+        }
+
+        static void NoteBendDimLeaderPlacement(
+            double leaderSheetX,
+            double leaderSheetY,
+            string context,
+            bool kept,
+            double measureMm = double.NaN,
+            string? failReason = null)
+        {
+            if (double.IsNaN(leaderSheetX) || double.IsNaN(leaderSheetY))
+                return;
+
+            _bendDimLeaderPlacementMarks ??= new List<BendDimLeaderPlacementMark>();
+            string brief = (context ?? "").Trim();
+            if (brief.Length > 28)
+                brief = brief.Substring(0, 28) + "…";
+            string label = kept
+                ? (!double.IsNaN(measureMm) ? $"放✓{measureMm:F0}" : "放✓")
+                : (!string.IsNullOrWhiteSpace(failReason)
+                    ? $"放×{failReason.Trim()}"
+                    : "放×");
+            if (label.Length > 22)
+                label = label.Substring(0, 22) + "…";
+            _bendDimLeaderPlacementMarks.Add(new BendDimLeaderPlacementMark
+            {
+                SheetX = leaderSheetX,
+                SheetY = leaderSheetY,
+                Label = string.IsNullOrEmpty(brief) ? label : $"{label}:{brief}",
+                Kept = kept,
+            });
         }
 
         static bool TryGetDisplayDimensionSystemValueM(DisplayDimension? displayDim, out double valueM)
@@ -635,6 +670,41 @@ namespace tools
             bool registerUniqueMeasure = true,
             double nodeInternalLineEdgeLenA = 0,
             double nodeInternalLineEdgeLenB = 0)
+        {
+            failReason = "";
+            if (added == null)
+            {
+                failReason = "AddDimension2返回空";
+                NoteBendDimLeaderPlacement(
+                    leaderSheetX, leaderSheetY, logTag, kept: false, failReason: failReason);
+                return false;
+            }
+
+            bool kept = FinalizeCreatedDimensionCore(
+                drawingDoc, added, expectedDistM, logTag, leaderSheetX, leaderSheetY,
+                out failReason, anchorSeparationM, registerUniqueMeasure,
+                nodeInternalLineEdgeLenA, nodeInternalLineEdgeLenB);
+            if (!kept)
+            {
+                NoteBendDimLeaderPlacement(
+                    leaderSheetX, leaderSheetY, logTag, kept: false, failReason: failReason);
+            }
+
+            return kept;
+        }
+
+        static bool FinalizeCreatedDimensionCore(
+            ModelDoc2 drawingDoc,
+            DisplayDimension? added,
+            double expectedDistM,
+            string logTag,
+            double leaderSheetX,
+            double leaderSheetY,
+            out string failReason,
+            double anchorSeparationM,
+            bool registerUniqueMeasure,
+            double nodeInternalLineEdgeLenA,
+            double nodeInternalLineEdgeLenB)
         {
             failReason = "";
             if (added == null)

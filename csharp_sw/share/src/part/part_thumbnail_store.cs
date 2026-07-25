@@ -49,11 +49,13 @@ namespace tools
 
         public PartThumbnailStore(string? dbPath = null)
         {
-            _useRemote = true;
+            // 默认本机 SQLite（E:\my_data\part_thumbnails.db）；SW_USE_REMOTE_DB=1 或 SW_USE_REMOTE_THUMBNAIL_DB=1 走公网
+            _useRemote = PreferRemoteThumbnailDb();
             if (_useRemote)
             {
                 _remote = new ApiDbProxyClient();
                 _connectionString = string.Empty;
+                Console.WriteLine("[part_thumbnail_store] 远程缩略图库（ApiDbProxy）");
                 return;
             }
 
@@ -66,6 +68,15 @@ namespace tools
 
             _connectionString = $"Data Source={path};Version=3;";
             InitializeDatabase();
+            Console.WriteLine($"[part_thumbnail_store] 本机 SQLite: {path}");
+        }
+
+        private static bool PreferRemoteThumbnailDb()
+        {
+            string? env = System.Environment.GetEnvironmentVariable("SW_USE_REMOTE_THUMBNAIL_DB")
+                ?? System.Environment.GetEnvironmentVariable("SW_USE_REMOTE_DB");
+            return string.Equals(env, "1", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(env, "true", StringComparison.OrdinalIgnoreCase);
         }
 
         private void InitializeDatabase()
@@ -321,7 +332,7 @@ namespace tools
             connection.Open();
             EnsureFileSizeColumn(connection);
 
-            // 尝试更新已有行
+            // 尝试更新已有行（有图也覆盖，保证回写生效）
             bool updated = false;
             if (!string.IsNullOrWhiteSpace(normalizedPath))
             {
@@ -331,8 +342,7 @@ namespace tools
                         source = COALESCE(@source, source),
                         file_size = @file_size,
                         updated_at = datetime('now','localtime')
-                    WHERE part_path = @part_path
-                      AND (thumbnail_png IS NULL OR length(thumbnail_png) = 0)", connection);
+                    WHERE part_path = @part_path", connection);
                 updateCmd.Parameters.Add("@png", System.Data.DbType.Binary).Value = pngBytes;
                 updateCmd.Parameters.AddWithValue("@source", (object?)source ?? DBNull.Value);
                 updateCmd.Parameters.AddWithValue("@file_size", fileSize.HasValue ? (object)fileSize.Value : DBNull.Value);
@@ -349,8 +359,7 @@ namespace tools
                         source = COALESCE(@source, source),
                         file_size = @file_size,
                         updated_at = datetime('now','localtime')
-                    WHERE part_name = @part_name COLLATE NOCASE
-                      AND (thumbnail_png IS NULL OR length(thumbnail_png) = 0)", connection);
+                    WHERE part_name = @part_name COLLATE NOCASE", connection);
                 updateByName.Parameters.Add("@png", System.Data.DbType.Binary).Value = pngBytes;
                 updateByName.Parameters.AddWithValue("@source", (object?)source ?? DBNull.Value);
                 updateByName.Parameters.AddWithValue("@part_name", normalizedName);

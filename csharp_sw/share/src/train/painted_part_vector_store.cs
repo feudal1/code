@@ -9,6 +9,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SolidWorksAddinStudy.Services;
 
 namespace tools
 {
@@ -20,6 +21,7 @@ namespace tools
         public const string LabelPaintedPart = "喷漆件";
         private static readonly string DefaultDbPath = DataPaths.DbFile("painted_parts_vector.db");
         private static PaintedPartVectorDatabase? _database;
+        private static string? _lastInitError;
 
         public static void Initialize(string? dbPath = null)
         {
@@ -38,18 +40,21 @@ namespace tools
                 }
 
                 _database = new PaintedPartVectorDatabase(path);
+                _lastInitError = null;
             }
             catch (DllNotFoundException ex)
             {
                 // SQLite.Interop.dll 加载失败（如 VC++ 运行时缺失）：降级，不影响出图
-                System.Diagnostics.Debug.WriteLine(
-                    $"[PaintedPartVectorStore] SQLite 加载失败，降级（喷漆颜色查询将返回空）: {ex.Message}");
+                _lastInitError = FlattenExceptionMessage(ex);
+                PluginRuntimeLog.WriteLine(
+                    $"[PaintedPartVectorStore] SQLite 加载失败，降级（喷漆颜色查询将返回空）: {_lastInitError}{System.Environment.NewLine}{ex}");
                 _database = null;
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine(
-                    $"[PaintedPartVectorStore] 初始化失败，降级: {ex.Message}");
+                _lastInitError = FlattenExceptionMessage(ex);
+                PluginRuntimeLog.WriteLine(
+                    $"[PaintedPartVectorStore] 初始化失败，降级: {_lastInitError}{System.Environment.NewLine}{ex}");
                 _database = null;
             }
         }
@@ -77,6 +82,26 @@ namespace tools
             return _database;
         }
 
+        private static string BuildInitFailureMessage()
+        {
+            return string.IsNullOrEmpty(_lastInitError)
+                ? "向量库未初始化"
+                : $"向量库未初始化：{_lastInitError}";
+        }
+
+        private static string FlattenExceptionMessage(Exception ex)
+        {
+            var parts = new List<string>();
+            Exception? cur = ex;
+            while (cur != null)
+            {
+                parts.Add(cur.Message);
+                cur = cur.InnerException;
+            }
+
+            return string.Join(" ← ", parts);
+        }
+
         /// <summary>
         /// 按文件路径与文档名标注喷漆件（无需在 SolidWorks 中打开目标文档）。
         /// <paramref name="paintColor"/> 写入向量库 <c>paint_color</c> 列，不修改零件/装配体自定义属性。
@@ -92,13 +117,14 @@ namespace tools
             PaintedPartVectorDatabase? db = GetDatabase();
             if (db == null)
             {
-                message = "向量库未初始化";
+                message = BuildInitFailureMessage();
                 return false;
             }
 
             string normalizedColor = paintColor?.Trim() ?? string.Empty;
-            float[]? embedding = OllamaEmbeddingClient.TryEmbed(documentName, out string? embedErr);
-            db.UpsertPaintedPart(documentName, normalizedPath, docTypeKey, LabelPaintedPart, documentName, embedding, normalizedColor);
+            string embedText = NormalizeEmbeddingText(documentName);
+            float[]? embedding = OllamaEmbeddingClient.TryEmbed(embedText, out string? embedErr);
+            db.UpsertPaintedPart(documentName, normalizedPath, docTypeKey, LabelPaintedPart, embedText, embedding, normalizedColor);
 
             string embedNote = embedding != null && embedding.Length > 0
                 ? $"向量维度={embedding.Length}"
@@ -140,7 +166,7 @@ namespace tools
             PaintedPartVectorDatabase? db = GetDatabase();
             if (db == null)
             {
-                message = "向量库未初始化";
+                message = BuildInitFailureMessage();
                 return false;
             }
 
@@ -265,16 +291,31 @@ namespace tools
             return db.LoadAllDocumentNames();
         }
 
-        /// <summary>按文件路径判断是否为喷漆件（仅比较文件名，不含扩展名）。</summary>
+        /// <summary>按文件路径判断是否为喷漆件（先精确比较文件名，装配体再走语义相似度兜底）。</summary>
         public static bool IsFileMarkedAsPainted(string? filePath, HashSet<string> paintedNameSet)
         {
-            if (string.IsNullOrWhiteSpace(filePath) || paintedNameSet.Count == 0)
+            if (string.IsNullOrWhiteSpace(filePath))
             {
                 return false;
             }
 
             string? name = ExtractDocumentNameFromPath(filePath);
-            return !string.IsNullOrEmpty(name) && paintedNameSet.Contains(name);
+            if (!string.IsNullOrEmpty(name) && paintedNameSet.Contains(name))
+            {
+                return true;
+            }
+
+            if ((filePath ?? "").EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryFindPaintedAssembly(filePath, out var info, 0.8))
+                {
+                    Console.WriteLine($"[喷漆装配体匹配] {name ?? ""} 最高相似 {info.DocumentName} score={info.Score:F3}");
+                    return true;
+                }
+                return false;
+            }
+
+            return false;
         }
 
         public static string? ExtractDocumentNameFromPath(string? filePath)
@@ -287,6 +328,28 @@ namespace tools
             string? name = Path.GetFileNameWithoutExtension(filePath.Trim());
             return string.IsNullOrWhiteSpace(name) ? null : name.Trim();
         }
+
+        /// <summary>生成匹配用的归一化文本：去掉数字、ASCII 字母、标点及符号，只保留中文核心语义。</summary>
+        internal static string NormalizeEmbeddingText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return string.Empty;
+            }
+
+            string normalized = new string(text.Where(c =>
+                !char.IsDigit(c)
+                && !IsAsciiLetter(c)
+                && !char.IsPunctuation(c)
+                && !char.IsSymbol(c)).ToArray()).Trim();
+            return string.IsNullOrWhiteSpace(normalized) ? text.Trim() : normalized;
+        }
+
+        private static bool IsAsciiLetter(char c)
+        {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        }
+
         public static List<(string DocumentName, string FilePath, string DocType, double Score)> SearchSimilar(
             string queryText,
             int topK = 5)
@@ -298,13 +361,70 @@ namespace tools
                 return empty;
             }
 
-            float[]? queryVec = OllamaEmbeddingClient.TryEmbed(queryText.Trim(), out _);
-            if (queryVec == null || queryVec.Length == 0)
+            // 中文零件名用字面 Jaccard/包含，不用向量余弦（nomic 对短中文虚高）
+            string normalizedQuery = NormalizeEmbeddingText(queryText.Trim());
+            var matches = db.SearchByLiteralName(normalizedQuery, topK);
+            Console.WriteLine($"[喷漆库字面查询] {normalizedQuery} 命中 {matches.Count} 条 top={(matches.Count > 0 ? $"{matches[0].DocumentName}:{matches[0].Score:F2}" : "-")}");
+            return matches;
+        }
+
+        /// <summary>按文档名语义搜索已注册的喷漆装配体（基于向量/关键词相似度）。</summary>
+        public static bool TryFindPaintedAssembly(
+            string filePath,
+            out (string DocumentName, string FilePath, string PaintColor, double Score) info,
+            double threshold = 0.75)
+        {
+            info = default;
+            if (string.IsNullOrWhiteSpace(filePath))
             {
-                return db.SearchByDocumentNameKeyword(queryText.Trim(), topK);
+                return false;
             }
 
-            return db.SearchByEmbedding(queryVec, topK);
+            string? docName = ExtractDocumentNameFromPath(filePath);
+            if (string.IsNullOrWhiteSpace(docName))
+            {
+                return false;
+            }
+
+            var matches = SearchSimilar(docName, topK: 5);
+            var best = matches
+                .Where(m =>
+                    string.Equals(m.DocType, "assembly", StringComparison.OrdinalIgnoreCase)
+                    && m.Score >= threshold)
+                .OrderByDescending(m => m.Score)
+                .FirstOrDefault();
+            if (best == default || string.IsNullOrWhiteSpace(best.DocumentName))
+            {
+                return false;
+            }
+
+            string paintColor = GetPaintColorByFilePath(best.FilePath).Trim();
+            info = (best.DocumentName, best.FilePath, paintColor, best.Score);
+            return true;
+        }
+
+        /// <summary>调试接口：计算两段文本在去数字/ASCII字母/标点符号归一化后的向量相似度。</summary>
+        public static (double Score, string Normalized1, string Normalized2, string? Error) ComputeEmbeddingSimilarity(
+            string text1,
+            string text2)
+        {
+            string normalized1 = NormalizeEmbeddingText(text1?.Trim() ?? string.Empty);
+            string normalized2 = NormalizeEmbeddingText(text2?.Trim() ?? string.Empty);
+            if (string.IsNullOrWhiteSpace(normalized1) || string.IsNullOrWhiteSpace(normalized2))
+            {
+                return (0.0, normalized1, normalized2, "归一化后文本为空");
+            }
+
+            float[]? vec1 = OllamaEmbeddingClient.TryEmbed(normalized1, out string? err1);
+            float[]? vec2 = OllamaEmbeddingClient.TryEmbed(normalized2, out string? err2);
+            if (vec1 == null || vec2 == null)
+            {
+                string error = $"嵌入失败: {(err1 ?? "")} | {(err2 ?? "")}";
+                return (0.0, normalized1, normalized2, error);
+            }
+
+            double score = PaintedPartVectorDatabase.CosineSimilarity(vec1, vec2);
+            return (score, normalized1, normalized2, null);
         }
     }
 
@@ -318,7 +438,8 @@ namespace tools
 
         public PaintedPartVectorDatabase(string dbPath)
         {
-            _useRemote = true;
+            // 默认本机 SQLite；设 SW_USE_REMOTE_VECTOR_DB=1 可回退公网（经 chat-proxy）
+            _useRemote = PreferRemoteVectorDb();
             if (_useRemote)
             {
                 _remote = new ApiDbProxyClient();
@@ -329,6 +450,14 @@ namespace tools
 
             _connectionString = $"Data Source={dbPath};Version=3;";
             InitializeDatabase();
+            Console.WriteLine($"[PaintedPartVectorStore] 本机 SQLite: {dbPath}");
+        }
+
+        private static bool PreferRemoteVectorDb()
+        {
+            string? env = System.Environment.GetEnvironmentVariable("SW_USE_REMOTE_VECTOR_DB");
+            return string.Equals(env, "1", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(env, "true", StringComparison.OrdinalIgnoreCase);
         }
 
         private void InitializeDatabase()
@@ -605,7 +734,7 @@ namespace tools
             string sql = @"
                 SELECT document_name, file_path, doc_type
                 FROM painted_parts
-                WHERE document_name LIKE @kw OR embed_text LIKE @kw
+                WHERE embed_text LIKE @kw
                 ORDER BY updated_at DESC
                 LIMIT @limit;";
             using var cmd = new SQLiteCommand(sql, connection);
@@ -620,10 +749,50 @@ namespace tools
             return result;
         }
 
+        public List<(string DocumentName, string FilePath, string DocType, double Score)> SearchByLiteralName(
+            string normalizedQuery,
+            int topK)
+        {
+            if (_useRemote)
+            {
+                return SearchByLiteralNameRemote(normalizedQuery, topK);
+            }
+
+            var scored = new List<(string DocumentName, string FilePath, string DocType, double Score)>();
+            using var connection = new SQLiteConnection(_connectionString);
+            connection.Open();
+            using var cmd = new SQLiteCommand(
+                "SELECT document_name, file_path, doc_type, embed_text FROM painted_parts",
+                connection);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                string documentName = reader.GetString(0);
+                string embedText = reader.IsDBNull(3) ? string.Empty : reader.GetString(3);
+                // 两侧都归一化：旧库 embed_text 可能仍带数字/英文，否则会虚低（如 动力前后支撑 vs 1000动力前后支撑 → 0.75）
+                string candidate = PaintedPartVectorStore.NormalizeEmbeddingText(
+                    !string.IsNullOrWhiteSpace(embedText) ? embedText : documentName);
+                double score = LiteralNameSimilarity(normalizedQuery, candidate);
+                if (score <= 0)
+                {
+                    continue;
+                }
+
+                scored.Add((documentName, reader.GetString(1), reader.GetString(2), score));
+            }
+
+            return scored
+                .OrderByDescending(x => x.Score)
+                .ThenBy(x => x.DocumentName, StringComparer.OrdinalIgnoreCase)
+                .Take(Math.Max(1, topK))
+                .ToList();
+        }
+
         public List<(string DocumentName, string FilePath, string DocType, double Score)> SearchByEmbedding(
             float[] query,
             int topK)
         {
+            // 保留接口；检索已改走 SearchByLiteralName
             if (_useRemote)
             {
                 return SearchByEmbeddingRemote(query, topK);
@@ -795,10 +964,8 @@ namespace tools
                     continue;
                 }
 
-                string? docName = o["document_name"]?.Value<string>()?.ToLowerInvariant();
                 string? embed = o["embed_text"]?.Value<string>()?.ToLowerInvariant();
-                if (!string.IsNullOrEmpty(docName) && docName.Contains(kw)
-                    || !string.IsNullOrEmpty(embed) && embed.Contains(kw))
+                if (!string.IsNullOrEmpty(embed) && embed.Contains(kw))
                 {
                     matched.Add((
                         o["document_name"]?.Value<string>() ?? "",
@@ -872,7 +1039,125 @@ namespace tools
                 .ToList();
         }
 
-        private static double CosineSimilarity(float[] a, float[] b)
+        private List<(string DocumentName, string FilePath, string DocType, double Score)> SearchByLiteralNameRemote(
+            string normalizedQuery,
+            int topK)
+        {
+            var scored = new List<(string DocumentName, string FilePath, string DocType, double Score)>();
+            if (_remote == null)
+            {
+                return scored;
+            }
+
+            JArray? rows = _remote.SelectAll(RemoteTableName);
+            if (rows == null)
+            {
+                return scored;
+            }
+
+            foreach (JToken token in rows)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                string documentName = o["document_name"]?.Value<string>() ?? "";
+                string embedText = o["embed_text"]?.Value<string>() ?? "";
+                string candidate = PaintedPartVectorStore.NormalizeEmbeddingText(
+                    !string.IsNullOrWhiteSpace(embedText) ? embedText : documentName);
+                double score = LiteralNameSimilarity(normalizedQuery, candidate);
+                if (score <= 0)
+                {
+                    continue;
+                }
+
+                scored.Add((
+                    documentName,
+                    o["file_path"]?.Value<string>() ?? "",
+                    o["doc_type"]?.Value<string>() ?? "",
+                    score));
+            }
+
+            return scored
+                .OrderByDescending(x => x.Score)
+                .ThenBy(x => x.DocumentName, StringComparer.OrdinalIgnoreCase)
+                .Take(Math.Max(1, topK))
+                .ToList();
+        }
+
+        /// <summary>
+        /// 字面相似度：字符集合 Jaccard；若一方是另一方的连续子串，再与长度比取较大值。
+        /// （不用「字符集合包含」，避免短名汉字都落在长名里时虚高到 1.0）
+        /// </summary>
+        internal static double LiteralNameSimilarity(string a, string b)
+        {
+            if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
+            {
+                return 0;
+            }
+
+            string x = a.Trim();
+            string y = b.Trim();
+            if (string.Equals(x, y, StringComparison.OrdinalIgnoreCase))
+            {
+                return 1.0;
+            }
+
+            var setA = new HashSet<char>();
+            foreach (char c in x)
+            {
+                if (!char.IsWhiteSpace(c))
+                {
+                    setA.Add(c);
+                }
+            }
+
+            var setB = new HashSet<char>();
+            foreach (char c in y)
+            {
+                if (!char.IsWhiteSpace(c))
+                {
+                    setB.Add(c);
+                }
+            }
+
+            if (setA.Count == 0 || setB.Count == 0)
+            {
+                return 0;
+            }
+
+            int inter = 0;
+            foreach (char c in setA)
+            {
+                if (setB.Contains(c))
+                {
+                    inter++;
+                }
+            }
+
+            if (inter == 0
+                && x.IndexOf(y, StringComparison.OrdinalIgnoreCase) < 0
+                && y.IndexOf(x, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                return 0;
+            }
+
+            int union = setA.Count + setB.Count - inter;
+            double score = union > 0 ? (double)inter / union : 0;
+
+            // 连续子串包含：按长度比给分（「链条护板」⊂「链条护板焊接」→ 4/6≈0.67）
+            if (x.IndexOf(y, StringComparison.OrdinalIgnoreCase) >= 0
+                || y.IndexOf(x, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                double lenRatio = (double)Math.Min(x.Length, y.Length) / Math.Max(x.Length, y.Length);
+                score = Math.Max(score, lenRatio);
+            }
+
+            return score;
+        }
+
+        internal static double CosineSimilarity(float[] a, float[] b)
         {
             int n = Math.Min(a.Length, b.Length);
             if (n == 0)

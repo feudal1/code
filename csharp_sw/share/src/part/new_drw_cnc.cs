@@ -215,7 +215,7 @@ namespace tools
 
             char q = (char)34;
             string noteText =
-                "名称：$PRP:" + q + "名称" + q + (char)10 +
+                "名称：$PRPSHEET:" + q + "SW-File Name" + q + (char)10 +
                 "材料规格：$PRP:" + q + "材料规格" + q + (char)10 +
                 "表面处理：$PRP:" + q + "表面处理" + q + (char)10 +
                 "数量：$PRP:" + q + "数量" + q;

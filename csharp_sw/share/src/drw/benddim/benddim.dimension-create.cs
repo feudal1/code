@@ -239,23 +239,117 @@ namespace tools
                 return null;
             return drawable;
         }
-        static bool TryGetViewOutlineCenterSheet(View view, out double centerX, out double centerY)
+        static bool TryGetViewOutlineSheet(
+            View view,
+            out double minX,
+            out double minY,
+            out double maxX,
+            out double maxY)
         {
-            centerX = centerY = 0;
+            minX = minY = maxX = maxY = 0;
             try
             {
                 double[]? outline = view.GetOutline() as double[];
                 if (outline == null || outline.Length < 4)
                     return false;
 
-                centerX = (outline[0] + outline[2]) * 0.5;
-                centerY = (outline[1] + outline[3]) * 0.5;
+                minX = Math.Min(outline[0], outline[2]);
+                maxX = Math.Max(outline[0], outline[2]);
+                minY = Math.Min(outline[1], outline[3]);
+                maxY = Math.Max(outline[1], outline[3]);
                 return true;
             }
             catch
             {
                 return false;
             }
+        }
+
+        static bool TryGetViewOutlineCenterSheet(View view, out double centerX, out double centerY)
+        {
+            centerX = centerY = 0;
+            if (!TryGetViewOutlineSheet(view, out var minX, out var minY, out var maxX, out var maxY))
+                return false;
+
+            centerX = (minX + maxX) * 0.5;
+            centerY = (minY + maxY) * 0.5;
+            return true;
+        }
+
+        /// <summary>图纸单位方向接近坐标轴时吸附到纯 H/V，避免放置点斜移。</summary>
+        static void SnapSheetUnitDirToAxisIfNear(ref double ux, ref double uy, double absCosTol = 0.98)
+        {
+            double ax = Math.Abs(ux);
+            double ay = Math.Abs(uy);
+            if (ax >= ay && ax >= absCosTol)
+            {
+                ux = ux >= 0 ? 1 : -1;
+                uy = 0;
+            }
+            else if (ay >= absCosTol)
+            {
+                ux = 0;
+                uy = uy >= 0 ? 1 : -1;
+            }
+        }
+
+        /// <summary>
+        /// 放置偏移方向 = 面法向（图纸投影）的垂直方向。
+        /// 例：面法向≈X → 沿 ±Y 移；符号取相对包围框外偏一侧（偏下→往下）。
+        /// </summary>
+        static bool TryComputeLeaderOffsetDirPerpToFaceNormal(
+            View view,
+            double midSheetX,
+            double midSheetY,
+            double faceNormalSheetX,
+            double faceNormalSheetY,
+            out double dirX,
+            out double dirY)
+        {
+            dirX = 0;
+            dirY = -1;
+            double nLen = Math.Sqrt(
+                faceNormalSheetX * faceNormalSheetX + faceNormalSheetY * faceNormalSheetY);
+            if (nLen < 1e-12)
+                return false;
+
+            // 面法向单位向量（图纸）——近轴时吸附，保证偏移纯垂直/水平
+            double nx = faceNormalSheetX / nLen;
+            double ny = faceNormalSheetY / nLen;
+            SnapSheetUnitDirToAxisIfNear(ref nx, ref ny);
+            // 垂直于面法向：(-ny, nx)；法向是 X 则垂向是 ±Y
+            double px = -ny;
+            double py = nx;
+
+            // 包围框外偏偏好：中点相对框心的方向（偏下 preferY<0 → 选朝下的垂向）
+            double preferX = 0;
+            double preferY = -1;
+            if (TryGetViewOutlineCenterSheet(view, out var cx, out var cy))
+            {
+                preferX = midSheetX - cx;
+                preferY = midSheetY - cy;
+                double pLen = Math.Sqrt(preferX * preferX + preferY * preferY);
+                if (pLen < 1e-12)
+                {
+                    preferX = 0;
+                    preferY = -1;
+                }
+                else
+                {
+                    preferX /= pLen;
+                    preferY /= pLen;
+                }
+            }
+
+            if (px * preferX + py * preferY < 0)
+            {
+                px = -px;
+                py = -py;
+            }
+
+            dirX = px;
+            dirY = py;
+            return true;
         }
 
         static bool TryComputeLeaderMeasureNormal2D(
@@ -269,40 +363,56 @@ namespace tools
         {
             normalX = normalY = 0;
 
-            if (hint?.PreferPairNormalView == true &&
-                hint.FaceA != null &&
-                hint.FaceB != null &&
-                TryComputeFacePairParallelMeasure(
-                    hint.FaceA, hint.FaceB, hint.NodeA?.Axis ?? hint.NodeB?.Axis, out var measure) &&
-                measure.PairNormalView.Length >= 3)
-            {
-                double pvx = measure.PairNormalView[0];
-                double pvy = measure.PairNormalView[1];
-                double inPlane = Math.Sqrt(pvx * pvx + pvy * pvy);
-                if (inPlane > LeaderMeasureNormalMinInPlane)
-                {
-                    normalX = pvx / inPlane;
-                    normalY = pvy / inPlane;
-                    double vx = anchorBx - anchorAx;
-                    double vy = anchorBy - anchorAy;
-                    if (vx * normalX + vy * normalY < 0)
-                    {
-                        normalX = -normalX;
-                        normalY = -normalY;
-                    }
-
-                    return true;
-                }
-            }
-
+            // 测量方向以两锚点连线为准（与尺寸方向一致），偏移才是其垂直方向。
+            // 旧逻辑误用 ⊥(A→B) 作法向，再取垂向后变成沿尺寸斜移。
             double lineVx = anchorBx - anchorAx;
             double lineVy = anchorBy - anchorAy;
             double lineLen = Math.Sqrt(lineVx * lineVx + lineVy * lineVy);
             if (lineLen > 1e-12)
             {
-                normalX = -lineVy / lineLen;
-                normalY = lineVx / lineLen;
+                normalX = lineVx / lineLen;
+                normalY = lineVy / lineLen;
+
+                if (hint?.PreferPairNormalView == true &&
+                    hint.FaceA != null &&
+                    hint.FaceB != null &&
+                    TryComputeFacePairParallelMeasure(
+                        hint.FaceA, hint.FaceB, hint.NodeA?.Axis ?? hint.NodeB?.Axis, out var measure) &&
+                    measure.PairNormalView.Length >= 3)
+                {
+                    double pvx = measure.PairNormalView[0];
+                    double pvy = measure.PairNormalView[1];
+                    double inPlane = Math.Sqrt(pvx * pvx + pvy * pvy);
+                    // 仅校正反向；不以 PairNormalView 覆盖锚点方向（否则易斜）
+                    if (inPlane > LeaderMeasureNormalMinInPlane &&
+                        pvx * normalX + pvy * normalY < 0)
+                    {
+                        normalX = -normalX;
+                        normalY = -normalY;
+                    }
+                }
+
+                SnapSheetUnitDirToAxisIfNear(ref normalX, ref normalY);
                 return true;
+            }
+
+            if (hint?.PreferPairNormalView == true &&
+                hint.FaceA != null &&
+                hint.FaceB != null &&
+                TryComputeFacePairParallelMeasure(
+                    hint.FaceA, hint.FaceB, hint.NodeA?.Axis ?? hint.NodeB?.Axis, out var measureFb) &&
+                measureFb.PairNormalView.Length >= 3)
+            {
+                double pvx = measureFb.PairNormalView[0];
+                double pvy = measureFb.PairNormalView[1];
+                double inPlane = Math.Sqrt(pvx * pvx + pvy * pvy);
+                if (inPlane > LeaderMeasureNormalMinInPlane)
+                {
+                    normalX = pvx / inPlane;
+                    normalY = pvy / inPlane;
+                    SnapSheetUnitDirToAxisIfNear(ref normalX, ref normalY);
+                    return true;
+                }
             }
 
             Face? faceForNormal = hint?.FaceA ?? hint?.FaceB;
@@ -316,6 +426,7 @@ namespace tools
                 {
                     normalX = fnx / inPlane;
                     normalY = fny / inPlane;
+                    SnapSheetUnitDirToAxisIfNear(ref normalX, ref normalY);
                     return true;
                 }
             }
@@ -369,26 +480,31 @@ namespace tools
             if (!TryModelPointToSheetXY(swApp, view, modelA, out var ax, out var ay)) return false;
             if (!TryModelPointToSheetXY(swApp, view, modelB, out var bx, out var by)) return false;
 
+            // 基点：两棱中点连线的中点（图纸坐标）
             double mx = (ax + bx) * 0.5;
             double my = (ay + by) * 0.5;
-            if (!TryComputeLeaderMeasureNormal2D(ax, ay, bx, by, hint, out var nx, out var ny))
+
+            // 面法向（图纸）：优先两面 PairNormalView；否则用锚点连线方向（≈测量方向）
+            if (!TryComputeLeaderMeasureNormal2D(ax, ay, bx, by, hint, out var faceNx, out var faceNy))
                 return false;
 
-            double sign = 1.0;
-            if (hint?.OffsetTowardViewCenter == true &&
-                TryGetViewOutlineCenterSheet(view, out var viewCx, out var viewCy))
+            // 偏移 = 垂直于面法向；符号按包围框外偏（法向 X → 沿 Y；偏下则往下）
+            if (!TryComputeLeaderOffsetDirPerpToFaceNormal(
+                    view, mx, my, faceNx, faceNy, out var dirX, out var dirY))
             {
-                sign = (viewCx - mx) * nx + (viewCy - my) * ny >= 0 ? 1.0 : -1.0;
-            }
-            else if (hint?.UseSemanticOffsetSide == true)
-            {
-                TryGetLeaderReferenceSheetPoint(swApp, view, mx, my, hint, out var refX, out var refY);
-                sign = (mx - refX) * nx + (my - refY) * ny >= 0 ? 1.0 : -1.0;
+                dirX = -faceNy;
+                dirY = faceNx;
+                double dLen = Math.Sqrt(dirX * dirX + dirY * dirY);
+                if (dLen < 1e-12)
+                    return false;
+                dirX /= dLen;
+                dirY /= dLen;
             }
 
-            double off = perpStagger.TakeOffsetAndStep(nx, ny, sign);
-            sheetX = mx + sign * nx * off;
-            sheetY = my + sign * ny * off;
+            const double sign = 1.0;
+            double off = perpStagger.TakeOffsetAndStep(dirX, dirY, sign);
+            sheetX = mx + dirX * off;
+            sheetY = my + dirY * off;
             return true;
         }
         static int CollectVisibleDrawingEdgesFromCandidates(

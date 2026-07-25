@@ -298,7 +298,7 @@ static List<Edge> GetEdgesForDimension(
             bool allowEdgeOnInView = false,
             bool logCandidates = BendDimVerboseLog)
         {
-            var candidates = new List<(Edge edge, double len, bool visible)>();
+            var candidates = new List<(Edge edge, double len, bool visible, bool onOuter)>();
             bool rankByVisibility = swApp != null && view != null;
 
             foreach (Edge e in (object[])face.GetEdges())
@@ -314,20 +314,33 @@ static List<Edge> GetEdgesForDimension(
 
                 c.GetEndParams(out var startParam, out var endParam, out _, out _);
                 double len = Math.Abs(endParam - startParam);
+                bool edgeOn = rankByVisibility && IsEdgeEdgeOnInDrawingView(swApp, view, e);
+                // 短于 8mm 丢弃；仅边线化短台阶（allowEdgeOnInView）保留供约 90° 回退
+                if (len < BendDimPairingMinEdgeLenM && !(allowEdgeOnInView && edgeOn))
+                    continue;
+
                 bool vis = rankByVisibility && FindVisibleEdge(swApp, view, e) != null;
-                candidates.Add((e, len, vis));
+                bool onOuter = EdgeIsOnFaceOuterLoop(e, face);
+                candidates.Add((e, len, vis, onOuter));
             }
 
             if (rankByVisibility)
             {
                 candidates.Sort((a, b) =>
                 {
+                    if (a.onOuter != b.onOuter) return b.onOuter.CompareTo(a.onOuter);
                     if (a.visible != b.visible) return b.visible.CompareTo(a.visible);
                     return b.len.CompareTo(a.len);
                 });
             }
             else
-                candidates.Sort((a, b) => b.len.CompareTo(a.len));
+            {
+                candidates.Sort((a, b) =>
+                {
+                    if (a.onOuter != b.onOuter) return b.onOuter.CompareTo(a.onOuter);
+                    return b.len.CompareTo(a.len);
+                });
+            }
 
             var label = string.IsNullOrEmpty(faceLevel) ? "" : $"[{faceLevel}] ";
             if (logCandidates)

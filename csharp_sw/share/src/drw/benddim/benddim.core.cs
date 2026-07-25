@@ -53,14 +53,14 @@ namespace tools
             throw new OperationCanceledException($"用户取消（Esc）：{phase}");
         }
 
-        /// <summary>约 90° 节点间外一级：禁止建草图点/草图双点（允许线—线、棱 SelectByRay、边—边）。</summary>
+        /// <summary>约 90° 节点间外一级：禁止建草图点/草图双点/草图辅助线（允许棱 SelectByRay、边—边）。</summary>
         static bool BendDimLogTagForbidsInterNodeSketchPoints(string logTag) =>
             !string.IsNullOrEmpty(logTag) &&
             (logTag.StartsWith("节点间", StringComparison.Ordinal) ||
              logTag.StartsWith("边—边回退·平行面点—点", StringComparison.Ordinal));
         public const bool BendDimDebugDrawSelectByRayPoints = false;
-        /// <summary>每次标注结束导出 SelectByRay / 棱锚点图纸坐标 SVG（调试开；自动化出图默认跳过）。</summary>
-        public const bool BendDimExportSelectByRayVisualization = false;
+        /// <summary>每次标注结束导出 SelectByRay 探针叠图到 bend_graph / 探针表（写 core slot；lightweightAutomation 仍跳过）。</summary>
+        public const bool BendDimExportSelectByRayVisualization = true;
         /// <summary>棱在视图投影为线时优先 ModelToView 投影中点选点；否则 Select4 可见边。</summary>
         public const bool BendDimSelectByRayOnly = false;
         /// <summary>棱方向经 ModelToView 后在视图 XY 的最小占比；低于此视为投影为点（∥视图法向）。</summary>
@@ -165,7 +165,10 @@ namespace tools
         const double BendDimMeasureMaxDeviationLargeFloorM = 0.004;
         const double BendDimMeasureMaxDeviationSmallFloorM = 0.0005;
         const double BendDimVisibleEdgeFilterExpectedThresholdM = 0.025;
-        const double BendDimVisibleEdgeMinLenForLargePairM = 0.008;
+        /// <summary>线—线 / 轮廓锚：短于此的外环直棱直接忽略（倒角/孔边碎棱）。</summary>
+        const double BendDimPairingMinEdgeLenM = 0.008;
+        /// <summary>大跨距可见棱对：单棱短于此则不宜作轮廓锚（与配对下限一致）。</summary>
+        const double BendDimVisibleEdgeMinLenForLargePairM = BendDimPairingMinEdgeLenM;
         const double BendDimVisibleEdgeMaxLenRatio = 2.2;
         const double BendDimVisiblePairFaceDistSlackFloorM = BendDimMeasureMaxDeviationM;
         const double BendDimEdgePairShortEdgeMidSepThresholdM = 0.05;
@@ -177,10 +180,10 @@ namespace tools
         /// <summary>内弧—外三级实测相对 BREP 台阶距上限倍率（49.5→100.2 ≈ 2.02）。</summary>
         const double InnerArcOuterTertiaryStepRatioMax = 2.25;
         const double CrossBendStepMinDistMDefault = 0.001;
-        /// <summary>面积小于此值的面不参与折弯标注（忽略几何碎面/倒角面）。</summary>
-        const double BendDimMinFaceAreaMm2 = 5.0;
-        /// <summary>线—线配对：短于此的外环直棱直接忽略（倒角/孔边碎棱）。</summary>
-        const double BendDimPairingMinEdgeLenM = 0.003;
+        /// <summary>面积小于此值的面不纳入一级/二级面（忽略几何碎面/倒角面/小台阶）。</summary>
+        const double BendDimMinFaceAreaMm2 = 200.0;
+        /// <summary>线—线配对：线距差落在同一档（默认 1 mm）视为同样近，并列时取更长棱。</summary>
+        const double BendDimLinePairSameNearTolM = 0.001;
         const int BendDimMaxPairingEdgesPerOrientationInterNode = 6;
         const int BendDimMaxPairingEdgesPerOrientationNodeInternal = 10;
         const double CrossArcTypicalStepSecondaryAreaLoMm2 = 200;
@@ -201,6 +204,16 @@ namespace tools
 
         static HashSet<int>? _placedMeasureValueBuckets;
         static List<(double distM, double areaAMm2, double areaBMm2)>? _interNodeAttemptedMeasures;
+        /// <summary>本轮标注实际调用 AddDimension2 的图纸放置点（米），供节点间 1:1 可视化叠画。</summary>
+        static List<BendDimLeaderPlacementMark>? _bendDimLeaderPlacementMarks;
+
+        sealed class BendDimLeaderPlacementMark
+        {
+            public double SheetX;
+            public double SheetY;
+            public string Label = "";
+            public bool Kept;
+        }
         /// <summary>节点间已成功标注的面 Face 对（HashCode 键），勿仅用面积对去重（对称件左右折弯面积相同）。</summary>
         static HashSet<string>? _interNodePlacedFacePairKeys;
         const string InterNodeOuterFirstFacePairLevel = "节点间外圆柱非连接一级面";
@@ -248,7 +261,9 @@ namespace tools
             }
         }
 
-        /// <summary>尺寸文字偏移：测量法向 + 参考点判侧（空侧外推）。</summary>
+        /// <summary>
+        /// 尺寸文字放置提示。偏移：两锚点中点 + 垂直于测量方向（近轴吸附 H/V）；符号按包围框外偏。
+        /// </summary>
         sealed class BendDimLeaderHint
         {
             public Face? FaceA;
@@ -257,9 +272,9 @@ namespace tools
             public BendNode? NodeB;
             public double[]? RefModelPoint;
             public bool PreferPairNormalView = true;
-            /// <summary>偏移沿测量法向，符号取朝向视图外框中心的一侧。</summary>
+            /// <summary>已弃用：符号改由包围框相对垂向决定。</summary>
             public bool OffsetTowardViewCenter;
-            /// <summary>参考点判侧（空侧外推）；未设时沿用固定 +1 法向偏移。</summary>
+            /// <summary>已弃用：符号改由包围框相对垂向决定。</summary>
             public bool UseSemanticOffsetSide;
 
             public static BendDimLeaderHint ForFaces(

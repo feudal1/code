@@ -16,14 +16,15 @@ namespace tools
 {
     public partial class benddim
     {
-        const int BendGraphVisualPaddingPx = 48;
-        const int BendGraphVisualNodeWidthPx = 520;
-        const int BendGraphVisualLineHeightPx = 28;
-        const int BendGraphVisualNodePadPx = 20;
-        const int BendGraphVisualPairRowHeightPx = 40;
-        const float BendGraphChainStepPx = 520f;
-        const int BendGraphTitleBandPx = 44;
-        const float BendGraphNodeGapPx = 44f;
+        const int BendGraphVisualPaddingPx = 64;
+        const int BendGraphVisualNodeWidthPx = 640;
+        const int BendGraphVisualLineHeightPx = 34;
+        const int BendGraphVisualNodePadPx = 24;
+        const int BendGraphVisualPairRowHeightPx = 48;
+        const float BendGraphChainStepPx = 640f;
+        const int BendGraphTitleBandPx = 56;
+        const float BendGraphNodeGapPx = 56f;
+        const float BendGraphPngSupersample = 2f;
 
         sealed class BendGraphLayoutState
         {
@@ -75,11 +76,11 @@ namespace tools
                 int interCount = interNodeVisualPairs?.Count ?? 0;
                 int rayCount = layout.SelectByRayProbesByNode.Values.Sum(l => l.Count)
                     + layout.SelectByRayProbesByEdge.Values.Sum(l => l.Count);
-                BendDimLogVerbose(
+                Console.WriteLine(
                     pairCount + interCount + rayCount > 0
                         ? $"折弯图可视化已保存: {pngPath}（一级—二级 {pairCount} 组 · 节点间 {interCount} 条 · SelectByRay {rayCount} 次；有坐标即曾调用 SelectByRay）"
                         : $"折弯图可视化已保存: {pngPath}（节点等距拓扑排布）");
-                BendDimLogVerbose($"折弯图 SVG: {svgPath}");
+                Console.WriteLine($"折弯图 SVG: {svgPath}");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -762,18 +763,25 @@ namespace tools
             ISldWorks? swApp = null,
             View? view = null)
         {
-            var bmp = new Bitmap(layout.CanvasW, layout.CanvasH, PixelFormat.Format32bppArgb);
+            float s = BendGraphPngSupersample;
+            int bmpW = Math.Max(1, (int)Math.Ceiling(layout.CanvasW * s));
+            int bmpH = Math.Max(1, (int)Math.Ceiling(layout.CanvasH * s));
+            var bmp = new Bitmap(bmpW, bmpH, PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.ScaleTransform(s, s);
                 g.Clear(Color.FromArgb(250, 252, 255));
 
                 int axisZCount = layout.BendAxisAlongViewZ.Count;
                 DrawBendGraphTitle(g, layout.CanvasW, nodes.Count, graphEdges.Count, axisZCount);
 
                 var edgeLabels = new List<(string label, PointF position, float angleDeg)>();
-                using (var edgePen = new Pen(Color.FromArgb(192, 86, 33), 2f))
+                using (var edgePen = new Pen(Color.FromArgb(192, 86, 33), 2.5f))
                 {
                     foreach (var edge in graphEdges)
                     {
@@ -1254,7 +1262,7 @@ namespace tools
             sb.AppendLine(
                 "<defs><marker id=\"arrow\" markerWidth=\"8\" markerHeight=\"8\" refX=\"6\" refY=\"3\" orient=\"auto\"><path d=\"M0,0 L6,3 L0,6 Z\" fill=\"#c05621\"/></marker></defs>");
             sb.AppendLine(
-                $"<text x=\"{canvasW / 2}\" y=\"24\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#1a202c\">benddim 折弯图 · 节点={nodes.Count} · 边={graphEdges.Count} · 轴→视图Z={layout.BendAxisAlongViewZ.Count}</text>");
+                $"<text x=\"{canvasW / 2}\" y=\"30\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"18\" fill=\"#1a202c\">benddim 折弯图 · 节点={nodes.Count} · 边={graphEdges.Count} · 轴→视图Z={layout.BendAxisAlongViewZ.Count}</text>");
 
             var edgeLabelEntries = new List<(string label, PointF position, float angleDeg)>();
             foreach (var edge in graphEdges)
