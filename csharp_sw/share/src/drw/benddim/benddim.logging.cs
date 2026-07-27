@@ -1178,7 +1178,7 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
                     continue;
                 bool vis = FindVisibleEdge(swApp, view, e2) != null;
                 bool edgeOn = IsEdgeEdgeOnInDrawingView(swApp, view, e2);
-                if (len2 < BendDimPairingMinEdgeLenM && !edgeOn)
+                if (!IsBendDimEdgeLenKeptForPairing(len2) && !edgeOn)
                     continue;
                 bool onOuter = EdgeIsOnFaceOuterLoop(e2, hostFace);
                 alts.Add((e2, vis, edgeOn, len2, onOuter));

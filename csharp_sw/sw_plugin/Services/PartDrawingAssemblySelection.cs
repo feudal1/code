@@ -408,6 +408,28 @@ namespace SolidWorksAddinStudy.Services
             }
         }
 
+        /// <summary>
+        /// 刷新模型 / 缩略图等会 Activate 零件或子装配体：结束后把活动文档切回目标装配体并清选。
+        /// </summary>
+        public static void EnsureAssemblyActiveAfterRefresh(SldWorks? app, ModelDoc2? assemblyModel)
+        {
+            if (app == null || assemblyModel == null)
+            {
+                return;
+            }
+
+            try
+            {
+                string path = assemblyModel.GetPathName()?.Trim() ?? "";
+                TryEnsureAssemblyActive(app, assemblyModel, string.IsNullOrEmpty(path) ? null : path);
+                assemblyModel.ClearSelection2(true);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartDrawingAssemblySelection.EnsureAssemblyActiveAfterRefresh: {ex.Message}");
+            }
+        }
+
         private static bool ComponentPathMatches(Component2 component, string partPathHint)
         {
             if (component == null || string.IsNullOrWhiteSpace(partPathHint))
@@ -465,13 +487,28 @@ namespace SolidWorksAddinStudy.Services
         }
 
         /// <summary>
-        /// 刷新 BOM / 出图状态：在 <see cref="TryResolveOpenAssembly"/> 基础上，若装配体未打开则尝试静默打开磁盘文件。
+        /// 刷新 BOM / 出图状态：优先当前活动装配体窗口；勿因旧绑定/页面缓存路径把上一级总装拽回子装配体。
+        /// 活动文档不是装配体时，再回退 preferred → 绑定 → 静默打开磁盘文件。
         /// </summary>
         public static ModelDoc2? TryResolveAssemblyForRefresh(
             SldWorks app,
             string? preferredAssemblyFullPath,
             out string error)
         {
+            error = "";
+            if (app == null)
+            {
+                error = "SolidWorks 未连接";
+                return null;
+            }
+
+            // 用户已打开更大一级装配体时：必须以当前活动窗口为准，不能 Activate 上次刷新的子装配体
+            ModelDoc2? active = app.ActiveDoc as ModelDoc2;
+            if (active != null && active.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return active;
+            }
+
             string hint = preferredAssemblyFullPath?.Trim() ?? "";
             if (string.IsNullOrEmpty(hint))
             {

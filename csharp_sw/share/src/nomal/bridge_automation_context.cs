@@ -179,6 +179,7 @@ namespace tools
         /// <summary>
         /// 双按钮确认（自定义按钮文案）；返回 true 表示点击 <paramref name="trueButtonText"/>。
         /// 抑制弹窗时返回 <paramref name="defaultWhenSuppressed"/> 并将说明写入 pending。
+        /// 关闭窗口视为点击 <paramref name="falseButtonText"/>。
         /// </summary>
         public static bool AskUserTwoButtonChoice(
             SldWorks? swApp,
@@ -186,6 +187,27 @@ namespace tools
             string trueButtonText,
             string falseButtonText,
             bool defaultWhenSuppressed = false)
+        {
+            bool? result = AskUserTwoButtonChoiceOrCancel(
+                swApp,
+                message,
+                trueButtonText,
+                falseButtonText,
+                defaultWhenSuppressed,
+                treatCloseAsFalse: true);
+            return result == true;
+        }
+
+        /// <summary>
+        /// 双按钮确认；true/false 对应两按钮，null 表示关闭窗口或抑制弹窗且无默认值。
+        /// </summary>
+        public static bool? AskUserTwoButtonChoiceOrCancel(
+            SldWorks? swApp,
+            string message,
+            string trueButtonText,
+            string falseButtonText,
+            bool? defaultWhenSuppressed = null,
+            bool treatCloseAsFalse = false)
         {
             if (string.IsNullOrWhiteSpace(message))
             {
@@ -195,24 +217,40 @@ namespace tools
             Console.WriteLine(message);
             if (SuppressUserDialogs)
             {
-                string suppressedNote = defaultWhenSuppressed
-                    ? $"{message}\n（桥接抑制弹窗：已选「{trueButtonText}」；如需在 SW 内选择请设置 allowSolidWorksDialogs: true）"
-                    : $"{message}\n（桥接抑制弹窗：已选「{falseButtonText}」；如需在 SW 内选择请设置 allowSolidWorksDialogs: true）";
-                (_pendingUserMessages ??= new List<string>()).Add(suppressedNote);
+                string choiceNote = defaultWhenSuppressed == true
+                    ? $"已选「{trueButtonText}」"
+                    : defaultWhenSuppressed == false
+                        ? $"已选「{falseButtonText}」"
+                        : "已取消（停止）";
+                (_pendingUserMessages ??= new List<string>()).Add(
+                    $"{message}\n（桥接抑制弹窗：{choiceNote}；如需在 SW 内选择请设置 allowSolidWorksDialogs: true）");
                 return defaultWhenSuppressed;
             }
 
             try
             {
-                return ShowTwoButtonChoiceForm(message, trueButtonText, falseButtonText);
+                return ShowTwoButtonChoiceForm(message, trueButtonText, falseButtonText, treatCloseAsFalse);
             }
             catch
             {
                 try
                 {
                     string fallback = message + $"\n\n[{trueButtonText}] / [{falseButtonText}]";
-                    int result = swApp!.SendMsgToUser2(fallback, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbYesNo);
-                    return result == (int)swMessageBoxResult_e.swMbHitYes;
+                    int result = swApp!.SendMsgToUser2(
+                        fallback,
+                        (int)swMessageBoxIcon_e.swMbWarning,
+                        (int)swMessageBoxBtn_e.swMbYesNo);
+                    if (result == (int)swMessageBoxResult_e.swMbHitYes)
+                    {
+                        return true;
+                    }
+
+                    if (result == (int)swMessageBoxResult_e.swMbHitNo)
+                    {
+                        return false;
+                    }
+
+                    return treatCloseAsFalse ? false : null;
                 }
                 catch
                 {
@@ -221,9 +259,14 @@ namespace tools
             }
         }
 
-        static bool ShowTwoButtonChoiceForm(string message, string trueButtonText, string falseButtonText)
+        static bool? ShowTwoButtonChoiceForm(
+            string message,
+            string trueButtonText,
+            string falseButtonText,
+            bool treatCloseAsFalse)
         {
             bool? choseTrue = null;
+            bool buttonClicked = false;
 
             using var form = new Form
             {
@@ -234,7 +277,7 @@ namespace tools
                 StartPosition = FormStartPosition.CenterScreen,
                 TopMost = true,
                 ShowInTaskbar = false,
-                ClientSize = new Size(480, 180),
+                ClientSize = new Size(560, 200),
             };
 
             var iconBox = new PictureBox
@@ -278,6 +321,7 @@ namespace tools
             trueButton.Click += (_, __) =>
             {
                 choseTrue = true;
+                buttonClicked = true;
                 form.Close();
             };
 
@@ -293,6 +337,7 @@ namespace tools
             falseButton.Click += (_, __) =>
             {
                 choseTrue = false;
+                buttonClicked = true;
                 form.Close();
             };
 
@@ -302,14 +347,14 @@ namespace tools
             form.Controls.Add(falseButton);
             form.FormClosing += (_, e) =>
             {
-                if (choseTrue == null && e.CloseReason == CloseReason.UserClosing)
+                if (!buttonClicked && e.CloseReason == CloseReason.UserClosing)
                 {
-                    choseTrue = false;
+                    choseTrue = treatCloseAsFalse ? false : null;
                 }
             };
 
             form.ShowDialog();
-            return choseTrue == true;
+            return choseTrue;
         }
 
         private sealed class SuppressScope : IDisposable

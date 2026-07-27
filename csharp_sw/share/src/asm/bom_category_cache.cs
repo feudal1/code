@@ -216,12 +216,22 @@ namespace tools
                     var entries = JsonConvert.DeserializeObject<List<BomCategoryCacheEntry>>(json);
                     if (entries != null)
                     {
-                        _memoryCache = entries
-                            .Where(e => e != null && !string.IsNullOrWhiteSpace(e.PartPath))
-                            .ToDictionary(
-                                e => e.PartPath,
-                                e => e,
-                                StringComparer.OrdinalIgnoreCase);
+                        // 查找键为 path|config（见 TryNormalizeKey），加载时必须用同一键，否则冷启动全 miss
+                        _memoryCache = new Dictionary<string, BomCategoryCacheEntry>(StringComparer.OrdinalIgnoreCase);
+                        foreach (BomCategoryCacheEntry? e in entries)
+                        {
+                            if (e == null || string.IsNullOrWhiteSpace(e.PartPath))
+                            {
+                                continue;
+                            }
+
+                            string key = !string.IsNullOrWhiteSpace(e.CacheKey)
+                                ? e.CacheKey!
+                                : (string.IsNullOrWhiteSpace(e.ConfigurationName)
+                                    ? e.PartPath
+                                    : $"{e.PartPath}|{e.ConfigurationName}");
+                            _memoryCache[key] = e;
+                        }
                     }
                 }
                 catch (Exception ex)

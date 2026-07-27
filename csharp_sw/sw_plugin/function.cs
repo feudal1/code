@@ -1315,44 +1315,52 @@ using SolidWorksAddinStudy.Services;
                     string stageKey = asm2do.CurrentProgressStageKey
                         ?? $"newdrw：{(string.IsNullOrWhiteSpace(partPath) ? (model.GetTitle() ?? "零件") : Path.GetFileNameWithoutExtension(partPath))}";
 
-                    // 批量导出时检查零件是否已修改，未修改则跳过
-                    if (!PartDrawingDimensionRecorder.IsPartModifiedSinceLastNewDrw(partPath, assemblyPath))
+                    // 未修改且零件旁/装配体旁已有图 → 整件跳过（路径须与 New_drw 落盘一致，见 FindExistingDrawingPath）
+                    if (PartDrawingDimensionRecorder.ShouldSkipUnmodifiedNewDrw(partPath, assemblyPath))
                     {
-                        string drwPathCheck = PartDrawingDimensionRecorder.ResolveDrawingPathWithContext(partPath, assemblyPath)
-                            ?? Path.ChangeExtension(partPath, ".slddrw");
-                        if (!string.IsNullOrEmpty(drwPathCheck) && File.Exists(drwPathCheck))
-                        {
-                            skippedUnmodified++;
-                            RefreshPlanProgressStore.AppendDynamicStageDetail(
-                                stageKey,
-                                "SkipUnmodified",
-                                "零件未修改且已有工程图",
-                                0);
-                            Console.WriteLine($"[批量跳过] 零件未修改，跳过 newdrw: {Path.GetFileName(partPath)}");
-                            return 1; // 视为已处理
-                        }
+                        skippedUnmodified++;
+                        string? skippedDrw = PartDrawingDimensionRecorder.FindExistingDrawingPath(partPath, assemblyPath);
+                        RefreshPlanProgressStore.AppendDynamicStageDetail(
+                            stageKey,
+                            "SkipUnmodified",
+                            skippedDrw ?? "零件未修改且已有工程图",
+                            0);
+                        Console.WriteLine($"[批量跳过] 零件未修改，跳过 newdrw: {Path.GetFileName(partPath)}");
+                        return 1; // 视为已处理
                     }
 
-                    var actionSw = Stopwatch.StartNew();
+                    // 细分耗时由 New_drw.run 写入本 stageKey（KCheck/CreateProbeViews/BendDim/SaveAs 等）
+                    var prepSw = Stopwatch.StartNew();
                     add_name2info.run(model);
-                    New_drw.run(app ?? swApp, model, assemblyPath);
-                    CloseOpenDrawingForPart(app ?? swApp, partPath);
-                    actionSw.Stop();
+                    prepSw.Stop();
                     RefreshPlanProgressStore.AppendDynamicStageDetail(
-                        stageKey,
-                        "New_drw",
-                        "",
-                        actionSw.ElapsedMilliseconds);
+                        stageKey, "AddName2Info", "", prepSw.ElapsedMilliseconds);
 
-                    string drwPath = Path.ChangeExtension(partPath, ".slddrw");
+                    New_drw.run(app ?? swApp, model, assemblyPath);
+
+                    var closeDrwSw = Stopwatch.StartNew();
+                    CloseOpenDrawingForPart(app ?? swApp, partPath);
+                    closeDrwSw.Stop();
+                    RefreshPlanProgressStore.AppendDynamicStageDetail(
+                        stageKey, "CloseDrawing", "", closeDrwSw.ElapsedMilliseconds);
+
+                    string? checkErr = New_drw.LastCheckErrorForStatus;
+                    string? drwPath = PartDrawingDimensionRecorder.FindExistingDrawingPath(partPath, assemblyPath)
+                        ?? Path.ChangeExtension(partPath, ".slddrw");
                     if (!string.IsNullOrEmpty(drwPath) && File.Exists(drwPath))
                     {
                         PartDrawingStatusSync.AfterHasSlddrwCreated(partPath, assemblyPath);
                         PartDrawingStatusSync.AfterDrawingCheckIssue(
                             partPath,
-                            New_drw.LastCheckErrorForStatus,
+                            checkErr,
                             assemblyPath);
                         return 1;
+                    }
+
+                    // 板厚对上等已记入状态但工程图未落盘时，仍写回出图状态页
+                    if (!string.IsNullOrWhiteSpace(checkErr))
+                    {
+                        PartDrawingStatusSync.AfterDrawingCheckIssue(partPath, checkErr, assemblyPath);
                     }
 
                     return 0;
@@ -1360,7 +1368,18 @@ using SolidWorksAddinStudy.Services;
                 sheetMetalPartsOnly: true,
                 discardPartFileChangesOnClose: false,
                 skipPartsWithExistingDrawing: false,
-                progressStagePrefix: "newdrw：");
+                progressStagePrefix: "newdrw：",
+                shouldSkipBeforeOpen: (partPath, _) =>
+                {
+                    if (!PartDrawingDimensionRecorder.ShouldSkipUnmodifiedNewDrw(partPath, assemblyPath))
+                    {
+                        return false;
+                    }
+
+                    skippedUnmodified++;
+                    Console.WriteLine($"[批量跳过] OpenDoc 前跳过未修改零件: {Path.GetFileName(partPath)}");
+                    return true;
+                });
             batchSw.Stop();
             PerfTimingLog.EndSession("asm2newdrw", batchSw.ElapsedMilliseconds);
 
@@ -3453,7 +3472,7 @@ using SolidWorksAddinStudy.Services;
 
 
   
-    [SolidWorksAddinStudy.Command(1015, "复制DWG文件到剪贴板", "将当前文档对应的DWG文件路径复制到剪贴板", "copyfile", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+    [SolidWorksAddinStudy.Command(1015, "复制工程图到剪贴板", "将当前工程图导出为 DWG 并复制路径到剪贴板（可在资源管理器中粘贴）", "copyfile", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
     private void CopyFileToClipboard()
     {
         try

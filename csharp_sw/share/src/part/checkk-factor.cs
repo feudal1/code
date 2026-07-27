@@ -79,6 +79,12 @@ public class checkk_factor
         return Math.Abs(normalized - nearestInteger) <= Type4BendTable.ThicknessOnTableTolMm;
     }
 
+    /// <summary>铁料现货板厚（mm），与 new_drw 展开尺寸现货规格表一致。</summary>
+    private static readonly double[] IronStockThicknessMm =
+    {
+        1.2, 1.4, 1.8, 2.75, 3.75, 5.0,
+    };
+
     private static bool TryGetNonStainlessPlateThicknessSuggestion(
         double thicknessMm,
         out double suggestedThicknessMm)
@@ -96,15 +102,63 @@ public class checkk_factor
             return suggestedThicknessMm > 0;
         }
 
-        // 1mm、5mm 为非不锈钢现货整数板厚，不提示改 .75 / 4.75 规格。
+        // 1mm 无现货整数板：建议 1.2；5mm 本身是铁现货，不提示改规格。
         int integerMm = (int)Math.Round(nearestInteger);
-        if (integerMm == 1 || integerMm == 5)
+        if (integerMm == 1)
+        {
+            suggestedThicknessMm = 1.2;
+            return true;
+        }
+
+        if (integerMm == 5)
         {
             return false;
         }
 
         suggestedThicknessMm = Math.Round(nearestInteger - 0.25, 2);
         return suggestedThicknessMm > 0;
+    }
+
+    /// <summary>取距当前板厚最近的铁现货规格（优先 SPCC 整数映射，否则现货表最近邻）。</summary>
+    public static bool TryGetNearestIronStockThicknessMm(double thicknessMm, out double suggestedThicknessMm)
+    {
+        suggestedThicknessMm = 0;
+        if (thicknessMm <= 1e-9)
+        {
+            return false;
+        }
+
+        if (TryGetNonStainlessPlateThicknessSuggestion(thicknessMm, out suggestedThicknessMm))
+        {
+            return true;
+        }
+
+        double normalized = Math.Round(thicknessMm, 2);
+        if (Math.Abs(normalized - 1.0) <= Type4BendTable.ThicknessOnTableTolMm)
+        {
+            suggestedThicknessMm = 1.2;
+            return true;
+        }
+
+        double best = 0;
+        double bestDist = double.MaxValue;
+        foreach (double stock in IronStockThicknessMm)
+        {
+            double d = Math.Abs(stock - normalized);
+            if (d < bestDist - 1e-9 || (Math.Abs(d - bestDist) < 1e-9 && stock < best))
+            {
+                bestDist = d;
+                best = stock;
+            }
+        }
+
+        if (best <= 1e-9)
+        {
+            return false;
+        }
+
+        suggestedThicknessMm = best;
+        return true;
     }
 
     private static bool TryGetPoint75ThicknessSuggestion(
@@ -127,8 +181,17 @@ public class checkk_factor
         ModelDoc2? swModel,
         double thicknessMm,
         out string alertMessage)
+        => TryGetNonStainlessIntegerPlateThicknessIssue(swModel, thicknessMm, out alertMessage, out _);
+
+    /// <summary>非不锈钢钣金无对应铁现货板厚时返回 true，并给出最近铁现货建议厚度。</summary>
+    public static bool TryGetNonStainlessIntegerPlateThicknessIssue(
+        ModelDoc2? swModel,
+        double thicknessMm,
+        out string alertMessage,
+        out double suggestedIronThicknessMm)
     {
         alertMessage = "";
+        suggestedIronThicknessMm = 0;
         if (swModel == null || thicknessMm <= 1e-9)
         {
             return false;
@@ -144,35 +207,58 @@ public class checkk_factor
         if (Type4BendTable.IsSpccColdRolledMaterial(swModel)
             && Math.Abs(normalized - 1.5) <= Type4BendTable.ThicknessOnTableTolMm)
         {
-            alertMessage = $"没有这个板厚：当前 {normalized:F2}mm 无对应 SPCC/SPPC 现货规格。";
+            TryGetNearestIronStockThicknessMm(normalized, out suggestedIronThicknessMm);
+            alertMessage =
+                $"没有这个板厚：当前 {normalized:F2}mm 无对应 SPCC/SPPC 现货规格"
+                + (suggestedIronThicknessMm > 0 ? $"（建议铁 {suggestedIronThicknessMm:F2}mm）" : "。");
             return true;
         }
 
         if (Type4BendTable.IsSpccColdRolledMaterial(swModel)
             && Math.Abs(normalized - 1.0) <= Type4BendTable.ThicknessOnTableTolMm)
         {
-            alertMessage = $"SPCC板厚检查：当前 {normalized:F2}mm 没有现货，现货有 1.2mm 的板，没有 1.0mm 的板。";
+            suggestedIronThicknessMm = 1.2;
+            alertMessage =
+                $"SPCC板厚检查：当前 {normalized:F2}mm 没有现货，现货有 1.2mm 的板，没有 1.0mm 的板。";
             return true;
         }
 
-        if (!TryGetNonStainlessPlateThicknessSuggestion(thicknessMm, out _))
+        if (!TryGetNonStainlessPlateThicknessSuggestion(thicknessMm, out suggestedIronThicknessMm))
         {
             return false;
         }
 
-        alertMessage = $"没有这个板厚：当前 {normalized:F2}mm 为整数规格，请确认材质是不是不锈钢。";
+        alertMessage =
+            $"没有这个板厚：当前 {normalized:F2}mm 为整数规格，请确认材质是不是不锈钢"
+            + $"（或改为铁 {suggestedIronThicknessMm:F2}mm）。";
         return true;
     }
 
-    /// <summary>收集 new_drw 出图前的板厚/材质现货规格告警（无问题则返回空）。</summary>
-    public static IReadOnlyList<string> CollectNewDrwPlateThicknessAlerts(ModelDoc2? swModel)
+    private readonly struct NewDrwPlateThicknessIssue
     {
-        if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+        public NewDrwPlateThicknessIssue(string alertMessage, double currentThicknessMm, double suggestedIronThicknessMm, Feature? sheetMetalFeature)
         {
-            return Array.Empty<string>();
+            AlertMessage = alertMessage;
+            CurrentThicknessMm = currentThicknessMm;
+            SuggestedIronThicknessMm = suggestedIronThicknessMm;
+            SheetMetalFeature = sheetMetalFeature;
         }
 
-        var alerts = new HashSet<string>(StringComparer.Ordinal);
+        public string AlertMessage { get; }
+        public double CurrentThicknessMm { get; }
+        public double SuggestedIronThicknessMm { get; }
+        public Feature? SheetMetalFeature { get; }
+    }
+
+    private static List<NewDrwPlateThicknessIssue> CollectNewDrwPlateThicknessIssues(ModelDoc2? swModel)
+    {
+        var issues = new List<NewDrwPlateThicknessIssue>();
+        if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+        {
+            return issues;
+        }
+
+        var seenAlerts = new HashSet<string>(StringComparer.Ordinal);
         var partdoc = (PartDoc)swModel;
         object[]? bodyObjects = (object[]?)partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false);
         if (bodyObjects != null)
@@ -184,38 +270,91 @@ public class checkk_factor
                     continue;
                 }
 
-                if (!TryGetBodySheetMetalInfo(body, out double thicknessMm, out _))
+                if (!TryGetBodySheetMetalInfo(body, out double thicknessMm, out Feature? sheetMetalFeature))
                 {
                     continue;
                 }
 
-                if (!TryGetNonStainlessIntegerPlateThicknessIssue(swModel, thicknessMm, out string alertMessage))
+                if (!TryGetNonStainlessIntegerPlateThicknessIssue(
+                        swModel,
+                        thicknessMm,
+                        out string alertMessage,
+                        out double suggestedIronThicknessMm))
                 {
                     continue;
                 }
 
                 string bodyName = body.Name ?? string.Empty;
-                alerts.Add(string.IsNullOrEmpty(bodyName) ? alertMessage : $"{bodyName}：{alertMessage}");
+                string keyed = string.IsNullOrEmpty(bodyName) ? alertMessage : $"{bodyName}：{alertMessage}";
+                if (!seenAlerts.Add(keyed))
+                {
+                    continue;
+                }
+
+                issues.Add(new NewDrwPlateThicknessIssue(
+                    keyed,
+                    Math.Round(thicknessMm, 2),
+                    suggestedIronThicknessMm,
+                    sheetMetalFeature));
             }
         }
 
-        if (alerts.Count == 0)
+        if (issues.Count == 0)
         {
             double thicknessMm = get_thickness.run(swModel);
-            if (TryGetNonStainlessIntegerPlateThicknessIssue(swModel, thicknessMm, out string alertMessage))
+            if (TryGetNonStainlessIntegerPlateThicknessIssue(
+                    swModel,
+                    thicknessMm,
+                    out string alertMessage,
+                    out double suggestedIronThicknessMm))
             {
-                alerts.Add(alertMessage);
+                Feature? smFeat = FindFirstSheetMetalFeature(swModel);
+                issues.Add(new NewDrwPlateThicknessIssue(
+                    alertMessage,
+                    Math.Round(thicknessMm, 2),
+                    suggestedIronThicknessMm,
+                    smFeat));
             }
         }
 
-        return alerts.Count == 0 ? Array.Empty<string>() : alerts.ToArray();
+        return issues;
     }
 
-    /// <summary>new_drw 出图前：非不锈钢钣金遇整数板厚时询问是否继续出图。true=继续，false=停止。</summary>
+    private static Feature? FindFirstSheetMetalFeature(ModelDoc2 swModel)
+    {
+        Feature? feat = (Feature?)swModel.FirstFeature();
+        int steps = 0;
+        while (feat != null && steps < 100_000)
+        {
+            steps++;
+            if (string.Equals(feat.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+            {
+                return feat;
+            }
+
+            feat = (Feature?)feat.GetNextFeature();
+        }
+
+        return null;
+    }
+
+    /// <summary>收集 new_drw 出图前的板厚/材质现货规格告警（无问题则返回空）。</summary>
+    public static IReadOnlyList<string> CollectNewDrwPlateThicknessAlerts(ModelDoc2? swModel)
+    {
+        List<NewDrwPlateThicknessIssue> issues = CollectNewDrwPlateThicknessIssues(swModel);
+        if (issues.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        return issues.Select(i => i.AlertMessage).ToArray();
+    }
+
+    /// <summary>new_drw 出图前：非不锈钢钣金遇无现货板厚时，让用户选改不锈钢或改最近铁板厚。true=已处理可继续，false=停止。</summary>
     public static bool ConfirmNonStainlessIntegerPlateThicknessForNewDrw(SldWorks swApp, ModelDoc2 swModel)
         => ConfirmNonStainlessIntegerPlateThicknessForNewDrw(swApp, swModel, out _);
 
-    /// <summary>new_drw 出图前：非不锈钢钣金遇整数板厚时询问是否继续出图。true=继续，false=停止。</summary>
+    /// <summary>new_drw 出图前：非不锈钢钣金遇无现货板厚时，让用户选改不锈钢或改最近铁板厚。true=已处理可继续，false=停止。</summary>
     public static bool ConfirmNonStainlessIntegerPlateThicknessForNewDrw(
         SldWorks swApp,
         ModelDoc2 swModel,
@@ -227,28 +366,260 @@ public class checkk_factor
             return true;
         }
 
-        IReadOnlyList<string> alerts = CollectNewDrwPlateThicknessAlerts(swModel);
-        if (alerts.Count == 0)
+        List<NewDrwPlateThicknessIssue> issues = CollectNewDrwPlateThicknessIssues(swModel);
+        if (issues.Count == 0)
         {
             return true;
         }
 
-        string popupText = string.Join("\n", alerts);
+        var suggestions = issues
+            .Where(i => i.SuggestedIronThicknessMm > 1e-9)
+            .Select(i => Math.Round(i.SuggestedIronThicknessMm, 2))
+            .Distinct()
+            .OrderBy(v => v)
+            .ToList();
+        string ironButtonText = suggestions.Count == 1
+            ? $"改为铁 {suggestions[0]:F2}mm"
+            : suggestions.Count > 1
+                ? "改为铁现货板厚"
+                : "改为铁板厚";
+
+        string popupText = string.Join("\n", issues.Select(i => i.AlertMessage))
+            + "\n\n请选择：改为不锈钢，或把板厚改成最近的铁现货规格。";
         Console.WriteLine("new_drw 板厚提醒：" + popupText);
-        // 桥接抑制弹窗时默认停止出图（与手动点「修改」一致），避免 TS 静默跳过检查。
-        bool stopToModify = BridgeAutomationContext.AskUserTwoButtonChoice(
+
+        // 桥接抑制弹窗时默认停止，避免 TS 静默跳过或擅自改材质/板厚。
+        bool? choice = BridgeAutomationContext.AskUserTwoButtonChoiceOrCancel(
             swApp,
             popupText,
-            "修改",
-            "继续出图",
-            defaultWhenSuppressed: true);
-        if (stopToModify)
+            "改为不锈钢",
+            ironButtonText,
+            defaultWhenSuppressed: null,
+            treatCloseAsFalse: false);
+
+        if (choice == null)
         {
-            blockedReason = string.Join("\n", alerts);
-            Console.WriteLine("new_drw：用户选择停止出图去修改板厚。");
+            blockedReason = string.Join("\n", issues.Select(i => i.AlertMessage))
+                + "\n（未选择改材质/板厚，已停止出图）";
+            Console.WriteLine("new_drw：用户取消板厚/材质选择，停止出图。");
+            return false;
         }
 
-        return !stopToModify;
+        if (choice == true)
+        {
+            if (!TryApplyStainlessMaterialForNewDrw(swApp, swModel, out string? applyError))
+            {
+                blockedReason = "改为不锈钢失败：" + (applyError ?? "未知错误");
+                Console.WriteLine("new_drw：" + blockedReason);
+                return false;
+            }
+
+            Console.WriteLine("new_drw：已将材质改为不锈钢，继续出图。");
+            return true;
+        }
+
+        if (suggestions.Count == 0)
+        {
+            blockedReason = string.Join("\n", issues.Select(i => i.AlertMessage))
+                + "\n（无法计算最近铁现货板厚）";
+            return false;
+        }
+
+        if (!TryApplyIronStockThicknessForNewDrw(swApp, swModel, issues, out string? thicknessError))
+        {
+            blockedReason = "改为铁板厚失败：" + (thicknessError ?? "未知错误");
+            Console.WriteLine("new_drw：" + blockedReason);
+            return false;
+        }
+
+        Console.WriteLine("new_drw：已将板厚改为铁现货规格，继续出图。");
+        return true;
+    }
+
+    private static bool TryApplyStainlessMaterialForNewDrw(
+        SldWorks swApp,
+        ModelDoc2 swModel,
+        out string? errorMessage)
+    {
+        if (!PartCustomProperties.TrySetMaterial(
+                swApp,
+                swModel,
+                "201",
+                out _,
+                out _,
+                out errorMessage))
+        {
+            return false;
+        }
+
+        try
+        {
+            string partName = Path.GetFileNameWithoutExtension(swModel.GetPathName() ?? string.Empty);
+            asm2bom.ComputeBomStylePartCategory(
+                swModel,
+                null,
+                allowMaterialPropertyWrite: true,
+                partName,
+                allowTopologyVectorLookup: false);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"new_drw：改不锈钢后回写材料属性失败：{ex.Message}");
+        }
+
+        PartCustomProperties.TrySavePartSilent(swModel, out _);
+        return true;
+    }
+
+    private static bool TryApplyIronStockThicknessForNewDrw(
+        SldWorks swApp,
+        ModelDoc2 swModel,
+        IReadOnlyList<NewDrwPlateThicknessIssue> issues,
+        out string? errorMessage)
+    {
+        errorMessage = null;
+        int updated = 0;
+        var appliedFeatureKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (NewDrwPlateThicknessIssue issue in issues)
+        {
+            if (issue.SuggestedIronThicknessMm <= 1e-9)
+            {
+                continue;
+            }
+
+            Feature? smFeat = issue.SheetMetalFeature ?? FindFirstSheetMetalFeature(swModel);
+            if (smFeat == null)
+            {
+                errorMessage = "未找到钣金特征，无法改板厚";
+                return false;
+            }
+
+            string featKey = smFeat.GetID().ToString() + "@" + (smFeat.Name ?? string.Empty);
+            if (!appliedFeatureKeys.Add(featKey))
+            {
+                continue;
+            }
+
+            if (!TrySetSheetMetalThicknessMm(swModel, smFeat, issue.SuggestedIronThicknessMm, out string? setError))
+            {
+                errorMessage = setError ?? $"设置板厚 {issue.SuggestedIronThicknessMm:F2}mm 失败";
+                return false;
+            }
+
+            updated++;
+            Console.WriteLine(
+                $"new_drw：钣金「{smFeat.Name}」板厚 {issue.CurrentThicknessMm:F2} → {issue.SuggestedIronThicknessMm:F2} mm");
+        }
+
+        if (updated == 0)
+        {
+            errorMessage = "没有可修改的钣金板厚";
+            return false;
+        }
+
+        try
+        {
+            swModel.ForceRebuild3(false);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"new_drw：改板厚后重建失败：{ex.Message}");
+        }
+
+        try
+        {
+            fix_bends_kcheck.Run(swApp, swModel, verboseLog: false);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"new_drw：改板厚后 K 修正失败：{ex.Message}");
+        }
+
+        try
+        {
+            string partName = Path.GetFileNameWithoutExtension(swModel.GetPathName() ?? string.Empty);
+            asm2bom.ComputeBomStylePartCategory(
+                swModel,
+                null,
+                allowMaterialPropertyWrite: true,
+                partName,
+                allowTopologyVectorLookup: false);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"new_drw：改板厚后回写材料属性失败：{ex.Message}");
+        }
+
+        PartCustomProperties.TrySavePartSilent(swModel, out _);
+        return true;
+    }
+
+    private static bool TrySetSheetMetalThicknessMm(
+        ModelDoc2 swModel,
+        Feature smFeat,
+        double thicknessMm,
+        out string? errorMessage)
+    {
+        errorMessage = null;
+        try
+        {
+            if (smFeat.GetDefinition() is not SheetMetalFeatureData data)
+            {
+                errorMessage = $"钣金特征「{smFeat.Name}」无法读取定义";
+                return false;
+            }
+
+            data.Thickness = thicknessMm / 1000.0;
+
+            try
+            {
+                data.SetUseGaugeTable(false, string.Empty);
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                data.SetOverrideDefaultParameter2(1, true);
+            }
+            catch
+            {
+            }
+
+            if (Type4BendTable.TryGetKcheckExpectedBendDeductionMm(
+                    thicknessMm,
+                    90.0,
+                    1.0,
+                    out _,
+                    out double deductionMm,
+                    out _,
+                    out _,
+                    swModel))
+            {
+                CustomBendAllowance? cba = data.GetCustomBendAllowance();
+                if (cba != null)
+                {
+                    cba.Type = 4;
+                    cba.BendDeduction = deductionMm / 1000.0;
+                    data.SetCustomBendAllowance(cba);
+                }
+            }
+
+            if (!smFeat.ModifyDefinition(data, swModel, null))
+            {
+                errorMessage = $"钣金特征「{smFeat.Name}」ModifyDefinition 失败";
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+            return false;
+        }
     }
 
 

@@ -677,7 +677,7 @@ namespace tools
                 .ToList();
         }
 
-        /// <summary>线—线配对用外环直棱：≥8mm、最长轮廓优先、每取向封顶。</summary>
+        /// <summary>线—线配对用外环直棱：≥8mm（≈板厚除外）、最长轮廓优先、每取向封顶。</summary>
         static List<FaceEdgeLineInfo> CollectFaceLineEdgesForPairing(
             Face face,
             double[]? bendAxis,
@@ -685,7 +685,7 @@ namespace tools
             bool interNode)
         {
             var raw = CollectFaceLineEdgesForStepDebug(face, bendAxis)
-                .Where(l => l.LenM >= BendDimPairingMinEdgeLenM)
+                .Where(l => IsBendDimEdgeLenKeptForPairing(l.LenM))
                 .ToList();
 
             double[]? center = bendCenter;
@@ -700,7 +700,7 @@ namespace tools
             {
                 BendDimLogVerbose(
                     $"  [线—线棱裁剪] 面 {GetFaceAreaMm2(face):F2} mm² · {raw.Count}→{pruned.Count} 条" +
-                    $"（≥{BendDimPairingMinEdgeLenM * 1000:F0} mm · 最长轮廓优先 · 每向≤{maxPer}）");
+                    $"（≥{BendDimPairingMinEdgeLenM * 1000:F0} mm或≈板厚 · 最长轮廓优先 · 每向≤{maxPer}）");
             }
 
             return pruned;
@@ -1213,7 +1213,7 @@ namespace tools
             out double lenSheet2dM)
         {
             lenModelM = lenSheet2dM = 0;
-            if (!TryGetEdgeLineEndpointsModel(edge, out var p0, out var p1, out lenModelM))
+            if (!TryGetEdgeSpanEndpointsModel(edge, out var p0, out var p1, out lenModelM))
                 return false;
             if (!TryModelPointToSheetXY(swApp, view, p0, out var x0, out var y0) ||
                 !TryModelPointToSheetXY(swApp, view, p1, out var x1, out var y1))
@@ -1224,7 +1224,7 @@ namespace tools
 
         /// <summary>
         /// 棱端点经 ModelToView 后，方向在视图 XY 内有分量（非 ∥视图法向 Z）→ 投影为线段而非点。
-        /// 返回图纸/doc 空间端点投影中点与 2D 跨度。
+        /// 圆棱用弧上参数中点作 SelectByRay 锚；跨度仍看端点投影。
         /// </summary>
         static bool IsEdgeLineVisibleInDrawingView(
             ISldWorks swApp,
@@ -1237,7 +1237,7 @@ namespace tools
         {
             docMidX = docMidY = sheetSpan2dM = 0;
             modelMid = Array.Empty<double>();
-            if (!TryGetEdgeLineEndpointsModel(edge, out var p0, out var p1, out var lenModelM))
+            if (!TryGetEdgeSpanEndpointsModel(edge, out var p0, out var p1, out var lenModelM))
                 return false;
             if (lenModelM < 1e-9)
                 return false;
@@ -1258,15 +1258,32 @@ namespace tools
                 xyFrac < EdgeViewProjectionMinXYFraction)
                 return false;
 
-            docMidX = (x0 + x1) * 0.5;
-            docMidY = (y0 + y1) * 0.5;
             sheetSpan2dM = lenXY;
-            modelMid = new[]
+            if (!TryGetEdgeMidpointModel(edge, out var mid) || mid == null)
             {
-                (p0[0] + p1[0]) * 0.5,
-                (p0[1] + p1[1]) * 0.5,
-                (p0[2] + p1[2]) * 0.5
-            };
+                docMidX = (x0 + x1) * 0.5;
+                docMidY = (y0 + y1) * 0.5;
+                modelMid = new[]
+                {
+                    (p0[0] + p1[0]) * 0.5,
+                    (p0[1] + p1[1]) * 0.5,
+                    (p0[2] + p1[2]) * 0.5
+                };
+                return true;
+            }
+
+            modelMid = mid;
+            if (TryModelPointToDrawingDocSpace(swApp, view, mid, out var mx, out var my, out _))
+            {
+                docMidX = mx;
+                docMidY = my;
+            }
+            else
+            {
+                docMidX = (x0 + x1) * 0.5;
+                docMidY = (y0 + y1) * 0.5;
+            }
+
             return true;
         }
         static bool IsEdgeEdgeOnInDrawingView(ISldWorks swApp, View view, Edge edge)
@@ -1287,30 +1304,48 @@ namespace tools
             modelAnchor = Array.Empty<double>();
             sheetX = sheetY = double.NaN;
             anchorSource = "";
-            if (!TryGetEdgeLineEndpointsModel(edge, out var p0, out var p1, out _))
+            if (!TryGetEdgeSpanEndpointsModel(edge, out var p0, out var p1, out _))
                 return false;
 
-            if (!TryModelPointToSheetXY(swApp, view, p0, out var x0, out var y0) ||
-                !TryModelPointToSheetXY(swApp, view, p1, out var x1, out var y1))
-                return false;
-
-            sheetX = (x0 + x1) * 0.5;
-            sheetY = (y0 + y1) * 0.5;
-            modelAnchor = new[]
+            if (!TryGetEdgeMidpointModel(edge, out var mid) || mid == null)
             {
-                (p0[0] + p1[0]) * 0.5,
-                (p0[1] + p1[1]) * 0.5,
-                (p0[2] + p1[2]) * 0.5
-            };
+                mid = new[]
+                {
+                    (p0[0] + p1[0]) * 0.5,
+                    (p0[1] + p1[1]) * 0.5,
+                    (p0[2] + p1[2]) * 0.5
+                };
+            }
 
+            if (!TryModelPointToSheetXY(swApp, view, mid, out sheetX, out sheetY))
+            {
+                if (!TryModelPointToSheetXY(swApp, view, p0, out var x0, out var y0) ||
+                    !TryModelPointToSheetXY(swApp, view, p1, out var x1, out var y1))
+                    return false;
+                sheetX = (x0 + x1) * 0.5;
+                sheetY = (y0 + y1) * 0.5;
+            }
+
+            modelAnchor = mid;
+
+            var curve = (Curve)edge.GetCurve();
+            bool isArc = curve != null && curve.IsCircle();
             if (IsEdgeEdgeOnInDrawingView(swApp, view, edge))
             {
-                double sheetSpanMm = Distance2D(x0, y0, x1, y1) * 1000.0;
-                anchorSource = $"边线棱·端点投影中点(图纸Δ{sheetSpanMm:F2}mm)";
+                if (TryModelPointToSheetXY(swApp, view, p0, out var sx0, out var sy0) &&
+                    TryModelPointToSheetXY(swApp, view, p1, out var sx1, out var sy1))
+                {
+                    double sheetSpanMm = Distance2D(sx0, sy0, sx1, sy1) * 1000.0;
+                    anchorSource = isArc
+                        ? $"边弧·弧中点(端点投影Δ{sheetSpanMm:F2}mm)"
+                        : $"边线棱·端点投影中点(图纸Δ{sheetSpanMm:F2}mm)";
+                }
+                else
+                    anchorSource = isArc ? "边弧·弧中点" : "边线棱·端点投影中点";
                 return true;
             }
 
-            anchorSource = "3D棱中点";
+            anchorSource = isArc ? "边弧·弧中点" : "3D棱中点";
             return true;
         }
         static bool TryGetEdgeDrawingAnchorModel(

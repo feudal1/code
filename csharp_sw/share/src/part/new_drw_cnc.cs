@@ -129,10 +129,12 @@ namespace tools
                     return;
                 }
 
-                // 创建展开视图（零件和装配体都使用相同方式）
-                var view2 = drawingDoc.CreateUnfoldedViewAt3(0.20, 0.10, 0, false);
+                // NotAligned=true：坐标落位，避免进入鼠标放置（与钣金 newdrw 一致）
+                New_drw.EnsureSilentDrawingAutomation(swApp);
                 swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
-                var view3 = drawingDoc.CreateUnfoldedViewAt3(0.08, 0.15, 0, false);
+                var view2 = drawingDoc.CreateUnfoldedViewAt3(0.20, 0.10, 0, true);
+                swModel.Extension.SelectByID2(view1.Name, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+                var view3 = drawingDoc.CreateUnfoldedViewAt3(0.08, 0.15, 0, true);
 
                 drw_view_layout.TryArrangeGridViews(
                     swModel,

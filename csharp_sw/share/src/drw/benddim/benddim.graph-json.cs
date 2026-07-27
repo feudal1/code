@@ -298,72 +298,96 @@ static List<Edge> GetEdgesForDimension(
             bool allowEdgeOnInView = false,
             bool logCandidates = BendDimVerboseLog)
         {
-            var candidates = new List<(Edge edge, double len, bool visible, bool onOuter)>();
+            var lineCandidates = new List<(Edge edge, double len, bool visible, bool onOuter)>();
+            var arcCandidates = new List<(Edge edge, double len, bool visible, bool onOuter)>();
             bool rankByVisibility = swApp != null && view != null;
 
             foreach (Edge e in (object[])face.GetEdges())
             {
                 var c = (Curve)e.GetCurve();
-                if (!c.IsLine()) continue;
+                if (c == null) continue;
+                bool isLine = c.IsLine();
+                bool isArc = c.IsCircle();
+                // 边弧仅作直线缺失时的回退；直线仍走原过滤
+                if (!isLine && !isArc) continue;
 
-                var lineParams = (double[])c.LineParams;
-                var edgeDir = new[] { lineParams[3], lineParams[4], lineParams[5] };
+                // 直线：丢掉 ∥ 折弯轴；圆弧不做平行轴剔除（投影常有双向分量）
+                if (isLine && axis != null && !allowParallelEdges)
+                {
+                    var lineParams = (double[])c.LineParams;
+                    var edgeDir = new[] { lineParams[3], lineParams[4], lineParams[5] };
+                    if (IsParallel(edgeDir, axis))
+                        continue;
+                }
 
-                if (axis != null && IsParallel(edgeDir, axis))
+                if (!TryGetEdgeSpanEndpointsModel(e, out _, out _, out var len) || len < 1e-12)
                     continue;
-
-                c.GetEndParams(out var startParam, out var endParam, out _, out _);
-                double len = Math.Abs(endParam - startParam);
                 bool edgeOn = rankByVisibility && IsEdgeEdgeOnInDrawingView(swApp, view, e);
-                // 短于 8mm 丢弃；仅边线化短台阶（allowEdgeOnInView）保留供约 90° 回退
-                if (len < BendDimPairingMinEdgeLenM && !(allowEdgeOnInView && edgeOn))
+                // 短于 8mm 丢弃；≈板厚或边线化短台阶（allowEdgeOnInView）除外
+                if (!IsBendDimEdgeLenKeptForPairing(len) && !(allowEdgeOnInView && edgeOn))
                     continue;
 
                 bool vis = rankByVisibility && FindVisibleEdge(swApp, view, e) != null;
                 bool onOuter = EdgeIsOnFaceOuterLoop(e, face);
-                candidates.Add((e, len, vis, onOuter));
+                var item = (e, len, vis, onOuter);
+                if (isLine)
+                    lineCandidates.Add(item);
+                else
+                    arcCandidates.Add(item);
             }
 
-            if (rankByVisibility)
+            // 先匹配不平行直线；没有直线才允许边弧
+            var candidates = lineCandidates.Count > 0 ? lineCandidates : arcCandidates;
+            bool usedArcsOnly = lineCandidates.Count == 0 && arcCandidates.Count > 0;
+
+            void SortCandidates(List<(Edge edge, double len, bool visible, bool onOuter)> list)
             {
-                candidates.Sort((a, b) =>
+                if (rankByVisibility)
                 {
-                    if (a.onOuter != b.onOuter) return b.onOuter.CompareTo(a.onOuter);
-                    if (a.visible != b.visible) return b.visible.CompareTo(a.visible);
-                    return b.len.CompareTo(a.len);
-                });
-            }
-            else
-            {
-                candidates.Sort((a, b) =>
+                    list.Sort((a, b) =>
+                    {
+                        if (a.onOuter != b.onOuter) return b.onOuter.CompareTo(a.onOuter);
+                        if (a.visible != b.visible) return b.visible.CompareTo(a.visible);
+                        return b.len.CompareTo(a.len);
+                    });
+                }
+                else
                 {
-                    if (a.onOuter != b.onOuter) return b.onOuter.CompareTo(a.onOuter);
-                    return b.len.CompareTo(a.len);
-                });
+                    list.Sort((a, b) =>
+                    {
+                        if (a.onOuter != b.onOuter) return b.onOuter.CompareTo(a.onOuter);
+                        return b.len.CompareTo(a.len);
+                    });
+                }
             }
+
+            SortCandidates(candidates);
 
             var label = string.IsNullOrEmpty(faceLevel) ? "" : $"[{faceLevel}] ";
             if (logCandidates)
             {
+                if (usedArcsOnly)
+                    Console.WriteLine($"  {label}无⊥折弯轴直线，回退边弧 {candidates.Count} 条");
                 foreach (var item in candidates)
                 {
                     string visTag = rankByVisibility && item.visible ? "·可见" : "";
                     string edgeOnTag = rankByVisibility && IsEdgeEdgeOnInDrawingView(swApp, view, item.edge)
                         ? "·视图中为点(边线)"
                         : "";
+                    string kind = ((Curve)item.edge.GetCurve()).IsCircle() ? "·边弧" : "";
                     if (edgeOnTag.Length > 0 && rankByVisibility &&
                         TryGetEdgeProjectionLengths(swApp, view, item.edge, out var lm, out var l2))
                     {
                         Console.WriteLine(
-                            $"  {label}候选标注边，长度: {item.len * 1000:F2} mm{visTag}{edgeOnTag} " +
+                            $"  {label}候选标注边，长度: {item.len * 1000:F2} mm{kind}{visTag}{edgeOnTag} " +
                             $"(3D={lm * 1000:F1} mm，图纸XY投影≈{l2 * 1000:F2} mm)");
                     }
                     else
-                        Console.WriteLine($"  {label}候选标注边，长度: {item.len * 1000:F2} mm{visTag}{edgeOnTag}");
+                        Console.WriteLine($"  {label}候选标注边，长度: {item.len * 1000:F2} mm{kind}{visTag}{edgeOnTag}");
                 }
 
                 if (candidates.Count == 0)
-                    Console.WriteLine($"  {label}未找到不平行于轴线的直边");
+                    Console.WriteLine($"  {label}未找到可用直线/圆棱（直线须不平行折弯轴）");
             }
 
             var result = candidates.Select(x => x.edge).ToList();
@@ -374,8 +398,8 @@ static List<Edge> GetEdgesForDimension(
                 if (drawable == 0)
                 {
                     Console.WriteLine(allowEdgeOnInView
-                        ? $"  {label}无 Select4 可见边，保留 {result.Count} 条与折弯轴不平行的直线棱供面约束 SelectByRay（含视图中为边线/点）"
-                        : $"  {label}无图纸可见直线棱，保留 {result.Count} 条与折弯轴不平行的棱供隐藏回退 SelectByRay");
+                        ? $"  {label}无 Select4 可见边，保留 {result.Count} 条棱供面约束 SelectByRay（{(usedArcsOnly ? "边弧回退" : "直线⊥轴")}；含视图中为边线/点）"
+                        : $"  {label}无图纸可见棱，保留 {result.Count} 条棱供隐藏回退 SelectByRay（{(usedArcsOnly ? "边弧回退" : "直线⊥轴")}）");
                 }
             }
 

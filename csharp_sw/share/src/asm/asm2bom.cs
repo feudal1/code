@@ -812,9 +812,19 @@ namespace tools
             }
 
             string partLogName = string.IsNullOrWhiteSpace(logPartName) ? (partDoc.GetTitle() ?? "") : logPartName;
-            string stageKey = $"识别：{partLogName}";
-            RefreshPlanProgressStore.SetCurrentPartIndex(partIndex, partLogName);
-            RefreshPlanProgressStore.SetDynamicStageRunning(stageKey, "计算类别与尺寸");
+            // 嵌套在批量 newdrw/导出等阶段内时：明细写入宿主阶段，禁止用 partIndex=0 把 [n/N] 打回 1。
+            string? hostStageKey = asm2do.CurrentProgressStageKey;
+            bool nestUnderHost = !string.IsNullOrWhiteSpace(hostStageKey);
+            string stageKey = nestUnderHost ? hostStageKey! : $"识别：{partLogName}";
+            if (partIndex > 0)
+            {
+                RefreshPlanProgressStore.SetCurrentPartIndex(partIndex, partLogName);
+            }
+
+            if (!nestUnderHost)
+            {
+                RefreshPlanProgressStore.SetDynamicStageRunning(stageKey, "计算类别与尺寸");
+            }
 
             string partPath = partDoc.GetPathName()?.Trim() ?? "";
             string configName = targetComponent?.ReferencedConfiguration?.Trim()
@@ -833,22 +843,40 @@ namespace tools
                 out bool cachedIsStainlessSheetMetal,
                 out string cachedMaterialDisplay))
             {
-                Console.WriteLine($"BOM 类别缓存命中: {partLogName} ({configName}) -> {cachedCategory}");
-                RefreshPlanProgressStore.SetCurrentPartIndex(partIndex, partLogName);
-                RefreshPlanProgressStore.SetDynamicStageMessage(stageKey, "缓存命中");
-                RefreshPlanProgressStore.SetDynamicStageDone(stageKey, $"类别：{cachedCategory}（缓存）");
-                return new BomPartCategoryResolution(
-                    cachedCategory,
-                    cachedDimension,
-                    cachedUnfoldedDimension,
-                    cachedCutListBlankAreaSum,
-                    cachedHasCutListBlankAreaProp,
-                    cachedSheetMetalThicknessMm,
-                    cachedMaterialDisplay,
-                    cachedIsStainlessSheetMetal,
-                    0,
-                    null,
-                    partLogName);
+                // 需要写「材料」属性时：只读路径写入的缓存不能跳过厚度→材料副作用
+                bool cacheOkForCaller = !allowMaterialPropertyWrite
+                    || cachedSheetMetalThicknessMm <= 0.1
+                    || !IsSheetMetalBomCategory(cachedCategory);
+                if (cacheOkForCaller)
+                {
+                    Console.WriteLine($"BOM 类别缓存命中: {partLogName} ({configName}) -> {cachedCategory}");
+                    if (partIndex > 0)
+                    {
+                        RefreshPlanProgressStore.SetCurrentPartIndex(partIndex, partLogName);
+                    }
+
+                    if (!nestUnderHost)
+                    {
+                        RefreshPlanProgressStore.SetDynamicStageMessage(stageKey, "缓存命中");
+                        RefreshPlanProgressStore.SetDynamicStageDone(stageKey, $"类别：{cachedCategory}（缓存）");
+                    }
+
+                    return new BomPartCategoryResolution(
+                        cachedCategory,
+                        cachedDimension,
+                        cachedUnfoldedDimension,
+                        cachedCutListBlankAreaSum,
+                        cachedHasCutListBlankAreaProp,
+                        cachedSheetMetalThicknessMm,
+                        cachedMaterialDisplay,
+                        cachedIsStainlessSheetMetal,
+                        0,
+                        null,
+                        partLogName);
+                }
+
+                Console.WriteLine(
+                    $"BOM 类别缓存命中但需写材料，继续完整计算: {partLogName} -> {cachedCategory}");
             }
 
             // 标注/文档指定的「机加件」「管件」「外购件」等优先于切割清单钣金推断
@@ -910,7 +938,7 @@ namespace tools
                     nonSheetMinDimFast,
                     partLogName);
 
-                if (!string.IsNullOrEmpty(partPath) && allowMaterialPropertyWrite)
+                if (!string.IsNullOrEmpty(partPath))
                 {
                     BomCategoryCache.SetCached(
                         partPath,
@@ -926,7 +954,11 @@ namespace tools
                         0);
                 }
 
-                RefreshPlanProgressStore.SetDynamicStageDone(stageKey, $"类别：{forcedCategoryEarly}（强制快路径）");
+                if (!nestUnderHost)
+                {
+                    RefreshPlanProgressStore.SetDynamicStageDone(stageKey, $"类别：{forcedCategoryEarly}（强制快路径）");
+                }
+
                 return forcedResolution;
             }
 
@@ -1172,8 +1204,8 @@ namespace tools
                 nonSheetMinDim,
                 partLogName);
 
-            // 仅当本次计算已执行材料属性写入（或本就不需要）时才缓存，避免缓存跳过后续需要的材料写入副作用。
-            if (!string.IsNullOrEmpty(partPath) && allowMaterialPropertyWrite)
+            // 类别结果始终缓存；需写材料时由上方 cacheOkForCaller 决定是否跳过完整计算。
+            if (!string.IsNullOrEmpty(partPath))
             {
                 BomCategoryCache.SetCached(
                     partPath,
@@ -1189,7 +1221,11 @@ namespace tools
                     materialWrites);
             }
 
-            RefreshPlanProgressStore.SetDynamicStageDone(stageKey, $"类别：{categoryStr}");
+            if (!nestUnderHost)
+            {
+                RefreshPlanProgressStore.SetDynamicStageDone(stageKey, $"类别：{categoryStr}");
+            }
+
             return resolution;
         }
 
@@ -3857,6 +3893,27 @@ namespace tools
                 // 忽略：非 GUI 宿主或 MessageLoop 不可用
             }
         }
+
+        /// <summary>
+        /// <see cref="ModelDocExtension.InsertBomTable3"/> 在预选了组件时会按该子装配体建 BOM。
+        /// 刷新模型 / 导出 BOM 前必须清选，否则会「跳进」选中的子装配体结果。
+        /// </summary>
+        private static void ClearSelectionBeforeBomInsert(ModelDoc2? swModel)
+        {
+            if (swModel == null)
+            {
+                return;
+            }
+
+            try
+            {
+                swModel.ClearSelection2(true);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ClearSelectionBeforeBomInsert: {ex.Message}");
+            }
+        }
         
         /// <summary>
         /// 运行BOM导出
@@ -4054,7 +4111,9 @@ namespace tools
                 {
                     bomType = (int)swBomType_e.swBomType_PartsOnly;  // 仅零件式 BOM
                 }
-              
+
+                // 预选子装配体时 InsertBomTable3 会对该子装配体建表，刷新模型会「跳进」子装配体
+                ClearSelectionBeforeBomInsert(swModel);
                 swBOMAnnotation = (BomTableAnnotation)swModelDocExt.InsertBomTable3(
                     tableTemplate, 
                     1260, 
@@ -6099,6 +6158,7 @@ namespace tools
             ModelDocExtension ext = swModel.Extension;
             BomTableAnnotation? bomAnnotation = null;
 
+            ClearSelectionBeforeBomInsert(swModel);
             int[][] insertCoords = { new[] { 0, 0 }, new[] { 1260, 556 } };
             foreach (int[] xy in insertCoords)
             {
@@ -7081,6 +7141,25 @@ namespace tools
             return string.IsNullOrEmpty(group) ? name : group + "\0" + name;
         }
 
+        /// <summary>
+        /// 缩进 BOM 中子件「数量」相对直接父装配体；祖先装配体套数需连乘（与方管整机 assemblyQtyStack 同口径）。
+        /// </summary>
+        private static int GetIndentedBomAncestorQuantityMultiplier(List<(int Indent, int Qty)>? assemblyQtyStack)
+        {
+            int multiplier = 1;
+            if (assemblyQtyStack == null || assemblyQtyStack.Count == 0)
+            {
+                return multiplier;
+            }
+
+            foreach ((int _, int qty) in assemblyQtyStack)
+            {
+                multiplier *= qty > 0 ? qty : 1;
+            }
+
+            return multiplier;
+        }
+
         private static void RegisterPartBomRowFromComponent(
             Component2 component,
             string mainAssemblyFullPath,
@@ -7486,6 +7565,7 @@ namespace tools
             try
             {
                 string configuration = swApp.GetActiveConfigurationName(swModel.GetPathName());
+                ClearSelectionBeforeBomInsert(swModel);
                 BomTableAnnotation? bomAnnotation = (BomTableAnnotation)swModel.Extension.InsertBomTable3(
                     template,
                     0,
@@ -7551,7 +7631,10 @@ namespace tools
                 || string.Equals(partName, fileName, StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>1045：按缩进 BOM 表筛选喷漆件；已标注喷漆装配体保留一行并跳过其 BOM 子项；标为「整机」的子装配体作为分组，其下喷漆件归属该机并乘以该机套数；镜向钣金件也视为喷漆件。</summary>
+        /// <summary>
+        /// 1045：按缩进 BOM 表筛选喷漆件；已标注喷漆装配体保留一行并跳过其 BOM 子项；
+        /// 标为「整机」的子装配体作为分组；非喷漆中间装配体压入套数栈，子件数量按祖先装配体套数连乘后按零件名合并；镜向钣金件也视为喷漆件。
+        /// </summary>
         private static bool TryCollectPaintedBomRowsFromBomTable(
             SldWorks swApp,
             ModelDoc2 asmModel,
@@ -7582,6 +7665,7 @@ namespace tools
             HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
             string assemblyDisplayName = GetAssemblyDisplayName(asmModel, fullPath);
             var wholeMachineStack = new List<(int Indent, string Name)>();
+            var assemblyQtyStack = new List<(int Indent, int Qty)>();
             var rowOrder = new List<string>();
             var qtyByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var paintColorByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -7594,6 +7678,12 @@ namespace tools
                     && bomRow.IndentLevel <= wholeMachineStack[wholeMachineStack.Count - 1].Indent)
                 {
                     wholeMachineStack.RemoveAt(wholeMachineStack.Count - 1);
+                }
+
+                while (assemblyQtyStack.Count > 0
+                    && bomRow.IndentLevel <= assemblyQtyStack[assemblyQtyStack.Count - 1].Indent)
+                {
+                    assemblyQtyStack.RemoveAt(assemblyQtyStack.Count - 1);
                 }
 
                 if (skipChildrenAtIndent >= 0)
@@ -7629,27 +7719,61 @@ namespace tools
                 string group = wholeMachineStack.Count > 0
                     ? wholeMachineStack[wholeMachineStack.Count - 1].Name
                     : string.Empty;
+                int ancestorMultiplier = GetIndentedBomAncestorQuantityMultiplier(assemblyQtyStack);
+                int rowQty = bomRow.Quantity > 0 ? bomRow.Quantity : 1;
 
-                if (isAsm && IsWholeMachineAssemblyComponent(component))
+                if (isAsm)
                 {
-                    string wholeMachineName = bomRow.PartName.Trim();
-                    if (!string.IsNullOrWhiteSpace(wholeMachineName))
+                    if (IsWholeMachineAssemblyComponent(component))
                     {
-                        wholeMachineStack.Add((bomRow.IndentLevel, wholeMachineName));
-                        int machineSetCount = CountAssemblyInstancesInParent(asmModel as AssemblyDoc, partPath);
-                        wholeMachineSetCountByName[wholeMachineName] = Math.Max(machineSetCount, 1);
+                        string wholeMachineName = bomRow.PartName.Trim();
+                        if (!string.IsNullOrWhiteSpace(wholeMachineName))
+                        {
+                            wholeMachineStack.Add((bomRow.IndentLevel, wholeMachineName));
+                            int machineSetCount = CountAssemblyInstancesInParent(asmModel as AssemblyDoc, partPath);
+                            wholeMachineSetCountByName[wholeMachineName] = Math.Max(machineSetCount, 1);
+                        }
+
+                        // 整机套数进入祖先连乘栈；子件不再另乘 wholeMachineSetCount，避免与栈重复。
+                        assemblyQtyStack.Add((bomRow.IndentLevel, rowQty));
+                        continue;
                     }
 
+                    bool isPaintedAsm = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet)
+                        || IsDefaultPaintedAssemblyByNameRule(partPath);
+                    if (!isPaintedAsm)
+                    {
+                        // 非喷漆中间装配体：不导出，但套数参与子件连乘。
+                        assemblyQtyStack.Add((bomRow.IndentLevel, rowQty));
+                        continue;
+                    }
+
+                    string asmName = bomRow.PartName.Trim();
+                    string asmKey = MakePartBomAggregationKey(group, asmName);
+                    TryRegisterHierarchicalComponentForThumbnail(component, asmName, bomPartsForExport, fullPath);
+                    if (!qtyByKey.ContainsKey(asmKey))
+                    {
+                        rowOrder.Add(asmKey);
+                        string color = TryGetPaintColorFromComponent(component);
+                        if (!string.IsNullOrEmpty(color))
+                        {
+                            paintColorByKey[asmKey] = color;
+                        }
+                    }
+
+                    qtyByKey.TryGetValue(asmKey, out int existingAsmQty);
+                    qtyByKey[asmKey] = existingAsmQty + rowQty * ancestorMultiplier;
+                    skipChildrenAtIndent = bomRow.IndentLevel;
                     continue;
                 }
 
                 string name = bomRow.PartName.Trim();
                 bool isPainted = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet);
-                if (!isPainted && isPart)
+                if (!isPainted)
                 {
                     isPainted = IsDefaultPaintPartBySheetMetal(component);
                 }
-                if (!isPainted && isPart && name.StartsWith(MirrorPrefix, StringComparison.OrdinalIgnoreCase))
+                if (!isPainted && name.StartsWith(MirrorPrefix, StringComparison.OrdinalIgnoreCase))
                 {
                     string originalName = name.Substring(MirrorPrefix.Length).TrimStart();
                     if (!string.IsNullOrWhiteSpace(originalName)
@@ -7659,10 +7783,6 @@ namespace tools
                     {
                         isPainted = IsPartComponentPainted(originalComponent, originalPath, paintedNameSet);
                     }
-                }
-                if (!isPainted && isAsm)
-                {
-                    isPainted = IsDefaultPaintedAssemblyByNameRule(partPath);
                 }
                 if (!isPainted)
                 {
@@ -7682,15 +7802,7 @@ namespace tools
                 }
 
                 qtyByKey.TryGetValue(key, out int existingQty);
-                int rowQty = bomRow.Quantity > 0 ? bomRow.Quantity : 1;
-                int groupSetCount = string.IsNullOrEmpty(group)
-                    ? 1
-                    : (wholeMachineSetCountByName.TryGetValue(group, out int sc) ? sc : 1);
-                qtyByKey[key] = existingQty + rowQty * groupSetCount;
-                if (isAsm)
-                {
-                    skipChildrenAtIndent = bomRow.IndentLevel;
-                }
+                qtyByKey[key] = existingQty + rowQty * ancestorMultiplier;
             }
 
             foreach (string key in rowOrder)
@@ -7745,6 +7857,7 @@ namespace tools
             var paintColorByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var partWholeMachineBomPathByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var wholeMachineStack = new List<(int Indent, string Name, string Path)>();
+            var assemblyQtyStack = new List<(int Indent, int Qty)>();
             int skipChildrenAtIndent = -1;
 
             foreach (HierarchicalBomTableRow bomRow in bomRows)
@@ -7753,6 +7866,12 @@ namespace tools
                     && bomRow.IndentLevel <= wholeMachineStack[wholeMachineStack.Count - 1].Indent)
                 {
                     wholeMachineStack.RemoveAt(wholeMachineStack.Count - 1);
+                }
+
+                while (assemblyQtyStack.Count > 0
+                    && bomRow.IndentLevel <= assemblyQtyStack[assemblyQtyStack.Count - 1].Indent)
+                {
+                    assemblyQtyStack.RemoveAt(assemblyQtyStack.Count - 1);
                 }
 
                 if (skipChildrenAtIndent >= 0)
@@ -7784,6 +7903,9 @@ namespace tools
                 string group = wholeMachineStack.Count > 0
                     ? wholeMachineStack[wholeMachineStack.Count - 1].Name
                     : string.Empty;
+                int ancestorMultiplier = GetIndentedBomAncestorQuantityMultiplier(assemblyQtyStack);
+                int rowQty = bomRow.Quantity > 0 ? bomRow.Quantity : 1;
+                int effectiveQty = rowQty * ancestorMultiplier;
 
                 if (isAsm)
                 {
@@ -7796,12 +7918,15 @@ namespace tools
                             wholeMachineStack.Add((bomRow.IndentLevel, wholeMachineName, partPath));
                             wholeMachineGroupToAssemblyPath[wholeMachineName] = partPath;
                         }
+
+                        assemblyQtyStack.Add((bomRow.IndentLevel, rowQty));
                         continue;
                     }
 
                     if (!IsPartBomStandaloneAssemblyUnit(component, swApp, partPath, paintedNameSet))
                     {
-                        // 未被标注为独立装配体/焊接件/喷漆装配体：不单独成 BOM 行，让下方缩进子件作为独立行。
+                        // 未被标注为独立装配体/焊接件/喷漆装配体：不单独成 BOM 行，套数参与子件连乘。
+                        assemblyQtyStack.Add((bomRow.IndentLevel, rowQty));
                         continue;
                     }
 
@@ -7809,7 +7934,7 @@ namespace tools
                     AddPaintBomAggregationRow(
                         key,
                         bomRow.PartName,
-                        bomRow.Quantity,
+                        effectiveQty,
                         component,
                         bomPartsForExport,
                         fullPath,
@@ -7840,7 +7965,7 @@ namespace tools
                 AddPaintBomAggregationRow(
                     rowKey,
                     bomRow.PartName,
-                    bomRow.Quantity,
+                    effectiveQty,
                     component,
                     bomPartsForExport,
                     fullPath,
@@ -8008,6 +8133,7 @@ namespace tools
             BomTableAnnotation? bomAnnotation = null;
             int topLevelBomType = 3;
 
+            ClearSelectionBeforeBomInsert(swModel);
             int[][] insertCoords = { new[] { 0, 0 }, new[] { 1260, 556 } };
             foreach (int[] xy in insertCoords)
             {

@@ -62,6 +62,9 @@ namespace SolidWorksAddinStudy.Services
                 return outcome;
             }
 
+            // 预选子装配体时 InsertBomTable3 会建子装配体 BOM；缩略图也会 Activate 其它文档
+            PartDrawingAssemblySelection.EnsureAssemblyActiveAfterRefresh(swApp, assemblyModel);
+
             var refreshSessionSw = Stopwatch.StartNew();
             var runtimeTimings = new List<RefreshTimingRow>();
             try
@@ -349,6 +352,7 @@ namespace SolidWorksAddinStudy.Services
                     runtimeTimings,
                     refreshSessionSw.ElapsedMilliseconds);
                 RefreshPlanProgressStore.Finish(true, "刷新完成");
+                PartDrawingAssemblySelection.EnsureAssemblyActiveAfterRefresh(swApp, assemblyModel);
                 return outcome;
             }
             catch (OperationCanceledException)
@@ -357,6 +361,7 @@ namespace SolidWorksAddinStudy.Services
                 refreshSessionSw.Stop();
                 PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: "cancelled");
                 RefreshPlanProgressStore.Finish(false, outcome.ErrorMessage);
+                PartDrawingAssemblySelection.EnsureAssemblyActiveAfterRefresh(swApp, assemblyModel);
                 return outcome;
             }
             catch (Exception ex)
@@ -366,6 +371,7 @@ namespace SolidWorksAddinStudy.Services
                 refreshSessionSw.Stop();
                 PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: ex.Message);
                 RefreshPlanProgressStore.Finish(false, outcome.ErrorMessage);
+                PartDrawingAssemblySelection.EnsureAssemblyActiveAfterRefresh(swApp, assemblyModel);
                 return outcome;
             }
         }

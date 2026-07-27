@@ -88,7 +88,7 @@ namespace SolidWorksAddinStudy
           CreateDrawingFromSelectedPartWithNewFlow();
       }
 
-      [SolidWorksAddinStudy.Command(2019, "新建装配体工程图", "为当前装配体创建工程图并添加视图和 BOM 表；选中子装配体时对该子装配体出图（同工具栏命令 1008）", "asmnewdrw_menu", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2019, "新建装配体工程图", "为当前装配体创建工程图并添加视图和 BOM 表；选中子装配体时对该子装配体出图（同工具栏命令 1008）", "asmnewdrw_menu", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu, ShowOnBlankSelection = true)]
       private string AsmNewDrwFromContextMenu()
       {
           if (swApp == null)
@@ -779,7 +779,7 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("open_plugin_log_menu");
       }
 
-      [SolidWorksAddinStudy.Command(2026, "打开插件日志", "用记事本打开 plugin_runtime_log.txt（Console 镜像日志）", "open_plugin_log_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2026, "打开插件日志", "用记事本打开 plugin_runtime_log.txt（Console 镜像日志）", "open_plugin_log_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = false, Source = CommandSource.ContextMenu, ShowOnBlankSelection = true)]
       private string OpenPluginLogFromContextMenu()
       {
           try
@@ -872,7 +872,7 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2022, "打开零件文件夹", "在资源管理器中打开当前或选中零件/子装配体所在目录", "open_part_folder_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2022, "打开零件文件夹", "在资源管理器中打开当前或选中零件/子装配体所在目录", "open_part_folder_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu, ShowOnBlankSelection = true)]
       private string OpenPartFolderFromContextMenu()
       {
           if (!TryResolveDocFolderPathFromContextSelection(out string filePath, out string err))
@@ -2771,17 +2771,22 @@ namespace SolidWorksAddinStudy
         /// 右键菜单分组与排序（LocalizedName → 子菜单名 / 组序 / 组内序）。
         /// PopupItemName 用 <c>组名@显示名</c> 折叠为子菜单；组名为空则顶层显示。
         /// </summary>
-        /// <summary>图形区空白处（selectType -1）也显示的右键项。</summary>
-        private static readonly HashSet<string> ContextMenuIncludeBlankSelection =
+        /// <summary>
+        /// 必须显式选中对象才有意义的右键项：零件空白处也不注册。
+        /// </summary>
+        private static readonly HashSet<string> ContextMenuRequiresExplicitSelection =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
-                "fillet_thickness_lines_r3",
+                "face_shortest_edge_rects",
+                "create_square_tube_slot",
             };
 
         private static readonly Dictionary<string, (string Group, int GroupOrder, int ItemOrder)> ContextMenuPlacements =
             new Dictionary<string, (string Group, int GroupOrder, int ItemOrder)>(StringComparer.OrdinalIgnoreCase)
             {
+                // 常用：顶层单独一行（组名为空）
                 ["new_drw_menu"] = ("", 0, 0),
+                ["copyfile"] = ("", 0, 1),
 
                 ["register_topology_part_menu"] = ("拓扑库", 1, 0),
                 ["query_current_part_category_type"] = ("拓扑库", 1, 1),
@@ -2823,8 +2828,7 @@ namespace SolidWorksAddinStudy
                 ["fillet_thickness_lines_r3"] = ("编辑", 6, 99),
 
                 ["opendwg"] = ("工程图", 10, 0),
-                ["copyfile"] = ("工程图", 10, 1),
-                ["close_delete_drw"] = ("工程图", 10, 2),
+                ["close_delete_drw"] = ("工程图", 10, 1),
                 ["dimension_bends"] = ("标注", 11, 0),
                 ["dimension_selected_view_overall_size"] = ("标注", 11, 1),
                 ["dimension_thread_holes"] = ("标注", 11, 2),
@@ -2888,7 +2892,7 @@ namespace SolidWorksAddinStudy
                         .ToArray();
                     if (partAsmDocTypes.Length > 0)
                     {
-                        UnregisterContextMenuForCommonSelections(popupText, attr.LocalizedName, partAsmDocTypes);
+                        UnregisterContextMenuForCommonSelections(popupText, attr.LocalizedName, partAsmDocTypes, attr.ShowOnBlankSelection);
                     }
 
                     if (docTypes.Contains((int)swDocumentTypes_e.swDocDRAWING))
@@ -2906,6 +2910,11 @@ namespace SolidWorksAddinStudy
                         UnregisterSketchContextMenu(popupText, attr.LocalizedName, partAsmDocTypes);
                     }
                 }
+
+                // 热重载：清理更名/改组前的旧右键文案，避免残留重复项
+                UnregisterDrawingContextMenu("工程图@复制DWG文件到剪贴板", "copyfile");
+                UnregisterDrawingContextMenu("复制DWG文件到剪贴板", "copyfile");
+                UnregisterDrawingContextMenu("工程图@复制工程图到剪贴板", "copyfile");
             }
             catch (Exception ex)
             {
@@ -2938,7 +2947,7 @@ namespace SolidWorksAddinStudy
                         .ToArray();
                     if (partAsmDocTypes.Length > 0)
                     {
-                        RegisterContextMenuForCommonSelections(popupText, attr.LocalizedName, partAsmDocTypes);
+                        RegisterContextMenuForCommonSelections(popupText, attr.LocalizedName, partAsmDocTypes, attr.ShowOnBlankSelection);
                     }
 
                     if (docTypes.Contains((int)swDocumentTypes_e.swDocDRAWING))
@@ -2987,18 +2996,30 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
-        /// 工程图图形区右键：选中视图或任意空白/对象（selectType -1）。
+        /// 图形区空白/无选中时的右键 SelectType。
+        /// 注意：不要用 -1（那是 SelectionMgr 的 Mark，不是 swSelectType）。
+        /// Adze 等现成插件对空白画布用 swSelNOTHING；swSelEMPTYSPACE 为图形区空白专用。
+        /// </summary>
+        private static readonly int[] ContextMenuBlankSelectTypes =
+        {
+            (int)swSelectType_e.swSelNOTHING,
+            (int)swSelectType_e.swSelEMPTYSPACE,
+        };
+
+        /// <summary>
+        /// 工程图图形区右键：选中视图、图纸，或空白处。
         /// </summary>
         private void RegisterDrawingContextMenu(string menuText, string callbackName)
         {
             int docType = (int)swDocumentTypes_e.swDocDRAWING;
-            int[] selectTypes =
+            var selectTypes = new List<int>
             {
                 (int)swSelectType_e.swSelDRAWINGVIEWS,
-                -1,
+                (int)swSelectType_e.swSelSHEETS,
             };
+            selectTypes.AddRange(ContextMenuBlankSelectTypes);
 
-            foreach (int selectType in selectTypes)
+            foreach (int selectType in selectTypes.Distinct())
             {
                 swApp.AddMenuPopupItem3(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
             }
@@ -3007,13 +3028,15 @@ namespace SolidWorksAddinStudy
         private void UnregisterDrawingContextMenu(string menuText, string callbackName)
         {
             int docType = (int)swDocumentTypes_e.swDocDRAWING;
-            int[] selectTypes =
+            var selectTypes = new List<int>
             {
                 (int)swSelectType_e.swSelDRAWINGVIEWS,
-                -1,
+                (int)swSelectType_e.swSelSHEETS,
+                -1, // 历史误用的 Mark，热重载时清掉
             };
+            selectTypes.AddRange(ContextMenuBlankSelectTypes);
 
-            foreach (int selectType in selectTypes)
+            foreach (int selectType in selectTypes.Distinct())
             {
                 RemoveContextMenuPopupItems(docType, selectType, menuText, callbackName);
             }
@@ -3054,7 +3077,11 @@ namespace SolidWorksAddinStudy
             }
         }
 
-        private void RegisterContextMenuForCommonSelections(string menuText, string callbackName, int[] documentTypes)
+        private void RegisterContextMenuForCommonSelections(
+            string menuText,
+            string callbackName,
+            int[] documentTypes,
+            bool showOnBlankSelection = false)
         {
             int[] docTypes = documentTypes?.Where(t => t > 0).Distinct().ToArray() ?? Array.Empty<int>();
             if (docTypes.Length == 0)
@@ -3080,11 +3107,36 @@ namespace SolidWorksAddinStudy
                     swApp.AddMenuPopupItem3(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
                 }
 
-                if (ContextMenuIncludeBlankSelection.Contains(callbackName))
+                if (ShouldRegisterContextMenuOnBlank(docType, callbackName, showOnBlankSelection))
                 {
-                    swApp.AddMenuPopupItem3(docType, addinCookieID, -1, menuText, callbackName, "", "", "");
+                    foreach (int blankSelectType in ContextMenuBlankSelectTypes)
+                    {
+                        swApp.AddMenuPopupItem3(docType, addinCookieID, blankSelectType, menuText, callbackName, "", "", "");
+                    }
                 }
             }
+        }
+
+        /// <summary>
+        /// 空白处是否注册：零件下默认注册（无选中回退当前零件）；装配体仅 <see cref="CommandAttribute.ShowOnBlankSelection"/>。
+        /// SelectType 须为 <see cref="swSelectType_e.swSelNOTHING"/> / <see cref="swSelectType_e.swSelEMPTYSPACE"/>，不能用 -1。
+        /// </summary>
+        private static bool ShouldRegisterContextMenuOnBlank(
+            int docType,
+            string callbackName,
+            bool showOnBlankSelection)
+        {
+            if (ContextMenuRequiresExplicitSelection.Contains(callbackName))
+            {
+                return false;
+            }
+
+            if (docType == (int)swDocumentTypes_e.swDocPART)
+            {
+                return true;
+            }
+
+            return showOnBlankSelection;
         }
 
         /// <summary>零件 / 装配体：选中线段、点等草图对象时右键。</summary>
@@ -3124,7 +3176,11 @@ namespace SolidWorksAddinStudy
             }
         }
 
-        private void UnregisterContextMenuForCommonSelections(string menuText, string callbackName, int[] documentTypes)
+        private void UnregisterContextMenuForCommonSelections(
+            string menuText,
+            string callbackName,
+            int[] documentTypes,
+            bool showOnBlankSelection = false)
         {
             int[] docTypes = documentTypes?.Where(t => t > 0).Distinct().ToArray() ?? Array.Empty<int>();
             if (docTypes.Length == 0)
@@ -3150,10 +3206,13 @@ namespace SolidWorksAddinStudy
                     RemoveContextMenuPopupItems(docType, selectType, menuText, callbackName);
                 }
 
-                if (ContextMenuIncludeBlankSelection.Contains(callbackName))
+                // 热重载清理：空白处（正确类型 + 历史误用的 -1）
+                foreach (int blankSelectType in ContextMenuBlankSelectTypes)
                 {
-                    RemoveContextMenuPopupItems(docType, -1, menuText, callbackName);
+                    RemoveContextMenuPopupItems(docType, blankSelectType, menuText, callbackName);
                 }
+
+                RemoveContextMenuPopupItems(docType, -1, menuText, callbackName);
             }
         }
 

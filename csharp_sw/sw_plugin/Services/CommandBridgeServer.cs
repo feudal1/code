@@ -570,6 +570,14 @@ namespace SolidWorksAddinStudy
         [JsonProperty("fixedBeamEquationUpdates", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeFixedBeamEquationUpdateRow>? FixedBeamEquationUpdates { get; set; }
 
+        /// <summary><c>apply_fixed_beam_equations</c>：尺寸名与方程式均未齐备，需前端打开 AI 尺寸映射。</summary>
+        [JsonProperty("needsDimensionMapping", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? NeedsDimensionMapping { get; set; }
+
+        /// <summary><c>apply_fixed_beam_equations</c>：实际写入方式 dimension / equation。</summary>
+        [JsonProperty("fixedBeamApplyMode", NullValueHandling = NullValueHandling.Ignore)]
+        public string? FixedBeamApplyMode { get; set; }
+
         /// <summary><c>apply_power_roller_line_equations</c>：计算后的拉杆总长 (mm)。</summary>
         [JsonProperty("pullRodLengthMm", NullValueHandling = NullValueHandling.Ignore)]
         public double? PullRodLengthMm { get; set; }
@@ -3407,7 +3415,7 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
-        /// 按 11 齿规则计算并写入固定梁零件方程式（总长、离边、孔数、中心距）。
+        /// 按 11 齿规则计算并写入固定梁：优先按尺寸名（总长/离边/孔数/中心距），否则回退方程式；均缺则需 AI 映射。
         /// </summary>
         private BridgeResponse ApplyFixedBeamEquationsBridge(BridgeRequest? request)
         {
@@ -3468,7 +3476,10 @@ namespace SolidWorksAddinStudy
                     ?? request?.Keyword
                     ?? request?.Search
                     ?? request?.Query
-                    ?? FixedBeamEquationApplier.DefaultPartKeyword).Trim();
+                    ?? string.Empty).Trim();
+                // 空关键字 → 固定梁 + 链条护板候选；一次只应用到选中的 documentPath / 唯一命中
+                string[] partKeywords = FixedBeamEquationApplier.ResolvePartKeywords(partKeyword);
+                string keywordLabel = FixedBeamEquationApplier.FormatPartKeywords(partKeyword);
 
                 ModelDoc2? activeDoc = swApp.ActiveDoc as ModelDoc2;
                 if (activeDoc != null)
@@ -3478,14 +3489,13 @@ namespace SolidWorksAddinStudy
                         string activeName = activeDoc.GetPathName()?.Trim()
                             ?? activeDoc.GetTitle()?.Trim()
                             ?? "";
-                        bool keywordIsDefault = string.Equals(
-                            partKeyword,
-                            FixedBeamEquationApplier.DefaultPartKeyword,
-                            StringComparison.OrdinalIgnoreCase);
                         string activeBaseName = Path.GetFileNameWithoutExtension(activeName);
-                        if (keywordIsDefault
-                            || activeName.IndexOf(partKeyword, StringComparison.OrdinalIgnoreCase) >= 0
-                            || partKeyword.IndexOf(activeBaseName, StringComparison.OrdinalIgnoreCase) >= 0)
+                        bool activeMatches = FixedBeamEquationApplier.NameMatchesPartKeywords(activeName, partKeywords)
+                            || FixedBeamEquationApplier.NameMatchesPartKeywords(activeBaseName, partKeywords)
+                            || partKeywords.Any(k =>
+                                !string.IsNullOrEmpty(activeBaseName)
+                                && k.IndexOf(activeBaseName, StringComparison.OrdinalIgnoreCase) >= 0);
+                        if (activeMatches)
                         {
                             partDoc = activeDoc;
                             partPath = partDoc.GetPathName()?.Trim() ?? partDoc.GetTitle()?.Trim() ?? "";
@@ -3507,7 +3517,7 @@ namespace SolidWorksAddinStudy
                     if (assemblyModel == null)
                     {
                         return BridgeResponse.Fail(
-                            resolveErr + "；或传 documentPath 指定固定梁零件");
+                            resolveErr + "；或传 documentPath 指定固定梁/链条护板零件");
                     }
 
                     List<string> candidates = FixedBeamEquationApplier.ListCandidatePartPathsFromAssembly(
@@ -3516,7 +3526,7 @@ namespace SolidWorksAddinStudy
                         partKeyword);
                     if (candidates.Count == 0)
                     {
-                        return BridgeResponse.Fail($"装配体中未找到名称含「{partKeyword}」的零件");
+                        return BridgeResponse.Fail($"装配体中未找到名称含「{keywordLabel}」的零件");
                     }
 
                     if (candidates.Count == 1)
@@ -3541,7 +3551,7 @@ namespace SolidWorksAddinStudy
                         {
                             Success = false,
                             Message =
-                                $"找到 {candidates.Count} 个固定梁零件，请选择并重新请求 documentPath："
+                                $"找到 {candidates.Count} 个固定梁/链条护板零件，请选择并重新请求 documentPath："
                                 + string.Join("；", candidates.Select(Path.GetFileNameWithoutExtension)),
                             Data = candidateData
                         };
@@ -3551,7 +3561,7 @@ namespace SolidWorksAddinStudy
 
             if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
             {
-                return BridgeResponse.Fail("未能定位到有效的固定梁零件");
+                return BridgeResponse.Fail("未能定位到有效的固定梁/链条护板零件");
             }
 
             FixedBeamEquationApplier.ApplyResult applyResult = FixedBeamEquationApplier.ApplyToPart(
@@ -3612,7 +3622,9 @@ namespace SolidWorksAddinStudy
                 QueryDesignLengthMm = designLength,
                 QueryCenterDistanceMm = applyResult.CenterDistanceMm,
                 FixedBeamMountHoleRows = calcRows,
-                FixedBeamEquationUpdates = updateRows
+                FixedBeamEquationUpdates = updateRows,
+                NeedsDimensionMapping = applyResult.NeedsDimensionMapping ? true : null,
+                FixedBeamApplyMode = string.IsNullOrEmpty(applyResult.ApplyMode) ? null : applyResult.ApplyMode
             };
         }
 
@@ -5210,7 +5222,7 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
-        /// 列出当前活动文档中所有匹配的固定梁零件（装配体取 BOM，零件取自身）。
+        /// 列出当前活动文档中匹配的固定梁/链条护板零件（装配体取 BOM，零件取自身）。
         /// </summary>
         private BridgeResponse ListFixedBeamPartsBridge(BridgeRequest? request)
         {
@@ -5218,10 +5230,9 @@ namespace SolidWorksAddinStudy
             {
                 string keyword = CoalesceArg(
                     request?.Keyword,
-                    request?.Argument,
-                    FixedBeamEquationApplier.DefaultPartKeyword).Trim();
-                if (string.IsNullOrEmpty(keyword))
-                    keyword = FixedBeamEquationApplier.DefaultPartKeyword;
+                    request?.Argument).Trim();
+                // 空关键字 → 固定梁 + 链条护板（供下拉选一个）
+                string keywordLabel = FixedBeamEquationApplier.FormatPartKeywords(keyword);
 
                 SldWorks? swApp = GetSwApp();
                 ModelDoc2? active = swApp?.ActiveDoc as ModelDoc2;
@@ -5238,9 +5249,9 @@ namespace SolidWorksAddinStudy
                 {
                     string path = active.GetPathName() ?? "";
                     string? fileName = Path.GetFileNameWithoutExtension(path);
-                    if (!string.IsNullOrEmpty(path) &&
-                        ((fileName != null && fileName.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0) ||
-                         path.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0))
+                    if (!string.IsNullOrEmpty(path)
+                        && (FixedBeamEquationApplier.NameMatchesPartKeywords(fileName, keyword)
+                            || FixedBeamEquationApplier.NameMatchesPartKeywords(path, keyword)))
                     {
                         candidates.Add(path);
                     }
@@ -5254,13 +5265,15 @@ namespace SolidWorksAddinStudy
                 return new BridgeResponse
                 {
                     Success = true,
-                    Message = candidates.Count > 0 ? $"找到 {candidates.Count} 个固定梁零件候选" : "未找到匹配的固定梁零件",
+                    Message = candidates.Count > 0
+                        ? $"找到 {candidates.Count} 个固定梁/链条护板候选（关键字 {keywordLabel}）"
+                        : $"未找到匹配的固定梁/链条护板（关键字 {keywordLabel}）",
                     Data = data,
                 };
             }
             catch (Exception ex)
             {
-                return BridgeResponse.Fail($"列出固定梁零件失败: {ex.Message}");
+                return BridgeResponse.Fail($"列出固定梁/链条护板失败: {ex.Message}");
             }
         }
 
@@ -5571,6 +5584,7 @@ namespace SolidWorksAddinStudy
                         return BridgeResponse.Fail("SolidWorks 未连接");
                     }
 
+                    // 仅作回退提示：TryResolveAssemblyForRefresh 会优先当前活动装配体窗口
                     string asmHint = (
                         request?.AssemblyPath
                         ?? request?.BoundAssemblyPath
@@ -7324,12 +7338,12 @@ namespace SolidWorksAddinStudy
                 new BridgeActionInfo
                 {
                     Name = "refresh_part_drawing_status",
-                    Description = "从当前装配体 BOM 刷新零件出图状态，并同步钣金/管件/机加流程。传 skipConfigWrite=true 跳过写配置（仅扫描，更快）"
+                    Description = "优先当前活动装配体窗口刷新出图状态（不会因旧绑定子装配体拽回上一级）；无活动装配体时回退绑定/缓存路径。传 skipConfigWrite=true 跳过写配置"
                 },
                 new BridgeActionInfo
                 {
                     Name = "refresh_model_and_workflow",
-                    Description = "与 refresh_part_drawing_status 相同：刷新出图并写流程 work_projects.xml。传 skipConfigWrite=true 跳过写配置"
+                    Description = "与 refresh_part_drawing_status 相同：优先当前活动装配体刷新并写 work_projects.xml。传 skipConfigWrite=true 跳过写配置"
                 },
                 new BridgeActionInfo
                 {
@@ -7444,7 +7458,7 @@ namespace SolidWorksAddinStudy
                 new BridgeActionInfo
                 {
                     Name = "apply_fixed_beam_equations",
-                    Description = "固定梁写方程式：按 11 齿规则计算并更新零件 总长/离边/孔数/中心距（designLengthMm；keyword 默认固定梁；centerDistanceMm 可省略则读现有方程）"
+                    Description = "固定梁写入：优先按尺寸名；keyword 空则下列出固定梁与链条护板供选择（一次应用一个）"
                 },
                 new BridgeActionInfo
                 {
@@ -7739,14 +7753,14 @@ namespace SolidWorksAddinStudy
                 new BridgeMcpToolInfo
                 {
                     Name = "refresh_part_drawing_status",
-                    Description = "从当前装配体 BOM 刷新零件出图状态，并同步钣金/管件/机加流程。传 skipConfigWrite=true 跳过写配置（仅 BOM 采集+磁盘扫描，更快）",
+                    Description = "优先当前活动装配体窗口刷新出图状态（不会因旧绑定子装配体拽回上一级）；无活动装配体时回退绑定/缓存。传 skipConfigWrite=true 跳过写配置",
                     InputSchema = McpNoArgsSchema("skipConfigWrite: bool = false 跳过写入 work_projects.xml 等项目文件")
                 });
             tools.Add(
                 new BridgeMcpToolInfo
                 {
                     Name = "refresh_model_and_workflow",
-                    Description = "与 refresh_part_drawing_status 相同：刷新出图并更新 AppData 中 work_projects.xml。传 skipConfigWrite=true 跳过所有配置写入",
+                    Description = "与 refresh_part_drawing_status 相同：优先当前活动装配体刷新并更新 work_projects.xml。传 skipConfigWrite=true 跳过所有配置写入",
                     InputSchema = McpNoArgsSchema("skipConfigWrite: bool = false 跳过写入配置")
                 });
             tools.Add(
@@ -7856,13 +7870,13 @@ namespace SolidWorksAddinStudy
                 new BridgeMcpToolInfo
                 {
                     Name = "apply_fixed_beam_equations",
-                    Description = "固定梁写 SW 方程式：总长/离边/孔数/中心距；11 齿规则；孔数=段数+1",
+                    Description = "固定梁写入：优先按尺寸名 总长/离边/孔数/中心距，否则回退方程式；均缺返回 needsDimensionMapping；11 齿规则；孔数=段数+1",
                     InputSchema = McpObjectSchema(
                         "arguments.designLengthMm 必填；documentPath 或 keyword(固定梁) 定位零件",
                         ("designLengthMm", "number", "设计长度 mm"),
-                        ("centerDistanceMm", "number", "中心距 mm；省略则读零件现有「中心距」方程"),
-                        ("documentPath", "string", "固定梁 .sldprt 路径"),
-                        ("keyword", "string", "装配体中零件名关键字，默认 固定梁"),
+                        ("centerDistanceMm", "number", "中心距 mm；省略则读尺寸名/方程式「中心距」"),
+                        ("documentPath", "string", "固定梁/链条护板 .sldprt 路径"),
+                        ("keyword", "string", "零件名过滤；空=下列出固定梁与链条护板；可只填其一"),
                         ("assemblyPath", "string", "装配体路径（可选）"),
                         ("toothKey", "string", "齿型，默认 11"))
                 });

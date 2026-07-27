@@ -199,7 +199,9 @@ namespace tools
                 TryComputeSheetLeaderFromTwoSheetAnchors(
                     view,
                     pair.SheetAx, pair.SheetAy, pair.SheetBx, pair.SheetBy,
-                    out pair.LeaderSheetX, out pair.LeaderSheetY);
+                    out pair.LeaderSheetX, out pair.LeaderSheetY,
+                    faceA: pickA.Face, faceB: pickB.Face,
+                    nodeA: nodes[edge.NodeA], nodeB: nodes[edge.NodeB]);
 
                 pairs.Add(pair);
             }
@@ -209,7 +211,7 @@ namespace tools
 
         /// <summary>
         /// 与 <see cref="TryGetDimensionLeaderSheetXYFromTwoModelPoints"/> 一致：
-        /// 两棱中点连线中点 + 垂直于面法向（锚点连线≈法向）× 15mm；符号按包围框外偏。
+        /// 两锚点中点 + 垂直于折弯面法向 × 15mm；符号按包围框外偏。
         /// </summary>
         static bool TryComputeSheetLeaderFromTwoSheetAnchors(
             View view,
@@ -219,7 +221,11 @@ namespace tools
             double sheetBy,
             out double leaderX,
             out double leaderY,
-            double offsetM = DimensionTextPerpBaseOffsetM)
+            double offsetM = DimensionTextPerpBaseOffsetM,
+            Face? faceA = null,
+            Face? faceB = null,
+            BendNode? nodeA = null,
+            BendNode? nodeB = null)
         {
             leaderX = leaderY = double.NaN;
             if (double.IsNaN(sheetAx) || double.IsNaN(sheetAy) ||
@@ -228,9 +234,15 @@ namespace tools
 
             double mx = (sheetAx + sheetBx) * 0.5;
             double my = (sheetAy + sheetBy) * 0.5;
-            // 节点间可视化：两锚点连线方向 ≈ 面法向（测量方向）
-            double faceNx = sheetBx - sheetAx;
-            double faceNy = sheetBy - sheetAy;
+            // 折弯面法向（非棱方向）；无面时回退锚点连线（≈平行面间距）
+            var hint = BendDimLeaderHint.ForFaces(faceA, faceB, nodeA, nodeB);
+            if (!TryComputeLeaderMeasureNormal2D(
+                    sheetAx, sheetAy, sheetBx, sheetBy, hint, out var faceNx, out var faceNy))
+            {
+                faceNx = sheetBx - sheetAx;
+                faceNy = sheetBy - sheetAy;
+            }
+
             if (!TryComputeLeaderOffsetDirPerpToFaceNormal(
                     view, mx, my, faceNx, faceNy, out var dirX, out var dirY))
             {
@@ -1228,7 +1240,7 @@ namespace tools
                     var titleSize = g.MeasureString(title, titleFont);
                     g.DrawString(title, titleFont, titleBrush, (canvasW - titleSize.Width) * 0.5f, 8f);
                     g.DrawString(
-                        "灰=轮廓  橙线=锚点对  紫◇=预期放置(中点⊥面法向15mm，偏下往下)  绿●=实际保留  红●=Add后丢弃",
+                        "灰=轮廓  橙线=锚点对  紫◇=预期放置(中点⊥折弯面法向15mm，偏下往下)  绿●=实际保留  红●=Add后丢弃",
                         labelFont, titleBrush, 12f, 28f);
 
                     foreach (var line in visibleLines)
@@ -1325,7 +1337,7 @@ namespace tools
             sb.AppendLine(
                 $"<text x=\"{canvasW / 2}\" y=\"28\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"18\" fill=\"#1a202c\">benddim 节点间 · 图边={graphEdgeCount} · 对={pairs.Count} · 放置✓{keptN}/×{dropN}</text>");
             sb.AppendLine(
-                "<text x=\"16\" y=\"52\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#1a202c\">灰=轮廓 · 橙线=锚点对 · 紫◇=预期放置(中点⊥面法向，偏下往下) · 绿●=实际保留 · 红●=Add后丢弃</text>");
+                "<text x=\"16\" y=\"52\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#1a202c\">灰=轮廓 · 橙线=锚点对 · 紫◇=预期放置(中点⊥折弯面法向，偏下往下) · 绿●=实际保留 · 红●=Add后丢弃</text>");
 
             foreach (var line in visibleLines)
             {

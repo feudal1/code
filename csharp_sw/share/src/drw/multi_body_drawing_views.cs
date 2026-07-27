@@ -9,7 +9,7 @@ using View = SolidWorks.Interop.sldworks.View;
 namespace tools
 {
     /// <summary>
-    /// 多实体零件：每个 solid body 各占一张图纸，每张图纸内为完整钣金三视图 + 展开 + 平板型式。
+    /// 多实体零件：每个钣金 solid body 各占一张图纸，每张图纸内为完整钣金三视图 + 展开 + 平板型式。
     /// </summary>
     public static class multi_body_drawing_views
     {
@@ -40,6 +40,53 @@ namespace tools
             }
 
             return raw.OfType<Body2>().ToList();
+        }
+
+        /// <summary>实体特征树中是否含 SheetMetal（与 BOM/展开导出判定一致）。</summary>
+        public static bool IsSheetMetalBody(Body2? body)
+        {
+            if (body == null)
+            {
+                return false;
+            }
+
+            object[]? features = body.GetFeatures() as object[];
+            if (features == null || features.Length == 0)
+            {
+                return false;
+            }
+
+            foreach (object featureObject in features)
+            {
+                if (featureObject is Feature feature
+                    && string.Equals(feature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>仅保留含钣金特征的实体。</summary>
+        public static IReadOnlyList<Body2> FilterSheetMetalBodies(IReadOnlyList<Body2> bodies)
+        {
+            if (bodies == null || bodies.Count == 0)
+            {
+                return Array.Empty<Body2>();
+            }
+
+            var sheetMetal = new List<Body2>();
+            for (int i = 0; i < bodies.Count; i++)
+            {
+                Body2 body = bodies[i];
+                if (IsSheetMetalBody(body))
+                {
+                    sheetMetal.Add(body);
+                }
+            }
+
+            return sheetMetal;
         }
 
         /// <summary>
@@ -506,6 +553,8 @@ namespace tools
             double y)
         {
             PrepareParentViewForUnfold(swApp, drawingModel, drawingDoc, partModel, parentView, bodyLabel);
+            New_drw.EnsureSilentDrawingAutomation(swApp);
+            // NotAligned=true：坐标落位，避免鼠标放置
             View? unfold = drawingDoc.CreateUnfoldedViewAt3(x, y, 0, true);
             if (unfold == null)
             {

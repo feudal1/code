@@ -143,11 +143,66 @@ namespace tools
             return false;
         }
 
+        static bool TryGetEdgeVertexEndpointsModel(Edge edge, out double[] p0, out double[] p1)
+        {
+            p0 = p1 = Array.Empty<double>();
+            try
+            {
+                var sv = (Vertex)edge.GetStartVertex();
+                var ev = (Vertex)edge.GetEndVertex();
+                if (sv == null || ev == null) return false;
+                var ps = (double[])sv.GetPoint();
+                var pe = (double[])ev.GetPoint();
+                if (ps == null || pe == null || ps.Length < 3 || pe.Length < 3) return false;
+                p0 = ps;
+                p1 = pe;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>圆棱弧长（米）与端点；参数跨度按弧度 × 半径。</summary>
+        static bool TryGetCircularEdgeSpanModel(Edge edge, out double[] p0, out double[] p1, out double arcLenM)
+        {
+            p0 = p1 = Array.Empty<double>();
+            arcLenM = 0;
+            try
+            {
+                var c = (Curve)edge.GetCurve();
+                if (c == null || !c.IsCircle())
+                    return false;
+                if (!TryGetEdgeVertexEndpointsModel(edge, out p0, out p1))
+                    return false;
+                var cp = (double[])c.CircleParams;
+                if (cp == null || cp.Length < 7)
+                    return false;
+                double r = Math.Abs(cp[6]);
+                c.GetEndParams(out var t0, out var t1, out _, out _);
+                arcLenM = r * Math.Abs(t1 - t0);
+                return arcLenM > 1e-9;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         static bool TryGetEdgeMidpointModel(Edge edge, out double[]? mid)
         {
             mid = null;
             try
             {
+                var c = (Curve)edge.GetCurve();
+                if (c != null && c.IsCircle())
+                {
+                    c.GetEndParams(out var t0, out var t1, out _, out _);
+                    double tMid = (t0 + t1) * 0.5;
+                    return TryCurveEvaluatePoint3D(c, tMid, out mid) && mid != null;
+                }
+
                 if (!TryGetEdgeLineEndpointsModel(edge, out var ps, out var pe, out _))
                     return false;
                 mid = new[]
@@ -173,14 +228,8 @@ namespace tools
                 if (c == null || !c.IsLine())
                     return false;
 
-                var sv = (Vertex)edge.GetStartVertex();
-                var ev = (Vertex)edge.GetEndVertex();
-                if (sv == null || ev == null) return false;
-                var ps = (double[])sv.GetPoint();
-                var pe = (double[])ev.GetPoint();
-                if (ps == null || pe == null || ps.Length < 3 || pe.Length < 3) return false;
-                p0 = ps;
-                p1 = pe;
+                if (!TryGetEdgeVertexEndpointsModel(edge, out p0, out p1))
+                    return false;
                 len = Distance3D(p0, p1);
                 return len > 1e-9;
             }
@@ -188,6 +237,14 @@ namespace tools
             {
                 return false;
             }
+        }
+
+        /// <summary>直线取弦长端点；圆棱取顶点端点 + 弧长（供投影跨度/长度过滤）。</summary>
+        static bool TryGetEdgeSpanEndpointsModel(Edge edge, out double[] p0, out double[] p1, out double lenM)
+        {
+            if (TryGetEdgeLineEndpointsModel(edge, out p0, out p1, out lenM))
+                return true;
+            return TryGetCircularEdgeSpanModel(edge, out p0, out p1, out lenM);
         }
         static bool TryMatchModelLineEdgeEndpoints(
             double[] edgeStart,
@@ -362,54 +419,33 @@ namespace tools
             out double normalY)
         {
             normalX = normalY = 0;
-
-            // 测量方向以两锚点连线为准（与尺寸方向一致），偏移才是其垂直方向。
-            // 旧逻辑误用 ⊥(A→B) 作法向，再取垂向后变成沿尺寸斜移。
             double lineVx = anchorBx - anchorAx;
             double lineVy = anchorBy - anchorAy;
             double lineLen = Math.Sqrt(lineVx * lineVx + lineVy * lineVy);
-            if (lineLen > 1e-12)
-            {
-                normalX = lineVx / lineLen;
-                normalY = lineVy / lineLen;
 
-                if (hint?.PreferPairNormalView == true &&
-                    hint.FaceA != null &&
-                    hint.FaceB != null &&
-                    TryComputeFacePairParallelMeasure(
-                        hint.FaceA, hint.FaceB, hint.NodeA?.Axis ?? hint.NodeB?.Axis, out var measure) &&
-                    measure.PairNormalView.Length >= 3)
-                {
-                    double pvx = measure.PairNormalView[0];
-                    double pvy = measure.PairNormalView[1];
-                    double inPlane = Math.Sqrt(pvx * pvx + pvy * pvy);
-                    // 仅校正反向；不以 PairNormalView 覆盖锚点方向（否则易斜）
-                    if (inPlane > LeaderMeasureNormalMinInPlane &&
-                        pvx * normalX + pvy * normalY < 0)
-                    {
-                        normalX = -normalX;
-                        normalY = -normalY;
-                    }
-                }
-
-                SnapSheetUnitDirToAxisIfNear(ref normalX, ref normalY);
-                return true;
-            }
-
+            // 法向 = 折弯面法向（图纸投影），不是棱/线方向。
+            // 放置偏移 = 垂直于该面法向（法向≈X → 沿 ±Y）。
             if (hint?.PreferPairNormalView == true &&
                 hint.FaceA != null &&
                 hint.FaceB != null &&
                 TryComputeFacePairParallelMeasure(
-                    hint.FaceA, hint.FaceB, hint.NodeA?.Axis ?? hint.NodeB?.Axis, out var measureFb) &&
-                measureFb.PairNormalView.Length >= 3)
+                    hint.FaceA, hint.FaceB, hint.NodeA?.Axis ?? hint.NodeB?.Axis, out var measure) &&
+                measure.PairNormalView.Length >= 3)
             {
-                double pvx = measureFb.PairNormalView[0];
-                double pvy = measureFb.PairNormalView[1];
+                double pvx = measure.PairNormalView[0];
+                double pvy = measure.PairNormalView[1];
                 double inPlane = Math.Sqrt(pvx * pvx + pvy * pvy);
                 if (inPlane > LeaderMeasureNormalMinInPlane)
                 {
                     normalX = pvx / inPlane;
                     normalY = pvy / inPlane;
+                    // 锚点连线仅用于校正符号（两平行面间距方向应与面法向同向）
+                    if (lineLen > 1e-12 && lineVx * normalX + lineVy * normalY < 0)
+                    {
+                        normalX = -normalX;
+                        normalY = -normalY;
+                    }
+
                     SnapSheetUnitDirToAxisIfNear(ref normalX, ref normalY);
                     return true;
                 }
@@ -426,9 +462,24 @@ namespace tools
                 {
                     normalX = fnx / inPlane;
                     normalY = fny / inPlane;
+                    if (lineLen > 1e-12 && lineVx * normalX + lineVy * normalY < 0)
+                    {
+                        normalX = -normalX;
+                        normalY = -normalY;
+                    }
+
                     SnapSheetUnitDirToAxisIfNear(ref normalX, ref normalY);
                     return true;
                 }
+            }
+
+            // 无面法向时：两锚点连线≈平行面间距方向（仍非法线棱方向）；切勿再用 ⊥(A→B)
+            if (lineLen > 1e-12)
+            {
+                normalX = lineVx / lineLen;
+                normalY = lineVy / lineLen;
+                SnapSheetUnitDirToAxisIfNear(ref normalX, ref normalY);
+                return true;
             }
 
             normalX = 0;
@@ -484,11 +535,11 @@ namespace tools
             double mx = (ax + bx) * 0.5;
             double my = (ay + by) * 0.5;
 
-            // 面法向（图纸）：优先两面 PairNormalView；否则用锚点连线方向（≈测量方向）
+            // 面法向（图纸）：折弯面 PairNormalView / 单面法向；锚点连线仅校正符号或回退
             if (!TryComputeLeaderMeasureNormal2D(ax, ay, bx, by, hint, out var faceNx, out var faceNy))
                 return false;
 
-            // 偏移 = 垂直于面法向；符号按包围框外偏（法向 X → 沿 Y；偏下则往下）
+            // 偏移 = 垂直于折弯面法向；符号按包围框外偏（法向 X → 沿 Y；偏下则往下）
             if (!TryComputeLeaderOffsetDirPerpToFaceNormal(
                     view, mx, my, faceNx, faceNy, out var dirX, out var dirY))
             {
@@ -1060,11 +1111,17 @@ namespace tools
             return candidates
                 .Select(e =>
                 {
+                    // 圆棱不做 ∥ 折弯轴剔除（IsEdgeParallelToBendAxis 对非直线已为 false）
                     if (e == null || IsEdgeParallelToBendAxis(e, bendAxis) ||
-                        !TryGetEdgeLineEndpointsModel(e, out _, out _, out _))
+                        !TryGetEdgeMidpointModel(e, out _))
                         return (e: (Edge)null, score: -1.0);
+                    var curve = (Curve)e.GetCurve();
+                    bool isArc = curve != null && curve.IsCircle();
                     bool edgeOn = IsEdgeEdgeOnInDrawingView(swApp, view, e);
                     double score = 0.0;
+                    // 直线优先于边弧（收集层通常已互斥；此处作兜底排序）
+                    if (!isArc)
+                        score += 1.0;
                     if (!edgeOn)
                         score += 0.05;
                     else

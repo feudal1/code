@@ -2709,26 +2709,32 @@ namespace tools
                 connection.Open();
                 PartDrawingDimensionDatabase.EnsureSchema(connection);
 
-                string sql = @"
-                    SELECT part_modification_time
-                    FROM part_drawing_dimensions
-                    WHERE part_path = @part_path";
-                
+                // 优先按装配体上下文匹配；无命中时回退到该零件任意最近记录
+                // （New_drw 曾清空 assemblyPath 导致历史行装配体字段为空/不一致）。
+                object? result = null;
                 if (!string.IsNullOrWhiteSpace(assemblyPath))
                 {
-                    sql += " AND assembly_path = @assembly_path";
+                    using var cmdAsm = new SQLiteCommand(@"
+                        SELECT part_modification_time
+                        FROM part_drawing_dimensions
+                        WHERE part_path = @part_path AND assembly_path = @assembly_path
+                        ORDER BY id DESC LIMIT 1", connection);
+                    cmdAsm.Parameters.AddWithValue("@part_path", normalizedPath);
+                    cmdAsm.Parameters.AddWithValue("@assembly_path", Path.GetFullPath(assemblyPath));
+                    result = cmdAsm.ExecuteScalar();
                 }
 
-                sql += " ORDER BY id DESC LIMIT 1";
-
-                using var cmd = new SQLiteCommand(sql, connection);
-                cmd.Parameters.AddWithValue("@part_path", normalizedPath);
-                if (!string.IsNullOrWhiteSpace(assemblyPath))
+                if (result == null || result == DBNull.Value)
                 {
-                    cmd.Parameters.AddWithValue("@assembly_path", Path.GetFullPath(assemblyPath));
+                    using var cmdAny = new SQLiteCommand(@"
+                        SELECT part_modification_time
+                        FROM part_drawing_dimensions
+                        WHERE part_path = @part_path
+                        ORDER BY id DESC LIMIT 1", connection);
+                    cmdAny.Parameters.AddWithValue("@part_path", normalizedPath);
+                    result = cmdAny.ExecuteScalar();
                 }
 
-                object? result = cmd.ExecuteScalar();
                 if (result == null || result == DBNull.Value)
                 {
                     return true; // 无记录，需要生成
@@ -2742,6 +2748,51 @@ namespace tools
                 Debug.WriteLine($"IsPartModifiedSinceLastNewDrw 检查失败: {ex.Message}");
                 return true; // 出错时保守处理，需要生成
             }
+        }
+
+        /// <summary>
+        /// 查找已存在的工程图：优先零件同目录（与 New_drw 实际落盘一致），其次装配体目录。
+        /// </summary>
+        public static string? FindExistingDrawingPath(string partPath, string? assemblyPath = null)
+        {
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                return null;
+            }
+
+            try
+            {
+                string? partDrw = Path.ChangeExtension(Path.GetFullPath(partPath), ".slddrw");
+                if (!string.IsNullOrWhiteSpace(partDrw) && File.Exists(partDrw))
+                {
+                    return partDrw;
+                }
+
+                string? ctxDrw = ResolveDrawingPathWithContext(partPath, assemblyPath);
+                if (!string.IsNullOrWhiteSpace(ctxDrw) && File.Exists(ctxDrw))
+                {
+                    return Path.GetFullPath(ctxDrw);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"FindExistingDrawingPath: {ex.Message}");
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 批量 newdrw：零件未改且已有工程图时可整件跳过。
+        /// </summary>
+        public static bool ShouldSkipUnmodifiedNewDrw(string partPath, string? assemblyPath = null)
+        {
+            if (IsPartModifiedSinceLastNewDrw(partPath, assemblyPath))
+            {
+                return false;
+            }
+
+            return !string.IsNullOrWhiteSpace(FindExistingDrawingPath(partPath, assemblyPath));
         }
 
         /// <summary>
@@ -2769,7 +2820,7 @@ namespace tools
                 }
             }
 
-            var candidates = new List<(long Id, string ModTime)>();
+            var candidates = new List<(long Id, string ModTime, bool AsmMatch)>();
             foreach (JToken token in rows)
             {
                 if (token is not JObject o)
@@ -2783,28 +2834,28 @@ namespace tools
                     continue;
                 }
 
-                if (!string.IsNullOrWhiteSpace(normalizedAssemblyPath))
-                {
-                    string? rowAssembly = o["assembly_path"]?.Value<string>();
-                    if (!string.Equals(rowAssembly, normalizedAssemblyPath, StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-                }
-
                 string? mod = o["part_modification_time"]?.Value<string>();
                 if (string.IsNullOrWhiteSpace(mod))
                 {
                     continue;
                 }
 
-                candidates.Add((o["id"]?.Value<long>() ?? 0, mod));
+                string? rowAssembly = o["assembly_path"]?.Value<string>();
+                bool asmMatch = string.IsNullOrWhiteSpace(normalizedAssemblyPath)
+                    || string.Equals(rowAssembly, normalizedAssemblyPath, StringComparison.OrdinalIgnoreCase);
+                candidates.Add((o["id"]?.Value<long>() ?? 0, mod, asmMatch));
             }
 
+            // 优先装配体匹配行；无命中则回退任意最近行
             string? lastModTime = candidates
+                .Where(c => c.AsmMatch)
                 .OrderByDescending(c => c.Id)
                 .Select(c => c.ModTime)
-                .FirstOrDefault();
+                .FirstOrDefault()
+                ?? candidates
+                    .OrderByDescending(c => c.Id)
+                    .Select(c => c.ModTime)
+                    .FirstOrDefault();
             if (string.IsNullOrEmpty(lastModTime))
             {
                 return true;

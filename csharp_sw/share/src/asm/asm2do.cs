@@ -40,7 +40,9 @@ namespace tools
             bool sheetMetalExpandExportOnly = false,
             bool skipPartsWithExistingDrawing = false,
             Action<int, int, string>? progressCallback = null,
-            string? progressStagePrefix = null)
+            string? progressStagePrefix = null,
+            // 在 OpenDoc 之前跳过（如未修改且已有工程图），避免无意义开关文档。
+            Func<string, string, bool>? shouldSkipBeforeOpen = null)
         {
             try
             {
@@ -310,6 +312,41 @@ namespace tools
                     {
                         RefreshPlanProgressStore.SetCurrentPartIndex(processedCount, partName);
                         RefreshPlanProgressStore.SetDynamicStageRunning(stageKey, "打开零件");
+                    }
+
+                    if (shouldSkipBeforeOpen != null)
+                    {
+                        bool skipOpen = false;
+                        try
+                        {
+                            skipOpen = shouldSkipBeforeOpen(partPath, partName);
+                        }
+                        catch (Exception skipEx)
+                        {
+                            Debug.WriteLine($"asm2do shouldSkipBeforeOpen: {skipEx.Message}");
+                        }
+
+                        if (skipOpen)
+                        {
+                            if (reportPlan)
+                            {
+                                RefreshPlanProgressStore.AppendDynamicStageDetail(
+                                    stageKey,
+                                    "SkipUnmodified",
+                                    "OpenDoc 前跳过",
+                                    0);
+                                RefreshPlanProgressStore.SetDynamicStageDone(stageKey, "跳过（未打开）");
+                            }
+
+                            if (!docnameCount.ContainsKey(partPath))
+                            {
+                                docnameCount[partPath] = 0;
+                            }
+
+                            docnameCount[partPath]++;
+                            Console.WriteLine($"[{processedCount}/{totalCount}] {partName}: OpenDoc 前跳过");
+                            continue;
+                        }
                     }
 
                     var partSw = Stopwatch.StartNew();

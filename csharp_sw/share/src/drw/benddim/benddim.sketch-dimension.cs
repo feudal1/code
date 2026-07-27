@@ -1334,6 +1334,8 @@ namespace tools
                     AddFromFace(f);
             }
 
+            // 直线/边弧互斥只在 GetEdgesForDimension 单面内做；聚合后勿再 Prefer，
+            // 否则共面跨距补进来的大面直线会把小面仅有的边弧整批丢掉（如 151.8）。
             PruneEdgesOnInnerArcFirstLevelFaces(node, hostOuterFirst, list);
             return list;
         }
@@ -1377,6 +1379,7 @@ namespace tools
 
             if (spanAugmentFaces == null)
                 return;
+
             foreach (var f in spanAugmentFaces)
             {
                 if (f == null || ReferenceEquals(f, hostFace))
@@ -2411,16 +2414,11 @@ namespace tools
             BendDimLogVerbose(
                 $"  [平行面⊥棱中点] A({pa[0] * 1000:F1},{pa[1] * 1000:F1},{pa[2] * 1000:F1}) → B({pb[0] * 1000:F1},{pb[1] * 1000:F1},{pb[2] * 1000:F1}) · 沿测量方向{anchorSep * 1000:F2}mm · 期望{expectedDistM * 1000:F2}mm");
 
-            // 一级—二级：不用草图双点（易沿面法向偏）；走 SelectByRay / 邻棱 / 线—线
-            bool nodeInternalStep = logTag.StartsWith("一级—二级", StringComparison.Ordinal);
+            // 一级—二级 / 节点间：禁止草图点（仅折弯圆弧中点路径可画点）
             bool interNodePair = BendDimLogTagForbidsInterNodeSketchPoints(logTag);
-            // 约 90° 节点间（含边—边回退）：不建草图点/双点，走线—线 / SelectByRay / 边—边
-            bool preferSketch = bendAxis != null && IsStepBandDistanceM(expectedDistM) &&
-                                !tryEdgeMidpointsFirst && !nodeInternalStep && !interNodePair;
             if (expectedDistM > 1e-6 &&
                 !AreModelPointsPlausibleForHiddenFallback(
-                    pa, pb, expectedDistM, out _, swApp, view, faceA, faceB, bendAxis, interNodePair) &&
-                !preferSketch)
+                    pa, pb, expectedDistM, out _, swApp, view, faceA, faceB, bendAxis, interNodePair))
             {
                 failReason = $"拾取点距{anchorSep * 1000:F1}mm与期望面距{expectedDistM * 1000:F1}mm不符";
                 return false;
@@ -2432,17 +2430,6 @@ namespace tools
                     skipGlobalMeasureDedup, logTag + "·邻棱", bendAxis))
             {
                 Console.WriteLine($"  [{logTag}] 已用拾取点邻棱中点边—边（面距≈{expectedDistM * 1000:F1}mm）");
-                return true;
-            }
-
-            string? skFail = null;
-            if (preferSketch &&
-                TryCreateTwoSketchPointsThenPointToPointDimension(
-                    swApp, swModel, view, pa, pb, ref textStaggerM, out skFail,
-                    finalizeExpectedDistM: expectedDistM, logTag: logTag + "·草图双点",
-                    registerUniqueMeasure: !skipGlobalMeasureDedup))
-            {
-                Console.WriteLine($"  [{logTag}] 已用草图双点（面距≈{expectedDistM * 1000:F1}mm）");
                 return true;
             }
 
@@ -2459,33 +2446,11 @@ namespace tools
             try
             {
                 if (!TrySelectModelPointOnFaceByRay(swModel, swApp, view, pa, faceA, false, out failReason))
-                {
-                    if (preferSketch &&
-                        TryCreateTwoSketchPointsThenPointToPointDimension(
-                            swApp, swModel, view, pa, pb, ref textStaggerM, out skFail,
-                            finalizeExpectedDistM: expectedDistM, logTag: logTag + "·面点SelectByRay失败后草图双点",
-                            registerUniqueMeasure: !skipGlobalMeasureDedup))
-                    {
-                        Console.WriteLine($"  [{logTag}] 面点SelectByRay失败，已用草图双点");
-                        return true;
-                    }
-
                     return false;
-                }
 
                 if (!TrySelectModelPointOnFaceByRay(swModel, swApp, view, pb, faceB, true, out failReason))
                 {
                     swModel.ClearSelection2(true);
-                    if (preferSketch &&
-                        TryCreateTwoSketchPointsThenPointToPointDimension(
-                            swApp, swModel, view, pa, pb, ref textStaggerM, out skFail,
-                            finalizeExpectedDistM: expectedDistM, logTag: logTag + "·面点SelectByRay失败后草图双点",
-                            registerUniqueMeasure: !skipGlobalMeasureDedup))
-                    {
-                        Console.WriteLine($"  [{logTag}] 面点SelectByRay失败，已用草图双点");
-                        return true;
-                    }
-
                     return false;
                 }
 
@@ -2510,16 +2475,6 @@ namespace tools
                             out failReason, skipGlobalMeasureDedup, logTag + "·面点失败回退邻棱", bendAxis))
                     {
                         Console.WriteLine($"  [{logTag}] 面点测量异常，已回退拾取点邻棱边—边");
-                        return true;
-                    }
-
-                    if (preferSketch &&
-                        TryCreateTwoSketchPointsThenPointToPointDimension(
-                            swApp, swModel, view, pa, pb, ref textStaggerM, out skFail,
-                            finalizeExpectedDistM: expectedDistM, logTag: logTag + "·面点失败后草图双点",
-                            registerUniqueMeasure: !skipGlobalMeasureDedup))
-                    {
-                        Console.WriteLine($"  [{logTag}] 面点Finalize失败后已用草图双点");
                         return true;
                     }
 

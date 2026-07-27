@@ -110,6 +110,8 @@ namespace SolidWorksAddinStudy.Services
                     return false;
                 }
 
+                _lastIndex = 0;
+                _totalParts = 0;
                 _current = new RefreshPlanProgress
                 {
                     AssemblyPath = assemblyPath ?? string.Empty,

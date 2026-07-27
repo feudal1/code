@@ -682,7 +682,7 @@ namespace SolidWorksAddinStudy.Services
         }
 
         /// <summary>
-        /// newdrw 质检未通过时：写入/清空匹配行的 CheckError（出图状态页红色展示）。
+        /// newdrw 质检未通过时：写入/清空匹配行的 CheckError（出图状态页：一般错误红底，「板厚对不上」蓝底）。
         /// </summary>
         public static bool TryApplyCheckError(
             string partFullPath,

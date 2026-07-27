@@ -11,7 +11,7 @@ namespace SolidWorksAddinStudy
 {
     public partial class AddinStudy
     {
-        [SolidWorksAddinStudy.Command(2029, "板厚线圆角r3", "零件中长度等于板厚的直线边倒圆角 r3（特征）", "fillet_thickness_lines_r3", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+        [SolidWorksAddinStudy.Command(2029, "板厚线圆角r3", "零件中长度等于板厚的直线边倒圆角 r3（特征）", "fillet_thickness_lines_r3", (int)swDocumentTypes_e.swDocPART, ShowOutputWindow = false, Source = CommandSource.ContextMenu, ShowOnBlankSelection = true)]
         private void FilletThicknessLinesR3()
         {
             try

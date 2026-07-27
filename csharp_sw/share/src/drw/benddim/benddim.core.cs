@@ -165,7 +165,7 @@ namespace tools
         const double BendDimMeasureMaxDeviationLargeFloorM = 0.004;
         const double BendDimMeasureMaxDeviationSmallFloorM = 0.0005;
         const double BendDimVisibleEdgeFilterExpectedThresholdM = 0.025;
-        /// <summary>线—线 / 轮廓锚：短于此的外环直棱直接忽略（倒角/孔边碎棱）。</summary>
+        /// <summary>线—线 / 轮廓锚：短于此的外环直棱直接忽略（倒角/孔边碎棱；≈板厚棱除外）。</summary>
         const double BendDimPairingMinEdgeLenM = 0.008;
         /// <summary>大跨距可见棱对：单棱短于此则不宜作轮廓锚（与配对下限一致）。</summary>
         const double BendDimVisibleEdgeMinLenForLargePairM = BendDimPairingMinEdgeLenM;
@@ -180,13 +180,13 @@ namespace tools
         /// <summary>内弧—外三级实测相对 BREP 台阶距上限倍率（49.5→100.2 ≈ 2.02）。</summary>
         const double InnerArcOuterTertiaryStepRatioMax = 2.25;
         const double CrossBendStepMinDistMDefault = 0.001;
-        /// <summary>面积小于此值的面不纳入一级/二级面（忽略几何碎面/倒角面/小台阶）。</summary>
-        const double BendDimMinFaceAreaMm2 = 200.0;
+        /// <summary>面积小于此值的面不纳入一级/二级面（忽略几何碎面/倒角面；小台阶二级可低至 ~100 mm²）。</summary>
+        const double BendDimMinFaceAreaMm2 = 20.0;
         /// <summary>线—线配对：线距差落在同一档（默认 1 mm）视为同样近，并列时取更长棱。</summary>
         const double BendDimLinePairSameNearTolM = 0.001;
         const int BendDimMaxPairingEdgesPerOrientationInterNode = 6;
         const int BendDimMaxPairingEdgesPerOrientationNodeInternal = 10;
-        const double CrossArcTypicalStepSecondaryAreaLoMm2 = 200;
+        const double CrossArcTypicalStepSecondaryAreaLoMm2 = 20;
 
         const double CrossArcTypicalStepSecondaryAreaHiMm2 = 6000;
         /// <summary>外二级末端封盖小面（相对面积阈值，非零件尺寸）。</summary>
@@ -262,7 +262,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 尺寸文字放置提示。偏移：两锚点中点 + 垂直于测量方向（近轴吸附 H/V）；符号按包围框外偏。
+        /// 尺寸文字放置提示。偏移：两锚点中点 + 垂直于折弯面法向（近轴吸附 H/V）；符号按包围框外偏。
         /// </summary>
         sealed class BendDimLeaderHint
         {

@@ -557,6 +557,20 @@ static bool FeatureDefinesOneBendData(Feature feat)
         static bool IsPlateThicknessScaleDistanceM(double dM) =>
             dM >= _crossBendTargetThicknessM * 0.45 && dM <= _crossBendTargetThicknessM * 2.5;
 
+        /// <summary>棱长≈当前钣金板厚（短于 8mm 下限的例外，保留台阶短棱）。</summary>
+        static bool IsApproxPlateThicknessLengthM(double lenM)
+        {
+            double t = _crossBendTargetThicknessM;
+            if (t <= 1e-9 || lenM <= 1e-9)
+                return false;
+            double slack = Math.Max(0.0002, t * 0.15);
+            return Math.Abs(lenM - t) <= slack;
+        }
+
+        /// <summary>配对/轮廓候选棱长：≥8mm，或≈板厚。</summary>
+        static bool IsBendDimEdgeLenKeptForPairing(double lenM) =>
+            lenM >= BendDimPairingMinEdgeLenM || IsApproxPlateThicknessLengthM(lenM);
+
         /// <summary>内弧—二级斜棱开口：法向距须明显大于板厚/贴弧距离，且二级面不与内圆柱面相交。</summary>
         static bool IsViableInnerArcToSecondarySlantOpening(BendNode node, Face secFace, double arcPlaneDistM)
         {
