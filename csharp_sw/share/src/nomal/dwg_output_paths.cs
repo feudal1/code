@@ -254,18 +254,10 @@ namespace tools
                 }
             }
 
+            // 已指定装配体输出根时，只认装配体侧 DWG，不再回退到零件目录下的「钣金\工程图」。
             if (!string.IsNullOrWhiteSpace(outputRootModelDirectoryOverride))
             {
-                string alt = GetDrawingDwgFilePath(
-                    drawingFullPath,
-                    referencedDocument,
-                    null,
-                    sheetNameSuffix);
-                if (!string.IsNullOrEmpty(alt) && File.Exists(alt))
-                {
-                    dwgPath = alt;
-                    return true;
-                }
+                return false;
             }
 
             string? dir = Path.GetDirectoryName(drawingFullPath);
@@ -314,8 +306,9 @@ namespace tools
         }
 
         /// <summary>
-        /// 与 <see cref="drw2dwg"/> 导出位置一致：模型同目录、同主文件名的 <c>.slddrw</c> 所对应的 DWG 是否已存在（含旧版「工程图\板厚」子目录）。
-        /// BOM 表原先用装配体下单一「{文件夹}钣金」目录递归扫 DWG，与零件子目录下的实际输出路径不一致时会导致已有 DWG 仍显示未出图。
+        /// 与 <see cref="drw2dwg"/> 导出位置一致：模型主文件名对应的工程图 DWG 是否已存在。
+        /// 传入主装配体目录时只匹配装配体侧「钣金\工程图|CNC|焊接」等；未传入时才匹配零件旁旧路径。
+        /// 不要求同目录 <c>.slddrw</c> 仍存在（DWG 列与 SLDDRW 列独立）。
         /// </summary>
         /// <param name="dwgOutputRootModelDirectoryOverride">与导出一致时传入主装配体目录，否则仅匹配零件旁旧路径。</param>
         public static bool ExportedDrawingDwgExists(string modelFullPath, ModelDoc2 modelDoc, string? dwgOutputRootModelDirectoryOverride = null)
@@ -332,11 +325,8 @@ namespace tools
                 return false;
             }
 
+            // 仅用路径推算 DWG 文件名；不要求 .slddrw 仍在磁盘上
             string primaryDrw = Path.Combine(dir, modelBase + ".slddrw");
-            if (!File.Exists(primaryDrw))
-            {
-                return false;
-            }
 
             if (TryResolveExistingDrawingDwgPath(primaryDrw, modelDoc, out string dwgPath, dwgOutputRootModelDirectoryOverride)
                 && !string.IsNullOrEmpty(dwgPath)
@@ -362,20 +352,73 @@ namespace tools
             }
 
             string folder = ResolveDrawingDwgOutputDirectory(dir, referencedDocument, outputRootModelDirectoryOverride);
-            if (Directory.Exists(folder) && Directory.GetFiles(folder, baseName + "_*.dwg").Length > 0)
+            return Directory.Exists(folder) && Directory.GetFiles(folder, baseName + "_*.dwg").Length > 0;
+        }
+
+        /// <summary>
+        /// 不打开模型：仅在装配体侧「钣金\工程图|CNC|焊接」与「机加」下按零件主文件名查 DWG（零件出图状态 DWG 列权威扫描）。
+        /// </summary>
+        public static bool AssemblySideDrawingDwgExists(string modelFullPath, string assemblyDirectory)
+        {
+            if (string.IsNullOrWhiteSpace(modelFullPath) || string.IsNullOrWhiteSpace(assemblyDirectory))
             {
-                return true;
+                return false;
             }
 
-            if (!string.IsNullOrWhiteSpace(outputRootModelDirectoryOverride))
+            string baseName = SanitizeDwgOutputFileName(Path.GetFileNameWithoutExtension(modelFullPath));
+            if (string.IsNullOrEmpty(baseName))
             {
-                string altFolder = ResolveDrawingDwgOutputDirectory(dir, referencedDocument, null);
-                if (!string.Equals(folder, altFolder, StringComparison.OrdinalIgnoreCase)
-                    && Directory.Exists(altFolder)
-                    && Directory.GetFiles(altFolder, baseName + "_*.dwg").Length > 0)
+                return false;
+            }
+
+            string asmDir = assemblyDirectory.Trim();
+            var settings = Get();
+            string asmRoot = ResolveOutputRoot(asmDir);
+            return DwgExistsInFolderTree(Path.Combine(asmRoot, settings.EngineeringFolder ?? "工程图"), baseName)
+                || DwgExistsInFolderTree(Path.Combine(asmRoot, settings.CncFolder ?? "CNC"), baseName)
+                || DwgExistsInFolderTree(
+                    Path.Combine(
+                        asmRoot,
+                        string.IsNullOrWhiteSpace(settings.WeldingProcessFolder) ? "焊接" : settings.WeldingProcessFolder.Trim()),
+                    baseName)
+                || DwgExistsInFolderTree(Path.Combine(asmDir, "机加"), baseName);
+        }
+
+        private static bool DwgExistsInFolderTree(string folder, string baseName)
+        {
+            if (string.IsNullOrEmpty(folder) || string.IsNullOrEmpty(baseName) || !Directory.Exists(folder))
+            {
+                return false;
+            }
+
+            try
+            {
+                if (File.Exists(Path.Combine(folder, baseName + ".dwg")))
                 {
                     return true;
                 }
+
+                if (Directory.GetFiles(folder, baseName + "_*.dwg").Length > 0)
+                {
+                    return true;
+                }
+
+                foreach (string sub in Directory.GetDirectories(folder))
+                {
+                    if (File.Exists(Path.Combine(sub, baseName + ".dwg")))
+                    {
+                        return true;
+                    }
+
+                    if (Directory.GetFiles(sub, baseName + "_*.dwg").Length > 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"DwgExistsInFolderTree({folder}): {ex.Message}");
             }
 
             return false;

@@ -12,6 +12,8 @@ namespace SolidWorksAddinStudy.Services
 
         private static volatile bool _cancelRequested;
         private static volatile bool _cancelListenActive;
+        /// <summary>HTTP force 取消可早于 Arm；Arm 时吸收一次，避免被清掉。</summary>
+        private static volatile bool _stickyForceCancel;
 
         public static bool IsCancelRequested
         {
@@ -27,13 +29,23 @@ namespace SolidWorksAddinStudy.Services
         public static void Reset()
         {
             _cancelRequested = false;
+            _stickyForceCancel = false;
         }
 
         /// <summary>命令入口调用：允许 Esc / cancel_current_command 协作式中断。</summary>
         public static void ArmCancelListening()
         {
             _cancelListenActive = true;
-            _cancelRequested = false;
+            // 保留 force 取消：UI 可能在命令 Arm 之前已发 cancel_current_command
+            if (_stickyForceCancel)
+            {
+                _cancelRequested = true;
+                _stickyForceCancel = false;
+            }
+            else
+            {
+                _cancelRequested = false;
+            }
             ResetEscapeKeyLatch();
         }
 
@@ -42,11 +54,17 @@ namespace SolidWorksAddinStudy.Services
         {
             _cancelListenActive = false;
             _cancelRequested = false;
+            _stickyForceCancel = false;
             ResetEscapeKeyLatch();
         }
 
         public static void RequestCancel(SldWorks? swApp, bool force = false)
         {
+            if (force)
+            {
+                _stickyForceCancel = true;
+            }
+
             if (_cancelRequested)
             {
                 return;

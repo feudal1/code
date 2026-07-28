@@ -2923,7 +2923,12 @@ using SolidWorksAddinStudy.Services;
 
         if (!asm2bom.HasBomPartListForAssembly(swModel))
         {
-            int bomResult = asm2bom.run(swApp, swModel, "零件", false).GetAwaiter().GetResult();
+            int bomResult = asm2bom.run(
+                swApp,
+                swModel,
+                "零件",
+                false,
+                shouldCancel: CommandCancelManager.ThrowIfCancellationRequested).GetAwaiter().GetResult();
             if (bomResult != 0)
             {
                 outcome.Message = "无法生成当前装配体的零件 BOM 缓存，终止批量转 DWG";
@@ -2944,7 +2949,12 @@ using SolidWorksAddinStudy.Services;
             && bomParts.TrueForAll(p => p == null || string.IsNullOrWhiteSpace(p.Category)))
         {
             Console.WriteLine("BOM 缓存缺少「类别」，正在重新 asm2bom 以筛选钣金工程图…");
-            int bomRefresh = asm2bom.run(swApp, swModel, "零件", false).GetAwaiter().GetResult();
+            int bomRefresh = asm2bom.run(
+                swApp,
+                swModel,
+                "零件",
+                false,
+                shouldCancel: CommandCancelManager.ThrowIfCancellationRequested).GetAwaiter().GetResult();
             if (bomRefresh == 0)
             {
                 bomParts = asm2bom.GetLastBomParts();
@@ -3059,6 +3069,8 @@ using SolidWorksAddinStudy.Services;
                     RefreshPlanProgressStore.SetDynamicStageRunning(stageKey, "打开工程图");
                 }
 
+                CommandCancelManager.ThrowIfCancellationRequested();
+
                 if (!File.Exists(drwPath))
                 {
                     missingDrwCount++;
@@ -3072,6 +3084,8 @@ using SolidWorksAddinStudy.Services;
                     continue;
                 }
 
+                CommandCancelManager.ThrowIfCancellationRequested();
+
                 var partSw = Stopwatch.StartNew();
                 int openErrors = 0;
                 int openWarnings = 0;
@@ -3084,6 +3098,7 @@ using SolidWorksAddinStudy.Services;
                     ref openErrors,
                     ref openWarnings) as ModelDoc2;
                 openSw.Stop();
+                CommandCancelManager.ThrowIfCancellationRequested();
                 if (reportPlanProgress)
                 {
                     RefreshPlanProgressStore.AppendDynamicStageDetail(
@@ -3357,6 +3372,8 @@ using SolidWorksAddinStudy.Services;
             {
                 RefreshPlanProgressStore.Finish(false, "导出全部钣金工程图异常结束");
             }
+
+            EndCancelableCommand();
         }
     }
 

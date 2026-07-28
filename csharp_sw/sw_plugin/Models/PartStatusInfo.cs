@@ -23,7 +23,8 @@ namespace SolidWorksAddinStudy
         public string Dimension { get; set; }
         
         /// <summary>
-        /// 工程图出图状态（界面与 JSON 列名「工程图」；取值同原「是否出图」：已出图/未出图）。
+        /// DWG 出图状态（界面列名「DWG」；JSON 字段仍为 engineeringDrawing / IsDrawn；取值：已出图/未出图）。
+        /// 刷新时按装配体文件夹下 DWG 扫描，不认零件目录下的 DWG。
         /// </summary>
         public string IsDrawn { get; set; }
 

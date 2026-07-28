@@ -107,7 +107,18 @@ namespace SolidWorksAddinStudy.Services
             {
                 if (_current != null && !_current.Finished)
                 {
-                    return false;
+                    // 进度超过 2 分钟无更新视为僵死（例如中止后未 Finish），允许新任务接管
+                    long staleMs = NowMs() - _current.UpdatedAt;
+                    if (staleMs < 120_000)
+                    {
+                        return false;
+                    }
+
+                    _current.Finished = true;
+                    _current.Success = false;
+                    _current.Message = "上次进度超时，已被新任务接管";
+                    _current.UpdatedAt = NowMs();
+                    SaveLocked();
                 }
 
                 _lastIndex = 0;
@@ -346,6 +357,41 @@ namespace SolidWorksAddinStudy.Services
                 stage.Message = message ?? string.Empty;
                 _current!.UpdatedAt = NowMs();
                 SaveLocked();
+            }
+        }
+
+        /// <summary>
+        /// 标记进行中的刷新计划为已中止（供 cancel_current_command 立即解锁前端弹窗）。
+        /// 命令仍应协作式抛出 <see cref="OperationCanceledException"/>；重复 Finish 无害。
+        /// </summary>
+        public static bool TryFinishAsCancelled(string message = "命令已中止")
+        {
+            lock (_lock)
+            {
+                if (_current == null || _current.Finished)
+                {
+                    return false;
+                }
+
+                _current.Finished = true;
+                _current.Success = false;
+                _current.Message = string.IsNullOrWhiteSpace(message) ? "命令已中止" : message;
+                _current.UpdatedAt = NowMs();
+                if (_current.Stages != null)
+                {
+                    foreach (RefreshPlanStage stage in _current.Stages)
+                    {
+                        if (stage != null && stage.Status == "running")
+                        {
+                            stage.Status = "error";
+                            stage.Message = _current.Message;
+                            stage.FinishedAt = NowMs();
+                        }
+                    }
+                }
+
+                SaveLocked();
+                return true;
             }
         }
 

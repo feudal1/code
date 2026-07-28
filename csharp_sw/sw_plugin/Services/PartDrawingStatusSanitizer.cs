@@ -9,13 +9,13 @@ using tools;
 namespace SolidWorksAddinStudy.Services
 {
     /// <summary>
-    /// 在刷新合并后按磁盘事实收紧「已出图」，避免删了工程图仍显示已出图。
+    /// 在刷新合并后按磁盘事实收紧「已出图」，避免删了装配体侧 DWG 仍显示已出图。
     /// </summary>
     public static class PartDrawingStatusSanitizer
     {
         /// <summary>
-        /// 与零件同目录、同主文件名的 <c>.slddrw</c> 不存在时，将「已出图」降为「未出图」；
-        /// 若已提供主装配体目录且 SW 中已打开该零件，则再按 <see cref="DwgOutputPaths.ExportedDrawingDwgExists"/> 判断装配体侧 DWG，避免工程图转 DWG 落在装配体目录时被误降。
+        /// DWG 列：仅认装配体文件夹下的工程图 DWG；装配体侧不存在时将「已出图」降为「未出图」。
+        /// 不因零件旁仍有 <c>.slddrw</c> 或零件目录下的 DWG 而保留「已出图」。
         /// </summary>
         public static void ClampDrawnWhenSiblingEngineeringDrawingMissing(
             List<PartStatusInfo> parts,
@@ -26,6 +26,10 @@ namespace SolidWorksAddinStudy.Services
             {
                 return;
             }
+
+            string? asmDir = string.IsNullOrWhiteSpace(assemblyDirectoryForDrawingDwg)
+                ? null
+                : assemblyDirectoryForDrawingDwg.Trim();
 
             foreach (PartStatusInfo p in parts)
             {
@@ -47,37 +51,33 @@ namespace SolidWorksAddinStudy.Services
 
                 try
                 {
-                    string? dir = Path.GetDirectoryName(partPath);
-                    string baseName = Path.GetFileNameWithoutExtension(partPath);
-                    if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(baseName))
+                    if (!string.IsNullOrEmpty(asmDir)
+                        && DwgOutputPaths.AssemblySideDrawingDwgExists(partPath, asmDir))
                     {
                         continue;
                     }
 
-                    string drwPath = Path.Combine(dir, baseName + ".slddrw");
-                    if (File.Exists(drwPath))
-                    {
-                        continue;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(assemblyDirectoryForDrawingDwg) && swApp != null)
+                    if (!string.IsNullOrEmpty(asmDir) && swApp != null)
                     {
                         ModelDoc2? opened = TryGetAlreadyOpenModelByPath(swApp, partPath);
                         if (opened != null
-                            && DwgOutputPaths.ExportedDrawingDwgExists(
-                                partPath,
-                                opened,
-                                assemblyDirectoryForDrawingDwg.Trim()))
+                            && DwgOutputPaths.ExportedDrawingDwgExists(partPath, opened, asmDir))
                         {
                             continue;
                         }
                     }
 
+                    // 无装配体目录时无法按装配体侧校验，不擅自降级
+                    if (string.IsNullOrEmpty(asmDir))
+                    {
+                        continue;
+                    }
+
                     p.IsDrawn = "未出图";
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // 路径非法时跳过
+                    Debug.WriteLine($"PartDrawingStatusSanitizer clamp({p.PartName}): {ex.Message}");
                 }
             }
         }

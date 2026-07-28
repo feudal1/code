@@ -5565,7 +5565,12 @@ namespace SolidWorksAddinStudy
             }
 
             CommandCancelManager.RequestCancel(app, force: true);
-            return BridgeResponse.Ok("已请求中止当前任务");
+            // 立即结束进度 JSON，避免前端卡在「正在取消 / 正在等待本次刷新进度」；命令侧仍会协作式中止。
+            bool finishedPlan = RefreshPlanProgressStore.TryFinishAsCancelled("命令已中止");
+            string msg = finishedPlan
+                ? "已请求中止当前任务，并结束进度窗口"
+                : "已请求中止当前任务";
+            return BridgeResponse.Ok(msg);
         }
 
         /// <summary>
