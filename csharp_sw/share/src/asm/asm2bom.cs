@@ -7133,8 +7133,9 @@ namespace tools
             }
             if (!isPainted && isAsm)
             {
-                // 名字兜底：装配体名含「装配中间杆」/「前后支撑」按喷漆件；不写回向量库，不覆盖人工标注。
-                isPainted = IsDefaultPaintedAssemblyByNameRule(partPath);
+                // 名字兜底：装配中间杆/前后支撑；名称带「焊接」的装配体整件一行（不写回向量库）。
+                isPainted = IsDefaultPaintedAssemblyByNameRule(partPath)
+                    || IsWeldmentAssemblyBomUnit(component, partPath);
             }
 
             if (isPainted)
@@ -7789,8 +7790,10 @@ namespace tools
                         continue;
                     }
 
+                    // 已标注喷漆 / 名字兜底喷漆 / 名称带「焊接」：整件一行并跳过子项。
                     bool isPaintedAsm = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet)
-                        || IsDefaultPaintedAssemblyByNameRule(partPath);
+                        || IsDefaultPaintedAssemblyByNameRule(partPath)
+                        || IsWeldmentAssemblyBomUnit(component, partPath);
                     if (!isPaintedAsm)
                     {
                         // 非喷漆中间装配体：不导出，但套数参与子件连乘。
