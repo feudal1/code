@@ -4781,7 +4781,7 @@ namespace tools
                             : null);
                     if (!taskPaneCollectionMode && embedThumbnailsInExcel)
                     {
-                        Console.WriteLine("=== BOM：缺失缩略图用 JPG 缩略图补库，再从库嵌入 Excel ===");
+                        Console.WriteLine("=== BOM：缺失缩略图优先 Shell thumbcache（GetJPGThumbnail），失败再 SaveBMP；再从库嵌入 Excel ===");
                     }
                     Console.WriteLine(embedThumbnailsInExcel
                         ? "=== BOM：开始写入 Excel（第一列零件名、第二列缩略图：优先库 BLOB，其次 data 目录 PNG；无图则留空）==="
@@ -5211,16 +5211,23 @@ namespace tools
             return section.SectionTitle;
         }
 
+        /// <summary>零件 BOM（1063）表列：序号、零件号、缩略图、数量、规格尺寸、类别（不含尺寸/喷漆颜色/喷漆状态）。</summary>
+        private const int PaintUnitPartBomColSeq = 0;
+        private const int PaintUnitPartBomColPartName = 1;
+        private const int PaintUnitPartBomColThumb = 2;
+        private const int PaintUnitPartBomColQty = 3;
+        private const int PaintUnitPartBomColSpecDim = 4;
+        private const int PaintUnitPartBomColCategory = 5;
+        private const int PaintUnitPartBomLastCol = PaintUnitPartBomColCategory;
+
         private static void ApplyPaintUnitPartBomSheetColumnWidths(INpoiSheet sheet)
         {
-            sheet.SetColumnWidth(BomExcelPartNameColumnIndex, 42 * 256);
-            sheet.SetColumnWidth(BomExcelThumbnailColumnIndex, 16 * 256);
-            sheet.SetColumnWidth(2, 10 * 256);
-            sheet.SetColumnWidth(3, 18 * 256);
-            sheet.SetColumnWidth(4, 18 * 256);
-            sheet.SetColumnWidth(5, 12 * 256);
-            sheet.SetColumnWidth(6, 10 * 256);
-            sheet.SetColumnWidth(7, 16 * 256);
+            sheet.SetColumnWidth(PaintUnitPartBomColSeq, 5 * 256);
+            sheet.SetColumnWidth(PaintUnitPartBomColPartName, 20 * 256);
+            sheet.SetColumnWidth(PaintUnitPartBomColThumb, 16 * 256);
+            sheet.SetColumnWidth(PaintUnitPartBomColQty, 10 * 256);
+            sheet.SetColumnWidth(PaintUnitPartBomColSpecDim, 18 * 256);
+            sheet.SetColumnWidth(PaintUnitPartBomColCategory, 10 * 256);
         }
 
         private static string BuildExcelInternalSheetHyperlinkAddress(string sheetName) =>
@@ -5389,12 +5396,18 @@ namespace tools
                 hc.CellStyle = titleMerged;
             }
 
+            int seq = 0;
             foreach (PaintUnitPartBomRow row in section.Rows)
             {
                 excelRow0++;
+                seq++;
                 IRow dataRow = sheet.CreateRow(excelRow0);
 
-                ICell nameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
+                ICell seqCell = dataRow.CreateCell(PaintUnitPartBomColSeq);
+                seqCell.SetCellValue(seq);
+                seqCell.CellStyle = centered;
+
+                ICell nameCell = dataRow.CreateCell(PaintUnitPartBomColPartName);
                 nameCell.SetCellValue(row.PartName);
                 nameCell.CellStyle = centered;
 
@@ -5453,36 +5466,24 @@ namespace tools
                             wb,
                             drawingPatriarch,
                             dataRow,
-                            BomExcelThumbnailColumnIndex,
+                            PaintUnitPartBomColThumb,
                             excelRow0,
                             dbPng,
                             $"零件整机「{row.PartName}」");
                     }
                 }
 
-                ICell qtyCell = dataRow.CreateCell(2);
+                ICell qtyCell = dataRow.CreateCell(PaintUnitPartBomColQty);
                 qtyCell.SetCellValue(row.Quantity > 0 ? row.Quantity.ToString() : "");
                 qtyCell.CellStyle = centered;
 
-                ICell dimCell = dataRow.CreateCell(3);
-                dimCell.SetCellValue(row.Dimension);
-                dimCell.CellStyle = centered;
-
-                ICell specDimCell = dataRow.CreateCell(4);
+                ICell specDimCell = dataRow.CreateCell(PaintUnitPartBomColSpecDim);
                 specDimCell.SetCellValue(row.SpecDimension);
                 specDimCell.CellStyle = centered;
 
-                ICell paintCell = dataRow.CreateCell(5);
-                paintCell.SetCellValue(row.PaintStatus);
-                paintCell.CellStyle = centered;
-
-                ICell catCell = dataRow.CreateCell(6);
+                ICell catCell = dataRow.CreateCell(PaintUnitPartBomColCategory);
                 catCell.SetCellValue(row.CategoryGroup);
                 catCell.CellStyle = centered;
-
-                ICell colorCell = dataRow.CreateCell(7);
-                colorCell.SetCellValue(row.PaintColor);
-                colorCell.CellStyle = centered;
 
                 TryEmbedTopLevelRowThumbnailFromSavedPng(
                     wb,
@@ -5492,7 +5493,8 @@ namespace tools
                     row.PartName,
                     thumbnailDirectory,
                     thumbnailExportFallback,
-                    assemblyFullPath: assemblyFullPath);
+                    assemblyFullPath: assemblyFullPath,
+                    thumbCol0: PaintUnitPartBomColThumb);
 
                 EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
             }
@@ -5548,17 +5550,32 @@ namespace tools
 
             IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
 
+            int seq = 0;
             foreach (PaintUnitPartBomRow child in children)
             {
                 excelRow0++;
+                seq++;
                 IRow dataRow = sheet.CreateRow(excelRow0);
-                dataRow.CreateCell(BomExcelPartNameColumnIndex).SetCellValue(child.PartName);
-                dataRow.CreateCell(2).SetCellValue(child.Quantity > 0 ? child.Quantity.ToString() : "");
-                dataRow.CreateCell(3).SetCellValue(child.Dimension);
-                dataRow.CreateCell(4).SetCellValue(child.SpecDimension);
-                dataRow.CreateCell(5).SetCellValue(child.PaintStatus);
-                dataRow.CreateCell(6).SetCellValue(child.CategoryGroup);
-                dataRow.CreateCell(7).SetCellValue(child.PaintColor);
+
+                ICell seqCell = dataRow.CreateCell(PaintUnitPartBomColSeq);
+                seqCell.SetCellValue(seq);
+                seqCell.CellStyle = centered;
+
+                ICell nameCell = dataRow.CreateCell(PaintUnitPartBomColPartName);
+                nameCell.SetCellValue(child.PartName);
+                nameCell.CellStyle = centered;
+
+                ICell qtyCell = dataRow.CreateCell(PaintUnitPartBomColQty);
+                qtyCell.SetCellValue(child.Quantity > 0 ? child.Quantity.ToString() : "");
+                qtyCell.CellStyle = centered;
+
+                ICell specDimCell = dataRow.CreateCell(PaintUnitPartBomColSpecDim);
+                specDimCell.SetCellValue(child.SpecDimension);
+                specDimCell.CellStyle = centered;
+
+                ICell catCell = dataRow.CreateCell(PaintUnitPartBomColCategory);
+                catCell.SetCellValue(child.CategoryGroup);
+                catCell.CellStyle = centered;
 
                 TryEmbedTopLevelRowThumbnailFromSavedPng(
                     wb,
@@ -5568,7 +5585,8 @@ namespace tools
                     child.PartName,
                     thumbnailDirectory,
                     thumbnailExportFallback,
-                    assemblyFullPath: assemblyFullPath);
+                    assemblyFullPath: assemblyFullPath,
+                    thumbCol0: PaintUnitPartBomColThumb);
 
                 EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
             }
@@ -9372,8 +9390,8 @@ namespace tools
                 ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
                 ICellStyle hyperlinkStyle = CreateBomExcelHyperlinkStyle(wb, centered);
 
-                string[] headers = { "零件号", "缩略图", "数量", "尺寸", "规格尺寸", "喷漆/非喷漆", "类别", "喷漆颜色" };
-                const int lastCol = 7;
+                string[] headers = { "序号", "零件号", "缩略图", "数量", "规格尺寸", "类别" };
+                const int lastCol = PaintUnitPartBomLastCol;
 
                 // 预先克隆所有「零件整机」对应的源 BOM sheet 到主 workbook；
                 // 仅在创建目录 / 整机分段 sheet 之前建好,确保主 BOM 行超链接目标已存在。
@@ -10625,7 +10643,8 @@ namespace tools
             string? thumbnailDirectory,
             IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
             IReadOnlyList<string>? additionalThumbnailDirectories = null,
-            string? assemblyFullPath = null)
+            string? assemblyFullPath = null,
+            int? thumbCol0 = null)
         {
             List<string> thumbSearchDirs = BuildHierarchicalThumbnailSearchDirectories(
                 displayName,
@@ -10647,7 +10666,7 @@ namespace tools
                 wb,
                 drawingPatriarch,
                 row,
-                thumbCol0: BomExcelThumbnailColumnIndex,
+                thumbCol0: thumbCol0 ?? BomExcelThumbnailColumnIndex,
                 excelRow0,
                 displayName,
                 thumbnailExportFallback,
@@ -12801,7 +12820,8 @@ namespace tools
         }
 
         /// <summary>
-        /// 导出缩略图 PNG 字节：库缓存 → SaveBMP（等轴测+居中，与零件 BOM / 右键同源）→ 可选 Shell JPG 兜底。
+        /// 导出缩略图 PNG 字节：库缓存 → Shell GetJPGThumbnail（thumbcache）→ SaveBMP 兜底。
+        /// 多实体指定 <paramref name="entityName"/> 时仍优先 SaveBMP（Shell 无法孤立单实体）。
         /// </summary>
         public static bool TryExportPartThumbnailPngBytes(
             SldWorks swApp,
@@ -12905,10 +12925,40 @@ namespace tools
             string documentPath,
             string pngOutPath)
         {
-            // 1) 库缓存 → 2) SaveBMP 等轴测居中（零件 BOM / 刷新模型 / 右键同源）→ 3) Shell JPG 兜底
+            // 1) 库缓存 → 2) Shell GetJPGThumbnail（thumbcache，不打开文档）→ 3) SaveBMP 兜底
+            // 多实体指定 EntityName 时：SaveBMP 优先（需孤立实体），Shell 作兜底。
             string partName = info?.PartName?.Trim() ?? Path.GetFileNameWithoutExtension(documentPath);
             if (TryWriteThumbnailPngFromDatabase(partName, documentPath, pngOutPath))
             {
+                return true;
+            }
+
+            bool preferSaveBmpForEntity = !string.IsNullOrWhiteSpace(info?.EntityName);
+            if (preferSaveBmpForEntity)
+            {
+                if (TryExportBomThumbnailViaSaveBmp(
+                        swApp,
+                        info,
+                        documentPath,
+                        pngOutPath,
+                        leaveAlreadyOpenDocumentVisible: false))
+                {
+                    TryUpsertBomThumbnailFromPngFile(partName, documentPath, pngOutPath, "SaveBMP");
+                    return true;
+                }
+
+                if (TryExportBomThumbnailViaJpgThumbnail(documentPath, pngOutPath))
+                {
+                    TryUpsertBomThumbnailFromPngFile(partName, documentPath, pngOutPath, "GetJPGThumbnail");
+                    return true;
+                }
+
+                return false;
+            }
+
+            if (TryExportBomThumbnailViaJpgThumbnail(documentPath, pngOutPath))
+            {
+                TryUpsertBomThumbnailFromPngFile(partName, documentPath, pngOutPath, "GetJPGThumbnail");
                 return true;
             }
 
@@ -12919,45 +12969,35 @@ namespace tools
                     pngOutPath,
                     leaveAlreadyOpenDocumentVisible: false))
             {
-                try
-                {
-                    byte[] png = File.ReadAllBytes(pngOutPath);
-                    if (png.Length > 0)
-                    {
-                        long? fileSize = null;
-                        try { fileSize = new FileInfo(documentPath).Length; } catch { /* ignore */ }
-                        PartThumbnailStore.Shared.UpsertThumbnail(partName, documentPath, png, "SaveBMP", fileSize);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"TryExportBomThumbnailToPng SaveBMP 回写库失败: {ex.Message}");
-                }
-
+                TryUpsertBomThumbnailFromPngFile(partName, documentPath, pngOutPath, "SaveBMP");
                 return true;
             }
 
-            if (!TryExportBomThumbnailViaJpgThumbnail(documentPath, pngOutPath))
-            {
-                return false;
-            }
+            return false;
+        }
 
+        private static void TryUpsertBomThumbnailFromPngFile(
+            string partName,
+            string documentPath,
+            string pngOutPath,
+            string source)
+        {
             try
             {
                 byte[] png = File.ReadAllBytes(pngOutPath);
-                if (png.Length > 0)
+                if (png.Length <= 0)
                 {
-                    long? fileSize = null;
-                    try { fileSize = new FileInfo(documentPath).Length; } catch { /* ignore */ }
-                    PartThumbnailStore.Shared.UpsertThumbnail(partName, documentPath, png, "GetJPGThumbnail", fileSize);
+                    return;
                 }
+
+                long? fileSize = null;
+                try { fileSize = new FileInfo(documentPath).Length; } catch { /* ignore */ }
+                PartThumbnailStore.Shared.UpsertThumbnail(partName, documentPath, png, source, fileSize);
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"TryExportBomThumbnailToPng JPG 回写库失败: {ex.Message}");
+                Debug.WriteLine($"TryExportBomThumbnailToPng {source} 回写库失败: {ex.Message}");
             }
-
-            return true;
         }
 
         /// <summary>使用 Windows 缩略图接口获取 JPG 预览，再转存为 PNG（不打开 SolidWorks）。</summary>
@@ -15160,7 +15200,7 @@ namespace tools
         }
 
         /// <summary>
-        /// BOM 导出前补齐缩略图：库/磁盘已有则跳过；缺失时 SaveBMP（等轴测+居中）生成并写入 part_thumbnails 与本地 PNG 目录。
+        /// BOM 导出前补齐缩略图：库/磁盘已有则跳过；缺失时优先 Shell GetJPGThumbnail（thumbcache），失败再 SaveBMP；写入 part_thumbnails 与本地 PNG 目录。
         /// </summary>
         /// <returns>新生成的缩略图数量。</returns>
         private static int EnsureBomThumbnailsInDatabase(

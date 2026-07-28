@@ -2208,7 +2208,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1045, "导出喷漆bom", "按 SolidWorks 缩进 BOM 表筛选喷漆件，不递归装配树；钣金非不锈钢默认纳入，整件喷漆装配体与名称带「焊接」的装配体保留一行并跳过子项；输出「钣金\\装配体名_喷漆.xlsx」；缺失缩略图自动用 SaveBMP/预览图补齐", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1045, "导出喷漆bom", "按 SolidWorks 缩进 BOM 表筛选喷漆件，不递归装配树；钣金非不锈钢默认纳入，整件喷漆装配体与名称带「焊接」的装配体保留一行并跳过子项；输出「钣金\\装配体名_喷漆.xlsx」；缺失缩略图优先 Shell thumbcache，失败再 SaveBMP", "export_bom_assembly_hierarchical", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmHierarchicalBom()
     {
         try

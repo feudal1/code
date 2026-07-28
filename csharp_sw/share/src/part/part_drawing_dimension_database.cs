@@ -3027,7 +3027,7 @@ namespace tools
 
                 try
                 {
-                    // 与零件 BOM 同源：库未命中时 SaveBMP 等轴测居中截图（非 Shell GetJPGThumbnail）
+                    // 与零件 BOM 同源：库未命中时优先 Shell GetJPGThumbnail（thumbcache），失败再 SaveBMP
                     if (!asm2bom.TryExportPartThumbnailPngBytes(swApp, fullPath, out byte[]? pngBytes)
                         || pngBytes == null
                         || pngBytes.Length == 0)
