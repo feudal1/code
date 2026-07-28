@@ -5226,7 +5226,7 @@ namespace tools
         private static string BuildExcelInternalSheetHyperlinkAddress(string sheetName) =>
             $"'{sheetName.Replace("'", "''")}'!A1";
 
-        /// <summary>整机目录页：整机名称可点击跳转到对应工作表。</summary>
+        /// <summary>整机目录页：整机名称可点击跳转到对应工作表；含缩略图列。</summary>
         private static void WriteWholeMachinePartBomIndexSheet(
             XSSFWorkbook wb,
             INpoiSheet indexSheet,
@@ -5234,27 +5234,37 @@ namespace tools
             IReadOnlyList<(PaintUnitPartBomSection Section, string SheetName)> sectionSheets,
             ICellStyle titleMerged,
             ICellStyle centered,
-            ICellStyle hyperlinkStyle)
+            ICellStyle hyperlinkStyle,
+            string? thumbnailDirectory = null,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback = null,
+            string? assemblyFullPath = null)
         {
-            indexSheet.SetColumnWidth(0, 8 * 256);
-            indexSheet.SetColumnWidth(1, 48 * 256);
-            indexSheet.SetColumnWidth(2, 10 * 256);
+            const int colSeq = 0;
+            const int colName = 1;
+            const int colThumb = 2;
+            const int colSet = 3;
+            const int lastCol = colSet;
+
+            indexSheet.SetColumnWidth(colSeq, 8 * 256);
+            indexSheet.SetColumnWidth(colName, 42 * 256);
+            indexSheet.SetColumnWidth(colThumb, 16 * 256);
+            indexSheet.SetColumnWidth(colSet, 10 * 256);
 
             int row0 = 0;
             IRow titleRow = indexSheet.CreateRow(row0);
             ICell titleCell = titleRow.CreateCell(0);
             titleCell.SetCellValue(assemblyDisplayName);
             titleCell.CellStyle = titleMerged;
-            for (int c = 1; c <= 2; c++)
+            for (int c = 1; c <= lastCol; c++)
             {
                 titleRow.CreateCell(c).CellStyle = titleMerged;
             }
 
-            indexSheet.AddMergedRegion(new CellRangeAddress(row0, row0, 0, 2));
+            indexSheet.AddMergedRegion(new CellRangeAddress(row0, row0, 0, lastCol));
 
             row0++;
             IRow headerRow = indexSheet.CreateRow(row0);
-            string[] indexHeaders = { "序号", "整机名称", "套数" };
+            string[] indexHeaders = { "序号", "整机名称", "缩略图", "套数" };
             for (int c = 0; c < indexHeaders.Length; c++)
             {
                 ICell hc = headerRow.CreateCell(c);
@@ -5263,17 +5273,18 @@ namespace tools
             }
 
             ICreationHelper creationHelper = wb.GetCreationHelper();
+            IDrawing drawingPatriarch = indexSheet.CreateDrawingPatriarch();
             for (int i = 0; i < sectionSheets.Count; i++)
             {
                 (PaintUnitPartBomSection section, string sheetName) = sectionSheets[i];
                 row0++;
                 IRow dataRow = indexSheet.CreateRow(row0);
 
-                ICell seqCell = dataRow.CreateCell(0);
+                ICell seqCell = dataRow.CreateCell(colSeq);
                 seqCell.SetCellValue(i + 1);
                 seqCell.CellStyle = centered;
 
-                ICell nameCell = dataRow.CreateCell(1);
+                ICell nameCell = dataRow.CreateCell(colName);
                 string displayName = string.IsNullOrEmpty(section.SectionTitle) ? "其它" : section.SectionTitle;
                 nameCell.SetCellValue(displayName);
                 IHyperlink link = creationHelper.CreateHyperlink(HyperlinkType.Document);
@@ -5281,9 +5292,40 @@ namespace tools
                 nameCell.Hyperlink = link;
                 nameCell.CellStyle = hyperlinkStyle;
 
-                ICell setCell = dataRow.CreateCell(2);
+                // 缩略图列占位（样式）；实际图片由下方嵌入。
+                ICell thumbCell = dataRow.CreateCell(colThumb);
+                thumbCell.CellStyle = centered;
+
+                ICell setCell = dataRow.CreateCell(colSet);
                 setCell.SetCellValue(section.AssemblySetCount > 0 ? section.AssemblySetCount.ToString() : "");
                 setCell.CellStyle = centered;
+
+                if (!string.IsNullOrWhiteSpace(displayName)
+                    && !string.Equals(displayName, "其它", StringComparison.OrdinalIgnoreCase))
+                {
+                    List<string> thumbSearchDirs = BuildHierarchicalThumbnailSearchDirectories(
+                        displayName,
+                        thumbnailDirectory,
+                        thumbnailExportFallback,
+                        additionalThumbnailDirectories: null,
+                        assemblyFullPath);
+                    string? imgPath = thumbSearchDirs.Count > 0
+                        ? TryResolveThumbnailImageAcrossDirectories(
+                            thumbSearchDirs,
+                            displayName,
+                            thumbnailExportFallback)
+                        : null;
+                    TryEmbedBomRowThumbnailFromDatabaseOrDisk(
+                        wb,
+                        drawingPatriarch,
+                        dataRow,
+                        thumbCol0: colThumb,
+                        excelRow0: row0,
+                        displayName,
+                        thumbnailExportFallback,
+                        imgPath,
+                        $"整机目录缩略图失败（{displayName}）");
+                }
             }
         }
 
@@ -6251,6 +6293,7 @@ namespace tools
             }
             catch (Exception ex)
             {
+                Console.WriteLine($"TryRecordBomWorkflowPaintExport 失败: {ex.Message}");
                 Debug.WriteLine($"TryRecordBomWorkflowPaintExport: {ex.Message}");
             }
         }
@@ -6312,6 +6355,7 @@ namespace tools
             }
             catch (Exception ex)
             {
+                Console.WriteLine($"TryRecordBomWorkflowPaintUnitExport 失败: {ex.Message}");
                 Debug.WriteLine($"TryRecordBomWorkflowPaintUnitExport: {ex.Message}");
             }
         }
@@ -7366,6 +7410,12 @@ namespace tools
                 {
                     groupForThisNode = wholeMachineName;
                     wholeMachineGroupToAssemblyPath[wholeMachineName] = partPath;
+                    // 整机分段不作为零件行，但目录页缩略图需要登记。
+                    TryRegisterHierarchicalComponentForThumbnail(
+                        component,
+                        wholeMachineName,
+                        bomPartsForExport,
+                        mainAssemblyFullPath);
                 }
             }
 
@@ -7917,6 +7967,12 @@ namespace tools
                         {
                             wholeMachineStack.Add((bomRow.IndentLevel, wholeMachineName, partPath));
                             wholeMachineGroupToAssemblyPath[wholeMachineName] = partPath;
+                            // 整机本身不进入零件行，但目录页需要缩略图，仍登记到补图清单。
+                            TryRegisterHierarchicalComponentForThumbnail(
+                                component,
+                                wholeMachineName,
+                                bomPartsForExport,
+                                fullPath);
                         }
 
                         assemblyQtyStack.Add((bomRow.IndentLevel, rowQty));
@@ -8318,6 +8374,15 @@ namespace tools
             {
                 BomExportHistoryPublisher.RecordExport(fullPath, "喷漆", excelpath);
                 TryRecordBomWorkflowPaintExport(fullPath, excelpath, containerName, topRows);
+                try
+                {
+                    AssemblyRefreshRecordRecorder.TryRecordFirstRefresh(swApp, swModel, fullPath);
+                }
+                catch (Exception refreshEx)
+                {
+                    Console.WriteLine($"[assembly_refresh_records] 喷漆 BOM 导出后登记失败: {refreshEx.Message}");
+                }
+
                 Process.Start(new ProcessStartInfo(excelpath) { UseShellExecute = true });
             }
 
@@ -8379,16 +8444,20 @@ namespace tools
         {
             public string SectionTitle { get; }
             public int AssemblySetCount { get; }
+            /// <summary>整机装配体/零件整机磁盘路径（目录页缩略图用；空 = 无）。</summary>
+            public string AssemblyPath { get; }
             public IReadOnlyList<PaintUnitPartBomRow> Rows { get; }
 
             public PaintUnitPartBomSection(
                 string sectionTitle,
                 IReadOnlyList<PaintUnitPartBomRow> rows,
-                int assemblySetCount = 0)
+                int assemblySetCount = 0,
+                string assemblyPath = "")
             {
                 SectionTitle = sectionTitle ?? "";
                 Rows = rows ?? Array.Empty<PaintUnitPartBomRow>();
                 AssemblySetCount = assemblySetCount;
+                AssemblyPath = assemblyPath ?? "";
             }
         }
 
@@ -8666,14 +8735,16 @@ namespace tools
 
                 string sectionTitle = string.IsNullOrEmpty(group) ? "其它" : group;
                 int setCount = 0;
+                string assemblyPath = "";
                 if (!string.IsNullOrEmpty(group)
                     && wholeMachineGroupToAssemblyPath.TryGetValue(group, out string? asmPath)
                     && !string.IsNullOrWhiteSpace(asmPath))
                 {
-                    setCount = CountAssemblyInstancesInParent(parentAssembly, asmPath);
+                    assemblyPath = asmPath.Trim();
+                    setCount = CountAssemblyInstancesInParent(parentAssembly, assemblyPath);
                 }
 
-                sections.Add(new PaintUnitPartBomSection(sectionTitle, bucket, setCount));
+                sections.Add(new PaintUnitPartBomSection(sectionTitle, bucket, setCount, assemblyPath));
             }
 
             return sections;
@@ -8745,6 +8816,30 @@ namespace tools
                 containerName);
             msSections = stopwatch.ElapsedMilliseconds;
 
+            // 整机路径兜底登记：目录页缩略图补图用（BOM 表路径已在收集时登记；此处覆盖漏网）。
+            foreach (KeyValuePair<string, string> kv in wholeMachineGroupToAssemblyPath)
+            {
+                string wmName = kv.Key?.Trim() ?? "";
+                string wmPath = kv.Value?.Trim() ?? "";
+                if (string.IsNullOrEmpty(wmName) || string.IsNullOrEmpty(wmPath))
+                {
+                    continue;
+                }
+
+                string rowKey = MakeBomPartExportRowKey(wmPath, wmName);
+                if (string.IsNullOrEmpty(rowKey) || bomPartsForExport.ContainsKey(rowKey))
+                {
+                    continue;
+                }
+
+                bomPartsForExport[rowKey] = new BomPartExportInfo
+                {
+                    PartName = wmName,
+                    PartPath = wmPath,
+                    Category = wmPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) ? "组合件" : "其他"
+                };
+            }
+
             if (sections.Count == 0)
             {
                 string msg = "喷漆单位未能解析为零件 BOM 行，无法导出。";
@@ -8808,6 +8903,16 @@ namespace tools
             {
                 BomExportHistoryPublisher.RecordExport(fullPath, "喷漆单位零件BOM", excelpath);
                 TryRecordBomWorkflowPaintUnitExport(fullPath, excelpath, containerName, partRows);
+                // 写入装配体 BOM 列表源库（含缩略图），否则未「刷新模型」过的装配体在 TS 页不可见
+                try
+                {
+                    AssemblyRefreshRecordRecorder.TryRecordFirstRefresh(swApp, swModel, fullPath);
+                }
+                catch (Exception refreshEx)
+                {
+                    Console.WriteLine($"[assembly_refresh_records] 零件 BOM 导出后登记失败: {refreshEx.Message}");
+                }
+
                 msRemote = stopwatch.ElapsedMilliseconds;
                 Process.Start(new ProcessStartInfo(excelpath) { UseShellExecute = true });
             }
@@ -9359,7 +9464,10 @@ namespace tools
                         sectionSheets,
                         titleMerged,
                         centered,
-                        hyperlinkStyle);
+                        hyperlinkStyle,
+                        thumbnailDirectory,
+                        thumbnailExportFallback,
+                        assemblyFullPath);
 
                     foreach ((PaintUnitPartBomSection section, string sheetName) in sectionSheets)
                     {

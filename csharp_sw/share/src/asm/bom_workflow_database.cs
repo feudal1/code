@@ -210,13 +210,13 @@ namespace tools
 
         public BomWorkflowDatabase(string? dbPath = null)
         {
+            // 远程：跨机/公网同步；本地：TS「装配体 BOM」页与 Electron 读 E:\my_data\bom_workflow.db。
+            // 写入时双写（先本地后远程），避免只写远程导致装配体 BOM 页看不到明细/缩略图。
             _useRemote = true;
             if (_useRemote)
             {
                 _remote = new ApiDbProxyClient();
-                _connectionString = string.Empty;
                 EnsureRemoteTable();
-                return;
             }
 
             string path = string.IsNullOrWhiteSpace(dbPath) ? ResolveDbPath() : dbPath.Trim();
@@ -445,9 +445,42 @@ namespace tools
                 return 0;
             }
 
+            // 先写本地：装配体 BOM 页 / Electron 读的是本机 bom_workflow.db
+            long localId = UpsertExportWithItemsLocal(asm, type, excel, assemblyDisplayName, items);
+
             if (_useRemote)
             {
-                return UpsertExportWithItemsRemote(asm, type, excel, assemblyDisplayName, items);
+                try
+                {
+                    long remoteId = UpsertExportWithItemsRemote(asm, type, excel, assemblyDisplayName, items);
+                    if (remoteId > 0)
+                    {
+                        Console.WriteLine($"[bom_workflow] 远程已同步 #{remoteId} {type}");
+                    }
+                    else
+                    {
+                        Console.WriteLine($"[bom_workflow] 远程同步未返回 id（本地已写入 #{localId}）");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[bom_workflow] 远程同步失败（本地已写入 #{localId}）：{ex.Message}");
+                }
+            }
+
+            return localId;
+        }
+
+        private long UpsertExportWithItemsLocal(
+            string asm,
+            string type,
+            string excel,
+            string assemblyDisplayName,
+            IReadOnlyList<BomWorkflowItemRecord> items)
+        {
+            if (string.IsNullOrEmpty(_connectionString))
+            {
+                return 0;
             }
 
             using var connection = new SQLiteConnection(_connectionString);
@@ -492,8 +525,8 @@ namespace tools
             tx.Commit();
             Console.WriteLine(
                 childRows > 0
-                    ? $"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 + {childRows} 子件 → {excel}"
-                    : $"[bom_workflow] 已写入 #{exportId} {type} · {items?.Count ?? 0} 行 → {excel}");
+                    ? $"[bom_workflow] 本地已写入 #{exportId} {type} · {items?.Count ?? 0} 行 + {childRows} 子件 → {excel}"
+                    : $"[bom_workflow] 本地已写入 #{exportId} {type} · {items?.Count ?? 0} 行 → {excel}");
             return exportId;
         }
 
@@ -515,7 +548,23 @@ namespace tools
 
             if (_useRemote)
             {
-                return FindExportByPartNameRemote(name);
+                try
+                {
+                    BomWorkflowExportRecord? remote = FindExportByPartNameRemote(name);
+                    if (remote != null)
+                    {
+                        return remote;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"FindExportByPartNameRemote 失败，回退本地: {ex.Message}");
+                }
+            }
+
+            if (string.IsNullOrEmpty(_connectionString))
+            {
+                return null;
             }
 
             using var connection = new SQLiteConnection(_connectionString);

@@ -34,13 +34,13 @@ namespace tools
 
         public AssemblyRefreshRecordDatabase(string? dbPath = null)
         {
+            // 远程：跨机同步；本地：装配体 BOM 页读 E:\my_data\assembly_refresh_records.db。
+            // 写入双写（先本地后远程），避免只写远程导致列表缩略图读不到本机库。
             _useRemote = true;
             if (_useRemote)
             {
                 _remote = new ApiDbProxyClient();
-                _connectionString = string.Empty;
                 EnsureRemoteTable();
-                return;
             }
 
             string path = dbPath ?? DefaultDbPath;
@@ -81,20 +81,50 @@ namespace tools
                 return false;
             }
 
-            if (_useRemote)
+            // 本机库优先（装配体 BOM 页读本地）；远程仅作补充判断。
+            if (!string.IsNullOrEmpty(_connectionString) && ExistsByPathLocal(normalized))
             {
-                JArray? rows = _remote?.SelectWhere(RemoteTableName, "assembly_path", normalized, 1);
-                return rows != null && rows.Count > 0;
+                return true;
             }
 
+            if (_useRemote)
+            {
+                try
+                {
+                    JArray? rows = _remote?.SelectWhere(RemoteTableName, "assembly_path", normalized, 1);
+                    return rows != null && rows.Count > 0;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"ExistsByPath remote: {ex.Message}");
+                }
+            }
+
+            return false;
+        }
+
+        private bool ExistsByPathLocal(string normalizedPath)
+        {
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
             using var cmd = new SQLiteCommand(
                 "SELECT 1 FROM assembly_refresh_records WHERE assembly_path = @assembly_path LIMIT 1",
                 connection);
-            cmd.Parameters.AddWithValue("@assembly_path", normalized);
+            cmd.Parameters.AddWithValue("@assembly_path", normalizedPath);
             object? value = cmd.ExecuteScalar();
             return value != null && value != DBNull.Value;
+        }
+
+        /// <summary>仅查本机库是否已有该装配体路径。</summary>
+        public bool ExistsByPathLocalPublic(string assemblyPath)
+        {
+            string normalized = NormalizeAssemblyPath(assemblyPath);
+            if (string.IsNullOrWhiteSpace(normalized) || string.IsNullOrEmpty(_connectionString))
+            {
+                return false;
+            }
+
+            return ExistsByPathLocal(normalized);
         }
 
         public long InsertIfAbsent(AssemblyRefreshRecord record)
@@ -105,14 +135,43 @@ namespace tools
                 return 0;
             }
 
-            if (ExistsByPath(normalized))
+            // 本地与远程各自去重：远程已有时仍要把缩略图落到本机库，供装配体 BOM 页读取。
+            long localId = InsertIfAbsentLocal(record, normalized);
+
+            if (_useRemote)
+            {
+                try
+                {
+                    JArray? rows = _remote?.SelectWhere(RemoteTableName, "assembly_path", normalized, 1);
+                    bool remoteExists = rows != null && rows.Count > 0;
+                    if (!remoteExists)
+                    {
+                        long remoteId = InsertIfAbsentRemote(record, normalized);
+                        if (remoteId > 0)
+                        {
+                            Console.WriteLine($"[assembly_refresh] 远程已同步 #{remoteId} {record.AssemblyName}");
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[assembly_refresh] 远程同步失败（本地 #{localId}）：{ex.Message}");
+                }
+            }
+
+            return localId;
+        }
+
+        private long InsertIfAbsentLocal(AssemblyRefreshRecord record, string normalizedPath)
+        {
+            if (string.IsNullOrEmpty(_connectionString))
             {
                 return 0;
             }
 
-            if (_useRemote)
+            if (ExistsByPathLocal(normalizedPath))
             {
-                return InsertIfAbsentRemote(record, normalized);
+                return 0;
             }
 
             using var connection = new SQLiteConnection(_connectionString);
@@ -125,7 +184,7 @@ namespace tools
                 SELECT last_insert_rowid();";
             using var cmd = new SQLiteCommand(sql, connection);
             cmd.Parameters.AddWithValue("@assembly_name", record.AssemblyName ?? "");
-            cmd.Parameters.AddWithValue("@assembly_path", normalized);
+            cmd.Parameters.AddWithValue("@assembly_path", normalizedPath);
             if (record.ThumbnailPng != null && record.ThumbnailPng.Length > 0)
             {
                 cmd.Parameters.Add("@thumbnail_png", System.Data.DbType.Binary).Value = record.ThumbnailPng;
@@ -139,7 +198,13 @@ namespace tools
                 ? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
                 : record.FirstRefreshedAt);
             object? rowId = cmd.ExecuteScalar();
-            return rowId == null || rowId == DBNull.Value ? 0 : Convert.ToInt64(rowId);
+            long id = rowId == null || rowId == DBNull.Value ? 0 : Convert.ToInt64(rowId);
+            if (id > 0)
+            {
+                Console.WriteLine($"[assembly_refresh] 本地已写入 #{id} {record.AssemblyName} → {normalizedPath}");
+            }
+
+            return id;
         }
 
         public List<AssemblyRefreshRecord> QueryAllWithThumbnails(int limit = 5000, string? search = null)
@@ -351,11 +416,7 @@ namespace tools
             try
             {
                 string normalized = Path.GetFullPath(assemblyPath.Trim());
-                if (Db.ExistsByPath(normalized))
-                {
-                    return false;
-                }
-
+                // 勿用 ExistsByPath（含远程）：远程已有时仍须把缩略图落到本机库，供装配体 BOM 页读取。
                 string assemblyName = Path.GetFileNameWithoutExtension(normalized);
                 byte[]? thumbnailPng = null;
                 if (swApp != null
@@ -377,7 +438,8 @@ namespace tools
                 long id = Db.InsertIfAbsent(row);
                 if (id <= 0)
                 {
-                    return false;
+                    // 本机已有该路径：仍算成功（列表可见）
+                    return Db.ExistsByPathLocalPublic(normalized);
                 }
 
                 Console.WriteLine(
