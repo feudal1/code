@@ -307,9 +307,8 @@ namespace tools
 
             if ((filePath ?? "").EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
             {
-                if (TryFindPaintedAssembly(filePath, out var info, 0.8))
+                if (TryFindPaintedAssembly(filePath, out _, 0.8))
                 {
-                    Console.WriteLine($"[喷漆装配体匹配] {name ?? ""} 最高相似 {info.DocumentName} score={info.Score:F3}");
                     return true;
                 }
                 return false;
@@ -364,7 +363,6 @@ namespace tools
             // 中文零件名用字面 Jaccard/包含，不用向量余弦（nomic 对短中文虚高）
             string normalizedQuery = NormalizeEmbeddingText(queryText.Trim());
             var matches = db.SearchByLiteralName(normalizedQuery, topK);
-            Console.WriteLine($"[喷漆库字面查询] {normalizedQuery} 命中 {matches.Count} 条 top={(matches.Count > 0 ? $"{matches[0].DocumentName}:{matches[0].Score:F2}" : "-")}");
             return matches;
         }
 

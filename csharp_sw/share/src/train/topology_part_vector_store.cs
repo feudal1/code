@@ -327,12 +327,10 @@ namespace tools
             string cacheKey = $"literal|{normalizedQuery}|{topK}";
             if (SearchResultCache.TryGetValue(cacheKey, out var cached) && DateTime.Now < cached.Expiry)
             {
-                Console.WriteLine($"[拓扑库字面查询] {normalizedQuery} 缓存命中 {cached.Matches.Count} 条");
                 return cached.Matches;
             }
 
             var matches = db.SearchByLiteralName(normalizedQuery, topK);
-            Console.WriteLine($"[拓扑库字面查询] {normalizedQuery} 命中 {matches.Count} 条 top={(matches.Count > 0 ? $"{matches[0].DocumentName}:{matches[0].Score:F2}" : "-")}");
             SearchResultCache[cacheKey] = (DateTime.Now.AddSeconds(60), matches);
             return matches;
         }

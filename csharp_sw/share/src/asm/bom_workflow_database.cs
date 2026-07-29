@@ -287,7 +287,99 @@ namespace tools
             ";
             using var cmd = new SQLiteCommand(sql, connection);
             cmd.ExecuteNonQuery();
+            EnsureBomExportsUniqueConstraint(connection);
             EnsureProductionStatusColumn(connection);
+        }
+
+        /// <summary>
+        /// 旧库 <c>bom_exports</c> 可能无 <c>UNIQUE(assembly_path, export_type)</c>，
+        /// 导致 <c>ON CONFLICT(assembly_path, export_type)</c> 报 SQL logic error。
+        /// </summary>
+        private static void EnsureBomExportsUniqueConstraint(SQLiteConnection connection)
+        {
+            try
+            {
+                using (var check = new SQLiteCommand(
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_be_assembly_export_uq' LIMIT 1",
+                    connection))
+                {
+                    if (check.ExecuteScalar() != null)
+                    {
+                        return;
+                    }
+                }
+
+                // 表级 UNIQUE 已存在时无需再建索引（新建库走 CREATE TABLE 路径）。
+                using (var checkTable = new SQLiteCommand(
+                    @"SELECT sql FROM sqlite_master WHERE type='table' AND name='bom_exports' LIMIT 1",
+                    connection))
+                {
+                    object? sqlObj = checkTable.ExecuteScalar();
+                    string? createSql = sqlObj as string;
+                    if (!string.IsNullOrEmpty(createSql)
+                        && createSql.IndexOf("UNIQUE(assembly_path, export_type)", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return;
+                    }
+                }
+
+                // 保留每个 (assembly_path, export_type) 最大 id，删掉重复头及其明细。
+                using (var orphanIds = new SQLiteCommand(@"
+                    SELECT id FROM bom_exports
+                    WHERE id NOT IN (
+                        SELECT MAX(id) FROM bom_exports GROUP BY assembly_path, export_type
+                    )", connection))
+                using (var reader = orphanIds.ExecuteReader())
+                {
+                    var ids = new List<long>();
+                    while (reader.Read())
+                    {
+                        if (!reader.IsDBNull(0))
+                        {
+                            ids.Add(reader.GetInt64(0));
+                        }
+                    }
+
+                    reader.Close();
+                    foreach (long id in ids)
+                    {
+                        using var delChildren = new SQLiteCommand(
+                            "DELETE FROM bom_export_item_children WHERE export_id = @id", connection);
+                        delChildren.Parameters.AddWithValue("@id", id);
+                        delChildren.ExecuteNonQuery();
+
+                        using var delItems = new SQLiteCommand(
+                            "DELETE FROM bom_export_items WHERE export_id = @id", connection);
+                        delItems.Parameters.AddWithValue("@id", id);
+                        delItems.ExecuteNonQuery();
+
+                        using var delLog = new SQLiteCommand(
+                            "DELETE FROM bom_export_item_status_log WHERE export_id = @id", connection);
+                        delLog.Parameters.AddWithValue("@id", id);
+                        delLog.ExecuteNonQuery();
+
+                        using var delHeader = new SQLiteCommand(
+                            "DELETE FROM bom_exports WHERE id = @id", connection);
+                        delHeader.Parameters.AddWithValue("@id", id);
+                        delHeader.ExecuteNonQuery();
+                    }
+
+                    if (ids.Count > 0)
+                    {
+                        Console.WriteLine($"[bom_workflow] 已清理 {ids.Count} 条重复 bom_exports 记录（补 UNIQUE 前）");
+                    }
+                }
+
+                using var idx = new SQLiteCommand(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_be_assembly_export_uq ON bom_exports(assembly_path, export_type)",
+                    connection);
+                idx.ExecuteNonQuery();
+                Console.WriteLine("[bom_workflow] 已补齐 UNIQUE 索引 idx_be_assembly_export_uq(assembly_path, export_type)");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[bom_workflow] EnsureBomExportsUniqueConstraint 失败: {ex.Message}");
+            }
         }
 
         private static void EnsureProductionStatusColumn(SQLiteConnection connection)
@@ -537,7 +629,11 @@ namespace tools
         /// 3) <c>assembly_path</c> 等于 <c>&lt;name&gt;.sldasm</c>。
         /// 返回最近一次（按 <c>exported_at DESC</c>）。
         /// </summary>
-        public BomWorkflowExportRecord? FindExportByPartName(string partName)
+        /// <param name="exportType">
+        /// 可选：限定导出类型（如「喷漆单位零件BOM」）。零件整机嵌套明细必须传此参数，
+        /// 否则会误命中「喷漆」等目录表（<c>*_喷漆.xlsx</c>）。
+        /// </param>
+        public BomWorkflowExportRecord? FindExportByPartName(string partName, string? exportType = null)
         {
             if (string.IsNullOrWhiteSpace(partName))
             {
@@ -545,12 +641,13 @@ namespace tools
             }
 
             string name = partName.Trim();
+            string? typeFilter = string.IsNullOrWhiteSpace(exportType) ? null : exportType.Trim();
 
             if (_useRemote)
             {
                 try
                 {
-                    BomWorkflowExportRecord? remote = FindExportByPartNameRemote(name);
+                    BomWorkflowExportRecord? remote = FindExportByPartNameRemote(name, typeFilter);
                     if (remote != null)
                     {
                         return remote;
@@ -569,17 +666,27 @@ namespace tools
 
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
-            using var cmd = new SQLiteCommand(@"
+            string sql = @"
                 SELECT id, assembly_path, export_type, excel_path, assembly_display_name, exported_at
                 FROM bom_exports
-                WHERE assembly_display_name = @name COLLATE NOCASE
+                WHERE (assembly_display_name = @name COLLATE NOCASE
                    OR lower(assembly_path) = lower(@path_prt)
-                   OR lower(assembly_path) = lower(@path_asm)
-                ORDER BY exported_at DESC
-                LIMIT 1;", connection);
+                   OR lower(assembly_path) = lower(@path_asm))";
+            if (typeFilter != null)
+            {
+                sql += " AND export_type = @export_type COLLATE NOCASE";
+            }
+
+            sql += " ORDER BY exported_at DESC LIMIT 1;";
+            using var cmd = new SQLiteCommand(sql, connection);
             cmd.Parameters.AddWithValue("@name", name);
             cmd.Parameters.AddWithValue("@path_prt", name + ".sldprt");
             cmd.Parameters.AddWithValue("@path_asm", name + ".sldasm");
+            if (typeFilter != null)
+            {
+                cmd.Parameters.AddWithValue("@export_type", typeFilter);
+            }
+
             using var reader = cmd.ExecuteReader();
             if (!reader.Read())
             {
@@ -1284,7 +1391,7 @@ namespace tools
             };
         }
 
-        private BomWorkflowExportRecord? FindExportByPartNameRemote(string name)
+        private BomWorkflowExportRecord? FindExportByPartNameRemote(string name, string? exportType = null)
         {
             if (_remote == null)
             {
@@ -1293,6 +1400,7 @@ namespace tools
 
             string prt = (name + ".sldprt").ToLowerInvariant();
             string asm = (name + ".sldasm").ToLowerInvariant();
+            string? typeFilter = string.IsNullOrWhiteSpace(exportType) ? null : exportType.Trim();
             JArray? rows = _remote.SelectAll(RemoteExportsTable);
             if (rows == null)
             {
@@ -1309,12 +1417,21 @@ namespace tools
 
                 string? displayName = o["assembly_display_name"]?.Value<string>();
                 string? path = o["assembly_path"]?.Value<string>();
-                if (string.Equals(displayName, name, StringComparison.OrdinalIgnoreCase)
+                if (!(string.Equals(displayName, name, StringComparison.OrdinalIgnoreCase)
                     || string.Equals((path ?? "").ToLowerInvariant(), prt, StringComparison.Ordinal)
-                    || string.Equals((path ?? "").ToLowerInvariant(), asm, StringComparison.Ordinal))
+                    || string.Equals((path ?? "").ToLowerInvariant(), asm, StringComparison.Ordinal)))
                 {
-                    matched.Add(ReadRemoteExport(o));
+                    continue;
                 }
+
+                BomWorkflowExportRecord rec = ReadRemoteExport(o);
+                if (typeFilter != null
+                    && !string.Equals(rec.ExportType, typeFilter, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                matched.Add(rec);
             }
 
             return matched
