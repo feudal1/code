@@ -59,6 +59,7 @@ namespace tools
                     "缩略图",
                     "装配体名称",
                     "装配体路径",
+                    "最近更新时间",
                     "首次刷新时间",
                 };
 
@@ -68,6 +69,7 @@ namespace tools
                 sheet.SetColumnWidth(1, 28 * 256);
                 sheet.SetColumnWidth(2, 56 * 256);
                 sheet.SetColumnWidth(3, 20 * 256);
+                sheet.SetColumnWidth(4, 20 * 256);
 
                 ICellStyle centered = wb.CreateCellStyle();
                 centered.Alignment = HorizontalAlignment.Center;
@@ -88,9 +90,13 @@ namespace tools
                 foreach (AssemblyRefreshRecord row in rows)
                 {
                     IRow dataRow = sheet.CreateRow(excelRow0);
+                    string lastAt = string.IsNullOrWhiteSpace(row.LastRefreshedAt)
+                        ? row.FirstRefreshedAt
+                        : row.LastRefreshedAt;
                     SetCell(dataRow, 1, row.AssemblyName, centered);
                     SetCell(dataRow, 2, row.AssemblyPath, centered);
-                    SetCell(dataRow, 3, row.FirstRefreshedAt, centered);
+                    SetCell(dataRow, 3, lastAt, centered);
+                    SetCell(dataRow, 4, row.FirstRefreshedAt, centered);
 
                     if (row.ThumbnailPng != null && row.ThumbnailPng.Length > 0
                         && TryEmbedPngBytes(wb, drawing, dataRow, thumbCol0: 0, excelRow0, row.ThumbnailPng))

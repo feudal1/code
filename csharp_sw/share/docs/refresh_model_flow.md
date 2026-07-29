@@ -41,7 +41,7 @@ WriteLatest]
     S --> X[索引预热
 WarmIndex]
     W --> X
-    X --> Y[记录首次刷新
+    X --> Y[记录刷新时间
 TryRecordFirstRefresh]
     Y --> Z{generateThumbnails?}
     Z -->|是| AA[补全缺失缩略图
@@ -71,7 +71,7 @@ EnsureMissingThumbnails]
 | `refresh_k_factor_check` | K 因子批量检查（可选） |
 | `refresh_config_write` | 流程 XML + 持久化标记 + 快照 + latest JSON |
 | `refresh_warm_index` | 装配体索引预热 |
-| `refresh_record_first_refresh` | 记录首次刷新时间 |
+| `refresh_record_refresh` | 写入/更新刷新记录（首次 + 最近更新时间） |
 | `refresh_missing_thumbnails` | 补全缺失缩略图（可选） |
 
 `CollectPartRowsForTaskPaneAsync` 内部 additionally 记录以下子阶段（`bom_*` 前缀），便于定位 `refresh_bom_collect` 瓶颈：

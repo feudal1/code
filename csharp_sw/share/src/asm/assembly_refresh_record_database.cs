@@ -17,10 +17,12 @@ namespace tools
         public string AssemblyPath { get; set; } = "";
         public byte[]? ThumbnailPng { get; set; }
         public string FirstRefreshedAt { get; set; } = "";
+        /// <summary>最近一次刷新/导出登记时间（排序与列表展示优先用此字段）。</summary>
+        public string LastRefreshedAt { get; set; } = "";
     }
 
     /// <summary>
-    /// 「刷新模型」首次触及时记录装配体路径、时间与缩略图。
+    /// 「刷新模型」/导出零件·喷漆 BOM 时记录装配体路径、首次与最近时间、缩略图。
     /// 默认库：<c>E:\my_data\assembly_refresh_records.db</c>。
     /// </summary>
     public sealed class AssemblyRefreshRecordDatabase
@@ -58,19 +60,69 @@ namespace tools
         {
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
+            // 勿在 EnsureColumn 之前建 last_refreshed_at 索引：旧库尚无该列时整批 SQL 会失败。
             string sql = @"
                 CREATE TABLE IF NOT EXISTS assembly_refresh_records (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     assembly_name TEXT NOT NULL,
                     assembly_path TEXT NOT NULL UNIQUE,
                     thumbnail_png BLOB,
-                    first_refreshed_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+                    first_refreshed_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                    last_refreshed_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
                 );
                 CREATE INDEX IF NOT EXISTS idx_arr_assembly_path ON assembly_refresh_records(assembly_path);
                 CREATE INDEX IF NOT EXISTS idx_arr_first_refreshed_at ON assembly_refresh_records(first_refreshed_at);
             ";
-            using var cmd = new SQLiteCommand(sql, connection);
-            cmd.ExecuteNonQuery();
+            using (var cmd = new SQLiteCommand(sql, connection))
+            {
+                cmd.ExecuteNonQuery();
+            }
+
+            EnsureColumnExists(
+                connection,
+                "last_refreshed_at",
+                "ALTER TABLE assembly_refresh_records ADD COLUMN last_refreshed_at TEXT");
+
+            // 旧库无最近更新：用首次刷新回填，避免列表时间为空
+            using (var backfill = new SQLiteCommand(@"
+                UPDATE assembly_refresh_records
+                SET last_refreshed_at = first_refreshed_at
+                WHERE last_refreshed_at IS NULL
+                   OR TRIM(last_refreshed_at) = ''", connection))
+            {
+                backfill.ExecuteNonQuery();
+            }
+
+            using (var idx = new SQLiteCommand(
+                "CREATE INDEX IF NOT EXISTS idx_arr_last_refreshed_at ON assembly_refresh_records(last_refreshed_at)",
+                connection))
+            {
+                idx.ExecuteNonQuery();
+            }
+        }
+
+        private static void EnsureColumnExists(SQLiteConnection connection, string columnName, string alterSql)
+        {
+            try
+            {
+                using var info = new SQLiteCommand("PRAGMA table_info(assembly_refresh_records);", connection);
+                using var reader = info.ExecuteReader();
+                while (reader.Read())
+                {
+                    string name = reader.IsDBNull(1) ? "" : reader.GetString(1);
+                    if (string.Equals(name, columnName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+                }
+
+                using var alter = new SQLiteCommand(alterSql, connection);
+                alter.ExecuteNonQuery();
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"EnsureColumnExists({columnName}) 失败: {ex.Message}");
+            }
         }
 
         public bool ExistsByPath(string assemblyPath)
@@ -127,7 +179,11 @@ namespace tools
             return ExistsByPathLocal(normalized);
         }
 
-        public long InsertIfAbsent(AssemblyRefreshRecord record)
+        /// <summary>
+        /// 写入或刷新：首次插入记 <see cref="AssemblyRefreshRecord.FirstRefreshedAt"/>；
+        /// 已存在则只更新 <see cref="AssemblyRefreshRecord.LastRefreshedAt"/>（及缩略图/名称）。
+        /// </summary>
+        public long UpsertRefresh(AssemblyRefreshRecord record)
         {
             string normalized = NormalizeAssemblyPath(record.AssemblyPath);
             if (string.IsNullOrWhiteSpace(normalized))
@@ -135,23 +191,13 @@ namespace tools
                 return 0;
             }
 
-            // 本地与远程各自去重：远程已有时仍要把缩略图落到本机库，供装配体 BOM 页读取。
-            long localId = InsertIfAbsentLocal(record, normalized);
+            long localId = UpsertRefreshLocal(record, normalized);
 
             if (_useRemote)
             {
                 try
                 {
-                    JArray? rows = _remote?.SelectWhere(RemoteTableName, "assembly_path", normalized, 1);
-                    bool remoteExists = rows != null && rows.Count > 0;
-                    if (!remoteExists)
-                    {
-                        long remoteId = InsertIfAbsentRemote(record, normalized);
-                        if (remoteId > 0)
-                        {
-                            Console.WriteLine($"[assembly_refresh] 远程已同步 #{remoteId} {record.AssemblyName}");
-                        }
-                    }
+                    UpsertRefreshRemote(record, normalized);
                 }
                 catch (Exception ex)
                 {
@@ -162,49 +208,108 @@ namespace tools
             return localId;
         }
 
-        private long InsertIfAbsentLocal(AssemblyRefreshRecord record, string normalizedPath)
+        /// <summary>兼容旧调用：等同 <see cref="UpsertRefresh"/>。</summary>
+        public long InsertIfAbsent(AssemblyRefreshRecord record) => UpsertRefresh(record);
+
+        private long UpsertRefreshLocal(AssemblyRefreshRecord record, string normalizedPath)
         {
             if (string.IsNullOrEmpty(_connectionString))
             {
                 return 0;
             }
 
-            if (ExistsByPathLocal(normalizedPath))
-            {
-                return 0;
-            }
+            string now = string.IsNullOrWhiteSpace(record.LastRefreshedAt)
+                ? (string.IsNullOrWhiteSpace(record.FirstRefreshedAt)
+                    ? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                    : record.FirstRefreshedAt)
+                : record.LastRefreshedAt;
+            string firstAt = string.IsNullOrWhiteSpace(record.FirstRefreshedAt) ? now : record.FirstRefreshedAt;
 
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
-            string sql = @"
+
+            if (ExistsByPathLocal(normalizedPath))
+            {
+                string updateSql = record.ThumbnailPng != null && record.ThumbnailPng.Length > 0
+                    ? @"
+                        UPDATE assembly_refresh_records
+                        SET assembly_name = @assembly_name,
+                            last_refreshed_at = @last_refreshed_at,
+                            thumbnail_png = @thumbnail_png
+                        WHERE assembly_path = @assembly_path"
+                    : @"
+                        UPDATE assembly_refresh_records
+                        SET assembly_name = @assembly_name,
+                            last_refreshed_at = @last_refreshed_at
+                        WHERE assembly_path = @assembly_path";
+
+                using (var updateCmd = new SQLiteCommand(updateSql, connection))
+                {
+                    updateCmd.Parameters.AddWithValue("@assembly_name", record.AssemblyName ?? "");
+                    updateCmd.Parameters.AddWithValue("@last_refreshed_at", now);
+                    updateCmd.Parameters.AddWithValue("@assembly_path", normalizedPath);
+                    if (record.ThumbnailPng != null && record.ThumbnailPng.Length > 0)
+                    {
+                        updateCmd.Parameters.Add("@thumbnail_png", System.Data.DbType.Binary).Value = record.ThumbnailPng;
+                    }
+
+                    updateCmd.ExecuteNonQuery();
+                }
+
+                long id = 0;
+                using (var idCmd = new SQLiteCommand(
+                    "SELECT id FROM assembly_refresh_records WHERE assembly_path = @assembly_path LIMIT 1",
+                    connection))
+                {
+                    idCmd.Parameters.AddWithValue("@assembly_path", normalizedPath);
+                    object? updatedId = idCmd.ExecuteScalar();
+                    id = updatedId == null || updatedId == DBNull.Value ? 0 : Convert.ToInt64(updatedId);
+                }
+
+                if (id > 0)
+                {
+                    Console.WriteLine($"[assembly_refresh] 本地已更新最近时间 #{id} {record.AssemblyName} @ {now}");
+                }
+
+                return id;
+            }
+
+            using (var insertCmd = new SQLiteCommand(@"
                 INSERT INTO assembly_refresh_records
-                    (assembly_name, assembly_path, thumbnail_png, first_refreshed_at)
+                    (assembly_name, assembly_path, thumbnail_png, first_refreshed_at, last_refreshed_at)
                 VALUES
-                    (@assembly_name, @assembly_path, @thumbnail_png, @first_refreshed_at);
-                SELECT last_insert_rowid();";
-            using var cmd = new SQLiteCommand(sql, connection);
-            cmd.Parameters.AddWithValue("@assembly_name", record.AssemblyName ?? "");
-            cmd.Parameters.AddWithValue("@assembly_path", normalizedPath);
-            if (record.ThumbnailPng != null && record.ThumbnailPng.Length > 0)
+                    (@assembly_name, @assembly_path, @thumbnail_png, @first_refreshed_at, @last_refreshed_at)",
+                connection))
             {
-                cmd.Parameters.Add("@thumbnail_png", System.Data.DbType.Binary).Value = record.ThumbnailPng;
-            }
-            else
-            {
-                cmd.Parameters.AddWithValue("@thumbnail_png", DBNull.Value);
+                insertCmd.Parameters.AddWithValue("@assembly_name", record.AssemblyName ?? "");
+                insertCmd.Parameters.AddWithValue("@assembly_path", normalizedPath);
+                if (record.ThumbnailPng != null && record.ThumbnailPng.Length > 0)
+                {
+                    insertCmd.Parameters.Add("@thumbnail_png", System.Data.DbType.Binary).Value = record.ThumbnailPng;
+                }
+                else
+                {
+                    insertCmd.Parameters.AddWithValue("@thumbnail_png", DBNull.Value);
+                }
+
+                insertCmd.Parameters.AddWithValue("@first_refreshed_at", firstAt);
+                insertCmd.Parameters.AddWithValue("@last_refreshed_at", now);
+                insertCmd.ExecuteNonQuery();
             }
 
-            cmd.Parameters.AddWithValue("@first_refreshed_at", string.IsNullOrWhiteSpace(record.FirstRefreshedAt)
-                ? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
-                : record.FirstRefreshedAt);
-            object? rowId = cmd.ExecuteScalar();
-            long id = rowId == null || rowId == DBNull.Value ? 0 : Convert.ToInt64(rowId);
-            if (id > 0)
+            long newId = 0;
+            using (var idCmd = new SQLiteCommand("SELECT last_insert_rowid()", connection))
             {
-                Console.WriteLine($"[assembly_refresh] 本地已写入 #{id} {record.AssemblyName} → {normalizedPath}");
+                object? rowId = idCmd.ExecuteScalar();
+                newId = rowId == null || rowId == DBNull.Value ? 0 : Convert.ToInt64(rowId);
             }
 
-            return id;
+            if (newId > 0)
+            {
+                Console.WriteLine($"[assembly_refresh] 本地已写入 #{newId} {record.AssemblyName} → {normalizedPath}");
+            }
+
+            return newId;
         }
 
         public List<AssemblyRefreshRecord> QueryAllWithThumbnails(int limit = 5000, string? search = null)
@@ -219,7 +324,7 @@ namespace tools
             connection.Open();
 
             string sql = @"
-                SELECT id, assembly_name, assembly_path, first_refreshed_at, thumbnail_png
+                SELECT id, assembly_name, assembly_path, first_refreshed_at, last_refreshed_at, thumbnail_png
                 FROM assembly_refresh_records";
             using var cmd = new SQLiteCommand(connection);
             string q = (search ?? "").Trim();
@@ -231,7 +336,7 @@ namespace tools
                 cmd.Parameters.AddWithValue("@q", $"%{q}%");
             }
 
-            sql += " ORDER BY first_refreshed_at DESC, id DESC LIMIT @limit";
+            sql += " ORDER BY COALESCE(NULLIF(TRIM(last_refreshed_at), ''), first_refreshed_at) DESC, id DESC LIMIT @limit";
             cmd.CommandText = sql;
             cmd.Parameters.AddWithValue("@limit", safeLimit);
 
@@ -240,9 +345,16 @@ namespace tools
             while (reader.Read())
             {
                 byte[]? thumb = null;
-                if (!reader.IsDBNull(4))
+                if (!reader.IsDBNull(5))
                 {
-                    thumb = (byte[])reader.GetValue(4);
+                    thumb = (byte[])reader.GetValue(5);
+                }
+
+                string firstAt = reader.IsDBNull(3) ? "" : reader.GetString(3);
+                string lastAt = reader.IsDBNull(4) ? "" : reader.GetString(4);
+                if (string.IsNullOrWhiteSpace(lastAt))
+                {
+                    lastAt = firstAt;
                 }
 
                 rows.Add(new AssemblyRefreshRecord
@@ -250,7 +362,8 @@ namespace tools
                     Id = reader.GetInt64(0),
                     AssemblyName = reader.IsDBNull(1) ? "" : reader.GetString(1),
                     AssemblyPath = reader.IsDBNull(2) ? "" : reader.GetString(2),
-                    FirstRefreshedAt = reader.IsDBNull(3) ? "" : reader.GetString(3),
+                    FirstRefreshedAt = firstAt,
+                    LastRefreshedAt = lastAt,
                     ThumbnailPng = thumb,
                 });
             }
@@ -271,26 +384,74 @@ namespace tools
                     assembly_name TEXT NOT NULL,
                     assembly_path TEXT NOT NULL,
                     thumbnail_png TEXT,
-                    first_refreshed_at TEXT NOT NULL
+                    first_refreshed_at TEXT NOT NULL,
+                    last_refreshed_at TEXT
                 );");
+            try
+            {
+                _remote.ExecDdl(@"
+                    ALTER TABLE assembly_refresh_records__assembly_refresh_records
+                    ADD COLUMN last_refreshed_at TEXT;");
+            }
+            catch (Exception ex)
+            {
+                // 列已存在时忽略
+                Debug.WriteLine($"EnsureRemoteTable last_refreshed_at: {ex.Message}");
+            }
+
             _remote.ExecDdl(@"
                 CREATE INDEX IF NOT EXISTS idx_arr_assembly_path ON assembly_refresh_records__assembly_refresh_records(assembly_path(255));");
             _remote.ExecDdl(@"
                 CREATE INDEX IF NOT EXISTS idx_arr_first_refreshed_at ON assembly_refresh_records__assembly_refresh_records(first_refreshed_at(255));");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_arr_last_refreshed_at ON assembly_refresh_records__assembly_refresh_records(last_refreshed_at(255));");
         }
 
-        private long InsertIfAbsentRemote(AssemblyRefreshRecord record, string normalizedPath)
+        private void UpsertRefreshRemote(AssemblyRefreshRecord record, string normalizedPath)
         {
             if (_remote == null)
             {
-                return 0;
+                return;
             }
 
-            string firstRefreshedAt = string.IsNullOrWhiteSpace(record.FirstRefreshedAt)
-                ? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
-                : record.FirstRefreshedAt;
+            string now = string.IsNullOrWhiteSpace(record.LastRefreshedAt)
+                ? (string.IsNullOrWhiteSpace(record.FirstRefreshedAt)
+                    ? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                    : record.FirstRefreshedAt)
+                : record.LastRefreshedAt;
+            string firstAt = string.IsNullOrWhiteSpace(record.FirstRefreshedAt) ? now : record.FirstRefreshedAt;
 
-            var columns = new List<string> { "assembly_name", "assembly_path", "thumbnail_png", "first_refreshed_at" };
+            JArray? rows = _remote.SelectWhere(RemoteTableName, "assembly_path", normalizedPath, 1);
+            bool remoteExists = rows != null && rows.Count > 0;
+            if (remoteExists)
+            {
+                var set = new Dictionary<string, object?>
+                {
+                    ["assembly_name"] = record.AssemblyName ?? "",
+                    ["last_refreshed_at"] = now,
+                };
+                if (record.ThumbnailPng != null && record.ThumbnailPng.Length > 0)
+                {
+                    set["thumbnail_png"] = ApiDbProxyClient.BytesToHex(record.ThumbnailPng);
+                }
+
+                int updated = _remote.UpdateWhere(RemoteTableName, set, "assembly_path", normalizedPath);
+                if (updated > 0)
+                {
+                    Console.WriteLine($"[assembly_refresh] 远程已更新最近时间 {record.AssemblyName} @ {now}");
+                }
+
+                return;
+            }
+
+            var columns = new List<string>
+            {
+                "assembly_name",
+                "assembly_path",
+                "thumbnail_png",
+                "first_refreshed_at",
+                "last_refreshed_at",
+            };
             var row = new Dictionary<string, object?>
             {
                 ["assembly_name"] = record.AssemblyName ?? "",
@@ -298,20 +459,14 @@ namespace tools
                 ["thumbnail_png"] = record.ThumbnailPng != null && record.ThumbnailPng.Length > 0
                     ? ApiDbProxyClient.BytesToHex(record.ThumbnailPng)
                     : null,
-                ["first_refreshed_at"] = firstRefreshedAt
+                ["first_refreshed_at"] = firstAt,
+                ["last_refreshed_at"] = now,
             };
             int inserted = _remote.InsertBatch(RemoteTableName, columns, new List<Dictionary<string, object?>> { row });
-            if (inserted <= 0)
+            if (inserted > 0)
             {
-                return 0;
+                Console.WriteLine($"[assembly_refresh] 远程已同步 {record.AssemblyName}");
             }
-
-            JArray? rows = _remote.SelectWhere(RemoteTableName, "assembly_path", normalizedPath, 1);
-            if (rows != null && rows.Count > 0)
-            {
-                return rows[0]["id"]?.Value<long>() ?? 0;
-            }
-            return 0;
         }
 
         private List<AssemblyRefreshRecord> QueryAllWithThumbnailsRemote(int limit, string? search)
@@ -347,7 +502,7 @@ namespace tools
 
             int safeLimit = Math.Max(1, Math.Min(limit, 5000));
             return all
-                .OrderByDescending(r => r.FirstRefreshedAt)
+                .OrderByDescending(r => string.IsNullOrWhiteSpace(r.LastRefreshedAt) ? r.FirstRefreshedAt : r.LastRefreshedAt)
                 .ThenByDescending(r => r.Id)
                 .Take(safeLimit)
                 .ToList();
@@ -366,12 +521,20 @@ namespace tools
                 }
             }
 
+            string firstAt = o["first_refreshed_at"]?.Value<string>() ?? "";
+            string lastAt = o["last_refreshed_at"]?.Value<string>() ?? "";
+            if (string.IsNullOrWhiteSpace(lastAt))
+            {
+                lastAt = firstAt;
+            }
+
             return new AssemblyRefreshRecord
             {
                 Id = o["id"]?.Value<long>() ?? 0,
                 AssemblyName = o["assembly_name"]?.Value<string>() ?? "",
                 AssemblyPath = o["assembly_path"]?.Value<string>() ?? "",
-                FirstRefreshedAt = o["first_refreshed_at"]?.Value<string>() ?? "",
+                FirstRefreshedAt = firstAt,
+                LastRefreshedAt = lastAt,
                 ThumbnailPng = thumb
             };
         }
@@ -402,7 +565,8 @@ namespace tools
         private static AssemblyRefreshRecordDatabase Db => _db ??= new AssemblyRefreshRecordDatabase();
 
         /// <summary>
-        /// 装配体首次「刷新模型」成功时写入记录（同一路径仅记一次）。
+        /// 刷新模型 / 导出零件·喷漆 BOM 成功时写入或更新记录：
+        /// 首次记 <c>first_refreshed_at</c>；每次都更新 <c>last_refreshed_at</c>（及缩略图）。
         /// </summary>
         public static bool TryRecordFirstRefresh(SldWorks? swApp, ModelDoc2? assemblyModel, string assemblyPath)
         {
@@ -416,7 +580,6 @@ namespace tools
             try
             {
                 string normalized = Path.GetFullPath(assemblyPath.Trim());
-                // 勿用 ExistsByPath（含远程）：远程已有时仍须把缩略图落到本机库，供装配体 BOM 页读取。
                 string assemblyName = Path.GetFileNameWithoutExtension(normalized);
                 byte[]? thumbnailPng = null;
                 if (swApp != null
@@ -427,23 +590,24 @@ namespace tools
                     thumbnailPng = pngBytes;
                 }
 
+                string stamped = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                 var row = new AssemblyRefreshRecord
                 {
                     AssemblyName = assemblyName,
                     AssemblyPath = normalized,
                     ThumbnailPng = thumbnailPng,
-                    FirstRefreshedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                    FirstRefreshedAt = stamped,
+                    LastRefreshedAt = stamped,
                 };
 
-                long id = Db.InsertIfAbsent(row);
+                long id = Db.UpsertRefresh(row);
                 if (id <= 0)
                 {
-                    // 本机已有该路径：仍算成功（列表可见）
                     return Db.ExistsByPathLocalPublic(normalized);
                 }
 
                 Console.WriteLine(
-                    $"[assembly_refresh_records] 已记录 #{id} @ {row.FirstRefreshedAt}: {assemblyName} | 缩略图={(thumbnailPng != null ? $"{thumbnailPng.Length}B" : "无")} | {normalized}");
+                    $"[assembly_refresh_records] 已登记 #{id} 最近更新 @ {stamped}: {assemblyName} | 缩略图={(thumbnailPng != null ? $"{thumbnailPng.Length}B" : "无")} | {normalized}");
                 return true;
             }
             catch (Exception ex)

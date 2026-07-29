@@ -271,20 +271,20 @@ namespace SolidWorksAddinStudy.Services
                     Ms = warmIndexSw.ElapsedMilliseconds,
                 });
                 RefreshPlanProgressStore.SetStageDone("预热索引");
-                RefreshPlanProgressStore.SetStageRunning("记录首次刷新");
+                RefreshPlanProgressStore.SetStageRunning("记录刷新时间");
 
                 var recordRefreshSw = Stopwatch.StartNew();
                 AssemblyRefreshRecordRecorder.TryRecordFirstRefresh(swApp, assemblyModel, assemblyPath);
                 recordRefreshSw.Stop();
                 PerfTimingLog.WriteRow(
-                    "refresh_record_first_refresh",
+                    "refresh_record_refresh",
                     totalMs: recordRefreshSw.ElapsedMilliseconds);
                 runtimeTimings.Add(new RefreshTimingRow
                 {
-                    Stage = "refresh_record_first_refresh",
+                    Stage = "refresh_record_refresh",
                     Ms = recordRefreshSw.ElapsedMilliseconds,
                 });
-                RefreshPlanProgressStore.SetStageDone("记录首次刷新");
+                RefreshPlanProgressStore.SetStageDone("记录刷新时间");
 
                 if (generateThumbnails)
                 {

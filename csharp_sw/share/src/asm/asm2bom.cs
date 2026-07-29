@@ -2789,7 +2789,11 @@ namespace tools
             return resolution.UnfoldedDimensionDisplay ?? "";
         }
 
-        /// <summary>装配体组件实例在装配坐标系下的轴对齐包围盒（毫米，长×宽×高升序）。</summary>
+        /// <summary>
+        /// 组件成品尺寸（毫米，长×宽×高升序）。
+        /// 必须在<strong>组件自身模型坐标系</strong>下量取：若用父装配中 <see cref="Component2.GetBox"/>，
+        /// 斜放实例会得到父坐标轴对齐包围盒（例如本地 40×125×825 被撑成 ~125×353×774）。
+        /// </summary>
         private static string ResolveComponentBoundingBoxDimensionDisplay(Component2 component)
         {
             if (component == null)
@@ -2799,29 +2803,86 @@ namespace tools
 
             try
             {
+                TryResolveLightweightComponentForBomFilter(component);
+                ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+                if (doc != null)
+                {
+                    TryActivateReferencedConfigurationForBomPart(doc, component);
+                    int docType = doc.GetType();
+                    if (docType == (int)swDocumentTypes_e.swDocPART)
+                    {
+                        string partDim = ResolvePartSpecDimension((PartDoc)doc);
+                        if (!string.IsNullOrEmpty(partDim))
+                        {
+                            return partDim;
+                        }
+                    }
+                    else if (docType == (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        string asmDim = FormatSortedBoxDimensionMmFromCorners(
+                            TryGetAssemblyModelBoxMeters((AssemblyDoc)doc));
+                        if (!string.IsNullOrEmpty(asmDim))
+                        {
+                            return asmDim;
+                        }
+                    }
+                }
+
+                // 回退：父装配坐标系 AABB（斜放可能偏大）
                 object? boxObj = component.GetBox(false, false);
-                if (boxObj is not double[] box || box.Length < 6)
-                {
-                    return "";
-                }
-
-                double length = Math.Abs(box[3] - box[0]) * 1000.0;
-                double width = Math.Abs(box[4] - box[1]) * 1000.0;
-                double height = Math.Abs(box[5] - box[2]) * 1000.0;
-                double[] dims = { length, width, height };
-                Array.Sort(dims);
-                if (dims[0] <= 0 && dims[1] <= 0 && dims[2] <= 0)
-                {
-                    return "";
-                }
-
-                return $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
+                return FormatSortedBoxDimensionMmFromCorners(boxObj as double[]);
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"ResolveComponentBoundingBoxDimensionDisplay: {ex.Message}");
                 return "";
             }
+        }
+
+        /// <summary>装配体文档自身坐标系下的包围盒（米，Xmin..Zmax）；与单独打开该装配体量取一致。</summary>
+        private static double[]? TryGetAssemblyModelBoxMeters(AssemblyDoc assembly)
+        {
+            if (assembly == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                // options=0：可见组件包围盒（相对本装配体原点，不受其在父装配中斜放影响）
+                object? boxObj = assembly.GetBox(0);
+                if (boxObj is double[] box && box.Length >= 6)
+                {
+                    return box;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetAssemblyModelBoxMeters: {ex.Message}");
+            }
+
+            return null;
+        }
+
+        /// <summary>米制角点 [Xmin,Ymin,Zmin,Xmax,Ymax,Zmax] → 毫米升序「长x宽x高」。</summary>
+        private static string FormatSortedBoxDimensionMmFromCorners(double[]? box)
+        {
+            if (box == null || box.Length < 6)
+            {
+                return "";
+            }
+
+            double length = Math.Abs(box[3] - box[0]) * 1000.0;
+            double width = Math.Abs(box[4] - box[1]) * 1000.0;
+            double height = Math.Abs(box[5] - box[2]) * 1000.0;
+            double[] dims = { length, width, height };
+            Array.Sort(dims);
+            if (dims[0] <= 0 && dims[1] <= 0 && dims[2] <= 0)
+            {
+                return "";
+            }
+
+            return $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
         }
 
         /// <summary>零件成品尺寸：优先实体并集包围盒（与 BOM 规格一致），无实体时回退 GetPartBox（毫米，长×宽×高升序）。</summary>
@@ -8419,7 +8480,7 @@ namespace tools
             public string PartName { get; }
             public int Quantity { get; }
             public string Dimension { get; }
-            /// <summary>规格尺寸：成品尺寸（GetPartBox / 装配体组件包围盒），长×宽×高升序。</summary>
+            /// <summary>规格尺寸：成品尺寸（零件实体并集 / 装配体文档自身坐标系包围盒），长×宽×高升序。</summary>
             public string SpecDimension { get; }
             public string PaintStatus { get; }
             public string CategoryGroup { get; }
