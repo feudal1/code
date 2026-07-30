@@ -3258,6 +3258,61 @@ namespace tools
             }
         }
 
+        /// <summary>装配体旁路索引：同名时不被零件覆盖（整机识别用）。</summary>
+        private static void RegisterAssemblyNameForBomMap(
+            Dictionary<string, Component2> assemblyByName,
+            string aliasName,
+            Component2 component)
+        {
+            if (assemblyByName == null
+                || string.IsNullOrWhiteSpace(aliasName)
+                || component == null
+                || !IsComponentSubAssembly(component, resolveLightweight: false))
+            {
+                return;
+            }
+
+            if (!assemblyByName.ContainsKey(aliasName))
+            {
+                assemblyByName[aliasName] = component;
+            }
+        }
+
+        /// <summary>
+        /// 层级 BOM 行解析组件：有子级/标注为装配体行时优先取同名装配体，避免被同名零件盖住导致整机无法识别。
+        /// </summary>
+        private static bool TryResolveComponentForHierarchicalBomRow(
+            string bomPartName,
+            bool preferAssembly,
+            Dictionary<string, Component2> componentMap,
+            Dictionary<string, Component2>? assemblyByName,
+            out Component2? component)
+        {
+            component = null;
+            if (string.IsNullOrWhiteSpace(bomPartName))
+            {
+                return false;
+            }
+
+            if (preferAssembly && assemblyByName != null && assemblyByName.Count > 0)
+            {
+                if (assemblyByName.TryGetValue(bomPartName, out component) && component != null)
+                {
+                    return true;
+                }
+
+                string strippedBrackets = Regex.Replace(bomPartName, @"\[[^\]]*\]", string.Empty).Trim();
+                if (!string.Equals(strippedBrackets, bomPartName, StringComparison.OrdinalIgnoreCase)
+                    && assemblyByName.TryGetValue(strippedBrackets, out component)
+                    && component != null)
+                {
+                    return true;
+                }
+            }
+
+            return TryFindComponentForBomPartName(bomPartName, componentMap, out component);
+        }
+
         /// <summary>
         /// BOM 零件名 ↔ 装配组件：精确名、引用配置名、去 [...]、磁盘文件名、唯一 -后缀（如 HL035）回退。
         /// </summary>
@@ -4792,6 +4847,32 @@ namespace tools
 
                 Console.WriteLine($"=== BOM 类别解析缓存统计: {categoryCache.Count} 个独立零件路径被缓存 ===");
 
+                // 方管：写 Excel 前按「同名 sldprt ≡ 整机 sldasm」放大数量，保证主表与整机页一致。
+                List<TubeWholeMachineRow>? scaledTubeWholeMachineRows = null;
+                if (filterTube)
+                {
+                    try
+                    {
+                        Console.WriteLine("=== 方管 BOM：按 SW 缩进 BOM 表收集整机分组数据（含同名零件套数） ===");
+                        scaledTubeWholeMachineRows = CollectTubeWholeMachineRowsFromBomTable(
+                            swApp,
+                            swModel,
+                            fullPath,
+                            bomPartsForExport.Values);
+                        SyncTubePartCountsFromWholeMachineRows(
+                            scaledTubeWholeMachineRows,
+                            partCountDict,
+                            bomPartsForExport,
+                            swTableAnnotation);
+                        Console.WriteLine($"方管整机数据收集完成，共 {scaledTubeWholeMachineRows.Count} 行。");
+                    }
+                    catch (Exception tubePreEx)
+                    {
+                        Console.WriteLine($"方管整机预收集异常: {tubePreEx}");
+                        scaledTubeWholeMachineRows = null;
+                    }
+                }
+
                 string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
                 string excelFileName = asmBase + ".xlsx";
                 if (filterPart) excelFileName = asmBase + "_part.xlsx";
@@ -4884,6 +4965,28 @@ namespace tools
                     perfExtractRowsSw.Start();
                     _lastTaskPaneCollection = ExtractTaskPaneRowsFromBomTable(swTableAnnotation);
                     AttachPartPathsToTaskPaneRows(_lastTaskPaneCollection, bomPartsForExport);
+                    ApplyWholeMachineProxySetScaleToTaskPaneRows(
+                        swApp,
+                        swModel,
+                        _lastTaskPaneCollection,
+                        bomPartsForExport);
+                    // 放大后回写 partCountDict，供 GetLastBomParts 数量与刷新模型一致
+                    if (_lastTaskPaneCollection != null)
+                    {
+                        foreach (TaskPaneBomPartRow tpRow in _lastTaskPaneCollection)
+                        {
+                            if (tpRow == null
+                                || string.IsNullOrWhiteSpace(tpRow.PartName)
+                                || !int.TryParse(tpRow.Quantity?.Trim(), out int tpQty)
+                                || tpQty <= 0)
+                            {
+                                continue;
+                            }
+
+                            partCountDict[tpRow.PartName.Trim()] = tpQty;
+                        }
+                    }
+
                     perfExtractRowsSw.Stop();
                     perfExtractRowsMs = perfExtractRowsSw.ElapsedMilliseconds;
                 }
@@ -4915,13 +5018,12 @@ namespace tools
                 {
                     try
                     {
-                        Console.WriteLine("=== 方管 BOM：按 SW 缩进 BOM 表收集整机分组数据 ===");
-                        List<TubeWholeMachineRow> tubeRows = CollectTubeWholeMachineRowsFromBomTable(
-                            swApp,
-                            swModel,
-                            fullPath,
-                            bomPartsForExport.Values);
-                        Console.WriteLine($"方管整机数据收集完成，共 {tubeRows.Count} 行。");
+                        List<TubeWholeMachineRow> tubeRows = scaledTubeWholeMachineRows
+                            ?? CollectTubeWholeMachineRowsFromBomTable(
+                                swApp,
+                                swModel,
+                                fullPath,
+                                bomPartsForExport.Values);
 
                         if (tubeRows.Count > 0)
                         {
@@ -6221,8 +6323,14 @@ namespace tools
         public static string? ResolveDxfMappingFilePath() => ResolvePluginOutputFilePath("dwgmaping");
 
         private static Dictionary<string, Component2> BuildComponentMapForBomMatch(AssemblyDoc swAssembly)
+            => BuildComponentMapForBomMatch(swAssembly, out _);
+
+        private static Dictionary<string, Component2> BuildComponentMapForBomMatch(
+            AssemblyDoc swAssembly,
+            out Dictionary<string, Component2> assemblyByName)
         {
             var componentMap = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
+            assemblyByName = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
             object[]? allComponents = swAssembly.GetComponents(false) as object[];
             if (allComponents == null)
             {
@@ -6236,7 +6344,7 @@ namespace tools
                     continue;
                 }
 
-                RegisterComponentForBomMap(componentMap, component);
+                RegisterComponentForBomMap(componentMap, component, assemblyByName);
             }
 
             return componentMap;
@@ -6309,14 +6417,17 @@ namespace tools
             TryDeleteBomItemNumberColumn(table, swModel);
 
             BomColumnIndices bomCols = ResolveBomColumnIndicesFromTitles(table);
-            Dictionary<string, Component2> componentMap = BuildComponentMapForBomMatch((AssemblyDoc)swModel);
+            Dictionary<string, Component2> componentMap = BuildComponentMapForBomMatch(
+                (AssemblyDoc)swModel,
+                out Dictionary<string, Component2> assemblyByName);
 
             List<HierarchicalBomTableRow> tableRows = CollectHierarchicalBomTableRows(
                 table,
                 bomCols,
                 rowCount,
                 itemNumbersByRow,
-                componentMap);
+                componentMap,
+                assemblyByName);
 
             groups = BuildHierarchicalAssemblyGroups(tableRows);
             RegisterHierarchicalGroupPartsForExport(groups, componentMap, bomPartsForExport);
@@ -6574,7 +6685,207 @@ namespace tools
             return PaintedPartVectorStore.GetPaintColorByFilePath(partPath);
         }
 
-        /// <summary>统计装配体文件在当前装配体特征树中的实例数（<see cref="AssemblyDoc.GetComponents"/> false = 全树）。</summary>
+        /// <summary>
+        /// 已标「整机」的 .sldasm 套数放大：同 stem 名的未压缩 .sldprt 视为等价整机套数。
+        /// Key = 整机显示名（文件名无扩展名，与 BOM 整机组名一致）。
+        /// </summary>
+        private sealed class WholeMachineProxySetScale
+        {
+            public string Stem { get; }
+            public string AssemblyPath { get; }
+            public int AsmInstanceCount { get; }
+            public int SameStemPartCount { get; }
+            public int EffectiveSetCount => AsmInstanceCount + SameStemPartCount;
+            public bool NeedsScale => AsmInstanceCount > 0 && SameStemPartCount > 0;
+
+            public WholeMachineProxySetScale(string stem, string assemblyPath, int asmInstanceCount, int sameStemPartCount)
+            {
+                Stem = stem ?? string.Empty;
+                AssemblyPath = assemblyPath ?? string.Empty;
+                AsmInstanceCount = Math.Max(0, asmInstanceCount);
+                SameStemPartCount = Math.Max(0, sameStemPartCount);
+            }
+
+            public int ScaleQuantity(int quantity)
+            {
+                if (!NeedsScale || quantity <= 0)
+                {
+                    return quantity;
+                }
+
+                return (int)((long)quantity * EffectiveSetCount / AsmInstanceCount);
+            }
+        }
+
+        /// <summary>
+        /// 扫描全树：已标整机的 .sldasm 实例数 + 同名 .sldprt 实例数（同名零件视为额外套数）。
+        /// </summary>
+        private static Dictionary<string, WholeMachineProxySetScale> BuildWholeMachineProxySetScaleByStem(
+            AssemblyDoc parentAssembly,
+            SldWorks? swApp)
+        {
+            var result = new Dictionary<string, WholeMachineProxySetScale>(StringComparer.OrdinalIgnoreCase);
+            if (parentAssembly == null)
+            {
+                return result;
+            }
+
+            object[]? allComponents = parentAssembly.GetComponents(false) as object[];
+            if (allComponents == null)
+            {
+                return result;
+            }
+
+            var asmCountByPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var asmPathByStem = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var prtCountByStem = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (object compObj in allComponents)
+            {
+                if (compObj is not Component2 comp || IsComponentEffectivelySuppressed(comp))
+                {
+                    continue;
+                }
+
+                string path = comp.GetPathName()?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(path))
+                {
+                    continue;
+                }
+
+                string pathKey;
+                try
+                {
+                    pathKey = Path.GetFullPath(path);
+                }
+                catch
+                {
+                    pathKey = path;
+                }
+
+                string stem = Path.GetFileNameWithoutExtension(pathKey)?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(stem))
+                {
+                    continue;
+                }
+
+                if (pathKey.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+                {
+                    asmCountByPath.TryGetValue(pathKey, out int existingAsm);
+                    asmCountByPath[pathKey] = existingAsm + 1;
+                    if (!asmPathByStem.ContainsKey(stem))
+                    {
+                        asmPathByStem[stem] = pathKey;
+                    }
+                }
+                else if (pathKey.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+                {
+                    prtCountByStem.TryGetValue(stem, out int existingPrt);
+                    prtCountByStem[stem] = existingPrt + 1;
+                }
+            }
+
+            foreach (KeyValuePair<string, string> kv in asmPathByStem)
+            {
+                string stem = kv.Key;
+                string asmPath = kv.Value;
+                if (!IsWholeMachineAssemblyByPath(swApp, asmPath)
+                    && !IsWholeMachineAssemblyComponentPathFallback(parentAssembly, asmPath))
+                {
+                    continue;
+                }
+
+                asmCountByPath.TryGetValue(asmPath, out int asmCount);
+                // 同 stem 可能有多份不同路径的整机 asm：累加该 stem 下所有 asm 实例
+                int asmTotalForStem = 0;
+                foreach (KeyValuePair<string, int> asmKv in asmCountByPath)
+                {
+                    string asmStem = Path.GetFileNameWithoutExtension(asmKv.Key)?.Trim() ?? string.Empty;
+                    if (string.Equals(asmStem, stem, StringComparison.OrdinalIgnoreCase))
+                    {
+                        asmTotalForStem += asmKv.Value;
+                    }
+                }
+
+                prtCountByStem.TryGetValue(stem, out int prtCount);
+                if (asmTotalForStem <= 0)
+                {
+                    continue;
+                }
+
+                result[stem] = new WholeMachineProxySetScale(stem, asmPath, asmTotalForStem, prtCount);
+                if (prtCount > 0)
+                {
+                    Console.WriteLine(
+                        $"[整机同名零件套数] 「{stem}」装配体 {asmTotalForStem} + 同名零件 {prtCount} → 有效套数 {asmTotalForStem + prtCount}");
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>无 swApp 时：若树上仍有该路径组件且组件文档标了整机，则视为整机。</summary>
+        private static bool IsWholeMachineAssemblyComponentPathFallback(AssemblyDoc parentAssembly, string assemblyFullPath)
+        {
+            if (parentAssembly == null || string.IsNullOrWhiteSpace(assemblyFullPath))
+            {
+                return false;
+            }
+
+            string targetFull;
+            try
+            {
+                targetFull = Path.GetFullPath(assemblyFullPath.Trim());
+            }
+            catch
+            {
+                targetFull = assemblyFullPath.Trim();
+            }
+
+            object[]? allComponents = parentAssembly.GetComponents(false) as object[];
+            if (allComponents == null)
+            {
+                return false;
+            }
+
+            foreach (object compObj in allComponents)
+            {
+                if (compObj is not Component2 comp)
+                {
+                    continue;
+                }
+
+                string path = comp.GetPathName()?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(path))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (!string.Equals(Path.GetFullPath(path), targetFull, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                }
+                catch
+                {
+                    if (!string.Equals(path, assemblyFullPath.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                }
+
+                return IsWholeMachineAssemblyComponent(comp);
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 统计装配体文件在当前装配体特征树中的实例数（<see cref="AssemblyDoc.GetComponents"/> false = 全树）。
+        /// 若目标为已标「整机」的 .sldasm，另计入同 stem 名的未压缩 .sldprt（同名零件视为等价套数）。
+        /// </summary>
         private static int CountAssemblyInstancesInParent(AssemblyDoc parentAssembly, string targetAssemblyFullPath)
         {
             if (parentAssembly == null || string.IsNullOrWhiteSpace(targetAssemblyFullPath))
@@ -6630,7 +6941,459 @@ namespace tools
                 }
             }
 
+            // 调用方仅用于整机套数：.sldasm 另计同名未压缩 .sldprt
+            if (count > 0 && targetFull.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                string stem = Path.GetFileNameWithoutExtension(targetFull)?.Trim() ?? string.Empty;
+                if (!string.IsNullOrEmpty(stem))
+                {
+                    int prtExtra = CountSameStemPartInstancesInParent(parentAssembly, stem);
+                    if (prtExtra > 0)
+                    {
+                        count += prtExtra;
+                    }
+                }
+            }
+
             return count;
+        }
+
+        /// <summary>统计全树中未压缩、文件名（无扩展名）与 stem 相同的 .sldprt 实例数。</summary>
+        private static int CountSameStemPartInstancesInParent(AssemblyDoc parentAssembly, string stemName)
+        {
+            if (parentAssembly == null || string.IsNullOrWhiteSpace(stemName))
+            {
+                return 0;
+            }
+
+            string stem = stemName.Trim();
+            int count = 0;
+            object[]? allComponents = parentAssembly.GetComponents(false) as object[];
+            if (allComponents == null)
+            {
+                return 0;
+            }
+
+            foreach (object compObj in allComponents)
+            {
+                if (compObj is not Component2 comp || IsComponentEffectivelySuppressed(comp))
+                {
+                    continue;
+                }
+
+                string path = comp.GetPathName()?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(path)
+                    || !path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string partStem = Path.GetFileNameWithoutExtension(path)?.Trim() ?? string.Empty;
+                if (string.Equals(partStem, stem, StringComparison.OrdinalIgnoreCase))
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        /// <summary>按整机同名零件套数放大管件行数量（仅对有整机组的行）。</summary>
+        private static List<TubeWholeMachineRow> ApplyWholeMachineProxySetScaleToTubeRows(
+            AssemblyDoc? parentAssembly,
+            SldWorks? swApp,
+            List<TubeWholeMachineRow> rows)
+        {
+            if (parentAssembly == null || rows == null || rows.Count == 0)
+            {
+                return rows ?? new List<TubeWholeMachineRow>();
+            }
+
+            Dictionary<string, WholeMachineProxySetScale> scales =
+                BuildWholeMachineProxySetScaleByStem(parentAssembly, swApp);
+            if (scales.Count == 0)
+            {
+                return rows;
+            }
+
+            bool anyScaled = false;
+            var scaled = new List<TubeWholeMachineRow>(rows.Count);
+            foreach (TubeWholeMachineRow row in rows)
+            {
+                string group = row.WholeMachineGroup?.Trim() ?? string.Empty;
+                int qty = row.Quantity;
+                if (!string.IsNullOrEmpty(group)
+                    && scales.TryGetValue(group, out WholeMachineProxySetScale? scale)
+                    && scale != null
+                    && scale.NeedsScale)
+                {
+                    int newQty = scale.ScaleQuantity(qty);
+                    if (newQty != qty)
+                    {
+                        anyScaled = true;
+                        qty = newQty;
+                    }
+                }
+
+                scaled.Add(new TubeWholeMachineRow(
+                    row.PartName,
+                    qty,
+                    row.Dimension,
+                    row.Category,
+                    row.WholeMachineGroup));
+            }
+
+            if (anyScaled)
+            {
+                Console.WriteLine("[方管整机] 已按「同名 sldprt ≡ 整机 sldasm」放大管件数量。");
+            }
+
+            return scaled;
+        }
+
+        /// <summary>
+        /// 将放大后的整机管件数量回写到主 BOM 字典与 SW 表「数量」列，避免主表/整机页不一致。
+        /// </summary>
+        private static void SyncTubePartCountsFromWholeMachineRows(
+            IReadOnlyList<TubeWholeMachineRow>? tubeRows,
+            Dictionary<string, int> partCountDict,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            TableAnnotation? swTableAnnotation)
+        {
+            if (tubeRows == null || tubeRows.Count == 0 || partCountDict == null)
+            {
+                return;
+            }
+
+            var totalsByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (TubeWholeMachineRow row in tubeRows)
+            {
+                if (string.IsNullOrWhiteSpace(row.PartName) || row.Quantity <= 0)
+                {
+                    continue;
+                }
+
+                string name = row.PartName.Trim();
+                totalsByName.TryGetValue(name, out int existing);
+                totalsByName[name] = existing + row.Quantity;
+            }
+
+            if (totalsByName.Count == 0)
+            {
+                return;
+            }
+
+            bool anyChanged = false;
+            foreach (KeyValuePair<string, int> kv in totalsByName)
+            {
+                if (!partCountDict.TryGetValue(kv.Key, out int oldQty))
+                {
+                    continue;
+                }
+
+                if (oldQty == kv.Value)
+                {
+                    continue;
+                }
+
+                partCountDict[kv.Key] = kv.Value;
+                anyChanged = true;
+            }
+
+            if (bomPartsForExport != null)
+            {
+                foreach (BomPartExportInfo info in bomPartsForExport.Values)
+                {
+                    if (info == null
+                        || string.IsNullOrWhiteSpace(info.PartName)
+                        || !totalsByName.TryGetValue(info.PartName, out int qty))
+                    {
+                        continue;
+                    }
+
+                    info.Quantity = qty;
+                }
+            }
+
+            if (swTableAnnotation != null && anyChanged)
+            {
+                try
+                {
+                    BomColumnIndices cols = ResolveBomColumnIndicesFromTitles(swTableAnnotation);
+                    if (cols.Qty >= 0)
+                    {
+                        int rowCount = swTableAnnotation.RowCount;
+                        for (int i = 1; i < rowCount; i++)
+                        {
+                            string partName = swTableAnnotation.get_Text(i, cols.PartName)?.Trim() ?? "";
+                            if (string.IsNullOrEmpty(partName)
+                                || !totalsByName.TryGetValue(partName, out int qty))
+                            {
+                                continue;
+                            }
+
+                            swTableAnnotation.set_Text(i, cols.Qty, qty.ToString());
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"SyncTubePartCountsFromWholeMachineRows 写表失败: {ex.Message}");
+                }
+            }
+
+            if (anyChanged)
+            {
+                Console.WriteLine($"[方管整机] 已将 {totalsByName.Count} 种管件数量同步回主 BOM（含同名零件套数）。");
+            }
+        }
+
+        /// <summary>
+        /// 方管 STEP「导入 BOM」数量：对归属已标整机、且存在同名 .sldprt 额外套数的管件路径数量就地放大（与方管整机/零件 BOM 同口径）。
+        /// Key = 零件全路径；Value = (显示名, 数量)。
+        /// </summary>
+        public static void ApplyWholeMachineProxySetScaleToPartPathNamedQuantities(
+            SldWorks? swApp,
+            ModelDoc2? assemblyModel,
+            Dictionary<string, (string PartName, int Qty)> pathToInfo)
+        {
+            if (swApp == null
+                || assemblyModel == null
+                || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY
+                || pathToInfo == null
+                || pathToInfo.Count == 0)
+            {
+                return;
+            }
+
+            if (assemblyModel is not AssemblyDoc parentAssembly)
+            {
+                return;
+            }
+
+            Dictionary<string, WholeMachineProxySetScale> scales =
+                BuildWholeMachineProxySetScaleByStem(parentAssembly, swApp);
+            if (scales.Count == 0 || !scales.Values.Any(s => s.NeedsScale))
+            {
+                return;
+            }
+
+            if (!TryBuildPartNameToWholeMachineGroupMap(
+                    swApp,
+                    assemblyModel,
+                    out Dictionary<string, string> partToGroup))
+            {
+                return;
+            }
+
+            int scaledKinds = 0;
+            foreach (string pathKey in pathToInfo.Keys.ToList())
+            {
+                (string PartName, int Qty) info = pathToInfo[pathKey];
+                string name = info.PartName?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(name))
+                {
+                    name = Path.GetFileNameWithoutExtension(pathKey)?.Trim() ?? string.Empty;
+                }
+
+                if (string.IsNullOrEmpty(name)
+                    || !partToGroup.TryGetValue(name, out string? group)
+                    || string.IsNullOrWhiteSpace(group)
+                    || !scales.TryGetValue(group, out WholeMachineProxySetScale? scale)
+                    || scale == null
+                    || !scale.NeedsScale)
+                {
+                    continue;
+                }
+
+                int newQty = scale.ScaleQuantity(info.Qty);
+                if (newQty == info.Qty)
+                {
+                    continue;
+                }
+
+                pathToInfo[pathKey] = (info.PartName, newQty);
+                scaledKinds++;
+            }
+
+            if (scaledKinds > 0)
+            {
+                Console.WriteLine($"[方管导入BOM] 已按整机同名零件套数放大 {scaledKinds} 种管件数量。");
+            }
+        }
+
+        /// <summary>
+        /// 刷新模型 / 任务窗格：对归属整机的零件数量按同名零件额外套数放大。
+        /// </summary>
+        private static void ApplyWholeMachineProxySetScaleToTaskPaneRows(
+            SldWorks? swApp,
+            ModelDoc2? assemblyModel,
+            List<TaskPaneBomPartRow>? rows,
+            Dictionary<string, BomPartExportInfo>? bomPartsForExport)
+        {
+            if (assemblyModel == null
+                || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY
+                || rows == null
+                || rows.Count == 0)
+            {
+                return;
+            }
+
+            var parentAssembly = assemblyModel as AssemblyDoc;
+            if (parentAssembly == null)
+            {
+                return;
+            }
+
+            Dictionary<string, WholeMachineProxySetScale> scales =
+                BuildWholeMachineProxySetScaleByStem(parentAssembly, swApp);
+            if (scales.Count == 0 || !scales.Values.Any(s => s.NeedsScale))
+            {
+                return;
+            }
+
+            if (!TryBuildPartNameToWholeMachineGroupMap(
+                    swApp,
+                    assemblyModel,
+                    out Dictionary<string, string> partToGroup))
+            {
+                return;
+            }
+
+            int scaledRowCount = 0;
+            foreach (TaskPaneBomPartRow row in rows)
+            {
+                if (row == null || string.IsNullOrWhiteSpace(row.PartName))
+                {
+                    continue;
+                }
+
+                if (!partToGroup.TryGetValue(row.PartName.Trim(), out string? group)
+                    || string.IsNullOrWhiteSpace(group)
+                    || !scales.TryGetValue(group, out WholeMachineProxySetScale? scale)
+                    || scale == null
+                    || !scale.NeedsScale)
+                {
+                    continue;
+                }
+
+                if (!int.TryParse(row.Quantity?.Trim(), out int qty) || qty <= 0)
+                {
+                    continue;
+                }
+
+                int newQty = scale.ScaleQuantity(qty);
+                if (newQty == qty)
+                {
+                    continue;
+                }
+
+                row.Quantity = newQty.ToString();
+                scaledRowCount++;
+
+                if (bomPartsForExport != null)
+                {
+                    foreach (BomPartExportInfo info in bomPartsForExport.Values)
+                    {
+                        if (info != null
+                            && string.Equals(info.PartName, row.PartName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            info.Quantity = newQty;
+                        }
+                    }
+                }
+            }
+
+            if (scaledRowCount > 0)
+            {
+                Console.WriteLine($"[刷新模型] 已按整机同名零件套数放大 {scaledRowCount} 行数量。");
+            }
+        }
+
+        /// <summary>缩进 BOM：零件名 → 所属最内层整机名（无归属则不收录）。</summary>
+        private static bool TryBuildPartNameToWholeMachineGroupMap(
+            SldWorks? swApp,
+            ModelDoc2 assemblyModel,
+            out Dictionary<string, string> partToGroup)
+        {
+            partToGroup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (swApp == null || assemblyModel == null)
+            {
+                return false;
+            }
+
+            string mainAssemblyFullPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty;
+            if (!TryReadIndentedBomRowsForPaintExport(
+                    swApp,
+                    assemblyModel,
+                    out List<HierarchicalBomTableRow> bomRows,
+                    out Dictionary<string, Component2> componentMap,
+                    out Dictionary<string, Component2> assemblyByName,
+                    out _))
+            {
+                return false;
+            }
+
+            string assemblyDisplayName = GetAssemblyDisplayName(assemblyModel, mainAssemblyFullPath);
+            var wholeMachineStack = new List<(int Indent, string Name)>();
+
+            foreach (HierarchicalBomTableRow bomRow in bomRows)
+            {
+                while (wholeMachineStack.Count > 0
+                    && bomRow.IndentLevel <= wholeMachineStack[wholeMachineStack.Count - 1].Indent)
+                {
+                    wholeMachineStack.RemoveAt(wholeMachineStack.Count - 1);
+                }
+
+                if (IsPaintBomRootAssemblyRow(bomRow, mainAssemblyFullPath, assemblyDisplayName)
+                    || !TryResolveComponentForHierarchicalBomRow(
+                        bomRow.PartName,
+                        bomRow.IsAssembly,
+                        componentMap,
+                        assemblyByName,
+                        out Component2? component)
+                    || component == null
+                    || !TryResolveBomComponentDiskPath(component, out string partPath)
+                    || ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
+                {
+                    continue;
+                }
+
+                bool isPart = partPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+                bool isAsm = partPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+                if (!isPart && !isAsm)
+                {
+                    continue;
+                }
+
+                if (isAsm && IsWholeMachineAssemblyComponent(component))
+                {
+                    string groupName = bomRow.PartName.Trim();
+                    if (!string.IsNullOrWhiteSpace(groupName))
+                    {
+                        wholeMachineStack.Add((bomRow.IndentLevel, groupName));
+                    }
+
+                    continue;
+                }
+
+                if (!isPart || wholeMachineStack.Count == 0)
+                {
+                    continue;
+                }
+
+                string partName = bomRow.PartName.Trim();
+                if (!string.IsNullOrEmpty(partName))
+                {
+                    // 同名零件若出现在多个整机下，保留首次归属（数量放大取该组套数）
+                    if (!partToGroup.ContainsKey(partName))
+                    {
+                        partToGroup[partName] = wholeMachineStack[wholeMachineStack.Count - 1].Name;
+                    }
+                }
+            }
+
+            return partToGroup.Count > 0;
         }
 
         /// <summary>当前装配体显示名（文件名无扩展名，否则用标题）。</summary>
@@ -7681,9 +8444,26 @@ namespace tools
             out List<HierarchicalBomTableRow> rows,
             out Dictionary<string, Component2> componentMap,
             out string? failureReason)
+            => TryReadIndentedBomRowsForPaintExport(
+                swApp,
+                swModel,
+                out rows,
+                out componentMap,
+                out _,
+                out failureReason);
+
+        /// <summary>读取缩进 BOM；额外返回装配体旁路索引（同名零件不会覆盖）。</summary>
+        private static bool TryReadIndentedBomRowsForPaintExport(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            out List<HierarchicalBomTableRow> rows,
+            out Dictionary<string, Component2> componentMap,
+            out Dictionary<string, Component2> assemblyByName,
+            out string? failureReason)
         {
             rows = new List<HierarchicalBomTableRow>();
             componentMap = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
+            assemblyByName = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
             failureReason = null;
 
             string? template = ResolveBomTableTemplatePath();
@@ -7720,14 +8500,15 @@ namespace tools
                 TryDeleteBomDescriptionColumn(table, swModel);
                 TryDeleteBomItemNumberColumn(table, swModel);
 
-                componentMap = BuildComponentMapForBomMatch((AssemblyDoc)swModel);
+                componentMap = BuildComponentMapForBomMatch((AssemblyDoc)swModel, out assemblyByName);
                 BomColumnIndices bomCols = ResolveBomColumnIndicesFromTitles(table);
                 rows = CollectHierarchicalBomTableRows(
                     table,
                     bomCols,
                     rowCount,
                     itemNumbersByRow,
-                    componentMap);
+                    componentMap,
+                    assemblyByName);
 
                 if (rows.Count == 0)
                 {
@@ -7786,6 +8567,7 @@ namespace tools
                     asmModel,
                     out List<HierarchicalBomTableRow> bomRows,
                     out Dictionary<string, Component2> componentMap,
+                    out Dictionary<string, Component2> assemblyByName,
                     out string? failureReason))
             {
                 Console.WriteLine($"喷漆 BOM：{failureReason ?? "无法读取缩进 BOM 表。"}");
@@ -7832,7 +8614,12 @@ namespace tools
                     continue;
                 }
 
-                if (!componentMap.TryGetValue(bomRow.PartName, out Component2? component)
+                if (!TryResolveComponentForHierarchicalBomRow(
+                        bomRow.PartName,
+                        bomRow.IsAssembly,
+                        componentMap,
+                        assemblyByName,
+                        out Component2? component)
                     || component == null
                     || !TryResolveBomComponentDiskPath(component, out string partPath)
                     || ShouldSkipBomComponentBecauseMainAssembly(partPath, fullPath))
@@ -7963,6 +8750,7 @@ namespace tools
             wholeMachineGroupToAssemblyPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             List<HierarchicalBomTableRow> bomRows = new List<HierarchicalBomTableRow>();
             Dictionary<string, Component2> componentMap = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, Component2> assemblyByName = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
             string? failureReason = null;
             if (asmModel == null
                 || asmModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY
@@ -7972,6 +8760,7 @@ namespace tools
                     asmModel,
                     out bomRows,
                     out componentMap,
+                    out assemblyByName,
                     out failureReason))
             {
                 if (!string.IsNullOrWhiteSpace(failureReason))
@@ -8018,7 +8807,12 @@ namespace tools
                 }
 
                 if (IsPaintBomRootAssemblyRow(bomRow, fullPath, assemblyDisplayName)
-                    || !componentMap.TryGetValue(bomRow.PartName, out Component2? component)
+                    || !TryResolveComponentForHierarchicalBomRow(
+                        bomRow.PartName,
+                        bomRow.IsAssembly,
+                        componentMap,
+                        assemblyByName,
+                        out Component2? component)
                     || component == null
                     || !TryResolveBomComponentDiskPath(component, out string partPath)
                     || ShouldSkipBomComponentBecauseMainAssembly(partPath, fullPath))
@@ -8762,11 +9556,43 @@ namespace tools
             return rows;
         }
 
+        private static PaintUnitPartBomRow ScalePaintUnitPartBomRowByProxySet(
+            PaintUnitPartBomRow row,
+            WholeMachineProxySetScale scale)
+        {
+            int qty = scale.ScaleQuantity(row.Quantity);
+            IReadOnlyList<PaintUnitPartBomRow>? children = null;
+            if (row.Children != null && row.Children.Count > 0)
+            {
+                var scaledChildren = new List<PaintUnitPartBomRow>(row.Children.Count);
+                foreach (PaintUnitPartBomRow child in row.Children)
+                {
+                    scaledChildren.Add(ScalePaintUnitPartBomRowByProxySet(child, scale));
+                }
+
+                children = scaledChildren;
+            }
+
+            return new PaintUnitPartBomRow(
+                row.PartName,
+                qty,
+                row.Dimension,
+                row.SpecDimension,
+                row.PaintStatus,
+                row.CategoryGroup,
+                row.PaintColor,
+                row.WholeMachineGroup,
+                row.PartPath,
+                children,
+                row.PartWholeMachineBomPath);
+        }
+
         private static List<PaintUnitPartBomSection> BuildPaintUnitPartBomSections(
             AssemblyDoc parentAssembly,
             IReadOnlyList<PaintUnitPartBomRow> partRows,
             Dictionary<string, string> wholeMachineGroupToAssemblyPath,
-            string rootAssemblyDisplayName)
+            string rootAssemblyDisplayName,
+            SldWorks? swApp = null)
         {
             var sections = new List<PaintUnitPartBomSection>();
             if (partRows == null || partRows.Count == 0)
@@ -8789,6 +9615,9 @@ namespace tools
                 sections.Add(new PaintUnitPartBomSection(rootAssemblyDisplayName, partRows));
                 return sections;
             }
+
+            Dictionary<string, WholeMachineProxySetScale> proxyScales =
+                BuildWholeMachineProxySetScaleByStem(parentAssembly, swApp);
 
             var groupOrder = new List<string>();
             var rowsByGroup = new Dictionary<string, List<PaintUnitPartBomRow>>(StringComparer.OrdinalIgnoreCase);
@@ -8827,7 +9656,25 @@ namespace tools
                     setCount = CountAssemblyInstancesInParent(parentAssembly, assemblyPath);
                 }
 
-                sections.Add(new PaintUnitPartBomSection(sectionTitle, bucket, setCount, assemblyPath));
+                IReadOnlyList<PaintUnitPartBomRow> sectionRows = bucket;
+                if (!string.IsNullOrEmpty(group)
+                    && proxyScales.TryGetValue(group, out WholeMachineProxySetScale? scale)
+                    && scale != null
+                    && scale.NeedsScale)
+                {
+                    var scaledRows = new List<PaintUnitPartBomRow>(bucket.Count);
+                    foreach (PaintUnitPartBomRow row in bucket)
+                    {
+                        scaledRows.Add(ScalePaintUnitPartBomRowByProxySet(row, scale));
+                    }
+
+                    sectionRows = scaledRows;
+                    setCount = scale.EffectiveSetCount;
+                    Console.WriteLine(
+                        $"[零件BOM] 整机「{group}」子页数量按同名零件套数放大：×{scale.EffectiveSetCount}/{scale.AsmInstanceCount}（装配体 {scale.AsmInstanceCount} + 同名零件 {scale.SameStemPartCount}）");
+                }
+
+                sections.Add(new PaintUnitPartBomSection(sectionTitle, sectionRows, setCount, assemblyPath));
             }
 
             return sections;
@@ -8896,7 +9743,8 @@ namespace tools
                 (AssemblyDoc)swModel,
                 partRows,
                 wholeMachineGroupToAssemblyPath,
-                containerName);
+                containerName,
+                swApp);
             msSections = stopwatch.ElapsedMilliseconds;
 
             // 整机路径兜底登记：目录页缩略图补图用（BOM 表路径已在收集时登记；此处覆盖漏网）。
@@ -10748,8 +11596,12 @@ namespace tools
 
         /// <summary>
         /// 装配体组件名 ↔ BOM 零件名列：同名 .sldasm 与 .sldprt 并存时优先登记零件，避免出图状态/K 因子误打开装配体（无板厚）。
+        /// 同时写入 <paramref name="assemblyByName"/>，供层级 BOM/整机识别在同名冲突时取回装配体。
         /// </summary>
-        private static void RegisterComponentForBomMap(Dictionary<string, Component2> componentMap, Component2 component)
+        private static void RegisterComponentForBomMap(
+            Dictionary<string, Component2> componentMap,
+            Component2 component,
+            Dictionary<string, Component2>? assemblyByName = null)
         {
             if (IsComponentEffectivelySuppressed(component))
             {
@@ -10772,6 +11624,8 @@ namespace tools
                 componentMap[componentName] = component;
             }
 
+            RegisterAssemblyNameForBomMap(assemblyByName, componentName, component);
+
             TryResolveLightweightComponentForBomFilter(component);
             ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
             string partPath = doc?.GetPathName()?.Trim() ?? component.GetPathName()?.Trim() ?? "";
@@ -10784,6 +11638,7 @@ namespace tools
             if (!string.Equals(fileStem, componentName, StringComparison.OrdinalIgnoreCase))
             {
                 RegisterComponentAliasForBomMap(componentMap, fileStem, component);
+                RegisterAssemblyNameForBomMap(assemblyByName, fileStem, component);
             }
 
             string configName = component.ReferencedConfiguration?.Trim() ?? "";
@@ -10792,6 +11647,7 @@ namespace tools
                 && !string.Equals(configName, fileStem, StringComparison.OrdinalIgnoreCase))
             {
                 RegisterComponentAliasForBomMap(componentMap, configName, component);
+                RegisterAssemblyNameForBomMap(assemblyByName, configName, component);
             }
         }
 
@@ -11065,28 +11921,46 @@ namespace tools
             return int.TryParse(itemCountText, out quantity);
         }
 
-        private static int ResolveBomRowDocType(string partName, Dictionary<string, Component2> componentMap)
+        private static int ResolveBomRowDocType(
+            string partName,
+            bool hasBomChildren,
+            Dictionary<string, Component2> componentMap,
+            Dictionary<string, Component2>? assemblyByName)
         {
-            if (!componentMap.TryGetValue(partName, out Component2? comp) || comp == null)
+            bool hasAsm = assemblyByName != null
+                && TryResolveComponentForHierarchicalBomRow(
+                    partName,
+                    preferAssembly: true,
+                    componentMap,
+                    assemblyByName,
+                    out Component2? asmComp)
+                && asmComp != null
+                && IsComponentSubAssembly(asmComp, resolveLightweight: false);
+
+            bool hasPreferred = TryFindComponentForBomPartName(partName, componentMap, out Component2? preferred)
+                && preferred != null;
+            bool preferredIsPart = hasPreferred && IsComponentPart(preferred, resolveLightweight: false);
+            bool preferredIsAsm = hasPreferred && IsComponentSubAssembly(preferred, resolveLightweight: false);
+
+            // 同名冲突：有 BOM 子级 → 装配体行；叶子 → 零件行
+            if (hasAsm && preferredIsPart)
             {
-                return -1;
+                return hasBomChildren
+                    ? (int)swDocumentTypes_e.swDocASSEMBLY
+                    : (int)swDocumentTypes_e.swDocPART;
             }
 
-            TryResolveLightweightComponentForBomFilter(comp);
-
-            string compPath = comp.GetPathName()?.Trim() ?? "";
-            if (compPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            if (hasAsm || preferredIsAsm)
             {
                 return (int)swDocumentTypes_e.swDocASSEMBLY;
             }
 
-            if (compPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+            if (preferredIsPart)
             {
                 return (int)swDocumentTypes_e.swDocPART;
             }
 
-            ModelDoc2? doc = comp.GetModelDoc2() as ModelDoc2;
-            return doc?.GetType() ?? -1;
+            return -1;
         }
 
         private static List<HierarchicalBomTableRow> CollectHierarchicalBomTableRows(
@@ -11094,9 +11968,10 @@ namespace tools
             BomColumnIndices bomCols,
             int bomDataRowCount,
             Dictionary<int, string> itemNumbersByRow,
-            Dictionary<string, Component2> componentMap)
+            Dictionary<string, Component2> componentMap,
+            Dictionary<string, Component2>? assemblyByName = null)
         {
-            var rows = new List<HierarchicalBomTableRow>();
+            var provisional = new List<(int BomRow, int Indent, string PartName, int Qty)>();
             for (int bomRow = 1; bomRow <= bomDataRowCount; bomRow++)
             {
                 string rawPartName = SafeGetBomCellText(table, bomRow, bomCols.PartName);
@@ -11107,7 +11982,15 @@ namespace tools
                 }
 
                 // 如果 BOM 零件号列显示的是引用配置名（如 "80"），替换为磁盘文件名，避免配置名当作零件名。
-                if (TryFindComponentForBomPartName(partName, componentMap, out Component2? component)
+                // 同名冲突时优先按装配体解析文件名（配置名多见于装配体引用）。
+                bool preferAsmForName = assemblyByName != null
+                    && assemblyByName.ContainsKey(partName);
+                if (TryResolveComponentForHierarchicalBomRow(
+                        partName,
+                        preferAsmForName,
+                        componentMap,
+                        assemblyByName,
+                        out Component2? component)
                     && component != null
                     && TryResolveBomComponentDiskPath(component, out string componentPath))
                 {
@@ -11130,8 +12013,16 @@ namespace tools
 
                 int qty = 0;
                 TryReadBomRowQuantity(table, bomCols, bomRow, out qty);
-                int docType = ResolveBomRowDocType(partName, componentMap);
+                provisional.Add((bomRow, indent, partName, qty));
+            }
 
+            var rows = new List<HierarchicalBomTableRow>(provisional.Count);
+            for (int i = 0; i < provisional.Count; i++)
+            {
+                (int bomRow, int indent, string partName, int qty) = provisional[i];
+                bool hasBomChildren = i + 1 < provisional.Count
+                    && provisional[i + 1].Indent > indent;
+                int docType = ResolveBomRowDocType(partName, hasBomChildren, componentMap, assemblyByName);
                 rows.Add(new HierarchicalBomTableRow(bomRow, indent, partName, qty, docType));
             }
 
@@ -15487,6 +16378,7 @@ namespace tools
                     assemblyModel,
                     out List<HierarchicalBomTableRow> bomRows,
                     out Dictionary<string, Component2> componentMap,
+                    out Dictionary<string, Component2> assemblyByName,
                     out string? failureReason))
             {
                 Console.WriteLine($"方管整机：{failureReason ?? "无法读取缩进 BOM 表。"}");
@@ -15528,7 +16420,12 @@ namespace tools
                 }
 
                 if (IsPaintBomRootAssemblyRow(bomRow, mainAssemblyFullPath, assemblyDisplayName)
-                    || !componentMap.TryGetValue(bomRow.PartName, out Component2? component)
+                    || !TryResolveComponentForHierarchicalBomRow(
+                        bomRow.PartName,
+                        bomRow.IsAssembly,
+                        componentMap,
+                        assemblyByName,
+                        out Component2? component)
                     || component == null
                     || !TryResolveBomComponentDiskPath(component, out string partPath)
                     || ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
@@ -15623,7 +16520,10 @@ namespace tools
             }
 
             Console.WriteLine($"方管整机 BOM 表收集完成：{result.Count} 行（非装配树递归）。");
-            return result;
+            return ApplyWholeMachineProxySetScaleToTubeRows(
+                assemblyModel as AssemblyDoc,
+                swApp,
+                result);
         }
 
         private static List<TubeWholeMachineRow> CollectTubeWholeMachineRows(

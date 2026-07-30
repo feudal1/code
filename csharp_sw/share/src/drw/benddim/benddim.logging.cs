@@ -876,7 +876,7 @@ static void PrintReasonStats(Dictionary<string, int> reasonStats)
 
             var resBrief = $"{GetFaceSurfaceKindBrief(resolved)} {GetFaceAreaMm2(resolved):F2}mm²";
             if (IsFaceBelowBendDimMinArea(resolved))
-                return $"→{resBrief} · 面积<{BendDimMinFaceAreaMm2:F1}mm²剔除";
+                return $"→{resBrief} · 面积<{GetBendDimMinFaceAreaMm2():F1}mm²剔除";
             if (!IsOuterSecondaryFace(node, resolved, sourceFirstFace))
             {
                 if (IsSamePlaneAsAnyFirstLevel(node, resolved))

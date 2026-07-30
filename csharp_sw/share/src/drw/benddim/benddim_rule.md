@@ -27,7 +27,7 @@
 | 平行面容差 | 1° | `ParallelPlaneToleranceDeg` |
 | 台阶面距下限 | max(0.75×板厚, 0.8 mm) | **无 mm 上限**；BREP 面距分解 Pick |
 | 重复测量分桶 | 0.5 mm | `BendDimDuplicateMeasureBucketM` |
-| 最小参与面积 | 5 mm² | 忽略碎面/倒角（拓扑噪声，非业务尺寸带） |
+| 最小参与面积 | min(0.5×展开短边, 15) mm² | 忽略碎面/倒角；展开短边来自切割清单边界框 |
 | 末端封盖小面 | ≤150 mm² | 相对面积拓扑判定，非零件 mm 尺寸 |
 
 ---

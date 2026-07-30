@@ -1771,7 +1771,8 @@ namespace tools
             string source,
             bool syncToUnifiedStore)
         {
-            if (HasThumbnailByPartName(normalizedPartName, normalizedPartPath))
+            // 与本地路径一致：仅以出图尺寸库是否已有缩略图为准。
+            if (HasThumbnailInLocalDb(normalizedPartName, normalizedPartPath))
             {
                 FixMisalignedPartNameFromPathRemote(normalizedPartPath, normalizedPartName);
                 return false;
@@ -1905,7 +1906,8 @@ namespace tools
                 return false;
             }
 
-            if (HasThumbnailByPartName(normalizedPartName, normalizedPartPath))
+            // 只查出图尺寸库：统一库已有不等于本表已有（刷新回填 / 新写入都依赖此判断）。
+            if (HasThumbnailInLocalDb(normalizedPartName, normalizedPartPath))
             {
                 FixMisalignedPartNameFromPath(normalizedPartPath, normalizedPartName);
                 return false;
@@ -2926,6 +2928,7 @@ namespace tools
 
         /// <summary>
         /// 刷新模型：库中尚无缩略图的零件与喷漆装配体生成并写入。
+        /// 统一库或出图库已命中则只做存在性扫描，不拉 BLOB、不回填。
         /// 除 BOM 扁平表外，亦扫描装配树内子装配体零件与喷漆 / 外购子装配体。
         /// </summary>
         /// <param name="onProgress">
@@ -3020,33 +3023,9 @@ namespace tools
 
                 if (Db.HasThumbnailByPartName(partName, fullPath))
                 {
-                    // 已有缩略图：只做轻量校正。勿每次 Propagate（会拉整图 BLOB，远程库时极慢）。
-                    Db.FixMisalignedPartNameFromPath(fullPath, partName);
-                    if (!Db.HasThumbnailInLocalDb(partName, fullPath))
-                    {
-                        try
-                        {
-                            onProgress?.Invoke(uniqueIndex, progressTotal, partName, "propagate");
-                            byte[]? unifiedThumb = PartThumbnailStore.Shared.TryGetThumbnail(partName, fullPath);
-                            if (unifiedThumb != null && unifiedThumb.Length > 0)
-                            {
-                                Db.TryWriteMissingThumbnail(
-                                    fullPath,
-                                    partName,
-                                    part.Category ?? "",
-                                    unifiedThumb,
-                                    assemblyPath,
-                                    "unified_thumbnail_store",
-                                    syncToUnifiedStore: false);
-                                propagated++;
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.WriteLine($"EnsureMissingThumbnails: 回填统一库缩略图失败 {ex.Message}");
-                        }
-                    }
-                    else if (uniqueIndex == 1 || uniqueIndex % 10 == 0)
+                    // 统一库或出图库已有：只做存在性检查，禁止拉 BLOB / 回填出图库（否则每次刷新都读整图且因
+                    // TryWriteMissingThumbnail 早退写不上，同名补全会空转）。
+                    if (uniqueIndex == 1 || uniqueIndex % 10 == 0)
                     {
                         onProgress?.Invoke(uniqueIndex, progressTotal, partName, "scan");
                     }

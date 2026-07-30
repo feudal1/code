@@ -336,9 +336,72 @@ namespace tools
                 _crossBendStepMinDistM = CrossBendStepMinDistMDefault;
             }
 
+            ResolveBendDimMinFaceAreaMm2(partModel);
+
             Console.WriteLine(
                 $"[benddim] 一级—二级噪声下限 {_crossBendStepMinDistM * 1000:F2} mm · 台阶标注下限 {GetNodeInternalPrimarySecondaryMinDistM() * 1000:F2} mm（2×板厚；无上限；同轴平行面用法向位置 |Δ坐标|）"
-                + (thickMm > 0.5 ? $" · 板厚 {thickMm:F2} mm" : "（未读到板厚，用默认下限）"));
+                + (thickMm > 0.5 ? $" · 板厚 {thickMm:F2} mm" : "（未读到板厚，用默认下限）")
+                + $" · 碎面最小面积 {GetBendDimMinFaceAreaMm2():F1} mm²");
+        }
+
+        /// <summary>
+        /// 碎面最小面积 = min(0.5×展开边界框短边, 15) mm²；读切割清单「边界框长度/宽度」，失败则用 15。
+        /// </summary>
+        static void ResolveBendDimMinFaceAreaMm2(ModelDoc2 partModel)
+        {
+            _bendDimMinFaceAreaMm2 = BendDimMinFaceAreaCapMm2;
+            if (partModel == null || partModel.GetType() != (int)swDocumentTypes_e.swDocPART)
+                return;
+
+            try
+            {
+                Feature? feat = (Feature?)partModel.FirstFeature();
+                while (feat != null)
+                {
+                    if (string.Equals(feat.GetTypeName2(), "SolidBodyFolder", StringComparison.OrdinalIgnoreCase))
+                    {
+                        BodyFolder? bodyFolder = feat.GetSpecificFeature2() as BodyFolder;
+                        CutListProperties.PrepareCutListFolder(bodyFolder);
+
+                        double? bestShortMm = null;
+                        Feature? sub = (Feature?)feat.GetFirstSubFeature();
+                        while (sub != null)
+                        {
+                            if (CutListProperties.TryReadItemMeasurements(sub.CustomPropertyManager, out CutListItemMeasurements meas)
+                                && meas.IsSheetMetal
+                                && meas.BoundingBoxLength > 0
+                                && meas.BoundingBoxWidth > 0)
+                            {
+                                double shortMm = Math.Min(meas.BoundingBoxLength, meas.BoundingBoxWidth);
+                                if (!bestShortMm.HasValue || shortMm > bestShortMm.Value)
+                                    bestShortMm = shortMm;
+                            }
+
+                            sub = (Feature?)sub.GetNextSubFeature();
+                        }
+
+                        if (bestShortMm.HasValue && bestShortMm.Value > 0)
+                        {
+                            _bendDimMinFaceAreaMm2 = Math.Min(0.5 * bestShortMm.Value, BendDimMinFaceAreaCapMm2);
+                            Console.WriteLine(
+                                $"[benddim] 碎面最小面积 = min(0.5×展开短边 {bestShortMm.Value:F1}mm, {BendDimMinFaceAreaCapMm2:F0}) = {_bendDimMinFaceAreaMm2:F1} mm²");
+                        }
+                        else
+                        {
+                            Console.WriteLine(
+                                $"[benddim] 未读到展开边界框，碎面最小面积用上限 {BendDimMinFaceAreaCapMm2:F0} mm²");
+                        }
+
+                        return;
+                    }
+
+                    feat = (Feature?)feat.GetNextFeature();
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[benddim] 解析碎面最小面积失败，用上限 {BendDimMinFaceAreaCapMm2:F0} mm²: {ex.Message}");
+            }
         }
 
         /// <summary>节点内一级—二级台阶面距下限：2×板厚（替代外 R+0.5 mm 贴弧噪声带）。</summary>

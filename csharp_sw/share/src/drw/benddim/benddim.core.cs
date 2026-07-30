@@ -180,8 +180,10 @@ namespace tools
         /// <summary>内弧—外三级实测相对 BREP 台阶距上限倍率（49.5→100.2 ≈ 2.02）。</summary>
         const double InnerArcOuterTertiaryStepRatioMax = 2.25;
         const double CrossBendStepMinDistMDefault = 0.001;
-        /// <summary>面积小于此值的面不纳入一级/二级面（忽略几何碎面/倒角面；小台阶二级可低至 ~100 mm²）。</summary>
-        const double BendDimMinFaceAreaMm2 = 20.0;
+        /// <summary>碎面最小面积上限 mm²：实际阈值 = min(0.5×展开短边 mm, 此值)。</summary>
+        const double BendDimMinFaceAreaCapMm2 = 15.0;
+        /// <summary>本轮解析后的碎面最小面积（mm²）；未读到展开尺寸时用 <see cref="BendDimMinFaceAreaCapMm2"/>。</summary>
+        static double _bendDimMinFaceAreaMm2 = BendDimMinFaceAreaCapMm2;
         /// <summary>线—线配对：线距差落在同一档（默认 1 mm）视为同样近，并列时取更长棱。</summary>
         const double BendDimLinePairSameNearTolM = 0.001;
         const int BendDimMaxPairingEdgesPerOrientationInterNode = 6;

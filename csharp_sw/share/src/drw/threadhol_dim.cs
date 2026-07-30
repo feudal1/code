@@ -63,6 +63,11 @@ namespace tools
         const double DimensionTextPerpStaggerStepM = 0.0025;
         const double CircleRadiusAbsTolM = 0.00015;
         const double CircleRadiusRelTol = 0.004;
+        /// <summary>
+        /// 按底孔半径识别攻牙孔：仅允许数值噪声，不用 ± 相对/绝对放宽
+        /// （否则 M8 底孔 Ø6.8 会把 Ø6.5 普通孔误识别为攻牙）。
+        /// </summary>
+        const double TapDrillRadiusExactTolM = 5e-6;
         const double CircleCenterTolM = 0.00035;
         /// <summary>图纸坐标下匹配圆心的容差（米）；平板型式视图可见边 3D 参数常与模型边不一致，优先用图纸 XY。</summary>
         const double CircleCenterSheetTolM = 0.0012;

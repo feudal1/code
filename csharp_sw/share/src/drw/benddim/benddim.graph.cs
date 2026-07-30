@@ -354,7 +354,7 @@ static bool FeatureDefinesOneBendData(Feature feat)
                 if (IsFaceBelowBendDimMinArea(face))
                 {
                     BendDimLogVerbose(
-                        $"[benddim 二级面剔除·构建] {bendFeat.Name} · 邻面 {GetFaceAreaMm2(face):F2} mm² · 面积<{BendDimMinFaceAreaMm2:F1}mm²");
+                        $"[benddim 二级面剔除·构建] {bendFeat.Name} · 邻面 {GetFaceAreaMm2(face):F2} mm² · 面积<{GetBendDimMinFaceAreaMm2():F1}mm²");
                     continue;
                 }
                 if (!IsOuterSecondaryFace(node, face, sourceFirstFace))
@@ -545,8 +545,10 @@ static bool FeatureDefinesOneBendData(Feature feat)
             return $"{o:F0}:{s:F0}";
         }
 
+        static double GetBendDimMinFaceAreaMm2() => _bendDimMinFaceAreaMm2;
+
         static bool IsFaceBelowBendDimMinArea(Face? face) =>
-            face != null && GetFaceAreaMm2(face) < BendDimMinFaceAreaMm2;
+            face != null && GetFaceAreaMm2(face) < GetBendDimMinFaceAreaMm2();
         static double ResolveInnerInnerDisplayAngleDeg(double bendAngleDeg)
         {
             if (double.IsNaN(bendAngleDeg) || bendAngleDeg <= 0)

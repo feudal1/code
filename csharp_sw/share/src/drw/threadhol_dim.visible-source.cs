@@ -790,6 +790,10 @@ namespace tools
             return true;
         }
 
+        /// <summary>底孔半径是否与规格表一致（刚刚好，无 ± 业务容差）。</summary>
+        static bool TapDrillRadiiMatchExact(double radiusAM, double radiusBM)
+            => Math.Abs(radiusAM - radiusBM) <= TapDrillRadiusExactTolM;
+
         static IEnumerable<Edge> EnumerateVisibleCircleEdges(View view, Component2? restrictComp)
         {
             object[]? comps;

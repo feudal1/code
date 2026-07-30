@@ -1056,8 +1056,8 @@ namespace tools
                         if (!TryGetCircleCenterRadiusM(edge, out _, out _, out _, out var er))
                             continue;
 
-                        double radTol = Math.Max(CircleRadiusAbsTolM, expectedR.Value * CircleRadiusRelTol);
-                        if (Math.Abs(er - expectedR.Value) > radTol)
+                        // 底孔识别：必须刚好等于规格底孔，禁止用 CircleRadius* 放宽
+                        if (!TapDrillRadiiMatchExact(er, expectedR.Value))
                             continue;
 
                         score = Math.Abs(er - expectedR.Value);
@@ -1087,8 +1087,8 @@ namespace tools
                     if (!TryGetCircleCenterRadiusM(edge, out _, out _, out _, out var er))
                         continue;
 
-                    double radTol = Math.Max(CircleRadiusAbsTolM, expectedR.Value * CircleRadiusRelTol);
-                    if (Math.Abs(er - expectedR.Value) > radTol)
+                    // 底孔识别：必须刚好等于规格底孔，禁止用 CircleRadius* 放宽
+                    if (!TapDrillRadiiMatchExact(er, expectedR.Value))
                         continue;
 
                     double score = Math.Abs(er - expectedR.Value);

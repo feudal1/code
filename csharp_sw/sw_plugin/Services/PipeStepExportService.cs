@@ -79,6 +79,8 @@ namespace SolidWorksAddinStudy.Services
                 return outcome;
             }
 
+            asm2bom.ApplyWholeMachineProxySetScaleToPartPathNamedQuantities(swApp, assemblyModel, pathToInfo);
+
             var importRows = new List<pipe_step_batch_import_bom_excel.Row>();
             bool prevCommandInProgress = swApp.CommandInProgress;
             swApp.CommandInProgress = true;
