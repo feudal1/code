@@ -145,9 +145,16 @@ namespace SolidWorksAddinStudy.Services
                     Ms = buildListSw.ElapsedMilliseconds,
                     QueueCount = partInfoList.Count,
                 });
-                RefreshPlanProgressStore.SetStageDone("采集BOM");
+                RefreshPlanProgressStore.AppendDynamicStageDetail(
+                    "识别零件类别",
+                    "CollectPartRowsForTaskPaneAsync",
+                    $"{partInfoList.Count} 项",
+                    refreshSw.ElapsedMilliseconds);
+                RefreshPlanProgressStore.SetDynamicStageDone(
+                    "识别零件类别",
+                    $"{partInfoList.Count} 项（BOM 采集 {refreshSw.ElapsedMilliseconds}ms）");
                 RefreshPlanProgressStore.SetParts(partInfoList);
-                RefreshPlanProgressStore.SetStageRunning("扫描磁盘出图");
+                RefreshPlanProgressStore.SetDynamicStageRunning("扫描磁盘出图", "校验工程图/展开 DWG");
 
                 // 刷新仅信任本次 BOM 采集 + 下方磁盘校验（工程图/STEP 等），不再合并项目库或旧的 assistant JSON，
                 // 避免删图后仍被历史「已出图」抬回。
@@ -170,6 +177,11 @@ namespace SolidWorksAddinStudy.Services
                     Ms = expandDiskSw.ElapsedMilliseconds,
                     QueueCount = partInfoList.Count,
                 });
+                RefreshPlanProgressStore.AppendDynamicStageDetail(
+                    "扫描磁盘出图",
+                    "ExpandDiskScan",
+                    "",
+                    expandDiskSw.ElapsedMilliseconds);
 
                 var drwFileSw = Stopwatch.StartNew();
                 PartDrawingDrwFileStatus.ApplyFromDisk(partInfoList);
@@ -184,6 +196,11 @@ namespace SolidWorksAddinStudy.Services
                     Ms = drwFileSw.ElapsedMilliseconds,
                     QueueCount = partInfoList.Count,
                 });
+                RefreshPlanProgressStore.AppendDynamicStageDetail(
+                    "扫描磁盘出图",
+                    "DrwFileStatus",
+                    "",
+                    drwFileSw.ElapsedMilliseconds);
 
                 var sanitizeSw = Stopwatch.StartNew();
                 PartDrawingStatusSanitizer.ClampDrawnWhenSiblingEngineeringDrawingMissing(partInfoList, asmDirForDwg, swApp);
@@ -198,8 +215,15 @@ namespace SolidWorksAddinStudy.Services
                     Ms = sanitizeSw.ElapsedMilliseconds,
                     QueueCount = partInfoList.Count,
                 });
-                RefreshPlanProgressStore.SetStageDone("扫描磁盘出图");
-                RefreshPlanProgressStore.SetStageRunning("同步流程与快照");
+                RefreshPlanProgressStore.AppendDynamicStageDetail(
+                    "扫描磁盘出图",
+                    "SanitizeDrawn",
+                    "",
+                    sanitizeSw.ElapsedMilliseconds);
+                RefreshPlanProgressStore.SetDynamicStageDone(
+                    "扫描磁盘出图",
+                    $"{partInfoList.Count} 项");
+                RefreshPlanProgressStore.SetDynamicStageRunning("同步流程与快照", "写配置/快照/K 检查");
 
                 if (runKFactorBatchCheck)
                 {
@@ -225,6 +249,11 @@ namespace SolidWorksAddinStudy.Services
                             Ms = kCheckSw.ElapsedMilliseconds,
                             QueueCount = partInfoList.Count,
                         });
+                        RefreshPlanProgressStore.AppendDynamicStageDetail(
+                            "同步流程与快照",
+                            "KFactorCheck",
+                            "",
+                            kCheckSw.ElapsedMilliseconds);
                     }
                 }
 
@@ -256,8 +285,13 @@ namespace SolidWorksAddinStudy.Services
                     QueueCount = partInfoList.Count,
                     Note = skipConfigWrite ? "skipped" : "workflow+marks+snapshot+latest",
                 });
-                RefreshPlanProgressStore.SetStageDone("同步流程与快照");
-                RefreshPlanProgressStore.SetStageRunning("预热索引");
+                RefreshPlanProgressStore.AppendDynamicStageDetail(
+                    "同步流程与快照",
+                    "ConfigWrite",
+                    skipConfigWrite ? "skipped" : "workflow+marks+snapshot+latest",
+                    configWriteSw.ElapsedMilliseconds);
+                RefreshPlanProgressStore.SetDynamicStageDone("同步流程与快照");
+                RefreshPlanProgressStore.SetDynamicStageRunning("预热索引", "WarmIndex");
 
                 var warmIndexSw = Stopwatch.StartNew();
                 PartDrawingAssemblySelection.WarmIndex(swApp, assemblyModel);
@@ -270,8 +304,13 @@ namespace SolidWorksAddinStudy.Services
                     Stage = "refresh_warm_index",
                     Ms = warmIndexSw.ElapsedMilliseconds,
                 });
-                RefreshPlanProgressStore.SetStageDone("预热索引");
-                RefreshPlanProgressStore.SetStageRunning("记录刷新时间");
+                RefreshPlanProgressStore.AppendDynamicStageDetail(
+                    "预热索引",
+                    "WarmIndex",
+                    "",
+                    warmIndexSw.ElapsedMilliseconds);
+                RefreshPlanProgressStore.SetDynamicStageDone("预热索引", $"{warmIndexSw.ElapsedMilliseconds}ms");
+                RefreshPlanProgressStore.SetDynamicStageRunning("记录刷新时间", "装配体刷新记录");
 
                 var recordRefreshSw = Stopwatch.StartNew();
                 AssemblyRefreshRecordRecorder.TryRecordFirstRefresh(swApp, assemblyModel, assemblyPath);
@@ -284,21 +323,40 @@ namespace SolidWorksAddinStudy.Services
                     Stage = "refresh_record_refresh",
                     Ms = recordRefreshSw.ElapsedMilliseconds,
                 });
-                RefreshPlanProgressStore.SetStageDone("记录刷新时间");
+                RefreshPlanProgressStore.AppendDynamicStageDetail(
+                    "记录刷新时间",
+                    "TryRecordFirstRefresh",
+                    "",
+                    recordRefreshSw.ElapsedMilliseconds);
+                RefreshPlanProgressStore.SetDynamicStageDone("记录刷新时间", $"{recordRefreshSw.ElapsedMilliseconds}ms");
 
                 if (generateThumbnails)
                 {
-                    RefreshPlanProgressStore.SetStageRunning("补全缺失缩略图");
+                    RefreshPlanProgressStore.SetDynamicStageRunning("补全缺失缩略图", "扫描并生成缺失缩略图");
                     var thumbSw = Stopwatch.StartNew();
-                    int thumbsGenerated = 0;
+                    PartDrawingDimensionRecorder.MissingThumbnailsEnsureResult thumbResult = default;
                     try
                     {
-                        thumbsGenerated = PartDrawingDimensionRecorder.EnsureMissingThumbnails(
+                        thumbResult = PartDrawingDimensionRecorder.EnsureMissingThumbnails(
                             swApp,
                             partInfoList.Select(p => (p.PartPath, p.PartName, p.PartType)),
                             assemblyPath,
                             assemblyModel,
-                            CommandCancelManager.ThrowIfCancellationRequested);
+                            CommandCancelManager.ThrowIfCancellationRequested,
+                            onProgress: (index, total, partName, phase) =>
+                            {
+                                RefreshPlanProgressStore.SetCurrentPartIndex(index, partName);
+                                string phaseLabel = phase switch
+                                {
+                                    "generate" => "生成",
+                                    "propagate" => "同名补全",
+                                    "sync" => "同步统一库",
+                                    _ => "扫描",
+                                };
+                                RefreshPlanProgressStore.SetDynamicStageMessage(
+                                    "补全缺失缩略图",
+                                    $"{phaseLabel} [{index}/{total}] {partName}");
+                            });
                     }
                     catch (OperationCanceledException)
                     {
@@ -310,19 +368,39 @@ namespace SolidWorksAddinStudy.Services
                     }
 
                     thumbSw.Stop();
+                    string thumbNote = string.IsNullOrWhiteSpace(thumbResult.Summary)
+                        ? $"generated={thumbResult.WrittenCount}"
+                        : thumbResult.Summary;
                     PerfTimingLog.WriteRow(
                         "refresh_missing_thumbnails",
                         totalMs: thumbSw.ElapsedMilliseconds,
                         queueCount: partInfoList.Count,
-                        note: $"generated={thumbsGenerated}");
+                        note: thumbNote);
                     runtimeTimings.Add(new RefreshTimingRow
                     {
                         Stage = "refresh_missing_thumbnails",
                         Ms = thumbSw.ElapsedMilliseconds,
                         QueueCount = partInfoList.Count,
-                        Note = $"generated={thumbsGenerated}",
+                        Note = thumbNote,
                     });
-                    RefreshPlanProgressStore.SetStageDone("补全缺失缩略图", $"generated={thumbsGenerated}");
+                    long ensureMs = Math.Max(0, thumbSw.ElapsedMilliseconds - thumbResult.UnifiedSyncMs);
+                    RefreshPlanProgressStore.AppendDynamicStageDetail(
+                        "补全缺失缩略图",
+                        "EnsureMissingThumbnails",
+                        thumbNote,
+                        ensureMs);
+                    if (thumbResult.UnifiedSyncMs > 0)
+                    {
+                        RefreshPlanProgressStore.AppendDynamicStageDetail(
+                            "补全缺失缩略图",
+                            "UpsertUnifiedThumbnails",
+                            $"batch sync",
+                            thumbResult.UnifiedSyncMs);
+                    }
+
+                    RefreshPlanProgressStore.SetDynamicStageDone(
+                        "补全缺失缩略图",
+                        $"{thumbNote}（{thumbSw.ElapsedMilliseconds}ms）");
                 }
                 else
                 {
@@ -338,7 +416,13 @@ namespace SolidWorksAddinStudy.Services
                         QueueCount = partInfoList.Count,
                         Note = "skipped",
                     });
-                    RefreshPlanProgressStore.SetStageDone("补全缺失缩略图", "已跳过");
+                    RefreshPlanProgressStore.SetDynamicStageRunning("补全缺失缩略图", "已跳过");
+                    RefreshPlanProgressStore.AppendDynamicStageDetail(
+                        "补全缺失缩略图",
+                        "EnsureMissingThumbnails",
+                        "skipped",
+                        0);
+                    RefreshPlanProgressStore.SetDynamicStageDone("补全缺失缩略图", "已跳过");
                 }
 
                 outcome.Ok = true;

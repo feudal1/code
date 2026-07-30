@@ -85,17 +85,33 @@ public static class fix_bends_kcheck
 
     private sealed class OneBendJob : KcheckFixJob
     {
-        public OneBendJob(string topFeatureName, string bendNameLog, double thicknessMm)
+        public OneBendJob(
+            string topFeatureName,
+            string bendNameLog,
+            double thicknessMm,
+            bool forceKFactor035 = false)
         {
             TopFeatureName = topFeatureName;
             BendNameLog = bendNameLog;
             ThicknessMm = thicknessMm;
+            ForceKFactor035 = forceKFactor035;
         }
 
         public string TopFeatureName { get; }
         public string BendNameLog { get; }
         public double ThicknessMm { get; }
+        /// <summary>SM3dBend（绘制的折弯）下 OneBend：强制 Type2 K=0.35，不走 Type4 扣除。</summary>
+        public bool ForceKFactor035 { get; }
     }
+
+    /// <summary>UI「绘制的折弯」类型名；常不出现在 body.GetFeatures()，需走特征树。</summary>
+    private static bool IsSm3dBendOwnerType(string? typeName) =>
+        string.Equals(typeName, "SM3dBend", StringComparison.OrdinalIgnoreCase);
+
+    private static bool NeedsSm3dBendK035(OneBendFeatureData obDef, CustomBendAllowance cba) =>
+        obDef.UseDefaultBendAllowance
+        || cba.Type != 2
+        || !checkk_factor.IsNon90KFactorExact(cba.KFactor);
 
     /// <summary>仅一层 GetFirstSubFeature 链（与 <see cref="checkk_factor.RunWithStats"/> 相同），不递归子特征的子特征。</summary>
     private static void ForEachLinearSubFeature(Feature top, Action<Feature> onSub)
@@ -210,6 +226,23 @@ public static class fix_bends_kcheck
             }
 
             bendsProbedBox[0]++;
+
+            if (IsSm3dBendOwnerType(topOwner.GetTypeName2()))
+            {
+                if (!NeedsSm3dBendK035(obDef, cbaProbe))
+                {
+                    stats.BendsSkipped++;
+                    return;
+                }
+
+                jobs.Add(new OneBendJob(
+                    topOwner.Name ?? string.Empty,
+                    bendFeat.Name ?? string.Empty,
+                    thicknessMm,
+                    forceKFactor035: true));
+                return;
+            }
+
             bool hasKcheckErr = checkk_factor.Process_CustomBendAllowance(
                 modelName,
                 cbaProbe,
@@ -326,6 +359,113 @@ public static class fix_bends_kcheck
                 });
             }
         }
+
+        // SM3dBend 往往不在 body.GetFeatures() 内，从其下 OneBend 强制 K=0.35。
+        CollectSm3dBendK035Jobs(swModel, stats, jobs, bendsProbedBox, seenBendKeys);
+    }
+
+    /// <summary>特征树扫描 SM3dBend，子 OneBend 入队强制 Type2 K=0.35。</summary>
+    private static void CollectSm3dBendK035Jobs(
+        ModelDoc2 swModel,
+        FixStats stats,
+        List<KcheckFixJob> jobs,
+        int[] bendsProbedBox,
+        HashSet<string> seenBendKeys)
+    {
+        if (!TryGetAnySheetMetalThicknessMm(swModel, out double thicknessMm))
+        {
+            return;
+        }
+
+        Feature? feat = (Feature?)swModel.FirstFeature();
+        int steps = 0;
+        while (feat != null && steps < MaxSubFeatureWalkSteps)
+        {
+            steps++;
+            if (IsSm3dBendOwnerType(feat.GetTypeName2()))
+            {
+                Feature owner = feat;
+                ForEachLinearSubFeature(owner, sub =>
+                {
+                    try
+                    {
+                        if (sub.GetDefinition() is not OneBendFeatureData obDef)
+                        {
+                            return;
+                        }
+
+                        CustomBendAllowance? cba = obDef.GetCustomBendAllowance();
+                        if (cba == null)
+                        {
+                            stats.Errors++;
+                            Console.WriteLine(
+                                $"fix_bends_kcheck: 错误 SM3dBend 子折弯 GetCustomBendAllowance 为空 ({owner.Name}+{sub.Name})");
+                            return;
+                        }
+
+                        string key = MakeBendCollectKey("SM3dBend", owner, sub);
+                        if (!seenBendKeys.Add(key))
+                        {
+                            return;
+                        }
+
+                        bendsProbedBox[0]++;
+                        if (!NeedsSm3dBendK035(obDef, cba))
+                        {
+                            stats.BendsSkipped++;
+                            return;
+                        }
+
+                        jobs.Add(new OneBendJob(
+                            owner.Name ?? string.Empty,
+                            sub.Name ?? string.Empty,
+                            thicknessMm,
+                            forceKFactor035: true));
+                    }
+                    catch (Exception ex)
+                    {
+                        stats.Errors++;
+                        Console.WriteLine($"fix_bends_kcheck: SM3dBend 子折弯 '{sub?.Name ?? "?"}' 失败: {ex.Message}");
+                    }
+                });
+            }
+
+            feat = (Feature?)feat.GetNextFeature();
+        }
+    }
+
+    private static bool TryGetAnySheetMetalThicknessMm(ModelDoc2 swModel, out double thicknessMm)
+    {
+        thicknessMm = 0;
+        var partdoc = (PartDoc)swModel;
+        object[]? bodyObjects = (object[]?)partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false);
+        if (bodyObjects != null)
+        {
+            foreach (object bodyObject in bodyObjects)
+            {
+                if (bodyObject is Body2 body
+                    && TryGetBodySheetMetalInfo(body, out thicknessMm, out _))
+                {
+                    return true;
+                }
+            }
+        }
+
+        Feature? f = (Feature?)swModel.FirstFeature();
+        int steps = 0;
+        while (f != null && steps < MaxSubFeatureWalkSteps)
+        {
+            steps++;
+            if (string.Equals(f.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase)
+                && TryGetSheetMetalThicknessMm(f, out thicknessMm))
+            {
+                return true;
+            }
+
+            f = (Feature?)f.GetNextFeature();
+        }
+
+        return false;
     }
 
     /// <summary>执行阶段：先在父特征一层子链按名称找折弯，否则在父特征子树中递归查找。</summary>
@@ -543,7 +683,7 @@ public static class fix_bends_kcheck
                 }
                 else if (job is OneBendJob ob)
                 {
-                    Vlog($"fix_bends_kcheck: [执行] OneBendJob top={ob.TopFeatureName} bend={ob.BendNameLog}");
+                    Vlog($"fix_bends_kcheck: [执行] OneBendJob top={ob.TopFeatureName} bend={ob.BendNameLog} forceK035={ob.ForceKFactor035}");
                     Feature? bendLive = FindBendSubForOneBendJob(swModel, ob.TopFeatureName, ob.BendNameLog);
                     if (bendLive == null)
                     {
@@ -555,7 +695,8 @@ public static class fix_bends_kcheck
                                  swModel,
                                  bendLive,
                                  ob.ThicknessMm,
-                                 out bool changedBend))
+                                 out bool changedBend,
+                                 ob.ForceKFactor035))
                     {
                         if (changedBend)
                         {
@@ -626,7 +767,7 @@ public static class fix_bends_kcheck
         }
     }
 
-    /// <summary>不依赖类型名字符串：子折弯定义可为 <see cref="OneBendFeatureData"/>（含 API 类型名为 SketchBend 的情形）。</summary>
+    /// <summary>不依赖类型名字符串：子折弯定义可为 <see cref="OneBendFeatureData"/>。</summary>
     private static bool FeatureDefinesOneBendData(Feature feat)
     {
         if (feat == null)
@@ -1026,7 +1167,8 @@ public static class fix_bends_kcheck
         ModelDoc2 swModel,
         Feature bendFeat,
         double thicknessMm,
-        out bool changed)
+        out bool changed,
+        bool forceKFactor035 = false)
     {
         changed = false;
         try
@@ -1050,7 +1192,14 @@ public static class fix_bends_kcheck
             }
 
             var before = (cba.Type, cba.KFactor, cba.BendDeduction, cba.BendAllowance, useDefault);
-            ApplyKcheckBendRulesToCba(cba, angleDeg, bendRadiusMm, thicknessMm, swModel);
+            if (forceKFactor035)
+            {
+                ApplySm3dBendK035(cba);
+            }
+            else
+            {
+                ApplyKcheckBendRulesToCba(cba, angleDeg, bendRadiusMm, thicknessMm, swModel);
+            }
 
             var desired = (cba.Type, cba.KFactor, cba.BendDeduction, cba.BendAllowance, false);
             changed = before != desired;
@@ -1074,7 +1223,7 @@ public static class fix_bends_kcheck
                 {
                 }
 
-                ok = TryModifyOneBendAfterRefresh(swModel, bendFeat, angleDeg, bendRadiusMm, thicknessMm);
+                ok = TryModifyOneBendAfterRefresh(swModel, bendFeat, angleDeg, bendRadiusMm, thicknessMm, forceKFactor035);
             }
 
             if (!ok)
@@ -1084,7 +1233,9 @@ public static class fix_bends_kcheck
             else
             {
                 Console.WriteLine(
-                    $"fix_bends_kcheck: OneBend 写回 Type={cba.Type} 扣除={Math.Round(cba.BendDeduction * 1000.0, 2)}mm ({bendFeat.Name})");
+                    forceKFactor035
+                        ? $"fix_bends_kcheck: OneBend 写回 Type=2 K={checkk_factor.KcheckNon90RequiredK} ({bendFeat.Name})"
+                        : $"fix_bends_kcheck: OneBend 写回 Type={cba.Type} 扣除={Math.Round(cba.BendDeduction * 1000.0, 2)}mm ({bendFeat.Name})");
             }
 
             return ok;
@@ -1111,7 +1262,8 @@ public static class fix_bends_kcheck
         Feature bendFeat,
         double angleDeg,
         double bendRadiusMm,
-        double thicknessMm)
+        double thicknessMm,
+        bool forceKFactor035 = false)
     {
         OneBendFeatureData? def = (OneBendFeatureData)bendFeat.GetDefinition();
         if (def == null)
@@ -1125,10 +1277,25 @@ public static class fix_bends_kcheck
             return false;
         }
 
-        ApplyKcheckBendRulesToCba(cba, angleDeg, bendRadiusMm, thicknessMm, swModel);
+        if (forceKFactor035)
+        {
+            ApplySm3dBendK035(cba);
+        }
+        else
+        {
+            ApplyKcheckBendRulesToCba(cba, angleDeg, bendRadiusMm, thicknessMm, swModel);
+        }
+
         def.UseDefaultBendAllowance = false;
         def.SetCustomBendAllowance(cba);
         return bendFeat.ModifyDefinition(def, swModel, null);
+    }
+
+    /// <summary>SM3dBend 下 OneBend：固定 Type2 K=0.35。</summary>
+    private static void ApplySm3dBendK035(CustomBendAllowance cba)
+    {
+        cba.Type = 2;
+        cba.KFactor = checkk_factor.KcheckNon90RequiredK;
     }
 
     /// <summary>与 check 顺序一致：R≥6 → 0.5K；否则非 90° → 0.35K。</summary>

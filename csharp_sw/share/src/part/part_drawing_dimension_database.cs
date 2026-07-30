@@ -2906,21 +2906,42 @@ namespace tools
             return (partName ?? "").Trim();
         }
 
+        /// <summary>刷新模型补缺失缩略图的统计结果（供进度弹窗明细展示）。</summary>
+        public struct MissingThumbnailsEnsureResult
+        {
+            public int CandidateCount;
+            public int UniqueScanned;
+            public int Generated;
+            public int Propagated;
+            public int AlreadyHad;
+            public int Skipped;
+            public int Failed;
+            public long UnifiedSyncMs;
+
+            public int WrittenCount => Generated + Propagated;
+
+            public string Summary =>
+                $"扫描 {CandidateCount} 候选（去重 {UniqueScanned}），新生成 {Generated}，同名补全 {Propagated}，已有跳过 {AlreadyHad}，条件跳过 {Skipped}，失败 {Failed}";
+        }
+
         /// <summary>
         /// 刷新模型：库中尚无缩略图的零件与喷漆装配体生成并写入。
         /// 除 BOM 扁平表外，亦扫描装配树内子装配体零件与喷漆 / 外购子装配体。
         /// </summary>
-        /// <returns>新写入缩略图的文件数。</returns>
-        public static int EnsureMissingThumbnails(
+        /// <param name="onProgress">
+        /// 进度回调：index（1-based 去重序号）、total（去重上限估）、partName、phase（scan/generate/propagate/sync）。
+        /// </param>
+        public static MissingThumbnailsEnsureResult EnsureMissingThumbnails(
             SldWorks? swApp,
             IEnumerable<(string PartPath, string PartName, string Category)>? parts,
             string? assemblyPath,
             ModelDoc2? assemblyModel = null,
-            Action? shouldCancel = null)
+            Action? shouldCancel = null,
+            Action<int, int, string, string>? onProgress = null)
         {
             if (swApp == null)
             {
-                return 0;
+                return default;
             }
 
             var mergedParts = new List<(string PartPath, string PartName, string Category)>();
@@ -2936,7 +2957,7 @@ namespace tools
 
             if (mergedParts.Count == 0)
             {
-                return 0;
+                return default;
             }
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2946,6 +2967,9 @@ namespace tools
             int alreadyHad = 0;
             int skipped = 0;
             int failed = 0;
+            int uniqueIndex = 0;
+            // 去重后上限未知，先用候选数作分母，进度弹窗显示用
+            int progressTotal = Math.Max(1, mergedParts.Count);
 
             foreach ((string PartPath, string PartName, string Category) part in mergedParts)
             {
@@ -2980,6 +3004,7 @@ namespace tools
                     continue;
                 }
 
+                uniqueIndex++;
                 string partName = ResolvePartNameForThumbnail(part.PartName, fullPath);
                 if (string.IsNullOrWhiteSpace(partName))
                 {
@@ -3001,6 +3026,7 @@ namespace tools
                     {
                         try
                         {
+                            onProgress?.Invoke(uniqueIndex, progressTotal, partName, "propagate");
                             byte[]? unifiedThumb = PartThumbnailStore.Shared.TryGetThumbnail(partName, fullPath);
                             if (unifiedThumb != null && unifiedThumb.Length > 0)
                             {
@@ -3020,6 +3046,10 @@ namespace tools
                             Debug.WriteLine($"EnsureMissingThumbnails: 回填统一库缩略图失败 {ex.Message}");
                         }
                     }
+                    else if (uniqueIndex == 1 || uniqueIndex % 10 == 0)
+                    {
+                        onProgress?.Invoke(uniqueIndex, progressTotal, partName, "scan");
+                    }
 
                     alreadyHad++;
                     continue;
@@ -3027,6 +3057,7 @@ namespace tools
 
                 try
                 {
+                    onProgress?.Invoke(uniqueIndex, progressTotal, partName, "generate");
                     // 与零件 BOM 同源：库未命中时优先 Shell GetJPGThumbnail（thumbcache），失败再 SaveBMP
                     if (!asm2bom.TryExportPartThumbnailPngBytes(swApp, fullPath, out byte[]? pngBytes)
                         || pngBytes == null
@@ -3070,13 +3101,18 @@ namespace tools
                 }
             }
 
+            long unifiedSyncMs = 0;
             if (unifiedSyncBatch.Count > 0)
             {
                 try
                 {
+                    onProgress?.Invoke(uniqueIndex, Math.Max(progressTotal, uniqueIndex), "统一库", "sync");
+                    var syncSw = Stopwatch.StartNew();
                     PartThumbnailStore.Shared.UpsertThumbnails(unifiedSyncBatch);
+                    syncSw.Stop();
+                    unifiedSyncMs = syncSw.ElapsedMilliseconds;
                     Console.WriteLine(
-                        $"[part_drawing_dimensions] 刷新模型：批量同步 {unifiedSyncBatch.Count} 条缩略图到统一库");
+                        $"[part_drawing_dimensions] 刷新模型：批量同步 {unifiedSyncBatch.Count} 条缩略图到统一库（{unifiedSyncMs}ms）");
                 }
                 catch (Exception ex)
                 {
@@ -3085,10 +3121,22 @@ namespace tools
                 }
             }
 
-            Console.WriteLine(
-                $"[part_drawing_dimensions] 刷新模型补缺失缩略图：扫描 {mergedParts.Count} 候选，新生成 {generated}，同名补全 {propagated}，已有跳过 {alreadyHad}，条件跳过 {skipped}，失败 {failed}");
+            var result = new MissingThumbnailsEnsureResult
+            {
+                CandidateCount = mergedParts.Count,
+                UniqueScanned = uniqueIndex,
+                Generated = generated,
+                Propagated = propagated,
+                AlreadyHad = alreadyHad,
+                Skipped = skipped,
+                Failed = failed,
+                UnifiedSyncMs = unifiedSyncMs,
+            };
 
-            return generated + propagated;
+            Console.WriteLine(
+                $"[part_drawing_dimensions] 刷新模型补缺失缩略图：{result.Summary}");
+
+            return result;
         }
     }
 }
