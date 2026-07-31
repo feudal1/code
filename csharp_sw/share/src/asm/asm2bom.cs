@@ -1806,6 +1806,124 @@ namespace tools
         /// <summary>装配体文档属性「装配体类型」= 装配体（零件 BOM 单独一行、不展开子件、不显示子链接）。</summary>
         public const string AssemblyUnitAssemblyTypeValue = "装配体";
 
+        /// <summary>
+        /// 整机名称魔术串：<c>(总共下N台per)</c>（半角/全角括号均可）。
+        /// 去掉后用于整机/同名匹配；N 为数量倍数。
+        /// </summary>
+        private static readonly Regex WholeMachineNameMagicQuantityRegex = new Regex(
+            @"[\(（]\s*总共下\s*(\d+)\s*台\s*per\s*[\)）]",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        /// <summary>
+        /// 解析整机名中的 <c>(总共下N台per)</c>：成功时 <paramref name="multiplier"/> = N（≥1），
+        /// <paramref name="nameWithoutMagic"/> 为去掉该串后的名称。
+        /// </summary>
+        public static bool TryParseWholeMachineNameMagicQuantity(
+            string? name,
+            out int multiplier,
+            out string nameWithoutMagic)
+        {
+            multiplier = 1;
+            nameWithoutMagic = name?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(nameWithoutMagic))
+            {
+                return false;
+            }
+
+            Match match = WholeMachineNameMagicQuantityRegex.Match(nameWithoutMagic);
+            if (!match.Success
+                || !int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n)
+                || n <= 0)
+            {
+                return false;
+            }
+
+            multiplier = n;
+            nameWithoutMagic = WholeMachineNameMagicQuantityRegex.Replace(nameWithoutMagic, string.Empty).Trim();
+            while (nameWithoutMagic.IndexOf("  ", StringComparison.Ordinal) >= 0)
+            {
+                nameWithoutMagic = nameWithoutMagic.Replace("  ", " ");
+            }
+
+            return true;
+        }
+
+        /// <summary>去掉整机名中的 <c>(总共下N台per)</c>，无则原样返回。</summary>
+        public static string StripWholeMachineNameMagicQuantity(string? name)
+        {
+            TryParseWholeMachineNameMagicQuantity(name, out _, out string clean);
+            return clean;
+        }
+
+        /// <summary>文件路径 stem（无扩展名）去掉魔术串后的匹配名。</summary>
+        private static string GetWholeMachineMatchStemFromPath(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return string.Empty;
+            }
+
+            string stem = Path.GetFileNameWithoutExtension(path.Trim())?.Trim() ?? string.Empty;
+            return StripWholeMachineNameMagicQuantity(stem);
+        }
+
+        /// <summary>
+        /// 整机组显示名：去掉 <c>(总共下N台per)</c> 后用于分段/同名匹配；
+        /// <paramref name="nameMagicMultiplier"/> 取 BOM 名与文件名中的较大倍数（无则为 1）。
+        /// </summary>
+        private static string ResolveWholeMachineGroupName(
+            string? bomPartName,
+            string? partPath,
+            out int nameMagicMultiplier)
+        {
+            TryParseWholeMachineNameMagicQuantity(bomPartName, out int magicBom, out string cleanBom);
+            TryParseWholeMachineNameMagicQuantity(
+                string.IsNullOrWhiteSpace(partPath) ? null : Path.GetFileNameWithoutExtension(partPath),
+                out int magicPath,
+                out string cleanPath);
+
+            nameMagicMultiplier = Math.Max(1, Math.Max(magicBom, magicPath));
+
+            string group = !string.IsNullOrWhiteSpace(cleanBom)
+                ? cleanBom.Trim()
+                : (bomPartName?.Trim() ?? string.Empty);
+            group = StripWholeMachineNameMagicQuantity(group);
+            if (string.IsNullOrWhiteSpace(group) && !string.IsNullOrWhiteSpace(cleanPath))
+            {
+                group = cleanPath.Trim();
+            }
+
+            if (string.IsNullOrWhiteSpace(group))
+            {
+                group = bomPartName?.Trim() ?? string.Empty;
+            }
+
+            return group;
+        }
+
+        /// <summary>按去魔术串后的整机名查找套数缩放（兼容仍带魔术串的组名）。</summary>
+        private static bool TryGetWholeMachineProxySetScale(
+            Dictionary<string, WholeMachineProxySetScale> scales,
+            string? groupName,
+            out WholeMachineProxySetScale? scale)
+        {
+            scale = null;
+            if (scales == null || string.IsNullOrWhiteSpace(groupName))
+            {
+                return false;
+            }
+
+            if (scales.TryGetValue(groupName, out scale) && scale != null)
+            {
+                return true;
+            }
+
+            string clean = StripWholeMachineNameMagicQuantity(groupName);
+            return !string.IsNullOrEmpty(clean)
+                && scales.TryGetValue(clean, out scale)
+                && scale != null;
+        }
+
         /// <summary>读取文档属性「装配体类型」原文（失败返回空串）。</summary>
         private static string ReadAssemblyTypePropertyValue(ModelDoc2? doc)
         {
@@ -4183,6 +4301,10 @@ namespace tools
                 tableTemplate = resolvedTemplate;
                 string Configuration = swApp.GetActiveConfigurationName(swModel.GetPathName());
                 List<string> suspectedUnconvertedSheetMetalParts = new List<string>();
+                /// <summary>方管 BOM：导出前已按规格尺寸校正零件名的说明（旧名→新名）。</summary>
+                List<string> tubeNameDimFixedParts = new List<string>();
+                /// <summary>方管 BOM：已对磁盘路径执行过 RenameDocument 的零件（同路径只改一次）。</summary>
+                HashSet<string> tubeNameDimRenamedPartPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 int materialPropWriteCount = 0;
                 int quantityPropWriteCount = 0;
                 int assemblyPropWriteCount = 0;
@@ -4576,6 +4698,104 @@ namespace tools
                                         Console.WriteLine($"跳过不匹配类型行: row={i}, part={partname}, category={categoryStr}, target={exportType}");
                                         deletedRowIndices.Add(i);
                                         continue;
+                                    }
+
+                                    if (filterTube
+                                        && !taskPaneCollectionMode
+                                        && TryGetTubeNameDimensionMaxMismatch(
+                                            canonicalPartName,
+                                            partname,
+                                            dimensionStr,
+                                            out double tubeNameMax,
+                                            out double tubeDimMax,
+                                            out string tubeNameSource))
+                                    {
+                                        string oldDisplayName = !string.IsNullOrWhiteSpace(canonicalPartName)
+                                            ? canonicalPartName.Trim()
+                                            : partname;
+                                        if (TryReplaceNumberInText(
+                                                tubeNameSource,
+                                                tubeNameMax,
+                                                tubeDimMax,
+                                                out string fixedNameSource)
+                                            && !string.Equals(fixedNameSource, tubeNameSource, StringComparison.Ordinal))
+                                        {
+                                            string newDisplayName = string.Equals(
+                                                    tubeNameSource,
+                                                    oldDisplayName,
+                                                    StringComparison.Ordinal)
+                                                ? fixedNameSource
+                                                : (TryReplaceNumberInText(
+                                                       oldDisplayName,
+                                                       tubeNameMax,
+                                                       tubeDimMax,
+                                                       out string fixedDisplay)
+                                                       ? fixedDisplay
+                                                       : fixedNameSource);
+
+                                            bool renamedOk = false;
+                                            bool savedOk = false;
+                                            bool thumbOk = false;
+                                            if (!string.IsNullOrWhiteSpace(partPath)
+                                                && tubeNameDimRenamedPartPaths.Add(partPath))
+                                            {
+                                                renamedOk = EquationModifier.TrySyncPartComponentNameNumber(
+                                                    swApp,
+                                                    partDoc,
+                                                    tubeNameMax,
+                                                    tubeDimMax);
+                                                if (renamedOk)
+                                                {
+                                                    string refreshedPath = partDoc.GetPathName() ?? partPath;
+                                                    if (!string.IsNullOrWhiteSpace(refreshedPath)
+                                                        && !string.Equals(refreshedPath, partPath, StringComparison.OrdinalIgnoreCase))
+                                                    {
+                                                        tubeNameDimRenamedPartPaths.Add(refreshedPath);
+                                                        partPath = refreshedPath;
+                                                    }
+
+                                                    RegisterComponentForBomMap(componentMap, targetComponent);
+                                                    TrySaveAndRegenerateThumbnailAfterTubeRename(
+                                                        swApp,
+                                                        swModel,
+                                                        partDoc,
+                                                        targetComponent,
+                                                        fullPath,
+                                                        newDisplayName,
+                                                        ref partPath,
+                                                        out savedOk,
+                                                        out thumbOk);
+                                                    if (!string.IsNullOrWhiteSpace(partPath))
+                                                    {
+                                                        tubeNameDimRenamedPartPaths.Add(partPath);
+                                                    }
+                                                }
+                                            }
+                                            else if (!string.IsNullOrWhiteSpace(partPath)
+                                                     && tubeNameDimRenamedPartPaths.Contains(partPath))
+                                            {
+                                                renamedOk = true;
+                                                savedOk = true;
+                                                thumbOk = true;
+                                            }
+
+                                            swTableAnnotation.set_Text(i, bomCols.PartName, newDisplayName);
+                                            partname = newDisplayName;
+                                            canonicalPartName = newDisplayName;
+                                            quantityAccumulationKeys = new List<string> { partname };
+
+                                            string renameStatus = renamedOk
+                                                ? $"，已改名{(savedOk ? "/已保存" : "/保存失败")}{(thumbOk ? "/已SaveBMP缩略图" : "/缩略图失败")}"
+                                                : "，BOM表已改/改名未成功";
+                                            string fixNote =
+                                                $"{oldDisplayName} → {newDisplayName}（名称最大数 {FormatDimension(tubeNameMax)} → 规格 {FormatDimension(tubeDimMax)}{renameStatus}）";
+                                            if (!tubeNameDimFixedParts.Contains(fixNote))
+                                            {
+                                                tubeNameDimFixedParts.Add(fixNote);
+                                            }
+
+                                            Console.WriteLine($"[方管BOM] 已校正名称: {fixNote}");
+                                        }
                                     }
 
                                     itemcount = itemcount * asmfactor;
@@ -5114,6 +5334,25 @@ namespace tools
                     {
                         Console.WriteLine($"方管整机页面写入异常: {tubeWmEx}");
                     }
+                }
+
+                if (filterTube && tubeNameDimFixedParts.Count > 0)
+                {
+                    int showCount = Math.Min(20, tubeNameDimFixedParts.Count);
+                    string detail = string.Join("\n", tubeNameDimFixedParts.GetRange(0, showCount));
+                    if (tubeNameDimFixedParts.Count > showCount)
+                    {
+                        detail += $"\n…另有 {tubeNameDimFixedParts.Count - showCount} 项未列出";
+                    }
+
+                    string tip =
+                        $"方管 BOM：已自动修改 {tubeNameDimFixedParts.Count} 个零件名称（规格尺寸最大数与名称最大数相差超过 ±{TubeNameDimMaxDiffToleranceMm:0} mm，已按规格尺寸校正）。\n\n{detail}";
+                    Console.WriteLine(tip);
+                    MessageBox.Show(
+                        tip,
+                        "方管BOM名称已修改",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
                 }
 
                 // 只在需要时启动 Excel 文件
@@ -6686,8 +6925,9 @@ namespace tools
         }
 
         /// <summary>
-        /// 已标「整机」的 .sldasm 套数放大：同 stem 名的未压缩 .sldprt 视为等价整机套数。
-        /// Key = 整机显示名（文件名无扩展名，与 BOM 整机组名一致）。
+        /// 已标「整机」的 .sldasm 套数放大：同 stem 名的未压缩 .sldprt 视为等价整机套数；
+        /// 名称含 <c>(总共下N台per)</c> 时再乘 N。
+        /// Key = 去魔术串后的整机显示名（与 BOM 整机组名一致）。
         /// </summary>
         private sealed class WholeMachineProxySetScale
         {
@@ -6695,20 +6935,32 @@ namespace tools
             public string AssemblyPath { get; }
             public int AsmInstanceCount { get; }
             public int SameStemPartCount { get; }
-            public int EffectiveSetCount => AsmInstanceCount + SameStemPartCount;
-            public bool NeedsScale => AsmInstanceCount > 0 && SameStemPartCount > 0;
+            /// <summary>名称魔术倍数（无则为 1）；多路径同 stem 时取各路径加权后的等效倍数。</summary>
+            public int NameMagicMultiplier { get; }
+            /// <summary>装配体实例按魔术倍数加权后的套数（未加同名零件）。</summary>
+            public int AsmWeightedSetCount { get; }
+            public int EffectiveSetCount => AsmWeightedSetCount + SameStemPartCount;
+            public bool NeedsScale => AsmInstanceCount > 0 && EffectiveSetCount != AsmInstanceCount;
 
-            public WholeMachineProxySetScale(string stem, string assemblyPath, int asmInstanceCount, int sameStemPartCount)
+            public WholeMachineProxySetScale(
+                string stem,
+                string assemblyPath,
+                int asmInstanceCount,
+                int sameStemPartCount,
+                int asmWeightedSetCount,
+                int nameMagicMultiplier)
             {
                 Stem = stem ?? string.Empty;
                 AssemblyPath = assemblyPath ?? string.Empty;
                 AsmInstanceCount = Math.Max(0, asmInstanceCount);
                 SameStemPartCount = Math.Max(0, sameStemPartCount);
+                AsmWeightedSetCount = Math.Max(AsmInstanceCount, asmWeightedSetCount);
+                NameMagicMultiplier = Math.Max(1, nameMagicMultiplier);
             }
 
             public int ScaleQuantity(int quantity)
             {
-                if (!NeedsScale || quantity <= 0)
+                if (!NeedsScale || quantity <= 0 || AsmInstanceCount <= 0)
                 {
                     return quantity;
                 }
@@ -6718,7 +6970,8 @@ namespace tools
         }
 
         /// <summary>
-        /// 扫描全树：已标整机的 .sldasm 实例数 + 同名 .sldprt 实例数（同名零件视为额外套数）。
+        /// 扫描全树：已标整机的 .sldasm 实例数 + 同名 .sldprt 实例数（同名零件视为额外套数）；
+        /// 名称含 <c>(总共下N台per)</c> 时装配体套数按 N 加权。匹配前去掉魔术串。
         /// </summary>
         private static Dictionary<string, WholeMachineProxySetScale> BuildWholeMachineProxySetScaleByStem(
             AssemblyDoc parentAssembly,
@@ -6736,9 +6989,10 @@ namespace tools
                 return result;
             }
 
-            var asmCountByPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var asmPathByStem = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var prtCountByStem = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            // cleanStem → path → (instanceCount, magic)
+            var asmInfoByCleanStem = new Dictionary<string, Dictionary<string, (int Count, int Magic)>>(StringComparer.OrdinalIgnoreCase);
+            var asmPathByCleanStem = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var prtCountByCleanStem = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
             foreach (object compObj in allComponents)
             {
@@ -6763,31 +7017,43 @@ namespace tools
                     pathKey = path;
                 }
 
-                string stem = Path.GetFileNameWithoutExtension(pathKey)?.Trim() ?? string.Empty;
-                if (string.IsNullOrEmpty(stem))
+                string rawStem = Path.GetFileNameWithoutExtension(pathKey)?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(rawStem))
                 {
                     continue;
                 }
 
+                TryParseWholeMachineNameMagicQuantity(rawStem, out int magic, out string cleanStem);
+                if (string.IsNullOrEmpty(cleanStem))
+                {
+                    cleanStem = rawStem;
+                }
+
                 if (pathKey.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
                 {
-                    asmCountByPath.TryGetValue(pathKey, out int existingAsm);
-                    asmCountByPath[pathKey] = existingAsm + 1;
-                    if (!asmPathByStem.ContainsKey(stem))
+                    if (!asmInfoByCleanStem.TryGetValue(cleanStem, out Dictionary<string, (int Count, int Magic)>? byPath))
                     {
-                        asmPathByStem[stem] = pathKey;
+                        byPath = new Dictionary<string, (int Count, int Magic)>(StringComparer.OrdinalIgnoreCase);
+                        asmInfoByCleanStem[cleanStem] = byPath;
+                    }
+
+                    byPath.TryGetValue(pathKey, out (int Count, int Magic) existing);
+                    byPath[pathKey] = (existing.Count + 1, Math.Max(1, magic));
+                    if (!asmPathByCleanStem.ContainsKey(cleanStem))
+                    {
+                        asmPathByCleanStem[cleanStem] = pathKey;
                     }
                 }
                 else if (pathKey.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
                 {
-                    prtCountByStem.TryGetValue(stem, out int existingPrt);
-                    prtCountByStem[stem] = existingPrt + 1;
+                    prtCountByCleanStem.TryGetValue(cleanStem, out int existingPrt);
+                    prtCountByCleanStem[cleanStem] = existingPrt + 1;
                 }
             }
 
-            foreach (KeyValuePair<string, string> kv in asmPathByStem)
+            foreach (KeyValuePair<string, string> kv in asmPathByCleanStem)
             {
-                string stem = kv.Key;
+                string cleanStem = kv.Key;
                 string asmPath = kv.Value;
                 if (!IsWholeMachineAssemblyByPath(swApp, asmPath)
                     && !IsWholeMachineAssemblyComponentPathFallback(parentAssembly, asmPath))
@@ -6795,29 +7061,55 @@ namespace tools
                     continue;
                 }
 
-                asmCountByPath.TryGetValue(asmPath, out int asmCount);
-                // 同 stem 可能有多份不同路径的整机 asm：累加该 stem 下所有 asm 实例
-                int asmTotalForStem = 0;
-                foreach (KeyValuePair<string, int> asmKv in asmCountByPath)
-                {
-                    string asmStem = Path.GetFileNameWithoutExtension(asmKv.Key)?.Trim() ?? string.Empty;
-                    if (string.Equals(asmStem, stem, StringComparison.OrdinalIgnoreCase))
-                    {
-                        asmTotalForStem += asmKv.Value;
-                    }
-                }
-
-                prtCountByStem.TryGetValue(stem, out int prtCount);
-                if (asmTotalForStem <= 0)
+                if (!asmInfoByCleanStem.TryGetValue(cleanStem, out Dictionary<string, (int Count, int Magic)>? byPath)
+                    || byPath == null
+                    || byPath.Count == 0)
                 {
                     continue;
                 }
 
-                result[stem] = new WholeMachineProxySetScale(stem, asmPath, asmTotalForStem, prtCount);
-                if (prtCount > 0)
+                int asmTotal = 0;
+                int asmWeighted = 0;
+                int maxMagic = 1;
+                foreach (KeyValuePair<string, (int Count, int Magic)> pathKv in byPath)
+                {
+                    // 仅累计已标整机的路径（同 cleanStem 下可能混有未标整机 asm）
+                    string path = pathKv.Key;
+                    if (!IsWholeMachineAssemblyByPath(swApp, path)
+                        && !IsWholeMachineAssemblyComponentPathFallback(parentAssembly, path))
+                    {
+                        continue;
+                    }
+
+                    int c = pathKv.Value.Count;
+                    int m = Math.Max(1, pathKv.Value.Magic);
+                    asmTotal += c;
+                    asmWeighted += c * m;
+                    if (m > maxMagic)
+                    {
+                        maxMagic = m;
+                    }
+                }
+
+                if (asmTotal <= 0)
+                {
+                    continue;
+                }
+
+                prtCountByCleanStem.TryGetValue(cleanStem, out int prtCount);
+                result[cleanStem] = new WholeMachineProxySetScale(
+                    cleanStem,
+                    asmPath,
+                    asmTotal,
+                    prtCount,
+                    asmWeighted,
+                    maxMagic);
+
+                if (prtCount > 0 || maxMagic > 1)
                 {
                     Console.WriteLine(
-                        $"[整机同名零件套数] 「{stem}」装配体 {asmTotalForStem} + 同名零件 {prtCount} → 有效套数 {asmTotalForStem + prtCount}");
+                        $"[整机套数] 「{cleanStem}」装配体 {asmTotal}×魔术加权={asmWeighted} + 同名零件 {prtCount} → 有效套数 {asmWeighted + prtCount}"
+                        + (maxMagic > 1 ? $"（名称倍数≤{maxMagic}）" : string.Empty));
                 }
             }
 
@@ -6941,13 +7233,24 @@ namespace tools
                 }
             }
 
-            // 调用方仅用于整机套数：.sldasm 另计同名未压缩 .sldprt
+            // 调用方仅用于整机套数：.sldasm 另计同名未压缩 .sldprt；名称魔术倍数乘到装配体实例上
             if (count > 0 && targetFull.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
             {
-                string stem = Path.GetFileNameWithoutExtension(targetFull)?.Trim() ?? string.Empty;
-                if (!string.IsNullOrEmpty(stem))
+                string rawStem = Path.GetFileNameWithoutExtension(targetFull)?.Trim() ?? string.Empty;
+                TryParseWholeMachineNameMagicQuantity(rawStem, out int magic, out string cleanStem);
+                if (string.IsNullOrEmpty(cleanStem))
                 {
-                    int prtExtra = CountSameStemPartInstancesInParent(parentAssembly, stem);
+                    cleanStem = rawStem;
+                }
+
+                if (magic > 1)
+                {
+                    count *= magic;
+                }
+
+                if (!string.IsNullOrEmpty(cleanStem))
+                {
+                    int prtExtra = CountSameStemPartInstancesInParent(parentAssembly, cleanStem);
                     if (prtExtra > 0)
                     {
                         count += prtExtra;
@@ -6958,7 +7261,7 @@ namespace tools
             return count;
         }
 
-        /// <summary>统计全树中未压缩、文件名（无扩展名）与 stem 相同的 .sldprt 实例数。</summary>
+        /// <summary>统计全树中未压缩、文件名（去魔术串后）与 stem 相同的 .sldprt 实例数。</summary>
         private static int CountSameStemPartInstancesInParent(AssemblyDoc parentAssembly, string stemName)
         {
             if (parentAssembly == null || string.IsNullOrWhiteSpace(stemName))
@@ -6966,7 +7269,12 @@ namespace tools
                 return 0;
             }
 
-            string stem = stemName.Trim();
+            string stem = StripWholeMachineNameMagicQuantity(stemName.Trim());
+            if (string.IsNullOrEmpty(stem))
+            {
+                stem = stemName.Trim();
+            }
+
             int count = 0;
             object[]? allComponents = parentAssembly.GetComponents(false) as object[];
             if (allComponents == null)
@@ -6988,7 +7296,7 @@ namespace tools
                     continue;
                 }
 
-                string partStem = Path.GetFileNameWithoutExtension(path)?.Trim() ?? string.Empty;
+                string partStem = GetWholeMachineMatchStemFromPath(path);
                 if (string.Equals(partStem, stem, StringComparison.OrdinalIgnoreCase))
                 {
                     count++;
@@ -7023,7 +7331,7 @@ namespace tools
                 string group = row.WholeMachineGroup?.Trim() ?? string.Empty;
                 int qty = row.Quantity;
                 if (!string.IsNullOrEmpty(group)
-                    && scales.TryGetValue(group, out WholeMachineProxySetScale? scale)
+                    && TryGetWholeMachineProxySetScale(scales, group, out WholeMachineProxySetScale? scale)
                     && scale != null
                     && scale.NeedsScale)
                 {
@@ -7199,7 +7507,7 @@ namespace tools
                 if (string.IsNullOrEmpty(name)
                     || !partToGroup.TryGetValue(name, out string? group)
                     || string.IsNullOrWhiteSpace(group)
-                    || !scales.TryGetValue(group, out WholeMachineProxySetScale? scale)
+                    || !TryGetWholeMachineProxySetScale(scales, group, out WholeMachineProxySetScale? scale)
                     || scale == null
                     || !scale.NeedsScale)
                 {
@@ -7270,7 +7578,7 @@ namespace tools
 
                 if (!partToGroup.TryGetValue(row.PartName.Trim(), out string? group)
                     || string.IsNullOrWhiteSpace(group)
-                    || !scales.TryGetValue(group, out WholeMachineProxySetScale? scale)
+                    || !TryGetWholeMachineProxySetScale(scales, group, out WholeMachineProxySetScale? scale)
                     || scale == null
                     || !scale.NeedsScale)
                 {
@@ -7368,7 +7676,7 @@ namespace tools
 
                 if (isAsm && IsWholeMachineAssemblyComponent(component))
                 {
-                    string groupName = bomRow.PartName.Trim();
+                    string groupName = ResolveWholeMachineGroupName(bomRow.PartName, partPath, out _);
                     if (!string.IsNullOrWhiteSpace(groupName))
                     {
                         wholeMachineStack.Add((bomRow.IndentLevel, groupName));
@@ -8644,7 +8952,7 @@ namespace tools
                 {
                     if (IsWholeMachineAssemblyComponent(component))
                     {
-                        string wholeMachineName = bomRow.PartName.Trim();
+                        string wholeMachineName = ResolveWholeMachineGroupName(bomRow.PartName, partPath, out _);
                         if (!string.IsNullOrWhiteSpace(wholeMachineName))
                         {
                             wholeMachineStack.Add((bomRow.IndentLevel, wholeMachineName));
@@ -8839,7 +9147,7 @@ namespace tools
                     // 整机装配体作为分组标题；其余子装配体仅在标注为喷漆/外购/焊接/装配体独立单元时才作为主 BOM 表独立一行，否则子件继续被处理为独立行。
                     if (IsWholeMachineAssemblyComponent(component))
                     {
-                        string wholeMachineName = bomRow.PartName.Trim();
+                        string wholeMachineName = ResolveWholeMachineGroupName(bomRow.PartName, partPath, out _);
                         if (!string.IsNullOrWhiteSpace(wholeMachineName))
                         {
                             wholeMachineStack.Add((bomRow.IndentLevel, wholeMachineName, partPath));
@@ -9658,7 +9966,7 @@ namespace tools
 
                 IReadOnlyList<PaintUnitPartBomRow> sectionRows = bucket;
                 if (!string.IsNullOrEmpty(group)
-                    && proxyScales.TryGetValue(group, out WholeMachineProxySetScale? scale)
+                    && TryGetWholeMachineProxySetScale(proxyScales, group, out WholeMachineProxySetScale? scale)
                     && scale != null
                     && scale.NeedsScale)
                 {
@@ -9671,7 +9979,10 @@ namespace tools
                     sectionRows = scaledRows;
                     setCount = scale.EffectiveSetCount;
                     Console.WriteLine(
-                        $"[零件BOM] 整机「{group}」子页数量按同名零件套数放大：×{scale.EffectiveSetCount}/{scale.AsmInstanceCount}（装配体 {scale.AsmInstanceCount} + 同名零件 {scale.SameStemPartCount}）");
+                        $"[零件BOM] 整机「{group}」子页数量按套数放大：×{scale.EffectiveSetCount}/{scale.AsmInstanceCount}"
+                        + $"（装配体加权 {scale.AsmWeightedSetCount} + 同名零件 {scale.SameStemPartCount}"
+                        + (scale.NameMagicMultiplier > 1 ? $"，名称倍数≤{scale.NameMagicMultiplier}" : string.Empty)
+                        + "）");
                 }
 
                 sections.Add(new PaintUnitPartBomSection(sectionTitle, sectionRows, setCount, assemblyPath));
@@ -15344,6 +15655,567 @@ namespace tools
             }
         }
 
+        /// <summary>方管 BOM：零件名最大数与规格尺寸最大数允许偏差（mm）。</summary>
+        private const double TubeNameDimMaxDiffToleranceMm = 7.0;
+
+        /// <summary>从文本中提取所有数值，取最大者（用于方管名/规格尺寸对比）。</summary>
+        private static bool TryGetLargestNumberInText(string? text, out double maxValue)
+        {
+            maxValue = 0;
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return false;
+            }
+
+            MatchCollection matches = Regex.Matches(text, @"\d+(?:\.\d+)?");
+            bool found = false;
+            foreach (Match match in matches)
+            {
+                if (match == null || !match.Success)
+                {
+                    continue;
+                }
+
+                if (!double.TryParse(match.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                    && !double.TryParse(match.Value, NumberStyles.Float, CultureInfo.CurrentCulture, out value))
+                {
+                    continue;
+                }
+
+                if (!found || value > maxValue)
+                {
+                    maxValue = value;
+                    found = true;
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>
+        /// 方管 BOM：规格尺寸中的最大数与零件名称中的最大数相差超过 <see cref="TubeNameDimMaxDiffToleranceMm"/> 时返回 true。
+        /// </summary>
+        private static bool TryGetTubeNameDimensionMaxMismatch(
+            string? canonicalPartName,
+            string? bomPartName,
+            string? dimensionStr,
+            out double nameMax,
+            out double dimMax,
+            out string nameSource)
+        {
+            nameMax = 0;
+            dimMax = 0;
+            nameSource = string.Empty;
+            if (!TryGetLargestNumberInText(dimensionStr, out dimMax))
+            {
+                return false;
+            }
+
+            nameSource = canonicalPartName?.Trim() ?? string.Empty;
+            if (!TryGetLargestNumberInText(nameSource, out nameMax))
+            {
+                nameSource = bomPartName?.Trim() ?? string.Empty;
+                if (!TryGetLargestNumberInText(nameSource, out nameMax))
+                {
+                    nameSource = string.Empty;
+                    return false;
+                }
+            }
+
+            return Math.Abs(nameMax - dimMax) > TubeNameDimMaxDiffToleranceMm;
+        }
+
+        /// <summary>将文本中第一次出现的、数值等于 <paramref name="oldNumber"/> 的独立数字替换为新值。</summary>
+        private static bool TryReplaceNumberInText(
+            string? text,
+            double oldNumber,
+            double newNumber,
+            out string newText)
+        {
+            newText = text ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return false;
+            }
+
+            string newToken = FormatDimension(newNumber);
+            MatchCollection matches = Regex.Matches(text, @"\d+(?:\.\d+)?");
+            foreach (Match match in matches)
+            {
+                if (match == null || !match.Success)
+                {
+                    continue;
+                }
+
+                if (!double.TryParse(match.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                    && !double.TryParse(match.Value, NumberStyles.Float, CultureInfo.CurrentCulture, out value))
+                {
+                    continue;
+                }
+
+                if (Math.Abs(value - oldNumber) > 1e-6)
+                {
+                    continue;
+                }
+
+                newText = text.Substring(0, match.Index) + newToken + text.Substring(match.Index + match.Length);
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// RenameDocument 后必须带 <see cref="swSaveAsOptions_e.swSaveAsOptions_SaveReferenced"/> 保存装配体，磁盘文件名才会真正改掉。
+        /// </summary>
+        private static bool TrySaveAssemblyWithRenamedReferences(ModelDoc2? assemblyDoc, out int errors, out int warnings)
+        {
+            errors = 0;
+            warnings = 0;
+            if (assemblyDoc == null || assemblyDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return false;
+            }
+
+            try
+            {
+                int opts = (int)swSaveAsOptions_e.swSaveAsOptions_Silent
+                    | (int)swSaveAsOptions_e.swSaveAsOptions_SaveReferenced
+                    | (int)swSaveAsOptions_e.swSaveAsOptions_AvoidRebuildOnSave;
+                bool ok = assemblyDoc.Save3(opts, ref errors, ref warnings);
+                Console.WriteLine(
+                    $"[方管BOM] Save3(SaveReferenced): title={assemblyDoc.GetTitle()}, ok={ok}, errors={errors}, warnings={warnings}");
+
+                // 若仍报「需要保存引用」，再显式带 SaveReferenced 重试一次（兼容部分版本先 Silent 失败的情况）
+                if (!ok
+                    || (errors & (int)swFileSaveError_e.swFileSaveRequiresSavingReferences) != 0)
+                {
+                    errors = 0;
+                    warnings = 0;
+                    opts = (int)swSaveAsOptions_e.swSaveAsOptions_Silent
+                        | (int)swSaveAsOptions_e.swSaveAsOptions_SaveReferenced;
+                    ok = assemblyDoc.Save3(opts, ref errors, ref warnings);
+                    Console.WriteLine(
+                        $"[方管BOM] Save3(SaveReferenced重试): title={assemblyDoc.GetTitle()}, ok={ok}, errors={errors}, warnings={warnings}");
+                }
+
+                return ok && (errors & (int)swFileSaveError_e.swFileSaveRequiresSavingReferences) == 0;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[方管BOM] Save3(SaveReferenced) 异常: {assemblyDoc.GetTitle()}: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>组件直接所属装配体文档（RenameDocument / SaveReferenced 的目标）。</summary>
+        private static ModelDoc2? TryGetOwningAssemblyDoc(Component2? component, ModelDoc2? rootAssembly)
+        {
+            if (component == null)
+            {
+                return rootAssembly;
+            }
+
+            try
+            {
+                Component2? parent = component.GetParent();
+                if (parent == null)
+                {
+                    return rootAssembly;
+                }
+
+                ModelDoc2? parentDoc = parent.GetModelDoc2() as ModelDoc2;
+                return parentDoc ?? rootAssembly;
+            }
+            catch
+            {
+                return rootAssembly;
+            }
+        }
+
+        /// <summary>
+        /// 方管改名后：对所属装配体 SaveReferenced 落盘新文件名（仅 Silent 不够），校验磁盘路径后再 SaveBMP。
+        /// </summary>
+        private static void TrySaveAndRegenerateThumbnailAfterTubeRename(
+            SldWorks swApp,
+            ModelDoc2 assemblyModel,
+            ModelDoc2 partDoc,
+            Component2 component,
+            string assemblyFullPath,
+            string displayPartName,
+            ref string partPath,
+            out bool savedOk,
+            out bool thumbOk)
+        {
+            savedOk = false;
+            thumbOk = false;
+            if (swApp == null || partDoc == null)
+            {
+                return;
+            }
+
+            bool? previousCommandInProgress = null;
+            try
+            {
+                try
+                {
+                    previousCommandInProgress = swApp.CommandInProgress;
+                    swApp.CommandInProgress = false;
+                }
+                catch
+                {
+                    previousCommandInProgress = null;
+                }
+
+                string oldPath = partPath ?? partDoc.GetPathName() ?? string.Empty;
+                string expectedStem = !string.IsNullOrWhiteSpace(displayPartName)
+                    ? displayPartName.Trim()
+                    : Path.GetFileNameWithoutExtension(oldPath);
+
+                ModelDoc2? owningAsm = TryGetOwningAssemblyDoc(component, assemblyModel);
+                if (owningAsm != null)
+                {
+                    try
+                    {
+                        string ownTitle = owningAsm.GetTitle() ?? "";
+                        if (!string.IsNullOrWhiteSpace(ownTitle))
+                        {
+                            int actErr = 0;
+                            swApp.ActivateDoc3(
+                                ownTitle,
+                                true,
+                                (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                                ref actErr);
+                        }
+                    }
+                    catch (Exception actEx)
+                    {
+                        Console.WriteLine($"[方管BOM] 激活所属装配体失败: {actEx.Message}");
+                    }
+
+                    TrySaveAssemblyWithRenamedReferences(owningAsm, out _, out _);
+                }
+
+                // 根装配体若不同，再存一次以更新上层引用
+                if (assemblyModel != null
+                    && owningAsm != null
+                    && !ReferenceEquals(assemblyModel, owningAsm))
+                {
+                    TrySaveAssemblyWithRenamedReferences(assemblyModel, out _, out _);
+                }
+                else if (assemblyModel != null && owningAsm == null)
+                {
+                    TrySaveAssemblyWithRenamedReferences(assemblyModel, out _, out _);
+                }
+
+                string refreshedPath = partDoc.GetPathName() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(refreshedPath))
+                {
+                    partPath = refreshedPath;
+                }
+
+                string stemOnDisk = Path.GetFileNameWithoutExtension(partPath ?? string.Empty);
+                bool pathExists = !string.IsNullOrWhiteSpace(partPath) && File.Exists(partPath);
+                bool nameMatched = !string.IsNullOrWhiteSpace(expectedStem)
+                    && !string.IsNullOrWhiteSpace(stemOnDisk)
+                    && (string.Equals(stemOnDisk, expectedStem, StringComparison.OrdinalIgnoreCase)
+                        || stemOnDisk.StartsWith(expectedStem + "-", StringComparison.OrdinalIgnoreCase));
+
+                // 旧路径仍在、新路径不存在 → 落盘失败
+                if (!pathExists || !nameMatched)
+                {
+                    Console.WriteLine(
+                        $"[方管BOM] 改名未落盘: 期望名={expectedStem}, 当前路径={partPath}, exists={pathExists}, old={oldPath}");
+                    savedOk = false;
+                    return;
+                }
+
+                // 旧文件名若仍残留在磁盘且不同于新路径，仅记录（SW SaveReferenced 通常已改名）
+                if (!string.IsNullOrWhiteSpace(oldPath)
+                    && !string.Equals(oldPath, partPath, StringComparison.OrdinalIgnoreCase)
+                    && File.Exists(oldPath))
+                {
+                    Console.WriteLine($"[方管BOM] 注意：旧文件仍存在: {oldPath}");
+                }
+
+                savedOk = true;
+                Console.WriteLine($"[方管BOM] 改名已落盘: {oldPath} -> {partPath}");
+
+                string refConfig = component?.ReferencedConfiguration?.Trim() ?? string.Empty;
+                string partNameForThumb = expectedStem;
+
+                // 用已打开的零件文档直接 SaveBMP（避免仅按路径查找失败）
+                if (!TryGenerateThumbnailViaSaveBmpFromOpenDoc(
+                        swApp,
+                        partDoc,
+                        partPath,
+                        partNameForThumb,
+                        refConfig,
+                        assemblyFullPath,
+                        out string thumbMsg))
+                {
+                    Console.WriteLine($"[方管BOM] SaveBMP 缩略图失败: {partNameForThumb}: {thumbMsg}");
+                    return;
+                }
+
+                thumbOk = true;
+                Console.WriteLine($"[方管BOM] 改名后已保存并 SaveBMP: {partNameForThumb} <- {partPath}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[方管BOM] 改名后保存/缩略图异常: {ex.Message}");
+            }
+            finally
+            {
+                if (previousCommandInProgress.HasValue)
+                {
+                    try
+                    {
+                        swApp.CommandInProgress = previousCommandInProgress.Value;
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+                }
+
+                // 回到根装配体，继续 BOM 主循环
+                try
+                {
+                    string rootTitle = assemblyModel?.GetTitle() ?? "";
+                    if (!string.IsNullOrWhiteSpace(rootTitle))
+                    {
+                        int re = 0;
+                        swApp.ActivateDoc3(
+                            rootTitle,
+                            true,
+                            (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                            ref re);
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+        }
+
+        /// <summary>对已打开零件：Visible + 等轴测 + SaveBMP，入库并写出装配体 data PNG。</summary>
+        private static bool TryGenerateThumbnailViaSaveBmpFromOpenDoc(
+            SldWorks swApp,
+            ModelDoc2 partDoc,
+            string partPath,
+            string partName,
+            string referencedConfiguration,
+            string? assemblyFullPath,
+            out string message)
+        {
+            message = string.Empty;
+            if (swApp == null || partDoc == null)
+            {
+                message = "文档无效";
+                return false;
+            }
+
+            string tempPng = Path.Combine(
+                Path.GetTempPath(),
+                "sw_tube_rename_thumb_" + Guid.NewGuid().ToString("N") + ".png");
+            string restoreTitle = string.Empty;
+            try
+            {
+                try
+                {
+                    restoreTitle = (swApp.ActiveDoc as ModelDoc2)?.GetTitle() ?? string.Empty;
+                }
+                catch
+                {
+                    restoreTitle = string.Empty;
+                }
+
+                try
+                {
+                    partDoc.Visible = true;
+                }
+                catch
+                {
+                    // ignore
+                }
+
+                try
+                {
+                    string title = partDoc.GetTitle() ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(title))
+                    {
+                        int actErr = 0;
+                        swApp.ActivateDoc3(
+                            title,
+                            false,
+                            (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                            ref actErr);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    message = $"激活零件失败: {ex.Message}";
+                    return false;
+                }
+
+                PumpStaMessagesIfHosted();
+
+                if (!string.IsNullOrWhiteSpace(referencedConfiguration))
+                {
+                    try
+                    {
+                        partDoc.ShowConfiguration2(referencedConfiguration);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"ShowConfiguration2({referencedConfiguration}): {ex.Message}");
+                    }
+                }
+
+                var info = new BomPartExportInfo
+                {
+                    PartName = partName,
+                    PartPath = partPath,
+                    ReferencedConfiguration = referencedConfiguration ?? string.Empty,
+                };
+
+                if (!TryExportBomThumbnailViaSaveBmp(
+                        swApp,
+                        info,
+                        partPath,
+                        tempPng,
+                        leaveAlreadyOpenDocumentVisible: true))
+                {
+                    // 路径查找失败时，对当前已激活文档再直接 SaveBMP 一次
+                    if (!TrySaveBmpActiveDocToPng(partDoc, tempPng))
+                    {
+                        message = $"SaveBMP 截图失败: {partName}";
+                        return false;
+                    }
+                }
+
+                if (!File.Exists(tempPng) || new FileInfo(tempPng).Length <= 0)
+                {
+                    message = $"未生成有效 PNG: {partName}";
+                    return false;
+                }
+
+                byte[] png = File.ReadAllBytes(tempPng);
+                long? fileSize = null;
+                try { fileSize = new FileInfo(partPath).Length; } catch { /* ignore */ }
+                PartThumbnailStore.Shared.UpsertThumbnail(partName, partPath, png, "SaveBMP", fileSize);
+
+                if (!string.IsNullOrWhiteSpace(assemblyFullPath))
+                {
+                    try
+                    {
+                        string thumbDir = BomThumbnailPaths.GetOrCreateThumbnailDirectoryForAssembly(assemblyFullPath);
+                        string pngBase = SanitizeThumbnailBaseFileName(partName, partPath);
+                        string pngPath = Path.Combine(thumbDir, pngBase + ".png");
+                        Directory.CreateDirectory(thumbDir);
+                        File.Copy(tempPng, pngPath, overwrite: true);
+                    }
+                    catch (Exception thumbDirEx)
+                    {
+                        Console.WriteLine($"[方管BOM] 写出 data 缩略图失败: {thumbDirEx.Message}");
+                    }
+                }
+
+                message = $"已生成缩略图: {partName}（{png.Length} bytes）";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                message = ex.Message;
+                return false;
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPng))
+                    {
+                        File.Delete(tempPng);
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
+
+                if (!string.IsNullOrWhiteSpace(restoreTitle))
+                {
+                    try
+                    {
+                        int re = 0;
+                        swApp.ActivateDoc3(
+                            restoreTitle,
+                            true,
+                            (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                            ref re);
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+                }
+            }
+        }
+
+        /// <summary>当前已激活文档：等轴测 + Zoomtofit + SaveBMP → PNG。</summary>
+        private static bool TrySaveBmpActiveDocToPng(ModelDoc2 workDoc, string pngOutPath)
+        {
+            if (workDoc == null || string.IsNullOrWhiteSpace(pngOutPath))
+            {
+                return false;
+            }
+
+            string tempBmp = Path.Combine(
+                Path.GetTempPath(),
+                "sw_tube_savebmp_" + Guid.NewGuid().ToString("N") + ".bmp");
+            try
+            {
+                TryApplyBomThumbnailIsometricView(workDoc);
+                try { workDoc.ViewZoomtofit2(); } catch { /* ignore */ }
+                PumpStaMessagesIfHosted();
+
+                bool saveBmpOk = workDoc.SaveBMP(tempBmp, 0, 0);
+                if (!saveBmpOk || !File.Exists(tempBmp))
+                {
+                    // 部分环境 0x0 失败，再试固定像素
+                    saveBmpOk = workDoc.SaveBMP(tempBmp, 1024, 1024);
+                }
+
+                if (!saveBmpOk || !File.Exists(tempBmp))
+                {
+                    return false;
+                }
+
+                return TrySaveBmpToPngArgb(tempBmp, pngOutPath);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TrySaveBmpActiveDocToPng: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempBmp))
+                    {
+                        File.Delete(tempBmp);
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+        }
+
         /// <summary>设计树材质名/自定义属性是否应视为不锈钢（AISI 仅识别已知不锈钢牌号，10xx 等碳钢不算）。</summary>
         public static bool IsStainlessMaterial(string materialText)
         {
@@ -16444,7 +17316,7 @@ namespace tools
                 {
                     if (IsWholeMachineAssemblyComponent(component))
                     {
-                        string groupName = bomRow.PartName.Trim();
+                        string groupName = ResolveWholeMachineGroupName(bomRow.PartName, partPath, out _);
                         if (!string.IsNullOrWhiteSpace(groupName))
                         {
                             wholeMachineStack.Add((bomRow.IndentLevel, groupName));
@@ -16603,7 +17475,10 @@ namespace tools
                 {
                     if (IsWholeMachineAssemblyComponent(component))
                     {
-                        cachedWholeMachineName = NormalizeComponentLeafNameForBomMatch(component.Name2);
+                        cachedWholeMachineName = ResolveWholeMachineGroupName(
+                            NormalizeComponentLeafNameForBomMatch(component.Name2),
+                            partPath,
+                            out _);
                         if (string.IsNullOrWhiteSpace(cachedWholeMachineName))
                             cachedWholeMachineName = null;
                     }

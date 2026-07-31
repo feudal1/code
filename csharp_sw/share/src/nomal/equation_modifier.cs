@@ -1340,13 +1340,29 @@ namespace tools
         }
 
         /// <summary>
+        /// 将零件/装配体组件名中与 <paramref name="oldNumber"/> 对应的独立数字改为 <paramref name="newNumber"/>
+        ///（装配体内 <see cref="ModelDocExtension.RenameDocument"/>，并尽量同步「xxx装配」父装配体名）。
+        /// 供方管 BOM 等在导出前按规格尺寸校正名称。
+        /// </summary>
+        public static bool TrySyncPartComponentNameNumber(
+            SldWorks swApp,
+            ModelDoc2 partDoc,
+            double oldNumber,
+            double newNumber)
+        {
+            string oldStr = FormatValueForComponentName(oldNumber.ToString("G", CultureInfo.InvariantCulture));
+            string newStr = FormatValueForComponentName(newNumber.ToString("G", CultureInfo.InvariantCulture));
+            return TryRenamePartStemViaRenameDocument(swApp, partDoc, oldStr, newStr);
+        }
+
+        /// <summary>
         /// 改方程式后同步装配体组件名：仅当组件名中存在与「修改前方程右侧值」完全对应的独立数字时才替换（1805 只匹配 1805，不匹配 18；18 也不匹配 1805）；
         /// 数值容差仅用于格式差异（597.5 与 597.50）。
         /// 零件/装配体改名成功后，若直接所属装配体名为「{名称}装配」，则同步改为「{新名称}装配」。
         /// 在<strong>已打开的装配体</strong>中通过 <see cref="ModelDocExtension.RenameDocument"/> 重命名。
         /// 支持零件（.sldprt）和装配体（.sldasm）文档。
         /// </summary>
-        private static void TryRenamePartStemViaRenameDocument(
+        private static bool TryRenamePartStemViaRenameDocument(
             SldWorks swApp,
             ModelDoc2 partDoc,
             string previousRhsNormalized,
@@ -1354,18 +1370,18 @@ namespace tools
         {
             if (swApp == null || partDoc == null)
             {
-                return;
+                return false;
             }
 
             string newRhsNormalized = NormalizeEquationValue(newRhsRaw);
             if (string.IsNullOrEmpty(previousRhsNormalized) || string.IsNullOrEmpty(newRhsNormalized))
             {
-                return;
+                return false;
             }
 
             if (string.Equals(previousRhsNormalized, newRhsNormalized, StringComparison.OrdinalIgnoreCase))
             {
-                return;
+                return false;
             }
 
             try
@@ -1376,7 +1392,7 @@ namespace tools
                 if (string.IsNullOrWhiteSpace(partPath) || (!isPart && !isAsm))
                 {
                     Debug.WriteLine("同步名称跳过：文档未保存为 .sldprt/.sldasm 路径，无法匹配装配体引用");
-                    return;
+                    return false;
                 }
 
                 string docLabel = isAsm ? "装配体" : "零件";
@@ -1397,7 +1413,7 @@ namespace tools
                 if (!found || comp == null || owningAssemblyDoc == null)
                 {
                     Debug.WriteLine($"同步{docLabel}名跳过：未在已打开文档中找到引用该{docLabel}的装配体组件（{partPath}）");
-                    return;
+                    return false;
                 }
 
                 string oldLeaf = ExtractLeafComponentNameFromComponentPath(comp.Name2 ?? "");
@@ -1409,7 +1425,7 @@ namespace tools
                 {
                     Debug.WriteLine(
                         $"同步零件名跳过：组件名中未找到可替换数字（旧值={previousRhsNormalized}，新值={newRhsNormalized}，组件={oldLeaf}）");
-                    return;
+                    return false;
                 }
 
                 string renameTarget = newLeaf;
@@ -1420,7 +1436,7 @@ namespace tools
 
                 if (string.IsNullOrWhiteSpace(renameTarget))
                 {
-                    return;
+                    return false;
                 }
 
                 if (TryRenameComponentInAssembly(swApp, owningAssemblyDoc, comp, renameTarget, docLabel))
@@ -1432,11 +1448,15 @@ namespace tools
                         renameTarget,
                         previousRhsNormalized,
                         newRhsNormalized);
+                    return true;
                 }
+
+                return false;
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"同步零件名 RenameDocument 异常: {ex.Message}");
+                return false;
             }
         }
 
