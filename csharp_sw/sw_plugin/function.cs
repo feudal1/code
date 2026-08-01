@@ -2342,6 +2342,40 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1078, "导出BOM（钣金报价）", "按钣金下料同源收集（一行/实体），写出对齐「生产记录」列：日期/零件名/长宽厚/材质/重量/单价/原材费用/数量/总价；输出「钣金\\装配体名_钣金报价.xlsx」", "export_bom_sheet_quote", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private async void SheetMetalQuote2bom()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            await asm2bom.run(swApp, swModel, "钣金件报价");
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"钣金报价 BOM 导出失败：{ex.Message}");
+            swApp?.SendMsgToUser($"钣金报价 BOM 导出失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1036, "生成BOM缩略图", "按上次 BOM 清单从 part_drawing_dimensions 库向 E:\\my_data\\bom_thumbnails 写出缺失 PNG（已有跳过，不 SaveBMP）；导出 BOM 写 Excel 时已自动执行同源补图。无缓存请先导出 BOM", "export_bom_thumbnails", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void ExportBomThumbnailsOnly()
     {
@@ -3487,9 +3521,131 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    /// <summary>
+    /// 右键 copyfile：导出后额外把 DWG（含焊接副本）复制到当前出图状态绑定装配体的「钣金\工程图|CNC|焊接…」目录。
+    /// 若本次导出根已是该装配体目录则跳过。返回装配体目录（供出图状态磁盘校验）；无绑定时为 null。
+    /// </summary>
+    private static string? TryMirrorExportedDrawingDwgsToBoundAssembly(
+        string? exportOutputRootOverride,
+        out IReadOnlyList<string> mirroredPaths)
+    {
+        mirroredPaths = Array.Empty<string>();
+        string? assemblyDir = TryGetAssemblyFolderPath(null);
+        if (string.IsNullOrEmpty(assemblyDir))
+        {
+            Debug.WriteLine("[copyfile] 无出图状态装配体绑定，跳过装配体侧复制");
+            Console.WriteLine("[copyfile] 无出图状态装配体绑定，跳过装配体侧复制");
+            return null;
+        }
+
+        string assemblyOutputRoot = DwgOutputPaths.ResolveOutputRoot(assemblyDir);
+        if (!string.IsNullOrWhiteSpace(exportOutputRootOverride))
+        {
+            string exportOutputRoot = DwgOutputPaths.ResolveOutputRoot(exportOutputRootOverride.Trim());
+            if (AreSameDirectoryPath(exportOutputRoot, assemblyOutputRoot))
+            {
+                Debug.WriteLine($"[copyfile] 导出已在出图状态装配体目录，无需再复制: {assemblyDir}");
+                Console.WriteLine($"[copyfile] 导出已在出图状态装配体目录，无需再复制: {assemblyDir}");
+                return assemblyDir;
+            }
+        }
+
+        IReadOnlyList<string> sources = drw2dwg.LastExportedPaths;
+        if (sources.Count == 0)
+        {
+            return assemblyDir;
+        }
+
+        var copied = new List<string>();
+        foreach (string sourcePath in sources)
+        {
+            if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+            {
+                continue;
+            }
+
+            string? sourceDir = Path.GetDirectoryName(sourcePath);
+            if (string.IsNullOrEmpty(sourceDir))
+            {
+                continue;
+            }
+
+            string leafFolder = Path.GetFileName(
+                sourceDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (string.IsNullOrEmpty(leafFolder))
+            {
+                continue;
+            }
+
+            string destDir = Path.Combine(assemblyOutputRoot, leafFolder);
+            string destPath = Path.Combine(destDir, Path.GetFileName(sourcePath));
+            if (AreSameFilePath(sourcePath, destPath))
+            {
+                continue;
+            }
+
+            try
+            {
+                if (!Directory.Exists(destDir))
+                {
+                    Directory.CreateDirectory(destDir);
+                }
+
+                File.Copy(sourcePath, destPath, overwrite: true);
+                copied.Add(destPath);
+                Debug.WriteLine($"[copyfile] 已额外复制到出图状态装配体: {destPath}");
+                Console.WriteLine($"已额外复制到出图状态装配体钣金目录: {destPath}");
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[copyfile] 复制到出图状态装配体失败: {destPath} — {ex.Message}");
+                Console.WriteLine($"警告：复制到出图状态装配体失败: {destPath} — {ex.Message}");
+            }
+        }
+
+        mirroredPaths = copied;
+        return assemblyDir;
+    }
+
+    private static bool AreSameDirectoryPath(string a, string b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
+        {
+            return false;
+        }
+
+        try
+        {
+            string na = Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string nb = Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return string.Equals(na, nb, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool AreSameFilePath(string a, string b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
+        {
+            return false;
+        }
+
+        try
+        {
+            return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
 
   
-    [SolidWorksAddinStudy.Command(1015, "复制工程图到剪贴板", "将当前工程图导出为 DWG 并复制路径到剪贴板（可在资源管理器中粘贴）", "copyfile", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+    [SolidWorksAddinStudy.Command(1015, "复制工程图到剪贴板", "将当前工程图导出为 DWG 并复制到剪贴板；同时复制一份到当前出图状态装配体的钣金目录", "copyfile", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
     private void CopyFileToClipboard()
     {
         try
@@ -3577,7 +3733,10 @@ using SolidWorksAddinStudy.Services;
 
                     if (dwgPathsToCopy.Count > 0)
                     {
-                        UpdatePartDrawnStatusFromDrawing(swModel, dwgRootOverride);
+                        string? assemblyStatusRoot = TryMirrorExportedDrawingDwgsToBoundAssembly(
+                            dwgRootOverride,
+                            out IReadOnlyList<string> mirroredAssemblyPaths);
+                        UpdatePartDrawnStatusFromDrawing(swModel, assemblyStatusRoot ?? dwgRootOverride);
                         if (!TryCopyFilePathsToClipboard(dwgPathsToCopy, out string? clipboardError))
                         {
                             string copyFailHint = string.IsNullOrWhiteSpace(clipboardError)
@@ -3596,6 +3755,12 @@ using SolidWorksAddinStudy.Services;
                         string drwOkMsg = dwgPathsToCopy.Count == 1
                             ? $"已将文件复制到剪贴板: {names[0]}\n完整路径: {dwgPathsToCopy[0]}"
                             : $"已将 {dwgPathsToCopy.Count} 个 DWG 复制到剪贴板:\n{string.Join("\n", names)}";
+                        if (mirroredAssemblyPaths.Count > 0)
+                        {
+                            drwOkMsg += "\n另已复制到出图状态装配体钣金目录:\n"
+                                + string.Join("\n", mirroredAssemblyPaths);
+                        }
+
                         Console.WriteLine(drwOkMsg);
                         Debug.WriteLine(drwOkMsg);
                         return;

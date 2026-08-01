@@ -1822,7 +1822,7 @@ namespace SolidWorksAddinStudy
           return MarkPartCategoryWithValue("其他");
       }
 
-      [SolidWorksAddinStudy.Command(2017, "标注为外购件", "将当前选中零件/子装配体标注为外购件（零件写入拓扑库与文档属性；装配体写入文档属性，零件 BOM 单独一行）", "mark_purchased_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2017, "标注为外购件", "将当前选中零件/子装配体标注为外购件（零件写入拓扑库与文档属性；装配体写入文档属性，零件 BOM 单独一行、不开子表）", "mark_purchased_part", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string MarkPurchasedPartFromContextMenu()
       {
           return MarkPartCategoryWithValue("外购件");

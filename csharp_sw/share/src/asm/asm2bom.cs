@@ -2676,7 +2676,7 @@ namespace tools
             return false;
         }
 
-        /// <summary>零件 BOM：文档属性标注为外购件或名称含「外购」的子装配体（不展开子件，单独一行）。</summary>
+        /// <summary>零件 BOM：文档属性标注为外购件或名称含「外购」的子装配体（单独一行、不展开子件、不开子表）。</summary>
         private static bool IsPurchasedAssemblyBomUnit(
             Component2 component,
             SldWorks? swApp,
@@ -3302,7 +3302,7 @@ namespace tools
         private static string? _lastBomAssemblyFullPath;
 
         /// <summary>
-        /// 删「说明」等列后，在零件号后依次插入列（钣金件导出时为「规格尺寸、展开尺寸、表面积、材质、总重量、总喷涂面积、类别、总数」，否则为「规格尺寸、类别、总数」）；标准模板「数量」列保留在表最右侧。列索引由 <see cref="ResolveBomColumnIndicesFromTitles"/> 按标题解析。
+        /// 删「说明」等列后，在零件号后依次插入列（钣金件导出时为「规格尺寸、展开尺寸、表面积、材质、总重量、总喷涂面积、类别、总数」；方管为「规格尺寸、类别」；其它为「规格尺寸、类别、总数」）；标准模板「数量」列保留在表最右侧。列索引由 <see cref="ResolveBomColumnIndicesFromTitles"/> 按标题解析。
         /// </summary>
         private const int BomColPartName = 0;
         /// <summary>无「单套数量」列时，数量读写在标准「数量」列，删说明/项目号并插入自定义列后典型为索引 5。</summary>
@@ -4203,12 +4203,14 @@ namespace tools
 
                 string assemblyDirectory = Path.GetDirectoryName(fullPath) ?? string.Empty;
 
+                bool filterSheetMetalQuote = string.Equals(exportType, "钣金件报价", StringComparison.OrdinalIgnoreCase);
                 bool filterSheetMetalBlanking = string.Equals(exportType, "钣金件下料", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(exportType, "钣金件", StringComparison.OrdinalIgnoreCase);
                 bool filterSheetMetalDrawing = string.Equals(exportType, "钣金件工程图", StringComparison.OrdinalIgnoreCase);
-                bool filterSheetMetal = filterSheetMetalBlanking || filterSheetMetalDrawing;
-                /// <summary>下料 BOM 按实体拆行；工程图 BOM 一行/零件。</summary>
-                bool sheetMetalSplitByEntity = filterSheetMetalBlanking;
+                // 报价 BOM 与下料同源（钣金筛选 + 按实体拆行），仅 Excel 版式不同
+                bool filterSheetMetal = filterSheetMetalBlanking || filterSheetMetalDrawing || filterSheetMetalQuote;
+                /// <summary>下料/报价 BOM 按实体拆行；工程图 BOM 一行/零件。</summary>
+                bool sheetMetalSplitByEntity = filterSheetMetalBlanking || filterSheetMetalQuote;
                 bool filterTube = string.Equals(exportType, "管件", StringComparison.OrdinalIgnoreCase);
                 bool filterMachining = string.Equals(exportType, "机加件", StringComparison.OrdinalIgnoreCase);
                 bool filterPurchased = string.Equals(exportType, "外购件", StringComparison.OrdinalIgnoreCase);
@@ -4217,7 +4219,7 @@ namespace tools
                     || filterSheetMetal || filterTube || filterMachining || filterPurchased || filterPart;
                 if (!isValidType)
                 {
-                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件下料/钣金件工程图/钣金件/管件/机加件/外购件/装配体/装配体层级表/喷漆单位零件BOM/零件");
+                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件下料/钣金件工程图/钣金件报价/钣金件/管件/机加件/外购件/装配体/装配体层级表/喷漆单位零件BOM/零件");
                     return -1;
                 }
 
@@ -4383,7 +4385,11 @@ namespace tools
                 else
                 {
                     swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 1, "类别", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
-                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 2, "总数", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    // 方管 BOM 用「数量」即可，不插「总数」（后面接报价列）
+                    if (!filterTube)
+                    {
+                        swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 2, "总数", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    }
                 }
 
                 PumpStaMessagesIfHosted();
@@ -5096,7 +5102,8 @@ namespace tools
                 string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
                 string excelFileName = asmBase + ".xlsx";
                 if (filterPart) excelFileName = asmBase + "_part.xlsx";
-                if (filterSheetMetalDrawing) excelFileName = asmBase + "_工程图.xlsx";
+                if (filterSheetMetalQuote) excelFileName = asmBase + "_钣金报价.xlsx";
+                else if (filterSheetMetalDrawing) excelFileName = asmBase + "_工程图.xlsx";
                 else if (filterSheetMetalBlanking) excelFileName = asmBase + "_下料.xlsx";
                 if (filterTube) excelFileName = asmBase + "_方管.xlsx";
                 if (filterMachining) excelFileName = asmBase + "_机加.xlsx";
@@ -5116,8 +5123,11 @@ namespace tools
                 // embedThumbnailsInExcel 为 true 时：导出前补全缺失缩略图，写 Excel 时直接从库嵌入。
                 if (exportExcel)
                 {
+                    // 报价表无缩略图列，跳过补图以加速
+                    bool needThumbnails = embedThumbnailsInExcel && !filterSheetMetalQuote;
+
                     // BOM 导出前确保零件数据库中已有缩略图（无则生成并入库）
-                    if (embedThumbnailsInExcel && !taskPaneCollectionMode)
+                    if (needThumbnails && !taskPaneCollectionMode)
                     {
                         Console.WriteLine("=== BOM：导出前检查并补全缺失的零件缩略图 ===");
                         EnsureBomThumbnailsInDatabase(swApp, bomPartsForExport.Values, fullPath);
@@ -5125,14 +5135,16 @@ namespace tools
 
                     string? thumbDirForExcel = taskPaneCollectionMode
                         ? null
-                        : (embedThumbnailsInExcel
+                        : (needThumbnails
                             ? BomThumbnailPaths.GetOrCreateThumbnailDirectoryForAssembly(fullPath)
                             : null);
-                    if (!taskPaneCollectionMode && embedThumbnailsInExcel)
+                    if (!taskPaneCollectionMode && needThumbnails)
                     {
                         Console.WriteLine("=== BOM：缺失缩略图优先 Shell thumbcache（GetJPGThumbnail）；全白则 SaveBMP 重生成；再从库嵌入 Excel ===");
                     }
-                    Console.WriteLine(embedThumbnailsInExcel
+                    Console.WriteLine(filterSheetMetalQuote
+                        ? "=== BOM：开始写入钣金报价 Excel（生产记录列结构，无缩略图）==="
+                        : needThumbnails
                         ? "=== BOM：开始写入 Excel（第一列零件名、第二列缩略图：优先库 BLOB，其次 data 目录 PNG；无图则留空）==="
                         : "=== BOM：开始写入 Excel（不含缩略图插图，仅表格）===");
 
@@ -5158,17 +5170,32 @@ namespace tools
                     string? assemblyTitleForExcel = (filterSheetMetal || filterTube || filterMachining || filterPurchased)
                         ? GetAssemblyDisplayName(swModel, fullPath)
                         : null;
-                    bomExcelWriteOk = TryWriteBomExcelFromSolidWorksTable(
-                        swTableAnnotation,
-                        bomCols,
-                        currentRowCount,
-                        excelpath,
-                        thumbDirForExcel,
-                        bomPartsForExport.Values,
-                        expansionsForExcel,
-                        assemblyTitleForExcel,
-                        out string? writeErr,
-                        assemblyFullPath: fullPath);
+                    string? writeErr = null;
+                    if (filterSheetMetalQuote)
+                    {
+                        bomExcelWriteOk = TryWriteSheetMetalQuoteBomExcel(
+                            swTableAnnotation,
+                            bomCols,
+                            currentRowCount,
+                            excelpath,
+                            expansionsForExcel,
+                            assemblyTitleForExcel,
+                            out writeErr);
+                    }
+                    else
+                    {
+                        bomExcelWriteOk = TryWriteBomExcelFromSolidWorksTable(
+                            swTableAnnotation,
+                            bomCols,
+                            currentRowCount,
+                            excelpath,
+                            thumbDirForExcel,
+                            bomPartsForExport.Values,
+                            expansionsForExcel,
+                            assemblyTitleForExcel,
+                            out writeErr,
+                            assemblyFullPath: fullPath);
+                    }
                     if (!bomExcelWriteOk)
                     {
                         swApp.SendMsgToUser2(
@@ -5334,6 +5361,12 @@ namespace tools
                     {
                         Console.WriteLine($"方管整机页面写入异常: {tubeWmEx}");
                     }
+
+                    // 主 BOM 末尾追加报价列：单根长度/总长度/米重/总重/合计总重量/重量单价/总价
+                    if (!TryAppendTubeBomQuoteColumns(excelpath, out string? quoteErr))
+                        Console.WriteLine($"方管 BOM 报价列写入失败: {quoteErr ?? "未知原因"}");
+                    else
+                        Console.WriteLine("方管 BOM 报价列写入成功。");
                 }
 
                 if (filterTube && tubeNameDimFixedParts.Count > 0)
@@ -5520,6 +5553,15 @@ namespace tools
             style.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
             style.VerticalAlignment = VerticalAlignment.Center;
             ApplyBomExcelAllBorders(style);
+            return style;
+        }
+
+        /// <summary>居中 + 边框 + 指定数字格式（如 <c>0.00</c>）。</summary>
+        private static ICellStyle CreateBomExcelNumberStyle(IWorkbook wb, ICellStyle baseStyle, string format)
+        {
+            ICellStyle style = wb.CreateCellStyle();
+            style.CloneStyleFrom(baseStyle);
+            style.DataFormat = wb.CreateDataFormat().GetFormat(format);
             return style;
         }
 
@@ -6778,10 +6820,11 @@ namespace tools
 
         private static bool BomPartIncludedInExportType(BomPartExportInfo part, string exportType)
         {
+            bool filterSheetMetalQuote = string.Equals(exportType, "钣金件报价", StringComparison.OrdinalIgnoreCase);
             bool filterSheetMetalBlanking = string.Equals(exportType, "钣金件下料", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(exportType, "钣金件", StringComparison.OrdinalIgnoreCase);
             bool filterSheetMetalDrawing = string.Equals(exportType, "钣金件工程图", StringComparison.OrdinalIgnoreCase);
-            bool filterSheetMetal = filterSheetMetalBlanking || filterSheetMetalDrawing;
+            bool filterSheetMetal = filterSheetMetalBlanking || filterSheetMetalDrawing || filterSheetMetalQuote;
             bool filterTube = string.Equals(exportType, "管件", StringComparison.OrdinalIgnoreCase);
             bool filterMachining = string.Equals(exportType, "机加件", StringComparison.OrdinalIgnoreCase);
             bool filterPurchased = string.Equals(exportType, "外购件", StringComparison.OrdinalIgnoreCase);
@@ -9725,8 +9768,8 @@ namespace tools
                 bool isPurchased = IsPurchasedAssemblyBomUnit(unitComp, swApp, asmPath);
                 bool isAssemblyUnit = IsMarkedAssemblyBomUnit(unitComp, swApp, asmPath);
                 bool isWeldment = IsWeldmentAssemblyBomUnit(unitComp, asmPath);
-                // 焊接件 / 喷漆整件装配体 / 标注为装配体：单独一行，不收集子件 → 无 Excel/UI 子链接。
-                bool suppressChildLinks = isPainted || isWeldment || isAssemblyUnit;
+                // 焊接件 / 喷漆整件 / 外购 / 标注为装配体：单独一行，不收集子件 → 无 Excel/UI 子表。
+                bool suppressChildLinks = isPainted || isWeldment || isPurchased || isAssemblyUnit;
                 List<PaintUnitPartBomRow> innerRows = expandSubAssemblyChildren && !suppressChildLinks
                     ? BuildInnerPartBomRowsForSubAssembly(
                         unitComp,
@@ -12880,6 +12923,133 @@ namespace tools
                     Console.WriteLine($"  根因：{root.GetType().Name}: {root.Message}");
                 }
 
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 钣金报价 BOM：列结构对齐「生产记录最新.xls」，输出到装配体侧「钣金\装配体名_钣金报价.xlsx」。
+        /// </summary>
+        private static bool TryWriteSheetMetalQuoteBomExcel(
+            TableAnnotation table,
+            BomColumnIndices bomCols,
+            int bomDataRowCount,
+            string excelPath,
+            Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? sheetMetalRowExpansions,
+            string? assemblyDisplayName,
+            out string? failureReason)
+        {
+            failureReason = null;
+            if (table == null || string.IsNullOrWhiteSpace(excelPath))
+            {
+                failureReason = "BOM 表或路径无效。";
+                return false;
+            }
+
+            try
+            {
+                var quoteRows = new List<SheetMetalQuoteBomExcel.QuoteRow>();
+                for (int bomRow = 1; bomRow <= bomDataRowCount; bomRow++)
+                {
+                    string basePartName = SafeGetBomCellText(table, bomRow, bomCols.PartName).Trim().Replace("=", "");
+                    if (string.IsNullOrWhiteSpace(basePartName))
+                    {
+                        continue;
+                    }
+
+                    int qty = ReadBomRowQuantityOrZero(table, bomRow, bomCols);
+                    if (qty <= 0)
+                    {
+                        qty = 1;
+                    }
+
+                    IReadOnlyList<SheetMetalBomEntityRow>? entityRows = null;
+                    if (sheetMetalRowExpansions != null)
+                    {
+                        sheetMetalRowExpansions.TryGetValue(bomRow, out entityRows);
+                    }
+
+                    bool expandEntities = entityRows != null && entityRows.Count > 0;
+                    int writeCount = expandEntities ? entityRows!.Count : 1;
+                    for (int entityIndex = 0; entityIndex < writeCount; entityIndex++)
+                    {
+                        string partName;
+                        string unfoldedDim = "";
+                        string materialDisplay = "";
+                        double thicknessMm = 0;
+                        bool isStainless = false;
+
+                        if (expandEntities)
+                        {
+                            SheetMetalBomEntityRow entity = entityRows![entityIndex];
+                            partName = MakeSheetMetalBomDisplayName(basePartName, entity.EntityName);
+                            unfoldedDim = entity.UnfoldedDimensionDisplay ?? "";
+                            if (string.IsNullOrWhiteSpace(unfoldedDim))
+                            {
+                                unfoldedDim = entity.DimensionDisplay ?? "";
+                            }
+
+                            materialDisplay = entity.MaterialDisplay ?? "";
+                            thicknessMm = entity.SheetMetalThicknessMm;
+                            isStainless = entity.IsStainlessSheetMetal;
+                        }
+                        else
+                        {
+                            partName = basePartName;
+                            if (bomCols.HasUnfoldedDimensionColumn)
+                            {
+                                unfoldedDim = SafeGetBomCellText(table, bomRow, bomCols.UnfoldedDimension).Trim();
+                            }
+
+                            if (string.IsNullOrWhiteSpace(unfoldedDim) && bomCols.HasDimensionColumn)
+                            {
+                                unfoldedDim = SafeGetBomCellText(table, bomRow, bomCols.Dimension).Trim();
+                            }
+
+                            if (bomCols.HasMaterialColumn && bomCols.Material >= 0)
+                            {
+                                materialDisplay = SafeGetBomCellText(table, bomRow, bomCols.Material).Trim();
+                            }
+
+                            isStainless = IsStainlessMaterial(materialDisplay) || IsStainlessMaterial(partName);
+                        }
+
+                        SheetMetalQuoteBomExcel.TryParseLengthWidthThickness(
+                            unfoldedDim,
+                            thicknessMm,
+                            out double lengthMm,
+                            out double widthMm,
+                            out double parsedThickness);
+                        if (thicknessMm <= 0.1)
+                        {
+                            thicknessMm = parsedThickness;
+                        }
+
+                        quoteRows.Add(new SheetMetalQuoteBomExcel.QuoteRow
+                        {
+                            PartName = partName,
+                            LengthMm = lengthMm,
+                            WidthMm = widthMm,
+                            ThicknessMm = thicknessMm,
+                            MaterialName = materialDisplay,
+                            IsStainless = isStainless,
+                            Quantity = qty,
+                        });
+                    }
+                }
+
+                if (!SheetMetalQuoteBomExcel.TryWrite(excelPath, assemblyDisplayName, quoteRows, out failureReason))
+                {
+                    return false;
+                }
+
+                Console.WriteLine($"已写入钣金报价 BOM Excel（{quoteRows.Count} 行）：{excelPath}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failureReason = ex.Message;
+                Console.WriteLine($"写入钣金报价 BOM Excel 失败：{ex.Message}");
                 return false;
             }
         }
@@ -17644,6 +17814,427 @@ namespace tools
             }
 
             return sections;
+        }
+
+        /// <summary>方管报价：默认壁厚（mm），用于由截面估算每米重量。</summary>
+        private const double TubeQuoteDefaultWallThicknessMm = 2.0;
+
+        /// <summary>方管报价：碳钢密度（g/cm³），米重 = 截面积(mm²) × 密度 / 1000。</summary>
+        private const double TubeQuoteSteelDensityGPerCm3 = 7.85;
+
+        /// <summary>方管报价：默认重量单价（元/kg）。</summary>
+        private const double TubeQuoteDefaultWeightUnitPrice = 5.5;
+
+        /// <summary>
+        /// 方管 BOM 主表在「规格尺寸」等列之后追加报价列（对齐手工报价表）：
+        /// 单根长度（米)、总长度、一米长度总量、总重（KG)、合计总重量、重量单价、总价（元）。
+        /// </summary>
+        private static bool TryAppendTubeBomQuoteColumns(string excelPath, out string? failureReason)
+        {
+            failureReason = null;
+            if (string.IsNullOrWhiteSpace(excelPath) || !File.Exists(excelPath))
+            {
+                failureReason = "Excel 文件不存在。";
+                return false;
+            }
+
+            const int maxAttempts = 5;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                try
+                {
+                    XSSFWorkbook wb;
+                    using (var fsIn = new FileStream(excelPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    {
+                        wb = new XSSFWorkbook(fsIn);
+                    }
+
+                    INpoiSheet? sheet = wb.GetSheet("BOM") ?? (wb.NumberOfSheets > 0 ? wb.GetSheetAt(0) : null);
+                    if (sheet == null)
+                    {
+                        failureReason = "未找到 BOM 工作表。";
+                        wb.Close();
+                        return false;
+                    }
+
+                    if (!TryFindTubeBomHeaderRow(sheet, out int headerRow0, out int colPart, out int colQty, out int colDim, out int lastUsedCol0))
+                    {
+                        failureReason = "未找到方管 BOM 表头（需含零件号/数量/规格尺寸）。";
+                        wb.Close();
+                        return false;
+                    }
+
+                    // 已写过报价列则跳过（幂等）
+                    IRow headerRow = sheet.GetRow(headerRow0)!;
+                    for (int c = 0; c <= lastUsedCol0; c++)
+                    {
+                        string h = NormalizeBomColumnTitleForMatch(CellValueAsString(headerRow.GetCell(c)));
+                        if (h.Contains("单根长度") || h.Contains("重量单价") || h.Contains("合计总重量"))
+                        {
+                            Console.WriteLine("方管 BOM 报价列已存在，跳过追加。");
+                            wb.Close();
+                            return true;
+                        }
+                    }
+
+                    int colLen = lastUsedCol0 + 1;
+                    int colTotalLen = lastUsedCol0 + 2;
+                    int colKgPerM = lastUsedCol0 + 3;
+                    int colRowWeight = lastUsedCol0 + 4;
+                    int colSumWeight = lastUsedCol0 + 5;
+                    int colUnitPrice = lastUsedCol0 + 6;
+                    int colTotalPrice = lastUsedCol0 + 7;
+                    int quoteLastCol = colTotalPrice;
+
+                    ICellStyle centered = CreateBomExcelCenteredStyle(wb);
+                    ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
+                    ICellStyle num2 = CreateBomExcelNumberStyle(wb, centered, "0.00");
+
+                    string[] quoteHeaders =
+                    {
+                        "单根长度（米)",
+                        "总长度",
+                        "一米长度总量",
+                        "总重（KG)",
+                        "合计总重量",
+                        "重量单价",
+                        "总价（元）",
+                    };
+                    for (int i = 0; i < quoteHeaders.Length; i++)
+                    {
+                        ICell hc = headerRow.CreateCell(colLen + i);
+                        hc.SetCellValue(quoteHeaders[i]);
+                        hc.CellStyle = titleMerged;
+                        sheet.SetColumnWidth(colLen + i, 12 * 256);
+                    }
+
+                    // 扩展首行装配体标题合并区
+                    if (headerRow0 > 0)
+                    {
+                        IRow? titleRow = sheet.GetRow(0);
+                        if (titleRow != null && !string.IsNullOrWhiteSpace(CellValueAsString(titleRow.GetCell(0))))
+                        {
+                            RemoveMergedRegionsCoveringRow(sheet, 0);
+                            for (int c = 0; c <= quoteLastCol; c++)
+                            {
+                                ICell cell = titleRow.GetCell(c) ?? titleRow.CreateCell(c);
+                                cell.CellStyle = titleMerged;
+                            }
+
+                            sheet.AddMergedRegion(new CellRangeAddress(0, 0, 0, quoteLastCol));
+                        }
+                    }
+
+                    var dataExcelRows1Based = new List<int>();
+                    int firstDataRow0 = -1;
+                    for (int r = headerRow0 + 1; r <= sheet.LastRowNum; r++)
+                    {
+                        IRow? row = sheet.GetRow(r);
+                        if (row == null)
+                        {
+                            continue;
+                        }
+
+                        string partName = CellValueAsString(row.GetCell(colPart));
+                        if (string.IsNullOrWhiteSpace(partName))
+                        {
+                            // 合计行：扩展合并到报价末列
+                            string anyText = CellValueAsString(row.GetCell(0));
+                            if (anyText.StartsWith("合计", StringComparison.Ordinal)
+                                || anyText.StartsWith("总计", StringComparison.Ordinal))
+                            {
+                                RemoveMergedRegionsCoveringRow(sheet, r);
+                                for (int c = 0; c <= quoteLastCol; c++)
+                                {
+                                    ICell cell = row.GetCell(c) ?? row.CreateCell(c);
+                                    cell.CellStyle = titleMerged;
+                                }
+
+                                sheet.AddMergedRegion(new CellRangeAddress(r, r, 0, quoteLastCol));
+                            }
+
+                            continue;
+                        }
+
+                        if (partName.StartsWith("合计", StringComparison.Ordinal)
+                            || partName.StartsWith("总计", StringComparison.Ordinal))
+                        {
+                            RemoveMergedRegionsCoveringRow(sheet, r);
+                            for (int c = 0; c <= quoteLastCol; c++)
+                            {
+                                ICell cell = row.GetCell(c) ?? row.CreateCell(c);
+                                cell.CellStyle = titleMerged;
+                            }
+
+                            sheet.AddMergedRegion(new CellRangeAddress(r, r, 0, quoteLastCol));
+                            continue;
+                        }
+
+                        string dimText = CellValueAsString(row.GetCell(colDim));
+                        if (!TryParseTubeSectionAndLengthMm(dimText, out double widthMm, out double heightMm, out double lengthMm))
+                        {
+                            Console.WriteLine($"[方管报价] 跳过无法解析规格的行: {partName} / {dimText}");
+                            continue;
+                        }
+
+                        double lengthM = Math.Round(lengthMm / 1000.0, 2, MidpointRounding.AwayFromZero);
+                        double kgPerM = Math.Round(
+                            ComputeRectTubeWeightKgPerMeter(widthMm, heightMm, TubeQuoteDefaultWallThicknessMm),
+                            2,
+                            MidpointRounding.AwayFromZero);
+
+                        if (firstDataRow0 < 0)
+                        {
+                            firstDataRow0 = r;
+                        }
+
+                        int excelRow1 = r + 1;
+                        dataExcelRows1Based.Add(excelRow1);
+
+                        string qtyRef = CellReference.ConvertNumToColString(colQty) + excelRow1;
+                        string lenRef = CellReference.ConvertNumToColString(colLen) + excelRow1;
+                        string totalLenRef = CellReference.ConvertNumToColString(colTotalLen) + excelRow1;
+                        string kgPerMRef = CellReference.ConvertNumToColString(colKgPerM) + excelRow1;
+
+                        ICell lenCell = row.CreateCell(colLen);
+                        lenCell.SetCellValue(lengthM);
+                        lenCell.CellStyle = num2;
+
+                        ICell totalLenCell = row.CreateCell(colTotalLen);
+                        totalLenCell.SetCellFormula($"ROUND({lenRef}*{qtyRef},2)");
+                        totalLenCell.CellStyle = num2;
+
+                        ICell kgPerMCell = row.CreateCell(colKgPerM);
+                        kgPerMCell.SetCellValue(kgPerM);
+                        kgPerMCell.CellStyle = num2;
+
+                        ICell rowWeightCell = row.CreateCell(colRowWeight);
+                        rowWeightCell.SetCellFormula($"ROUND({kgPerMRef}*{totalLenRef},2)");
+                        rowWeightCell.CellStyle = num2;
+
+                        for (int c = colSumWeight; c <= quoteLastCol; c++)
+                        {
+                            ICell pad = row.GetCell(c) ?? row.CreateCell(c);
+                            pad.CellStyle = num2;
+                        }
+                    }
+
+                    if (firstDataRow0 >= 0 && dataExcelRows1Based.Count > 0)
+                    {
+                        IRow firstRow = sheet.GetRow(firstDataRow0)!;
+                        string weightColLetter = CellReference.ConvertNumToColString(colRowWeight);
+                        string sumFormula = string.Join(
+                            "+",
+                            dataExcelRows1Based.Select(rn => weightColLetter + rn));
+
+                        ICell sumWeightCell = firstRow.CreateCell(colSumWeight);
+                        sumWeightCell.SetCellFormula($"ROUND({sumFormula},2)");
+                        sumWeightCell.CellStyle = num2;
+
+                        ICell unitPriceCell = firstRow.CreateCell(colUnitPrice);
+                        unitPriceCell.SetCellValue(TubeQuoteDefaultWeightUnitPrice);
+                        unitPriceCell.CellStyle = num2;
+
+                        string sumWeightRef = CellReference.ConvertNumToColString(colSumWeight) + (firstDataRow0 + 1);
+                        string unitPriceRef = CellReference.ConvertNumToColString(colUnitPrice) + (firstDataRow0 + 1);
+                        ICell totalPriceCell = firstRow.CreateCell(colTotalPrice);
+                        totalPriceCell.SetCellFormula($"ROUND({unitPriceRef}*{sumWeightRef},2)");
+                        totalPriceCell.CellStyle = num2;
+                    }
+
+                    using (var outFs = new FileStream(excelPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        wb.Write(outFs, false);
+                    }
+
+                    wb.Close();
+                    Console.WriteLine(
+                        $"方管 BOM 报价列已追加：{dataExcelRows1Based.Count} 行，壁厚默认 {TubeQuoteDefaultWallThicknessMm:0.#}mm，单价 {TubeQuoteDefaultWeightUnitPrice} 元/kg。");
+                    return true;
+                }
+                catch (IOException) when (attempt < maxAttempts)
+                {
+                    int delayMs = 150 * attempt;
+                    Console.WriteLine($"方管 BOM 报价列第 {attempt}/{maxAttempts} 次写入因文件占用失败,等待 {delayMs}ms 后重试");
+                    Task.Delay(delayMs).GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    failureReason = ex.Message;
+                    Console.WriteLine($"方管 BOM 报价列写入异常: {ex}");
+                    return false;
+                }
+            }
+
+            failureReason = $"方管 BOM 报价列写入重试 {maxAttempts} 次后仍失败(文件可能被其他进程长期占用)";
+            Console.WriteLine(failureReason);
+            return false;
+        }
+
+        private static bool TryFindTubeBomHeaderRow(
+            INpoiSheet sheet,
+            out int headerRow0,
+            out int colPart,
+            out int colQty,
+            out int colDim,
+            out int lastUsedCol0)
+        {
+            headerRow0 = -1;
+            colPart = -1;
+            colQty = -1;
+            colDim = -1;
+            lastUsedCol0 = -1;
+
+            int scanRows = Math.Min(sheet.LastRowNum, 8);
+            for (int r = 0; r <= scanRows; r++)
+            {
+                IRow? row = sheet.GetRow(r);
+                if (row == null)
+                {
+                    continue;
+                }
+
+                int foundPart = -1;
+                int foundQty = -1;
+                int foundQtyFallback = -1;
+                int foundDim = -1;
+                int maxCol = -1;
+                int lastCell = Math.Max(row.LastCellNum, (short)0);
+                for (int c = 0; c < lastCell; c++)
+                {
+                    string h = NormalizeBomColumnTitleForMatch(CellValueAsString(row.GetCell(c)));
+                    if (string.IsNullOrWhiteSpace(h))
+                    {
+                        continue;
+                    }
+
+                    maxCol = Math.Max(maxCol, c);
+                    if (foundPart < 0
+                        && (string.Equals(h, "零件号", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(h, "零件名", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(h, "文件名", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        foundPart = c;
+                    }
+                    else if (string.Equals(h, "数量", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundQty = c;
+                    }
+                    else if (foundQtyFallback < 0 && string.Equals(h, "总数", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundQtyFallback = c;
+                    }
+                    else if (foundDim < 0 && string.Equals(h, "规格尺寸", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundDim = c;
+                    }
+                }
+
+                if (foundQty < 0)
+                {
+                    foundQty = foundQtyFallback;
+                }
+
+                if (foundPart >= 0 && foundQty >= 0 && foundDim >= 0)
+                {
+                    headerRow0 = r;
+                    colPart = foundPart;
+                    colQty = foundQty;
+                    colDim = foundDim;
+                    lastUsedCol0 = maxCol;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static void RemoveMergedRegionsCoveringRow(INpoiSheet sheet, int row0)
+        {
+            for (int i = sheet.NumMergedRegions - 1; i >= 0; i--)
+            {
+                CellRangeAddress region = sheet.GetMergedRegion(i);
+                if (region != null && region.FirstRow <= row0 && region.LastRow >= row0)
+                {
+                    sheet.RemoveMergedRegion(i);
+                }
+            }
+        }
+
+        /// <summary>从「40x60x591」解析截面宽高与长度（长度取最大数）。</summary>
+        private static bool TryParseTubeSectionAndLengthMm(
+            string? dimensionText,
+            out double widthMm,
+            out double heightMm,
+            out double lengthMm)
+        {
+            widthMm = 0;
+            heightMm = 0;
+            lengthMm = 0;
+            if (string.IsNullOrWhiteSpace(dimensionText))
+            {
+                return false;
+            }
+
+            var nums = new List<double>();
+            foreach (Match match in Regex.Matches(dimensionText, @"\d+(?:\.\d+)?"))
+            {
+                if (match == null || !match.Success)
+                {
+                    continue;
+                }
+
+                if (double.TryParse(match.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double v)
+                    || double.TryParse(match.Value, NumberStyles.Float, CultureInfo.CurrentCulture, out v))
+                {
+                    nums.Add(v);
+                }
+            }
+
+            if (nums.Count < 3)
+            {
+                return false;
+            }
+
+            lengthMm = nums.Max();
+            var section = new List<double>(nums.Count);
+            bool removedMax = false;
+            foreach (double n in nums)
+            {
+                if (!removedMax && Math.Abs(n - lengthMm) < 1e-9)
+                {
+                    removedMax = true;
+                    continue;
+                }
+
+                section.Add(n);
+            }
+
+            if (section.Count < 2)
+            {
+                return false;
+            }
+
+            widthMm = section[0];
+            heightMm = section[1];
+            return widthMm > 0 && heightMm > 0 && lengthMm > 0;
+        }
+
+        /// <summary>
+        /// 矩形方管理论米重（kg/m）。
+        /// 尖角截面积 = W×H − (W−2t)×(H−2t)，再乘冷弯圆角修正（约 1.01）以贴近常用型材表（如 40×60×2 → 3.04）。
+        /// </summary>
+        private static double ComputeRectTubeWeightKgPerMeter(double widthMm, double heightMm, double wallThicknessMm)
+        {
+            double t = wallThicknessMm;
+            if (widthMm <= 2 * t || heightMm <= 2 * t || t <= 0)
+            {
+                return 0;
+            }
+
+            double areaMm2 = widthMm * heightMm - (widthMm - 2 * t) * (heightMm - 2 * t);
+            const double coldFormCornerFactor = 1.01;
+            return areaMm2 * TubeQuoteSteelDensityGPerCm3 / 1000.0 * coldFormCornerFactor;
         }
 
         private static bool TryAppendTubeWholeMachineSheet(
