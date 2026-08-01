@@ -19,9 +19,10 @@ namespace tools
     /// </summary>
     public sealed class ApiDbProxyClient : IDisposable
     {
-        public const string DefaultBaseUrl = "https://rjbbom.ifree.page/api_db_proxy.php";
+        /// <summary>仅当显式设置 SW_API_BASE_URL / 允许直连回退时使用；默认不再打 InfinityFree。</summary>
+        public const string DefaultBaseUrl = "";
         public const string DefaultAuthToken = "sw_sync_2026_8f3a";
-        /// <summary>本机 chat-proxy（Node）转发端点：SLDWORKS.exe 出站网络可能被防火墙/安全软件针对性封锁，chat-proxy 进程不受此限制。</summary>
+        /// <summary>本机 chat-proxy（Node）转发端点：拓扑/向量等表在此落本机 SQLite；跨机经 FRP→vite→本地址。</summary>
         public const string DefaultLocalForwardUrl = "http://127.0.0.1:8787/api/db-proxy-forward";
 
         private static readonly Regex ChallengeRegex = new Regex(

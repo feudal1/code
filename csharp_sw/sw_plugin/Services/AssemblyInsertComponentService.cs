@@ -3,11 +3,13 @@ using System.Diagnostics;
 using System.IO;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using tools;
 
 namespace SolidWorksAddinStudy.Services
 {
     /// <summary>
     /// 向已打开装配体插入零件或子装配体（供 HTTP / Cursor 桥接）。
+    /// 待插入文档仅静默加载，插入后若不需保留则关闭，避免建模时窗口标签越积越多。
     /// </summary>
     public static class AssemblyInsertComponentService
     {
@@ -68,19 +70,9 @@ namespace SolidWorksAddinStudy.Services
 
             try
             {
-                string activePath = ((ModelDoc2)swApp.ActiveDoc)?.GetPathName()?.Trim() ?? string.Empty;
-                if (!string.Equals(activePath, asmPath, StringComparison.OrdinalIgnoreCase))
+                if (!TryActivateAssembly(swApp, assemblyModel, asmPath, out errorMessage))
                 {
-                    int err = 0;
-                    string title = assemblyModel.GetTitle() ?? string.Empty;
-                    if (title.Length > 0)
-                    {
-                        swApp.ActivateDoc3(
-                            title,
-                            true,
-                            (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
-                            ref err);
-                    }
+                    return false;
                 }
             }
             catch (Exception ex)
@@ -98,49 +90,35 @@ namespace SolidWorksAddinStudy.Services
 
                 bool prevCommandInProgress = swApp.CommandInProgress;
                 swApp.CommandInProgress = true;
+                bool componentWasAlreadyOpen = IsDocumentOpen(swApp, path);
+                ModelDoc2? componentDoc = null;
                 try
                 {
-                    ModelDoc2? componentDoc = swApp.GetOpenDocumentByName(path) as ModelDoc2;
-                    bool openedHere = false;
+                    componentDoc = swApp.GetOpenDocumentByName(path) as ModelDoc2;
                     if (componentDoc == null)
                     {
-                        int openErrors = 0;
-                        int openWarnings = 0;
-                        componentDoc = swApp.OpenDoc6(
-                            path,
-                            docType,
-                            (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
-                            string.Empty,
-                            ref openErrors,
-                            ref openWarnings) as ModelDoc2;
-                        openedHere = componentDoc != null;
+                        componentDoc = OpenComponentInvisible(swApp, path, docType, out string openErr);
                         if (componentDoc == null)
                         {
-                            errorMessage = $"无法打开待插入文件（errors={openErrors}, warnings={openWarnings}）: {path}";
+                            errorMessage = openErr;
                             return false;
                         }
                     }
-
-                    string activePathAfterOpen = ((ModelDoc2)swApp.ActiveDoc)?.GetPathName()?.Trim() ?? string.Empty;
-                    if (!string.Equals(activePathAfterOpen, asmPath, StringComparison.OrdinalIgnoreCase))
+                    else
                     {
-                        int err = 0;
-                        string title = assemblyModel.GetTitle() ?? string.Empty;
-                        if (title.Length > 0)
-                        {
-                            swApp.ActivateDoc3(
-                                title,
-                                true,
-                                (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
-                                ref err);
-                        }
+                        TryHideDocument(componentDoc);
+                    }
 
-                        assemblyModel = (ModelDoc2)swApp.ActiveDoc;
-                        if (assemblyModel == null || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-                        {
-                            errorMessage = "重新激活目标装配体失败";
-                            return false;
-                        }
+                    if (!TryActivateAssembly(swApp, assemblyModel, asmPath, out errorMessage))
+                    {
+                        return false;
+                    }
+
+                    assemblyModel = (ModelDoc2)swApp.ActiveDoc;
+                    if (assemblyModel == null || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        errorMessage = "重新激活目标装配体失败";
+                        return false;
                     }
 
                     var assemblyDoc = (AssemblyDoc)assemblyModel;
@@ -189,6 +167,26 @@ namespace SolidWorksAddinStudy.Services
                 }
                 finally
                 {
+                    // 插入过程中可能由 OpenDoc6 或 AddComponent5 副作用打开窗口；
+                    // 仅关闭本次新出现的文档，保持目标装配体为活动文档。
+                    if (!componentWasAlreadyOpen)
+                    {
+                        try
+                        {
+                            ModelDoc2? leftover = componentDoc
+                                ?? (swApp.GetOpenDocumentByName(path) as ModelDoc2);
+                            if (leftover != null)
+                            {
+                                fast_document_close.CloseWithoutSave(swApp, leftover, path);
+                            }
+                        }
+                        catch (Exception closeEx)
+                        {
+                            Debug.WriteLine($"AssemblyInsertComponentService close component: {closeEx.Message}");
+                        }
+                    }
+
+                    TryActivateAssembly(swApp, assemblyModel, asmPath, out _);
                     swApp.CommandInProgress = prevCommandInProgress;
                 }
             }
@@ -197,6 +195,114 @@ namespace SolidWorksAddinStudy.Services
                 Debug.WriteLine($"AssemblyInsertComponentService.TryInsert: {ex}");
                 errorMessage = ex.Message;
                 return false;
+            }
+        }
+
+        private static ModelDoc2? OpenComponentInvisible(
+            SldWorks swApp,
+            string path,
+            int docType,
+            out string errorMessage)
+        {
+            errorMessage = string.Empty;
+            bool visibilityRestored = false;
+            try
+            {
+                // 抑制新建窗口闪现；结束后必须恢复，否则后续用户打开同类文档也会不可见
+                swApp.DocumentVisible(false, docType);
+                int openErrors = 0;
+                int openWarnings = 0;
+                ModelDoc2? componentDoc = swApp.OpenDoc6(
+                    path,
+                    docType,
+                    (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                    string.Empty,
+                    ref openErrors,
+                    ref openWarnings) as ModelDoc2;
+
+                swApp.DocumentVisible(true, docType);
+                visibilityRestored = true;
+
+                if (componentDoc == null)
+                {
+                    errorMessage = $"无法打开待插入文件（errors={openErrors}, warnings={openWarnings}）: {path}";
+                    return null;
+                }
+
+                TryHideDocument(componentDoc);
+                return componentDoc;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = ex.Message;
+                return null;
+            }
+            finally
+            {
+                if (!visibilityRestored)
+                {
+                    try
+                    {
+                        swApp.DocumentVisible(true, docType);
+                    }
+                    catch
+                    {
+                        // 忽略
+                    }
+                }
+            }
+        }
+
+        private static bool TryActivateAssembly(
+            SldWorks swApp,
+            ModelDoc2 assemblyModel,
+            string asmPath,
+            out string errorMessage)
+        {
+            errorMessage = string.Empty;
+            string activePath = ((ModelDoc2)swApp.ActiveDoc)?.GetPathName()?.Trim() ?? string.Empty;
+            if (string.Equals(activePath, asmPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            int err = 0;
+            string title = assemblyModel.GetTitle() ?? string.Empty;
+            if (title.Length == 0)
+            {
+                errorMessage = "目标装配体无标题，无法激活";
+                return false;
+            }
+
+            swApp.ActivateDoc3(
+                title,
+                true,
+                (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                ref err);
+            return true;
+        }
+
+        private static bool IsDocumentOpen(SldWorks swApp, string path)
+        {
+            try
+            {
+                return swApp.GetOpenDocumentByName(path) is ModelDoc2;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void TryHideDocument(ModelDoc2 doc)
+        {
+            try
+            {
+                doc.Visible = false;
+            }
+            catch
+            {
+                // 忽略
             }
         }
     }

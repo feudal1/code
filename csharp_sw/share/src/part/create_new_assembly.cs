@@ -18,6 +18,116 @@ namespace tools
         public const int ErrSplit = 5;
         public static string LastSplitErrorSummary { get; private set; } = string.Empty;
 
+        /// <summary>新建空装配体并另存为指定路径（不插入零件）。成功后 <see cref="LastCreatedAssemblyPath"/> 为磁盘路径。</summary>
+        public static string LastCreatedAssemblyPath { get; private set; } = string.Empty;
+
+        public static string LastCreateEmptyError { get; private set; } = string.Empty;
+
+        /// <summary>新建空装配体并另存为指定路径（不插入零件）。</summary>
+        public static int CreateEmpty(SldWorks swApp, string assemblyPath)
+        {
+            LastCreatedAssemblyPath = string.Empty;
+            LastCreateEmptyError = string.Empty;
+            if (swApp == null || string.IsNullOrWhiteSpace(assemblyPath))
+            {
+                LastCreateEmptyError = "路径为空";
+                return ErrCreateDoc;
+            }
+
+            try
+            {
+                // 保留用户给定路径（含中文）；仅规范扩展名与目录分隔
+                string targetPath = Path.GetFullPath(assemblyPath.Trim());
+                if (!targetPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+                {
+                    targetPath += ".SLDASM";
+                }
+
+                string? templatePath = ResolveAssemblyTemplatePath(swApp);
+                if (string.IsNullOrWhiteSpace(templatePath) || !File.Exists(templatePath))
+                {
+                    LastCreateEmptyError = "assembly template not found";
+                    Debug.WriteLine("CreateEmpty failed: assembly template not found.");
+                    return ErrTemplate;
+                }
+
+                string outputDir = Path.GetDirectoryName(targetPath) ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(outputDir))
+                {
+                    Directory.CreateDirectory(outputDir);
+                }
+
+                ModelDoc2 asmModel = swApp.NewDocument(templatePath, 0, 0, 0) as ModelDoc2;
+                if (asmModel == null || asmModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    LastCreateEmptyError = "NewDocument 未得到装配体";
+                    Debug.WriteLine("CreateEmpty failed: cannot create assembly document.");
+                    return ErrCreateDoc;
+                }
+
+                int saveErrors = 0;
+                int saveWarnings = 0;
+                bool saved = false;
+                try
+                {
+                    // Extension.SaveAs 比 SaveAs3 更可靠返回错误码
+                    saved = asmModel.Extension.SaveAs(
+                        targetPath,
+                        (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                        null,
+                        ref saveErrors,
+                        ref saveWarnings);
+                }
+                catch (Exception saveEx)
+                {
+                    Debug.WriteLine($"CreateEmpty Extension.SaveAs exception: {saveEx.Message}");
+                }
+
+                if (!saved)
+                {
+                    int saveResult = asmModel.SaveAs3(
+                        targetPath,
+                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                        0);
+                    // Interop 中非 0 常表示 true
+                    saved = saveResult != 0;
+                }
+
+                string diskPath = asmModel.GetPathName()?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(diskPath) || !File.Exists(diskPath))
+                {
+                    if (File.Exists(targetPath))
+                    {
+                        diskPath = targetPath;
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(diskPath) || !File.Exists(diskPath))
+                {
+                    LastCreateEmptyError =
+                        $"SaveAs 失败 errors={saveErrors} warnings={saveWarnings} target={targetPath}";
+                    Debug.WriteLine($"CreateEmpty failed: {LastCreateEmptyError}");
+                    return ErrSave;
+                }
+
+                LastCreatedAssemblyPath = diskPath;
+                int errors = 0;
+                int warnings = 0;
+                asmModel.ClearSelection2(true);
+                asmModel.ShowNamedView2("*Isometric", (int)swStandardViews_e.swIsometricView);
+                asmModel.ViewZoomtofit2();
+                asmModel.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+                return Ok;
+            }
+            catch (Exception ex)
+            {
+                LastCreateEmptyError = ex.Message;
+                Debug.WriteLine($"Create_new_assembly.CreateEmpty failed: {ex.Message}");
+                return ErrCreateDoc;
+            }
+        }
+
         public static int run(SldWorks swApp, string assemblyName, List<string> partNames)
         {
             if (swApp == null || string.IsNullOrWhiteSpace(assemblyName) || partNames == null || partNames.Count == 0)
@@ -28,18 +138,7 @@ namespace tools
             try
             {
                 assemblyName = NormalizePathSafe(assemblyName);
-                string? templatePath = asm2bom.ResolvePluginOutputFilePath("gb_assembly.asmdot");
-                if (string.IsNullOrWhiteSpace(templatePath))
-                {
-                    string templateFolder = @"C:\ProgramData\SolidWorks\SOLIDWORKS 2025\templates";
-                    templatePath = ResolveTemplatePath(templateFolder, "*.asmdot");
-                }
-
-                if (string.IsNullOrWhiteSpace(templatePath))
-                {
-                    templatePath = swApp.GetDocumentTemplate((int)swDocumentTypes_e.swDocASSEMBLY, "", 0, 0, 0);
-                }
-
+                string? templatePath = ResolveAssemblyTemplatePath(swApp);
                 if (string.IsNullOrWhiteSpace(templatePath) || !File.Exists(templatePath))
                 {
                     Debug.WriteLine("Create assembly failed: assembly template not found.");
@@ -112,6 +211,23 @@ namespace tools
                 Debug.WriteLine($"Create_new_assembly.run failed: {ex.Message}");
                 return ErrInsert;
             }
+        }
+
+        private static string? ResolveAssemblyTemplatePath(SldWorks swApp)
+        {
+            string? templatePath = asm2bom.ResolvePluginOutputFilePath("gb_assembly.asmdot");
+            if (string.IsNullOrWhiteSpace(templatePath))
+            {
+                string templateFolder = @"C:\ProgramData\SolidWorks\SOLIDWORKS 2025\templates";
+                templatePath = ResolveTemplatePath(templateFolder, "*.asmdot");
+            }
+
+            if (string.IsNullOrWhiteSpace(templatePath) && swApp != null)
+            {
+                templatePath = swApp.GetDocumentTemplate((int)swDocumentTypes_e.swDocASSEMBLY, "", 0, 0, 0);
+            }
+
+            return templatePath;
         }
 
         public static List<string> SplitBodiesToPartFiles(SldWorks swApp, ModelDoc2 sourcePartModel)

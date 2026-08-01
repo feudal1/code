@@ -435,6 +435,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("assemblyFaceComponents", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeAssemblyFaceComponentRow>? AssemblyFaceComponents { get; set; }
 
+        /// <summary><c>list_assembly_mates</c>：当前装配体特征树中的配合。</summary>
+        [JsonProperty("assemblyMateRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeAssemblyMateRow>? AssemblyMateRows { get; set; }
+
         /// <summary><c>list_assembly_face_semantics</c>：返回的面总数。</summary>
         [JsonProperty("assemblyFaceCount", NullValueHandling = NullValueHandling.Ignore)]
         public int? AssemblyFaceCount { get; set; }
@@ -1415,6 +1419,27 @@ namespace SolidWorksAddinStudy
         public List<BridgeRegisteredMateEntityRow> Entities { get; set; } = new List<BridgeRegisteredMateEntityRow>();
     }
 
+    internal sealed class BridgeAssemblyMateRow
+    {
+        [JsonProperty("mateName")]
+        public string MateName { get; set; } = "";
+
+        [JsonProperty("mateType")]
+        public string MateType { get; set; } = "";
+
+        [JsonProperty("alignment")]
+        public string Alignment { get; set; } = "";
+
+        [JsonProperty("suppressed")]
+        public bool Suppressed { get; set; }
+
+        [JsonProperty("errorCode")]
+        public int ErrorCode { get; set; }
+
+        [JsonProperty("isError")]
+        public bool IsError { get; set; }
+    }
+
     /// <summary>与 MCP tools/list 类似的元数据（供 TS / AI 发现能力）。</summary>
     internal sealed class BridgeMcpToolInfo
     {
@@ -1646,6 +1671,11 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyFaceSemanticsBridge(request));
             }
 
+            if (string.Equals(rawAction, "create_empty_assembly", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => CreateEmptyAssemblyBridge(request));
+            }
+
             if (string.Equals(rawAction, "insert_assembly_component", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => InsertAssemblyComponentBridge(request));
@@ -1729,6 +1759,22 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "delete_mate_annotations", StringComparison.OrdinalIgnoreCase))
             {
                 return DeleteMateAnnotationsBridge(request);
+            }
+
+            if (string.Equals(rawAction, "register_mate_annotations", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rawAction, "register_all_mate_annotations", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => RegisterMateAnnotationsBridge(request));
+            }
+
+            if (string.Equals(rawAction, "restore_mate_annotations", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => RestoreMateAnnotationsBridge(request));
+            }
+
+            if (string.Equals(rawAction, "list_assembly_mates", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ListAssemblyMatesBridge(request));
             }
 
             if (string.Equals(rawAction, "sample_assembly_mate_point_cloud_preview", StringComparison.OrdinalIgnoreCase))
@@ -2413,6 +2459,259 @@ namespace SolidWorksAddinStudy
             }
 
             return BuildMateAnnotationBridgeResponse(snapshot);
+        }
+
+        /// <summary>
+        /// 静默采集配合到模板：有选中则采所选，无选中则采根装配体全部配合（面→WL，边/点→点云）。不弹 SendMsgToUser。
+        /// </summary>
+        private BridgeResponse RegisterMateAnnotationsBridge(BridgeRequest request)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(asmHint) && File.Exists(asmHint))
+            {
+                BridgeResponse openResp = OpenDocumentBridgeCore(asmHint);
+                if (!openResp.Success)
+                {
+                    return openResp;
+                }
+            }
+
+            if (swApp.ActiveDoc is not ModelDoc2 model
+                || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("请先打开已保存的装配体");
+            }
+
+            string? templateId = request?.TemplateId?.Trim();
+            if (!string.IsNullOrWhiteSpace(templateId))
+            {
+                MateAnnotationPublisher.TrySelectTemplate(templateId, out _);
+            }
+            else
+            {
+                templateId = MateAnnotationPublisher.GetSelectedTemplateId();
+            }
+
+            AssemblyMateAnnotationSnapshot? snapshot = MateAnnotationRecorder.RegisterSelectedMates(
+                swApp,
+                model,
+                out string? errorMessage);
+            if (snapshot == null)
+            {
+                return BridgeResponse.Fail(errorMessage ?? "标注配合失败");
+            }
+
+            string writtenId = MateAnnotationPublisher.MergeAndWrite(snapshot, templateId);
+            if (!MateAnnotationPublisher.TryReadById(writtenId, out AssemblyMateAnnotationSnapshot stored)
+                && !MateAnnotationPublisher.TryReadSelected(out stored))
+            {
+                stored = snapshot;
+                stored.TemplateId = writtenId;
+            }
+
+            BridgeResponse response = BuildMateAnnotationBridgeResponse(stored);
+            response.Message = MateAnnotationRecorder.FormatSummary(stored).Replace("\r\n", "；").Replace("\n", "；");
+            response.SelectedTemplateId = writtenId;
+            response.TemplateId = writtenId;
+            return response;
+        }
+
+        /// <summary>
+        /// 静默按模板重建配合（面→WL，边/点→点云）。不弹 SendMsgToUser。
+        /// </summary>
+        private BridgeResponse RestoreMateAnnotationsBridge(BridgeRequest request)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            CommandCancelManager.ArmCancelListening();
+
+            try
+            {
+                string asmHint = (
+                    request?.AssemblyPath
+                    ?? request?.BoundAssemblyPath
+                    ?? string.Empty).Trim();
+                if (!string.IsNullOrEmpty(asmHint) && File.Exists(asmHint))
+                {
+                    BridgeResponse openResp = OpenDocumentBridgeCore(asmHint);
+                    if (!openResp.Success)
+                    {
+                        return openResp;
+                    }
+                }
+
+                if (swApp.ActiveDoc is not ModelDoc2 model
+                    || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    return BridgeResponse.Fail("请先打开已保存的装配体");
+                }
+
+                string asmPath = model.GetPathName()?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(asmPath))
+                {
+                    return BridgeResponse.Fail("装配体尚未保存，请先保存后再重建配合");
+                }
+
+                string? templateId = request?.TemplateId?.Trim();
+                if (!string.IsNullOrWhiteSpace(templateId))
+                {
+                    MateAnnotationPublisher.TrySelectTemplate(templateId, out _);
+                }
+
+                if (!MateAnnotationPublisher.TryReadById(templateId, out AssemblyMateAnnotationSnapshot snapshot)
+                    && !MateAnnotationPublisher.TryReadSelected(out snapshot))
+                {
+                    return BridgeResponse.Fail("未找到配合方式模板，请先执行 register_mate_annotations");
+                }
+
+                IReadOnlyList<string>? mateNamesFilter = null;
+                List<string> filterNames = ResolveMateNamesFromRequest(request);
+                if (filterNames.Count > 0)
+                {
+                    mateNamesFilter = filterNames;
+                }
+
+                MateRestoreSummary restoreSummary = MateAnnotationRestorer.RestoreForAssembly(
+                    swApp,
+                    model,
+                    snapshot,
+                    mateNamesFilter,
+                    out string? restoreError);
+
+                if (!string.IsNullOrWhiteSpace(restoreError) && restoreSummary.Attempted == 0)
+                {
+                    return BridgeResponse.Fail(restoreError);
+                }
+
+                if (!string.IsNullOrWhiteSpace(restoreError)
+                    && restoreError.IndexOf("中止", StringComparison.Ordinal) >= 0)
+                {
+                    BridgeResponse cancelled = BuildMateAnnotationBridgeResponse(snapshot);
+                    cancelled.Success = false;
+                    cancelled.Message = MateAnnotationRestorer.FormatSummary(restoreSummary)
+                        .Replace("\r\n", "；")
+                        .Replace("\n", "；");
+                    cancelled.AssemblyPath = asmPath;
+                    return cancelled;
+                }
+
+                BridgeResponse response = BuildMateAnnotationBridgeResponse(snapshot);
+                response.Success = restoreSummary.Failed == 0 && restoreSummary.Succeeded > 0;
+                if (!response.Success && restoreSummary.Succeeded > 0)
+                {
+                    // 部分成功仍视为可继续；前端看 message
+                    response.Success = true;
+                }
+
+                response.Message = MateAnnotationRestorer.FormatSummary(restoreSummary)
+                    .Replace("\r\n", "；")
+                    .Replace("\n", "；");
+                if (restoreSummary.Succeeded == 0 && restoreSummary.Attempted > 0)
+                {
+                    response.Success = false;
+                }
+
+                response.AssemblyPath = asmPath;
+                return response;
+            }
+            finally
+            {
+                CommandCancelManager.DisarmCancelListening();
+            }
+        }
+
+        private BridgeResponse ListAssemblyMatesBridge(BridgeRequest request)
+        {
+            SldWorks? swApp = GetSwApp();
+            if (swApp == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(asmHint) && File.Exists(asmHint))
+            {
+                BridgeResponse openResp = OpenDocumentBridgeCore(asmHint);
+                if (!openResp.Success)
+                {
+                    return openResp;
+                }
+            }
+
+            if (swApp.ActiveDoc is not ModelDoc2 model
+                || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("请先打开已保存的装配体");
+            }
+
+            string asmPath = model.GetPathName()?.Trim() ?? string.Empty;
+            List<AssemblyMateListItem> mates = MateAnnotationRestorer.ListAssemblyMates(model);
+            var rows = mates.Select(m => new BridgeAssemblyMateRow
+            {
+                MateName = m.Name,
+                MateType = m.MateType,
+                Alignment = m.Alignment,
+                Suppressed = m.Suppressed,
+                ErrorCode = m.ErrorCode,
+                IsError = m.IsError
+            }).ToList();
+
+            int parallelCount = rows.Count(r =>
+                r.MateType.IndexOf("PARALLEL", StringComparison.OrdinalIgnoreCase) >= 0
+                || r.MateName.IndexOf("平行", StringComparison.OrdinalIgnoreCase) >= 0);
+
+            string message = $"装配体配合 {rows.Count} 个（其中平行相关 {parallelCount} 个）";
+            List<string> selectNames = ResolveMateNamesFromRequest(request);
+            if (selectNames.Count > 0)
+            {
+                var selected = new List<string>();
+                var selectErrors = new List<string>();
+                foreach (string name in selectNames)
+                {
+                    if (MateAnnotationRestorer.TrySelectMateByName(model, name, out string? selErr))
+                    {
+                        selected.Add(name);
+                    }
+                    else if (!string.IsNullOrWhiteSpace(selErr))
+                    {
+                        selectErrors.Add(selErr);
+                    }
+                }
+
+                if (selected.Count > 0)
+                {
+                    message += $"；已选中：{string.Join("、", selected)}";
+                }
+
+                if (selectErrors.Count > 0)
+                {
+                    message += $"；选中失败：{string.Join("；", selectErrors)}";
+                }
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = message,
+                AssemblyPath = asmPath,
+                AssemblyMateRows = rows
+            };
         }
 
         /// <summary>
@@ -5758,6 +6057,57 @@ namespace SolidWorksAddinStudy
             }
         }
 
+        /// <summary>按模板新建空装配体并保存到 documentPath。</summary>
+        private BridgeResponse CreateEmptyAssemblyBridge(BridgeRequest request)
+        {
+            string documentPath = (
+                request?.DocumentPath
+                ?? request?.AssemblyPath
+                ?? request?.Argument
+                ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(documentPath))
+            {
+                return BridgeResponse.Fail("documentPath 不能为空（新建空装配体的保存路径）");
+            }
+
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            int rc = Create_new_assembly.CreateEmpty(app, documentPath);
+            switch (rc)
+            {
+                case Create_new_assembly.Ok:
+                {
+                    string activePath = Create_new_assembly.LastCreatedAssemblyPath;
+                    if (string.IsNullOrWhiteSpace(activePath))
+                    {
+                        ModelDoc2? active = app.ActiveDoc as ModelDoc2;
+                        activePath = active?.GetPathName()?.Trim() ?? documentPath;
+                    }
+                    return new BridgeResponse
+                    {
+                        Success = true,
+                        Message = $"已新建空装配体：{Path.GetFileName(activePath)}",
+                        AssemblyPath = activePath,
+                        ActiveDocumentPath = activePath,
+                        ActiveDocumentExtension = ".sldasm",
+                        ActiveDocumentFileName = Path.GetFileName(activePath)
+                    };
+                }
+                case Create_new_assembly.ErrTemplate:
+                    return BridgeResponse.Fail("未找到装配体模板（gb_assembly.asmdot / SOLIDWORKS templates）");
+                case Create_new_assembly.ErrSave:
+                    return BridgeResponse.Fail(
+                        $"无法保存装配体：{documentPath}；{Create_new_assembly.LastCreateEmptyError}");
+                default:
+                    return BridgeResponse.Fail(
+                        $"新建空装配体失败；{Create_new_assembly.LastCreateEmptyError}");
+            }
+        }
+
         /// <summary>向已打开装配体插入 .sldprt 或 .sldasm（默认插入到原点）。</summary>
         private BridgeResponse InsertAssemblyComponentBridge(BridgeRequest request)
         {
@@ -6838,6 +7188,13 @@ namespace SolidWorksAddinStudy
                     return ExportTopologyTrainingDatasetBridge();
                 case "delete_mate_annotations":
                     return DeleteMateAnnotationsBridge(request);
+                case "register_mate_annotations":
+                case "register_all_mate_annotations":
+                    return RunOnMainThread(() => RegisterMateAnnotationsBridge(request));
+                case "restore_mate_annotations":
+                    return RunOnMainThread(() => RestoreMateAnnotationsBridge(request));
+                case "list_assembly_mates":
+                    return RunOnMainThread(() => ListAssemblyMatesBridge(request));
                 case "sample_assembly_mate_point_cloud_preview":
                     if (_pointCloudSamplingInProgress)
                     {
@@ -6893,6 +7250,8 @@ namespace SolidWorksAddinStudy
                     return RunOnMainThread(() => RunPartDrawingNewDrwBridge(request));
                 case "set_part_drawing_mark":
                     return SetPartDrawingMarkBridge(request);
+                case "create_empty_assembly":
+                    return RunOnMainThread(() => CreateEmptyAssemblyBridge(request));
                 case "insert_assembly_component":
                     return InsertAssemblyComponentBridge(request);
                 case "pack_assembly":
@@ -7093,6 +7452,11 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyFaceSemanticsBridge(request));
             }
 
+            if (string.Equals(actionName, "create_empty_assembly", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => CreateEmptyAssemblyBridge(request));
+            }
+
             if (string.Equals(actionName, "insert_assembly_component", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => InsertAssemblyComponentBridge(request));
@@ -7106,6 +7470,17 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "read_mate_annotations_latest", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadMateAnnotationsLatestBridge(request);
+            }
+
+            if (string.Equals(actionName, "register_mate_annotations", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(actionName, "register_all_mate_annotations", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => RegisterMateAnnotationsBridge(request));
+            }
+
+            if (string.Equals(actionName, "restore_mate_annotations", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => RestoreMateAnnotationsBridge(request));
             }
 
             if (string.Equals(actionName, "list_mate_annotation_templates", StringComparison.OrdinalIgnoreCase))
@@ -7424,6 +7799,11 @@ namespace SolidWorksAddinStudy
                 },
                 new BridgeActionInfo
                 {
+                    Name = "create_empty_assembly",
+                    Description = "新建空装配体并保存（参数: documentPath 保存完整路径）"
+                },
+                new BridgeActionInfo
+                {
                     Name = "insert_assembly_component",
                     Description = "向已打开装配体插入零件或子装配体（参数: componentPath；可选 assemblyPath；默认插入到原点）"
                 },
@@ -7431,6 +7811,21 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "pack_assembly",
                     Description = "Pack and Go 打包当前装配体（包括工程图、展平到最少文件夹；参数: destinationPath；可选 assemblyPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "register_mate_annotations",
+                    Description = "静默采集配合到模板：有选中采所选，无选中采根装配体全部；面→WL 拓扑，边/点→点云（可选 templateId、assemblyPath；别名 register_all_mate_annotations）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "restore_mate_annotations",
+                    Description = "静默按配合模板重建：零件名核心匹配；面用 WL，边/点用点云后 AddMate（可选 templateId、assemblyPath、mateNames）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "list_assembly_mates",
+                    Description = "列出当前装配体特征树中的配合（响应 assemblyMateRows：名称/类型/抑制/错误码）"
                 },
                 new BridgeActionInfo
                 {
@@ -8068,6 +8463,15 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "create_empty_assembly",
+                    Description = "新建空装配体并保存到指定路径",
+                    InputSchema = McpObjectSchema(
+                        "arguments.documentPath 必填",
+                        ("documentPath", "string", "新建空装配体保存完整路径（.SLDASM）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "insert_assembly_component",
                     Description = "向已打开装配体插入 .sldprt 或 .sldasm（默认原点；插入后自动保存装配体）",
                     InputSchema = McpObjectSchema(
@@ -8627,6 +9031,18 @@ namespace SolidWorksAddinStudy
                         Marked = marked
                     };
                     return WithSwChatToolLog(name, SetPartDrawingMarkBridge(sub));
+                }
+                case "create_empty_assembly":
+                {
+                    string docPath = (
+                        request.DocumentPath
+                        ?? request.AssemblyPath
+                        ?? args?["documentPath"]?.ToString()
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? args?["path"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { DocumentPath = docPath };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => CreateEmptyAssemblyBridge(sub)));
                 }
                 case "insert_assembly_component":
                 {

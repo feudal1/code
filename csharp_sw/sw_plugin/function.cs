@@ -851,7 +851,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1059, "标注配合", "选中装配体配合特征后采集：面→WL 拓扑位置，边/点→零件坐标系点云；可在其它装配体按拓扑/点云复用", "register_mate_annotation", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1059, "标注配合", "选中配合则采集所选；无选中则采集根装配体全部配合。面→WL 拓扑，边/点→零件坐标系点云；可在其它装配体按拓扑/点云复用", "register_mate_annotation", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void RegisterMateAnnotationCommand()
     {
         try

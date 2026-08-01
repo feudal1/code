@@ -19,12 +19,19 @@ namespace tools
         public string RecordMode { get; set; } = "";
 
         public string BodyName { get; set; } = "";
-        public int FaceIndex { get; set; }
+        /// <summary>构图时的面节点 Id；未采集拓扑时为 -1。</summary>
+        public int FaceIndex { get; set; } = -1;
         public string FaceType { get; set; } = "";
         public string WlLabel { get; set; } = "";
         /// <summary>标注时 WL 迭代轮次（用于重建时保持一致）。</summary>
         public int WlIterations { get; set; } = 1;
         public double Area { get; set; }
+
+        /// <summary>
+        /// 零件文档内实体的 Persistent Reference（Base64）。
+        /// 同文件且面未因拓扑分裂失效时，恢复可 O(1) 定位，无需建图。
+        /// </summary>
+        public string PersistReferenceBase64 { get; set; } = "";
 
         /// <summary>点云坐标（毫米），每项为 [x,y,z]。<c>part</c> 为零件坐标，<c>assembly</c> 为装配坐标（旧版）。</summary>
         public List<double[]> Points { get; set; } = new List<double[]>();
@@ -121,10 +128,13 @@ namespace tools
             foreach ((Feature feat, Mate2 mate) in targets)
             {
                 RegisteredMateRecord record = BuildMateRecord(feat, mate, mathUtil);
-                if (record.Entities.Count > 0)
+                if (!IsMateRecordUsable(record, out string skipReason))
                 {
-                    snapshot.Mates.Add(record);
+                    Console.WriteLine($"[MateAnnotationRecorder] 跳过 {record.MateName}: {skipReason}");
+                    continue;
                 }
+
+                snapshot.Mates.Add(record);
             }
 
             if (snapshot.Mates.Count == 0)
@@ -178,8 +188,98 @@ namespace tools
                 return false;
             }
 
-            errorMessage = "请先在特征树中选中要标注的配合（Mate），或在图形区选中配合";
+            // 无选中：采集根装配体特征树中全部配合（含子特征，不含打开子装配体内部配合）
+            CollectAllRootMates(assemblyDoc, targets, seen);
+            if (targets.Count > 0)
+            {
+                return true;
+            }
+
+            errorMessage = "装配体中未找到配合特征；请先建立配合，或在特征树中选中要标注的 Mate";
             return false;
+        }
+
+        /// <summary>
+        /// 遍历根装配体特征树，收集全部 <see cref="Mate2"/>（含「配合」文件夹下子特征）。
+        /// </summary>
+        private static void CollectAllRootMates(
+            ModelDoc2 assemblyDoc,
+            List<(Feature Feat, Mate2 Mate)> targets,
+            HashSet<string> seen)
+        {
+            Feature? feat = null;
+            try { feat = assemblyDoc.FirstFeature() as Feature; }
+            catch { feat = null; }
+
+            while (feat != null)
+            {
+                TryAddMateFeature(feat, targets, seen);
+                CollectMateSubFeatures(feat, targets, seen);
+
+                Feature? next = null;
+                try { next = feat.GetNextFeature() as Feature; }
+                catch { next = null; }
+                feat = next;
+            }
+        }
+
+        private static void CollectMateSubFeatures(
+            Feature parent,
+            List<(Feature Feat, Mate2 Mate)> targets,
+            HashSet<string> seen)
+        {
+            Feature? sub = null;
+            try { sub = parent.GetFirstSubFeature() as Feature; }
+            catch { sub = null; }
+
+            while (sub != null)
+            {
+                TryAddMateFeature(sub, targets, seen);
+                CollectMateSubFeatures(sub, targets, seen);
+
+                Feature? next = null;
+                try { next = sub.GetNextSubFeature() as Feature; }
+                catch { next = null; }
+                sub = next;
+            }
+        }
+
+        private static void TryAddMateFeature(
+            Feature feat,
+            List<(Feature Feat, Mate2 Mate)> targets,
+            HashSet<string> seen)
+        {
+            try
+            {
+                if (feat.GetSpecificFeature2() is not Mate2 mate)
+                {
+                    return;
+                }
+
+                string name = feat.Name?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(name) || !seen.Add(name))
+                {
+                    return;
+                }
+
+                try
+                {
+                    if (feat.IsSuppressed())
+                    {
+                        return;
+                    }
+                }
+                catch
+                {
+                    // ignore suppress query failures
+                }
+
+                targets.Add((feat, mate));
+            }
+            catch
+            {
+                // skip unreadable features
+            }
         }
 
         private static RegisteredMateRecord BuildMateRecord(Feature feat, Mate2 mate, MathUtility? mathUtil)
@@ -216,14 +316,83 @@ namespace tools
                 }
 
                 MateEntityGeometryRecord? geo = CaptureEntityGeometry(entity, mathUtil);
-                if (geo != null)
+                if (geo == null || !HasUsableGeometry(geo))
                 {
-                    MateAnnotationTopologyPart.EnrichEntityFromTopologyDb(geo);
-                    record.Entities.Add(geo);
+                    string compHint = "";
+                    try { compHint = (entity.ReferenceComponent as Component2)?.Name2?.Trim() ?? ""; }
+                    catch { compHint = ""; }
+
+                    Console.WriteLine(
+                        $"[MateAnnotationRecorder] {record.MateName} 实体[{i}] 无可用几何" +
+                        (string.IsNullOrEmpty(compHint) ? "" : $"（{compHint}）") +
+                        "，已忽略该侧");
+                    continue;
                 }
+
+                MateAnnotationTopologyPart.EnrichEntityFromTopologyDb(geo);
+                record.Entities.Add(geo);
             }
 
             return record;
+        }
+
+        /// <summary>
+        /// 两侧（或全部）实体均需可定位：点云 / Persist / 拓扑 WL，否则恢复必失败。
+        /// </summary>
+        private static bool IsMateRecordUsable(RegisteredMateRecord record, out string reason)
+        {
+            reason = "";
+            if (record?.Entities == null || record.Entities.Count == 0)
+            {
+                reason = "未采集到任何实体几何";
+                return false;
+            }
+
+            if (record.Entities.Count < 2)
+            {
+                reason = $"仅 {record.Entities.Count} 侧有几何（需要至少 2 侧）";
+                return false;
+            }
+
+            for (int i = 0; i < record.Entities.Count; i++)
+            {
+                if (!HasUsableGeometry(record.Entities[i]))
+                {
+                    string name = record.Entities[i]?.ComponentName ?? "";
+                    reason = $"实体[{i}] 无点云/拓扑/Persist" +
+                             (string.IsNullOrEmpty(name) ? "" : $"（{name}）");
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool HasUsableGeometry(MateEntityGeometryRecord? ent)
+        {
+            if (ent == null)
+            {
+                return false;
+            }
+
+            if ((ent.Points?.Count ?? 0) > 0)
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(ent.PersistReferenceBase64))
+            {
+                return true;
+            }
+
+            if (string.Equals(ent.RecordMode, "topology", StringComparison.OrdinalIgnoreCase)
+                && ent.FaceIndex >= 0
+                && (!string.IsNullOrWhiteSpace(ent.WlLabel) || !string.IsNullOrWhiteSpace(ent.FaceType)))
+            {
+                return true;
+            }
+
+            return false;
         }
 
         private static void TryReadMateValue(Mate2 mate, RegisteredMateRecord record)
@@ -271,25 +440,34 @@ namespace tools
             try { reference = entity.Reference; }
             catch { reference = null; }
 
+            // MateEntity.ReferenceType 常误报 VERTEX/DATUMPLANE，以实际 Reference 为准
             if (reference is Face2 face)
             {
-                return CaptureFaceGeometry(face, comp, compName, compPath, entityType, mathUtil);
+                return CaptureFaceGeometry(face, comp, compName, compPath, swSelectType_e.swSelFACES.ToString(), mathUtil);
             }
 
             if (reference is Edge edge)
             {
-                return CaptureEdgePointCloud(edge, comp, compName, compPath, entityType, mathUtil);
+                return CaptureEdgePointCloud(edge, comp, compName, compPath, swSelectType_e.swSelEDGES.ToString(), mathUtil);
             }
 
             if (reference is Vertex vertex)
             {
-                return CaptureVertexPointCloud(vertex, comp, compName, compPath, entityType, mathUtil);
+                return CaptureVertexPointCloud(vertex, comp, compName, compPath, swSelectType_e.swSelVERTICES.ToString(), mathUtil);
+            }
+
+            // Reference 为空（常见 swSelNOTHING）时不要写入空点云壳子
+            if (reference == null)
+            {
+                Console.WriteLine(
+                    $"[MateAnnotationRecorder] 实体 Reference 为空 type={entityType} comp={compName}");
+                return null;
             }
 
             return CaptureGenericPointCloud(reference, comp, compName, compPath, entityType, mathUtil);
         }
 
-        private static MateEntityGeometryRecord CaptureFaceGeometry(
+        private static MateEntityGeometryRecord? CaptureFaceGeometry(
             Face2 face,
             Component2? comp,
             string compName,
@@ -306,7 +484,7 @@ namespace tools
 
             if (useTopology && TryCaptureFaceTopology(face, body, comp, out string bodyName, out int faceIndex, out string faceType, out string wlLabel, out int wlIterations, out double area))
             {
-                return new MateEntityGeometryRecord
+                var topo = new MateEntityGeometryRecord
                 {
                     ComponentName = compName,
                     ComponentPath = compPath,
@@ -321,10 +499,18 @@ namespace tools
                     PointCoordinateSpace = "part",
                     Points = SampleFacePointCloud(face, comp, mathUtil)
                 };
+                AttachPersistReference(topo, comp, face);
+                return topo;
             }
 
             List<double[]> points = SampleFacePointCloud(face, comp, mathUtil);
-            return new MateEntityGeometryRecord
+            if (points.Count == 0)
+            {
+                Console.WriteLine($"[MateAnnotationRecorder] 面点云采样为空 comp={compName}");
+                return null;
+            }
+
+            var cloud = new MateEntityGeometryRecord
             {
                 ComponentName = compName,
                 ComponentPath = compPath,
@@ -332,10 +518,13 @@ namespace tools
                 RecordMode = "pointcloud",
                 PointCoordinateSpace = "part",
                 BodyName = body?.Name ?? "",
+                FaceIndex = -1,
                 FaceType = SafeFaceType(face),
                 Area = SafeFaceArea(face),
                 Points = points
             };
+            AttachPersistReference(cloud, comp, face);
+            return cloud;
         }
 
         private static bool TryCaptureFaceTopology(
@@ -430,7 +619,7 @@ namespace tools
             return false;
         }
 
-        private static MateEntityGeometryRecord CaptureEdgePointCloud(
+        private static MateEntityGeometryRecord? CaptureEdgePointCloud(
             Edge edge,
             Component2? comp,
             string compName,
@@ -438,18 +627,28 @@ namespace tools
             string entityType,
             MathUtility? mathUtil)
         {
-            return new MateEntityGeometryRecord
+            List<double[]> points = SampleEdgePointCloud(edge, comp, mathUtil);
+            if (points.Count == 0)
+            {
+                Console.WriteLine($"[MateAnnotationRecorder] 边点云采样为空 comp={compName}");
+                return null;
+            }
+
+            var record = new MateEntityGeometryRecord
             {
                 ComponentName = compName,
                 ComponentPath = compPath,
                 EntityType = entityType,
                 RecordMode = "pointcloud",
                 PointCoordinateSpace = "part",
-                Points = SampleEdgePointCloud(edge, comp, mathUtil)
+                FaceIndex = -1,
+                Points = points
             };
+            AttachPersistReference(record, comp, edge);
+            return record;
         }
 
-        private static MateEntityGeometryRecord CaptureVertexPointCloud(
+        private static MateEntityGeometryRecord? CaptureVertexPointCloud(
             Vertex vertex,
             Component2? comp,
             string compName,
@@ -464,18 +663,27 @@ namespace tools
                 points.Add(pt);
             }
 
-            return new MateEntityGeometryRecord
+            if (points.Count == 0)
+            {
+                Console.WriteLine($"[MateAnnotationRecorder] 顶点采样为空 comp={compName}");
+                return null;
+            }
+
+            var record = new MateEntityGeometryRecord
             {
                 ComponentName = compName,
                 ComponentPath = compPath,
                 EntityType = entityType,
                 RecordMode = "pointcloud",
                 PointCoordinateSpace = "part",
+                FaceIndex = -1,
                 Points = points
             };
+            AttachPersistReference(record, comp, vertex);
+            return record;
         }
 
-        private static MateEntityGeometryRecord CaptureGenericPointCloud(
+        private static MateEntityGeometryRecord? CaptureGenericPointCloud(
             object? reference,
             Component2? comp,
             string compName,
@@ -483,6 +691,11 @@ namespace tools
             string entityType,
             MathUtility? mathUtil)
         {
+            if (reference == null)
+            {
+                return null;
+            }
+
             var points = new List<double[]>();
             if (reference is Face2 face)
             {
@@ -500,16 +713,77 @@ namespace tools
                     points.Add(pt);
                 }
             }
+            else
+            {
+                Console.WriteLine(
+                    $"[MateAnnotationRecorder] 未支持的 Reference 类型 type={entityType} comp={compName} clr={reference.GetType().Name}");
+                return null;
+            }
 
-            return new MateEntityGeometryRecord
+            if (points.Count == 0)
+            {
+                Console.WriteLine(
+                    $"[MateAnnotationRecorder] 点云采样为空 type={entityType} comp={compName}");
+                return null;
+            }
+
+            var record = new MateEntityGeometryRecord
             {
                 ComponentName = compName,
                 ComponentPath = compPath,
                 EntityType = entityType,
                 RecordMode = "pointcloud",
                 PointCoordinateSpace = "part",
+                FaceIndex = -1,
                 Points = points
             };
+            AttachPersistReference(record, comp, reference);
+            return record;
+        }
+
+        private static void AttachPersistReference(MateEntityGeometryRecord record, Component2? comp, object entity)
+        {
+            if (record == null || entity == null)
+            {
+                return;
+            }
+
+            ModelDoc2? partDoc = comp != null ? SafeGetModelDoc(comp) : null;
+            record.PersistReferenceBase64 = CapturePersistReferenceBase64(partDoc, entity);
+        }
+
+        private static string CapturePersistReferenceBase64(ModelDoc2? partDoc, object entity)
+        {
+            if (partDoc?.Extension == null || entity == null)
+            {
+                return "";
+            }
+
+            try
+            {
+                object? persist = partDoc.Extension.GetPersistReference3(entity);
+                byte[]? bytes = persist as byte[];
+                if (bytes == null && persist is Array arr && arr.Length > 0)
+                {
+                    bytes = new byte[arr.Length];
+                    for (int i = 0; i < arr.Length; i++)
+                    {
+                        bytes[i] = Convert.ToByte(arr.GetValue(i));
+                    }
+                }
+
+                if (bytes == null || bytes.Length < 8)
+                {
+                    return "";
+                }
+
+                return Convert.ToBase64String(bytes);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"CapturePersistReferenceBase64: {ex.Message}");
+                return "";
+            }
         }
 
         private static List<double[]> SampleFacePointCloud(Face2 face, Component2? comp, MathUtility? mathUtil)
@@ -738,9 +1012,10 @@ namespace tools
                 lines.Add($"- {mate.MateName} [{mate.MateType}]{valueText}");
                 foreach (MateEntityGeometryRecord ent in mate.Entities)
                 {
+                    string persist = string.IsNullOrWhiteSpace(ent.PersistReferenceBase64) ? "" : " +Persist";
                     string mode = ent.RecordMode == "topology"
-                        ? $"拓扑 WL={ent.WlLabel} 面#{ent.FaceIndex}"
-                        : $"点云 {ent.Points.Count} 点";
+                        ? $"拓扑 WL={ent.WlLabel} 面#{ent.FaceIndex}{persist}"
+                        : $"点云 {ent.Points.Count} 点{persist}";
                     lines.Add($"    · {ent.ComponentName} ({ent.EntityType}) → {mode}");
                 }
             }

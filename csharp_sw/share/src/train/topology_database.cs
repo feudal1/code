@@ -89,20 +89,49 @@ namespace tools
 
         public TopologyDatabase(string dbPath = "topology_labels.db")
         {
-            _useRemote = true;
+            // 默认本机 SQLite（E:\my_data\topology_labels.db）；经 chat-proxy / FRP 对外开放。
+            // 仅当 SW_USE_REMOTE_TOPOLOGY_DB=1 或 SW_USE_REMOTE_DB=1 时才走公网代理（旧 InfinityFree）。
+            _useRemote = PreferRemoteTopologyDb();
             if (_useRemote)
             {
                 _dbPath = string.Empty;
                 _connectionString = string.Empty;
                 _remote = new ApiDbProxyClient();
                 EnsureRemoteTable();
+                Console.WriteLine("[TopologyDatabase] 远程拓扑库（ApiDbProxy / DB_SYNC_API_BASE_URL）");
                 return;
             }
 
-            _dbPath = dbPath;
-            _connectionString = $"Data Source={dbPath};Version=3;";
+            if (string.IsNullOrWhiteSpace(dbPath) || !Path.IsPathRooted(dbPath))
+            {
+                string fileName = string.IsNullOrWhiteSpace(dbPath)
+                    ? "topology_labels.db"
+                    : Path.GetFileName(dbPath);
+                _dbPath = DataPaths.DbFile(fileName);
+            }
+            else
+            {
+                _dbPath = dbPath;
+            }
+
+            string? dir = Path.GetDirectoryName(_dbPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            _connectionString = $"Data Source={_dbPath};Version=3;";
             InitializeDatabase();
             UpgradeDatabase(); // 升级数据库表结构
+            Console.WriteLine($"[TopologyDatabase] 本机 SQLite: {_dbPath}");
+        }
+
+        private static bool PreferRemoteTopologyDb()
+        {
+            string? env = Environment.GetEnvironmentVariable("SW_USE_REMOTE_TOPOLOGY_DB")
+                ?? Environment.GetEnvironmentVariable("SW_USE_REMOTE_DB");
+            return string.Equals(env, "1", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(env, "true", StringComparison.OrdinalIgnoreCase);
         }
 
         private void EnsureRemoteTable()
