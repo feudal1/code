@@ -6454,16 +6454,24 @@ namespace SolidWorksAddinStudy
                 EnsureTargetPartInDefaultNonFlatPatternConfig();
             }
 
+            IReadOnlyList<string>? mateNamesFilter = null;
+            if (string.Equals(commandName, "restore_mate_annotations", StringComparison.OrdinalIgnoreCase)
+                && request?.MateNames != null
+                && request.MateNames.Count > 0)
+            {
+                mateNamesFilter = request.MateNames;
+            }
+
             if (request.UseAssemblyDwgOutput)
             {
                 using (PartDrawingExportOutputScope.Enter(TryGetAssemblyFullPathForBridge(request)))
-                using (MateAnnotationTemplateScope.Enter(templateId))
+                using (MateAnnotationTemplateScope.Enter(templateId, mateNamesFilter))
                 {
                     return ExecuteCommandByName(commandName);
                 }
             }
 
-            using (MateAnnotationTemplateScope.Enter(templateId))
+            using (MateAnnotationTemplateScope.Enter(templateId, mateNamesFilter))
             {
                 return ExecuteCommandByName(commandName);
             }
@@ -6618,25 +6626,34 @@ namespace SolidWorksAddinStudy
                 MateAnnotationPublisher.TrySelectTemplate(templateId, out _);
             }
 
+            string? localizedName = null;
             if (_commandRegistry.TryGetValue(commandId, out MethodInfo? method))
             {
-                string? localized = method.GetCustomAttribute<CommandAttribute>()?.LocalizedName;
-                if (!string.IsNullOrWhiteSpace(localized))
+                localizedName = method.GetCustomAttribute<CommandAttribute>()?.LocalizedName;
+                if (!string.IsNullOrWhiteSpace(localizedName))
                 {
-                    TryPrepareAssemblyBeforeRegisteredCommand(request, localized);
+                    TryPrepareAssemblyBeforeRegisteredCommand(request, localizedName);
                 }
+            }
+
+            IReadOnlyList<string>? mateNamesFilter = null;
+            if (string.Equals(localizedName, "restore_mate_annotations", StringComparison.OrdinalIgnoreCase)
+                && request?.MateNames != null
+                && request.MateNames.Count > 0)
+            {
+                mateNamesFilter = request.MateNames;
             }
 
             if (request.UseAssemblyDwgOutput)
             {
                 using (PartDrawingExportOutputScope.Enter(TryGetAssemblyFullPathForBridge(request)))
-                using (MateAnnotationTemplateScope.Enter(templateId))
+                using (MateAnnotationTemplateScope.Enter(templateId, mateNamesFilter))
                 {
                     return TryExecuteCommandById(commandId, out errorMessage);
                 }
             }
 
-            using (MateAnnotationTemplateScope.Enter(templateId))
+            using (MateAnnotationTemplateScope.Enter(templateId, mateNamesFilter))
             {
                 return TryExecuteCommandById(commandId, out errorMessage);
             }

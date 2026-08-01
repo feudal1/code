@@ -4303,10 +4303,12 @@ namespace tools
                 tableTemplate = resolvedTemplate;
                 string Configuration = swApp.GetActiveConfigurationName(swModel.GetPathName());
                 List<string> suspectedUnconvertedSheetMetalParts = new List<string>();
-                /// <summary>方管 BOM：导出前已按规格尺寸校正零件名的说明（旧名→新名）。</summary>
+                /// <summary>方管/零件 BOM：已按规格尺寸校正零件名的说明（旧名→新名）。</summary>
                 List<string> tubeNameDimFixedParts = new List<string>();
-                /// <summary>方管 BOM：已对磁盘路径执行过 RenameDocument 的零件（同路径只改一次）。</summary>
+                /// <summary>已对磁盘路径执行过 RenameDocument 的零件（同路径只改一次）。</summary>
                 HashSet<string> tubeNameDimRenamedPartPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                /// <summary>零件 BOM：名称/规格最大数超差候选（写表前弹窗勾选后再改）。</summary>
+                List<NameDimMaxMismatchCandidate> partNameDimMismatchCandidates = new List<NameDimMaxMismatchCandidate>();
                 int materialPropWriteCount = 0;
                 int quantityPropWriteCount = 0;
                 int assemblyPropWriteCount = 0;
@@ -4706,101 +4708,70 @@ namespace tools
                                         continue;
                                     }
 
-                                    if (filterTube
-                                        && !taskPaneCollectionMode
-                                        && TryGetTubeNameDimensionMaxMismatch(
+                                    if (!taskPaneCollectionMode
+                                        && (filterTube || filterPart)
+                                        && TryGetNameDimensionMaxMismatch(
                                             canonicalPartName,
                                             partname,
                                             dimensionStr,
                                             out double tubeNameMax,
                                             out double tubeDimMax,
-                                            out string tubeNameSource))
+                                            out string tubeNameSource)
+                                        && TryBuildNameDimMaxFixedDisplayName(
+                                            canonicalPartName,
+                                            partname,
+                                            tubeNameSource,
+                                            tubeNameMax,
+                                            tubeDimMax,
+                                            out string oldDisplayName,
+                                            out string newDisplayName))
                                     {
-                                        string oldDisplayName = !string.IsNullOrWhiteSpace(canonicalPartName)
-                                            ? canonicalPartName.Trim()
-                                            : partname;
-                                        if (TryReplaceNumberInText(
-                                                tubeNameSource,
+                                        if (filterTube)
+                                        {
+                                            // 方管 BOM：直接改名落盘
+                                            ApplyNameDimMaxMismatchFix(
+                                                swApp,
+                                                swModel,
+                                                swTableAnnotation,
+                                                bomCols,
+                                                i,
+                                                partDoc,
+                                                targetComponent,
+                                                componentMap,
+                                                tubeNameDimRenamedPartPaths,
+                                                tubeNameDimFixedParts,
+                                                fullPath,
+                                                ref partPath,
+                                                ref partname,
+                                                ref canonicalPartName,
+                                                ref quantityAccumulationKeys,
+                                                oldDisplayName,
+                                                newDisplayName,
                                                 tubeNameMax,
                                                 tubeDimMax,
-                                                out string fixedNameSource)
-                                            && !string.Equals(fixedNameSource, tubeNameSource, StringComparison.Ordinal))
+                                                logPrefix: "方管BOM");
+                                        }
+                                        else if (filterPart)
                                         {
-                                            string newDisplayName = string.Equals(
-                                                    tubeNameSource,
-                                                    oldDisplayName,
-                                                    StringComparison.Ordinal)
-                                                ? fixedNameSource
-                                                : (TryReplaceNumberInText(
-                                                       oldDisplayName,
-                                                       tubeNameMax,
-                                                       tubeDimMax,
-                                                       out string fixedDisplay)
-                                                       ? fixedDisplay
-                                                       : fixedNameSource);
-
-                                            bool renamedOk = false;
-                                            bool savedOk = false;
-                                            bool thumbOk = false;
-                                            if (!string.IsNullOrWhiteSpace(partPath)
-                                                && tubeNameDimRenamedPartPaths.Add(partPath))
+                                            // 零件 BOM：先收集，写表前弹窗勾选
+                                            bool alreadyQueued = partNameDimMismatchCandidates.Exists(
+                                                c => string.Equals(c.PartPath, partPath, StringComparison.OrdinalIgnoreCase)
+                                                     || string.Equals(c.OldDisplayName, oldDisplayName, StringComparison.OrdinalIgnoreCase));
+                                            if (!alreadyQueued)
                                             {
-                                                renamedOk = EquationModifier.TrySyncPartComponentNameNumber(
-                                                    swApp,
-                                                    partDoc,
-                                                    tubeNameMax,
-                                                    tubeDimMax);
-                                                if (renamedOk)
+                                                partNameDimMismatchCandidates.Add(new NameDimMaxMismatchCandidate
                                                 {
-                                                    string refreshedPath = partDoc.GetPathName() ?? partPath;
-                                                    if (!string.IsNullOrWhiteSpace(refreshedPath)
-                                                        && !string.Equals(refreshedPath, partPath, StringComparison.OrdinalIgnoreCase))
-                                                    {
-                                                        tubeNameDimRenamedPartPaths.Add(refreshedPath);
-                                                        partPath = refreshedPath;
-                                                    }
-
-                                                    RegisterComponentForBomMap(componentMap, targetComponent);
-                                                    TrySaveAndRegenerateThumbnailAfterTubeRename(
-                                                        swApp,
-                                                        swModel,
-                                                        partDoc,
-                                                        targetComponent,
-                                                        fullPath,
-                                                        newDisplayName,
-                                                        ref partPath,
-                                                        out savedOk,
-                                                        out thumbOk);
-                                                    if (!string.IsNullOrWhiteSpace(partPath))
-                                                    {
-                                                        tubeNameDimRenamedPartPaths.Add(partPath);
-                                                    }
-                                                }
+                                                    BomRow = i,
+                                                    PartPath = partPath,
+                                                    OldDisplayName = oldDisplayName,
+                                                    NewDisplayName = newDisplayName,
+                                                    NameMax = tubeNameMax,
+                                                    DimMax = tubeDimMax,
+                                                    DimensionDisplay = dimensionStr ?? string.Empty,
+                                                    PartDoc = partDoc,
+                                                    Component = targetComponent,
+                                                });
                                             }
-                                            else if (!string.IsNullOrWhiteSpace(partPath)
-                                                     && tubeNameDimRenamedPartPaths.Contains(partPath))
-                                            {
-                                                renamedOk = true;
-                                                savedOk = true;
-                                                thumbOk = true;
-                                            }
-
-                                            swTableAnnotation.set_Text(i, bomCols.PartName, newDisplayName);
-                                            partname = newDisplayName;
-                                            canonicalPartName = newDisplayName;
-                                            quantityAccumulationKeys = new List<string> { partname };
-
-                                            string renameStatus = renamedOk
-                                                ? $"，已改名{(savedOk ? "/已保存" : "/保存失败")}{(thumbOk ? "/已SaveBMP缩略图" : "/缩略图失败")}"
-                                                : "，BOM表已改/改名未成功";
-                                            string fixNote =
-                                                $"{oldDisplayName} → {newDisplayName}（名称最大数 {FormatDimension(tubeNameMax)} → 规格 {FormatDimension(tubeDimMax)}{renameStatus}）";
-                                            if (!tubeNameDimFixedParts.Contains(fixNote))
-                                            {
-                                                tubeNameDimFixedParts.Add(fixNote);
-                                            }
-
-                                            Console.WriteLine($"[方管BOM] 已校正名称: {fixNote}");
                                         }
                                     }
 
@@ -5052,6 +5023,70 @@ namespace tools
 
                 // 批量删除非匹配行（从底向上，避免逐行删除时的索引偏移和多次 BOM 重建）
                 perfDeleteRowsSw.Start();
+                // 零件 BOM：名称/规格最大数超差 → 弹窗勾选后再改名（删行前索引仍有效）
+                if (filterPart
+                    && !taskPaneCollectionMode
+                    && partNameDimMismatchCandidates.Count > 0)
+                {
+                    List<NameDimMaxMismatchCandidate> selectedFixes =
+                        PromptSelectNameDimMaxMismatchFixes(partNameDimMismatchCandidates);
+                    foreach (NameDimMaxMismatchCandidate cand in selectedFixes)
+                    {
+                        if (cand == null || cand.PartDoc == null || cand.Component == null)
+                        {
+                            continue;
+                        }
+
+                        string fixPartPath = cand.PartPath ?? string.Empty;
+                        string fixPartName = cand.OldDisplayName;
+                        string fixCanonical = cand.OldDisplayName;
+                        List<string> fixQtyKeys = new List<string> { cand.OldDisplayName };
+                        ApplyNameDimMaxMismatchFix(
+                            swApp,
+                            swModel,
+                            swTableAnnotation,
+                            bomCols,
+                            cand.BomRow,
+                            cand.PartDoc,
+                            cand.Component,
+                            componentMap,
+                            tubeNameDimRenamedPartPaths,
+                            tubeNameDimFixedParts,
+                            fullPath,
+                            ref fixPartPath,
+                            ref fixPartName,
+                            ref fixCanonical,
+                            ref fixQtyKeys,
+                            cand.OldDisplayName,
+                            cand.NewDisplayName,
+                            cand.NameMax,
+                            cand.DimMax,
+                            logPrefix: "零件BOM");
+
+                        // 同步导出清单中的零件名 / 路径
+                        string oldKey = MakeBomPartExportRowKey(cand.PartPath, cand.OldDisplayName);
+                        string newKey = MakeBomPartExportRowKey(fixPartPath, cand.NewDisplayName);
+                        if (!string.IsNullOrEmpty(oldKey)
+                            && bomPartsForExport.TryGetValue(oldKey, out BomPartExportInfo? exportInfo)
+                            && exportInfo != null)
+                        {
+                            bomPartsForExport.Remove(oldKey);
+                            exportInfo.PartName = cand.NewDisplayName;
+                            exportInfo.PartPath = fixPartPath;
+                            if (!string.IsNullOrEmpty(newKey))
+                            {
+                                bomPartsForExport[newKey] = exportInfo;
+                            }
+                        }
+
+                        if (partCountDict.TryGetValue(cand.OldDisplayName, out int oldQty))
+                        {
+                            partCountDict.Remove(cand.OldDisplayName);
+                            partCountDict[cand.NewDisplayName] = oldQty;
+                        }
+                    }
+                }
+
                 if (deletedRowIndices.Count > 0)
                 {
                     var swBatch = System.Diagnostics.Stopwatch.StartNew();
@@ -5369,7 +5404,7 @@ namespace tools
                         Console.WriteLine("方管 BOM 报价列写入成功。");
                 }
 
-                if (filterTube && tubeNameDimFixedParts.Count > 0)
+                if ((filterTube || filterPart) && tubeNameDimFixedParts.Count > 0)
                 {
                     int showCount = Math.Min(20, tubeNameDimFixedParts.Count);
                     string detail = string.Join("\n", tubeNameDimFixedParts.GetRange(0, showCount));
@@ -5378,12 +5413,13 @@ namespace tools
                         detail += $"\n…另有 {tubeNameDimFixedParts.Count - showCount} 项未列出";
                     }
 
+                    string bomLabel = filterPart ? "零件 BOM" : "方管 BOM";
                     string tip =
-                        $"方管 BOM：已自动修改 {tubeNameDimFixedParts.Count} 个零件名称（规格尺寸最大数与名称最大数相差超过 ±{TubeNameDimMaxDiffToleranceMm:0} mm，已按规格尺寸校正）。\n\n{detail}";
+                        $"{bomLabel}：已修改 {tubeNameDimFixedParts.Count} 个零件名称（名称/规格最大数均 >{NameDimMaxDiffMinNumberMm:0} 且相差超过 ±{TubeNameDimMaxDiffToleranceMm:0} mm，已按规格尺寸校正）。\n\n{detail}";
                     Console.WriteLine(tip);
                     MessageBox.Show(
                         tip,
-                        "方管BOM名称已修改",
+                        filterPart ? "零件BOM名称已修改" : "方管BOM名称已修改",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
                 }
@@ -10090,6 +10126,37 @@ namespace tools
                 Console.WriteLine(msg);
                 swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
                 return -1;
+            }
+
+            // 名称/规格最大数超差：弹窗勾选后改名落盘（与导出零件BOM 同规则）
+            if (!taskPaneCollectionMode)
+            {
+                List<string> paintUnitNameDimFixedNotes = new List<string>();
+                partRows = ApplyPaintUnitPartBomNameDimMaxMismatchFixes(
+                    swApp,
+                    swModel,
+                    fullPath,
+                    partRows,
+                    bomPartsForExport,
+                    paintUnitNameDimFixedNotes);
+                if (paintUnitNameDimFixedNotes.Count > 0)
+                {
+                    int showCount = Math.Min(20, paintUnitNameDimFixedNotes.Count);
+                    string detail = string.Join("\n", paintUnitNameDimFixedNotes.GetRange(0, showCount));
+                    if (paintUnitNameDimFixedNotes.Count > showCount)
+                    {
+                        detail += $"\n…另有 {paintUnitNameDimFixedNotes.Count - showCount} 项未列出";
+                    }
+
+                    string tip =
+                        $"零件 BOM：已修改 {paintUnitNameDimFixedNotes.Count} 个零件名称（名称/规格最大数均 >{NameDimMaxDiffMinNumberMm:0} 且相差超过 ±{TubeNameDimMaxDiffToleranceMm:0} mm，已按规格尺寸校正）。\n\n{detail}";
+                    Console.WriteLine(tip);
+                    MessageBox.Show(
+                        tip,
+                        "零件BOM名称已修改",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
             }
 
             string containerName = GetAssemblyDisplayName(swModel, fullPath);
@@ -15825,10 +15892,31 @@ namespace tools
             }
         }
 
-        /// <summary>方管 BOM：零件名最大数与规格尺寸最大数允许偏差（mm）。</summary>
+        /// <summary>名称最大数与规格尺寸最大数允许偏差（mm）。</summary>
         private const double TubeNameDimMaxDiffToleranceMm = 7.0;
 
-        /// <summary>从文本中提取所有数值，取最大者（用于方管名/规格尺寸对比）。</summary>
+        /// <summary>名称/规格两侧最大数均须大于该值才做校验（避免截面 40/60 等误报）。</summary>
+        private const double NameDimMaxDiffMinNumberMm = 400.0;
+
+        private sealed class NameDimMaxMismatchCandidate
+        {
+            public int BomRow;
+            public string PartPath = string.Empty;
+            public string OldDisplayName = string.Empty;
+            public string NewDisplayName = string.Empty;
+            public double NameMax;
+            public double DimMax;
+            public string DimensionDisplay = string.Empty;
+            public ModelDoc2? PartDoc;
+            public Component2? Component;
+
+            public override string ToString()
+            {
+                return $"{OldDisplayName} → {NewDisplayName}（名称 {FormatDimension(NameMax)} → 规格 {FormatDimension(DimMax)}，差 {FormatDimension(Math.Abs(NameMax - DimMax))}；规格：{DimensionDisplay}）";
+            }
+        }
+
+        /// <summary>从文本中提取所有数值，取最大者（用于零件名/规格尺寸对比）。</summary>
         private static bool TryGetLargestNumberInText(string? text, out double maxValue)
         {
             maxValue = 0;
@@ -15863,9 +15951,10 @@ namespace tools
         }
 
         /// <summary>
-        /// 方管 BOM：规格尺寸中的最大数与零件名称中的最大数相差超过 <see cref="TubeNameDimMaxDiffToleranceMm"/> 时返回 true。
+        /// 规格尺寸最大数与零件名称最大数：两侧均 &gt; <see cref="NameDimMaxDiffMinNumberMm"/>，
+        /// 且相差超过 <see cref="TubeNameDimMaxDiffToleranceMm"/> 时返回 true。
         /// </summary>
-        private static bool TryGetTubeNameDimensionMaxMismatch(
+        private static bool TryGetNameDimensionMaxMismatch(
             string? canonicalPartName,
             string? bomPartName,
             string? dimensionStr,
@@ -15892,7 +15981,455 @@ namespace tools
                 }
             }
 
+            if (nameMax <= NameDimMaxDiffMinNumberMm || dimMax <= NameDimMaxDiffMinNumberMm)
+            {
+                return false;
+            }
+
             return Math.Abs(nameMax - dimMax) > TubeNameDimMaxDiffToleranceMm;
+        }
+
+        private static bool TryBuildNameDimMaxFixedDisplayName(
+            string? canonicalPartName,
+            string? bomPartName,
+            string nameSource,
+            double nameMax,
+            double dimMax,
+            out string oldDisplayName,
+            out string newDisplayName)
+        {
+            oldDisplayName = !string.IsNullOrWhiteSpace(canonicalPartName)
+                ? canonicalPartName.Trim()
+                : (bomPartName?.Trim() ?? string.Empty);
+            newDisplayName = oldDisplayName;
+            if (!TryReplaceNumberInText(nameSource, nameMax, dimMax, out string fixedNameSource)
+                || string.Equals(fixedNameSource, nameSource, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (string.Equals(nameSource, oldDisplayName, StringComparison.Ordinal))
+            {
+                newDisplayName = fixedNameSource;
+            }
+            else if (TryReplaceNumberInText(oldDisplayName, nameMax, dimMax, out string fixedDisplay))
+            {
+                newDisplayName = fixedDisplay;
+            }
+            else
+            {
+                newDisplayName = fixedNameSource;
+            }
+
+            return !string.Equals(newDisplayName, oldDisplayName, StringComparison.Ordinal);
+        }
+
+        /// <summary>改名 + SaveReferenced 落盘 + SaveBMP；可选回写 SW BOM 表零件名单元格。</summary>
+        private static void ApplyNameDimMaxMismatchFix(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            TableAnnotation? swTableAnnotation,
+            BomColumnIndices bomCols,
+            int bomRow,
+            ModelDoc2 partDoc,
+            Component2 targetComponent,
+            Dictionary<string, Component2> componentMap,
+            HashSet<string> renamedPartPaths,
+            List<string> fixedNotes,
+            string assemblyFullPath,
+            ref string partPath,
+            ref string partname,
+            ref string canonicalPartName,
+            ref List<string> quantityAccumulationKeys,
+            string oldDisplayName,
+            string newDisplayName,
+            double nameMax,
+            double dimMax,
+            string logPrefix)
+        {
+            bool renamedOk = false;
+            bool savedOk = false;
+            bool thumbOk = false;
+            if (!string.IsNullOrWhiteSpace(partPath) && renamedPartPaths.Add(partPath))
+            {
+                renamedOk = EquationModifier.TrySyncPartComponentNameNumber(
+                    swApp,
+                    partDoc,
+                    nameMax,
+                    dimMax);
+                if (renamedOk)
+                {
+                    string refreshedPath = partDoc.GetPathName() ?? partPath;
+                    if (!string.IsNullOrWhiteSpace(refreshedPath)
+                        && !string.Equals(refreshedPath, partPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        renamedPartPaths.Add(refreshedPath);
+                        partPath = refreshedPath;
+                    }
+
+                    RegisterComponentForBomMap(componentMap, targetComponent);
+                    TrySaveAndRegenerateThumbnailAfterTubeRename(
+                        swApp,
+                        swModel,
+                        partDoc,
+                        targetComponent,
+                        assemblyFullPath,
+                        newDisplayName,
+                        ref partPath,
+                        out savedOk,
+                        out thumbOk);
+                    if (!string.IsNullOrWhiteSpace(partPath))
+                    {
+                        renamedPartPaths.Add(partPath);
+                    }
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(partPath) && renamedPartPaths.Contains(partPath))
+            {
+                renamedOk = true;
+                savedOk = true;
+                thumbOk = true;
+            }
+
+            if (swTableAnnotation != null && bomCols.PartName >= 0 && bomRow >= 0)
+            {
+                swTableAnnotation.set_Text(bomRow, bomCols.PartName, newDisplayName);
+            }
+
+            partname = newDisplayName;
+            canonicalPartName = newDisplayName;
+            quantityAccumulationKeys = new List<string> { partname };
+
+            string renameStatus = renamedOk
+                ? $"，已改名{(savedOk ? "/已保存" : "/保存失败")}{(thumbOk ? "/已SaveBMP缩略图" : "/缩略图失败")}"
+                : "，BOM表已改/改名未成功";
+            string fixNote =
+                $"{oldDisplayName} → {newDisplayName}（名称最大数 {FormatDimension(nameMax)} → 规格 {FormatDimension(dimMax)}{renameStatus}）";
+            if (!fixedNotes.Contains(fixNote))
+            {
+                fixedNotes.Add(fixNote);
+            }
+
+            Console.WriteLine($"[{logPrefix}] 已校正名称: {fixNote}");
+        }
+
+        /// <summary>
+        /// 喷漆单位零件 BOM：收集名称/规格最大数超差项，弹窗勾选后改名落盘，并返回更新零件名后的行列表。
+        /// </summary>
+        private static List<PaintUnitPartBomRow> ApplyPaintUnitPartBomNameDimMaxMismatchFixes(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            string assemblyFullPath,
+            List<PaintUnitPartBomRow> partRows,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            List<string> fixedNotes)
+        {
+            if (partRows == null || partRows.Count == 0 || swApp == null || swModel == null)
+            {
+                return partRows ?? new List<PaintUnitPartBomRow>();
+            }
+
+            Dictionary<string, Component2> componentMap = BuildComponentMapForBomMatch((AssemblyDoc)swModel);
+            var candidates = new List<NameDimMaxMismatchCandidate>();
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            CollectPaintUnitNameDimMismatchCandidates(partRows, componentMap, candidates, seenPaths);
+
+            if (candidates.Count == 0)
+            {
+                Console.WriteLine("[零件BOM] 名称/规格最大数校验：无超差项（需两侧最大数均 >400 且相差 >±7）。");
+                return partRows;
+            }
+
+            Console.WriteLine($"[零件BOM] 名称/规格最大数超差候选 {candidates.Count} 项，等待勾选…");
+            List<NameDimMaxMismatchCandidate> selected = PromptSelectNameDimMaxMismatchFixes(candidates);
+            if (selected.Count == 0)
+            {
+                return partRows;
+            }
+
+            var renamedPartPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var renameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (NameDimMaxMismatchCandidate cand in selected)
+            {
+                if (cand?.PartDoc == null || cand.Component == null)
+                {
+                    continue;
+                }
+
+                string fixPartPath = cand.PartPath ?? string.Empty;
+                string fixPartName = cand.OldDisplayName;
+                string fixCanonical = cand.OldDisplayName;
+                List<string> fixQtyKeys = new List<string> { cand.OldDisplayName };
+                ApplyNameDimMaxMismatchFix(
+                    swApp,
+                    swModel,
+                    swTableAnnotation: null,
+                    bomCols: default,
+                    bomRow: -1,
+                    cand.PartDoc,
+                    cand.Component,
+                    componentMap,
+                    renamedPartPaths,
+                    fixedNotes,
+                    assemblyFullPath,
+                    ref fixPartPath,
+                    ref fixPartName,
+                    ref fixCanonical,
+                    ref fixQtyKeys,
+                    cand.OldDisplayName,
+                    cand.NewDisplayName,
+                    cand.NameMax,
+                    cand.DimMax,
+                    logPrefix: "零件BOM");
+
+                renameMap[cand.OldDisplayName] = cand.NewDisplayName;
+
+                string oldKey = MakeBomPartExportRowKey(cand.PartPath, cand.OldDisplayName);
+                string newKey = MakeBomPartExportRowKey(fixPartPath, cand.NewDisplayName);
+                if (!string.IsNullOrEmpty(oldKey)
+                    && bomPartsForExport.TryGetValue(oldKey, out BomPartExportInfo? exportInfo)
+                    && exportInfo != null)
+                {
+                    bomPartsForExport.Remove(oldKey);
+                    exportInfo.PartName = cand.NewDisplayName;
+                    exportInfo.PartPath = fixPartPath;
+                    if (!string.IsNullOrEmpty(newKey))
+                    {
+                        bomPartsForExport[newKey] = exportInfo;
+                    }
+                }
+                else
+                {
+                    // 按旧名兜底更新导出清单
+                    foreach (KeyValuePair<string, BomPartExportInfo> kv in bomPartsForExport.ToList())
+                    {
+                        if (kv.Value != null
+                            && string.Equals(kv.Value.PartName, cand.OldDisplayName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            bomPartsForExport.Remove(kv.Key);
+                            kv.Value.PartName = cand.NewDisplayName;
+                            if (!string.IsNullOrWhiteSpace(fixPartPath))
+                            {
+                                kv.Value.PartPath = fixPartPath;
+                            }
+
+                            string nk = MakeBomPartExportRowKey(kv.Value.PartPath, kv.Value.PartName);
+                            if (!string.IsNullOrEmpty(nk))
+                            {
+                                bomPartsForExport[nk] = kv.Value;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (renameMap.Count == 0)
+            {
+                return partRows;
+            }
+
+            return RemapPaintUnitPartBomRowNames(partRows, renameMap);
+        }
+
+        private static void CollectPaintUnitNameDimMismatchCandidates(
+            IReadOnlyList<PaintUnitPartBomRow> rows,
+            Dictionary<string, Component2> componentMap,
+            List<NameDimMaxMismatchCandidate> candidates,
+            HashSet<string> seenPaths)
+        {
+            if (rows == null || rows.Count == 0)
+            {
+                return;
+            }
+
+            foreach (PaintUnitPartBomRow row in rows)
+            {
+                string name = row.PartName?.Trim() ?? string.Empty;
+                string spec = !string.IsNullOrWhiteSpace(row.SpecDimension)
+                    ? row.SpecDimension
+                    : (row.Dimension ?? string.Empty);
+
+                if (!string.IsNullOrWhiteSpace(name)
+                    && TryGetNameDimensionMaxMismatch(name, name, spec, out double nameMax, out double dimMax, out string nameSource)
+                    && TryBuildNameDimMaxFixedDisplayName(
+                        name,
+                        name,
+                        nameSource,
+                        nameMax,
+                        dimMax,
+                        out string oldDisplayName,
+                        out string newDisplayName)
+                    && TryFindComponentForBomPartName(name, componentMap, out Component2? comp)
+                    && comp != null)
+                {
+                    TryResolveLightweightComponentForBomFilter(comp);
+                    ModelDoc2? partDoc = comp.GetModelDoc2() as ModelDoc2;
+                    if (partDoc != null && partDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
+                    {
+                        string partPath = partDoc.GetPathName()?.Trim()
+                            ?? comp.GetPathName()?.Trim()
+                            ?? string.Empty;
+                        string dedupeKey = !string.IsNullOrEmpty(partPath) ? partPath : oldDisplayName;
+                        if (seenPaths.Add(dedupeKey))
+                        {
+                            candidates.Add(new NameDimMaxMismatchCandidate
+                            {
+                                BomRow = -1,
+                                PartPath = partPath,
+                                OldDisplayName = oldDisplayName,
+                                NewDisplayName = newDisplayName,
+                                NameMax = nameMax,
+                                DimMax = dimMax,
+                                DimensionDisplay = spec,
+                                PartDoc = partDoc,
+                                Component = comp,
+                            });
+                        }
+                    }
+                }
+
+                if (row.Children != null && row.Children.Count > 0)
+                {
+                    CollectPaintUnitNameDimMismatchCandidates(row.Children, componentMap, candidates, seenPaths);
+                }
+            }
+        }
+
+        private static List<PaintUnitPartBomRow> RemapPaintUnitPartBomRowNames(
+            IReadOnlyList<PaintUnitPartBomRow> rows,
+            Dictionary<string, string> renameMap)
+        {
+            var result = new List<PaintUnitPartBomRow>(rows.Count);
+            foreach (PaintUnitPartBomRow row in rows)
+            {
+                string name = row.PartName ?? string.Empty;
+                if (!renameMap.TryGetValue(name, out string? newName) || string.IsNullOrWhiteSpace(newName))
+                {
+                    newName = name;
+                }
+
+                IReadOnlyList<PaintUnitPartBomRow> children = row.Children != null && row.Children.Count > 0
+                    ? RemapPaintUnitPartBomRowNames(row.Children, renameMap)
+                    : Array.Empty<PaintUnitPartBomRow>();
+
+                result.Add(new PaintUnitPartBomRow(
+                    newName,
+                    row.Quantity,
+                    row.Dimension,
+                    row.SpecDimension,
+                    row.PaintStatus,
+                    row.CategoryGroup,
+                    row.PaintColor,
+                    row.WholeMachineGroup,
+                    row.PartPath,
+                    children,
+                    row.PartWholeMachineBomPath));
+            }
+
+            return result;
+        }
+
+        /// <summary>零件 BOM：勾选要按规格尺寸校正名称的项；取消/全不选则返回空列表。</summary>
+        private static List<NameDimMaxMismatchCandidate> PromptSelectNameDimMaxMismatchFixes(
+            IReadOnlyList<NameDimMaxMismatchCandidate> candidates)
+        {
+            var selected = new List<NameDimMaxMismatchCandidate>();
+            if (candidates == null || candidates.Count == 0)
+            {
+                return selected;
+            }
+
+            try
+            {
+                using (var form = new Form())
+                {
+                    form.Text = "零件BOM：名称/规格最大数超差";
+                    form.Width = 720;
+                    form.Height = 520;
+                    form.StartPosition = FormStartPosition.CenterScreen;
+                    form.MinimizeBox = false;
+                    form.MaximizeBox = true;
+                    form.ShowInTaskbar = false;
+                    form.Padding = new Padding(10);
+                    form.TopMost = true;
+
+                    var tip = new Label
+                    {
+                        Dock = DockStyle.Top,
+                        Height = 48,
+                        Text =
+                            $"以下零件名称最大数与规格尺寸最大数均 >{NameDimMaxDiffMinNumberMm:0} 且相差超过 ±{TubeNameDimMaxDiffToleranceMm:0} mm。\n请勾选要按规格尺寸改名（并保存/生成缩略图）的项；不改可点「跳过」。",
+                    };
+
+                    var listBox = new CheckedListBox
+                    {
+                        Dock = DockStyle.Fill,
+                        CheckOnClick = true,
+                        IntegralHeight = false,
+                    };
+                    foreach (NameDimMaxMismatchCandidate c in candidates)
+                    {
+                        listBox.Items.Add(c, true);
+                    }
+
+                    var buttonPanel = new FlowLayoutPanel
+                    {
+                        Dock = DockStyle.Bottom,
+                        Height = 44,
+                        FlowDirection = FlowDirection.LeftToRight,
+                        WrapContents = false,
+                        Padding = new Padding(0, 8, 0, 0),
+                    };
+                    var allButton = new Button { Text = "全选", Width = 72, AutoSize = false };
+                    var noneButton = new Button { Text = "全不选", Width = 72, AutoSize = false };
+                    var okButton = new Button { Text = "改所选", Width = 88, DialogResult = DialogResult.OK, AutoSize = false };
+                    var skipButton = new Button { Text = "跳过", Width = 72, DialogResult = DialogResult.Cancel, AutoSize = false };
+                    allButton.Click += (_, __) =>
+                    {
+                        for (int i = 0; i < listBox.Items.Count; i++)
+                        {
+                            listBox.SetItemChecked(i, true);
+                        }
+                    };
+                    noneButton.Click += (_, __) =>
+                    {
+                        for (int i = 0; i < listBox.Items.Count; i++)
+                        {
+                            listBox.SetItemChecked(i, false);
+                        }
+                    };
+                    buttonPanel.Controls.AddRange(new Control[] { allButton, noneButton, okButton, skipButton });
+
+                    form.Controls.Add(listBox);
+                    form.Controls.Add(buttonPanel);
+                    form.Controls.Add(tip);
+                    form.AcceptButton = okButton;
+                    form.CancelButton = skipButton;
+
+                    if (form.ShowDialog() != DialogResult.OK)
+                    {
+                        Console.WriteLine($"[零件BOM] 用户跳过名称/规格校验，共 {candidates.Count} 项未改。");
+                        return selected;
+                    }
+
+                    foreach (object item in listBox.CheckedItems)
+                    {
+                        if (item is NameDimMaxMismatchCandidate c)
+                        {
+                            selected.Add(c);
+                        }
+                    }
+
+                    Console.WriteLine($"[零件BOM] 用户选择修改 {selected.Count}/{candidates.Count} 项名称。");
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[零件BOM] 名称校验勾选窗失败: {ex.Message}");
+            }
+
+            return selected;
         }
 
         /// <summary>将文本中第一次出现的、数值等于 <paramref name="oldNumber"/> 的独立数字替换为新值。</summary>

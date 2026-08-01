@@ -266,15 +266,15 @@ public static class FixedBeamEquationApplier
             ["centerDistance"] = centerDistance,
         };
 
-        // 1) 优先按尺寸名写入（过去主路径）
-        if (TryResolveDimensionTargets(dims, out Dictionary<string, NamedDimension> dimTargets, out _))
+        // 1) 优先按尺寸名写入（同名/同关键字多个尺寸一并改）
+        if (TryResolveDimensionTargets(dims, out Dictionary<string, List<NamedDimension>> dimTargets, out _))
         {
             return ApplyByDimensions(partDoc, result, dimTargets, numericValues, calc.Value);
         }
 
-        // 2) 回退：全局变量方程式
+        // 2) 回退：全局变量方程式（同名变量多个一并改）
         if (equationEntries.Count > 0
-            && TryResolveEquationTargets(equationEntries, out Dictionary<string, EquationSnapshotEntry> eqTargets, out _))
+            && TryResolveEquationTargets(equationEntries, out Dictionary<string, List<EquationSnapshotEntry>> eqTargets, out _))
         {
             return ApplyByEquations(swApp, result, eqTargets, numericValues, calc.Value);
         }
@@ -299,7 +299,7 @@ public static class FixedBeamEquationApplier
     private static ApplyResult ApplyByDimensions(
         ModelDoc2 partDoc,
         ApplyResult result,
-        Dictionary<string, NamedDimension> targets,
+        Dictionary<string, List<NamedDimension>> targets,
         Dictionary<string, double> numericValues,
         FixedBeamMountHole.CalcResult calc)
     {
@@ -308,36 +308,40 @@ public static class FixedBeamEquationApplier
 
         foreach ((string role, string[] _) in Targets)
         {
-            NamedDimension dim = targets[role];
+            List<NamedDimension> dimsForRole = targets[role];
             double newValue = numericValues[role];
-            string oldText = dim.IsCount
-                ? ((int)Math.Round(dim.ValueMm)).ToString(CultureInfo.InvariantCulture)
-                : FormatMm(dim.ValueMm);
-            string newText = dim.IsCount
-                ? ((int)Math.Round(newValue)).ToString(CultureInfo.InvariantCulture)
-                : FormatMm(newValue);
 
-            result.Updates.Add(new EquationUpdateRow
+            foreach (NamedDimension dim in dimsForRole)
             {
-                Role = role,
-                VariableName = dim.FullName,
-                OldValue = oldText,
-                NewValue = newText,
-            });
+                string oldText = dim.IsCount
+                    ? ((int)Math.Round(dim.ValueMm)).ToString(CultureInfo.InvariantCulture)
+                    : FormatMm(dim.ValueMm);
+                string newText = dim.IsCount
+                    ? ((int)Math.Round(newValue)).ToString(CultureInfo.InvariantCulture)
+                    : FormatMm(newValue);
 
-            double valueForSw = dim.IsCount ? newValue : newValue / 1000.0;
-            int setCode = dim.Dim.SetSystemValue3(valueForSw, 0, null);
-            EquationUpdateRow updateRow = result.Updates[result.Updates.Count - 1];
-            if (setCode != 0)
-            {
-                failures.Add($"{dim.FullName} 写入失败(码 {setCode})");
-                continue;
+                result.Updates.Add(new EquationUpdateRow
+                {
+                    Role = role,
+                    VariableName = dim.FullName,
+                    OldValue = oldText,
+                    NewValue = newText,
+                });
+
+                double valueForSw = dim.IsCount ? newValue : newValue / 1000.0;
+                int setCode = dim.Dim.SetSystemValue3(valueForSw, 0, null);
+                EquationUpdateRow updateRow = result.Updates[result.Updates.Count - 1];
+                if (setCode != 0)
+                {
+                    failures.Add($"{dim.FullName} 写入失败(码 {setCode})");
+                    continue;
+                }
+
+                updateRow.Applied = true;
             }
-
-            updateRow.Applied = true;
         }
 
-        bool ok = failures.Count == 0 && result.Updates.All(u => u.Applied);
+        bool ok = failures.Count == 0 && result.Updates.Count > 0 && result.Updates.All(u => u.Applied);
         if (ok)
         {
             partDoc.EditRebuild3();
@@ -345,7 +349,7 @@ public static class FixedBeamEquationApplier
 
         result.Success = ok;
         result.Message = ok
-            ? $"已按尺寸名更新 {result.PartName}：{calc.ToothLabel} {calc.Formula}，孔数 {FixedBeamMountHole.ComputeHoleCount(calc.SegmentCount)}，离边 {FormatMm(calc.EdgeDistanceMm)} mm"
+            ? $"已按尺寸名更新 {result.PartName}：{calc.ToothLabel} {calc.Formula}，孔数 {FixedBeamMountHole.ComputeHoleCount(calc.SegmentCount)}，离边 {FormatMm(calc.EdgeDistanceMm)} mm（共 {result.Updates.Count} 个尺寸）"
             : "按尺寸名写入失败：" + string.Join("；", failures);
         return result;
     }
@@ -353,39 +357,36 @@ public static class FixedBeamEquationApplier
     private static ApplyResult ApplyByEquations(
         SldWorks swApp,
         ApplyResult result,
-        Dictionary<string, EquationSnapshotEntry> targets,
+        Dictionary<string, List<EquationSnapshotEntry>> targets,
         Dictionary<string, double> numericValues,
         FixedBeamMountHole.CalcResult calc)
     {
         result.ApplyMode = "equation";
-        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach ((string role, string[] _) in Targets)
-        {
-            values[role] = FormatEquationValue(numericValues[role], targets[role].ValueExpression);
-        }
-
         var snapshots = new List<EquationSnapshotEntry>();
         foreach ((string role, string[] _) in Targets)
         {
-            EquationSnapshotEntry entry = targets[role];
-            string oldValue = entry.ValueExpression ?? "";
-            string newValue = values[role];
-            result.Updates.Add(new EquationUpdateRow
+            List<EquationSnapshotEntry> entriesForRole = targets[role];
+            foreach (EquationSnapshotEntry entry in entriesForRole)
             {
-                Role = role,
-                VariableName = entry.VariableName ?? "",
-                OldValue = oldValue,
-                NewValue = newValue,
-            });
+                string oldValue = entry.ValueExpression ?? "";
+                string newValue = FormatEquationValue(numericValues[role], oldValue);
+                result.Updates.Add(new EquationUpdateRow
+                {
+                    Role = role,
+                    VariableName = entry.VariableName ?? "",
+                    OldValue = oldValue,
+                    NewValue = newValue,
+                });
 
-            snapshots.Add(new EquationSnapshotEntry
-            {
-                PartStorageKey = entry.PartStorageKey,
-                PartDisplayLabel = entry.PartDisplayLabel,
-                EquationIndex = entry.EquationIndex,
-                VariableName = entry.VariableName,
-                ValueExpression = newValue,
-            });
+                snapshots.Add(new EquationSnapshotEntry
+                {
+                    PartStorageKey = entry.PartStorageKey,
+                    PartDisplayLabel = entry.PartDisplayLabel,
+                    EquationIndex = entry.EquationIndex,
+                    VariableName = entry.VariableName,
+                    ValueExpression = newValue,
+                });
+            }
         }
 
         string applyMessage = EquationModifier.ApplyEquationSnapshots(swApp, snapshots);
@@ -489,22 +490,23 @@ public static class FixedBeamEquationApplier
 
     private static bool TryResolveDimensionTargets(
         IList<NamedDimension> dims,
-        out Dictionary<string, NamedDimension> targets,
+        out Dictionary<string, List<NamedDimension>> targets,
         out string? error)
     {
-        targets = new Dictionary<string, NamedDimension>(StringComparer.OrdinalIgnoreCase);
+        targets = new Dictionary<string, List<NamedDimension>>(StringComparer.OrdinalIgnoreCase);
         error = null;
         var missing = new List<string>();
 
         foreach ((string role, string[] keywords) in Targets)
         {
-            if (!TryFindDimension(dims, keywords, out NamedDimension? hit) || hit == null)
+            List<NamedDimension> hits = FindAllDimensions(dims, keywords);
+            if (hits.Count == 0)
             {
                 missing.Add(string.Join("/", keywords));
                 continue;
             }
 
-            targets[role] = hit;
+            targets[role] = hits;
         }
 
         if (missing.Count > 0)
@@ -516,59 +518,68 @@ public static class FixedBeamEquationApplier
         return true;
     }
 
+    /// <summary>
+    /// 查找匹配关键字的全部尺寸：优先同名精确匹配（多个「孔数」一并返回），否则返回名称包含关键字的全部命中。
+    /// </summary>
+    private static List<NamedDimension> FindAllDimensions(
+        IList<NamedDimension> dims,
+        string[] keywords)
+    {
+        foreach (string keyword in keywords)
+        {
+            var exact = dims
+                .Where(d => string.Equals(d.Name?.Trim(), keyword, StringComparison.OrdinalIgnoreCase))
+                .GroupBy(d => d.FullName, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .ToList();
+            if (exact.Count > 0)
+            {
+                return exact;
+            }
+
+            var contains = dims
+                .Where(d => (d.Name ?? "").IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
+                .GroupBy(d => d.FullName, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .ToList();
+            if (contains.Count > 0)
+            {
+                return contains;
+            }
+        }
+
+        return new List<NamedDimension>();
+    }
+
     private static bool TryFindDimension(
         IList<NamedDimension> dims,
         string[] keywords,
         out NamedDimension? found)
     {
-        found = null;
-        foreach (string keyword in keywords)
-        {
-            var hits = dims
-                .Where(d => (d.Name ?? "").IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
-                .ToList();
-            if (hits.Count == 1)
-            {
-                found = hits[0];
-                return true;
-            }
-
-            if (hits.Count > 1)
-            {
-                var exact = hits.FirstOrDefault(d =>
-                    string.Equals(d.Name?.Trim(), keyword, StringComparison.OrdinalIgnoreCase));
-                if (exact != null)
-                {
-                    found = exact;
-                    return true;
-                }
-
-                found = hits.OrderBy(h => (h.Name ?? "").Length).First();
-                return true;
-            }
-        }
-
-        return false;
+        List<NamedDimension> hits = FindAllDimensions(dims, keywords);
+        found = hits.Count > 0 ? hits[0] : null;
+        return found != null;
     }
 
     private static bool TryResolveEquationTargets(
         IList<EquationSnapshotEntry> entries,
-        out Dictionary<string, EquationSnapshotEntry> targets,
+        out Dictionary<string, List<EquationSnapshotEntry>> targets,
         out string? error)
     {
-        targets = new Dictionary<string, EquationSnapshotEntry>(StringComparer.OrdinalIgnoreCase);
+        targets = new Dictionary<string, List<EquationSnapshotEntry>>(StringComparer.OrdinalIgnoreCase);
         error = null;
         var missing = new List<string>();
 
         foreach ((string role, string[] keywords) in Targets)
         {
-            if (!TryFindEquation(entries, keywords, out EquationSnapshotEntry? hit))
+            List<EquationSnapshotEntry> hits = FindAllEquations(entries, keywords);
+            if (hits.Count == 0)
             {
                 missing.Add(string.Join("/", keywords));
                 continue;
             }
 
-            targets[role] = hit!;
+            targets[role] = hits;
         }
 
         if (missing.Count > 0)
@@ -582,39 +593,47 @@ public static class FixedBeamEquationApplier
         return true;
     }
 
+    /// <summary>
+    /// 查找匹配关键字的全部方程式变量：优先精确同名，否则名称包含关键字的全部命中。
+    /// </summary>
+    private static List<EquationSnapshotEntry> FindAllEquations(
+        IList<EquationSnapshotEntry> entries,
+        string[] keywords)
+    {
+        foreach (string keyword in keywords)
+        {
+            var exact = entries
+                .Where(e => string.Equals(e.VariableName?.Trim(), keyword, StringComparison.OrdinalIgnoreCase))
+                .GroupBy(e => e.EquationIndex)
+                .Select(g => g.First())
+                .ToList();
+            if (exact.Count > 0)
+            {
+                return exact;
+            }
+
+            var contains = entries
+                .Where(e => (e.VariableName ?? "").IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
+                .GroupBy(e => e.EquationIndex)
+                .Select(g => g.First())
+                .ToList();
+            if (contains.Count > 0)
+            {
+                return contains;
+            }
+        }
+
+        return new List<EquationSnapshotEntry>();
+    }
+
     private static bool TryFindEquation(
         IList<EquationSnapshotEntry> entries,
         string[] keywords,
         out EquationSnapshotEntry? found)
     {
-        found = null;
-        foreach (string keyword in keywords)
-        {
-            var hits = entries
-                .Where(e => (e.VariableName ?? "").IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
-                .ToList();
-            if (hits.Count == 1)
-            {
-                found = hits[0];
-                return true;
-            }
-
-            if (hits.Count > 1)
-            {
-                var exact = hits.FirstOrDefault(e =>
-                    string.Equals(e.VariableName?.Trim(), keyword, StringComparison.OrdinalIgnoreCase));
-                if (exact != null)
-                {
-                    found = exact;
-                    return true;
-                }
-
-                found = hits.OrderBy(h => (h.VariableName ?? "").Length).First();
-                return true;
-            }
-        }
-
-        return false;
+        List<EquationSnapshotEntry> hits = FindAllEquations(entries, keywords);
+        found = hits.Count > 0 ? hits[0] : null;
+        return found != null;
     }
 
     private static bool TryReadNumericEquation(EquationSnapshotEntry entry, out double value)

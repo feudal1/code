@@ -120,23 +120,16 @@ namespace tools
                 return null;
             }
 
-            string targetCategory = ResolveTargetFunctionalType(ent);
-            if (string.IsNullOrWhiteSpace(targetCategory))
-            {
-                detail = "零件未注册或未绑定功能构件";
-                return null;
-            }
-
-            List<Component2> candidates = FilterByRegisteredFunctionalType(components, targetCategory);
+            List<Component2> candidates = FilterCandidateComponents(components, ent, out string filterDetail);
             if (candidates.Count == 0)
             {
-                detail = $"装配体中未找到已注册的功能构件「{targetCategory}」";
+                detail = filterDetail;
                 return null;
             }
 
             if (candidates.Count == 1)
             {
-                detail = $"功能构件={targetCategory}";
+                detail = filterDetail;
                 return candidates[0];
             }
 
@@ -145,13 +138,149 @@ namespace tools
                 Component2? byBbox = PickByBbox(candidates, ent.BboxLengthMm, ent.BboxWidthMm, ent.BboxHeightMm);
                 if (byBbox != null)
                 {
-                    detail = $"功能构件={targetCategory} · 包围盒匹配";
+                    detail = $"{filterDetail} · 包围盒匹配";
                     return byBbox;
                 }
             }
 
-            detail = $"功能构件「{targetCategory}」在装配体中有 {candidates.Count} 个已注册实例，将用点云消歧";
+            detail = $"{filterDetail}，有 {candidates.Count} 个候选，将用点云/拓扑消歧";
             return null;
+        }
+
+        /// <summary>
+        /// 重建时零件候选：优先拓扑库功能构件；否则用名称去英文/数字后的中文核心匹配。
+        /// </summary>
+        public static List<Component2> FilterCandidateComponents(
+            IEnumerable<Component2> components,
+            MateEntityGeometryRecord ent,
+            out string detail)
+        {
+            detail = "";
+            if (ent == null || components == null)
+            {
+                detail = "实体记录为空";
+                return new List<Component2>();
+            }
+
+            string targetCategory = ResolveTargetFunctionalType(ent);
+            if (!string.IsNullOrWhiteSpace(targetCategory))
+            {
+                List<Component2> byFunc = FilterByRegisteredFunctionalType(components, targetCategory);
+                if (byFunc.Count > 0)
+                {
+                    detail = $"功能构件={targetCategory}";
+                    return byFunc;
+                }
+            }
+
+            return FilterByNormalizedComponentName(components, ent, out detail);
+        }
+
+        /// <summary>名称去掉 ASCII 字母、数字与标点后，按中文核心匹配装配体零件。</summary>
+        public static List<Component2> FilterByNormalizedComponentName(
+            IEnumerable<Component2> components,
+            MateEntityGeometryRecord ent,
+            out string detail)
+        {
+            detail = "";
+            var result = new List<Component2>();
+            if (ent == null || components == null)
+            {
+                detail = "实体记录为空";
+                return result;
+            }
+
+            string sourceCore = NormalizePartNameCore(ent.ComponentName);
+            if (string.IsNullOrEmpty(sourceCore))
+            {
+                string path = ent.ComponentPath?.Trim() ?? "";
+                if (!string.IsNullOrEmpty(path))
+                {
+                    sourceCore = NormalizePartNameCore(Path.GetFileNameWithoutExtension(path));
+                }
+            }
+
+            if (string.IsNullOrEmpty(sourceCore))
+            {
+                detail = "无可用零件名用于名称匹配（且未绑定功能构件）";
+                return result;
+            }
+
+            const double threshold = 0.75;
+            var scored = new List<(Component2 Comp, double Score)>();
+            var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (Component2 comp in components)
+            {
+                if (comp == null)
+                {
+                    continue;
+                }
+
+                string compPath = SafeComponentPath(comp);
+                string key = !string.IsNullOrEmpty(compPath)
+                    ? compPath
+                    : comp.Name2?.Trim() ?? "";
+                if (string.IsNullOrEmpty(key) || !seenKeys.Add(key))
+                {
+                    continue;
+                }
+
+                string nameCore = NormalizePartNameCore(comp.Name2);
+                string pathCore = string.IsNullOrEmpty(compPath)
+                    ? ""
+                    : NormalizePartNameCore(Path.GetFileNameWithoutExtension(compPath));
+                double score = Math.Max(
+                    PaintedPartVectorDatabase.LiteralNameSimilarity(sourceCore, nameCore),
+                    PaintedPartVectorDatabase.LiteralNameSimilarity(sourceCore, pathCore));
+                if (score >= threshold)
+                {
+                    scored.Add((comp, score));
+                }
+            }
+
+            if (scored.Count == 0)
+            {
+                detail = $"名称核心「{sourceCore}」未匹配到装配体零件";
+                return result;
+            }
+
+            double best = scored.Max(s => s.Score);
+            foreach ((Component2 Comp, double Score) row in scored
+                .Where(s => s.Score >= best - 1e-9)
+                .OrderByDescending(s => s.Score))
+            {
+                result.Add(row.Comp);
+            }
+
+            detail = Math.Abs(best - 1.0) < 1e-9
+                ? $"名称核心={sourceCore}"
+                : $"名称核心={sourceCore}（相似度 {best:F2}）";
+            return result;
+        }
+
+        /// <summary>去掉英文、数字、标点，保留中文核心（如「597.5装配中间方管-1」→「装配中间方管」）。</summary>
+        public static string NormalizePartNameCore(string? rawName)
+        {
+            string leaf = rawName?.Trim() ?? "";
+            if (leaf.Length == 0)
+            {
+                return "";
+            }
+
+            int slash = leaf.LastIndexOf('/');
+            if (slash >= 0 && slash + 1 < leaf.Length)
+            {
+                leaf = leaf.Substring(slash + 1).Trim();
+            }
+
+            int lt = leaf.IndexOf('<');
+            if (lt > 0)
+            {
+                leaf = leaf.Substring(0, lt).Trim();
+            }
+
+            return PaintedPartVectorStore.NormalizeEmbeddingText(leaf);
         }
 
         public static List<Component2> FilterByRegisteredFunctionalType(

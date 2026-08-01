@@ -112,13 +112,10 @@ namespace tools
                 bool isRelevant = mateMatched || !string.IsNullOrEmpty(functionalType);
                 Console.WriteLine($"[PointCloudCoord] component={compName}, path={compPath}, mateMatched={mateMatched}, topologyRegistered={topologyRegistered}, functionalType={functionalType}, isRelevant={isRelevant}");
 
-                // 仅相关零件需要解析轻化并取几何；不相关零件直接用 GetBox（不需解析）
-                if (isRelevant)
-                {
-                    TryResolveLightweightComponent(comp);
-                }
+                // 相关零件需解析轻化做面采样；不相关零件也尽量解析以便取零件本地包围盒
+                TryResolveLightweightComponent(comp);
 
-                // 相关零件：全量面采样；不相关零件：仅包围盒角点（快速，无需 ModelDoc）
+                // 相关零件：全量面采样；不相关零件：零件本地包围盒 8 角点变换到装配系
                 AssemblyComponentPointCloud cloud;
                 if (isRelevant)
                 {
@@ -434,36 +431,18 @@ namespace tools
 
             cloud.Points = points;
 
-            // 零件坐标系包围盒：直接从 Component2.GetBox 取得（零件坐标系，米→毫米两位小数）
-            try
-            {
-                object boxObj = comp.GetBox(false, false);
-                if (boxObj is double[] box && box.Length >= 6)
-                {
-                    cloud.PartBBoxMin = new[] { Math.Round(box[0] * 1000, 2), Math.Round(box[1] * 1000, 2), Math.Round(box[2] * 1000, 2) };
-                    cloud.PartBBoxMax = new[] { Math.Round(box[3] * 1000, 2), Math.Round(box[4] * 1000, 2), Math.Round(box[5] * 1000, 2) };
-                    // 不打印 BBox raw 日志
-                }
-            }
-            catch { }
+            // 零件坐标系包围盒：PartDoc 实体并集 / GetPartBox（零件本地系，米→毫米）
+            TryFillPartLocalBBox(cloud, partDoc, comp);
 
-            // 装配体坐标系包围盒：从已转换的点云中取最小/最大
-            if (points.Count > 0)
-            {
-                cloud.AssemblyBBoxMin = new double[3];
-                cloud.AssemblyBBoxMax = new double[3];
-                for (int i = 0; i < 3; i++)
-                {
-                    cloud.AssemblyBBoxMin[i] = Math.Round(points.Min(p => p[i]), 2);
-                    cloud.AssemblyBBoxMax[i] = Math.Round(points.Max(p => p[i]), 2);
-                }
-            }
+            // 装配体坐标系包围盒：已变换到装配系的点云 AABB
+            ApplyAssemblyBBoxFromAsmPointsMm(cloud, points);
 
             return cloud;
         }
 
         /// <summary>
-        /// 仅采样零件第一个实体包围盒的 8 个角点（快速，用于不相关零件灰色显示）。
+        /// 不相关零件：零件本地包围盒 8 角点 × Transform2 → 装配系灰点；PartBBox 用零件本地系。
+        /// 无法取得 PartDoc 时回退 Component2.GetBox（已是父装配 AABB，不再二次变换；不填 PartBBox）。
         /// </summary>
         private static AssemblyComponentPointCloud SampleComponentBoundingBox(Component2 comp, MathUtility? mathUtil)
         {
@@ -474,49 +453,34 @@ namespace tools
             };
             try
             {
-                // 使用 Component2.GetBox 获取零件坐标系下的包围盒（返回 double[6]: Xmin,Ymin,Zmin,Xmax,Ymax,Zmax，单位米）
-                object boxObj = comp.GetBox(false, false);
-                if (boxObj is double[] box && box.Length >= 6)
+                ModelDoc2? modelDoc = SafeGetModelDoc(comp);
+                if (modelDoc != null
+                    && modelDoc.GetType() == (int)swDocumentTypes_e.swDocPART
+                    && TryGetPartLocalBoxMeters(modelDoc, comp, out double[] partBox))
                 {
-                    // 零件坐标系包围盒（毫米两位小数）
-                    cloud.PartBBoxMin = new[] { Math.Round(box[0] * 1000, 2), Math.Round(box[1] * 1000, 2), Math.Round(box[2] * 1000, 2) };
-                    cloud.PartBBoxMax = new[] { Math.Round(box[3] * 1000, 2), Math.Round(box[4] * 1000, 2), Math.Round(box[5] * 1000, 2) };
-                    // 不打印 BBox raw 日志
+                    ApplyPartLocalBBoxMm(cloud, partBox);
+                    List<double[]> asmPoints = TransformBoxCornersToAssemblyMm(partBox, comp, mathUtil);
+                    cloud.Points = asmPoints;
+                    ApplyAssemblyBBoxFromAsmPointsMm(cloud, asmPoints);
+                    return cloud;
+                }
 
-                    // 生成 8 个角点，通过 Transform2 转换到装配体坐标系
-                    double[][] corners = new[]
+                // 回退：GetBox 已是父装配轴对齐框（米），角点直接当装配系点，勿再乘 Transform2
+                object boxObj = comp.GetBox(false, false);
+                if (boxObj is double[] asmBox && asmBox.Length >= 6)
+                {
+                    var asmPoints = new List<double[]>(8);
+                    foreach (double[] c in MakeBoxCornersMeters(asmBox))
                     {
-                        new[] { box[0], box[1], box[2] },
-                        new[] { box[3], box[1], box[2] },
-                        new[] { box[0], box[4], box[2] },
-                        new[] { box[3], box[4], box[2] },
-                        new[] { box[0], box[1], box[5] },
-                        new[] { box[3], box[1], box[5] },
-                        new[] { box[0], box[4], box[5] },
-                        new[] { box[3], box[4], box[5] },
-                    };
-
-                    var asmPoints = new List<double[]>();
-                    foreach (var c in corners)
-                    {
-                        var pt = TransformPartPointToAssembly(c[0], c[1], c[2], comp, mathUtil);
-                        if (pt != null)
+                        asmPoints.Add(new[]
                         {
-                            asmPoints.Add(pt);
-                        }
+                            Math.Round(c[0] * 1000, 2),
+                            Math.Round(c[1] * 1000, 2),
+                            Math.Round(c[2] * 1000, 2)
+                        });
                     }
                     cloud.Points = asmPoints;
-
-                    if (asmPoints.Count > 0)
-                    {
-                        cloud.AssemblyBBoxMin = new double[3];
-                        cloud.AssemblyBBoxMax = new double[3];
-                        for (int i = 0; i < 3; i++)
-                        {
-                            cloud.AssemblyBBoxMin[i] = Math.Round(asmPoints.Min(p => p[i]), 2);
-                            cloud.AssemblyBBoxMax[i] = Math.Round(asmPoints.Max(p => p[i]), 2);
-                        }
-                    }
+                    ApplyAssemblyBBoxFromAsmPointsMm(cloud, asmPoints);
                 }
             }
             catch (Exception ex)
@@ -524,6 +488,120 @@ namespace tools
                 Debug.WriteLine($"AssemblyPointCloudSampler.SampleComponentBoundingBox: {ex.Message}");
             }
             return cloud;
+        }
+
+        private static void TryFillPartLocalBBox(
+            AssemblyComponentPointCloud cloud,
+            ModelDoc2 partDoc,
+            Component2 comp)
+        {
+            if (!TryGetPartLocalBoxMeters(partDoc, comp, out double[] box))
+            {
+                return;
+            }
+
+            ApplyPartLocalBBoxMm(cloud, box);
+        }
+
+        private static bool TryGetPartLocalBoxMeters(ModelDoc2 modelDoc, Component2? comp, out double[] box6)
+        {
+            box6 = Array.Empty<double>();
+            if (modelDoc is not PartDoc partDoc)
+            {
+                return false;
+            }
+
+            TryActivateComponentConfiguration(modelDoc, comp);
+            return PartDimensionHelper.TryGetPartLocalBoxMeters(partDoc, out box6);
+        }
+
+        private static void TryActivateComponentConfiguration(ModelDoc2? doc, Component2? comp)
+        {
+            if (doc == null || comp == null)
+            {
+                return;
+            }
+
+            string cfg = comp.ReferencedConfiguration?.Trim() ?? "";
+            if (string.IsNullOrEmpty(cfg))
+            {
+                return;
+            }
+
+            try
+            {
+                doc.ShowConfiguration2(cfg);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"AssemblyPointCloudSampler.ShowConfiguration2: {ex.Message}");
+            }
+        }
+
+        private static void ApplyPartLocalBBoxMm(AssemblyComponentPointCloud cloud, double[] boxMeters)
+        {
+            cloud.PartBBoxMin = new[]
+            {
+                Math.Round(boxMeters[0] * 1000, 2),
+                Math.Round(boxMeters[1] * 1000, 2),
+                Math.Round(boxMeters[2] * 1000, 2)
+            };
+            cloud.PartBBoxMax = new[]
+            {
+                Math.Round(boxMeters[3] * 1000, 2),
+                Math.Round(boxMeters[4] * 1000, 2),
+                Math.Round(boxMeters[5] * 1000, 2)
+            };
+        }
+
+        private static void ApplyAssemblyBBoxFromAsmPointsMm(
+            AssemblyComponentPointCloud cloud,
+            List<double[]> asmPointsMm)
+        {
+            if (asmPointsMm == null || asmPointsMm.Count == 0)
+            {
+                return;
+            }
+
+            cloud.AssemblyBBoxMin = new double[3];
+            cloud.AssemblyBBoxMax = new double[3];
+            for (int i = 0; i < 3; i++)
+            {
+                cloud.AssemblyBBoxMin[i] = Math.Round(asmPointsMm.Min(p => p[i]), 2);
+                cloud.AssemblyBBoxMax[i] = Math.Round(asmPointsMm.Max(p => p[i]), 2);
+            }
+        }
+
+        private static double[][] MakeBoxCornersMeters(double[] box)
+        {
+            return new[]
+            {
+                new[] { box[0], box[1], box[2] },
+                new[] { box[3], box[1], box[2] },
+                new[] { box[0], box[4], box[2] },
+                new[] { box[3], box[4], box[2] },
+                new[] { box[0], box[1], box[5] },
+                new[] { box[3], box[1], box[5] },
+                new[] { box[0], box[4], box[5] },
+                new[] { box[3], box[4], box[5] },
+            };
+        }
+
+        private static List<double[]> TransformBoxCornersToAssemblyMm(
+            double[] partBoxMeters,
+            Component2 comp,
+            MathUtility? mathUtil)
+        {
+            var asmPoints = new List<double[]>(8);
+            foreach (double[] c in MakeBoxCornersMeters(partBoxMeters))
+            {
+                double[]? pt = TransformPartPointToAssembly(c[0], c[1], c[2], comp, mathUtil);
+                if (pt != null)
+                {
+                    asmPoints.Add(pt);
+                }
+            }
+            return asmPoints;
         }
 
         private static List<double[]> SampleFacePointCloud(

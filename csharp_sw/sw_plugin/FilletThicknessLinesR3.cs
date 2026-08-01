@@ -45,6 +45,9 @@ namespace SolidWorksAddinStudy
 
                 double thicknessM = thicknessMm / 1000.0;
                 const double radiusM = 0.003; // r3
+                // 焊接缝：两条板厚边端点距离 < 0.5mm（且非共点拐角）则两边都不倒圆角
+                const double weldEndpointTolMm = 0.5;
+                const double sameCornerTolMm = 0.01; // 共点/共拐角（浮点与 COM 顶点）
 
                 bool AllEdgesOfFaceAreLines(Face2 face)
                 {
@@ -62,6 +65,59 @@ namespace SolidWorksAddinStudy
                     return true;
                 }
 
+                string PointStr(double[] p) =>
+                    p?.Length >= 3 ? $"({p[0] * 1000:F3},{p[1] * 1000:F3},{p[2] * 1000:F3})" : "(?,?)";
+
+                bool TryGetEdgeEndpoints(Edge edge, out double[] p0, out double[] p1, out Vertex v0, out Vertex v1)
+                {
+                    p0 = null;
+                    p1 = null;
+                    v0 = edge.GetStartVertex() as Vertex;
+                    v1 = edge.GetEndVertex() as Vertex;
+                    if (v0 != null)
+                        p0 = v0.GetPoint() as double[];
+                    if (v1 != null)
+                        p1 = v1.GetPoint() as double[];
+                    if (p0 != null && p0.Length >= 3 && p1 != null && p1.Length >= 3)
+                        return true;
+
+                    // 顶点不可用时用曲线端点兜底
+                    ICurve curve = edge.GetCurve() as ICurve;
+                    if (curve == null)
+                        return false;
+                    double startParam = 0, endParam = 0;
+                    bool closed = false, periodic = false;
+                    if (!curve.GetEndParams(out startParam, out endParam, out closed, out periodic))
+                        return false;
+                    p0 = curve.Evaluate(startParam) as double[];
+                    p1 = curve.Evaluate(endParam) as double[];
+                    return p0 != null && p0.Length >= 3 && p1 != null && p1.Length >= 3;
+                }
+
+                double DistMm(double[] a, double[] b)
+                {
+                    double dx = a[0] - b[0];
+                    double dy = a[1] - b[1];
+                    double dz = a[2] - b[2];
+                    return Math.Sqrt(dx * dx + dy * dy + dz * dz) * 1000.0;
+                }
+
+                bool IsSameCorner(
+                    double[] a0, double[] a1, Vertex va0, Vertex va1,
+                    double[] b0, double[] b1, Vertex vb0, Vertex vb1)
+                {
+                    // 共拓扑顶点 = 正常拐角相连，不是焊接缝
+                    if (va0 != null && (ReferenceEquals(va0, vb0) || ReferenceEquals(va0, vb1)))
+                        return true;
+                    if (va1 != null && (ReferenceEquals(va1, vb0) || ReferenceEquals(va1, vb1)))
+                        return true;
+                    // COM RCW 可能不是同一引用：端点距离极小也视为共拐角
+                    double minDistMm = Math.Min(
+                        Math.Min(DistMm(a0, b0), DistMm(a0, b1)),
+                        Math.Min(DistMm(a1, b0), DistMm(a1, b1)));
+                    return minDistMm < sameCornerTolMm;
+                }
+
                 PluginRuntimeLog.WriteLine($"板厚线圆角r3：板厚={thicknessMm:F2}mm，开始扫描零件实体边");
 
                 var partDoc = (PartDoc)swModel;
@@ -73,6 +129,7 @@ namespace SolidWorksAddinStudy
                 }
 
                 var matchedEdges = new List<Edge>();
+                var matchedEndpoints = new List<(double[] P0, double[] P1, Vertex V0, Vertex V1)>();
                 foreach (object bodyObj in bodies)
                 {
                     if (!(bodyObj is Body2 body))
@@ -84,8 +141,6 @@ namespace SolidWorksAddinStudy
 
                     foreach (object edgeObj in edges)
                     {
-                        string PointStr(double[] p) => p?.Length >= 3 ? $"({p[0] * 1000:F3},{p[1] * 1000:F3},{p[2] * 1000:F3})" : "(?,?)";
-
                         if (!(edgeObj is Edge edge))
                         {
                             PluginRuntimeLog.WriteLine("板厚线圆角r3：对象不是 Edge，跳过");
@@ -188,12 +243,58 @@ namespace SolidWorksAddinStudy
                             continue;
                         }
 
+                        if (!TryGetEdgeEndpoints(edge, out double[] ep0, out double[] ep1, out Vertex ev0, out Vertex ev1))
+                        {
+                            PluginRuntimeLog.WriteLine($"板厚线圆角r3：无法取得端点坐标，跳过 {pointStr}");
+                            continue;
+                        }
+
                         PluginRuntimeLog.WriteLine($"板厚线圆角r3：匹配到板厚边，长度 {lenMm:F3}mm，坐标 {pointStr}");
                         matchedEdges.Add(edge);
+                        matchedEndpoints.Add((ep0, ep1, ev0, ev1));
                     }
                 }
 
                 PluginRuntimeLog.WriteLine($"板厚线圆角r3：找到 {matchedEdges.Count} 条长度≈{thicknessMm:F2}mm 的直线边");
+
+                // 焊接缝过滤：两条板厚边若端点距离 < 0.5mm 且非共点拐角，两边都不倒圆角
+                if (matchedEdges.Count >= 2)
+                {
+                    var skipWeld = new bool[matchedEdges.Count];
+                    for (int i = 0; i < matchedEdges.Count; i++)
+                    {
+                        for (int j = i + 1; j < matchedEdges.Count; j++)
+                        {
+                            var a = matchedEndpoints[i];
+                            var b = matchedEndpoints[j];
+                            if (IsSameCorner(a.P0, a.P1, a.V0, a.V1, b.P0, b.P1, b.V0, b.V1))
+                                continue;
+
+                            double minDistMm = Math.Min(
+                                Math.Min(DistMm(a.P0, b.P0), DistMm(a.P0, b.P1)),
+                                Math.Min(DistMm(a.P1, b.P0), DistMm(a.P1, b.P1)));
+                            if (minDistMm < weldEndpointTolMm)
+                            {
+                                skipWeld[i] = true;
+                                skipWeld[j] = true;
+                                PluginRuntimeLog.WriteLine(
+                                    $"板厚线圆角r3：焊接缝跳过（端点距 {minDistMm:F3}mm < {weldEndpointTolMm}mm）：" +
+                                    $"{PointStr(a.P0)}/{PointStr(a.P1)} 与 {PointStr(b.P0)}/{PointStr(b.P1)}");
+                            }
+                        }
+                    }
+
+                    var filteredEdges = new List<Edge>();
+                    for (int i = 0; i < matchedEdges.Count; i++)
+                    {
+                        if (!skipWeld[i])
+                            filteredEdges.Add(matchedEdges[i]);
+                    }
+                    int skipped = matchedEdges.Count - filteredEdges.Count;
+                    if (skipped > 0)
+                        PluginRuntimeLog.WriteLine($"板厚线圆角r3：因焊接缝跳过 {skipped} 条边，剩余 {filteredEdges.Count} 条倒圆角");
+                    matchedEdges = filteredEdges;
+                }
 
                 if (matchedEdges.Count == 0)
                 {

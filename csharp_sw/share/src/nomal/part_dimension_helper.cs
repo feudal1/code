@@ -83,6 +83,49 @@ namespace tools
         }
 
         /// <summary>
+        /// 零件<strong>自身坐标系</strong>轴对齐包围盒角点（米）：
+        /// [Xmin,Ymin,Zmin,Xmax,Ymax,Zmax]。优先实体并集，无实体时回退 <see cref="PartDoc.GetPartBox"/>(true)。
+        /// 勿用装配体中 <c>Component2.GetBox</c>（那是父装配 AABB）。
+        /// </summary>
+        public static bool TryGetPartLocalBoxMeters(PartDoc partDoc, out double[] box6)
+        {
+            box6 = Array.Empty<double>();
+            if (partDoc == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (TryGetSolidBodiesUnionBoxUserUnits(
+                        partDoc,
+                        out double xmin,
+                        out double ymin,
+                        out double zmin,
+                        out double xmax,
+                        out double ymax,
+                        out double zmax))
+                {
+                    box6 = new[] { xmin, ymin, zmin, xmax, ymax, zmax };
+                    return true;
+                }
+
+                object boxObj = partDoc.GetPartBox(true);
+                if (boxObj is double[] box && box.Length >= 6)
+                {
+                    box6 = new[] { box[0], box[1], box[2], box[3], box[4], box[5] };
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"TryGetPartLocalBoxMeters: {ex.Message}");
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// 获取零件的边界框尺寸（长、宽、高），单位毫米。
         /// 优先用<strong>实体并集</strong>（与 BOM 方管规格一致）；无实体时回退 <see cref="PartDoc.GetPartBox"/>。
         /// </summary>
@@ -98,26 +141,10 @@ namespace tools
                     return (0, 0, 0);
                 }
 
-                double[] boxArray;
-                if (TryGetSolidBodiesUnionBoxUserUnits(partDoc, out double uxmin, out double uymin, out double uzmin, out double uxmax, out double uymax, out double uzmax))
+                if (!TryGetPartLocalBoxMeters(partDoc, out double[] boxArray) || boxArray.Length < 6)
                 {
-                    boxArray = new[] { uxmin, uymin, uzmin, uxmax, uymax, uzmax };
-                }
-                else
-                {
-                    object boxObj = partDoc.GetPartBox(true);
-                    if (boxObj == null)
-                    {
-                        Console.WriteLine("警告：无法获取零件边界框");
-                        return (0, 0, 0);
-                    }
-
-                    boxArray = (double[])boxObj;
-                    if (boxArray == null || boxArray.Length < 6)
-                    {
-                        Console.WriteLine("警告：边界框数据格式不正确");
-                        return (0, 0, 0);
-                    }
+                    Console.WriteLine("警告：无法获取零件边界框");
+                    return (0, 0, 0);
                 }
 
                 // [Xmin, Ymin, Zmin, Xmax, Ymax, Zmax]，用户单位多为米 → mm

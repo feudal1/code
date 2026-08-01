@@ -851,7 +851,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1059, "标注配合", "从当前装配体采集配合方式模板（面→WL 拓扑，其它→点云）；零件须已在拓扑库注册并绑定功能构件", "register_mate_annotation", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1059, "标注配合", "选中装配体配合特征后采集：面→WL 拓扑位置，边/点→零件坐标系点云；可在其它装配体按拓扑/点云复用", "register_mate_annotation", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void RegisterMateAnnotationCommand()
     {
         try
@@ -902,7 +902,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1062, "重建配合", "按 AppData 配合模板：在当前装配体中按拓扑库已注册功能构件匹配零件，再用 WL/点云定位面并 AddMate", "restore_mate_annotations", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1062, "重建配合", "按配合模板在当前装配体重建：零件优先功能构件，其次名称去英文数字核心；面用 WL 拓扑，边/点用点云定位后 AddMate", "restore_mate_annotations", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void RestoreMateAnnotationsCommand()
     {
         try
@@ -940,7 +940,7 @@ using SolidWorksAddinStudy.Services;
                 swApp,
                 swModel,
                 snapshot,
-                mateNamesFilter: null,
+                mateNamesFilter: MateAnnotationTemplateScope.CurrentMateNamesFilter,
                 out string? restoreError);
 
             string text = MateAnnotationRestorer.FormatSummary(restoreSummary);

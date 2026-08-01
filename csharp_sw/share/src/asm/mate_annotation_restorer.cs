@@ -404,11 +404,11 @@ namespace tools
             Component2? comp = ResolveComponent(components, ent);
             if (comp == null)
             {
-                string category = MateAnnotationTopologyPart.ResolveTargetFunctionalType(ent);
-                List<Component2> registeredPool = MateAnnotationTopologyPart.FilterByRegisteredFunctionalType(
+                List<Component2> candidatePool = MateAnnotationTopologyPart.FilterCandidateComponents(
                     components,
-                    category);
-                if (registeredPool.Count > 0
+                    ent,
+                    out string filterDetail);
+                if (candidatePool.Count > 0
                     && (ent.Points?.Count ?? 0) > 0
                     && TryResolveByPointCloud(null, components, ent, mathUtil, out Component2? pcComp, out object? pcEnt, out double pcScore, out string disambigDetail))
                 {
@@ -418,15 +418,13 @@ namespace tools
                         PartEntity = pcEnt,
                         Method = "pointcloud",
                         Score = pcScore,
-                        Detail = $"功能构件={category} · 点云消歧 · {disambigDetail}"
+                        Detail = $"{filterDetail} · 点云消歧 · {disambigDetail}"
                     };
                 }
 
-                string detail = string.IsNullOrWhiteSpace(category)
-                    ? "零件未注册或未绑定功能构件"
-                    : registeredPool.Count > 0
-                        ? $"功能构件「{category}」有 {registeredPool.Count} 个候选，点云未能定位面"
-                        : $"装配体中未找到已注册的功能构件「{category}」";
+                string detail = candidatePool.Count > 0
+                    ? $"{filterDetail}，有 {candidatePool.Count} 个候选，点云未能定位几何"
+                    : filterDetail;
                 return new MateEntityResolveResult
                 {
                     Method = "failed",
@@ -700,15 +698,13 @@ namespace tools
                 "assembly",
                 StringComparison.OrdinalIgnoreCase);
 
-            string targetCategory = MateAnnotationTopologyPart.ResolveTargetFunctionalType(ent);
-            List<Component2> registeredPool = MateAnnotationTopologyPart.FilterByRegisteredFunctionalType(
+            List<Component2> registeredPool = MateAnnotationTopologyPart.FilterCandidateComponents(
                 components,
-                targetCategory);
+                ent,
+                out string filterDetail);
             if (registeredPool.Count == 0)
             {
-                detail = string.IsNullOrWhiteSpace(targetCategory)
-                    ? "零件未注册或未绑定功能构件"
-                    : $"装配体中未找到已注册的功能构件「{targetCategory}」";
+                detail = filterDetail;
                 return false;
             }
 
