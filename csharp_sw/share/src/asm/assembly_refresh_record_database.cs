@@ -32,19 +32,12 @@ namespace tools
 
         private readonly string _connectionString;
         private readonly ApiDbProxyClient? _remote;
-        private readonly bool _useRemote;
+        private bool _useRemote;
 
         public AssemblyRefreshRecordDatabase(string? dbPath = null)
         {
-            // 远程：跨机同步；本地：装配体 BOM 页读 E:\my_data\assembly_refresh_records.db。
-            // 写入双写（先本地后远程），避免只写远程导致列表缩略图读不到本机库。
-            _useRemote = true;
-            if (_useRemote)
-            {
-                _remote = new ApiDbProxyClient();
-                EnsureRemoteTable();
-            }
-
+            // 本地优先：装配体 BOM 页读 E:\my_data\assembly_refresh_records.db。
+            // 远程经 chat-proxy；不可用时不阻断本地写入。
             string path = dbPath ?? DefaultDbPath;
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -54,6 +47,23 @@ namespace tools
 
             _connectionString = $"Data Source={path};Version=3;";
             InitializeDatabase();
+
+            _useRemote = true;
+            ApiDbProxyClient? remote = null;
+            try
+            {
+                remote = new ApiDbProxyClient();
+                _remote = remote;
+                EnsureRemoteTable();
+            }
+            catch (Exception ex)
+            {
+                _useRemote = false;
+                _remote = null;
+                try { remote?.Dispose(); } catch { /* ignore */ }
+                Console.WriteLine($"[assembly_refresh] 远程初始化失败，仅写本地库: {ex.Message}");
+                Debug.WriteLine($"[assembly_refresh] 远程初始化失败: {ex}");
+            }
         }
 
         private void InitializeDatabase()

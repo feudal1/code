@@ -117,6 +117,8 @@ namespace tools
         public string PaintStatus { get; set; } = "";
         public string PaintColor { get; set; } = "";
         public string ProductionStatus { get; set; } = BomProductionStatus.DefaultStatus;
+        /// <summary>Excel 分页 / 整机段名（零件 BOM 反查整机用）</summary>
+        public string SectionName { get; set; } = "";
         public string PartPath { get; set; } = "";
         public int ChildCount { get; set; }
         public List<BomWorkflowItemChildRecord> Children { get; set; } = new();
@@ -193,8 +195,11 @@ namespace tools
 
         private static readonly string[] CategorySortOrder =
         {
-            "钣金", "方管", "机加", "外购", "喷漆", "装配体", "组合件", "其他", "",
+            "钣金", "方管", "机加", "外购", "喷漆", "焊接件", "装配体", "组合件", "其他", "",
         };
+
+        private const string PaintUnitPartBomExportType = "喷漆单位零件BOM";
+        private static readonly string[] OrderScopePathMarkers = { "订单", "散件", "打包机" };
 
         private const string RemoteExportsTable = "bom_workflow__bom_exports";
         private const string RemoteItemsTable = "bom_workflow__bom_export_items";
@@ -206,19 +211,12 @@ namespace tools
 
         private readonly string _connectionString;
         private readonly ApiDbProxyClient? _remote;
-        private readonly bool _useRemote;
+        private bool _useRemote;
 
         public BomWorkflowDatabase(string? dbPath = null)
         {
-            // 远程：跨机/公网同步；本地：TS「装配体 BOM」页与 Electron 读 E:\my_data\bom_workflow.db。
-            // 写入时双写（先本地后远程），避免只写远程导致装配体 BOM 页看不到明细/缩略图。
-            _useRemote = true;
-            if (_useRemote)
-            {
-                _remote = new ApiDbProxyClient();
-                EnsureRemoteTable();
-            }
-
+            // 本地优先：流程大厅 / Electron 读 E:\my_data\bom_workflow.db。
+            // 远程经 chat-proxy 同步；chat-proxy 不可用时绝不能阻断本地写入。
             string path = string.IsNullOrWhiteSpace(dbPath) ? ResolveDbPath() : dbPath.Trim();
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -228,6 +226,23 @@ namespace tools
 
             _connectionString = $"Data Source={path};Version=3;";
             InitializeDatabase();
+
+            _useRemote = true;
+            ApiDbProxyClient? remote = null;
+            try
+            {
+                remote = new ApiDbProxyClient();
+                _remote = remote;
+                EnsureRemoteTable();
+            }
+            catch (Exception ex)
+            {
+                _useRemote = false;
+                _remote = null;
+                try { remote?.Dispose(); } catch { /* ignore */ }
+                Console.WriteLine($"[bom_workflow] 远程初始化失败，仅写本地库: {ex.Message}");
+                Debug.WriteLine($"[bom_workflow] 远程初始化失败: {ex}");
+            }
         }
 
         private void InitializeDatabase()
@@ -289,6 +304,8 @@ namespace tools
             cmd.ExecuteNonQuery();
             EnsureBomExportsUniqueConstraint(connection);
             EnsureProductionStatusColumn(connection);
+            EnsureSectionNameColumn(connection);
+            EnsureWorkflowCompleteColumn(connection);
         }
 
         /// <summary>
@@ -429,13 +446,42 @@ namespace tools
         }
 
         private static bool ColumnExists(SQLiteConnection connection, string columnName)
+            => ColumnExistsOnTable(connection, "bom_export_items", columnName);
+
+        private static bool ColumnExistsOnTable(SQLiteConnection connection, string tableName, string columnName)
         {
             using var cmd = new SQLiteCommand(
-                "SELECT COUNT(*) FROM pragma_table_info('bom_export_items') WHERE name = @name",
+                $"SELECT COUNT(*) FROM pragma_table_info('{tableName}') WHERE name = @name",
                 connection);
             cmd.Parameters.AddWithValue("@name", columnName);
             object? value = cmd.ExecuteScalar();
             return value != null && value != DBNull.Value && Convert.ToInt32(value) > 0;
+        }
+
+        private static void EnsureSectionNameColumn(SQLiteConnection connection)
+        {
+            if (ColumnExistsOnTable(connection, "bom_export_items", "section_name"))
+            {
+                return;
+            }
+
+            using var alter = new SQLiteCommand(
+                "ALTER TABLE bom_export_items ADD COLUMN section_name TEXT NOT NULL DEFAULT ''",
+                connection);
+            alter.ExecuteNonQuery();
+        }
+
+        private static void EnsureWorkflowCompleteColumn(SQLiteConnection connection)
+        {
+            if (ColumnExistsOnTable(connection, "bom_exports", "workflow_complete"))
+            {
+                return;
+            }
+
+            using var alter = new SQLiteCommand(
+                "ALTER TABLE bom_exports ADD COLUMN workflow_complete INTEGER NOT NULL DEFAULT 0",
+                connection);
+            alter.ExecuteNonQuery();
         }
 
         private void EnsureRemoteTable()
@@ -577,6 +623,8 @@ namespace tools
 
             using var connection = new SQLiteConnection(_connectionString);
             connection.Open();
+            EnsureSectionNameColumn(connection);
+            EnsureWorkflowCompleteColumn(connection);
             using var tx = connection.BeginTransaction();
 
             long exportId = UpsertExportHeader(connection, tx, asm, type, excel, assemblyDisplayName);
@@ -584,6 +632,18 @@ namespace tools
             {
                 tx.Rollback();
                 return 0;
+            }
+
+            // 流程大厅：同一订单/项目只保留一张「喷漆单位零件BOM」，新导出覆盖旧库记录
+            if (string.Equals(type, PaintUnitPartBomExportType, StringComparison.OrdinalIgnoreCase))
+            {
+                int removed = ReplaceOtherPartBomsInSameOrderFolder(
+                    connection, tx, exportId, type, asm, excel);
+                if (removed > 0)
+                {
+                    Console.WriteLine(
+                        $"[bom_workflow] 同项目已删除 {removed} 张旧零件 BOM（保留 #{exportId}）");
+                }
             }
 
             var preserved = LoadProductionStatuses(connection, tx, exportId);
@@ -978,7 +1038,21 @@ namespace tools
             string excelPath,
             string assemblyDisplayName)
         {
-            using var cmd = new SQLiteCommand(@"
+            bool hasComplete = ColumnExistsOnTable(connection, "bom_exports", "workflow_complete");
+            string sql = hasComplete
+                ? @"
+                INSERT INTO bom_exports (assembly_path, export_type, excel_path, assembly_display_name, exported_at, workflow_complete)
+                VALUES (@assembly_path, @export_type, @excel_path, @assembly_display_name, datetime('now','localtime'), 0)
+                ON CONFLICT(assembly_path, export_type) DO UPDATE SET
+                    excel_path = excluded.excel_path,
+                    assembly_display_name = excluded.assembly_display_name,
+                    exported_at = excluded.exported_at,
+                    workflow_complete = 0;
+                SELECT id FROM bom_exports
+                WHERE lower(assembly_path) = lower(@assembly_path)
+                  AND lower(export_type) = lower(@export_type)
+                LIMIT 1;"
+                : @"
                 INSERT INTO bom_exports (assembly_path, export_type, excel_path, assembly_display_name, exported_at)
                 VALUES (@assembly_path, @export_type, @excel_path, @assembly_display_name, datetime('now','localtime'))
                 ON CONFLICT(assembly_path, export_type) DO UPDATE SET
@@ -988,13 +1062,169 @@ namespace tools
                 SELECT id FROM bom_exports
                 WHERE lower(assembly_path) = lower(@assembly_path)
                   AND lower(export_type) = lower(@export_type)
-                LIMIT 1;", connection, tx);
+                LIMIT 1;";
+            using var cmd = new SQLiteCommand(sql, connection, tx);
             cmd.Parameters.AddWithValue("@assembly_path", assemblyPath);
             cmd.Parameters.AddWithValue("@export_type", exportType);
             cmd.Parameters.AddWithValue("@excel_path", excelPath);
             cmd.Parameters.AddWithValue("@assembly_display_name", assemblyDisplayName ?? "");
             object? rowId = cmd.ExecuteScalar();
             return rowId == null || rowId == DBNull.Value ? 0 : Convert.ToInt64(rowId);
+        }
+
+        /// <summary>
+        /// 从装配体/Excel 绝对路径解析业务项目文件夹（锚点「订单|散件|打包机」的下一级）。
+        /// </summary>
+        private static string? ResolveOrderFolderFromPath(string fullPath)
+        {
+            string raw = (fullPath ?? "").Trim();
+            if (string.IsNullOrEmpty(raw))
+            {
+                return null;
+            }
+
+            bool scoped = false;
+            foreach (string marker in OrderScopePathMarkers)
+            {
+                if (raw.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    scoped = true;
+                    break;
+                }
+            }
+
+            if (!scoped)
+            {
+                return null;
+            }
+
+            char sep = raw.IndexOf('\\') >= 0 ? '\\' : '/';
+            string trimmed = raw.TrimEnd('\\', '/');
+            string[] parts = trimmed.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string seg = parts[i];
+                bool isAnchor = false;
+                foreach (string marker in OrderScopePathMarkers)
+                {
+                    if (string.Equals(seg, marker, StringComparison.OrdinalIgnoreCase)
+                        || seg.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        isAnchor = true;
+                        break;
+                    }
+                }
+
+                if (!isAnchor)
+                {
+                    continue;
+                }
+
+                if (i + 1 < parts.Length)
+                {
+                    return string.Join(sep.ToString(), parts.Take(i + 2));
+                }
+
+                return string.Join(sep.ToString(), parts.Take(i + 1));
+            }
+
+            return null;
+        }
+
+        private static bool OrderFoldersEqual(string? a, string? b)
+        {
+            if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
+            {
+                return false;
+            }
+
+            return string.Equals(
+                a.Trim().TrimEnd('\\', '/'),
+                b.Trim().TrimEnd('\\', '/'),
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// 删除同订单/项目下、同导出类型的其它 bom_exports（含明细/子件/状态日志），使新 BOM 完全覆盖旧库内容。
+        /// </summary>
+        private static int ReplaceOtherPartBomsInSameOrderFolder(
+            SQLiteConnection connection,
+            SQLiteTransaction tx,
+            long keepExportId,
+            string exportType,
+            string assemblyPath,
+            string excelPath)
+        {
+            string? orderFolder =
+                ResolveOrderFolderFromPath(excelPath) ?? ResolveOrderFolderFromPath(assemblyPath);
+            if (string.IsNullOrEmpty(orderFolder))
+            {
+                return 0;
+            }
+
+            var victims = new List<long>();
+            using (var cmd = new SQLiteCommand(
+                @"SELECT id, assembly_path, excel_path FROM bom_exports
+                  WHERE lower(export_type) = lower(@export_type)
+                    AND id != @keep_id",
+                connection,
+                tx))
+            {
+                cmd.Parameters.AddWithValue("@export_type", exportType);
+                cmd.Parameters.AddWithValue("@keep_id", keepExportId);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    long id = reader.GetInt64(0);
+                    string otherAsm = reader.IsDBNull(1) ? "" : reader.GetString(1);
+                    string otherExcel = reader.IsDBNull(2) ? "" : reader.GetString(2);
+                    string? otherFolder =
+                        ResolveOrderFolderFromPath(otherExcel) ?? ResolveOrderFolderFromPath(otherAsm);
+                    if (OrderFoldersEqual(orderFolder, otherFolder))
+                    {
+                        victims.Add(id);
+                    }
+                }
+            }
+
+            foreach (long id in victims)
+            {
+                DeleteExportCascade(connection, tx, id);
+            }
+
+            return victims.Count;
+        }
+
+        private static void DeleteExportCascade(
+            SQLiteConnection connection,
+            SQLiteTransaction tx,
+            long exportId)
+        {
+            if (exportId <= 0)
+            {
+                return;
+            }
+
+            using (var cmd = new SQLiteCommand(
+                "DELETE FROM bom_export_item_status_log WHERE export_id = @export_id",
+                connection,
+                tx))
+            {
+                cmd.Parameters.AddWithValue("@export_id", exportId);
+                cmd.ExecuteNonQuery();
+            }
+
+            DeleteItemChildren(connection, tx, exportId);
+            DeleteItems(connection, tx, exportId);
+
+            using (var cmd = new SQLiteCommand(
+                "DELETE FROM bom_exports WHERE id = @export_id",
+                connection,
+                tx))
+            {
+                cmd.Parameters.AddWithValue("@export_id", exportId);
+                cmd.ExecuteNonQuery();
+            }
         }
 
         private static Dictionary<string, string> LoadProductionStatuses(
@@ -1062,7 +1292,14 @@ namespace tools
             BomWorkflowItemRecord item,
             string productionStatus)
         {
-            using var cmd = new SQLiteCommand(@"
+            using var cmd = new SQLiteCommand(
+                ColumnExistsOnTable(connection, "bom_export_items", "section_name")
+                    ? @"
+                INSERT INTO bom_export_items
+                    (export_id, row_index, part_name, quantity, dimension, category_group, paint_status, paint_color, production_status, section_name)
+                VALUES
+                    (@export_id, @row_index, @part_name, @quantity, @dimension, @category_group, @paint_status, @paint_color, @production_status, @section_name);"
+                    : @"
                 INSERT INTO bom_export_items
                     (export_id, row_index, part_name, quantity, dimension, category_group, paint_status, paint_color, production_status)
                 VALUES
@@ -1079,6 +1316,10 @@ namespace tools
             cmd.Parameters.AddWithValue("@paint_status", item.PaintStatus ?? "");
             cmd.Parameters.AddWithValue("@paint_color", item.PaintColor ?? "");
             cmd.Parameters.AddWithValue("@production_status", productionStatus);
+            if (ColumnExistsOnTable(connection, "bom_export_items", "section_name"))
+            {
+                cmd.Parameters.AddWithValue("@section_name", item.SectionName ?? "");
+            }
             cmd.ExecuteNonQuery();
         }
 

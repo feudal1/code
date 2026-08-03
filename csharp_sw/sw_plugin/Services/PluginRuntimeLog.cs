@@ -12,6 +12,7 @@ namespace SolidWorksAddinStudy.Services
     {
         private static readonly object AttachLock = new object();
         private static StableConsoleMirror? mirror;
+        private static bool readyAnnounced;
 
         public static string LogFilePath =>
             Path.Combine(
@@ -37,16 +38,23 @@ namespace SolidWorksAddinStudy.Services
                         Directory.CreateDirectory(dir);
                     }
 
+                    bool created = false;
                     if (mirror == null)
                     {
                         mirror = new StableConsoleMirror(AttachLock, LogFilePath);
+                        created = true;
                     }
 
                     Console.SetOut(mirror);
 
-                    mirror.WriteLine(
-                        $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 插件 Console 镜像已就绪 → {LogFilePath}");
-                    Debug.WriteLine("Console 已镜像到 AppData SolidWorksAddinStudy\\plugin_runtime_log.txt（无实时窗口）");
+                    // 仅首次创建时公告一次，避免 Console.Out 被抢占后反复重挂导致刷屏
+                    if (created && !readyAnnounced)
+                    {
+                        readyAnnounced = true;
+                        mirror.WriteLine(
+                            $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 插件 Console 镜像已就绪 → {LogFilePath}");
+                        Debug.WriteLine("Console 已镜像到 AppData SolidWorksAddinStudy\\plugin_runtime_log.txt（无实时窗口）");
+                    }
                 }
                 catch (Exception ex)
                 {

@@ -6828,6 +6828,7 @@ namespace tools
                             CategoryGroup = r.CategoryGroup ?? "",
                             PaintStatus = r.PaintStatus ?? "",
                             PaintColor = r.PaintColor ?? "",
+                            SectionName = r.WholeMachineGroup?.Trim() ?? "",
                             PartPath = r.PartPath ?? "",
                             ChildCount = children.Count,
                             Children = children,
