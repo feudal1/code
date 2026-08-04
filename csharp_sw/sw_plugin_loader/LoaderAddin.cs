@@ -23,6 +23,8 @@ namespace SolidWorksAddinStudy.Loader
             try
             {
                 PluginHostController.Instance.AttachSolidWorks(ThisSW, Cookie);
+                // 在 SW 主线程创建 UI 同步控件，供 FSW 热重载切回主线程（任务窗格 HWND 安全）。
+                PluginHostController.Instance.EnsureUiSyncControl();
                 PluginHostController.Instance.StartReloadWatcher();
 
                 if (!PluginHostController.Instance.ConnectCore(out string message))

@@ -95,13 +95,14 @@ using SolidWorksAddinStudy.Services;
                     long fixMs = 0;
                     var dwgSw = Stopwatch.StartNew();
                     int exported;
-                    if (useAssemblyOutput)
+                    string partPath = model.GetPathName()?.Trim() ?? string.Empty;
+                    // 散件目录零件：即使出图状态页批量展开，也落在零件旁，不进母装配体
+                    if (useAssemblyOutput && !DwgOutputPaths.IsSanjianScopedPath(partPath))
                     {
                         exported = exportdwg2_body.run(model, sharedOutputRootName, sharedOutputBase);
                     }
                     else
                     {
-                        string partPath = model.GetPathName()?.Trim() ?? string.Empty;
                         string partDir = Path.GetDirectoryName(partPath) ?? string.Empty;
                         string partFolder = Path.GetFileName(
                             partDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
@@ -185,15 +186,26 @@ using SolidWorksAddinStudy.Services;
             }
 
             string partBaseName = Path.GetFileNameWithoutExtension(partPath);
-            string? outputBaseOverride = Path.GetDirectoryName(asmPath);
-            string baseDirForNaming = outputBaseOverride ?? string.Empty;
-            if (PartDrawingExportOutputScope.UseAssemblyOutputRoot)
+            string? outputBaseOverride;
+            string baseDirForNaming;
+            if (DwgOutputPaths.IsSanjianScopedPath(partPath))
             {
-                string? assemblyDir = TryGetAssemblyFolderPath(asmModel);
-                if (!string.IsNullOrEmpty(assemblyDir))
+                // 散件零件：展开留在零件目录，不进当前装配体文件夹
+                outputBaseOverride = null;
+                baseDirForNaming = Path.GetDirectoryName(partPath) ?? string.Empty;
+            }
+            else
+            {
+                outputBaseOverride = Path.GetDirectoryName(asmPath);
+                baseDirForNaming = outputBaseOverride ?? string.Empty;
+                if (PartDrawingExportOutputScope.UseAssemblyOutputRoot)
                 {
-                    baseDirForNaming = assemblyDir;
-                    outputBaseOverride = assemblyDir;
+                    string? assemblyDir = TryGetAssemblyFolderPath(asmModel);
+                    if (!string.IsNullOrEmpty(assemblyDir))
+                    {
+                        baseDirForNaming = assemblyDir;
+                        outputBaseOverride = assemblyDir;
+                    }
                 }
             }
 
@@ -297,7 +309,9 @@ using SolidWorksAddinStudy.Services;
             string modelDirectory = Path.GetDirectoryName(modelPath) ?? string.Empty;
             string baseDirForNaming = modelDirectory;
             string? outputBaseOverride = null;
-            if (PartDrawingExportOutputScope.UseAssemblyOutputRoot)
+            // 散件目录零件：展开 DWG 留在零件旁，不归集到母装配体
+            if (PartDrawingExportOutputScope.UseAssemblyOutputRoot
+                && !DwgOutputPaths.IsSanjianScopedPath(modelPath))
             {
                 string? assemblyDir = TryGetAssemblyFolderPath(swModel);
                 if (!string.IsNullOrEmpty(assemblyDir))
@@ -373,7 +387,9 @@ using SolidWorksAddinStudy.Services;
     }
 
     /// <summary>
-    /// 工程图转 DWG 的输出根：零件出图状态流程下优先装配体目录；否则为引用模型（零件）已保存路径所在目录。
+    /// 工程图转 DWG 的输出根：零件出图状态流程下优先装配体目录；
+    /// 否则若有「所属装配体」索引则落到装配体侧；否则为引用模型（零件）已保存路径所在目录。
+    /// 散件目录下的零件始终落在零件旁，不归集到母装配体。
     /// 引用模型未保存时返回 null，沿用工程图文件所在目录。
     /// </summary>
     /// <param name="noScopedAssembly">出图状态流程下未解析到装配体时为 true，供 UI 提示用户。</param>
@@ -383,6 +399,37 @@ using SolidWorksAddinStudy.Services;
         string drawingPath = drawingModel?.GetPathName()?.Trim() ?? string.Empty;
         Debug.WriteLine($"ResolveDrawingDwgOutputRoot: drawingPath={drawingPath}");
         Console.WriteLine($"[DWG输出根] 工程图: {drawingPath}");
+
+        string? refPartPath = null;
+        string? refPartDir = null;
+        if (drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refDocEarly))
+        {
+            refPartPath = refDocEarly.GetPathName()?.Trim() ?? string.Empty;
+            if (!string.IsNullOrEmpty(refPartPath) && File.Exists(refPartPath))
+            {
+                refPartDir = Path.GetDirectoryName(refPartPath);
+            }
+        }
+
+        // 散件：始终用零件目录，不归集到母装配体 / 出图状态绑定装配体
+        if (DwgOutputPaths.IsSanjianScopedPath(drawingPath)
+            || DwgOutputPaths.IsSanjianScopedPath(refPartPath))
+        {
+            if (!string.IsNullOrEmpty(refPartDir))
+            {
+                Debug.WriteLine($"ResolveDrawingDwgOutputRoot: 散件目录，使用零件目录 {refPartDir}");
+                Console.WriteLine($"[DWG输出根] 散件目录零件，使用零件目录: {refPartDir}");
+                return refPartDir;
+            }
+
+            string? drawingDir = Path.GetDirectoryName(drawingPath);
+            if (!string.IsNullOrEmpty(drawingDir))
+            {
+                Debug.WriteLine($"ResolveDrawingDwgOutputRoot: 散件目录，使用工程图目录 {drawingDir}");
+                Console.WriteLine($"[DWG输出根] 散件目录零件，使用工程图目录: {drawingDir}");
+                return drawingDir;
+            }
+        }
 
         if (PartDrawingExportOutputScope.UseAssemblyOutputRoot)
         {
@@ -400,24 +447,22 @@ using SolidWorksAddinStudy.Services;
             Console.WriteLine("[DWG输出根] 作用域装配体目录未解析到");
         }
 
-        if (drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refDoc))
+        if (PartAssemblyMembershipResolver.TryResolveAssemblyDirectoryForDrawing(drawingModel, out string? membershipAssemblyDir)
+            && !string.IsNullOrEmpty(membershipAssemblyDir))
         {
-            string rp = refDoc.GetPathName()?.Trim() ?? string.Empty;
-            int refType = refDoc.GetType();
-            Debug.WriteLine($"ResolveDrawingDwgOutputRoot: 引用模型 path={rp}, type={refType}");
-            Console.WriteLine($"[DWG输出根] 引用模型: {rp} (类型={refType})");
-            if (!string.IsNullOrEmpty(rp) && File.Exists(rp))
-            {
-                string? rd = Path.GetDirectoryName(rp);
-                if (!string.IsNullOrEmpty(rd))
-                {
-                    Debug.WriteLine($"ResolveDrawingDwgOutputRoot: 使用引用模型目录 {rd}");
-                    Console.WriteLine($"[DWG输出根] 使用引用模型目录: {rd}");
-                    return rd;
-                }
-            }
+            Debug.WriteLine($"ResolveDrawingDwgOutputRoot: 使用所属装配体目录 {membershipAssemblyDir}");
+            Console.WriteLine($"[DWG输出根] 使用所属装配体目录: {membershipAssemblyDir}");
+            return membershipAssemblyDir;
         }
-        else
+
+        if (!string.IsNullOrEmpty(refPartDir))
+        {
+            Debug.WriteLine($"ResolveDrawingDwgOutputRoot: 使用引用模型目录 {refPartDir}");
+            Console.WriteLine($"[DWG输出根] 使用引用模型目录: {refPartDir}");
+            return refPartDir;
+        }
+
+        if (refPartPath == null)
         {
             Debug.WriteLine("ResolveDrawingDwgOutputRoot: 未解析到引用模型");
             Console.WriteLine("[DWG输出根] 未解析到引用模型");
@@ -1087,6 +1132,34 @@ using SolidWorksAddinStudy.Services;
         {
             Debug.WriteLine($"记录装配体拓扑失败：{ex.Message}");
             swApp?.SendMsgToUser($"记录装配体拓扑失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1080, "零件出图状态", "打开零件出图状态窗口（筛选 / 刷新 / 选中 / 标记 / SLDDRW）", "part_drawing_status", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false)]
+    private void ShowPartDrawingStatusWindow()
+    {
+        try
+        {
+            PartDrawingStatusForm.ShowOrActivate();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"打开零件出图状态失败：{ex.Message}");
+            swApp?.SendMsgToUser($"打开零件出图状态失败：{ex.Message}");
+        }
+    }
+
+    [SolidWorksAddinStudy.Command(1081, "插件工具", "打开插件工具命令列表（筛选 / 执行）", "open_plugin_tools", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = false)]
+    private void ShowPluginToolsWindow()
+    {
+        try
+        {
+            PluginCommandsForm.ShowOrActivate();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"打开插件工具失败：{ex.Message}");
+            swApp?.SendMsgToUser($"打开插件工具失败：{ex.Message}");
         }
     }
 
@@ -2635,6 +2708,63 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1079, "生成钣金总成", "另存「原名钣金总成」后，仅在新装配体中：从母到子解散子装配体（名称含「焊接」且无用户类别标注的不解散；已标注机加/管件/外购/其他等非钣金的装配体整件待删不解散），再删除非钣金组件（用户零件类别标注优先于 BOM 钣金推断与名称焊接）。原装配体不变", "suppress_non_sheet_metal", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void SuppressNonSheetMetal()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                Debug.WriteLine("没有打开的文档");
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体");
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(swModel.GetPathName()))
+            {
+                swApp.SendMsgToUser("当前装配体尚未保存，请先保存装配体");
+                return;
+            }
+
+            int result = asm_suppress_non_sheet_metal.run(swApp, swModel);
+            if (result == 0)
+            {
+                swApp.SendMsgToUser("生成钣金总成失败，请查看插件输出窗口。");
+                return;
+            }
+
+            string savedPath = ((ModelDoc2)swApp.ActiveDoc)?.GetPathName()?.Trim() ?? string.Empty;
+            string tip = string.IsNullOrEmpty(savedPath)
+                ? "已另存钣金总成并完成解散/删除非钣金（详见输出窗口）。"
+                : $"已生成钣金总成（解散后删除非钣金）：\n{savedPath}";
+            swApp.SendMsgToUser(tip);
+            Debug.WriteLine("生成钣金总成完成");
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"生成钣金总成失败：{ex.Message}");
+            swApp?.SendMsgToUser($"生成钣金总成失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1052, "导出STEP（所选SLDPRT）", "选择多个 .sldprt 批量导出 STEP 到各零件目录下「{文件夹名}step」", "export_step_selected_sldprt", 0, ShowOutputWindow = true)]
     private void ExportSelectedSldprtBatchStep()
     {
@@ -3523,13 +3653,23 @@ using SolidWorksAddinStudy.Services;
 
     /// <summary>
     /// 右键 copyfile：导出后额外把 DWG（含焊接副本）复制到当前出图状态绑定装配体的「钣金\工程图|CNC|焊接…」目录。
-    /// 若本次导出根已是该装配体目录则跳过。返回装配体目录（供出图状态磁盘校验）；无绑定时为 null。
+    /// 若本次导出根已是该装配体目录则跳过；散件目录零件不复制到母装配体。
+    /// 返回装配体目录（供出图状态磁盘校验）；无绑定时为 null。
     /// </summary>
     private static string? TryMirrorExportedDrawingDwgsToBoundAssembly(
         string? exportOutputRootOverride,
         out IReadOnlyList<string> mirroredPaths)
     {
         mirroredPaths = Array.Empty<string>();
+        // 散件：导出根或源 DWG 在散件树下时，不额外复制到母装配体
+        if (DwgOutputPaths.IsSanjianScopedPath(exportOutputRootOverride)
+            || drw2dwg.LastExportedPaths.Any(DwgOutputPaths.IsSanjianScopedPath))
+        {
+            Debug.WriteLine("[copyfile] 散件目录零件，跳过装配体侧复制");
+            Console.WriteLine("[copyfile] 散件目录零件，跳过装配体侧复制");
+            return null;
+        }
+
         string? assemblyDir = TryGetAssemblyFolderPath(null);
         if (string.IsNullOrEmpty(assemblyDir))
         {

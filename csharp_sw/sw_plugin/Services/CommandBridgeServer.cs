@@ -5180,8 +5180,53 @@ namespace SolidWorksAddinStudy
                     }
                 }
 
+                // 任务窗格由 Connect 里 BeginInvoke 重建；此处勿再同步 CreateTaskpaneView2（易与 DeleteView 死锁）。
                 return ok ? BridgeResponse.Ok(message) : BridgeResponse.Fail(message);
             });
+        }
+
+        /// <summary>打开「插件工具」命令筛选弹窗（兼容旧 action 名 ensure_plugin_tools_task_pane）。</summary>
+        private BridgeResponse EnsurePluginToolsTaskPaneBridge()
+        {
+            AddinStudy? core = AddinStudy.Current;
+            if (core == null)
+            {
+                return BridgeResponse.Fail("插件未连接");
+            }
+
+            try
+            {
+                var ctx = AddinStudy.GetMainSynchronizationContext();
+                if (ctx != null)
+                {
+                    ctx.Post(
+                        _ =>
+                        {
+                            try
+                            {
+                                if (ReferenceEquals(AddinStudy.Current, core))
+                                {
+                                    core.OpenPluginToolsDialog(out string _);
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                Debug.WriteLine($"[open_plugin_tools] {ex.Message}");
+                            }
+                        },
+                        null);
+                    return BridgeResponse.Ok("已调度打开「插件工具」弹窗");
+                }
+
+                return RunOnMainThread(() =>
+                    core.OpenPluginToolsDialog(out string message)
+                        ? BridgeResponse.Ok(message)
+                        : BridgeResponse.Fail(message));
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail(ex.Message);
+            }
         }
 
         private BridgeResponse EditAssemblyComponentBridge(BridgeRequest? request)
@@ -7238,6 +7283,9 @@ namespace SolidWorksAddinStudy
                     return ApplyPartEquationBridge(request);
                 case "reload_plugin":
                     return ReloadPluginBridge();
+                case "ensure_plugin_tools_task_pane":
+                case "open_plugin_tools":
+                    return EnsurePluginToolsTaskPaneBridge();
                 case "get_plugin_host_info":
                     return GetPluginHostInfoBridge();
                 case "get_drawing_view_model_to_view_matrix":
@@ -7556,6 +7604,12 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "reload_plugin", StringComparison.OrdinalIgnoreCase))
             {
                 return ReloadPluginBridge();
+            }
+
+            if (string.Equals(actionName, "ensure_plugin_tools_task_pane", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(actionName, "open_plugin_tools", StringComparison.OrdinalIgnoreCase))
+            {
+                return EnsurePluginToolsTaskPaneBridge();
             }
 
             if (string.Equals(actionName, "get_plugin_host_info", StringComparison.OrdinalIgnoreCase))
@@ -7906,6 +7960,16 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "reload_plugin",
                     Description = "热重载业务 sw_plugin.dll（需 Loader 壳；deploy 新 slot 后调用）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "open_plugin_tools",
+                    Description = "打开「插件工具」命令筛选弹窗（兼容旧名 ensure_plugin_tools_task_pane）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "ensure_plugin_tools_task_pane",
+                    Description = "兼容别名：同 open_plugin_tools，打开「插件工具」弹窗"
                 },
                 new BridgeActionInfo
                 {
@@ -8361,6 +8425,20 @@ namespace SolidWorksAddinStudy
                     Name = "reload_plugin",
                     Description = "热重载 core 目录中新 slot 的业务 sw_plugin.dll（Loader 壳模式）",
                     InputSchema = McpObjectSchema("无参数；请先 deploy 新 slot 到 core/")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "open_plugin_tools",
+                    Description = "打开「插件工具」命令筛选弹窗（兼容旧名 ensure_plugin_tools_task_pane）",
+                    InputSchema = McpObjectSchema("无参数")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "ensure_plugin_tools_task_pane",
+                    Description = "兼容别名：同 open_plugin_tools，打开「插件工具」弹窗",
+                    InputSchema = McpObjectSchema("无参数")
                 });
             tools.Add(
                 new BridgeMcpToolInfo
@@ -9370,6 +9448,9 @@ namespace SolidWorksAddinStudy
                 }
                 case "reload_plugin":
                     return WithSwChatToolLog(name, ReloadPluginBridge());
+                case "ensure_plugin_tools_task_pane":
+                case "open_plugin_tools":
+                    return WithSwChatToolLog(name, EnsurePluginToolsTaskPaneBridge());
                 case "cancel_current_command":
                     return WithSwChatToolLog(name, CancelCurrentCommandBridge());
                 case "get_plugin_host_info":

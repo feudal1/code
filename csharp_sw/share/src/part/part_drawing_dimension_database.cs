@@ -2878,6 +2878,12 @@ namespace tools
             string partDir = Path.GetDirectoryName(partPath) ?? "";
             string partName = Path.GetFileNameWithoutExtension(partPath);
 
+            // 散件目录零件：工程图始终在零件旁，不进母装配体文件夹
+            if (DwgOutputPaths.IsSanjianScopedPath(partPath))
+            {
+                return Path.Combine(partDir, partName + ".slddrw");
+            }
+
             // 如果有装配体上下文，工程图生成在装配体文件夹
             if (!string.IsNullOrWhiteSpace(assemblyPath) && File.Exists(assemblyPath))
             {

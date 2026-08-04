@@ -51,6 +51,19 @@ namespace tools
             }
         }
 
+        /// <summary>
+        /// 路径是否落在「散件」业务目录树下。散件零件的 DWG / 展开应留在零件旁，不要归集到所属装配体侧。
+        /// </summary>
+        public static bool IsSanjianScopedPath(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return false;
+            }
+
+            return path.IndexOf("散件", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         public static string ResolveOutputRoot(string modelDirectory)
         {
             var settings = Get();

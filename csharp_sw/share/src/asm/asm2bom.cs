@@ -14,6 +14,7 @@ using System.IO;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.Media;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -984,13 +985,13 @@ namespace tools
                 swFeature = (Feature)swFeature.GetNextFeature();
             }
 
+            var sheetMetalThicknessesForMaterial = new List<double>();
             if (cutListFolder != null)
             {
                 BodyFolder swBodyFolder = (BodyFolder)cutListFolder.GetSpecificFeature2();
                 CutListProperties.PrepareCutListFolder(swBodyFolder);
 
                 Feature subfeat = (Feature)cutListFolder.GetFirstSubFeature();
-                var sheetMetalThicknessesForMaterial = new List<double>();
 
                 while (subfeat != null)
                 {
@@ -1024,17 +1025,6 @@ namespace tools
 
                     subfeat = (Feature)subfeat.GetNextSubFeature();
                 }
-
-                if (materialPropertyWriteAllowed && sheetMetalThicknessesForMaterial.Count > 0)
-                {
-                    TryWriteSheetMetalMaterialCustomProperty(
-                        partDoc,
-                        part,
-                        targetComponent,
-                        sheetMetalThicknessesForMaterial,
-                        partLogName,
-                        ref materialWrites);
-                }
             }
             swCutList.Stop();
             RefreshPlanProgressStore.AppendDynamicStageDetail(stageKey, "ReadCutList", $"isSheetMetal={isSheetMetal}", swCutList.ElapsedMilliseconds);
@@ -1043,6 +1033,30 @@ namespace tools
             TryBoostSheetMetalDetectionFromFeatureTree(part, ref isSheetMetal, ref thickness, ref boundingBoxLength, ref boundingBoxWidth);
             swBoost.Stop();
             RefreshPlanProgressStore.AppendDynamicStageDetail(stageKey, "TryBoostSheetMetalDetection", $"isSheetMetal={isSheetMetal}", swBoost.ElapsedMilliseconds);
+
+            // 改板厚后切割清单常滞后；「材料」属性优先用钣金特征实时厚度（SheetMetalFeatureData）。
+            List<double> featureThicknessesForMaterial = CollectSheetMetalFeatureThicknessesMm(part);
+            List<double> thicknessesForMaterialWrite = featureThicknessesForMaterial.Count > 0
+                ? featureThicknessesForMaterial
+                : sheetMetalThicknessesForMaterial;
+            if (featureThicknessesForMaterial.Count > 0)
+            {
+                isSheetMetal = true;
+                thickness = featureThicknessesForMaterial
+                    .OrderByDescending(t => t)
+                    .First();
+            }
+
+            if (materialPropertyWriteAllowed && thicknessesForMaterialWrite.Count > 0)
+            {
+                TryWriteSheetMetalMaterialCustomProperty(
+                    partDoc,
+                    part,
+                    targetComponent,
+                    thicknessesForMaterialWrite,
+                    partLogName,
+                    ref materialWrites);
+            }
 
             string dimensionStr = "";
             string unfoldedDimensionStr = "";
@@ -1464,6 +1478,66 @@ namespace tools
                     bomCategory = mapped;
                     return true;
                 }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 用户标注优先的 BOM 类别（不读几何推断 / BOM 缓存）：
+        /// 1) 文档自定义属性「文档类别 / 零件类别 / 类别」；
+        /// 2) 拓扑向量库「零件类别」。
+        /// </summary>
+        public static bool TryResolveUserBomCategoryAnnotation(
+            ModelDoc2? doc,
+            string? filePath,
+            out string bomCategory)
+        {
+            bomCategory = string.Empty;
+
+            if (doc != null && TryResolveBomCategoryFromPartDocumentCustomProperties(doc, out bomCategory))
+            {
+                return true;
+            }
+
+            string path = filePath?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(path) && doc != null)
+            {
+                try
+                {
+                    path = doc.GetPathName()?.Trim() ?? string.Empty;
+                }
+                catch
+                {
+                    path = string.Empty;
+                }
+            }
+
+            if (string.IsNullOrEmpty(path))
+            {
+                return false;
+            }
+
+            try
+            {
+                string vectorRaw = TopologyPartVectorStore.GetLabelValueByFilePath(
+                    path,
+                    TopologyPartTaxonomy.LegacyPartCategoryLabelKey);
+                if (string.IsNullOrWhiteSpace(vectorRaw))
+                {
+                    vectorRaw = TopologyPartVectorStore.GetLabelValueByFilePath(path, null);
+                }
+
+                if (!string.IsNullOrWhiteSpace(vectorRaw)
+                    && TryMapRawDocumentCategoryToBomCategory(vectorRaw.Trim(), out string mapped))
+                {
+                    bomCategory = mapped;
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryResolveUserBomCategoryAnnotation 向量库：{ex.Message}");
             }
 
             return false;
@@ -6796,11 +6870,43 @@ namespace tools
             string assemblyPath,
             string excelPath,
             string assemblyDisplayName,
-            IReadOnlyList<PaintUnitPartBomRow> rows)
+            IReadOnlyList<PaintUnitPartBomRow> rows,
+            IReadOnlyList<PaintUnitPartBomSection>? sections = null)
         {
             try
             {
-                var items = rows
+                var items = new List<BomWorkflowItemRecord>();
+
+                // 整机目录行（与 Excel「目录」页一致）：section_name=目录，part_name=整机名，quantity=套数
+                if (sections != null && sections.Count > 1)
+                {
+                    foreach (PaintUnitPartBomSection section in sections)
+                    {
+                        string machineName = (section.SectionTitle ?? "").Trim();
+                        if (string.IsNullOrEmpty(machineName)
+                            || string.Equals(machineName, "其它", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        int setCount = section.AssemblySetCount > 0 ? section.AssemblySetCount : 1;
+                        items.Add(new BomWorkflowItemRecord
+                        {
+                            PartName = machineName,
+                            Quantity = setCount,
+                            Dimension = "",
+                            CategoryGroup = "目录",
+                            PaintStatus = "",
+                            PaintColor = "",
+                            SectionName = "目录",
+                            PartPath = section.AssemblyPath ?? "",
+                            ChildCount = 0,
+                            Children = new List<BomWorkflowItemChildRecord>(),
+                        });
+                    }
+                }
+
+                items.AddRange(rows
                     .Where(r => !string.IsNullOrWhiteSpace(r.PartName))
                     .Select(r =>
                     {
@@ -6833,9 +6939,18 @@ namespace tools
                             ChildCount = children.Count,
                             Children = children,
                         };
-                    })
-                    .ToList();
-                items.Sort(BomWorkflowDatabase.CompareItemsByCategoryThenName);
+                    }));
+                // 目录行保持在前；零件行再按类别/名称排
+                int catalogCount = items.Count(x =>
+                    string.Equals(x.SectionName, "目录", StringComparison.OrdinalIgnoreCase));
+                if (items.Count > catalogCount)
+                {
+                    var catalog = items.Take(catalogCount).ToList();
+                    var parts = items.Skip(catalogCount).ToList();
+                    parts.Sort(BomWorkflowDatabase.CompareItemsByCategoryThenName);
+                    items = catalog.Concat(parts).ToList();
+                }
+
                 for (int i = 0; i < items.Count; i++)
                 {
                     items[i].RowIndex = i;
@@ -10255,7 +10370,7 @@ namespace tools
             if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
             {
                 BomExportHistoryPublisher.RecordExport(fullPath, "喷漆单位零件BOM", excelpath);
-                TryRecordBomWorkflowPaintUnitExport(fullPath, excelpath, containerName, partRows);
+                TryRecordBomWorkflowPaintUnitExport(fullPath, excelpath, containerName, partRows, sections);
                 // 写入装配体 BOM 列表源库（含缩略图），否则未「刷新模型」过的装配体在 TS 页不可见
                 try
                 {
@@ -16343,17 +16458,22 @@ namespace tools
 
             try
             {
+                Console.WriteLine(
+                    $"[零件BOM] 正在弹出「修改名称」窗口（共 {candidates.Count} 项，请查看置顶对话框 / 任务栏）…");
+
                 using (var form = new Form())
                 {
-                    form.Text = "零件BOM：名称/规格最大数超差";
+                    form.Text = "修改名称：名称/规格最大数超差";
                     form.Width = 720;
                     form.Height = 520;
                     form.StartPosition = FormStartPosition.CenterScreen;
                     form.MinimizeBox = false;
                     form.MaximizeBox = true;
-                    form.ShowInTaskbar = false;
+                    // 任务栏可见，避免被 SolidWorks 挡住后误以为卡死
+                    form.ShowInTaskbar = true;
                     form.Padding = new Padding(10);
                     form.TopMost = true;
+                    form.Shown += (_, __) => ForceWinFormsDialogToFront(form);
 
                     var tip = new Label
                     {
@@ -16431,6 +16551,52 @@ namespace tools
             }
 
             return selected;
+        }
+
+        /// <summary>SW 前台时常把 WinForms 对话框压到后面；显示后强制置顶并抢焦点。</summary>
+        private static void ForceWinFormsDialogToFront(Form form)
+        {
+            if (form == null || form.IsDisposed)
+            {
+                return;
+            }
+
+            try
+            {
+                form.WindowState = FormWindowState.Normal;
+                form.BringToFront();
+                form.Activate();
+                form.Focus();
+                // 开关一次 TopMost，促使窗口重新置顶到 SolidWorks 之上
+                form.TopMost = false;
+                form.TopMost = true;
+                TrySetForegroundWindow(form.Handle);
+                SystemSounds.Asterisk.Play();
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        private static void TrySetForegroundWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            try
+            {
+                SetForegroundWindow(hwnd);
+            }
+            catch
+            {
+                // ignore
+            }
         }
 
         /// <summary>将文本中第一次出现的、数值等于 <paramref name="oldNumber"/> 的独立数字替换为新值。</summary>
@@ -16974,6 +17140,100 @@ namespace tools
             return false;
         }
 
+        /// <summary>
+        /// 从钣金特征（SheetMetalFeatureData）收集实时板厚（mm）。
+        /// newdrw 弹窗改板厚后切割清单可能仍为旧值，材料属性应以此为准。
+        /// </summary>
+        private static List<double> CollectSheetMetalFeatureThicknessesMm(PartDoc part)
+        {
+            var result = new List<double>();
+            if (part == null)
+            {
+                return result;
+            }
+
+            try
+            {
+                Feature? feat = (Feature?)part.FirstFeature();
+                while (feat != null)
+                {
+                    if (string.Equals(feat.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase)
+                        && feat.GetDefinition() is SheetMetalFeatureData smData
+                        && smData.Thickness > 1e-12)
+                    {
+                        double mm = Math.Round(smData.Thickness * 1000.0, 2);
+                        if (mm > 0.1)
+                        {
+                            result.Add(mm);
+                        }
+                    }
+
+                    feat = (Feature?)feat.GetNextFeature();
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"CollectSheetMetalFeatureThicknessesMm: {ex.Message}");
+            }
+
+            return result
+                .Distinct()
+                .OrderBy(t => t)
+                .ToList();
+        }
+
+        /// <summary>
+        /// 按指定板厚强制写回零件「材料」自定义属性（SPPC/SUS + 厚度）。
+        /// 供 newdrw 改板厚后覆盖切割清单滞后写入的旧值。
+        /// </summary>
+        public static bool TryForceWriteSheetMetalMaterialCustomProperty(
+            ModelDoc2 partDoc,
+            IEnumerable<double> thicknessesMm)
+        {
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return false;
+            }
+
+            int writes = 0;
+            TryWriteSheetMetalMaterialCustomProperty(
+                partDoc,
+                (PartDoc)partDoc,
+                null,
+                thicknessesMm,
+                Path.GetFileNameWithoutExtension(partDoc.GetPathName() ?? string.Empty),
+                ref writes);
+            return writes > 0;
+        }
+
+        /// <summary>
+        /// 按钣金特征实时板厚写回「材料」。newdrw 在 ComputeBomStylePartCategory 之后再调一次，防止被切割清单旧厚度覆盖。
+        /// </summary>
+        public static bool TryForceWriteSheetMetalMaterialFromLiveFeatures(
+            ModelDoc2 partDoc,
+            out string? materialWritten)
+        {
+            materialWritten = null;
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return false;
+            }
+
+            List<double> live = CollectSheetMetalFeatureThicknessesMm((PartDoc)partDoc);
+            if (live.Count == 0)
+            {
+                return false;
+            }
+
+            if (!TryForceWriteSheetMetalMaterialCustomProperty(partDoc, live))
+            {
+                return false;
+            }
+
+            materialWritten = PartCustomProperties.ReadMaterialCustomProperty(partDoc);
+            return !string.IsNullOrWhiteSpace(materialWritten);
+        }
+
         private static void TryWriteSheetMetalMaterialCustomProperty(
             ModelDoc2 partDoc,
             PartDoc part,
@@ -16998,13 +17258,29 @@ namespace tools
                 "+",
                 distinctThicknesses.Select(t => prefix + FormatDimension(t)));
 
-            partDoc.DeleteCustomInfo2("", "材料");
+            // 文档级与 Default 配置都清掉，避免读属性时回落到旧的「SPPC 2」
+            try { partDoc.DeleteCustomInfo2("", "材料"); } catch { /* ignore */ }
+            try { partDoc.DeleteCustomInfo2("Default", "材料"); } catch { /* ignore */ }
+
             bool materialResult = partDoc.AddCustomInfo2("材料", (int)swCustomInfoType_e.swCustomInfoText, material);
             if (materialResult)
             {
                 materialWrites++;
+                Debug.WriteLine($"已写材料属性 '{partLogName}': {material}");
             }
-
+            else if (!PartCustomProperties.TryWriteCustomInfoText(
+                         partDoc,
+                         PartCustomProperties.MaterialPropertyName,
+                         material,
+                         out _))
+            {
+                Debug.WriteLine($"写材料属性失败 '{partLogName}': {material}");
+            }
+            else
+            {
+                materialWrites++;
+                Debug.WriteLine($"已写材料属性(回退) '{partLogName}': {material}");
+            }
         }
 
         private static string ResolveSheetMetalMaterialPrefix(PartDoc part, Component2? targetComponent)

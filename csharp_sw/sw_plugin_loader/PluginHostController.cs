@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Threading;
+using System.Windows.Forms;
 
 namespace SolidWorksAddinStudy.Loader
 {
@@ -20,6 +21,8 @@ namespace SolidWorksAddinStudy.Loader
         private Assembly? _coreAssembly;
         private string? _loadedCorePath;
         private string? _loadedCoreDirectory;
+        private Control? _uiSyncControl;
+        private bool _skipWelcomeOnce;
 
         public static PluginHostController Instance { get; } = new PluginHostController();
 
@@ -58,6 +61,45 @@ namespace SolidWorksAddinStudy.Loader
             {
                 _swApp = swApp;
                 _cookie = cookie;
+            }
+        }
+
+        /// <summary>
+        /// 必须在 SolidWorks 主线程（Loader.ConnectToSW）调用：创建用于把 FSW 热重载切回 UI 线程的 HWND。
+        /// 任务窗格 WinForms / CreateTaskpaneView2 不能在 FileSystemWatcher 线程执行，否则 SW 易卡死。
+        /// </summary>
+        public void EnsureUiSyncControl()
+        {
+            lock (_sync)
+            {
+                if (_uiSyncControl != null && !_uiSyncControl.IsDisposed && _uiSyncControl.IsHandleCreated)
+                {
+                    return;
+                }
+
+                try
+                {
+                    _uiSyncControl?.Dispose();
+                }
+                catch
+                {
+                    // ignore
+                }
+
+                _uiSyncControl = new Control();
+                // 强制在当前（SW 主）线程创建句柄
+                _ = _uiSyncControl.Handle;
+            }
+        }
+
+        /// <summary>热重载 Connect 前设为 true；core 侧读取后清除，用于跳过欢迎 ShowDialog。</summary>
+        public static bool ConsumeSkipWelcomeOnce()
+        {
+            lock (Instance._sync)
+            {
+                bool skip = Instance._skipWelcomeOnce;
+                Instance._skipWelcomeOnce = false;
+                return skip;
             }
         }
 
@@ -103,6 +145,17 @@ namespace SolidWorksAddinStudy.Loader
                     _reloadWatcher.Dispose();
                     _reloadWatcher = null;
                 }
+
+                try
+                {
+                    _uiSyncControl?.Dispose();
+                }
+                catch
+                {
+                    // ignore
+                }
+
+                _uiSyncControl = null;
             }
         }
 
@@ -167,11 +220,14 @@ namespace SolidWorksAddinStudy.Loader
                     DisconnectCore(out _);
                 }
 
+                _skipWelcomeOnce = true;
                 if (ConnectCoreCore(nextPath, out message))
                 {
                     message = $"热重载完成: {nextPath}";
                     return true;
                 }
+
+                _skipWelcomeOnce = false;
 
                 string failDetail = message;
                 if (wasConnected &&
@@ -179,6 +235,7 @@ namespace SolidWorksAddinStudy.Loader
                     File.Exists(rollbackPath) &&
                     !string.Equals(rollbackPath, nextPath, StringComparison.OrdinalIgnoreCase))
                 {
+                    _skipWelcomeOnce = true;
                     if (ConnectCoreCore(rollbackPath, out string rollbackMsg))
                     {
                         message =
@@ -187,6 +244,8 @@ namespace SolidWorksAddinStudy.Loader
                             $"已回滚到上一 core: {rollbackPath}";
                         return false;
                     }
+
+                    _skipWelcomeOnce = false;
 
                     message =
                         $"热重载失败: {failDetail}" +
@@ -238,20 +297,45 @@ namespace SolidWorksAddinStudy.Loader
                 return;
             }
 
-            try
+            void RunReload()
             {
-                Thread.Sleep(120);
-                TryHotReload(out string msg);
-                Debug.WriteLine($"[PluginHost] {msg}");
+                try
+                {
+                    Thread.Sleep(120);
+                    TryHotReload(out string msg);
+                    Debug.WriteLine($"[PluginHost] {msg}");
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[PluginHost] reload.request 处理失败: {ex.Message}");
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _reloadPending, 0);
+                }
             }
-            catch (Exception ex)
+
+            Control? ui;
+            lock (_sync)
             {
-                Debug.WriteLine($"[PluginHost] reload.request 处理失败: {ex.Message}");
+                ui = _uiSyncControl;
             }
-            finally
+
+            // FileSystemWatcher 在线程池线程回调；任务窗格/WinForms 必须回到 SW 主线程。
+            if (ui != null && !ui.IsDisposed && ui.IsHandleCreated && ui.InvokeRequired)
             {
-                Interlocked.Exchange(ref _reloadPending, 0);
+                try
+                {
+                    ui.BeginInvoke((Action)RunReload);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[PluginHost] BeginInvoke 热重载失败，回退当前线程: {ex.Message}");
+                }
             }
+
+            RunReload();
         }
 
         private bool ConnectCoreCore(out string message) =>

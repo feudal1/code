@@ -914,13 +914,14 @@ namespace tools
         }
     }
 
-    /// <summary>drw2dwg 输出根目录：工程图/零件含「所属装配体」时落到装配体侧「钣金\工程图」。</summary>
+    /// <summary>drw2dwg 输出根目录：工程图/零件含「所属装配体」时落到装配体侧「钣金\工程图」（散件目录零件除外）。</summary>
     public static class PartAssemblyMembershipResolver
     {
         private static PartAssemblyMembershipDatabase Db => PartAssemblyMembershipDatabase.Shared;
 
         /// <summary>
         /// 若工程图或引用零件有「所属装配体」，且索引库能解析出装配体 .sldasm 路径，则返回装配体所在目录。
+        /// 散件文件夹内的零件/工程图不归集到所属装配体侧，返回 false。
         /// </summary>
         public static bool TryResolveAssemblyDirectoryForDrawing(ModelDoc2 drawingModel, out string? assemblyDirectory)
         {
@@ -930,7 +931,7 @@ namespace tools
                 return false;
             }
 
-            string drawingAssemblyName = PartCustomProperties.ReadBelongingAssemblyCustomProperty(drawingModel)?.Trim() ?? string.Empty;
+            string drawingPath = drawingModel.GetPathName()?.Trim() ?? string.Empty;
             string? refPartPath = null;
             string refAssemblyName = string.Empty;
             if (drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 refDoc))
@@ -939,6 +940,15 @@ namespace tools
                 refAssemblyName = PartCustomProperties.ReadBelongingAssemblyCustomProperty(refDoc)?.Trim() ?? string.Empty;
             }
 
+            // 散件批次目录下的零件：DWG 留在散件侧，不导出到母装配体文件夹
+            if (DwgOutputPaths.IsSanjianScopedPath(drawingPath)
+                || DwgOutputPaths.IsSanjianScopedPath(refPartPath))
+            {
+                Console.WriteLine("[DWG输出根] 散件目录零件，跳过所属装配体归集");
+                return false;
+            }
+
+            string drawingAssemblyName = PartCustomProperties.ReadBelongingAssemblyCustomProperty(drawingModel)?.Trim() ?? string.Empty;
             string assemblyName = drawingAssemblyName.Length > 0 ? drawingAssemblyName : refAssemblyName;
             if (assemblyName.Length == 0 && string.IsNullOrWhiteSpace(refPartPath))
             {

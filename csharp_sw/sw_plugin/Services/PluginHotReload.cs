@@ -66,6 +66,33 @@ namespace SolidWorksAddinStudy.Services
             return result is bool ok && ok;
         }
 
+        /// <summary>热重载 Connect 时跳过欢迎 ShowDialog（由 Loader.ConsumeSkipWelcomeOnce 驱动）。</summary>
+        public static bool ConsumeSkipWelcomeOnce()
+        {
+            if (!TryGetLoaderControllerType(out Type? controllerType, out _))
+            {
+                return false;
+            }
+
+            MethodInfo? method = controllerType.GetMethod(
+                "ConsumeSkipWelcomeOnce",
+                BindingFlags.Public | BindingFlags.Static);
+            if (method == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                return method.Invoke(null, null) is true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ConsumeSkipWelcomeOnce: {ex.Message}");
+                return false;
+            }
+        }
+
         /// <summary>对比实例 slot 与 core/active.txt，判断当前回调是否落在旧 core。</summary>
         public static bool IsRunningStaleCoreSlot(AddinStudy? host, out string detail)
         {

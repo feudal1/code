@@ -238,7 +238,6 @@ namespace tools
                 clear_thread_hole_near_countersink.Run(swModel, partname, "new_drw");
                 MarkProgress("PrepPart", phaseSw.ElapsedMilliseconds, qtySource);
 
-                // 与 BOM 一致：识别钣金厚度后写入零件「材料」自定义属性（SPPC/SUS + 厚度）
                 // 出图不走拓扑向量（Ollama 慢）；类别优先取「刷新模型」JSON PartType
                 string? categoryHint = null;
                 if (TryGetPartTypeFromDrawingStatus(partname, fullpath, out string statusPartType))
@@ -247,19 +246,11 @@ namespace tools
                     Console.WriteLine($"[newdrw] 类别取自刷新模型 JSON：{statusPartType}");
                 }
 
-                // 明细由 ComputeBomStylePartCategory 写入宿主阶段（ReadCutList 等），此处不再包一层以免双计
-                var bomCat = asm2bom.ComputeBomStylePartCategory(
-                    partdoc,
-                    null,
-                    allowMaterialPropertyWrite: true,
-                    partname,
-                    allowTopologyVectorLookup: false,
-                    preferredCategoryHint: categoryHint);
-
                 phaseSw.Restart();
                 EnsureSilentDrawingAutomation(swApp);
                 // 批量：板厚对不上不中止，继续出图，错误写入出图状态（蓝底）。
                 // 单件：弹窗让用户选「改为不锈钢」或「改为最近铁现货板厚」，应用后继续出图。
+                // 材料属性须在弹窗改板厚之后再写，否则右下角信息表会仍是旧的 SPPC 2。
                 if (IsBatchNewDrw)
                 {
                     IReadOnlyList<string> plateAlerts = checkk_factor.CollectNewDrwPlateThicknessAlerts(partdoc);
@@ -288,6 +279,30 @@ namespace tools
                 else
                 {
                     MarkProgress("PlateThicknessConfirm", phaseSw.ElapsedMilliseconds);
+                }
+
+                // 与 BOM 一致：识别钣金厚度后写入零件「材料」自定义属性（SPPC/SUS + 厚度）
+                // 明细由 ComputeBomStylePartCategory 写入宿主阶段（ReadCutList 等），此处不再包一层以免双计
+                var bomCat = asm2bom.ComputeBomStylePartCategory(
+                    partdoc,
+                    null,
+                    allowMaterialPropertyWrite: true,
+                    partname,
+                    allowTopologyVectorLookup: false,
+                    preferredCategoryHint: categoryHint);
+                // ComputeBomStylePartCategory 可能仍被切割清单旧厚度带偏；再按钣金特征实时厚度覆盖一次
+                if (asm2bom.TryForceWriteSheetMetalMaterialFromLiveFeatures(partdoc, out string? liveMaterial)
+                    && !string.IsNullOrWhiteSpace(liveMaterial))
+                {
+                    Console.WriteLine($"[newdrw] 板厚确认后材料属性（特征实时）：{liveMaterial}");
+                }
+                else
+                {
+                    string materialAfterPlateConfirm = PartCustomProperties.ReadMaterialCustomProperty(partdoc);
+                    if (!string.IsNullOrWhiteSpace(materialAfterPlateConfirm))
+                    {
+                        Console.WriteLine($"[newdrw] 板厚确认后材料属性：{materialAfterPlateConfirm}");
+                    }
                 }
 
                 EnsureSilentDrawingAutomation(swApp);
@@ -352,6 +367,9 @@ namespace tools
                      }
                      drawing_process_flow.ApplyToDrawing(swApp, partdoc, existingDrawing, assemblyPath, insertDrawingNotes: false);
                      PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, existingDrawing, assemblyPath);
+                     // $PRP 链接的右下角材料表需重建后才显示改板厚后的新值
+                     try { existingDrawing.EditRebuild3(); } catch { /* ignore */ }
+                     drawing_part_info_table.ApplyToDrawing(existingDrawing, mirrorNote: mirrorNote);
                      PartCustomProperties.TrySavePartSilent(existingDrawing, out string? drwPropSaveWarn);
                      PartCustomProperties.TrySavePartSilent(partdoc, out string? partSaveWarn);
                      if (!string.IsNullOrWhiteSpace(partSaveWarn))

@@ -175,14 +175,19 @@ namespace SolidWorksAddinStudy
             // 初始化命令注册表
             InitializeCommandRegistry();
 
-            // 工具栏仍由 TS/Electron 经 HTTP 桥调用；实体右键菜单在 SW 图形区注册（AddMenuPopupItem3，@ 子菜单折叠）。
+            // 实体右键菜单在 SW 图形区注册（AddMenuPopupItem3，@ 子菜单折叠）。
             PopupMenuInitialize();
-            // 方管 BOM 等命令注册到 SolidWorks 顶部菜单栏（AddMenuItem2）。
-            TopMenuInitialize();
-            // 把 [Command(CommandBar)] 命令挂到 SW CommandManager（Ribbon 工具栏/菜单）。
+            // 清掉旧版 AddMenuItem2「插件」残留。
+            TopMenuCleanup();
+            // Ribbon「插件工具」单按钮 → 打开命令筛选弹窗。
             AddCommandMgr();
-            ShowWelcomeImage();
-            
+
+            // 热重载时跳过欢迎框，避免 Connect/DeleteView 栈内 ShowDialog 再入。
+            if (!PluginHotReload.ConsumeSkipWelcomeOnce())
+            {
+                ShowWelcomeImage();
+            }
+
             // 热重载后 SW 主线程上的 Current 可能仍指向已 Dispose 的旧宿主窗体，Send 会报「目标线程不再存在」。
             // 先清掉旧上下文，CreateControl 后再捕获新窗体安装的上下文。
             SynchronizationContext.SetSynchronizationContext(null);
@@ -363,6 +368,8 @@ namespace SolidWorksAddinStudy
             StopCommandBridgeServer();
             PopupMenuCleanup();
             TopMenuCleanup();
+            CleanupPluginCommandsTaskPane();
+            RemovePluginToolsCommandMgr();
 
             CleanupPluginControlHost();
             EscCancelKeyboardHook.Uninstall();

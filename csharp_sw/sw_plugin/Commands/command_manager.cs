@@ -3,8 +3,7 @@ using SolidWorks.Interop.swconst;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Linq;
-using System.Reflection;
+using System.IO;
 
 namespace SolidWorksAddinStudy
 {
@@ -12,9 +11,23 @@ namespace SolidWorksAddinStudy
     {
         private ICommandManager? iCmdMgr;
 
+        // 换 ID 避开 SW 对旧 CommandGroup 标题/按钮名的注册表缓存
+        private const int PluginToolsCommandGroupId = 5002;
+        private const int LegacyPluginToolsCommandGroupId = 5001;
+        private const string PluginRibbonTabTitle = "插件";
+        private const string LegacyPluginToolsTabTitle = "插件工具";
+        private const int PartDrawingStatusCommandId = 1080;
+        private const int OpenPluginToolsCommandId = 1081;
+
+        /// <summary>Ribbon「插件」页签上的固定按钮（名称必须互不相同）。</summary>
+        private static readonly (int Id, string Name, string Tooltip)[] RibbonMenuCommands =
+        {
+            (PartDrawingStatusCommandId, "零件出图状态", "打开零件出图状态窗口（筛选 / 刷新 / 选中 / 标记 / SLDDRW）"),
+            (OpenPluginToolsCommandId, "命令列表", "打开插件命令列表（筛选 / 执行）"),
+        };
+
         /// <summary>
-        /// 将 [Command(CommandSource.CommandBar)] 命令注册到 SolidWorks CommandManager 的 Ribbon/工具栏。
-        /// 与现有命令注册表（function_adder.cs）共用，不重新实现命令扫描与 FunctionProxy。
+        /// 在 Ribbon / 菜单注册「零件出图状态」「命令列表」按钮。
         /// </summary>
         private void AddCommandMgr()
         {
@@ -33,38 +46,16 @@ namespace SolidWorksAddinStudy
                     return;
                 }
 
-                int mainCmdGroupID = 5001;
-
-                // 仅把工具栏来源的命令挂到 CommandManager；右键菜单由 body_context_menu 单独注册。
-                int[] mainItemIds = _commandRegistry
-                    .Where(kvp =>
-                    {
-                        var attr = kvp.Value.GetCustomAttribute<CommandAttribute>();
-                        return attr != null && attr.Source == CommandSource.CommandBar;
-                    })
-                    .Select(kvp => kvp.Key)
-                    .ToArray();
-
-                if (mainItemIds.Length == 0)
-                {
-                    Debug.WriteLine("[AddCommandMgr] 没有可注册到 CommandManager 的命令");
-                    return;
-                }
+                RemovePluginToolsCommandMgr();
 
                 int cmdGroupErr = 0;
-                object? registryIDs = null;
-                bool getDataResult = iCmdMgr.GetGroupDataFromRegistry(mainCmdGroupID, out registryIDs);
-
-                // 强制忽略旧配置，确保每次都能重建 CommandTab
-                bool ignorePrevious = true;
-
                 var cmdGroup = iCmdMgr.CreateCommandGroup2(
-                    mainCmdGroupID,
-                    "插件工具",
-                    "插件命令工具组",
+                    PluginToolsCommandGroupId,
+                    PluginRibbonTabTitle,
+                    "插件命令",
                     "",
                     -1,
-                    ignorePrevious,
+                    true,
                     ref cmdGroupErr);
 
                 if (cmdGroup == null)
@@ -73,36 +64,26 @@ namespace SolidWorksAddinStudy
                     return;
                 }
 
-                string[] icons = new string[6];
-                for (int i = 0; i < 6; i++)
-                {
-                    icons[i] = "";
-                }
-                cmdGroup.IconList = icons;
+                TryApplyCommandGroupIcons(cmdGroup);
 
                 int menuToolbarOption = (int)(swCommandItemType_e.swMenuItem | swCommandItemType_e.swToolbarItem);
+                var itemIndexes = new List<int>(RibbonMenuCommands.Length);
 
-                foreach (var kvp in _commandRegistry)
+                for (int i = 0; i < RibbonMenuCommands.Length; i++)
                 {
-                    var cmdAttr = kvp.Value.GetCustomAttribute<CommandAttribute>();
-                    if (cmdAttr == null || cmdAttr.Source != CommandSource.CommandBar)
-                    {
-                        continue;
-                    }
-
-                    string displayText = $"{cmdAttr.Id}.{cmdAttr.Name}";
-                    int unusedIndex = cmdGroup.AddCommandItem2(
-                        displayText,
+                    var cmd = RibbonMenuCommands[i];
+                    int itemIndex = cmdGroup.AddCommandItem2(
+                        cmd.Name,
                         -1,
-                        cmdAttr.Tooltip,
-                        displayText,
+                        cmd.Tooltip,
+                        cmd.Name,
                         0,
-                        $"FunctionProxy({cmdAttr.Id})",
-                        $"EnableFunction({cmdAttr.Id})",
-                        kvp.Key,
+                        $"FunctionProxy({cmd.Id})",
+                        $"EnableFunction({cmd.Id})",
+                        cmd.Id,
                         menuToolbarOption);
-
-                    Debug.WriteLine($"[AddCommandMgr] 注册 {cmdAttr.Name}({cmdAttr.Id}) -> index={unusedIndex}");
+                    itemIndexes.Add(itemIndex);
+                    Debug.WriteLine($"[AddCommandMgr] 注册「{cmd.Name}」({cmd.Id}) -> index={itemIndex}");
                 }
 
                 cmdGroup.HasToolbar = true;
@@ -113,88 +94,173 @@ namespace SolidWorksAddinStudy
                 {
                     (int)swDocumentTypes_e.swDocPART,
                     (int)swDocumentTypes_e.swDocASSEMBLY,
-                    (int)swDocumentTypes_e.swDocDRAWING
+                    (int)swDocumentTypes_e.swDocDRAWING,
                 };
 
-                foreach (var docType in allDocTypes)
+                foreach (int docType in allDocTypes)
                 {
-                    var commandsForDocType = _commandRegistry.Values
-                        .Select(m => m.GetCustomAttribute<CommandAttribute>())
-                        .Where(attr =>
-                            attr != null &&
-                            attr.Source == CommandSource.CommandBar &&
-                            (attr.DocumentTypes.Contains(0) || attr.DocumentTypes.Contains(docType)))
-                        .ToArray();
+                    // 1080 仅装配体；1081 全文档类型。
+                    var indexesForDoc = new List<int>();
+                    for (int i = 0; i < RibbonMenuCommands.Length; i++)
+                    {
+                        int id = RibbonMenuCommands[i].Id;
+                        if (id == PartDrawingStatusCommandId
+                            && docType != (int)swDocumentTypes_e.swDocASSEMBLY)
+                        {
+                            continue;
+                        }
 
-                    if (commandsForDocType.Length == 0)
+                        indexesForDoc.Add(i);
+                    }
+
+                    if (indexesForDoc.Count == 0)
                     {
                         continue;
                     }
 
-                    var cmdTab = iCmdMgr.GetCommandTab(docType, "插件工具");
+                    CommandTab? cmdTab = iCmdMgr.GetCommandTab(docType, PluginRibbonTabTitle);
                     if (cmdTab != null)
                     {
                         iCmdMgr.RemoveCommandTab(cmdTab);
                         cmdTab = null;
                     }
 
-                    cmdTab = iCmdMgr.AddCommandTab(docType, "插件工具");
+                    cmdTab = iCmdMgr.AddCommandTab(docType, PluginRibbonTabTitle);
                     if (cmdTab == null)
                     {
+                        Debug.WriteLine($"[AddCommandMgr] AddCommandTab 失败 docType={docType}");
                         continue;
                     }
 
-                    var cmdBox = cmdTab.AddCommandTabBox();
+                    CommandTabBox? cmdBox = cmdTab.AddCommandTabBox();
                     if (cmdBox == null)
                     {
                         continue;
                     }
 
                     var cmdIDs = new List<int>();
-                    var showTextType = new List<int>();
-
-                    foreach (var cmdAttr in commandsForDocType)
+                    var showText = new List<int>();
+                    foreach (int orderIndex in indexesForDoc)
                     {
-                        int cmdIndexInGroup = Array.IndexOf(mainItemIds, cmdAttr.Id);
-                        if (cmdIndexInGroup < 0)
+                        int swIndex = itemIndexes[orderIndex];
+                        if (swIndex < 0)
                         {
-                            continue;
+                            swIndex = orderIndex;
                         }
 
-                        int commandId = cmdGroup.get_CommandID(cmdIndexInGroup);
-                        cmdIDs.Add(commandId);
-                        showTextType.Add((int)swCommandTabButtonTextDisplay_e.swCommandTabButton_TextBelow);
+                        cmdIDs.Add(cmdGroup.get_CommandID(swIndex));
+                        showText.Add((int)swCommandTabButtonTextDisplay_e.swCommandTabButton_TextBelow);
                     }
 
-                    if (cmdIDs.Count > 0)
+                    cmdBox.AddCommands(cmdIDs.ToArray(), showText.ToArray());
+                }
+
+                Debug.WriteLine("[AddCommandMgr] Ribbon「插件」页签已注册：零件出图状态 / 命令列表");
+            }
+            catch (Exception ex)
+            {
+                swApp?.SendMsgToUser($"注册插件 Ribbon 按钮失败：{ex.Message}");
+                Debug.WriteLine($"[AddCommandMgr] {ex}");
+            }
+        }
+
+        /// <summary>移除 CommandManager 注册的「插件」Ribbon/菜单组（含旧版「插件工具」残留）。</summary>
+        private void RemovePluginToolsCommandMgr()
+        {
+            try
+            {
+                if (swApp == null)
+                {
+                    return;
+                }
+
+                iCmdMgr = swApp.GetCommandManager(addinCookieID);
+                if (iCmdMgr == null)
+                {
+                    return;
+                }
+
+                var docTypes = new[]
+                {
+                    (int)swDocumentTypes_e.swDocPART,
+                    (int)swDocumentTypes_e.swDocASSEMBLY,
+                    (int)swDocumentTypes_e.swDocDRAWING,
+                };
+
+                string[] tabTitles = { PluginRibbonTabTitle, LegacyPluginToolsTabTitle };
+                foreach (int docType in docTypes)
+                {
+                    foreach (string tabTitle in tabTitles)
                     {
-                        cmdBox.AddCommands(cmdIDs.ToArray(), showTextType.ToArray());
+                        try
+                        {
+                            CommandTab? tab = iCmdMgr.GetCommandTab(docType, tabTitle);
+                            if (tab != null)
+                            {
+                                iCmdMgr.RemoveCommandTab(tab);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"[RemovePluginTools] RemoveCommandTab({docType},{tabTitle}): {ex.Message}");
+                        }
+                    }
+                }
+
+                foreach (int groupId in new[] { PluginToolsCommandGroupId, LegacyPluginToolsCommandGroupId })
+                {
+                    try
+                    {
+                        iCmdMgr.RemoveCommandGroup2(groupId, true);
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            iCmdMgr.RemoveCommandGroup(groupId);
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"[RemovePluginTools] RemoveCommandGroup({groupId}): {ex.Message}");
+                        }
                     }
                 }
             }
             catch (Exception ex)
             {
-                swApp?.SendMsgToUser($"注册 CommandManager 工具栏失败：{ex.Message}");
-                Debug.WriteLine($"[AddCommandMgr] {ex}");
+                Debug.WriteLine($"[RemovePluginTools] {ex.Message}");
             }
         }
 
-        private static bool CompareIDs(int[] ids1, int[] ids2)
+        private static void TryApplyCommandGroupIcons(CommandGroup cmdGroup)
         {
-            if (ids1 == null || ids2 == null || ids1.Length != ids2.Length)
+            try
             {
-                return false;
-            }
-
-            for (int i = 0; i < ids1.Length; i++)
-            {
-                if (ids1[i] != ids2[i])
+                string? dir = GetDisplayPluginDirectory();
+                if (string.IsNullOrEmpty(dir))
                 {
-                    return false;
+                    return;
                 }
-            }
 
-            return true;
+                string welcome = Path.Combine(dir, "welcome.png");
+                if (!File.Exists(welcome))
+                {
+                    return;
+                }
+
+                string[] icons = new string[6];
+                for (int i = 0; i < icons.Length; i++)
+                {
+                    icons[i] = welcome;
+                }
+
+                cmdGroup.IconList = icons;
+                cmdGroup.MainIconList = icons;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[AddCommandMgr] 图标：{ex.Message}");
+            }
         }
     }
 }

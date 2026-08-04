@@ -452,6 +452,8 @@ public class checkk_factor
             return false;
         }
 
+        BomCategoryCache.InvalidatePart(swModel.GetPathName());
+
         try
         {
             string partName = Path.GetFileNameWithoutExtension(swModel.GetPathName() ?? string.Empty);
@@ -481,6 +483,8 @@ public class checkk_factor
         int updated = 0;
         var appliedFeatureKeys = new HashSet<string>(StringComparer.Ordinal);
 
+        // 问题条目 → 目标板厚；再扫一遍零件内全部钣金特征，避免只改到 body 关联特征而树中首个仍为 2
+        var targets = new List<(Feature Feat, double CurrentMm, double TargetMm)>();
         foreach (NewDrwPlateThicknessIssue issue in issues)
         {
             if (issue.SuggestedIronThicknessMm <= 1e-9)
@@ -491,8 +495,7 @@ public class checkk_factor
             Feature? smFeat = issue.SheetMetalFeature ?? FindFirstSheetMetalFeature(swModel);
             if (smFeat == null)
             {
-                errorMessage = "未找到钣金特征，无法改板厚";
-                return false;
+                continue;
             }
 
             string featKey = smFeat.GetID().ToString() + "@" + (smFeat.Name ?? string.Empty);
@@ -501,20 +504,73 @@ public class checkk_factor
                 continue;
             }
 
-            if (!TrySetSheetMetalThicknessMm(swModel, smFeat, issue.SuggestedIronThicknessMm, out string? setError))
+            targets.Add((smFeat, issue.CurrentThicknessMm, Math.Round(issue.SuggestedIronThicknessMm, 2)));
+        }
+
+        var distinctTargets = issues
+            .Where(i => i.SuggestedIronThicknessMm > 1e-9)
+            .Select(i => Math.Round(i.SuggestedIronThicknessMm, 2))
+            .Distinct()
+            .ToList();
+
+        if (distinctTargets.Count == 1)
+        {
+            double commonTarget = distinctTargets[0];
+            foreach (Feature smFeat in EnumerateSheetMetalFeatures(swModel))
             {
-                errorMessage = setError ?? $"设置板厚 {issue.SuggestedIronThicknessMm:F2}mm 失败";
+                string featKey = smFeat.GetID().ToString() + "@" + (smFeat.Name ?? string.Empty);
+                if (!appliedFeatureKeys.Add(featKey))
+                {
+                    continue;
+                }
+
+                if (!TryReadSheetMetalFeatureThicknessMm(smFeat, out double curMm))
+                {
+                    continue;
+                }
+
+                // 已是目标厚度的跳过；其它钣金特征一并改到现货规格
+                if (Math.Abs(curMm - commonTarget) <= 0.05)
+                {
+                    continue;
+                }
+
+                targets.Add((smFeat, curMm, commonTarget));
+            }
+        }
+
+        if (targets.Count == 0)
+        {
+            errorMessage = "未找到钣金特征，无法改板厚";
+            return false;
+        }
+
+        // 多实体钣金板厚常由「基体法兰」驱动：只改「钣金」特征会在 Rebuild 后弹回
+        int baseFlangeUpdated = TrySetAllBaseFlangeThicknessMm(
+            swModel,
+            distinctTargets.Count == 1 ? distinctTargets[0] : targets[0].TargetMm,
+            out string? baseFlangeLog);
+        if (!string.IsNullOrWhiteSpace(baseFlangeLog))
+        {
+            Console.WriteLine(baseFlangeLog);
+        }
+
+        foreach ((Feature smFeat, double currentMm, double targetMm) in targets)
+        {
+            if (!TrySetSheetMetalThicknessMm(swModel, smFeat, targetMm, out string? setError))
+            {
+                errorMessage = setError ?? $"设置板厚 {targetMm:F2}mm 失败";
                 return false;
             }
 
             updated++;
             Console.WriteLine(
-                $"new_drw：钣金「{smFeat.Name}」板厚 {issue.CurrentThicknessMm:F2} → {issue.SuggestedIronThicknessMm:F2} mm");
+                $"new_drw：钣金「{smFeat.Name}」板厚 {currentMm:F2} → {targetMm:F2} mm（已提交，待重建校验）");
         }
 
-        if (updated == 0)
+        if (updated == 0 && baseFlangeUpdated == 0)
         {
-            errorMessage = "没有可修改的钣金板厚";
+            errorMessage = "没有可修改的钣金/基体法兰板厚";
             return false;
         }
 
@@ -527,6 +583,31 @@ public class checkk_factor
             Console.WriteLine($"new_drw：改板厚后重建失败：{ex.Message}");
         }
 
+        // 重建后再校验：防止 Rebuild 从基体法兰把厚度弹回
+        foreach ((Feature smFeat, _, double targetMm) in targets)
+        {
+            if (!TryReadSheetMetalFeatureThicknessMm(smFeat, out double actualMm)
+                || Math.Abs(actualMm - targetMm) > 0.05)
+            {
+                // 再试一次：只改特征 Thickness，不改尺寸
+                TrySetAllBaseFlangeThicknessMm(swModel, targetMm, out _);
+                TrySetSheetMetalThicknessMm(swModel, smFeat, targetMm, out _);
+                try { swModel.ForceRebuild3(false); } catch { /* ignore */ }
+
+                if (!TryReadSheetMetalFeatureThicknessMm(smFeat, out actualMm)
+                    || Math.Abs(actualMm - targetMm) > 0.05)
+                {
+                    LogSheetMetalThicknessDrivers(swModel);
+                    errorMessage =
+                        $"改板厚后重建校验失败：钣金「{smFeat.Name}」现为 {(TryReadSheetMetalFeatureThicknessMm(smFeat, out double left) ? left.ToString("F2") : "?")}mm，期望 {targetMm:F2}mm"
+                        + "（若零件用基体法兰控厚，请确认基体法兰已同步）";
+                    return false;
+                }
+            }
+
+            Console.WriteLine($"new_drw：钣金「{smFeat.Name}」重建后板厚={actualMm:F2} mm（已校验）");
+        }
+
         try
         {
             fix_bends_kcheck.Run(swApp, swModel, verboseLog: false);
@@ -535,6 +616,14 @@ public class checkk_factor
         {
             Console.WriteLine($"new_drw：改板厚后 K 修正失败：{ex.Message}");
         }
+
+        BomCategoryCache.InvalidatePart(swModel.GetPathName());
+
+        var appliedThicknesses = targets
+            .Select(t => t.TargetMm)
+            .Distinct()
+            .OrderBy(t => t)
+            .ToList();
 
         try
         {
@@ -551,8 +640,170 @@ public class checkk_factor
             Console.WriteLine($"new_drw：改板厚后回写材料属性失败：{ex.Message}");
         }
 
+        // 用校验后的实时特征厚度写「材料」，避免切割清单/旧缓存写回 SPPC 2
+        if (!asm2bom.TryForceWriteSheetMetalMaterialFromLiveFeatures(swModel, out string? liveMaterial)
+            && appliedThicknesses.Count > 0)
+        {
+            asm2bom.TryForceWriteSheetMetalMaterialCustomProperty(swModel, appliedThicknesses);
+            liveMaterial = PartCustomProperties.ReadMaterialCustomProperty(swModel);
+        }
+
+        Console.WriteLine($"new_drw：改板厚后材料属性：{liveMaterial ?? PartCustomProperties.ReadMaterialCustomProperty(swModel)}");
+
         PartCustomProperties.TrySavePartSilent(swModel, out _);
         return true;
+    }
+
+    private static IEnumerable<Feature> EnumerateSheetMetalFeatures(ModelDoc2 swModel)
+    {
+        Feature? feat = (Feature?)swModel.FirstFeature();
+        int steps = 0;
+        while (feat != null && steps < 100_000)
+        {
+            steps++;
+            if (string.Equals(feat.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+            {
+                yield return feat;
+            }
+
+            feat = (Feature?)feat.GetNextFeature();
+        }
+    }
+
+    private static readonly HashSet<string> BaseFlangeTypeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "BaseFlange",
+        "SMBaseFlange",
+        "BaseFlangeFeature",
+    };
+
+    /// <summary>
+    /// 改零件内全部基体法兰板厚。多实体钣金常见「基体法兰控厚、钣金特征只是镜像」，
+    /// 只改钣金时 Rebuild 会弹回旧板厚。
+    /// </summary>
+    private static int TrySetAllBaseFlangeThicknessMm(
+        ModelDoc2 swModel,
+        double thicknessMm,
+        out string? logMessage)
+    {
+        logMessage = null;
+        double targetMm = Math.Round(thicknessMm, 2);
+        int updated = 0;
+        var names = new List<string>();
+
+        foreach (Feature feat in EnumerateFeaturesByTypeNames(swModel, BaseFlangeTypeNames))
+        {
+            if (!TrySetBaseFlangeThicknessMm(swModel, feat, targetMm, out string? err))
+            {
+                if (!string.IsNullOrWhiteSpace(err))
+                {
+                    Console.WriteLine($"new_drw：基体法兰「{feat.Name}」改板厚失败：{err}");
+                }
+
+                continue;
+            }
+
+            updated++;
+            names.Add(feat.Name ?? "?");
+        }
+
+        if (updated > 0)
+        {
+            logMessage = $"new_drw：已改基体法兰板厚→{targetMm:F2}mm：{string.Join("、", names)}";
+        }
+        else if (names.Count == 0)
+        {
+            // 扫描一下是否根本没有基体法兰，便于对照日志
+            int any = 0;
+            foreach (Feature _ in EnumerateFeaturesByTypeNames(swModel, BaseFlangeTypeNames))
+            {
+                any++;
+            }
+
+            if (any == 0)
+            {
+                logMessage = "new_drw：零件无基体法兰特征，仅改钣金特征板厚";
+            }
+        }
+
+        return updated;
+    }
+
+    private static bool TrySetBaseFlangeThicknessMm(
+        ModelDoc2 swModel,
+        Feature feat,
+        double thicknessMm,
+        out string? errorMessage)
+    {
+        errorMessage = null;
+        try
+        {
+            if (feat.GetDefinition() is not BaseFlangeFeatureData data)
+            {
+                errorMessage = "定义不是 BaseFlangeFeatureData";
+                return false;
+            }
+
+            bool accessed = false;
+            try { accessed = data.AccessSelections(swModel, null); } catch { /* ignore */ }
+
+            try { data.UseGaugeTable = false; } catch { /* ignore */ }
+            try { data.OverrideThickness = true; } catch { /* ignore */ }
+            data.Thickness = thicknessMm / 1000.0;
+
+            if (!feat.ModifyDefinition(data, swModel, null))
+            {
+                try { data.ReleaseSelectionAccess(); } catch { /* ignore */ }
+                errorMessage = "ModifyDefinition 失败";
+                return false;
+            }
+
+            if (!accessed)
+            {
+                Console.WriteLine($"new_drw：基体法兰「{feat.Name}」AccessSelections=false，已仍提交 Thickness");
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+            return false;
+        }
+    }
+
+    private static IEnumerable<Feature> EnumerateFeaturesByTypeNames(
+        ModelDoc2 swModel,
+        HashSet<string> typeNames)
+    {
+        Feature? feat = (Feature?)swModel.FirstFeature();
+        int steps = 0;
+        while (feat != null && steps < 100_000)
+        {
+            steps++;
+            string typeName = feat.GetTypeName2() ?? string.Empty;
+            if (typeNames.Contains(typeName))
+            {
+                yield return feat;
+            }
+
+            // 子特征也扫（基体法兰有时挂在实体文件夹下）
+            Feature? sub = (Feature?)feat.GetFirstSubFeature();
+            int subSteps = 0;
+            while (sub != null && subSteps < 10_000)
+            {
+                subSteps++;
+                string subType = sub.GetTypeName2() ?? string.Empty;
+                if (typeNames.Contains(subType))
+                {
+                    yield return sub;
+                }
+
+                sub = (Feature?)sub.GetNextSubFeature();
+            }
+
+            feat = (Feature?)feat.GetNextFeature();
+        }
     }
 
     private static bool TrySetSheetMetalThicknessMm(
@@ -562,6 +813,13 @@ public class checkk_factor
         out string? errorMessage)
     {
         errorMessage = null;
+        double targetMm = Math.Round(thicknessMm, 2);
+        if (targetMm <= 0.1)
+        {
+            errorMessage = "目标板厚无效";
+            return false;
+        }
+
         try
         {
             if (smFeat.GetDefinition() is not SheetMetalFeatureData data)
@@ -570,26 +828,28 @@ public class checkk_factor
                 return false;
             }
 
-            data.Thickness = thicknessMm / 1000.0;
-
+            bool accessed = false;
             try
             {
-                data.SetUseGaugeTable(false, string.Empty);
+                accessed = data.AccessSelections(swModel, null);
             }
-            catch
+            catch (Exception ex)
             {
+                Console.WriteLine($"new_drw：钣金「{smFeat.Name}」AccessSelections 异常：{ex.Message}");
             }
 
-            try
+            if (!accessed)
             {
-                data.SetOverrideDefaultParameter2(1, true);
+                Console.WriteLine($"new_drw：钣金「{smFeat.Name}」AccessSelections 返回 false，仍尝试改板厚");
             }
-            catch
-            {
-            }
+
+            try { data.SetUseGaugeTable(false, string.Empty); } catch { /* ignore */ }
+            try { data.SetOverrideDefaultParameter2(1, true); } catch { /* ignore */ }
+
+            data.Thickness = targetMm / 1000.0;
 
             if (Type4BendTable.TryGetKcheckExpectedBendDeductionMm(
-                    thicknessMm,
+                    targetMm,
                     90.0,
                     1.0,
                     out _,
@@ -609,10 +869,12 @@ public class checkk_factor
 
             if (!smFeat.ModifyDefinition(data, swModel, null))
             {
+                try { data.ReleaseSelectionAccess(); } catch { /* ignore */ }
                 errorMessage = $"钣金特征「{smFeat.Name}」ModifyDefinition 失败";
                 return false;
             }
 
+            // 只改特征 Thickness，不改任何标注/草图尺寸
             return true;
         }
         catch (Exception ex)
@@ -622,6 +884,70 @@ public class checkk_factor
         }
     }
 
+    private static bool TryReadSheetMetalFeatureThicknessMm(Feature smFeat, out double thicknessMm)
+    {
+        thicknessMm = 0;
+        try
+        {
+            if (smFeat?.GetDefinition() is not SheetMetalFeatureData data || data.Thickness <= 1e-12)
+            {
+                return false;
+            }
+
+            thicknessMm = Math.Round(data.Thickness * 1000.0, 2);
+            return thicknessMm > 0.1;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>校验失败时打印钣金/基体法兰板厚，便于对照谁在把板厚弹回（只读，不改尺寸）。</summary>
+    private static void LogSheetMetalThicknessDrivers(ModelDoc2 swModel)
+    {
+        try
+        {
+            Console.WriteLine("new_drw：板厚驱动诊断 ———");
+            Feature? feat = (Feature?)swModel.FirstFeature();
+            int steps = 0;
+            while (feat != null && steps < 100_000)
+            {
+                steps++;
+                string typeName = feat.GetTypeName2() ?? "";
+                if (string.Equals(typeName, "SheetMetal", StringComparison.OrdinalIgnoreCase))
+                {
+                    TryReadSheetMetalFeatureThicknessMm(feat, out double t);
+                    Console.WriteLine($"  SheetMetal「{feat.Name}」Thickness={t:F2}mm");
+                }
+                else if (BaseFlangeTypeNames.Contains(typeName))
+                {
+                    double t = 0;
+                    try
+                    {
+                        if (feat.GetDefinition() is BaseFlangeFeatureData bf && bf.Thickness > 1e-12)
+                        {
+                            t = Math.Round(bf.Thickness * 1000.0, 2);
+                        }
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+
+                    Console.WriteLine($"  BaseFlange「{feat.Name}」type={typeName} Thickness={t:F2}mm");
+                }
+
+                feat = (Feature?)feat.GetNextFeature();
+            }
+
+            Console.WriteLine("new_drw：板厚驱动诊断 ——— 结束");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"new_drw：板厚驱动诊断失败：{ex.Message}");
+        }
+    }
 
     /// <param name="quiet">为 true 时不向控制台输出（供 fix_bends_kcheck 等静默判断）。</param>
     /// <param name="kCheckErrorSink">非空时追加本条折弯的 K 检查错误说明（与输出窗口文案一致）。</param>

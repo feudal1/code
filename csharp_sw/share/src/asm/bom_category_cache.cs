@@ -183,6 +183,60 @@ namespace tools
             }
         }
 
+        /// <summary>
+        /// 使某零件全部配置的类别缓存失效（改板厚/材质后、文件尚未保存时 FileLastWriteUtc 不变，须主动失效）。
+        /// </summary>
+        public static void InvalidatePart(string? partPath)
+        {
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                return;
+            }
+
+            string normalized;
+            try
+            {
+                normalized = Path.GetFullPath(partPath.Trim());
+            }
+            catch
+            {
+                return;
+            }
+
+            Lock.EnterWriteLock();
+            try
+            {
+                Dictionary<string, BomCategoryCacheEntry> cache = LoadCacheUnlocked();
+                var keysToRemove = cache.Keys
+                    .Where(k =>
+                    {
+                        if (string.Equals(k, normalized, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+
+                        return k.StartsWith(normalized + "|", StringComparison.OrdinalIgnoreCase);
+                    })
+                    .ToList();
+                if (keysToRemove.Count == 0)
+                {
+                    return;
+                }
+
+                foreach (string key in keysToRemove)
+                {
+                    cache.Remove(key);
+                }
+
+                _memoryCache = cache;
+                _dirty = true;
+            }
+            finally
+            {
+                Lock.ExitWriteLock();
+            }
+        }
+
         private static Dictionary<string, BomCategoryCacheEntry> LoadCache()
         {
             Lock.EnterReadLock();
