@@ -540,7 +540,6 @@ namespace tools
                 if (ValidateLayoutEntriesNoOverlap(layoutEntries, gapM, usable, sheet, reserved, out _))
                 {
                     Console.WriteLine("[drw_layout] 最终布局：创建计划落位已满足约束，跳过二次移动。");
-                    LogLayoutEntriesDetail("最终布局校验", layoutEntries, usable, config.MinGapMm, null);
                     return true;
                 }
 
@@ -634,7 +633,6 @@ namespace tools
                 out string? validateReason,
                 out bool withinUsable);
 
-            LogLayoutEntriesDetail("最终布局校验", layoutEntries, usable, config.MinGapMm, null);
             if (!valid)
             {
                 Console.WriteLine(
@@ -932,7 +930,6 @@ namespace tools
 
             mode = ChooseLayoutMode(layoutEntries, gapM, usable);
             Console.WriteLine($"[drw_layout] 当前图纸比例 {FormatScaleRatioLabel(currentDenom)}，开始固定锚点比例试算…");
-            LogLayoutEntriesDetail("探测外框（落位前）", layoutEntries, usable, config.MinGapMm, currentDenom);
 
             if (UsesConstrainedGrid2x2Layout(layoutEntries))
             {
@@ -976,8 +973,6 @@ namespace tools
             {
                 currentDenom = targetDenom;
             }
-
-            LogLayoutEntriesDetail("计划落位后", layoutEntries, usable, config.MinGapMm, targetDenom);
 
             IReadOnlyList<RectM> finalReserved = BuildReservedZones(sheet, config, targetDenom);
             if (!TryPreflightFixedAnchorLayout(

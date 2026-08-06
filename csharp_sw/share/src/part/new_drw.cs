@@ -367,9 +367,8 @@ namespace tools
                      }
                      drawing_process_flow.ApplyToDrawing(swApp, partdoc, existingDrawing, assemblyPath, insertDrawingNotes: false);
                      PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, existingDrawing, assemblyPath);
-                     // $PRP 链接的右下角材料表需重建后才显示改板厚后的新值
+                     // 已有工程图：只同步属性并重建，不插右下角信息表（仅新建时加表）
                      try { existingDrawing.EditRebuild3(); } catch { /* ignore */ }
-                     drawing_part_info_table.ApplyToDrawing(existingDrawing, mirrorNote: mirrorNote);
                      PartCustomProperties.TrySavePartSilent(existingDrawing, out string? drwPropSaveWarn);
                      PartCustomProperties.TrySavePartSilent(partdoc, out string? partSaveWarn);
                      if (!string.IsNullOrWhiteSpace(partSaveWarn))
@@ -557,15 +556,6 @@ namespace tools
 
               MarkProgress("CreateProbeViews", phaseSw.ElapsedMilliseconds);
 
-              var layoutProbeEntries = new (View?, drw_view_layout.ViewLayoutSlot)[]
-              {
-                  (view1, drw_view_layout.ViewLayoutSlot.BottomLeft),
-                  (view2, drw_view_layout.ViewLayoutSlot.BottomRight),
-                  (view3, drw_view_layout.ViewLayoutSlot.TopLeft),
-                  (view4, drw_view_layout.ViewLayoutSlot.TopRight),
-              };
-              drw_view_layout.LogDrawingViewPositions(drawingDoc, layoutProbeEntries, "探测视图（布局前）");
-
               phaseSw.Restart();
               EnsureSilentDrawingAutomation(swApp);
               if (!TryRecreateSheetMetalViewsAtPlannedLayout(
@@ -597,14 +587,6 @@ namespace tools
               }
               else
               {
-                  var finalEntries = new (View?, drw_view_layout.ViewLayoutSlot)[]
-                  {
-                      (view1, drw_view_layout.ViewLayoutSlot.BottomLeft),
-                      (view2, drw_view_layout.ViewLayoutSlot.BottomRight),
-                      (view3, drw_view_layout.ViewLayoutSlot.TopLeft),
-                      (view4, drw_view_layout.ViewLayoutSlot.TopRight),
-                  };
-                  drw_view_layout.LogDrawingViewPositions(drawingDoc, finalEntries, "创建计划就位后");
                   MarkProgress("LayoutViews", phaseSw.ElapsedMilliseconds, "planned");
               }
               }
@@ -1502,6 +1484,8 @@ namespace tools
             (1.8, 1250.0, 3000.0),
             (2.75, 1250.0, 3000.0),
             (3.75, 1250.0, 3000.0),
+            (4.75, 1530.0, 3000.0),
+            // 不锈钢可保留整数 5；铁料现货为 4.75（见 checkk_factor.IronStockThicknessMm）
             (5.0, 1530.0, 3000.0),
         };
 

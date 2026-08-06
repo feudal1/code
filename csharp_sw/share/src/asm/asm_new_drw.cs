@@ -60,7 +60,8 @@ namespace tools
                             existingDrawing, asmPath, belongingAssemblyPath, target.Quantity);
                         drawing_process_flow.ApplyPaintColorToAssemblyDrawing(
                             asmDoc, existingDrawing, insertDrawingNote: false);
-                        drawing_part_info_table.ApplyAssemblyInfoToDrawing(existingDrawing);
+                        // 已有工程图：只同步属性，不插右下角信息表（仅新建时加表）
+                        try { existingDrawing.EditRebuild3(); } catch { /* ignore */ }
                     }
 
                     return;

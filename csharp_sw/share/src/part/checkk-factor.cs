@@ -79,10 +79,10 @@ public class checkk_factor
         return Math.Abs(normalized - nearestInteger) <= Type4BendTable.ThicknessOnTableTolMm;
     }
 
-    /// <summary>铁料现货板厚（mm），与 new_drw 展开尺寸现货规格表一致。</summary>
+    /// <summary>铁料现货板厚（mm）；铁无整数板（含 5），与整数厚弹窗建议一致。</summary>
     private static readonly double[] IronStockThicknessMm =
     {
-        1.2, 1.4, 1.8, 2.75, 3.75, 5.0,
+        1.2, 1.4, 1.8, 2.75, 3.75, 4.75,
     };
 
     private static bool TryGetNonStainlessPlateThicknessSuggestion(
@@ -102,17 +102,12 @@ public class checkk_factor
             return suggestedThicknessMm > 0;
         }
 
-        // 1mm 无现货整数板：建议 1.2；5mm 本身是铁现货，不提示改规格。
+        // 1→1.2；其余整数（含 5→4.75）按 .75 规格；铁料无整数现货。
         int integerMm = (int)Math.Round(nearestInteger);
         if (integerMm == 1)
         {
             suggestedThicknessMm = 1.2;
             return true;
-        }
-
-        if (integerMm == 5)
-        {
-            return false;
         }
 
         suggestedThicknessMm = Math.Round(nearestInteger - 0.25, 2);
@@ -197,15 +192,17 @@ public class checkk_factor
             return false;
         }
 
-        if (Type4BendTable.GetMaterialKcheckInfo(swModel).Kind == Type4BendTable.MaterialKcheckKind.Stainless)
+        // 设计树材料未设时 Kind=Unknown；new_drw 之后仍会写 SPPC+板厚。
+        // 1.0/1.5 非整数，不能依赖 IsSpccColdRolledMaterial（只认设计树），否则会漏弹。
+        if (Type4BendTable.GetMaterialKcheckInfo(swModel).Kind == Type4BendTable.MaterialKcheckKind.Stainless
+            || asm2bom.IsStainlessMaterial(PartCustomProperties.ReadMaterialCustomProperty(swModel)))
         {
             return false;
         }
 
         double normalized = Math.Round(thicknessMm, 2);
 
-        if (Type4BendTable.IsSpccColdRolledMaterial(swModel)
-            && Math.Abs(normalized - 1.5) <= Type4BendTable.ThicknessOnTableTolMm)
+        if (Math.Abs(normalized - 1.5) <= Type4BendTable.ThicknessOnTableTolMm)
         {
             TryGetNearestIronStockThicknessMm(normalized, out suggestedIronThicknessMm);
             alertMessage =
@@ -214,8 +211,7 @@ public class checkk_factor
             return true;
         }
 
-        if (Type4BendTable.IsSpccColdRolledMaterial(swModel)
-            && Math.Abs(normalized - 1.0) <= Type4BendTable.ThicknessOnTableTolMm)
+        if (Math.Abs(normalized - 1.0) <= Type4BendTable.ThicknessOnTableTolMm)
         {
             suggestedIronThicknessMm = 1.2;
             alertMessage =
@@ -1710,7 +1706,7 @@ internal static class Type4BendTable
         return true;
     }
 
-    /// <summary>SPCC/冷轧整数板厚 → 查表规格 (mm)：2→1.8，3→2.75，4→3.75。</summary>
+    /// <summary>SPCC/冷轧整数板厚 → 查表规格 (mm)：2→1.8，3→2.75，4→3.75，5→4.75。</summary>
     public static bool TryGetSpccIntegerMappedTableThickness(double partThicknessMm, out double tableThicknessMm)
     {
         tableThicknessMm = 0;
@@ -1731,6 +1727,9 @@ internal static class Type4BendTable
                 return true;
             case 4:
                 tableThicknessMm = 3.75;
+                return true;
+            case 5:
+                tableThicknessMm = 4.75;
                 return true;
             default:
                 return false;

@@ -151,12 +151,14 @@ namespace tools
             }
         }
 
-        /// <summary>钣金 BOM 行名：零件名 + 实体名（与 checkk-factor / exportdwg2_body 命名习惯一致）。</summary>
-        private static string MakeSheetMetalBomDisplayName(string partName, string entityName)
+        /// <summary>
+        /// 钣金 BOM 行名：多实体时为「零件名 + 空格 + 实体名」；单实体不加实体后缀。
+        /// </summary>
+        private static string MakeSheetMetalBomDisplayName(string partName, string entityName, bool appendEntityName)
         {
             string p = partName?.Trim() ?? "";
             string e = entityName?.Trim() ?? "";
-            if (string.IsNullOrEmpty(e))
+            if (!appendEntityName || string.IsNullOrEmpty(e))
             {
                 return p;
             }
@@ -416,8 +418,8 @@ namespace tools
         }
 
         /// <summary>
-        /// 钣金 BOM / 切割清单对齐：特征树末特征非 FlatPattern、非草图，且含 SheetMetal。
-        /// 与 exportdwg2_body 的展开实体（末特征 FlatPattern）相对；实体名取 <see cref="Body2.Name"/>。
+        /// 钣金 solid body：特征树含 SheetMetal，且末特征非草图。
+        /// 末特征为 FlatPattern 仍计入（多实体钣金常见，与 exportdwg2_body 展开导出一致）。
         /// </summary>
         private static bool IsSheetMetalFoldedSolidBody(Body2 body)
         {
@@ -427,12 +429,52 @@ namespace tools
             }
 
             string lastType = lastFeature.GetTypeName2() ?? "";
-            if (string.Equals(lastType, "FlatPattern", StringComparison.OrdinalIgnoreCase))
+            return !IsSketchLikeFeatureTypeName(lastType);
+        }
+
+        /// <summary>
+        /// BOM/切割清单实体名：优先 <see cref="Body2.Name"/>；
+        /// 为空时回退平板型式特征名（与 exportdwg2_body 展开 DWG 后缀一致）。
+        /// </summary>
+        private static string ResolveSheetMetalBodyEntityName(Body2 body)
+        {
+            if (body == null)
             {
-                return false;
+                return "";
             }
 
-            return !IsSketchLikeFeatureTypeName(lastType);
+            string bodyName = body.Name?.Trim() ?? "";
+            if (!string.IsNullOrEmpty(bodyName))
+            {
+                return bodyName;
+            }
+
+            object[]? features = body.GetFeatures() as object[];
+            if (features == null || features.Length == 0)
+            {
+                return "";
+            }
+
+            for (int i = features.Length - 1; i >= 0; i--)
+            {
+                if (features[i] is not Feature feature)
+                {
+                    continue;
+                }
+
+                if (!string.Equals(feature.GetTypeName2(), "FlatPattern", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string flatName = feature.Name?.Trim() ?? "";
+                if (!string.IsNullOrEmpty(flatName))
+                {
+                    return flatName;
+                }
+            }
+
+            return "";
         }
 
         private static List<Body2> CollectSheetMetalFoldedSolidBodies(PartDoc part)
@@ -527,7 +569,7 @@ namespace tools
                 string subfeatName = subfeat.Name?.Trim() ?? "";
                 foreach (Body2 candidate in foldedSheetMetalBodies)
                 {
-                    string bn = candidate.Name?.Trim() ?? "";
+                    string bn = ResolveSheetMetalBodyEntityName(candidate);
                     if (string.IsNullOrEmpty(bn))
                     {
                         continue;
@@ -562,12 +604,18 @@ namespace tools
                     body = foldedSheetMetalBodies[pi];
                 }
 
-                if (body == null || string.IsNullOrWhiteSpace(body.Name))
+                if (body == null)
                 {
                     continue;
                 }
 
-                map[body.Name.Trim()] = new SheetMetalCutListProps(item.dimensionStr, item.blankAreaMm2, item.hasBlankArea, item.thicknessMm);
+                string mapKey = ResolveSheetMetalBodyEntityName(body);
+                if (string.IsNullOrWhiteSpace(mapKey))
+                {
+                    continue;
+                }
+
+                map[mapKey] = new SheetMetalCutListProps(item.dimensionStr, item.blankAreaMm2, item.hasBlankArea, item.thicknessMm);
             }
 
             return map;
@@ -647,19 +695,32 @@ namespace tools
             }
 
             var sheetMetalBodies = new List<Body2>();
+            int solidBodyCount = 0;
+            int skippedNotSheetMetal = 0;
+            int skippedNoEntityName = 0;
             foreach (object bodyObj in bodiesObj)
             {
-                if (bodyObj is Body2 body && IsSheetMetalFoldedSolidBody(body))
+                if (bodyObj is not Body2 body)
                 {
-                    sheetMetalBodies.Add(body);
+                    continue;
                 }
+
+                solidBodyCount++;
+                if (!IsSheetMetalFoldedSolidBody(body))
+                {
+                    skippedNotSheetMetal++;
+                    continue;
+                }
+
+                sheetMetalBodies.Add(body);
             }
 
             foreach (Body2 body in sheetMetalBodies)
             {
-                string entityName = body.Name?.Trim() ?? "";
+                string entityName = ResolveSheetMetalBodyEntityName(body);
                 if (string.IsNullOrEmpty(entityName))
                 {
+                    skippedNoEntityName++;
                     continue;
                 }
 
@@ -694,6 +755,13 @@ namespace tools
                     isStainlessSheetMetal));
             }
 
+            string partTitle = partDoc.GetTitle() ?? "";
+            Console.WriteLine(
+                $"[BOM] 钣金实体枚举: {partTitle} → solid={solidBodyCount}, 钣金={sheetMetalBodies.Count}, 采用={rows.Count}"
+                + (skippedNotSheetMetal > 0 ? $", 非钣金跳过={skippedNotSheetMetal}" : "")
+                + (skippedNoEntityName > 0 ? $", 无名跳过={skippedNoEntityName}" : "")
+                + (rows.Count > 0 ? $"（{string.Join("、", rows.ConvertAll(r => r.EntityName))}）" : ""));
+
             return rows;
         }
 
@@ -709,7 +777,7 @@ namespace tools
 
             string[] candidates =
             {
-                MakeSheetMetalBomDisplayName(partName, entityName),
+                MakeSheetMetalBomDisplayName(partName, entityName, appendEntityName: true),
                 $"{partName}_{entityName}",
                 $"{partName}-{entityName}",
                 partName + entityName,
@@ -744,11 +812,12 @@ namespace tools
             int col,
             BomColumnIndices bomCols,
             string basePartName,
-            SheetMetalBomEntityRow entity)
+            SheetMetalBomEntityRow entity,
+            bool appendEntityName)
         {
             if (col == bomCols.PartName)
             {
-                return MakeSheetMetalBomDisplayName(basePartName, entity.EntityName);
+                return MakeSheetMetalBomDisplayName(basePartName, entity.EntityName, appendEntityName);
             }
 
             if (bomCols.HasDimensionColumn && col == bomCols.Dimension)
@@ -2796,6 +2865,9 @@ namespace tools
             "焊接",
         };
 
+        /// <summary>不锈钢段关键字（与「焊接」组合匹配，中间可有其它字）。</summary>
+        private const string StainlessNameKeyword = "不锈钢";
+
         /// <summary>装配体名（含组件名 / 文件名，去后缀）是否带「焊接」二字 → 视为焊接件。</summary>
         public static bool IsWeldmentAssemblyName(string? name)
         {
@@ -2819,6 +2891,22 @@ namespace tools
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// 装配体名是否同时含「不锈钢」与「焊接」（顺序不限）
+        /// → 不锈钢焊接件（非喷漆、不展开子件）。
+        /// </summary>
+        public static bool IsStainlessWeldmentAssemblyName(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return false;
+            }
+
+            string trimmed = name.Trim();
+            return trimmed.IndexOf(StainlessNameKeyword, StringComparison.OrdinalIgnoreCase) >= 0
+                && trimmed.IndexOf("焊接", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         /// <summary>提取用于焊接件判名的候选名：组件名 + 路径文件名（去后缀），去方括号配置名。</summary>
@@ -2900,6 +2988,42 @@ namespace tools
             foreach (string candidate in EnumerateWeldmentNameCandidates(component, asmFilePath))
             {
                 if (IsWeldmentAssemblyName(candidate))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 喷漆 BOM：名称带「焊接」且非不锈钢焊接件（同时含「不锈钢」+「焊接」）的装配体整件一行。
+        /// </summary>
+        private static bool IsPaintBomWeldmentAssemblyUnit(Component2 component, string? asmFilePath)
+        {
+            if (!IsWeldmentAssemblyBomUnit(component, asmFilePath))
+            {
+                return false;
+            }
+
+            return !IsStainlessWeldmentAssemblyBomUnit(component, asmFilePath);
+        }
+
+        /// <summary>
+        /// 名称同时含「不锈钢」与「焊接」的装配体：不计入喷漆 BOM，也不向下找子件。
+        /// </summary>
+        private static bool IsStainlessWeldmentAssemblyBomUnit(Component2 component, string? asmFilePath)
+        {
+            if (component == null
+                || string.IsNullOrWhiteSpace(asmFilePath)
+                || !asmFilePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            foreach (string candidate in EnumerateWeldmentNameCandidates(component, asmFilePath))
+            {
+                if (IsStainlessWeldmentAssemblyName(candidate))
                 {
                     return true;
                 }
@@ -4858,9 +4982,13 @@ namespace tools
                                     {
                                         sheetMetalExcelRowExpansions[i] = sheetMetalEntities;
                                         quantityAccumulationKeys = new List<string>(sheetMetalEntities.Count);
+                                        bool appendEntityName = sheetMetalEntities.Count > 1;
                                         foreach (SheetMetalBomEntityRow entityRow in sheetMetalEntities)
                                         {
-                                            string displayName = MakeSheetMetalBomDisplayName(partname, entityRow.EntityName);
+                                            string displayName = MakeSheetMetalBomDisplayName(
+                                                partname,
+                                                entityRow.EntityName,
+                                                appendEntityName);
                                             quantityAccumulationKeys.Add(displayName);
 
                                             string entityRowKey = MakeBomPartExportRowKey(partPath, displayName);
@@ -5164,6 +5292,40 @@ namespace tools
                 if (deletedRowIndices.Count > 0)
                 {
                     var swBatch = System.Diagnostics.Stopwatch.StartNew();
+                    // 删行前按「旧行号」重映射实体拆行表：新行号 = 旧行号 - 小于它的已删行数
+                    if (sheetMetalExcelRowExpansions.Count > 0)
+                    {
+                        var deletedSet = new HashSet<int>(deletedRowIndices);
+                        var remappedExpansions = new Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>();
+                        foreach (KeyValuePair<int, IReadOnlyList<SheetMetalBomEntityRow>> kvp in sheetMetalExcelRowExpansions)
+                        {
+                            if (deletedSet.Contains(kvp.Key))
+                            {
+                                continue;
+                            }
+
+                            int shift = 0;
+                            foreach (int deletedRow in deletedRowIndices)
+                            {
+                                if (deletedRow < kvp.Key)
+                                {
+                                    shift++;
+                                }
+                            }
+
+                            remappedExpansions[kvp.Key - shift] = kvp.Value;
+                        }
+
+                        sheetMetalExcelRowExpansions.Clear();
+                        foreach (KeyValuePair<int, IReadOnlyList<SheetMetalBomEntityRow>> kvp in remappedExpansions)
+                        {
+                            sheetMetalExcelRowExpansions[kvp.Key] = kvp.Value;
+                        }
+
+                        Console.WriteLine(
+                            $"[BOM] 实体拆行索引已按删行重映射：{sheetMetalExcelRowExpansions.Count} 行仍拆实体");
+                    }
+
                     deletedRowIndices.Sort((a, b) => b.CompareTo(a)); // 降序 → 从底向上删除
                     foreach (int ri in deletedRowIndices)
                     {
@@ -8456,6 +8618,12 @@ namespace tools
                 return;
             }
 
+            // 同时含「不锈钢」与「焊接」：整支跳过（不入喷漆表、不递归子件），优先于向量库标注。
+            if (isAsm && IsStainlessWeldmentAssemblyBomUnit(component, partPath))
+            {
+                return;
+            }
+
             bool isPainted = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet);
             if (!isPainted && isPart)
             {
@@ -8464,9 +8632,9 @@ namespace tools
             }
             if (!isPainted && isAsm)
             {
-                // 名字兜底：装配中间杆/前后支撑；名称带「焊接」的装配体整件一行（不写回向量库）。
+                // 名字兜底：装配中间杆/前后支撑；名称带「焊接」（不含不锈钢焊接件）整件一行（不写回向量库）。
                 isPainted = IsDefaultPaintedAssemblyByNameRule(partPath)
-                    || IsWeldmentAssemblyBomUnit(component, partPath);
+                    || IsPaintBomWeldmentAssemblyUnit(component, partPath);
             }
 
             if (isPainted)
@@ -9160,10 +9328,17 @@ namespace tools
                         continue;
                     }
 
-                    // 已标注喷漆 / 名字兜底喷漆 / 名称带「焊接」：整件一行并跳过子项。
+                    // 同时含「不锈钢」与「焊接」：不入喷漆表，并跳过其子项。
+                    if (IsStainlessWeldmentAssemblyBomUnit(component, partPath))
+                    {
+                        skipChildrenAtIndent = bomRow.IndentLevel;
+                        continue;
+                    }
+
+                    // 已标注喷漆 / 名字兜底喷漆 / 名称带「焊接」（不含不锈钢焊接件）：整件一行并跳过子项。
                     bool isPaintedAsm = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet)
                         || IsDefaultPaintedAssemblyByNameRule(partPath)
-                        || IsWeldmentAssemblyBomUnit(component, partPath);
+                        || IsPaintBomWeldmentAssemblyUnit(component, partPath);
                     if (!isPaintedAsm)
                     {
                         // 非喷漆中间装配体：不导出，但套数参与子件连乘。
@@ -13154,6 +13329,7 @@ namespace tools
 
                     bool expandEntities = entityRows != null && entityRows.Count > 0;
                     int writeCount = expandEntities ? entityRows!.Count : 1;
+                    bool appendEntityName = expandEntities && entityRows!.Count > 1;
                     for (int entityIndex = 0; entityIndex < writeCount; entityIndex++)
                     {
                         string partName;
@@ -13165,7 +13341,10 @@ namespace tools
                         if (expandEntities)
                         {
                             SheetMetalBomEntityRow entity = entityRows![entityIndex];
-                            partName = MakeSheetMetalBomDisplayName(basePartName, entity.EntityName);
+                            partName = MakeSheetMetalBomDisplayName(
+                                basePartName,
+                                entity.EntityName,
+                                appendEntityName);
                             unfoldedDim = entity.UnfoldedDimensionDisplay ?? "";
                             if (string.IsNullOrWhiteSpace(unfoldedDim))
                             {
@@ -13374,6 +13553,7 @@ namespace tools
 
                     bool expandEntities = entityRows != null && entityRows.Count > 0;
                     int writeCount = expandEntities ? entityRows!.Count : 1;
+                    bool appendEntityName = expandEntities && entityRows!.Count > 1;
                     for (int entityIndex = 0; entityIndex < writeCount; entityIndex++)
                     {
                         int excelRow0 = excelRowIndex;
@@ -13381,12 +13561,13 @@ namespace tools
                         SheetMetalBomEntityRow entityItem = expandEntities ? entityRows![entityIndex] : default;
 
                         string partNameForThumb = expandEntities
-                            ? MakeSheetMetalBomDisplayName(basePartName, entityItem.EntityName)
+                            ? MakeSheetMetalBomDisplayName(basePartName, entityItem.EntityName, appendEntityName)
                             : basePartName;
 
                         IRow dataRow = sheet.CreateRow(excelRow0);
                         string partNameCellText = expandEntities
-                            ? GetBomCellTextForExcelExport(table, bomRow, bomCols.PartName, bomCols, basePartName, entityItem)
+                            ? GetBomCellTextForExcelExport(
+                                table, bomRow, bomCols.PartName, bomCols, basePartName, entityItem, appendEntityName)
                             : SafeGetBomCellText(table, bomRow, bomCols.PartName);
                         ICell partNameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
                         SetBomExcelCellValue(partNameCell, partNameCellText);
@@ -13402,7 +13583,8 @@ namespace tools
 
                             ICell dc = dataRow.CreateCell(excelDataCol++);
                             string cellText = expandEntities
-                                ? GetBomCellTextForExcelExport(table, bomRow, c, bomCols, basePartName, entityItem)
+                                ? GetBomCellTextForExcelExport(
+                                    table, bomRow, c, bomCols, basePartName, entityItem, appendEntityName)
                                 : SafeGetBomCellText(table, bomRow, c);
                             SetBomExcelCellValue(dc, cellText);
                             dc.CellStyle = centered;

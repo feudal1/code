@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
@@ -191,6 +192,7 @@ namespace tools
             {
                 for (int i = 0; i < bodies.Count; i++)
                 {
+                    Stopwatch bodySw = Stopwatch.StartNew();
                     Body2 body = bodies[i];
                     string bodyLabel = GetBodyLabel(body, i);
                     string targetSheetName;
@@ -264,7 +266,8 @@ namespace tools
 
                     Console.WriteLine(
                         $"[multi_body_drw] 图纸「{targetSheetName}」← 实体「{bodyLabel}」，"
-                        + $"主={view1?.Name} 展1={view2?.Name ?? "无"} 展2={view3?.Name ?? "无"} 平板={view4?.Name ?? "无"}");
+                        + $"主={view1?.Name} 展1={view2?.Name ?? "无"} 展2={view3?.Name ?? "无"} 平板={view4?.Name ?? "无"}"
+                        + $"，实体视图创建耗时={bodySw.ElapsedMilliseconds}ms");
                 }
 
                 if (sheetResults.Count > 0)
@@ -334,11 +337,6 @@ namespace tools
 
                 partModel.ClearSelection2(true);
                 bool selected = body.Select2(false, null);
-                if (selected)
-                {
-                    Console.WriteLine($"[multi_body_drw] 已在零件中选中实体「{bodyName}」");
-                }
-
                 return selected;
             }
             catch (Exception ex)
@@ -407,8 +405,6 @@ namespace tools
             try
             {
                 view.ReferencedConfiguration = flatConfigName.Trim();
-                Console.WriteLine(
-                    $"[multi_body_drw] {view.Name} 引用配置 →「{flatConfigName.Trim()}」（实体「{bodyLabel}」）");
                 return true;
             }
             catch (Exception ex)
@@ -494,15 +490,6 @@ namespace tools
             {
                 Console.WriteLine($"[multi_body_drw] 实体「{bodyLabel}」展开视图创建失败（已选实体+主视图）");
             }
-
-            var layoutProbeEntries = new (View?, drw_view_layout.ViewLayoutSlot)[]
-            {
-                (view1, drw_view_layout.ViewLayoutSlot.BottomLeft),
-                (view2, drw_view_layout.ViewLayoutSlot.BottomRight),
-                (view3, drw_view_layout.ViewLayoutSlot.TopLeft),
-                (view4, drw_view_layout.ViewLayoutSlot.TopRight),
-            };
-            drw_view_layout.LogDrawingViewPositions(drawingDoc, layoutProbeEntries, $"[{bodyLabel}] 探测视图（布局前）");
 
             if (!New_drw.TryRecreateSheetMetalViewsAtPlannedLayout(
                     swApp,
@@ -615,7 +602,6 @@ namespace tools
                     {
                         ApplyDrawingViewDisplaySettings(drawingModel, drawingDoc, paletteView, $"{bodyLabel}/平板");
                         TrySetViewFlatPatternConfiguration(paletteView, bodyFlatCfg, bodyLabel);
-                        Console.WriteLine($"[multi_body_drw] 平板型式（调色板 {paletteName}）");
                         return paletteView;
                     }
 
@@ -975,17 +961,9 @@ namespace tools
 
         static IEnumerable<string> BuildBodyViewNameCandidates(string bodyName, IReadOnlyList<string> modelViewNames)
         {
-            if (!string.IsNullOrWhiteSpace(bodyName))
+            foreach (string name in new[] { "*前视", "*Front", "*上视", "*Top", "*右视", "*Right" })
             {
-                yield return bodyName.Trim();
-            }
-
-            foreach (string name in modelViewNames)
-            {
-                if (!string.IsNullOrWhiteSpace(name))
-                {
-                    yield return name.Trim();
-                }
+                yield return name;
             }
         }
 
@@ -1045,14 +1023,7 @@ namespace tools
             double y)
         {
             string bodyName = sampleBody.Name?.Trim() ?? "";
-            var candidateNames = new List<string>();
-            if (!string.IsNullOrWhiteSpace(bodyName))
-            {
-                candidateNames.Add(bodyName);
-            }
-
-            // 只使用3个正交视图，不包含零件中定义的其他视图（如斜二视图）
-            candidateNames.AddRange(new[] { "*前视", "*Front", "*上视", "*Top", "*右视", "*Right" });
+            var candidateNames = new[] { "*前视", "*Front", "*上视", "*Top", "*右视", "*Right" };
 
             string? bestName = null;
             double bestArea = -1.0;
@@ -1141,8 +1112,6 @@ namespace tools
                     return false;
                 }
 
-                Console.WriteLine(
-                    $"[multi_body_drw] {view.Name} 已限定实体「{bodyName}」（Bodies {beforeCount}->{afterCount}）");
                 return true;
             }
             catch (Exception ex)

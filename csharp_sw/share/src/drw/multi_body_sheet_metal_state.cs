@@ -123,16 +123,8 @@ namespace tools
                 return;
             }
 
-            EnsureFoldedConfiguration(partModel);
-            TrySuppressAllFlatPatterns(partModel);
-            try
-            {
-                partModel.EditRebuild3();
-            }
-            catch
-            {
-                // ignored
-            }
+            bool switchedToFolded = EnsureFoldedConfiguration(partModel);
+            TrySuppressAllFlatPatterns(partModel, rebuild: !switchedToFolded);
 
             foreach (Body2 body in multi_body_drawing_views.EnumSolidBodies(partModel))
             {
@@ -172,14 +164,17 @@ namespace tools
             if (s_bodyToFlatPatternConfig.TryGetValue(bodyTrim, out string? cached))
             {
                 flatPatternConfigName = cached;
-                try
+                if (!string.Equals(GetActiveConfigurationName(partModel), cached, StringComparison.OrdinalIgnoreCase))
                 {
-                    partModel.ShowConfiguration2(cached);
-                    partModel.EditRebuild3();
-                }
-                catch
-                {
-                    // ignored
+                    try
+                    {
+                        partModel.ShowConfiguration2(cached);
+                        partModel.EditRebuild3();
+                    }
+                    catch
+                    {
+                        // ignored
+                    }
                 }
 
                 return true;
@@ -212,8 +207,6 @@ namespace tools
             {
                 partModel.ShowConfiguration2(flatPatternConfigName);
                 partModel.EditRebuild3();
-                Console.WriteLine(
-                    $"[multi_body_drw] 实体「{bodyTrim}」展开配置「{flatPatternConfigName}」");
             }
             catch
             {
@@ -291,16 +284,8 @@ namespace tools
                 return false;
             }
 
-            EnsureFoldedConfiguration(partModel);
-            TrySuppressAllFlatPatterns(partModel);
-            try
-            {
-                partModel.EditRebuild3();
-            }
-            catch
-            {
-                // ignored
-            }
+            bool switchedToFolded = EnsureFoldedConfiguration(partModel);
+            TrySuppressAllFlatPatterns(partModel, rebuild: !switchedToFolded);
 
             if (string.IsNullOrWhiteSpace(bodyName))
             {
@@ -372,13 +357,13 @@ namespace tools
                 // ignored
             }
 
-            Console.WriteLine(
-                $"[multi_body_drw] 实体「{bodyNameTrim}」FlatPattern 隔离："
-                + $"展开 {(targetActive ? 1 : 0)}，折叠其它 {suppressedOthers}");
             return targetActive || !IsFlatPatternSuppressed(target);
         }
 
-        public static void TrySuppressAllFlatPatterns(ModelDoc2 partModel, string? logLabel = null)
+        public static void TrySuppressAllFlatPatterns(
+            ModelDoc2 partModel,
+            string? logLabel = null,
+            bool rebuild = true)
         {
             if (partModel == null)
             {
@@ -394,7 +379,7 @@ namespace tools
                 }
             }
 
-            if (suppressed == 0)
+            if (suppressed == 0 || !rebuild)
             {
                 return;
             }
@@ -407,9 +392,6 @@ namespace tools
             {
                 // ignored
             }
-
-            string label = string.IsNullOrWhiteSpace(logLabel) ? partModel.GetTitle() : logLabel.Trim();
-            Console.WriteLine($"[multi_body_drw] 「{label}」已折叠全部 FlatPattern：{suppressed} 个");
         }
 
         public static Feature? FindFlatPatternFeatureForBody(ModelDoc2 partModel, string bodyName)
@@ -540,28 +522,30 @@ namespace tools
         static FoldedConfigurationScope ActivateFoldedConfigurationScope(ModelDoc2 partModel)
             => new FoldedConfigurationScope(partModel);
 
-        static void EnsureFoldedConfiguration(ModelDoc2 partModel)
+        static bool EnsureFoldedConfiguration(ModelDoc2 partModel)
         {
             string folded = ResolveFoldedConfigurationName(partModel);
             if (string.IsNullOrEmpty(folded))
             {
-                return;
+                return false;
             }
 
             string active = GetActiveConfigurationName(partModel);
             if (string.Equals(active, folded, StringComparison.OrdinalIgnoreCase))
             {
-                return;
+                return false;
             }
 
             try
             {
                 partModel.ShowConfiguration2(folded);
                 partModel.EditRebuild3();
+                return true;
             }
             catch
             {
                 // ignored
+                return false;
             }
         }
 
