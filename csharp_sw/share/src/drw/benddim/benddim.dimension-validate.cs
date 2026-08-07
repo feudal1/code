@@ -17,7 +17,11 @@ namespace tools
             DisplayDimension? displayDim,
             string context,
             double leaderSheetX = double.NaN,
-            double leaderSheetY = double.NaN)
+            double leaderSheetY = double.NaN,
+            double anchorAX = double.NaN,
+            double anchorAY = double.NaN,
+            double anchorBX = double.NaN,
+            double anchorBY = double.NaN)
         {
             if (displayDim == null)
             {
@@ -107,7 +111,9 @@ namespace tools
 
                 NoteBendDimLeaderPlacement(
                     leaderSheetX, leaderSheetY, context, kept: true,
-                    measureMm: !double.IsNaN(systemMm) ? systemMm : valuePropMm);
+                    measureMm: !double.IsNaN(systemMm) ? systemMm : valuePropMm,
+                    anchorAX: anchorAX, anchorAY: anchorAY,
+                    anchorBX: anchorBX, anchorBY: anchorBY);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -121,7 +127,11 @@ namespace tools
             string context,
             bool kept,
             double measureMm = double.NaN,
-            string? failReason = null)
+            string? failReason = null,
+            double anchorAX = double.NaN,
+            double anchorAY = double.NaN,
+            double anchorBX = double.NaN,
+            double anchorBY = double.NaN)
         {
             if (double.IsNaN(leaderSheetX) || double.IsNaN(leaderSheetY))
                 return;
@@ -141,9 +151,25 @@ namespace tools
             {
                 SheetX = leaderSheetX,
                 SheetY = leaderSheetY,
+                AnchorAX = anchorAX,
+                AnchorAY = anchorAY,
+                AnchorBX = anchorBX,
+                AnchorBY = anchorBY,
                 Label = string.IsNullOrEmpty(brief) ? label : $"{label}:{brief}",
                 Kept = kept,
             });
+        }
+
+        static void AttachLastBendDimLeaderAnchors(
+            double anchorAX, double anchorAY, double anchorBX, double anchorBY)
+        {
+            if (_bendDimLeaderPlacementMarks == null || _bendDimLeaderPlacementMarks.Count == 0)
+                return;
+            var mark = _bendDimLeaderPlacementMarks[_bendDimLeaderPlacementMarks.Count - 1];
+            mark.AnchorAX = anchorAX;
+            mark.AnchorAY = anchorAY;
+            mark.AnchorBX = anchorBX;
+            mark.AnchorBY = anchorBY;
         }
 
         static bool TryGetDisplayDimensionSystemValueM(DisplayDimension? displayDim, out double valueM)
@@ -669,7 +695,11 @@ namespace tools
             double anchorSeparationM = 0,
             bool registerUniqueMeasure = true,
             double nodeInternalLineEdgeLenA = 0,
-            double nodeInternalLineEdgeLenB = 0)
+            double nodeInternalLineEdgeLenB = 0,
+            double anchorAX = double.NaN,
+            double anchorAY = double.NaN,
+            double anchorBX = double.NaN,
+            double anchorBY = double.NaN)
         {
             failReason = "";
             if (added == null)
@@ -688,6 +718,14 @@ namespace tools
             {
                 NoteBendDimLeaderPlacement(
                     leaderSheetX, leaderSheetY, logTag, kept: false, failReason: failReason);
+            }
+            else if (_bendDimLeaderPlacementMarks != null && _bendDimLeaderPlacementMarks.Count > 0)
+            {
+                var mark = _bendDimLeaderPlacementMarks[_bendDimLeaderPlacementMarks.Count - 1];
+                mark.AnchorAX = anchorAX;
+                mark.AnchorAY = anchorAY;
+                mark.AnchorBX = anchorBX;
+                mark.AnchorBY = anchorBY;
             }
 
             return kept;

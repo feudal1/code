@@ -41,11 +41,15 @@ namespace tools
             public string FirstFaceNormalLabel = "";
             public string SecondaryNormalLabel = "";
             public double ExpectedDistMm;
+            public double ExpectedAngleDeg;
+            public bool Angular;
             public bool Parallel;
             public double SheetAx = double.NaN;
             public double SheetAy = double.NaN;
             public double SheetBx = double.NaN;
             public double SheetBy = double.NaN;
+            public double LeaderSheetX = double.NaN;
+            public double LeaderSheetY = double.NaN;
         }
 
         sealed class BendFsLineSeg2D
@@ -62,6 +66,7 @@ namespace tools
             public int NodeA;
             public int NodeB;
             public double DistMm;
+            public string MeasurementLabel = "";
             public double FaceAAreaMm2;
             public double FaceBAreaMm2;
             public string FaceANormalLabel = "";
@@ -88,6 +93,7 @@ namespace tools
             if (nodes == null || nodes.Count == 0)
                 return;
 
+            DateTime artifactStartedAtUtc = DateTime.UtcNow;
             var pairs = CollectFirstSecondaryVisualPairs(
                 nodes, graphEdges, interNodeReservations, swApp, view);
             List<BendInterNodeVisualPair>? interPairs = null;
@@ -142,7 +148,7 @@ namespace tools
                 string drwPath = drawingModel?.GetPathName()?.Trim() ?? "";
                 string viewName = view?.Name?.Trim() ?? "";
                 BendDimVisualizationStore.TryUploadArtifacts(
-                    artifactDir, partPath, drwPath, viewName, dimensionCount);
+                    artifactDir, partPath, drwPath, viewName, dimensionCount, artifactStartedAtUtc);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -202,6 +208,16 @@ namespace tools
                     out pair.LeaderSheetX, out pair.LeaderSheetY,
                     faceA: pickA.Face, faceB: pickB.Face,
                     nodeA: nodes[edge.NodeA], nodeB: nodes[edge.NodeB]);
+                if (!TryGetNearestRecordedBendDimGeometry(
+                        pair.SheetAx, pair.SheetAy, pair.SheetBx, pair.SheetBy,
+                        out var geometry))
+                    continue;
+                pair.SheetAx = geometry!.AnchorAX;
+                pair.SheetAy = geometry.AnchorAY;
+                pair.SheetBx = geometry.AnchorBX;
+                pair.SheetBy = geometry.AnchorBY;
+                pair.LeaderSheetX = geometry.SheetX;
+                pair.LeaderSheetY = geometry.SheetY;
 
                 pairs.Add(pair);
             }
@@ -255,6 +271,271 @@ namespace tools
 
             leaderX = mx + dirX * offsetM;
             leaderY = my + dirY * offsetM;
+            return true;
+        }
+
+        static bool TryGetRecordedBendDimLeader(string nodeLabel, out double leaderX, out double leaderY)
+        {
+            leaderX = leaderY = double.NaN;
+            if (_bendDimLeaderPlacementMarks == null || string.IsNullOrWhiteSpace(nodeLabel))
+                return false;
+
+            string key = nodeLabel.Trim();
+            if (key.Length > 20)
+                key = key.Substring(0, 20);
+            for (int i = _bendDimLeaderPlacementMarks.Count - 1; i >= 0; i--)
+            {
+                var mark = _bendDimLeaderPlacementMarks[i];
+                if (!mark.Kept || string.IsNullOrEmpty(mark.Label) ||
+                    (mark.Label.IndexOf(key, StringComparison.OrdinalIgnoreCase) < 0 &&
+                     mark.Label.IndexOf("节点内一级面间·角度", StringComparison.OrdinalIgnoreCase) < 0))
+                    continue;
+                leaderX = mark.SheetX;
+                leaderY = mark.SheetY;
+                return true;
+            }
+
+            return false;
+        }
+
+        static bool TryGetNearestRecordedBendDimGeometry(
+            double sheetAx,
+            double sheetAy,
+            double sheetBx,
+            double sheetBy,
+            out BendDimLeaderPlacementMark? geometry)
+        {
+            geometry = null;
+            if (_bendDimLeaderPlacementMarks == null ||
+                double.IsNaN(sheetAx) || double.IsNaN(sheetAy) ||
+                double.IsNaN(sheetBx) || double.IsNaN(sheetBy))
+                return false;
+            double midX = (sheetAx + sheetBx) * 0.5;
+            double midY = (sheetAy + sheetBy) * 0.5;
+            double best = 0.08;
+            for (int i = _bendDimLeaderPlacementMarks.Count - 1; i >= 0; i--)
+            {
+                var mark = _bendDimLeaderPlacementMarks[i];
+                if (!mark.Kept || mark.UsedForVisualization || double.IsNaN(mark.SheetX) || double.IsNaN(mark.SheetY) ||
+                    double.IsNaN(mark.AnchorAX) || double.IsNaN(mark.AnchorAY) ||
+                    double.IsNaN(mark.AnchorBX) || double.IsNaN(mark.AnchorBY))
+                    continue;
+                double dx = mark.SheetX - midX;
+                double dy = mark.SheetY - midY;
+                double distance = Math.Sqrt(dx * dx + dy * dy);
+                if (distance < best)
+                {
+                    best = distance;
+                    geometry = mark;
+                }
+            }
+            if (geometry != null)
+                geometry.UsedForVisualization = true;
+            return geometry != null;
+        }
+
+        static bool TryGetNearestRecordedBendDimLeader(
+            double sheetAx,
+            double sheetAy,
+            double sheetBx,
+            double sheetBy,
+            out double leaderX,
+            out double leaderY)
+        {
+            leaderX = leaderY = double.NaN;
+            if (_bendDimLeaderPlacementMarks == null ||
+                double.IsNaN(sheetAx) || double.IsNaN(sheetAy) ||
+                double.IsNaN(sheetBx) || double.IsNaN(sheetBy))
+                return false;
+
+            double midX = (sheetAx + sheetBx) * 0.5;
+            double midY = (sheetAy + sheetBy) * 0.5;
+            double best = 0.08;
+            bool found = false;
+            for (int i = _bendDimLeaderPlacementMarks.Count - 1; i >= 0; i--)
+            {
+                var mark = _bendDimLeaderPlacementMarks[i];
+                if (!mark.Kept || double.IsNaN(mark.SheetX) || double.IsNaN(mark.SheetY))
+                    continue;
+                double dx = mark.SheetX - midX;
+                double dy = mark.SheetY - midY;
+                double distance = Math.Sqrt(dx * dx + dy * dy);
+                if (distance >= best)
+                    continue;
+                best = distance;
+                leaderX = mark.SheetX;
+                leaderY = mark.SheetY;
+                found = true;
+            }
+
+            return found;
+        }
+
+        static bool TryComputeSheetLeaderTowardModelPoint(
+            ISldWorks swApp,
+            View view,
+            double sheetAx,
+            double sheetAy,
+            double sheetBx,
+            double sheetBy,
+            double[]? targetModelPoint,
+            out double leaderX,
+            out double leaderY,
+            double offsetM = DimensionTextPerpBaseOffsetM)
+        {
+            leaderX = leaderY = double.NaN;
+            if (targetModelPoint == null || targetModelPoint.Length < 3 ||
+                double.IsNaN(sheetAx) || double.IsNaN(sheetAy) ||
+                double.IsNaN(sheetBx) || double.IsNaN(sheetBy) ||
+                !TryModelPointToSheetXY(swApp, view, targetModelPoint, out var targetX, out var targetY))
+                return false;
+
+            double midX = (sheetAx + sheetBx) * 0.5;
+            double midY = (sheetAy + sheetBy) * 0.5;
+            double dx = targetX - midX;
+            double dy = targetY - midY;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 1e-12)
+                return false;
+
+            leaderX = midX - dx / len * offsetM;
+            leaderY = midY - dy / len * offsetM;
+            return true;
+        }
+
+        static bool TryComputeNon90AngularInnerLeaderFromModelPoints(
+            ISldWorks swApp,
+            View view,
+            BendNode node,
+            double[] modelA,
+            double[] modelB,
+            out double leaderX,
+            out double leaderY)
+        {
+            leaderX = leaderY = double.NaN;
+            if (node?.InnerCylinderFace == null || modelA == null || modelB == null ||
+                !TryGetInnerBendArcMidpointModel(node.InnerCylinderFace, out var arcModel) ||
+                arcModel == null ||
+                !TryModelPointToSheetXY(swApp, view, modelA, out var ax, out var ay) ||
+                !TryModelPointToSheetXY(swApp, view, modelB, out var bx, out var by) ||
+                !TryModelPointToSheetXY(swApp, view, arcModel, out var cx, out var cy))
+                return false;
+
+            double d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+            if (Math.Abs(d) < 1e-12)
+                return false;
+            double a2 = ax * ax + ay * ay;
+            double b2 = bx * bx + by * by;
+            double c2 = cx * cx + cy * cy;
+            leaderX = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+            leaderY = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+            return true;
+        }
+
+        static bool TryComputeNon90AngularInnerLeader(
+            ISldWorks swApp,
+            View view,
+            BendNode node,
+            Face faceA,
+            Face faceB,
+            double[] axis,
+            out double sheetAx,
+            out double sheetAy,
+            out double sheetBx,
+            out double sheetBy,
+            out double leaderX,
+            out double leaderY)
+        {
+            sheetAx = sheetAy = sheetBx = sheetBy = leaderX = leaderY = double.NaN;
+            if (node?.InnerCylinderFace == null || node.Axis == null)
+                return false;
+            var edgesA = GetEdgesForInnerInnerDimension(faceA, axis, "一级面间A", swApp, view);
+            var edgesB = GetEdgesForInnerInnerDimension(faceB, axis, "一级面间B", swApp, view);
+            if (edgesA.Count == 0 || edgesB.Count == 0 ||
+                !TryGetEdgeDrawingAnchorModel(swApp, view, edgesA[0], out var modelA) ||
+                !TryGetEdgeDrawingAnchorModel(swApp, view, edgesB[0], out var modelB) ||
+                !TryGetInnerBendArcMidpointModel(node.InnerCylinderFace, out var arcModel) ||
+                modelA == null || modelB == null || arcModel == null ||
+                !TryModelPointToSheetXY(swApp, view, modelA, out sheetAx, out sheetAy) ||
+                !TryModelPointToSheetXY(swApp, view, modelB, out sheetBx, out sheetBy) ||
+                !TryModelPointToSheetXY(swApp, view, arcModel, out var arcX, out var arcY))
+                return false;
+
+            double d = 2.0 * (sheetAx * (sheetBy - arcY) + sheetBx * (arcY - sheetAy) + arcX * (sheetAy - sheetBy));
+            if (Math.Abs(d) < 1e-12)
+                return false;
+            double a2 = sheetAx * sheetAx + sheetAy * sheetAy;
+            double b2 = sheetBx * sheetBx + sheetBy * sheetBy;
+            double c2 = arcX * arcX + arcY * arcY;
+            leaderX = (a2 * (sheetBy - arcY) + b2 * (arcY - sheetAy) + c2 * (sheetAy - sheetBy)) / d;
+            leaderY = (a2 * (arcX - sheetBx) + b2 * (sheetAx - arcX) + c2 * (sheetBx - sheetAx)) / d;
+            return true;
+        }
+
+        static bool TryComputeAngularSheetLeader(
+            ISldWorks swApp,
+            View view,
+            Face faceA,
+            Face faceB,
+            double[] axis,
+            double sheetAx,
+            double sheetAy,
+            double sheetBx,
+            double sheetBy,
+            out double leaderX,
+            out double leaderY)
+        {
+            leaderX = leaderY = double.NaN;
+            var edgesA = GetEdgesForInnerInnerDimension(faceA, axis, "一级面间A", swApp, view);
+            var edgesB = GetEdgesForInnerInnerDimension(faceB, axis, "一级面间B", swApp, view);
+            double[]? line = null;
+            foreach (var edge in edgesA)
+            {
+                if (TryGetAnnotationEdgeDirectionModel(edge, out var direction))
+                {
+                    line = direction;
+                    break;
+                }
+            }
+            if (line == null)
+            {
+                foreach (var edge in edgesB)
+                {
+                    if (TryGetAnnotationEdgeDirectionModel(edge, out var direction))
+                    {
+                        line = direction;
+                        break;
+                    }
+                }
+            }
+            if (line == null || !TryTransformModelDirectionToViewSpace(
+                    line, (double[])view.ModelToViewTransform.ArrayData, out var lineView))
+                return false;
+
+            double mx = (sheetAx + sheetBx) * 0.5;
+            double my = (sheetAy + sheetBy) * 0.5;
+            double sepX = sheetBx - sheetAx;
+            double sepY = sheetBy - sheetAy;
+            double lineLen = Math.Sqrt(lineView[0] * lineView[0] + lineView[1] * lineView[1]);
+            double sepLen = Math.Sqrt(sepX * sepX + sepY * sepY);
+            if (lineLen < 1e-12 || sepLen < 1e-12)
+                return false;
+
+            double faceNx = lineView[0] / lineLen;
+            double faceNy = lineView[1] / lineLen;
+            if ((-faceNy) * sepX + faceNx * sepY < 0)
+            {
+                faceNx = -faceNx;
+                faceNy = -faceNy;
+            }
+
+            if (!TryComputeLeaderOffsetDirPerpToFaceNormal(
+                    view, mx, my, faceNx, faceNy, out var dirX, out var dirY))
+                return false;
+
+            // 实际角度标注使用同一条棱方向；一级—一级只把符号反向到内侧。
+            leaderX = mx - dirX * DimensionTextPerpBaseOffsetM;
+            leaderY = my - dirY * DimensionTextPerpBaseOffsetM;
             return true;
         }
 
@@ -466,19 +747,23 @@ namespace tools
             ISldWorks? swApp,
             View? view)
         {
-            if (node.InnerCylinderFace == null || node.Axis == null)
+            if (node.Axis == null)
                 return;
 
-            Face? innerFirst = null;
-            foreach (var f in node.FirstLevelFaces)
+            var outerFirstFaces = GetNodeInternalOuterFirstHostFaces(node, nodeIndex, node.FirstLevelFaces);
+            if (outerFirstFaces.Count == 0)
+                return;
+            Face outerFirst = outerFirstFaces[0];
+
+            if (outerFirstFaces.Count >= 2)
             {
-                if (f == null || !((Surface)f.GetSurface()).IsPlane())
-                    continue;
-                if (IsInnerArcFirstLevelFace(node, f, nodeIndex))
-                {
-                    innerFirst = f;
-                    break;
-                }
+                double angleDeg = ResolveInnerInnerDisplayAngleDeg(node.BendAngleDeg);
+                TryAddFirstSecondaryVisualPair(
+                    pairs, node, nodeIndex, nodeLabel, outerFirst, outerFirstFaces[1],
+                    node.Axis, swApp, view, secondaryLevel: "一级", secondaryFaces: null,
+                    expectedAngleDegOverride: angleDeg,
+                    allowUnmeasuredVisual: true,
+                    requireOppositeArcRelativeSide: false);
             }
 
             var orderedSecondary = secondaryFaces.ToList();
@@ -487,7 +772,13 @@ namespace tools
 
             if (!TryResolveInnerArcTerminalSecondaryFace(orderedSecondary, out var terminalSecondary) ||
                 terminalSecondary == null)
-                return;
+            {
+                terminalSecondary = orderedSecondary
+                    .Select(x => x.face)
+                    .LastOrDefault(f => f != null && ((Surface)f.GetSurface()).IsPlane());
+                if (terminalSecondary == null)
+                    return;
+            }
 
             string? terminalLevel = null;
             foreach (var item in orderedSecondary)
@@ -500,9 +791,21 @@ namespace tools
                 }
             }
 
+            double visualDistM = 0;
+            if (node.InnerCylinderFace != null &&
+                TryGetInnerBendArcMidpointModel(node.InnerCylinderFace, out var arcModelM) &&
+                arcModelM != null)
+            {
+                TryPointToPlaneDistanceM(terminalSecondary, arcModelM, out visualDistM);
+            }
+            if (visualDistM <= 1e-9)
+                visualDistM = Math.Max(0.001, FaceToFaceDistance(outerFirst, terminalSecondary, node.Axis, innerFirstToSecond: true));
+
             TryAddFirstSecondaryVisualPair(
-                pairs, node, nodeIndex, nodeLabel, innerFirst ?? node.InnerCylinderFace, terminalSecondary,
-                node.Axis, swApp, view, secondaryLevel: terminalLevel, secondaryFaces: secondaryFaces);
+                pairs, node, nodeIndex, nodeLabel, outerFirst, terminalSecondary,
+                node.Axis, swApp, view, secondaryLevel: terminalLevel, secondaryFaces: secondaryFaces,
+                expectedDistMOverride: visualDistM > 1e-9 ? visualDistM : null,
+                requireOppositeArcRelativeSide: false);
         }
 
         static string FormatFirstLevelFaceTopologyRole(BendNode node, int nodeIndex, Face? face)
@@ -569,10 +872,14 @@ namespace tools
             detailLabel.Length > 0 ? $"{areaMm2:F0}({detailLabel})" : $"{areaMm2:F0}";
 
         static string FormatFirstSecondaryVisualPairLabel(BendFirstSecondaryVisualPair pair) =>
-            $"{pair.NodeLabel} · {pair.FirstFaceRole}→{pair.SecondaryLevel} · {FormatFirstSecondaryVisualDistLabel(pair)}";
+            pair.Angular
+                ? $"{pair.NodeLabel} · 一级—一级 · {FormatFirstSecondaryVisualDistLabel(pair)}"
+                : $"{pair.NodeLabel} · {pair.FirstFaceRole}→{pair.SecondaryLevel} · {FormatFirstSecondaryVisualDistLabel(pair)}";
 
         static string FormatFirstSecondaryVisualDistLabel(BendFirstSecondaryVisualPair pair) =>
-            $"面距{pair.ExpectedDistMm:F1} mm";
+            pair.Angular
+                ? $"夹角{pair.ExpectedAngleDeg:F1}°"
+                : $"面距{pair.ExpectedDistMm:F1} mm";
 
         static string FormatFirstSecondaryVisualPairSummaryLine(BendFirstSecondaryVisualPair pair) =>
             $"  · {pair.FirstFaceRole}→{pair.SecondaryLevel} · {FormatFirstSecondaryVisualDistLabel(pair)}";
@@ -589,18 +896,26 @@ namespace tools
             View? view,
             string? secondaryLevel = null,
             List<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)>? secondaryFaces = null,
-            double? expectedDistMOverride = null)
+            double? expectedDistMOverride = null,
+            double? expectedAngleDegOverride = null,
+            bool allowUnmeasuredVisual = false,
+            bool requireOppositeArcRelativeSide = true)
         {
             if (outerFirst == null || secFace == null)
                 return;
-            if (!AreNodeInternalFirstSecondaryFacesOppositeArcRelativeSide(node, outerFirst, secFace))
+            if (requireOppositeArcRelativeSide &&
+                !AreNodeInternalFirstSecondaryFacesOppositeArcRelativeSide(node, outerFirst, secFace))
                 return;
 
             double expectedDistM;
             if (expectedDistMOverride.HasValue && expectedDistMOverride.Value > 1e-9)
                 expectedDistM = expectedDistMOverride.Value;
             else if (!TryGetFacePairNormalAxisPositionDistanceM(outerFirst, secFace, out expectedDistM))
-                return;
+            {
+                if (!allowUnmeasuredVisual)
+                    return;
+                expectedDistM = 0;
+            }
 
             double oArea = GetFaceAreaMm2(outerFirst);
             double sArea = GetFaceAreaMm2(secFace);
@@ -621,6 +936,8 @@ namespace tools
                 FirstFaceNormalLabel = FormatFaceVisualDetailLabel(node, outerFirst),
                 SecondaryNormalLabel = FormatFaceVisualDetailLabel(node, secFace),
                 ExpectedDistMm = expectedDistM * 1000.0,
+                ExpectedAngleDeg = expectedAngleDegOverride ?? 0,
+                Angular = expectedAngleDegOverride.HasValue,
                 Parallel = ArePlanesParallelWithinTolerance(outerFirst, secFace, ParallelPlaneToleranceDeg)
             };
 
@@ -629,6 +946,44 @@ namespace tools
                 TryResolveVisualPairSheetAnchors(
                     swApp, view, outerFirst, secFace, expectedDistM, axis,
                     out pair.SheetAx, out pair.SheetAy, out pair.SheetBx, out pair.SheetBy);
+                TryComputeSheetLeaderFromTwoSheetAnchors(
+                    view,
+                    pair.SheetAx, pair.SheetAy, pair.SheetBx, pair.SheetBy,
+                    out pair.LeaderSheetX, out pair.LeaderSheetY,
+                    faceA: outerFirst, faceB: secFace, nodeA: node, nodeB: node);
+                if (pair.Angular && !BendNodeIsAbout90Degrees(node))
+                {
+                    TryComputeNon90AngularInnerLeader(
+                        swApp, view, node, outerFirst, secFace, axis,
+                        out pair.SheetAx, out pair.SheetAy, out pair.SheetBx, out pair.SheetBy,
+                        out pair.LeaderSheetX, out pair.LeaderSheetY);
+                }
+                else if (pair.Angular)
+                {
+                    TryComputeAngularSheetLeader(
+                        swApp, view, outerFirst, secFace, axis,
+                        pair.SheetAx, pair.SheetAy, pair.SheetBx, pair.SheetBy,
+                        out pair.LeaderSheetX, out pair.LeaderSheetY);
+                    if (TryGetRecordedBendDimLeader(nodeLabel, out var actualLeaderX, out var actualLeaderY))
+                    {
+                        pair.LeaderSheetX = actualLeaderX;
+                        pair.LeaderSheetY = actualLeaderY;
+                    }
+                }
+                if (!TryGetNearestRecordedBendDimGeometry(
+                        pair.SheetAx, pair.SheetAy, pair.SheetBx, pair.SheetBy,
+                        out var geometry))
+                    return;
+                pair.SheetAx = geometry!.AnchorAX;
+                pair.SheetAy = geometry.AnchorAY;
+                pair.SheetBx = geometry.AnchorBX;
+                pair.SheetBy = geometry.AnchorBY;
+                pair.LeaderSheetX = geometry.SheetX;
+                pair.LeaderSheetY = geometry.SheetY;
+            }
+            else
+            {
+                return;
             }
 
             pairs.Add(pair);
@@ -682,14 +1037,22 @@ namespace tools
             public PointF SecPt;
         }
 
+        static string FormatInterNodeVisualMeasurement(BendInterNodeVisualPair pair) =>
+            string.IsNullOrWhiteSpace(pair.MeasurementLabel)
+                ? $"{pair.DistMm:F1} mm"
+                : pair.MeasurementLabel;
+
         static BendInterNodeVisualPair ToInterNodeVisualPair(BendFirstSecondaryVisualPair pair, View view)
         {
             var visual = new BendInterNodeVisualPair
             {
-                EdgeCtx = $"Node={pair.NodeIndex} · {pair.FirstFaceRole}→{pair.SecondaryLevel}",
+                EdgeCtx = pair.Angular
+                    ? $"Node={pair.NodeIndex} · 一级—一级"
+                    : $"Node={pair.NodeIndex} · {pair.FirstFaceRole}→{pair.SecondaryLevel}",
                 NodeA = pair.NodeIndex,
                 NodeB = pair.NodeIndex,
                 DistMm = pair.ExpectedDistMm,
+                MeasurementLabel = pair.Angular ? $"夹角{pair.ExpectedAngleDeg:F1}°" : "", 
                 FaceAAreaMm2 = pair.OuterFirstAreaMm2,
                 FaceBAreaMm2 = pair.SecondaryAreaMm2,
                 FaceANormalLabel = pair.FirstFaceNormalLabel,
@@ -697,12 +1060,17 @@ namespace tools
                 SheetAx = pair.SheetAx,
                 SheetAy = pair.SheetAy,
                 SheetBx = pair.SheetBx,
-                SheetBy = pair.SheetBy
+                SheetBy = pair.SheetBy,
+                LeaderSheetX = pair.LeaderSheetX,
+                LeaderSheetY = pair.LeaderSheetY
             };
-            TryComputeSheetLeaderFromTwoSheetAnchors(
-                view,
-                visual.SheetAx, visual.SheetAy, visual.SheetBx, visual.SheetBy,
-                out visual.LeaderSheetX, out visual.LeaderSheetY);
+            if (double.IsNaN(visual.LeaderSheetX) || double.IsNaN(visual.LeaderSheetY))
+            {
+                TryComputeSheetLeaderFromTwoSheetAnchors(
+                    view,
+                    visual.SheetAx, visual.SheetAy, visual.SheetBx, visual.SheetBy,
+                    out visual.LeaderSheetX, out visual.LeaderSheetY);
+            }
             return visual;
         }
 
@@ -732,7 +1100,9 @@ namespace tools
                     out var minX, out var minY, out var maxX, out var maxY,
                     out int canvasW, out int canvasH,
                     extraSheetPoints: EnumerateInterNodePlacementSheetPoints(singlePair, noPlacementMarks));
-                string stem = $"benddim_first_secondary_debug_{index:000}";
+                string stem = pair.Angular
+                    ? $"benddim_first_first_debug_{index:000}"
+                    : $"benddim_first_secondary_debug_{index:000}";
                 var pngPath = Path.Combine(dir, stem + ".png");
                 var svgPath = Path.Combine(dir, stem + ".svg");
                 using (var bmp = RenderInterNodeSheetBitmap(
@@ -746,8 +1116,8 @@ namespace tools
                     visibleLines, singlePair, noPlacementMarks,
                     minX, minY, maxX, maxY, canvasW, canvasH, 0);
                 File.WriteAllText(svgPath, svg, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                Console.WriteLine($"节点内一级—二级单组原图可视化已保存: {pngPath}");
-                Console.WriteLine($"节点内一级—二级单组原图 SVG: {svgPath} · Node={pair.NodeIndex} · {pair.ExpectedDistMm:F1}mm");
+                Console.WriteLine($"节点内一级关系单组原图可视化已保存: {pngPath}");
+                Console.WriteLine($"节点内一级关系单组原图 SVG: {svgPath} · Node={pair.NodeIndex} · {FormatFirstSecondaryVisualDistLabel(pair)}");
             }
         }
 
@@ -876,6 +1246,11 @@ namespace tools
                 xs.Add(p.SheetBx);
                 ys.Add(p.SheetAy);
                 ys.Add(p.SheetBy);
+                if (!double.IsNaN(p.LeaderSheetX) && !double.IsNaN(p.LeaderSheetY))
+                {
+                    xs.Add(p.LeaderSheetX);
+                    ys.Add(p.LeaderSheetY);
+                }
             }
 
             var xLevels = BuildBendFsEqualSpacingLevels(xs);
@@ -908,6 +1283,8 @@ namespace tools
                     FirstFaceNormalLabel = p.FirstFaceNormalLabel,
                     SecondaryNormalLabel = p.SecondaryNormalLabel,
                     ExpectedDistMm = p.ExpectedDistMm,
+                    ExpectedAngleDeg = p.ExpectedAngleDeg,
+                    Angular = p.Angular,
                     Parallel = p.Parallel
                 };
                 if (!double.IsNaN(p.SheetAx))
@@ -916,6 +1293,11 @@ namespace tools
                     copy.SheetAy = MapBendFsToEqualSpacingAxis(p.SheetAy, yLevels);
                     copy.SheetBx = MapBendFsToEqualSpacingAxis(p.SheetBx, xLevels);
                     copy.SheetBy = MapBendFsToEqualSpacingAxis(p.SheetBy, yLevels);
+                    if (!double.IsNaN(p.LeaderSheetX) && !double.IsNaN(p.LeaderSheetY))
+                    {
+                        copy.LeaderSheetX = MapBendFsToEqualSpacingAxis(p.LeaderSheetX, xLevels);
+                        copy.LeaderSheetY = MapBendFsToEqualSpacingAxis(p.LeaderSheetY, yLevels);
+                    }
                 }
 
                 schematicPairs.Add(copy);
@@ -1132,7 +1514,7 @@ namespace tools
                 using (var titleBrush = new SolidBrush(Color.FromArgb(26, 32, 44)))
                 {
                     string title =
-                        $"benddim 节点内一级—二级预期标注  配对={totalPairCount}（逐行等距排布）  {DateTime.Now:yyyy-MM-dd HH:mm:ss}";
+                        $"benddim 节点内一级关系预期标注  配对={totalPairCount}（逐行等距排布）  {DateTime.Now:yyyy-MM-dd HH:mm:ss}";
                     var titleSize = g.MeasureString(title, titleFont);
                     g.DrawString(title, titleFont, titleBrush, (canvasW - titleSize.Width) * 0.5f, 8f);
 
@@ -1195,7 +1577,7 @@ namespace tools
                 $"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{canvasW}\" height=\"{canvasH}\" viewBox=\"0 0 {canvasW} {canvasH}\">");
             sb.AppendLine("<rect width=\"100%\" height=\"100%\" fill=\"#fafcff\"/>");
             sb.AppendLine(
-                $"<text x=\"{canvasW / 2}\" y=\"28\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"18\" fill=\"#1a202c\">benddim 节点内一级—二级预期标注 · 配对={totalPairCount}（逐行等距排布）</text>");
+                $"<text x=\"{canvasW / 2}\" y=\"28\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"18\" fill=\"#1a202c\">benddim 节点内一级关系预期标注 · 配对={totalPairCount}（逐行等距排布）</text>");
 
             const float dotR = 6.5f;
 
@@ -1296,7 +1678,7 @@ namespace tools
                         g.FillEllipse(nodeBBrush, b.X - 6.5f, b.Y - 6.5f, 13, 13);
 
                         var mid = new PointF((a.X + b.X) * 0.5f, (a.Y + b.Y) * 0.5f);
-                        string label = $"{p.DistMm:F1} mm";
+                        string label = FormatInterNodeVisualMeasurement(p);
                         var labelSize = g.MeasureString(label, labelFont);
                         using (var bg = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
                         {
@@ -1398,7 +1780,7 @@ namespace tools
                 float mx = (a.X + b.X) * 0.5f;
                 float my = (a.Y + b.Y) * 0.5f - 8;
                 sb.AppendLine(
-                    $"<text x=\"{mx:F1}\" y=\"{my:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#c05621\">{EscapeSvgText($"{p.DistMm:F1} mm")}</text>");
+                    $"<text x=\"{mx:F1}\" y=\"{my:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#c05621\">{EscapeSvgText(FormatInterNodeVisualMeasurement(p))}</text>");
                 sb.AppendLine(
                     $"<text x=\"{a.X + 8:F1}\" y=\"{a.Y - 10:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"13\" fill=\"#1a202c\">{EscapeSvgText($"{p.EdgeCtx} · {FormatFirstSecondaryVisualFaceColumnLabel(p.FaceAAreaMm2, p.FaceANormalLabel)}")}</text>");
 

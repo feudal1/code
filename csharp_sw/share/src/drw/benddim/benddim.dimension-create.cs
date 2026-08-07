@@ -527,7 +527,8 @@ namespace tools
             out double sheetY,
             BendDimLeaderHint? hint = null,
             double[]? annotationLineDirectionModel = null,
-            double[]? alternateAnnotationLineDirectionModel = null)
+            double[]? alternateAnnotationLineDirectionModel = null,
+            bool offsetAlongAnnotationLine = false)
         {
             sheetX = sheetY = 0;
             if (!TryModelPointToSheetXY(swApp, view, modelA, out var ax, out var ay)) return false;
@@ -583,6 +584,22 @@ namespace tools
 
             double lineX = lineView[0] / lineLen;
             double lineY = lineView[1] / lineLen;
+            if (offsetAlongAnnotationLine)
+            {
+                double alongDirX = lineX;
+                double alongDirY = lineY;
+                if (TryGetViewOutlineCenterSheet(view, out var cx, out var cy) &&
+                    alongDirX * (mx - cx) + alongDirY * (my - cy) < 0)
+                {
+                    alongDirX = -alongDirX;
+                    alongDirY = -alongDirY;
+                }
+                double alongOffset = perpStagger.TakeOffsetAndStep(alongDirX, alongDirY, 1.0);
+                sheetX = mx + alongDirX * alongOffset;
+                sheetY = my + alongDirY * alongOffset;
+                return true;
+            }
+
             double faceNx = lineX;
             double faceNy = lineY;
             if ((-faceNy) * (bx - ax) + faceNx * (by - ay) < 0)
@@ -823,7 +840,8 @@ namespace tools
                     : null;
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
                         swApp, view, mid1, mid2, ref textStaggerM, out var x, out var y,
-                        annotationLineDirectionModel: annotationLineDirection))
+                        annotationLineDirectionModel: annotationLineDirection,
+                        offsetAlongAnnotationLine: true))
                     continue;
 
                 swModel.ClearSelection2(true);
@@ -840,11 +858,15 @@ namespace tools
                 string visLogTag = interNodeOuterFirstPair
                     ? $"节点间·边—边可见×可见 中点距{midSep * 1000:F1}mm"
                     : $"边—边 可见×可见 中点距{midSep * 1000:F1}mm";
+                TryModelPointToSheetXY(swApp, view, mid1, out var anchor1X, out var anchor1Y);
+                TryModelPointToSheetXY(swApp, view, mid2, out var anchor2X, out var anchor2Y);
                 if (FinalizeCreatedDimension(
                         swModel, added, expectedDistM,
                         visLogTag,
                         x, y, out var visFail, anchorSeparationM: midSep,
-                        registerUniqueMeasure: !skipGlobalMeasureDedup))
+                        registerUniqueMeasure: !skipGlobalMeasureDedup,
+                        anchorAX: anchor1X, anchorAY: anchor1Y,
+                        anchorBX: anchor2X, anchorBY: anchor2Y))
                 {
                     swModel.ClearSelection2(true);
                     Console.WriteLine(
@@ -1443,13 +1465,10 @@ namespace tools
                 var annotationLineDirection = TryGetAnnotationEdgeDirectionModel(edgeA, out var edgeDirection)
                     ? edgeDirection
                     : null;
-                var alternateAnnotationLineDirection = TryGetAnnotationEdgeDirectionModel(edgeB, out var alternateEdgeDirection)
-                    ? alternateEdgeDirection
-                    : null;
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
                         swApp, view, midA, midB, ref textStaggerM, out var x, out var y,
                         annotationLineDirectionModel: annotationLineDirection,
-                        alternateAnnotationLineDirectionModel: alternateAnnotationLineDirection))
+                        offsetAlongAnnotationLine: true))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -1457,10 +1476,14 @@ namespace tools
                 }
 
                 DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
+                TryModelPointToSheetXY(swApp, view, midA, out var anchorAX, out var anchorAY);
+                TryModelPointToSheetXY(swApp, view, midB, out var anchorBX, out var anchorBY);
                 bool ok = FinalizeCreatedDimension(
                     swModel, added, 0, logTag, x, y, out failReason,
                     anchorSeparationM: anchorSepM,
-                    registerUniqueMeasure: !skipGlobalMeasureDedup);
+                    registerUniqueMeasure: !skipGlobalMeasureDedup,
+                    anchorAX: anchorAX, anchorAY: anchorAY,
+                    anchorBX: anchorBX, anchorBY: anchorBY);
                 swModel.ClearSelection2(true);
                 if (ok)
                 {
@@ -1573,7 +1596,8 @@ namespace tools
                     : null;
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
                         swApp, view, midA, midB, ref textStaggerM, out var x, out var y,
-                        annotationLineDirectionModel: annotationLineDirection))
+                        annotationLineDirectionModel: annotationLineDirection,
+                        offsetAlongAnnotationLine: true))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -1581,10 +1605,14 @@ namespace tools
                 }
 
                 DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
+                TryModelPointToSheetXY(swApp, view, midA, out var anchorAX, out var anchorAY);
+                TryModelPointToSheetXY(swApp, view, midB, out var anchorBX, out var anchorBY);
                 bool ok = FinalizeCreatedDimension(
                     swModel, added, expectedDistM, logTag, x, y, out failReason,
                     anchorSeparationM: anchorSepM,
-                    registerUniqueMeasure: !skipGlobalMeasureDedup);
+                    registerUniqueMeasure: !skipGlobalMeasureDedup,
+                    anchorAX: anchorAX, anchorAY: anchorAY,
+                    anchorBX: anchorBX, anchorBY: anchorBY);
                 swModel.ClearSelection2(true);
                 return ok;
             }
@@ -1818,10 +1846,10 @@ namespace tools
             if (TryGetDisplayDimensionSystemValueM(added, out var measuredRad))
             {
                 double rawMeasuredDeg = measuredRad * 180.0 / Math.PI;
-                if (rawMeasuredDeg > 180.0 + 1e-6)
+                if (rawMeasuredDeg > 360.0 + 1e-6 || rawMeasuredDeg < -1e-6)
                 {
                     bool reverted = TryRevertErroneousDimension(drawingDoc, added);
-                    failReason = $"角度{rawMeasuredDeg:F1}°超过180°";
+                    failReason = $"角度{rawMeasuredDeg:F1}°超出0—360°";
                     BendDimLogVerbose(
                         $"[benddim {logTag}] 已丢弃: {failReason}" +
                         (reverted ? "" : "（撤销失败，图面可能仍残留该尺寸）"));
@@ -1964,24 +1992,31 @@ namespace tools
                     var annotationLineDirection = TryGetAnnotationEdgeDirectionModel(ea, out var edgeDirection)
                         ? edgeDirection
                         : null;
-                    var alternateAnnotationLineDirection = TryGetAnnotationEdgeDirectionModel(eb, out var alternateEdgeDirection)
-                        ? alternateEdgeDirection
-                        : null;
                     if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
                             swApp, view, midEa, midEb, ref textStaggerM, out var x, out var y,
-                            annotationLineDirectionModel: annotationLineDirection,
-                            alternateAnnotationLineDirectionModel: alternateAnnotationLineDirection))
+                            annotationLineDirectionModel: annotationLineDirection))
                     {
                         lastFail = "尺寸放置点(图纸坐标)计算失败";
                         swModel.ClearSelection2(true);
                         break;
                     }
 
+                    if (!BendNodeIsAbout90Degrees(node) &&
+                        TryComputeNon90AngularInnerLeaderFromModelPoints(
+                            swApp, view, node, midEa, midEb, out var innerLeaderX, out var innerLeaderY))
+                    {
+                        x = innerLeaderX;
+                        y = innerLeaderY;
+                    }
+
                     var added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
                     if (FinalizeCreatedAngularDimension(
-                            swModel, added, expectedAngleDeg, "节点内一级面间·角度", x, y, out lastFail,
+                            swModel, added, expectedAngleDeg, $"节点内一级面间·角度·{node?.BendFeature?.Name ?? "?"}", x, y, out lastFail,
                             registerUniqueMeasure: false))
                     {
+                        TryModelPointToSheetXY(swApp, view, midEa, out var anchorAX, out var anchorAY);
+                        TryModelPointToSheetXY(swApp, view, midEb, out var anchorBX, out var anchorBY);
+                        AttachLastBendDimLeaderAnchors(anchorAX, anchorAY, anchorBX, anchorBY);
                         swModel.ClearSelection2(true);
                         Console.WriteLine(
                             $"  [一级面间·角度] SelectByRay棱中点已创建（期望≈{expectedAngleDeg:F1}°，棱夹角误差≈{angErr:F1}°）");

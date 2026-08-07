@@ -58,17 +58,19 @@ static int ProcessBendNode(
             int dimensionCount = 0;
             bool bend90Node = BendNodeIsAbout90Degrees(node);
 
-            // 独立阶段：非约 90° 节点内一级面间
+            // 非约 90°：标注两个外一级面之间的折弯角度；内弧一级只作为后续拓扑辅助。
             if (!bend90Node)
             {
-                if (TryResolveInnerInnerFirstLevelPair(node, nodeIndex, graphEdges, out var fa, out var fb) &&
-                    fa != null && fb != null)
+                var outerFirstFaces = GetNodeInternalOuterFirstHostFaces(node, nodeIndex, firstLevelFaces);
+                if (outerFirstFaces.Count >= 2)
                 {
+                    var fa = outerFirstFaces[0];
+                    var fb = outerFirstFaces[1];
                     if (fb.GetArea() > fa.GetArea())
                         (fa, fb) = (fb, fa);
 
                     BendDimLogVerbose(
-                        $"[benddim 内弧一级面间] {nodeCtx}：{fa.GetArea() * 1000000:F2} mm² ↔ {fb.GetArea() * 1000000:F2} mm²（相交面，标角度）");
+                        $"[benddim 外一级面间] {nodeCtx}：{fa.GetArea() * 1000000:F2} mm² ↔ {fb.GetArea() * 1000000:F2} mm²（外一级面，标角度）");
 
                     ExitDrawingSketchIfActive(swModel);
                     dimensionCount += TryDimensionNodeInnerInnerFirstLevelPair(
@@ -77,8 +79,8 @@ static int ProcessBendNode(
                 }
                 else
                 {
-                    AddReason(reasonStats, "节点内一级面间_无法解析配对", nodeCtx);
-                    Console.WriteLine($"[benddim 内弧一级面间] {nodeCtx}：无法解析大/小一级面配对，跳过");
+                    AddReason(reasonStats, "节点内外一级面间_无法解析配对", nodeCtx);
+                    Console.WriteLine($"[benddim 外一级面间] {nodeCtx}：外一级面少于两个，跳过角度标注");
                 }
             }
 

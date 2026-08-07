@@ -213,8 +213,13 @@ namespace tools
         {
             public double SheetX;
             public double SheetY;
+            public double AnchorAX = double.NaN;
+            public double AnchorAY = double.NaN;
+            public double AnchorBX = double.NaN;
+            public double AnchorBY = double.NaN;
             public string Label = "";
             public bool Kept;
+            public bool UsedForVisualization;
         }
         /// <summary>节点间已成功标注的面 Face 对（HashCode 键），勿仅用面积对去重（对称件左右折弯面积相同）。</summary>
         static HashSet<string>? _interNodePlacedFacePairKeys;

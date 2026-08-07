@@ -18,25 +18,50 @@ namespace tools
         public const string RemoteTableName = "benddim_visualizations__benddim_visualizations";
         public const string LocalTableName = "benddim_visualizations";
 
-        static List<(string Kind, string SvgFileName, string PngFileName)> GetArtifactDescriptors(string artifactDirectory)
+        static List<(string Kind, string SvgFileName, string PngFileName)> GetArtifactDescriptors(
+            string artifactDirectory,
+            DateTime artifactStartedAtUtc)
         {
-            var descriptors = new List<(string Kind, string SvgFileName, string PngFileName)>
+            bool WrittenDuringRun(string path)
             {
-                ("graph", "bend_graph.svg", "bend_graph.png")
-            };
+                try
+                {
+                    return File.GetLastWriteTimeUtc(path) >= artifactStartedAtUtc;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
 
-            foreach (string prefix in new[] { "benddim_first_secondary_debug_", "benddim_inter_node_debug_" })
+            var descriptors = new List<(string Kind, string SvgFileName, string PngFileName)>();
+            string graphSvg = Path.Combine(artifactDirectory, "bend_graph.svg");
+            string graphPng = Path.Combine(artifactDirectory, "bend_graph.png");
+            if (WrittenDuringRun(graphSvg) || WrittenDuringRun(graphPng))
+                descriptors.Add(("graph", "bend_graph.svg", "bend_graph.png"));
+
+            foreach (string prefix in new[]
+            {
+                "benddim_first_first_debug_",
+                "benddim_first_secondary_debug_",
+                "benddim_inter_node_debug_"
+            })
             {
                 var stems = Directory.GetFiles(artifactDirectory, prefix + "*.*")
+                    .Where(WrittenDuringRun)
                     .Select(Path.GetFileNameWithoutExtension)
                     .Where(name => !string.IsNullOrWhiteSpace(name))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .OrderBy(name => name, StringComparer.OrdinalIgnoreCase);
                 foreach (string stem in stems)
                 {
-                    string kind = stem.StartsWith("benddim_first_secondary_debug_", StringComparison.OrdinalIgnoreCase)
-                        ? "first_secondary_" + stem.Substring("benddim_first_secondary_debug_".Length)
-                        : "inter_node_" + stem.Substring("benddim_inter_node_debug_".Length);
+                    string kind;
+                    if (stem.StartsWith("benddim_first_first_debug_", StringComparison.OrdinalIgnoreCase))
+                        kind = "first_first_" + stem.Substring("benddim_first_first_debug_".Length);
+                    else if (stem.StartsWith("benddim_first_secondary_debug_", StringComparison.OrdinalIgnoreCase))
+                        kind = "first_secondary_" + stem.Substring("benddim_first_secondary_debug_".Length);
+                    else
+                        kind = "inter_node_" + stem.Substring("benddim_inter_node_debug_".Length);
                     descriptors.Add((kind, stem + ".svg", stem + ".png"));
                 }
             }
@@ -178,7 +203,8 @@ namespace tools
             string? partPath,
             string? drwPath,
             string? viewName,
-            int dimensionCount = 0)
+            int dimensionCount = 0,
+            DateTime? artifactStartedAtUtc = null)
         {
             if (string.IsNullOrWhiteSpace(artifactDirectory) || !Directory.Exists(artifactDirectory))
             {
@@ -197,7 +223,9 @@ namespace tools
                 string viewTrim = viewName?.Trim() ?? "";
 
                 var items = new List<(string Kind, string? SvgText, byte[]? Png)>();
-                foreach (var descriptor in GetArtifactDescriptors(artifactDirectory))
+                foreach (var descriptor in GetArtifactDescriptors(
+                    artifactDirectory,
+                    artifactStartedAtUtc ?? DateTime.MinValue))
                 {
                     string? svgText = null;
                     string svgPath = Path.Combine(artifactDirectory, descriptor.SvgFileName);

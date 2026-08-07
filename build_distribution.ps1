@@ -297,6 +297,10 @@ if (-not $SkipTypeScript) {
         }
         Copy-Item -LiteralPath (Join-Path $tsProjectPath "package.json") -Destination $tsOutputDir -Force
         Copy-Item -LiteralPath (Join-Path $tsProjectPath "package-lock.json") -Destination $tsOutputDir -Force
+        # 主进程按需动态加载此模块；精简分发包也必须保留它。
+        $serverOutputDir = Join-Path $tsOutputDir "server"
+        New-Item -ItemType Directory -Path $serverOutputDir -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $tsProjectPath "server\ensurePluginBridge.mjs") -Destination $serverOutputDir -Force
         # 分发专用启动脚本：先加载 client.env，再启动 Electron
         $runBatPath = Join-Path $tsOutputDir "run-electron.bat"
         $runBatDist = @'
@@ -308,8 +312,16 @@ if exist "%~dp0..\client.env" for /f "usebackq eol=# tokens=1,* delims==" %%A in
 set "ELECTRON_OVERRIDE_DIST_PATH="
 set "ELECTRON_SKIP_BINARY_DOWNLOAD="
 set "ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/"
-if not exist "node_modules\electron\cli.js" (
-  echo First run: installing Electron dependencies...
+set "ELECTRON_EXECUTABLE="
+
+REM Prefer a globally installed Electron to avoid downloading another binary.
+for /f "delims=" %%E in ('where electron 2^>nul') do if not defined ELECTRON_EXECUTABLE set "ELECTRON_EXECUTABLE=%%E"
+if not defined ELECTRON_EXECUTABLE if exist "%~dp0..\..\node_modules\electron\dist\electron.exe" set "ELECTRON_EXECUTABLE=%~dp0..\..\node_modules\electron\dist\electron.exe"
+if not defined ELECTRON_EXECUTABLE if exist "%~dp0..\node_modules\electron\dist\electron.exe" set "ELECTRON_EXECUTABLE=%~dp0..\node_modules\electron\dist\electron.exe"
+if not defined ELECTRON_EXECUTABLE if exist "node_modules\electron\dist\electron.exe" set "ELECTRON_EXECUTABLE=%~dp0node_modules\electron\dist\electron.exe"
+
+if not defined ELECTRON_EXECUTABLE (
+  echo No global or nearby Electron found. Installing project dependencies...
   where npm >nul 2>nul
   if errorlevel 1 (
     echo npm was not found. Install Node.js first.
@@ -322,17 +334,21 @@ if not exist "node_modules\electron\cli.js" (
     pause
     exit /b 1
   )
+  if exist "node_modules\electron\dist\electron.exe" set "ELECTRON_EXECUTABLE=%~dp0node_modules\electron\dist\electron.exe"
 )
-if not exist "node_modules\electron\dist\electron.exe" (
-  echo Electron binary is missing. Trying install.js...
-  call node node_modules\electron\install.js
-)
-if not exist "node_modules\electron\dist\electron.exe" (
-  echo Electron binary is still missing. Cannot start.
+
+if not defined ELECTRON_EXECUTABLE (
+  echo Electron is not available globally or locally. Cannot start.
   pause
   exit /b 1
 )
-start "Work Project Assistant" "%~dp0node_modules\electron\dist\electron.exe" .
+
+REM Replace the desktop shortcut on every launch so it always points here.
+set "WORK_ASSISTANT_BAT=%~f0"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$desktop = [Environment]::GetFolderPath('Desktop'); $shortcut = Join-Path $desktop '工作项目助手.lnk'; if (Test-Path -LiteralPath $shortcut) { Remove-Item -LiteralPath $shortcut -Force }; $ws = New-Object -ComObject WScript.Shell; $sc = $ws.CreateShortcut($shortcut); $sc.TargetPath = $env:WORK_ASSISTANT_BAT; $sc.WorkingDirectory = Split-Path -Parent $env:WORK_ASSISTANT_BAT; $sc.Description = '工作项目助手'; $sc.Save()"
+
+echo Using Electron: %ELECTRON_EXECUTABLE%
+start "Work Project Assistant" "%ELECTRON_EXECUTABLE%" .
 '@
         Set-Content -LiteralPath $runBatPath -Value $runBatDist -Encoding ASCII
         Write-Success "TypeScript/Electron 构建成功"
