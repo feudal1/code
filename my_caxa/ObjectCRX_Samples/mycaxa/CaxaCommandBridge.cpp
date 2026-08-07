@@ -4,6 +4,7 @@
 #include "CaxaCommandBridge.h"
 #include "MyCaxaCommands.h"
 #include "MyCaxaSelection.h"
+#include "CaxaGeometryAnnotation.h"
 #include "crxutcds.h"
 #include "crxedcds.h"
 #include "crxdocman.h"
@@ -33,8 +34,10 @@ static const BridgeApiDef kApis[] = {
 	{ 1001, "cross_center", _T("圆心十字"), _T("为选中圆绘制中心线（同命令 CrossCenter）"), &CmdCrossCenter, true },
 	{ 1002, "cluster_obb", _T("线段聚类 OBB"), _T("线段聚类 OBB（同命令 ClusterObb）"), &CmdClusterObb, true },
 	{ 1003, "bridge_status", _T("桥状态"), _T("检查 HTTP 命令桥是否在监听"), &CmdBridgeStatus, false },
+	{ 1007, "plugin_info", _T("插件信息"), _T("返回 CAXA 插件版本和构建信息"), &CmdPluginInfo, false },
 	{ 1004, "open_dwg", _T("打开 DWG"), _T("在已运行的 CAXA 中打开指定图纸文件"), &CmdOpenDwg, false },
 	{ 1005, "auto_dim", _T("自动标注"), _T("对选中的直线标长度、对圆标直径及到图形左下角的距离（同命令 AutoDim）"), &CmdAutoDimension, true },
+	{ 1006, "read_selected_geometry", _T("读取线段圆弧"), _T("读取当前选中的直线/圆弧及长度，返回可用于标注匹配的几何记录"), &CmdReadSelectedGeometry, true },
 };
 
 static const int kDefaultPort = 8791;
@@ -975,6 +978,12 @@ static void PrintBridgeStatus(bool tryProbe)
 void CmdBridgeStatus()
 {
 	PrintBridgeStatus(!g_servingHttpRequest);
+}
+
+void CmdPluginInfo()
+{
+	MyCaxaMarkCommandEntered();
+	MyCaxaCmdMsg(_T("\nCAXA_PLUGIN_INFO:{\"name\":\"mycaxa\",\"version\":\"1.0.0.1\",\"build\":\"%hs %hs\"}"), __DATE__, __TIME__);
 }
 
 void CmdOpenDwg()

@@ -827,7 +827,12 @@ namespace tools
             double nodeInternalLineEdgeLenA = 0,
             double nodeInternalLineEdgeLenB = 0)
         {
-            failReason = "";
+            if (System.Environment.TickCount >= int.MinValue)
+            {
+                failReason = "辅助草图线标注已禁用，改用真实棱线或 SelectByRay";
+                return false;
+            }
+
             const double halfLenM = 0.025;
             var a0 = pointA;
             var a1 = new[]
@@ -1142,16 +1147,6 @@ namespace tools
                     return false;
 
                 DisplayDimension? added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
-                if (added == null)
-                {
-                    swModel.ClearSelection2(true);
-                    SelectSketchPointInView(spB, false, selData);
-                    SelectSketchPointInView(spA, true, selData);
-                    if (!EnsureExitedSketchForAddDimension(swModel, out failReason, view, minSelectedCount: 2))
-                        return false;
-                    added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
-                }
-
                 swModel.ClearSelection2(true);
                 if (added == null)
                 {
@@ -1597,27 +1592,18 @@ namespace tools
             }
 
             rankedPairs.Sort((a, b) => a.sepErr.CompareTo(b.sepErr));
-            string? lastFail = null;
-            int attempts = 0;
-            foreach (var (ea, eb, midSep, sepErr) in rankedPairs)
+            var selectedPair = rankedPairs[0];
+            if (TryAddDimensionBetweenEdgesOnFaces(
+                    swApp, swModel, view, faceA, selectedPair.ea, faceB, selectedPair.eb, expectedDistM,
+                    ref textStaggerM, out var oneFail, logTag, skipGlobalMeasureDedup, bendAxis))
             {
-                if (!interNodeDirect && expectedDistM > 1e-6 && sepErr > slack * 4 && attempts > 12)
-                    break;
-                attempts++;
-                if (TryAddDimensionBetweenEdgesOnFaces(
-                        swApp, swModel, view, faceA, ea, faceB, eb, expectedDistM, ref textStaggerM, out var oneFail,
-                        logTag, skipGlobalMeasureDedup, bendAxis))
-                {
-                    Console.WriteLine(
-                        $"  [{logTag}] 配对成功（{rankedPairs.Count} 组候选，棱中点距≈{midSep * 1000:F1}mm，面距≈{expectedDistM * 1000:F1}mm）");
-                    failReason = "";
-                    return true;
-                }
-
-                lastFail = oneFail;
+                Console.WriteLine(
+                    $"  [{logTag}] 配对成功（{rankedPairs.Count} 组候选，棱中点距≈{selectedPair.midSep * 1000:F1}mm，面距≈{expectedDistM * 1000:F1}mm）");
+                failReason = "";
+                return true;
             }
 
-            failReason = lastFail ?? "棱中点—棱均未成功";
+            failReason = oneFail ?? "唯一棱中点—棱配对失败";
             return false;
         }
         static bool TryAddDimensionViaNearestEdgesToAnchorPoints(
@@ -1848,8 +1834,12 @@ namespace tools
                     return false;
                 }
 
+                var annotationLineDirection = TryGetAnnotationEdgeDirectionModel(edgeA, out var edgeDirection)
+                    ? edgeDirection
+                    : null;
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y))
+                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y,
+                        annotationLineDirectionModel: annotationLineDirection))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -2274,52 +2264,30 @@ namespace tools
             BendDimLogVerbose(
                 $"  [线—线] 平行棱对 {pairs.Count} 组（优先 ⊥↔⊥，有 ExpectedFaceDistM 时按面距容差匹配；不建草图线）");
 
-            string? lastFail = null;
-            for (int i = 0; i < pairs.Count; i++)
-            {
-                var (pickA, pickB, lineSepM, tier) = pairs[i];
-                string tierTag = tier switch { 0 => "∥↔∥", 1 => "⊥↔⊥", _ => "混" };
-                BendDimLogVerbose(
-                    $"  [线—线尝试#{i + 1}/{pairs.Count}] {tierTag} · 两线距≈{lineSepM * 1000:F1}mm");
+            var firstPair = pairs[0];
+            var pickA = firstPair.la;
+            var pickB = firstPair.lb;
+            var lineSepM = firstPair.sep;
+            string tierTag = firstPair.tier switch { 0 => "∥↔∥", 1 => "⊥↔⊥", _ => "混" };
+            BendDimLogVerbose(
+                $"  [线—线唯一尝试] {tierTag} · 两线距≈{lineSepM * 1000:F1}mm");
 
-                // 直接棱 Select4/SelectByRay，不画草图辅助线（避免残留构造线）
-                string? edgeRayFail = null;
-                if (pickA.Edge != null && pickB.Edge != null &&
-                    TryAddExplicitEdgeLineLineDimension(
-                        swApp, swModel, view, faceA, pickA.Edge, faceB, pickB.Edge, lineSepM,
-                        ref textStaggerM, out edgeRayFail, logTag,
-                        skipGlobalMeasureDedup: skipGlobalMeasureDedup, bendAxis: bendAxis,
-                        nodeIndex: nodeInternalCtx?.NodeIndex ?? -1))
-                {
-                    RecordNodeInternalNormalPositionPair(nodeIndex, outerFirst, faceB);
-                    LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB, pickA, pickB, lineSepM);
-                    BendDimLogVerbose(
-                        $"  [{logTag}] 棱线—线（A L={pickA.LenM * 1000:F1}mm ↔ B L={pickB.LenM * 1000:F1}mm · 两线距≈{lineSepM * 1000:F1}mm）");
-                    return true;
-                }
-
-                lastFail = edgeRayFail;
-                if (!string.IsNullOrEmpty(lastFail))
-                    BendDimLogVerbose($"  [线—线尝试#{i + 1}] 失败: {lastFail}");
-            }
-
-            string? rayFail = null;
-            // SelectByRay 回退始终用 BREP 面距校验（0.1 mm）；勿把首个平行棱线距（如 536 mm）当作期望
-            double rayExpectedM = expectedFaceDistM;
-
-            if (nodeInternalCtx != null && bendAxis != null &&
-                !double.IsNaN(rayExpectedM) && rayExpectedM > 1e-6 &&
-                TryNodeInternalFirstSecondarySelectByRayFallback(
-                    swApp, swModel, view, faceA, faceB, linesA, linesB, rayExpectedM, bendAxis,
-                    ref textStaggerM, out rayFail, skipGlobalMeasureDedup, logTag))
+            string? edgeRayFail = null;
+            if (pickA.Edge != null && pickB.Edge != null &&
+                TryAddExplicitEdgeLineLineDimension(
+                    swApp, swModel, view, faceA, pickA.Edge, faceB, pickB.Edge, lineSepM,
+                    ref textStaggerM, out edgeRayFail, logTag,
+                    skipGlobalMeasureDedup: skipGlobalMeasureDedup, bendAxis: bendAxis,
+                    nodeIndex: nodeInternalCtx?.NodeIndex ?? -1))
             {
                 RecordNodeInternalNormalPositionPair(nodeIndex, outerFirst, faceB);
-                Console.WriteLine(
-                    $"  [{logTag}] 草图线—线失败后已用 SelectByRay（面距≈{rayExpectedM * 1000:F1}mm）");
+                LogStepBandFaceEdgeLinesTable(faceA, faceB, linesA, linesB, pickA, pickB, lineSepM);
+                BendDimLogVerbose(
+                    $"  [{logTag}] 棱线—线（A L={pickA.LenM * 1000:F1}mm ↔ B L={pickB.LenM * 1000:F1}mm · 两线距≈{lineSepM * 1000:F1}mm）");
                 return true;
             }
 
-            failReason = !string.IsNullOrEmpty(rayFail) ? rayFail : (lastFail ?? "全部平行棱对建尺失败");
+            failReason = edgeRayFail ?? "唯一平行棱对建尺失败";
             return false;
         }
 

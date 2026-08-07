@@ -17281,6 +17281,11 @@ namespace tools
             }
 
             string normalized = materialText.Trim().ToLowerInvariant();
+            if (Regex.IsMatch(normalized, @"(^|[^0-9])430([^0-9]|$)"))
+            {
+                return true;
+            }
+
             if (normalized.Contains("不锈钢")
                 || normalized.Contains("sus")
                 || normalized.Contains("stainless"))
@@ -17480,12 +17485,34 @@ namespace tools
                 materialName = part.GetMaterialPropertyName2("Default", out materialDataName) ?? string.Empty;
             }
 
-            if (IsStainlessMaterial(materialName) || IsStainlessMaterial(materialDataName))
+            ModelDoc2 partDoc = (ModelDoc2)part;
+            string customMaterial = partDoc.GetCustomInfoValue("", "材料")?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(customMaterial))
+            {
+                customMaterial = partDoc.GetCustomInfoValue("Default", "材料")?.Trim() ?? string.Empty;
+            }
+
+            if (Is430Material(materialName)
+                || Is430Material(materialDataName)
+                || Is430Material(customMaterial))
+            {
+                return "430不锈钢 ";
+            }
+
+            if (IsStainlessMaterial(materialName)
+                || IsStainlessMaterial(materialDataName)
+                || IsStainlessMaterial(customMaterial))
             {
                 return "SUS ";
             }
 
             return "SPPC ";
+        }
+
+        private static bool Is430Material(string materialText)
+        {
+            return !string.IsNullOrWhiteSpace(materialText)
+                && Regex.IsMatch(materialText.Trim(), @"(^|[^0-9])430([^0-9]|$)", RegexOptions.IgnoreCase);
         }
 
         static private bool IsMachiningPart(ModelDoc2 partDoc, bool allowTopologyVectorLookup = true)

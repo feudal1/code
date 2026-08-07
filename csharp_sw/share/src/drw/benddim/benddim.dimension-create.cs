@@ -525,7 +525,8 @@ namespace tools
             ref BendDimPerpStaggerState perpStagger,
             out double sheetX,
             out double sheetY,
-            BendDimLeaderHint? hint = null)
+            BendDimLeaderHint? hint = null,
+            double[]? annotationLineDirectionModel = null)
         {
             sheetX = sheetY = 0;
             if (!TryModelPointToSheetXY(swApp, view, modelA, out var ax, out var ay)) return false;
@@ -535,11 +536,32 @@ namespace tools
             double mx = (ax + bx) * 0.5;
             double my = (ay + by) * 0.5;
 
-            // 面法向（图纸）：折弯面 PairNormalView / 单面法向；锚点连线仅校正符号或回退
-            if (!TryComputeLeaderMeasureNormal2D(ax, ay, bx, by, hint, out var faceNx, out var faceNy))
+            var lineDirectionModel = annotationLineDirectionModel ?? new[]
+            {
+                modelB[0] - modelA[0],
+                modelB[1] - modelA[1],
+                modelB[2] - modelA[2]
+            };
+            if (!TryTransformModelDirectionToViewSpace(
+                    lineDirectionModel,
+                    (double[])view.ModelToViewTransform.ArrayData,
+                    out var lineView))
                 return false;
 
-            // 偏移 = 垂直于折弯面法向；符号按包围框外偏（法向 X → 沿 Y；偏下则往下）
+            double lineLen = Math.Sqrt(lineView[0] * lineView[0] + lineView[1] * lineView[1]);
+            if (lineLen < 1e-12)
+                return false;
+            double lineX = lineView[0] / lineLen;
+            double lineY = lineView[1] / lineLen;
+            double faceNx = lineX;
+            double faceNy = lineY;
+            if ((-faceNy) * (bx - ax) + faceNx * (by - ay) < 0)
+            {
+                faceNx = -faceNx;
+                faceNy = -faceNy;
+            }
+
+            // 偏移 = 标注线投影的法向；符号按包围框外偏
             if (!TryComputeLeaderOffsetDirPerpToFaceNormal(
                     view, mx, my, faceNx, faceNy, out var dirX, out var dirY))
             {
@@ -763,9 +785,15 @@ namespace tools
                     continue;
 
                 if (!TryGetEdgeDrawingAnchorModel(swApp, view, visEdge1, out var mid1) || mid1 == null ||
-                    !TryGetEdgeDrawingAnchorModel(swApp, view, visEdge2, out var mid2) || mid2 == null ||
-                    !TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, mid1, mid2, ref textStaggerM, out var x, out var y))
+                    !TryGetEdgeDrawingAnchorModel(swApp, view, visEdge2, out var mid2) || mid2 == null)
+                    continue;
+
+                var annotationLineDirection = TryGetAnnotationEdgeDirectionModel(visEdge1, out var edgeDirection)
+                    ? edgeDirection
+                    : null;
+                if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
+                        swApp, view, mid1, mid2, ref textStaggerM, out var x, out var y,
+                        annotationLineDirectionModel: annotationLineDirection))
                     continue;
 
                 swModel.ClearSelection2(true);
@@ -773,13 +801,6 @@ namespace tools
                 ((Entity)visEdge2).Select4(true, selData);
 
                 var added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
-                if (added == null)
-                {
-                    ((Entity)visEdge2).Select4(false, selData);
-                    ((Entity)visEdge1).Select4(true, selData);
-                    added = swModel.AddDimension2(x, y, 0) as DisplayDimension;
-                }
-
                 if (added == null)
                 {
                     swModel.ClearSelection2(true);
@@ -803,6 +824,8 @@ namespace tools
 
                 swModel.ClearSelection2(true);
                 lastVisFail = visFail;
+                failReason = lastVisFail ?? "唯一可见边组合标注失败";
+                return false;
             }
 
             if (pairAttempts > 0)
@@ -919,18 +942,20 @@ namespace tools
                     }
                 }
 
-                if (vis1List.Count > 0 && vis2List.Count > 0 &&
-                    TryPlaceVisibleEdgePairDimension(
-                        swApp, swModel, view, planeA, planeB, vis1List, vis2List, expectedDistM,
-                        ref textStaggerM, interNodeOuterFirstPair, skipGlobalMeasureDedup, bendAxisForFaceDist,
-                        out lastVisPairFail))
+                if (vis1List.Count > 0 && vis2List.Count > 0)
                 {
-                    failReason = "";
-                    return true;
-                }
+                    if (TryPlaceVisibleEdgePairDimension(
+                            swApp, swModel, view, planeA, planeB, vis1List, vis2List, expectedDistM,
+                            ref textStaggerM, interNodeOuterFirstPair, skipGlobalMeasureDedup, bendAxisForFaceDist,
+                            out lastVisPairFail))
+                    {
+                        failReason = "";
+                        return true;
+                    }
 
-                if (lastVisPairFail != null)
-                    failReason = lastVisPairFail;
+                    failReason = lastVisPairFail ?? "唯一可见边组合标注失败";
+                    return false;
+                }
             }
 
             if (allowHiddenPrimaryEdgeSketchFallback)
@@ -1247,32 +1272,13 @@ namespace tools
             }
 
             rankedPairs.Sort((a, b) => a.sepErr.CompareTo(b.sepErr));
-            string? lastFail = null;
-            foreach (var (ea, eb, _) in rankedPairs)
-            {
-                if (TryAddDimensionBetweenEdgesOnFaces(
-                        swApp, swModel, view, faceA, ea, faceB, eb, expectedDistM, ref textStaggerM, out var oneFail,
-                        logTag, skipGlobalMeasureDedup, bendAxis))
-                    return true;
-                lastFail = oneFail;
-            }
-
-            // 仅节点间外一级允许无期望校验的棱中点回退；三级面等路径勿误用（否则会标到内一级 ~18mm 而棱中点距 ~20mm）
-            if (interNodePair &&
-                TryAddInterNodeDimensionViaRankedEdgeMidpoints(
-                    swApp, swModel, view, faceA, edgeCandidatesA, faceB, edgeCandidatesB, expectedDistM, bendAxis,
-                    ref textStaggerM, out _, skipGlobalMeasureDedup))
+            var selectedPair = rankedPairs[0];
+            if (TryAddDimensionBetweenEdgesOnFaces(
+                    swApp, swModel, view, faceA, selectedPair.ea, faceB, selectedPair.eb, expectedDistM,
+                    ref textStaggerM, out var oneFail, logTag, skipGlobalMeasureDedup, bendAxis))
                 return true;
 
-            string? planePtFail = null;
-            if (allowParallelPlaneFallback &&
-                ArePlanesParallelWithinTolerance(faceA, faceB, ParallelPlaneToleranceDeg) &&
-                TryAddParallelPlaneFacePointToPointDimension(
-                    swApp, swModel, view, faceA, faceB, expectedDistM, ref textStaggerM, out planePtFail,
-                    skipGlobalMeasureDedup, "面约束平行面点—点", bendAxis, tryEdgeMidpointsFirst: false))
-                return true;
-
-            failReason = lastFail ?? planePtFail ?? "面约束棱—棱均未成功";
+            failReason = oneFail ?? "唯一棱—棱配对失败";
             return false;
         }
         static bool TryAddHiddenFaceEdgeMidpointsToVisibleEdgesDimension(
@@ -1446,6 +1452,19 @@ namespace tools
             }
         }
 
+        static bool TryGetAnnotationEdgeDirectionModel(Edge edge, out double[] direction)
+        {
+            direction = Array.Empty<double>();
+            if (edge == null || !TryGetEdgeLineEndpointsModel(edge, out var p0, out var p1, out _))
+                return false;
+            return TryNormalize3(new[]
+            {
+                p1[0] - p0[0],
+                p1[1] - p0[1],
+                p1[2] - p0[2]
+            }, out direction) && direction != null;
+        }
+
         static bool TryAddDimensionBetweenEdgesOnFaces(
             ISldWorks swApp,
             ModelDoc2 swModel,
@@ -1511,8 +1530,12 @@ namespace tools
                     return false;
                 }
 
+                var annotationLineDirection = TryGetAnnotationEdgeDirectionModel(edgeA, out var edgeDirection)
+                    ? edgeDirection
+                    : null;
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y))
+                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y,
+                        annotationLineDirectionModel: annotationLineDirection))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
