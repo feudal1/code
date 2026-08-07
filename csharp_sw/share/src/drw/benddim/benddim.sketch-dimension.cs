@@ -753,9 +753,15 @@ namespace tools
                 SelectSketchLineInView(sketchLineA, false, selData);
                 SelectSketchLineInView(sketchLineB, true, selData);
 
+                var annotationLineDirection = TryGetAnnotationEdgeDirectionModel(pickA.Edge, out var edgeDirection)
+                    ? edgeDirection
+                    : null;
+                var alternateAnnotationLineDirection = TryGetAnnotationEdgeDirectionModel(pickB.Edge, out var alternateEdgeDirection)
+                    ? alternateEdgeDirection
+                    : null;
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
                         swApp, view, pickA.Midpoint, pickB.Midpoint, ref textStaggerM, out var x, out var y,
-                        leaderHint))
+                        leaderHint, annotationLineDirection, alternateAnnotationLineDirection))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -924,8 +930,26 @@ namespace tools
                     (b0[2] + b1[2]) * 0.5
                 };
 
+                var annotationLineDirection = TryNormalize3(new[]
+                {
+                    a1[0] - a0[0],
+                    a1[1] - a0[1],
+                    a1[2] - a0[2]
+                }, out var lineDirection)
+                    ? lineDirection
+                    : null;
+                var alternateAnnotationLineDirection = TryNormalize3(new[]
+                {
+                    b1[0] - b0[0],
+                    b1[1] - b0[1],
+                    b1[2] - b0[2]
+                }, out var alternateLineDirection)
+                    ? alternateLineDirection
+                    : null;
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y))
+                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y,
+                        annotationLineDirectionModel: annotationLineDirection,
+                        alternateAnnotationLineDirectionModel: alternateAnnotationLineDirection))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";

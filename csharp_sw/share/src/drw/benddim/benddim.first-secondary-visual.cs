@@ -265,40 +265,38 @@ namespace tools
             int graphEdgeCount)
         {
             var visibleLines = CollectBendFsVisibleStraightSegmentsSheet2D(swApp, view);
-            var placementMarks = _bendDimLeaderPlacementMarks ?? new List<BendDimLeaderPlacementMark>();
-            BuildBendFsSheetFitLayout(
-                visibleLines,
-                pairs.Select(ToFirstSecondaryVisualStub).ToList(),
-                out var minX, out var minY, out var maxX, out var maxY, out int canvasW, out int canvasH,
-                extraSheetPoints: EnumerateInterNodePlacementSheetPoints(pairs, placementMarks));
-
             var dir = GetBendDimSourceDirectory();
             Directory.CreateDirectory(dir);
-            var pngPath = Path.Combine(dir, "benddim_inter_node_debug.png");
-            var svgPath = Path.Combine(dir, "benddim_inter_node_debug.svg");
-
-            using (var bmp = RenderInterNodeSheetBitmap(
-                       visibleLines, pairs, placementMarks,
-                       minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount))
+            int index = 0;
+            foreach (var pair in pairs)
             {
-                bmp.Save(pngPath, ImageFormat.Png);
+                index++;
+                var singlePair = new List<BendInterNodeVisualPair> { pair };
+                var noPlacementMarks = new List<BendDimLeaderPlacementMark>();
+                BuildBendFsSheetFitLayout(
+                    visibleLines,
+                    singlePair.Select(ToFirstSecondaryVisualStub).ToList(),
+                    out var minX, out var minY, out var maxX, out var maxY,
+                    out int canvasW, out int canvasH,
+                    extraSheetPoints: EnumerateInterNodePlacementSheetPoints(singlePair, noPlacementMarks));
+
+                string stem = $"benddim_inter_node_debug_{index:000}";
+                var pngPath = Path.Combine(dir, stem + ".png");
+                var svgPath = Path.Combine(dir, stem + ".svg");
+                using (var bmp = RenderInterNodeSheetBitmap(
+                           visibleLines, singlePair, noPlacementMarks,
+                           minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount))
+                {
+                    bmp.Save(pngPath, ImageFormat.Png);
+                }
+
+                var svg = BuildInterNodeSheetSvg(
+                    visibleLines, singlePair, noPlacementMarks,
+                    minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount);
+                File.WriteAllText(svgPath, svg, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                Console.WriteLine($"节点间单组标注可视化已保存: {pngPath}");
+                Console.WriteLine($"节点间单组标注 SVG: {svgPath} · {pair.EdgeCtx} · {pair.DistMm:F1}mm");
             }
-
-            var svg = BuildInterNodeSheetSvg(
-                visibleLines, pairs, placementMarks,
-                minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount);
-            File.WriteAllText(svgPath, svg, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
-            int withAnchors = pairs.Count(p =>
-                !double.IsNaN(p.SheetAx) && !double.IsNaN(p.SheetAy) &&
-                !double.IsNaN(p.SheetBx) && !double.IsNaN(p.SheetBy));
-            int withLeader = pairs.Count(p => !double.IsNaN(p.LeaderSheetX) && !double.IsNaN(p.LeaderSheetY));
-            int keptMarks = placementMarks.Count(m => m.Kept);
-            int dropMarks = placementMarks.Count(m => !m.Kept);
-            Console.WriteLine(
-                $"节点间标注可视化已保存: {pngPath}（图边 {graphEdgeCount} 条，成功标注 {pairs.Count} 组，" +
-                $"锚点 {withAnchors} · 预期放置 {withLeader} · 实际放置✓{keptMarks}/×{dropMarks}；非全排列）");
-            Console.WriteLine($"节点间标注 SVG: {svgPath}");
         }
 
         static IEnumerable<(double x, double y)> EnumerateInterNodePlacementSheetPoints(
@@ -684,6 +682,30 @@ namespace tools
             public PointF SecPt;
         }
 
+        static BendInterNodeVisualPair ToInterNodeVisualPair(BendFirstSecondaryVisualPair pair, View view)
+        {
+            var visual = new BendInterNodeVisualPair
+            {
+                EdgeCtx = $"Node={pair.NodeIndex} · {pair.FirstFaceRole}→{pair.SecondaryLevel}",
+                NodeA = pair.NodeIndex,
+                NodeB = pair.NodeIndex,
+                DistMm = pair.ExpectedDistMm,
+                FaceAAreaMm2 = pair.OuterFirstAreaMm2,
+                FaceBAreaMm2 = pair.SecondaryAreaMm2,
+                FaceANormalLabel = pair.FirstFaceNormalLabel,
+                FaceBNormalLabel = pair.SecondaryNormalLabel,
+                SheetAx = pair.SheetAx,
+                SheetAy = pair.SheetAy,
+                SheetBx = pair.SheetBx,
+                SheetBy = pair.SheetBy
+            };
+            TryComputeSheetLeaderFromTwoSheetAnchors(
+                view,
+                visual.SheetAx, visual.SheetAy, visual.SheetBx, visual.SheetBy,
+                out visual.LeaderSheetX, out visual.LeaderSheetY);
+            return visual;
+        }
+
         static void SaveBendFirstSecondarySheetVisualization(
             ISldWorks swApp,
             View view,
@@ -696,25 +718,37 @@ namespace tools
                 .ThenBy(p => p.OuterFirstAreaMm2)
                 .ThenBy(p => p.SecondaryAreaMm2)
                 .ToList();
-
-            BuildBendFsPairGridLayout(drawable, out int canvasW, out int canvasH, out var placements);
-
+            var visibleLines = CollectBendFsVisibleStraightSegmentsSheet2D(swApp, view);
             var dir = GetBendDimSourceDirectory();
             Directory.CreateDirectory(dir);
-            var pngPath = Path.Combine(dir, "benddim_first_secondary_debug.png");
-            var svgPath = Path.Combine(dir, "benddim_first_secondary_debug.svg");
-
-            using (var bmp = RenderBendFsPairGridBitmap(placements, pairs.Count, canvasW, canvasH))
+            int index = 0;
+            foreach (var pair in drawable)
             {
-                bmp.Save(pngPath, ImageFormat.Png);
+                index++;
+                var singlePair = new List<BendInterNodeVisualPair> { ToInterNodeVisualPair(pair, view) };
+                var noPlacementMarks = new List<BendDimLeaderPlacementMark>();
+                BuildBendFsSheetFitLayout(
+                    visibleLines, singlePair.Select(ToFirstSecondaryVisualStub).ToList(),
+                    out var minX, out var minY, out var maxX, out var maxY,
+                    out int canvasW, out int canvasH,
+                    extraSheetPoints: EnumerateInterNodePlacementSheetPoints(singlePair, noPlacementMarks));
+                string stem = $"benddim_first_secondary_debug_{index:000}";
+                var pngPath = Path.Combine(dir, stem + ".png");
+                var svgPath = Path.Combine(dir, stem + ".svg");
+                using (var bmp = RenderInterNodeSheetBitmap(
+                           visibleLines, singlePair, noPlacementMarks,
+                           minX, minY, maxX, maxY, canvasW, canvasH, 0))
+                {
+                    bmp.Save(pngPath, ImageFormat.Png);
+                }
+
+                var svg = BuildInterNodeSheetSvg(
+                    visibleLines, singlePair, noPlacementMarks,
+                    minX, minY, maxX, maxY, canvasW, canvasH, 0);
+                File.WriteAllText(svgPath, svg, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                Console.WriteLine($"节点内一级—二级单组原图可视化已保存: {pngPath}");
+                Console.WriteLine($"节点内一级—二级单组原图 SVG: {svgPath} · Node={pair.NodeIndex} · {pair.ExpectedDistMm:F1}mm");
             }
-
-            var svg = BuildBendFsPairGridSvg(placements, pairs.Count, canvasW, canvasH);
-            File.WriteAllText(svgPath, svg, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
-            Console.WriteLine(
-                $"节点内一级—二级预期标注可视化已保存: {pngPath}（{pairs.Count} 组节点内配对，{drawable.Count} 组已解析图纸锚点；逐行等距排布）");
-            Console.WriteLine($"节点内一级—二级预期标注 SVG: {svgPath}");
         }
 
         static void BuildBendFsPairGridLayout(

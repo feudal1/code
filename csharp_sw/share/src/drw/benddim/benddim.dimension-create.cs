@@ -526,7 +526,8 @@ namespace tools
             out double sheetX,
             out double sheetY,
             BendDimLeaderHint? hint = null,
-            double[]? annotationLineDirectionModel = null)
+            double[]? annotationLineDirectionModel = null,
+            double[]? alternateAnnotationLineDirectionModel = null)
         {
             sheetX = sheetY = 0;
             if (!TryModelPointToSheetXY(swApp, view, modelA, out var ax, out var ay)) return false;
@@ -551,6 +552,35 @@ namespace tools
             double lineLen = Math.Sqrt(lineView[0] * lineView[0] + lineView[1] * lineView[1]);
             if (lineLen < 1e-12)
                 return false;
+
+            // 两根棱均可作为基准：优先选择其垂线最贴近两锚点间距方向的那一根，
+            // 避免误把“两锚点连线”当成标注线基准。
+            if (alternateAnnotationLineDirectionModel != null &&
+                TryTransformModelDirectionToViewSpace(
+                    alternateAnnotationLineDirectionModel,
+                    (double[])view.ModelToViewTransform.ArrayData,
+                    out var alternateLineView))
+            {
+                double alternateLen = Math.Sqrt(
+                    alternateLineView[0] * alternateLineView[0] + alternateLineView[1] * alternateLineView[1]);
+                double sepX = bx - ax;
+                double sepY = by - ay;
+                double sepLen = Math.Sqrt(sepX * sepX + sepY * sepY);
+                if (alternateLen >= 1e-12 && sepLen >= 1e-12)
+                {
+                    double primaryNormalAlignment = Math.Abs(
+                        (-lineView[1] * sepX + lineView[0] * sepY) / (lineLen * sepLen));
+                    double alternateNormalAlignment = Math.Abs(
+                        (-alternateLineView[1] * sepX + alternateLineView[0] * sepY) /
+                        (alternateLen * sepLen));
+                    if (alternateNormalAlignment > primaryNormalAlignment)
+                    {
+                        lineView = alternateLineView;
+                        lineLen = alternateLen;
+                    }
+                }
+            }
+
             double lineX = lineView[0] / lineLen;
             double lineY = lineView[1] / lineLen;
             double faceNx = lineX;
@@ -1410,8 +1440,16 @@ namespace tools
                     return false;
                 }
 
+                var annotationLineDirection = TryGetAnnotationEdgeDirectionModel(edgeA, out var edgeDirection)
+                    ? edgeDirection
+                    : null;
+                var alternateAnnotationLineDirection = TryGetAnnotationEdgeDirectionModel(edgeB, out var alternateEdgeDirection)
+                    ? alternateEdgeDirection
+                    : null;
                 if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y))
+                        swApp, view, midA, midB, ref textStaggerM, out var x, out var y,
+                        annotationLineDirectionModel: annotationLineDirection,
+                        alternateAnnotationLineDirectionModel: alternateAnnotationLineDirection))
                 {
                     swModel.ClearSelection2(true);
                     failReason = "尺寸放置点(图纸坐标)计算失败";
@@ -1923,8 +1961,16 @@ namespace tools
                         break;
                     }
 
+                    var annotationLineDirection = TryGetAnnotationEdgeDirectionModel(ea, out var edgeDirection)
+                        ? edgeDirection
+                        : null;
+                    var alternateAnnotationLineDirection = TryGetAnnotationEdgeDirectionModel(eb, out var alternateEdgeDirection)
+                        ? alternateEdgeDirection
+                        : null;
                     if (!TryGetDimensionLeaderSheetXYFromTwoModelPoints(
-                            swApp, view, midEa, midEb, ref textStaggerM, out var x, out var y))
+                            swApp, view, midEa, midEb, ref textStaggerM, out var x, out var y,
+                            annotationLineDirectionModel: annotationLineDirection,
+                            alternateAnnotationLineDirectionModel: alternateAnnotationLineDirection))
                     {
                         lastFail = "尺寸放置点(图纸坐标)计算失败";
                         swModel.ClearSelection2(true);

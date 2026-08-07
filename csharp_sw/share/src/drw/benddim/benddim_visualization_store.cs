@@ -18,26 +18,31 @@ namespace tools
         public const string RemoteTableName = "benddim_visualizations__benddim_visualizations";
         public const string LocalTableName = "benddim_visualizations";
 
-        static readonly string[] KindSvgFileNames =
+        static List<(string Kind, string SvgFileName, string PngFileName)> GetArtifactDescriptors(string artifactDirectory)
         {
-            "bend_graph.svg",
-            "benddim_first_secondary_debug.svg",
-            "benddim_inter_node_debug.svg",
-        };
+            var descriptors = new List<(string Kind, string SvgFileName, string PngFileName)>
+            {
+                ("graph", "bend_graph.svg", "bend_graph.png")
+            };
 
-        static readonly string[] KindPngFileNames =
-        {
-            "bend_graph.png",
-            "benddim_first_secondary_debug.png",
-            "benddim_inter_node_debug.png",
-        };
+            foreach (string prefix in new[] { "benddim_first_secondary_debug_", "benddim_inter_node_debug_" })
+            {
+                var stems = Directory.GetFiles(artifactDirectory, prefix + "*.*")
+                    .Select(Path.GetFileNameWithoutExtension)
+                    .Where(name => !string.IsNullOrWhiteSpace(name))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(name => name, StringComparer.OrdinalIgnoreCase);
+                foreach (string stem in stems)
+                {
+                    string kind = stem.StartsWith("benddim_first_secondary_debug_", StringComparison.OrdinalIgnoreCase)
+                        ? "first_secondary_" + stem.Substring("benddim_first_secondary_debug_".Length)
+                        : "inter_node_" + stem.Substring("benddim_inter_node_debug_".Length);
+                    descriptors.Add((kind, stem + ".svg", stem + ".png"));
+                }
+            }
 
-        static readonly string[] KindKeys =
-        {
-            "graph",
-            "first_secondary",
-            "inter_node",
-        };
+            return descriptors;
+        }
 
         static readonly object Gate = new object();
         static bool _localReady;
@@ -192,53 +197,45 @@ namespace tools
                 string viewTrim = viewName?.Trim() ?? "";
 
                 var items = new List<(string Kind, string? SvgText, byte[]? Png)>();
-                for (int i = 0; i < KindKeys.Length; i++)
+                foreach (var descriptor in GetArtifactDescriptors(artifactDirectory))
                 {
                     string? svgText = null;
-                    string svgPath = Path.Combine(artifactDirectory, KindSvgFileNames[i]);
+                    string svgPath = Path.Combine(artifactDirectory, descriptor.SvgFileName);
                     if (File.Exists(svgPath))
                     {
                         try
                         {
                             svgText = File.ReadAllText(svgPath, Encoding.UTF8);
                             if (string.IsNullOrWhiteSpace(svgText))
-                            {
                                 svgText = null;
-                            }
                         }
                         catch (Exception ex)
                         {
-                            Console.WriteLine($"[benddim 可视化入库] 读 {KindSvgFileNames[i]} 失败: {ex.Message}");
+                            Console.WriteLine($"[benddim 可视化入库] 读 {descriptor.SvgFileName} 失败: {ex.Message}");
                         }
                     }
 
                     byte[]? png = null;
                     if (svgText == null)
                     {
-                        string pngPath = Path.Combine(artifactDirectory, KindPngFileNames[i]);
+                        string pngPath = Path.Combine(artifactDirectory, descriptor.PngFileName);
                         if (File.Exists(pngPath))
                         {
                             try
                             {
                                 png = File.ReadAllBytes(pngPath);
                                 if (png.Length == 0)
-                                {
                                     png = null;
-                                }
                             }
                             catch (Exception ex)
                             {
-                                Console.WriteLine($"[benddim 可视化入库] 读 {KindPngFileNames[i]} 失败: {ex.Message}");
+                                Console.WriteLine($"[benddim 可视化入库] 读 {descriptor.PngFileName} 失败: {ex.Message}");
                             }
                         }
                     }
 
-                    if (svgText == null && png == null)
-                    {
-                        continue;
-                    }
-
-                    items.Add((KindKeys[i], svgText, png));
+                    if (svgText != null || png != null)
+                        items.Add((descriptor.Kind, svgText, png));
                 }
 
                 if (items.Count == 0)

@@ -10361,6 +10361,88 @@ namespace tools
             return sections;
         }
 
+        private const double PartBomInterferenceVolumeThresholdMm3 = 200.0;
+
+        /// <summary>
+        /// 在导出零件 BOM 前执行一次 SolidWorks 干涉检查，并提示干涉体积超过阈值的结果。
+        /// SolidWorks API 的 IInterference.Volume 单位为 m³，这里转换为 mm³ 后再比较。
+        /// </summary>
+        private static void CheckPartBomInterferencesBeforeExport(SldWorks swApp, ModelDoc2 swModel)
+        {
+            try
+            {
+                if (swModel is not AssemblyDoc assemblyDoc)
+                {
+                    return;
+                }
+
+                InterferenceDetectionMgr interferenceManager = assemblyDoc.InterferenceDetectionManager;
+                if (interferenceManager == null)
+                {
+                    Console.WriteLine("[零件 BOM] 无法获取 SolidWorks 干涉检查管理器，跳过干涉检查。");
+                    return;
+                }
+
+                interferenceManager.TreatCoincidenceAsInterference = false;
+                interferenceManager.TreatSubAssembliesAsComponents = false;
+                interferenceManager.IncludeMultibodyPartInterferences = true;
+                interferenceManager.MakeInterferingPartsTransparent = false;
+                interferenceManager.CreateFastenersFolder = false;
+                interferenceManager.IgnoreHiddenBodies = false;
+                interferenceManager.ShowIgnoredInterferences = false;
+                interferenceManager.UseTransform = false;
+
+                object[]? interferences = interferenceManager.GetInterferences() as object[];
+                int interferenceCount = interferenceManager.GetInterferenceCount();
+                if (interferences == null || interferenceCount <= 0)
+                {
+                    Console.WriteLine("[零件 BOM] 干涉检查完成：未发现干涉。");
+                    return;
+                }
+
+                List<string> oversizedInterferences = new List<string>();
+                foreach (object item in interferences)
+                {
+                    if (item is not IInterference interference)
+                    {
+                        continue;
+                    }
+
+                    double volumeMm3 = interference.Volume * 1_000_000_000.0;
+                    if (volumeMm3 > PartBomInterferenceVolumeThresholdMm3)
+                    {
+                        oversizedInterferences.Add($"{volumeMm3:0.###} mm³（{interference.GetComponentCount()} 个组件）");
+                    }
+                }
+
+                Console.WriteLine(
+                    $"[零件 BOM] 干涉检查完成：发现 {interferenceCount} 个干涉，"
+                    + $"其中超过 {PartBomInterferenceVolumeThresholdMm3:0} mm³ 的有 {oversizedInterferences.Count} 个。");
+                if (oversizedInterferences.Count == 0)
+                {
+                    return;
+                }
+
+                int showCount = Math.Min(10, oversizedInterferences.Count);
+                string detail = string.Join("\n", oversizedInterferences.GetRange(0, showCount));
+                if (oversizedInterferences.Count > showCount)
+                {
+                    detail += $"\n…另有 {oversizedInterferences.Count - showCount} 个未列出";
+                }
+
+                MessageBox.Show(
+                    $"零件 BOM 导出前干涉检查发现 {oversizedInterferences.Count} 个干涉体积大于 "
+                    + $"{PartBomInterferenceVolumeThresholdMm3:0} mm³：\n\n{detail}",
+                    "零件BOM干涉检查提示",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[零件 BOM] 干涉检查失败，继续导出：{ex.Message}");
+            }
+        }
+
         /// <summary>
         /// 导出零件 BOM：全部零件纳入（含未标注）；向量库标注的喷漆装配体只出一行、不展开子件；输出「钣金\装配体名_零件BOM.xlsx」。
         /// 装配体标注「整机」时按整机分段写出（原 1048 合并逻辑）。
@@ -10380,6 +10462,7 @@ namespace tools
             if (!taskPaneCollectionMode)
             {
                 ResetPartListCache();
+                CheckPartBomInterferencesBeforeExport(swApp, swModel);
             }
 
             if (!TryCollectPartBomRowsFromBomTable(

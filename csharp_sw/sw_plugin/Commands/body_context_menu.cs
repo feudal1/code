@@ -872,7 +872,7 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2022, "打开零件文件夹", "在资源管理器中打开当前或选中零件/子装配体所在目录", "open_part_folder_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu, ShowOnBlankSelection = true)]
+      [SolidWorksAddinStudy.Command(2022, "打开零件文件夹", "在资源管理器中打开当前或选中零件/子装配体所在目录并定位对应文件", "open_part_folder_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu, ShowOnBlankSelection = true)]
       private string OpenPartFolderFromContextMenu()
       {
           if (!TryResolveDocFolderPathFromContextSelection(out string filePath, out string err))
@@ -891,10 +891,11 @@ namespace SolidWorksAddinStudy
           {
               Process.Start(new ProcessStartInfo
               {
-                  FileName = folder,
+                  FileName = "explorer.exe",
+                  Arguments = $"/select,\"{filePath}\"",
                   UseShellExecute = true
               });
-              Debug.WriteLine($"已打开文档文件夹: {folder}");
+              Debug.WriteLine($"已打开文档文件夹并定位文件: {filePath}");
           }
           catch (Exception ex)
           {
@@ -907,7 +908,7 @@ namespace SolidWorksAddinStudy
       }
 
       /// <summary>
-      /// 右键菜单：解析当前或选中组件对应的已保存 .sldprt / .sldasm 路径，不打开目标文档。
+      /// 右键菜单：解析当前或选中组件对应的已保存 .sldprt / .sldasm 路径，不打开目标文档；由资源管理器定位该文件。
       /// 装配体中无选中时回退到当前装配体文件所在目录。
       /// </summary>
       private bool TryResolveDocFolderPathFromContextSelection(out string filePath, out string errorMessage)
@@ -1286,7 +1287,7 @@ namespace SolidWorksAddinStudy
       }
 
       /// <summary>
-      /// 右键菜单：解析当前或选中组件对应的已保存 .sldprt 路径，不打开目标文档。
+      /// 右键菜单：解析当前或选中组件对应的已保存 .sldprt / .sldasm 路径，不打开目标文档。
       /// </summary>
       private bool TryResolveSldprtPathFromContextSelection(out string filePath, out string errorMessage)
       {
@@ -1358,8 +1359,8 @@ namespace SolidWorksAddinStudy
               }
           }
 
-          swApp.SendMsgToUser("请选中已保存的零件(.sldprt)组件");
-          errorMessage = "未能从选中项解析到 .sldprt 路径";
+          swApp.SendMsgToUser("请选中已保存的零件或装配体组件");
+          errorMessage = "未能从选中项解析到 .sldprt / .sldasm 路径";
           return false;
       }
 
@@ -1379,10 +1380,99 @@ namespace SolidWorksAddinStudy
           }
 
           return !string.IsNullOrEmpty(filePath)
-              && filePath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+              && (filePath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                  || filePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase));
       }
 
-      [SolidWorksAddinStudy.Command(2012, "复制当前sldprt", "将当前或选中组件的零件文件路径复制到剪贴板（不创建副本）", "copy_current_sldprt_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private bool TryExportAssemblyAsExteriorFacePart(string assemblyPath, out string partPath, out string errorMessage)
+      {
+          partPath = string.Empty;
+          errorMessage = string.Empty;
+          ModelDoc2? assemblyModel = null;
+          bool openedHere = false;
+
+          try
+          {
+              assemblyModel = swApp?.GetOpenDocumentByName(assemblyPath) as ModelDoc2;
+              if (assemblyModel == null && swApp != null)
+              {
+                  int errors = 0;
+                  int warnings = 0;
+                  assemblyModel = swApp.OpenDoc6(
+                      assemblyPath,
+                      (int)swDocumentTypes_e.swDocASSEMBLY,
+                      (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                      "",
+                      ref errors,
+                      ref warnings) as ModelDoc2;
+                  openedHere = assemblyModel != null;
+                  if (assemblyModel == null)
+                  {
+                      errorMessage = $"无法打开装配体进行面片导出: errors={errors}, warnings={warnings}";
+                      return false;
+                  }
+              }
+
+              if (assemblyModel == null)
+              {
+                  errorMessage = "无法获取装配体文档";
+                  return false;
+              }
+
+              partPath = Path.Combine(
+                  Path.GetDirectoryName(assemblyPath) ?? string.Empty,
+                  $"{Path.GetFileNameWithoutExtension(assemblyPath)}_面片.SLDPRT");
+              if (string.IsNullOrWhiteSpace(partPath))
+              {
+                  errorMessage = "无法生成面片 SLDPRT 输出路径";
+                  return false;
+              }
+
+              // 保存装配体为零件时明确选择“外部面片”，避免生成完整 BREP 实体，降低复制文件的体积。
+              swApp!.SetUserPreferenceIntegerValue(
+                  (int)swUserPreferenceIntegerValue_e.swSaveAssemblyAsPartOptions,
+                  (int)swSaveAsmAsPartOptions_e.swSaveAsmAsPart_ExteriorFaces);
+
+              int saveErrors = 0;
+              int saveWarnings = 0;
+              bool saveOk = assemblyModel.Extension.SaveAs(
+                  partPath,
+                  (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                  (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                  null,
+                  ref saveErrors,
+                  ref saveWarnings);
+              if (!saveOk || saveErrors != 0 || !File.Exists(partPath))
+              {
+                  errorMessage = $"装配体面片 SLDPRT 导出失败: saveOk={saveOk}, errors={saveErrors}, warnings={saveWarnings}";
+                  return false;
+              }
+
+              return true;
+          }
+          catch (Exception ex)
+          {
+              errorMessage = $"装配体面片 SLDPRT 导出失败: {ex.Message}";
+              Debug.WriteLine(errorMessage);
+              return false;
+          }
+          finally
+          {
+              if (openedHere && assemblyModel != null && swApp != null)
+              {
+                  try
+                  {
+                      swApp.CloseDoc(assemblyModel.GetTitle());
+                  }
+                  catch (Exception ex)
+                  {
+                      Debug.WriteLine($"关闭临时打开的装配体失败: {ex.Message}");
+                  }
+              }
+          }
+      }
+
+      [SolidWorksAddinStudy.Command(2012, "复制当前sldprt", "零件直接复制路径；装配体按外部面片导出为轻量 SLDPRT 后复制到剪贴板", "copy_current_sldprt_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string CopyCurrentSldprtFromContextMenu()
       {
           try
@@ -1405,13 +1495,25 @@ namespace SolidWorksAddinStudy
                   return msg;
               }
 
-              // 直接复制当前文件路径到剪贴板，不创建副本
-              if (TryCopyFilePathsToClipboard(new[] { sourcePath }, out string? clipboardError))
+              string clipboardPath = sourcePath;
+              if (sourcePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
               {
-                  string fileName = Path.GetFileName(sourcePath);
-                  swApp?.SendMsgToUser($"已复制到剪贴板: {fileName}");
-                  Debug.WriteLine($"复制零件路径到剪贴板: {sourcePath}");
-                  return $"已复制: {fileName}";
+                  if (!TryExportAssemblyAsExteriorFacePart(sourcePath, out clipboardPath, out string exportError))
+                  {
+                      swApp?.SendMsgToUser(exportError);
+                      return exportError;
+                  }
+              }
+
+              if (TryCopyFilePathsToClipboard(new[] { clipboardPath }, out string? clipboardError))
+              {
+                  string fileName = Path.GetFileName(clipboardPath);
+                  string message = sourcePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)
+                      ? $"装配体已按外部面片导出为轻量 SLDPRT 并复制到剪贴板: {fileName}"
+                      : $"已复制到剪贴板: {fileName}";
+                  swApp?.SendMsgToUser(message);
+                  Debug.WriteLine($"复制零件文件到剪贴板: {clipboardPath}");
+                  return message;
               }
               else
               {

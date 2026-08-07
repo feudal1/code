@@ -213,6 +213,22 @@ namespace SolidWorksAddinStudy
         [JsonProperty("centerDistanceMm")]
         public double? CenterDistanceMm { get; set; }
 
+        /// <summary><c>create_drum_surface_part_and_insert</c>：两头模拟模板装配体路径。</summary>
+        [JsonProperty("templateAssemblyPath")]
+        public string TemplateAssemblyPath { get; set; } = "";
+
+        /// <summary><c>create_drum_surface_part_and_insert</c>：齿轮类型（11 或 14）。</summary>
+        [JsonProperty("teeth")]
+        public int? Teeth { get; set; }
+
+        /// <summary><c>create_drum_surface_part_and_insert</c>：链条节数。</summary>
+        [JsonProperty("links")]
+        public int? Links { get; set; }
+
+        /// <summary><c>create_drum_surface_part_and_insert</c>：导入目标当前装配体路径。</summary>
+        [JsonProperty("activeAssemblyPath")]
+        public string ActiveAssemblyPath { get; set; } = "";
+
         /// <summary><c>apply_fixed_beam_equations</c>：齿型，默认 11。</summary>
         [JsonProperty("toothKey")]
         public string ToothKey { get; set; } = "";
@@ -1612,6 +1628,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "apply_chain_transmission_equations", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => ApplyChainTransmissionEquationsBridge(request));
+            }
+
+            if (string.Equals(rawAction, "create_drum_surface_part_and_insert", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => CreateDrumSurfacePartAndInsertBridge(request));
             }
 
             if (string.Equals(rawAction, "ai_read_all_feature_dimensions", StringComparison.OrdinalIgnoreCase))
@@ -6337,6 +6358,172 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
+        /// 用两头模拟装配体生成指定齿数/节数的 SLDPRT，并插入调用前的当前装配体。
+        /// 已存在同名文件时直接复用，不改写模板或旧文件。
+        /// </summary>
+        private BridgeResponse CreateDrumSurfacePartAndInsertBridge(BridgeRequest request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string templatePath = (request.TemplateAssemblyPath ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(templatePath) || !File.Exists(templatePath))
+            {
+                return BridgeResponse.Fail($"两头模拟模板不存在：{templatePath}");
+            }
+
+            int teeth = request.Teeth ?? 0;
+            int links = request.Links ?? 0;
+            if (teeth != 11 && teeth != 14)
+            {
+                return BridgeResponse.Fail("teeth 必须是 11 或 14");
+            }
+            if (links <= 0)
+            {
+                return BridgeResponse.Fail("links 必须是正整数");
+            }
+            if (!request.CenterDistanceMm.HasValue || request.CenterDistanceMm.Value <= 0)
+            {
+                return BridgeResponse.Fail("centerDistanceMm 必须是正数");
+            }
+
+            string activeAssemblyPath = (request.ActiveAssemblyPath ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(activeAssemblyPath))
+            {
+                ModelDoc2? activeDoc = app.ActiveDoc as ModelDoc2;
+                if (activeDoc != null
+                    && activeDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    activeAssemblyPath = activeDoc.GetPathName()?.Trim() ?? string.Empty;
+                }
+            }
+            if (string.IsNullOrWhiteSpace(activeAssemblyPath) || !File.Exists(activeAssemblyPath))
+            {
+                return BridgeResponse.Fail("请先打开并保存当前目标装配体");
+            }
+
+            string? outputDir = Path.GetDirectoryName(templatePath);
+            if (string.IsNullOrWhiteSpace(outputDir))
+            {
+                return BridgeResponse.Fail("无法解析模板所在文件夹");
+            }
+            string outputPath = Path.Combine(outputDir, $"{teeth}齿{links}节.SLDPRT");
+            bool reused = File.Exists(outputPath);
+
+            if (!reused)
+            {
+                BridgeResponse openTemplate = OpenDocumentBridgeCore(templatePath);
+                if (!openTemplate.Success)
+                {
+                    return openTemplate;
+                }
+
+                ModelDoc2? templateDoc = app.ActiveDoc as ModelDoc2;
+                if (templateDoc == null
+                    || templateDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    return BridgeResponse.Fail("模板打开后不是装配体");
+                }
+
+                double centerDistanceMm = request.CenterDistanceMm.Value;
+                List<AiFeatureDimensionRow> dimensions = AiEquationService.ReadAllFeatureDimensions(templateDoc);
+                var centerDimension = dimensions
+                    .FirstOrDefault(row => string.Equals(row.DimensionName, "中心距", StringComparison.OrdinalIgnoreCase));
+                if (centerDimension == null)
+                {
+                    return BridgeResponse.Fail("模板装配体中未找到尺寸名称「中心距」");
+                }
+
+                var dimensionResult = AiEquationService.SetDimensionValue(
+                    templateDoc,
+                    centerDimension.DimensionFullName,
+                    centerDistanceMm,
+                    applyNow: false);
+                if (!dimensionResult.ok)
+                {
+                    return BridgeResponse.Fail($"修改模板尺寸「中心距」失败：{dimensionResult.message}");
+                }
+
+                var linksDimension = dimensions
+                    .FirstOrDefault(row => string.Equals(row.DimensionName, "节数", StringComparison.OrdinalIgnoreCase));
+                if (linksDimension == null)
+                {
+                    // 兼容当前模板尚未重命名的链阵列节数尺寸：链阵列1 的 D1 是阵列数量。
+                    linksDimension = dimensions.FirstOrDefault(row =>
+                        row.FeatureName.IndexOf("链阵列", StringComparison.OrdinalIgnoreCase) >= 0
+                        && string.Equals(row.DimensionName, "D1", StringComparison.OrdinalIgnoreCase)
+                        && row.DimensionType == 13);
+                }
+                if (linksDimension == null)
+                {
+                    return BridgeResponse.Fail("模板装配体中未找到尺寸名称「节数」");
+                }
+
+                var linksResult = AiEquationService.SetDimensionValue(
+                    templateDoc,
+                    linksDimension.DimensionFullName,
+                    links,
+                    applyNow: false);
+                if (!linksResult.ok)
+                {
+                    return BridgeResponse.Fail($"修改模板尺寸「节数」失败：{linksResult.message}");
+                }
+
+                templateDoc.EditRebuild3();
+                templateDoc.ClearSelection2(true);
+                app.SetUserPreferenceIntegerValue(
+                    (int)swUserPreferenceIntegerValue_e.swSaveAssemblyAsPartOptions,
+                    (int)swSaveAsmAsPartOptions_e.swSaveAsmAsPart_ExteriorFaces);
+                int saveErrors = 0;
+                int saveWarnings = 0;
+                bool saveOk = templateDoc.Extension.SaveAs(
+                    outputPath,
+                    (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                    (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                    null,
+                    ref saveErrors,
+                    ref saveWarnings);
+                if (!saveOk || saveErrors != 0 || !File.Exists(outputPath) || new FileInfo(outputPath).Length <= 0)
+                {
+                    return BridgeResponse.Fail($"导出 SLDPRT 失败：saveOk={saveOk}，错误={saveErrors}，警告={saveWarnings}");
+                }
+
+                string templateTitle = templateDoc.GetTitle()?.Trim() ?? Path.GetFileName(templatePath);
+                app.CloseDoc(templateTitle);
+            }
+
+            BridgeResponse openAssembly = OpenDocumentBridgeCore(activeAssemblyPath);
+            if (!openAssembly.Success)
+            {
+                return openAssembly;
+            }
+            BridgeResponse insert = InsertAssemblyComponentBridge(new BridgeRequest
+            {
+                ComponentPath = outputPath,
+                AssemblyPath = activeAssemblyPath
+            });
+            if (!insert.Success)
+            {
+                return BridgeResponse.Fail($"SLDPRT 已生成但导入当前装配体失败：{insert.Message}");
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = reused
+                    ? $"已复用并导入：{outputPath}（中心距参数弧长 {request.CenterDistanceMm.Value.ToString("0.0", CultureInfo.InvariantCulture)} mm）"
+                    : $"已按中心距参数弧长 {request.CenterDistanceMm.Value.ToString("0.0", CultureInfo.InvariantCulture)} mm 导出并导入：{outputPath}",
+                ResolvedPartPath = outputPath,
+                InsertedComponentName = insert.InsertedComponentName,
+                InsertedComponentPath = outputPath,
+                AssemblyPath = activeAssemblyPath
+            };
+        }
+
+        /// <summary>
         /// 打开磁盘上的 SolidWorks 文档并激活（供 AI / HTTP 桥：<c>open_document</c>）。
         /// </summary>
         private BridgeResponse OpenDocumentBridge(BridgeRequest request)
@@ -7775,6 +7962,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "open_document",
                     Description = "打开磁盘上的 .sldprt / .sldasm / .slddrw 并激活（参数 documentPath 或 partPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "create_drum_surface_part_and_insert",
+                    Description = "按模板两头模拟装配体修改中心距并导出 11齿/14齿+节数命名的 SLDPRT；同名文件直接复用，再插入当前装配体"
                 },
                 new BridgeActionInfo
                 {
