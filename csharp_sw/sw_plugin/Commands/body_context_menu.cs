@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using tools;
 using SolidWorksAddinStudy.Services;
@@ -722,6 +723,11 @@ namespace SolidWorksAddinStudy
       public string clear_assembly_unit()
       {
           return ClearAssemblyUnitFromContextMenu();
+      }
+
+      public string append_assembly_quantity()
+      {
+          return AppendAssemblyQuantityFromContextMenu();
       }
 
       public string mark_part_category()
@@ -2057,6 +2063,250 @@ namespace SolidWorksAddinStudy
           return MarkPartCategoryWithValue("机加件");
       }
 
+      private static bool TryPromptAssemblyQuantity(out int quantity)
+      {
+          quantity = 0;
+          using var form = new Form
+          {
+              Text = "增加装配体数量",
+              Width = 360,
+              Height = 155,
+              FormBorderStyle = FormBorderStyle.FixedDialog,
+              StartPosition = FormStartPosition.CenterScreen,
+              MaximizeBox = false,
+              MinimizeBox = false,
+              ShowInTaskbar = false,
+          };
+
+          var label = new Label
+          {
+              Text = "请输入总数量 n：",
+              Left = 16,
+              Top = 18,
+              Width = 125,
+              Height = 24,
+          };
+          var input = new TextBox
+          {
+              Left = 145,
+              Top = 15,
+              Width = 175,
+              Height = 24,
+              Text = "1",
+          };
+          var okButton = new Button
+          {
+              Text = "确定",
+              DialogResult = DialogResult.OK,
+              Left = 145,
+              Top = 62,
+              Width = 82,
+          };
+          var cancelButton = new Button
+          {
+              Text = "取消",
+              DialogResult = DialogResult.Cancel,
+              Left = 238,
+              Top = 62,
+              Width = 82,
+          };
+
+          form.Controls.Add(label);
+          form.Controls.Add(input);
+          form.Controls.Add(okButton);
+          form.Controls.Add(cancelButton);
+          form.AcceptButton = okButton;
+          form.CancelButton = cancelButton;
+          form.Shown += (_, __) =>
+          {
+              input.Focus();
+              input.SelectAll();
+          };
+
+          if (form.ShowDialog() != DialogResult.OK
+              || !int.TryParse(input.Text.Trim(), out int parsedQuantity)
+              || parsedQuantity < 1)
+          {
+              if (form.DialogResult == DialogResult.OK)
+              {
+                  MessageBox.Show("数量必须是大于 0 的整数。", "输入无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+              }
+
+              return false;
+          }
+
+          quantity = parsedQuantity;
+          return true;
+      }
+
+      [SolidWorksAddinStudy.Command(2034, "增加装配体数量", "弹窗输入数量 n，并将当前选中子装配体实例名称追加为「(总共n台per)」", "append_assembly_quantity", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string AppendAssemblyQuantityFromContextMenu()
+      {
+          if (swApp == null)
+          {
+              return "SolidWorks 未初始化";
+          }
+
+          var activeAssembly = (ModelDoc2)swApp.ActiveDoc;
+          if (activeAssembly == null || activeAssembly.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+          {
+              const string message = "请在装配体中选中一个子装配体";
+              swApp.SendMsgToUser(message);
+              return message;
+          }
+
+          string activePath = activeAssembly.GetPathName()?.Trim() ?? string.Empty;
+          if (string.IsNullOrWhiteSpace(activePath) || !File.Exists(activePath))
+          {
+              const string message = "当前装配体尚未保存，请先保存";
+              swApp.SendMsgToUser(message);
+              return message;
+          }
+
+          var selectionManager = (SelectionMgr)activeAssembly.SelectionManager;
+          Component2 selectedComponent = null;
+          int selectedCount = selectionManager.GetSelectedObjectCount2(-1);
+          for (int i = 1; i <= selectedCount; i++)
+          {
+              selectedComponent = selectionManager.GetSelectedObjectsComponent3(i, -1) as Component2
+                  ?? selectionManager.GetSelectedObject6(i, -1) as Component2;
+              if (selectedComponent == null)
+              {
+                  continue;
+              }
+
+              ModelDoc2 componentModel = selectedComponent.GetModelDoc2() as ModelDoc2;
+              string componentPath = selectedComponent.GetPathName()?.Trim() ?? string.Empty;
+              if ((componentModel != null && componentModel.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                  || componentPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+              {
+                  break;
+              }
+
+              selectedComponent = null;
+          }
+
+          if (selectedComponent == null)
+          {
+              const string message = "请选中一个已保存的 .sldasm 子装配体";
+              swApp.SendMsgToUser(message);
+              return message;
+          }
+
+          string subAssemblyPath = selectedComponent.GetPathName()?.Trim() ?? string.Empty;
+          if (string.IsNullOrWhiteSpace(subAssemblyPath) || !File.Exists(subAssemblyPath))
+          {
+              const string message = "选中的子装配体尚未保存到磁盘";
+              swApp.SendMsgToUser(message);
+              return message;
+          }
+
+          if (!TryPromptAssemblyQuantity(out int quantity))
+          {
+              return "已取消";
+          }
+
+          try
+          {
+              string currentName = selectedComponent.Name2?.Trim() ?? string.Empty;
+              if (string.IsNullOrWhiteSpace(currentName))
+              {
+                  currentName = Path.GetFileNameWithoutExtension(subAssemblyPath);
+              }
+
+              int lastSlashIndex = currentName.LastIndexOf('/');
+              if (lastSlashIndex >= 0 && lastSlashIndex < currentName.Length - 1)
+              {
+                  currentName = currentName.Substring(lastSlashIndex + 1);
+              }
+
+              currentName = Regex.Replace(currentName, @"\^.*$", string.Empty).TrimEnd();
+              string baseName = Regex.Replace(
+                  currentName,
+                  @"\(总共\d+台per\)(?=-\d+$)",
+                  string.Empty).TrimEnd();
+              baseName = Regex.Replace(baseName, @"\(总共\d+台per\)$", string.Empty).TrimEnd();
+              baseName = Regex.Replace(baseName, @"-\d+$", string.Empty).TrimEnd();
+
+              string newName = $"{baseName}(总共{Math.Max(1, quantity)}台per)";
+              activeAssembly.ClearSelection2(true);
+              bool selectedForRename = false;
+              string selectId = selectedComponent.GetSelectByIDString()?.Trim() ?? string.Empty;
+              if (!string.IsNullOrWhiteSpace(selectId))
+              {
+                  selectedForRename = activeAssembly.Extension.SelectByID2(
+                      selectId, "COMPONENT", 0, 0, 0, false, 0, null, 0);
+              }
+
+              if (!selectedForRename)
+              {
+                  selectedForRename = selectedComponent.Select4(false, null, false);
+              }
+              if (!selectedForRename)
+              {
+                  selectedForRename = selectedComponent.Select2(false, 0);
+              }
+
+              if (!selectedForRename)
+              {
+                  const string selectMessage = "无法重新选中子装配体，名称未修改";
+                  swApp.SendMsgToUser(selectMessage);
+                  return selectMessage;
+              }
+
+              bool previousUpdateComponentNames = swApp.GetUserPreferenceToggle(
+                  (int)swUserPreferenceToggle_e.swExtRefUpdateCompNames);
+              try
+              {
+                  if (previousUpdateComponentNames)
+                  {
+                      swApp.SetUserPreferenceToggle(
+                          (int)swUserPreferenceToggle_e.swExtRefUpdateCompNames,
+                          false);
+                  }
+
+                  selectedComponent.Name2 = newName;
+              }
+              finally
+              {
+                  if (previousUpdateComponentNames)
+                  {
+                      swApp.SetUserPreferenceToggle(
+                          (int)swUserPreferenceToggle_e.swExtRefUpdateCompNames,
+                          true);
+                  }
+              }
+
+              string appliedName = selectedComponent.Name2?.Trim() ?? string.Empty;
+              Debug.WriteLine($"组件重命名：短名={newName}，读取全名={appliedName}");
+
+              int saveErrors = 0;
+              int saveWarnings = 0;
+              bool saveStatus = activeAssembly.Save3(
+                  (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                  ref saveErrors,
+                  ref saveWarnings);
+              if (!saveStatus || saveErrors != 0)
+              {
+                  string saveMessage = $"名称已修改为「{newName}」，但保存装配体失败（错误码 {saveErrors}）";
+                  swApp.SendMsgToUser(saveMessage);
+                  return saveMessage;
+              }
+
+              string result = $"已将选中子装配体名称修改为：{newName}";
+              Debug.WriteLine(result);
+              swApp.SendMsgToUser(result);
+              return result;
+          }
+          catch (Exception ex)
+          {
+              string message = $"增加装配体数量失败：{ex.Message}";
+              Debug.WriteLine(message);
+              swApp.SendMsgToUser(message);
+              return message;
+          }
+      }
+
       [SolidWorksAddinStudy.Command(2021, "方管插槽", "选中两个方管实体：求结合面，投影插入管端面外轮廓并按壁厚切除", "create_square_tube_slot", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string CreateSquareTubeSlotFromContextMenu()
       {
@@ -2927,6 +3177,7 @@ namespace SolidWorksAddinStudy
                 ["modify_equations"] = ("编辑", 6, 0),
                 ["face_shortest_edge_rects"] = ("编辑", 6, 1),
                 ["create_square_tube_slot"] = ("编辑", 6, 2),
+                ["append_assembly_quantity"] = ("编辑", 6, 3),
                 ["fillet_thickness_lines_r3"] = ("编辑", 6, 99),
 
                 ["opendwg"] = ("工程图", 10, 0),

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Xml.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -550,8 +551,177 @@ namespace tools
                 }
             }
 
-            errorMessage = "未在已注册材质库中找到 sus201，请确认材质库路径与材质名称。";
+            foreach (string database in BuildSus201MaterialDatabaseCandidates(swApp, part))
+            {
+                foreach (string materialName in FindExistingSusMaterialNames(database))
+                {
+                    try
+                    {
+                        part.SetMaterialPropertyName2(configName, database, materialName);
+                        string appliedName = part.GetMaterialPropertyName2(configName, out string appliedDb) ?? string.Empty;
+                        if (IsExistingSusMaterialName(appliedName))
+                        {
+                            _cachedSus201MaterialDatabase = string.IsNullOrWhiteSpace(appliedDb)
+                                ? database
+                                : appliedDb.Trim();
+                            return true;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"应用现有 SUS 材质失败 config={configName} db={database} mat={materialName}: {ex.Message}");
+                    }
+                }
+            }
+
+            if (TryCreateSus201MaterialDatabase(swApp, part, out string? generatedDatabase, out string? generationError))
+            {
+                try
+                {
+                    string generatedDirectory = Path.GetDirectoryName(generatedDatabase) ?? string.Empty;
+                    if (generatedDirectory.Length > 0)
+                    {
+                        swApp.SetUserPreferenceStringValue(
+                            (int)swUserPreferenceStringValue_e.swFileLocationsMaterialDatabases,
+                            generatedDirectory);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"注册自动生成材质库目录失败: {ex.Message}");
+                }
+
+                foreach (string materialName in Sus201MaterialNameCandidates)
+                {
+                    try
+                    {
+                        part.SetMaterialPropertyName2(configName, generatedDatabase, materialName);
+                        string appliedName = part.GetMaterialPropertyName2(configName, out string appliedDb) ?? string.Empty;
+                        if (IsSus201MaterialName(appliedName))
+                        {
+                            _cachedSus201MaterialDatabase = string.IsNullOrWhiteSpace(appliedDb)
+                                ? generatedDatabase
+                                : appliedDb.Trim();
+                            return true;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"应用自动生成的 SUS201 材质失败 config={configName}: {ex.Message}");
+                    }
+                }
+            }
+
+            errorMessage = string.IsNullOrWhiteSpace(generationError)
+                ? "现有材质库中未找到目标材质，且自动生成 SUS201 材质失败。"
+                : $"现有材质库中未找到目标材质，自动生成 SUS201 材质失败：{generationError}";
             return false;
+        }
+
+        private static bool TryCreateSus201MaterialDatabase(
+            SldWorks swApp,
+            PartDoc part,
+            out string? databasePath,
+            out string? errorMessage)
+        {
+            databasePath = null;
+            errorMessage = null;
+            try
+            {
+                string root = System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData);
+                string directory = Path.Combine(root, "SolidWorks", "GeneratedMaterials");
+                Directory.CreateDirectory(directory);
+                databasePath = Path.Combine(directory, "Custom SUS201 Materials.sldmat");
+
+                string? sourcePath = BuildSus201MaterialDatabaseCandidates(swApp, part)
+                    .FirstOrDefault(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path));
+                XDocument document;
+                if (!string.IsNullOrWhiteSpace(sourcePath))
+                {
+                    document = XDocument.Load(sourcePath, LoadOptions.PreserveWhitespace);
+                    XElement? sourceMaterial = document
+                        .Descendants()
+                        .FirstOrDefault(element => string.Equals(element.Name.LocalName, "material", StringComparison.OrdinalIgnoreCase));
+                    if (sourceMaterial == null)
+                    {
+                        throw new InvalidDataException("源材质库没有可复制的 material 节点");
+                    }
+
+                    XElement? classification = document
+                        .Descendants()
+                        .FirstOrDefault(element => string.Equals(element.Name.LocalName, "classification", StringComparison.OrdinalIgnoreCase));
+                    if (classification == null)
+                    {
+                        throw new InvalidDataException("源材质库没有 classification 节点");
+                    }
+
+                    XElement generatedMaterial = new XElement(sourceMaterial);
+                    generatedMaterial.SetAttributeValue("name", "sus201");
+                    generatedMaterial.SetAttributeValue("matid", "SUS201");
+                    classification.Add(generatedMaterial);
+                }
+                else
+                {
+                    XNamespace ns = "http://www.solidworks.com/sldmaterials";
+                    document = new XDocument(
+                        new XElement(ns + "materials",
+                            new XElement(ns + "classification",
+                                new XAttribute("name", "Steel"),
+                                new XElement(ns + "material",
+                                    new XAttribute("name", "sus201"),
+                                    new XAttribute("matid", "SUS201")))));
+                }
+
+                document.Save(databasePath, SaveOptions.DisableFormatting);
+                _cachedSus201MaterialDatabase = databasePath;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                databasePath = null;
+                errorMessage = ex.Message;
+                return false;
+            }
+        }
+
+        private static IEnumerable<string> FindExistingSusMaterialNames(string database)
+        {
+            if (string.IsNullOrWhiteSpace(database) || !File.Exists(database))
+            {
+                return Enumerable.Empty<string>();
+            }
+
+            try
+            {
+                XDocument document = XDocument.Load(database);
+                return document
+                    .Descendants()
+                    .Where(element => string.Equals(element.Name.LocalName, "material", StringComparison.OrdinalIgnoreCase))
+                    .Select(element => element.Attribute("name")?.Value?.Trim() ?? string.Empty)
+                    .Where(IsExistingSusMaterialName)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderByDescending(name => Sus201MaterialNameCandidates.Contains(name, StringComparer.OrdinalIgnoreCase))
+                    .ThenBy(name => name, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"读取材质库失败 db={database}: {ex.Message}");
+                return Enumerable.Empty<string>();
+            }
+        }
+
+        private static bool IsExistingSusMaterialName(string materialName)
+        {
+            if (string.IsNullOrWhiteSpace(materialName))
+            {
+                return false;
+            }
+
+            string normalized = materialName.Trim().Replace(" ", string.Empty);
+            return normalized.IndexOf("430", StringComparison.OrdinalIgnoreCase) < 0
+                && (normalized.IndexOf("sus", StringComparison.OrdinalIgnoreCase) >= 0
+                    || normalized.IndexOf("不锈钢", StringComparison.OrdinalIgnoreCase) >= 0);
         }
 
         private static List<string> BuildSus201MaterialDatabaseCandidates(SldWorks swApp, PartDoc part)
