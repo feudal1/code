@@ -1,6 +1,6 @@
 # ============================================================
-# 设置 Windows 定时任务：每天 17:30 执行数据库同步
-# 需要在管理员权限下运行
+# 旧版 Windows 定时任务已废弃：不再每天 17:30 访问远程数据库。
+# 需要清理旧任务时运行：powershell -File setup_scheduled_task.ps1 -Remove
 # ============================================================
 
 param(
@@ -19,6 +19,10 @@ if ($Remove) {
     Write-Host "✓ 已移除"
     exit 0
 }
+
+Write-Host "已停用旧版 DB-Sync-InfinityFree 定时任务注册。" -ForegroundColor Yellow
+Write-Host "服务器/客户端均不应通过此脚本访问远程数据库；客户端应通过工作项目助手服务器 API 读取本地库。"
+exit 0
 
 # 确保日志目录存在
 if (-not (Test-Path $LogDir)) {

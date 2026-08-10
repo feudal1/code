@@ -563,16 +563,19 @@ def main() -> None:
     elif cmd == "test-local":
         test_local()
 
-    elif cmd == "push":
+    elif cmd in {"push", "pull"}:
+        if os.environ.get("ALLOW_LEGACY_REMOTE_DB_SYNC", "").strip().lower() not in {"1", "true", "yes"}:
+            log.warning(
+                "已禁用远程数据库同步：服务器/客户端均使用本地服务器模式；"
+                "如确需执行旧版 InfinityFree 同步，显式设置 ALLOW_LEGACY_REMOTE_DB_SYNC=1。"
+            )
+            return
         if not test_api():
             sys.exit(1)
-        push_all()
-        cleanup_logs()
-
-    elif cmd == "pull":
-        if not test_api():
-            sys.exit(1)
-        pull_all()
+        if cmd == "push":
+            push_all()
+        else:
+            pull_all()
         cleanup_logs()
 
     else:

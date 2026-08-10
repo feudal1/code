@@ -1390,6 +1390,64 @@ namespace SolidWorksAddinStudy
                   || filePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase));
       }
 
+      private static string DescribeSaveErrors(int errors)
+      {
+          if (errors == 0)
+          {
+              return "None";
+          }
+
+          var names = new List<string>();
+          foreach (swFileSaveError_e value in Enum.GetValues(typeof(swFileSaveError_e)))
+          {
+              int flag = (int)value;
+              if (flag != 0 && (errors & flag) == flag)
+              {
+                  names.Add($"{value}({flag})");
+              }
+          }
+
+          return names.Count > 0 ? string.Join(" | ", names) : "Unknown";
+      }
+
+      private static bool CanWriteToDirectory(string directory)
+      {
+          if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+          {
+              return false;
+          }
+
+          string probePath = Path.Combine(directory, $".sw_plugin_write_probe_{Guid.NewGuid():N}.tmp");
+          try
+          {
+              using (FileStream stream = new FileStream(probePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+              {
+                  stream.WriteByte(0);
+              }
+
+              return true;
+          }
+          catch (Exception ex)
+          {
+              PluginRuntimeLog.WriteLine($"[装配体面片导出] 目录写入探测失败: directory={directory}, error={ex.Message}");
+              return false;
+          }
+          finally
+          {
+              try
+              {
+                  if (File.Exists(probePath))
+                  {
+                      File.Delete(probePath);
+                  }
+              }
+              catch (Exception ex)
+              {
+                  PluginRuntimeLog.WriteLine($"[装配体面片导出] 删除目录写入探测文件失败: path={probePath}, error={ex.Message}");
+              }
+          }
+      }
+
       private bool TryExportAssemblyAsExteriorFacePart(string assemblyPath, out string partPath, out string errorMessage)
       {
           partPath = string.Empty;
@@ -1425,6 +1483,20 @@ namespace SolidWorksAddinStudy
                   return false;
               }
 
+              int activateErrors = 0;
+              string assemblyTitle = assemblyModel.GetTitle()?.Trim() ?? string.Empty;
+              string activeTitleBeforeSave = (swApp?.ActiveDoc as ModelDoc2)?.GetTitle()?.Trim() ?? string.Empty;
+              bool activated = swApp != null && !string.IsNullOrWhiteSpace(assemblyTitle)
+                  && swApp.ActivateDoc3(
+                      assemblyTitle,
+                      true,
+                      (int)swRebuildOnActivation_e.swRebuildActiveDoc,
+                      ref activateErrors) != null;
+              bool rebuildOk = assemblyModel.EditRebuild3();
+              PluginRuntimeLog.WriteLine(
+                  $"[装配体面片导出] 激活/重建: title={assemblyTitle}, activeBefore={activeTitleBeforeSave}, " +
+                  $"activated={activated}, activateErrors={activateErrors}, rebuildOk={rebuildOk}");
+
               partPath = Path.Combine(
                   Path.GetDirectoryName(assemblyPath) ?? string.Empty,
                   $"{Path.GetFileNameWithoutExtension(assemblyPath)}_面片.SLDPRT");
@@ -1435,9 +1507,24 @@ namespace SolidWorksAddinStudy
               }
 
               // 保存装配体为零件时明确选择“外部面片”，避免生成完整 BREP 实体，降低复制文件的体积。
+              int exteriorFacesOption = (int)swSaveAsmAsPartOptions_e.swSaveAsmAsPart_ExteriorFaces;
               swApp!.SetUserPreferenceIntegerValue(
                   (int)swUserPreferenceIntegerValue_e.swSaveAssemblyAsPartOptions,
-                  (int)swSaveAsmAsPartOptions_e.swSaveAsmAsPart_ExteriorFaces);
+                  exteriorFacesOption);
+
+              string sourcePath = assemblyModel.GetPathName()?.Trim() ?? string.Empty;
+              string outputDirectory = Path.GetDirectoryName(partPath) ?? string.Empty;
+              bool targetExistsBeforeSave = File.Exists(partPath);
+              bool sourceExists = !string.IsNullOrWhiteSpace(sourcePath) && File.Exists(sourcePath);
+              bool sourceReadOnly = sourceExists && (File.GetAttributes(sourcePath) & FileAttributes.ReadOnly) != 0;
+              bool outputDirectoryExists = Directory.Exists(outputDirectory);
+              PluginRuntimeLog.WriteLine(
+                  $"[装配体面片导出] SaveAs前: " +
+                  $"source={sourcePath}, sourceExists={sourceExists}, sourceReadOnly={sourceReadOnly}, " +
+                  $"sourceTitle={assemblyModel.GetTitle()}, sourceType={assemblyModel.GetType()}, " +
+                  $"target={partPath}, targetExists={targetExistsBeforeSave}, " +
+                  $"targetDirExists={outputDirectoryExists}, targetDirWritable={CanWriteToDirectory(outputDirectory)}, " +
+                  $"savePartOption={exteriorFacesOption}, openedHere={openedHere}");
 
               int saveErrors = 0;
               int saveWarnings = 0;
@@ -1448,9 +1535,17 @@ namespace SolidWorksAddinStudy
                   null,
                   ref saveErrors,
                   ref saveWarnings);
-              if (!saveOk || saveErrors != 0 || !File.Exists(partPath))
+              bool targetExistsAfterSave = File.Exists(partPath);
+              long targetSize = targetExistsAfterSave ? new FileInfo(partPath).Length : 0;
+              PluginRuntimeLog.WriteLine(
+                  $"[装配体面片导出] SaveAs后: saveOk={saveOk}, errors={saveErrors} ({DescribeSaveErrors(saveErrors)}), " +
+                  $"warnings={saveWarnings}, targetExists={targetExistsAfterSave}, targetSize={targetSize}, " +
+                  $"target={partPath}");
+
+              if (!saveOk || saveErrors != 0 || !targetExistsAfterSave || targetSize <= 0)
               {
-                  errorMessage = $"装配体面片 SLDPRT 导出失败: saveOk={saveOk}, errors={saveErrors}, warnings={saveWarnings}";
+                  errorMessage = $"装配体面片 SLDPRT 导出失败: saveOk={saveOk}, errors={saveErrors} ({DescribeSaveErrors(saveErrors)}), warnings={saveWarnings}, targetExists={targetExistsAfterSave}, targetSize={targetSize}";
+                  PluginRuntimeLog.WriteLine($"[装配体面片导出] 失败详情: {errorMessage}; source={sourcePath}; target={partPath}; targetExistsBeforeSave={targetExistsBeforeSave}; sourceReadOnly={sourceReadOnly}; targetDirWritable={CanWriteToDirectory(outputDirectory)}");
                   return false;
               }
 
@@ -1459,7 +1554,7 @@ namespace SolidWorksAddinStudy
           catch (Exception ex)
           {
               errorMessage = $"装配体面片 SLDPRT 导出失败: {ex.Message}";
-              Debug.WriteLine(errorMessage);
+              PluginRuntimeLog.WriteLine(errorMessage);
               return false;
           }
           finally

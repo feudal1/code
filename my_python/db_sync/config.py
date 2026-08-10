@@ -1,6 +1,6 @@
 """
 数据库同步配置
-将所有 SQLite 数据库同步到 InfinityFree MySQL，通过 PHP API 代理（每日 17:30）。
+旧版 InfinityFree 同步工具默认关闭；工作项目助手改为本地服务器提供数据。
 """
 
 import os
@@ -8,9 +8,9 @@ import os
 # ============================================================
 # InfinityFree PHP API 代理
 # ============================================================
-# 替换为你的 InfinityFree 网站域名
-API_BASE_URL = "https://rjbbom.ifree.page/api_db_proxy.php"
-API_AUTH_TOKEN = "sw_sync_2026_8f3a"
+# 旧版远程同步地址仅在显式开启 ALLOW_LEGACY_REMOTE_DB_SYNC=1 时使用。
+API_BASE_URL = os.environ.get("DB_SYNC_API_BASE_URL", "").strip()
+API_AUTH_TOKEN = os.environ.get("DB_SYNC_API_AUTH_TOKEN", "sw_sync_2026_8f3a").strip()
 
 # ============================================================
 # 本地 SQLite 数据库列表
