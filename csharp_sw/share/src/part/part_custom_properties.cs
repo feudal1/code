@@ -205,7 +205,8 @@ namespace tools
         public static void SyncPartCustomPropertiesToDrawing(
             ModelDoc2 partDoc,
             ModelDoc2 drawingDoc,
-            string? assemblyPathFallback = null)
+            string? assemblyPathFallback = null,
+            string? materialOverride = null)
         {
             if (partDoc == null || drawingDoc == null
                 || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
@@ -213,7 +214,12 @@ namespace tools
                 return;
             }
 
-            string material = ReadMaterialCustomProperty(partDoc);
+            string material = (materialOverride ?? string.Empty).Trim();
+            if (material.Length == 0)
+            {
+                material = ReadMaterialCustomProperty(partDoc);
+            }
+
             if (material.Length > 0)
             {
                 TryWriteCustomInfoText(drawingDoc, MaterialPropertyName, material, out _);
@@ -269,18 +275,16 @@ namespace tools
 
             if (IsSus201MaterialSpec(spec))
             {
-                if (!TryApplySus201DesignTreeMaterial(swApp, partDoc, out errorMessage))
+                if (!TryApplySus201DesignTreeMaterial(swApp, partDoc, out string? designTreeError))
                 {
-                    return false;
+                    appliedMaterialCustomProperty = "SUS201";
+                    errorMessage = null;
+                    Debug.WriteLine($"SUS201 设计树材质未创建，继续出图但不写零件自定义属性：{designTreeError}");
+                    return true;
                 }
 
                 designTreeMaterialApplied = true;
-                asm2bom.ComputeBomStylePartCategory(
-                    partDoc,
-                    null,
-                    allowMaterialPropertyWrite: true,
-                    Path.GetFileNameWithoutExtension(partDoc.GetPathName() ?? string.Empty));
-                appliedMaterialCustomProperty = ReadMaterialCustomProperty(partDoc);
+                appliedMaterialCustomProperty = "SUS201";
                 return true;
             }
 
@@ -521,45 +525,16 @@ namespace tools
             out string? errorMessage)
         {
             errorMessage = null;
-            foreach (string materialName in Sus201MaterialNameCandidates)
+
+            foreach (string database in BuildSus201MaterialDatabaseCandidates(swApp, part))
             {
-                foreach (string database in BuildSus201MaterialDatabaseCandidates(swApp, part))
+                foreach (string materialName in Sus201MaterialNameCandidates)
                 {
                     try
                     {
                         part.SetMaterialPropertyName2(configName, database, materialName);
                         string appliedName = part.GetMaterialPropertyName2(configName, out string appliedDb) ?? string.Empty;
                         if (IsSus201MaterialName(appliedName))
-                        {
-                            if (!string.IsNullOrWhiteSpace(appliedDb))
-                            {
-                                _cachedSus201MaterialDatabase = appliedDb.Trim();
-                            }
-                            else if (!string.IsNullOrWhiteSpace(database))
-                            {
-                                _cachedSus201MaterialDatabase = database.Trim();
-                            }
-
-                            return true;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine(
-                            $"SetMaterialPropertyName2 失败 config={configName} db={database} mat={materialName}: {ex.Message}");
-                    }
-                }
-            }
-
-            foreach (string database in BuildSus201MaterialDatabaseCandidates(swApp, part))
-            {
-                foreach (string materialName in FindExistingSusMaterialNames(database))
-                {
-                    try
-                    {
-                        part.SetMaterialPropertyName2(configName, database, materialName);
-                        string appliedName = part.GetMaterialPropertyName2(configName, out string appliedDb) ?? string.Empty;
-                        if (IsExistingSusMaterialName(appliedName))
                         {
                             _cachedSus201MaterialDatabase = string.IsNullOrWhiteSpace(appliedDb)
                                 ? database
@@ -569,7 +544,7 @@ namespace tools
                     }
                     catch (Exception ex)
                     {
-                        Debug.WriteLine($"应用现有 SUS 材质失败 config={configName} db={database} mat={materialName}: {ex.Message}");
+                        Debug.WriteLine($"复用已有 SUS201 材质失败 config={configName} db={database} mat={materialName}: {ex.Message}");
                     }
                 }
             }
@@ -682,46 +657,6 @@ namespace tools
                 errorMessage = ex.Message;
                 return false;
             }
-        }
-
-        private static IEnumerable<string> FindExistingSusMaterialNames(string database)
-        {
-            if (string.IsNullOrWhiteSpace(database) || !File.Exists(database))
-            {
-                return Enumerable.Empty<string>();
-            }
-
-            try
-            {
-                XDocument document = XDocument.Load(database);
-                return document
-                    .Descendants()
-                    .Where(element => string.Equals(element.Name.LocalName, "material", StringComparison.OrdinalIgnoreCase))
-                    .Select(element => element.Attribute("name")?.Value?.Trim() ?? string.Empty)
-                    .Where(IsExistingSusMaterialName)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderByDescending(name => Sus201MaterialNameCandidates.Contains(name, StringComparer.OrdinalIgnoreCase))
-                    .ThenBy(name => name, StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"读取材质库失败 db={database}: {ex.Message}");
-                return Enumerable.Empty<string>();
-            }
-        }
-
-        private static bool IsExistingSusMaterialName(string materialName)
-        {
-            if (string.IsNullOrWhiteSpace(materialName))
-            {
-                return false;
-            }
-
-            string normalized = materialName.Trim().Replace(" ", string.Empty);
-            return normalized.IndexOf("430", StringComparison.OrdinalIgnoreCase) < 0
-                && (normalized.IndexOf("sus", StringComparison.OrdinalIgnoreCase) >= 0
-                    || normalized.IndexOf("不锈钢", StringComparison.OrdinalIgnoreCase) >= 0);
         }
 
         private static List<string> BuildSus201MaterialDatabaseCandidates(SldWorks swApp, PartDoc part)

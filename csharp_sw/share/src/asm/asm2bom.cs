@@ -8373,26 +8373,52 @@ namespace tools
                 return true;
             }
 
-            string customMaterial = partDoc.GetCustomInfoValue("", "材料")?.Trim() ?? string.Empty;
-            if (string.IsNullOrEmpty(customMaterial))
-            {
-                customMaterial = partDoc.GetCustomInfoValue("Default", "材料")?.Trim() ?? string.Empty;
-            }
-
-            if (string.IsNullOrEmpty(customMaterial))
-            {
-                return false;
-            }
-
-            if (customMaterial.StartsWith("SUS", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            return IsStainlessMaterial(customMaterial);
+            return false;
         }
 
         /// <summary>BOM「材质」列：仅区分铁 / 不锈钢，可附带板厚（mm）。</summary>
+        public static string ResolveNewDrwMaterialDisplay(ModelDoc2 partDoc)
+        {
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return string.Empty;
+            }
+
+            var part = (PartDoc)partDoc;
+            string configName = partDoc.ConfigurationManager?.ActiveConfiguration?.Name?.Trim() ?? "Default";
+            string materialDataName = string.Empty;
+            string materialName = part.GetMaterialPropertyName2(configName, out materialDataName) ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(materialName)
+                && !string.Equals(configName, "Default", StringComparison.OrdinalIgnoreCase))
+            {
+                materialName = part.GetMaterialPropertyName2("Default", out materialDataName) ?? string.Empty;
+            }
+
+            string materialText = string.IsNullOrWhiteSpace(materialName) ? materialDataName : materialName;
+            string prefix;
+            if (Is430Material(materialText))
+            {
+                prefix = "430不锈钢 ";
+            }
+            else if (Is304Material(materialText))
+            {
+                prefix = "304不锈钢 ";
+            }
+            else if (IsStainlessMaterial(materialText))
+            {
+                prefix = "SUS201 ";
+            }
+            else
+            {
+                prefix = "SPPC ";
+            }
+
+            double thicknessMm = get_thickness.run(partDoc);
+            return thicknessMm > 0.1
+                ? prefix + FormatDimension(thicknessMm)
+                : prefix.Trim();
+        }
+
         private static string ResolveSheetMetalBomMaterialDisplay(
             ModelDoc2 partDoc,
             Component2? component,
@@ -8426,17 +8452,6 @@ namespace tools
             double thicknessMm,
             bool isSheetMetal)
         {
-            string customMaterial = partDoc.GetCustomInfoValue("", "材料")?.Trim() ?? string.Empty;
-            if (string.IsNullOrEmpty(customMaterial))
-            {
-                customMaterial = partDoc.GetCustomInfoValue("Default", "材料")?.Trim() ?? string.Empty;
-            }
-
-            if (!string.IsNullOrEmpty(customMaterial))
-            {
-                return customMaterial;
-            }
-
             string materialConfig = component?.ReferencedConfiguration?.Trim() ?? string.Empty;
             if (string.IsNullOrEmpty(materialConfig))
             {
@@ -17568,25 +17583,22 @@ namespace tools
                 materialName = part.GetMaterialPropertyName2("Default", out materialDataName) ?? string.Empty;
             }
 
-            ModelDoc2 partDoc = (ModelDoc2)part;
-            string customMaterial = partDoc.GetCustomInfoValue("", "材料")?.Trim() ?? string.Empty;
-            if (string.IsNullOrEmpty(customMaterial))
-            {
-                customMaterial = partDoc.GetCustomInfoValue("Default", "材料")?.Trim() ?? string.Empty;
-            }
-
             if (Is430Material(materialName)
-                || Is430Material(materialDataName)
-                || Is430Material(customMaterial))
+                || Is430Material(materialDataName))
             {
                 return "430不锈钢 ";
             }
 
-            if (IsStainlessMaterial(materialName)
-                || IsStainlessMaterial(materialDataName)
-                || IsStainlessMaterial(customMaterial))
+            if (Is304Material(materialName)
+                || Is304Material(materialDataName))
             {
-                return "SUS ";
+                return "304不锈钢 ";
+            }
+
+            if (IsStainlessMaterial(materialName)
+                || IsStainlessMaterial(materialDataName))
+            {
+                return "SUS201 ";
             }
 
             return "SPPC ";
@@ -17596,6 +17608,12 @@ namespace tools
         {
             return !string.IsNullOrWhiteSpace(materialText)
                 && Regex.IsMatch(materialText.Trim(), @"(^|[^0-9])430([^0-9]|$)", RegexOptions.IgnoreCase);
+        }
+
+        private static bool Is304Material(string materialText)
+        {
+            return !string.IsNullOrWhiteSpace(materialText)
+                && Regex.IsMatch(materialText.Trim(), @"(^|[^0-9])304([^0-9]|$)", RegexOptions.IgnoreCase);
         }
 
         static private bool IsMachiningPart(ModelDoc2 partDoc, bool allowTopologyVectorLookup = true)

@@ -2335,6 +2335,32 @@ namespace SolidWorksAddinStudy
           }
       }
 
+      [SolidWorksAddinStudy.Command(2030, "方管工艺槽2", "零件模式全自动：找到方管两端端面，各画半剖分矩形草图并偏移切除，再加长第一个凸台拉伸14mm", "create_square_tube_slot2", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string CreateSquareTubeSlot2FromContextMenu()
+      {
+          if (swApp == null)
+          {
+              return "SolidWorks 未初始化";
+          }
+
+          if (!TryGetTargetPartFromContextSelection(out ModelDoc2 targetPart))
+          {
+              return "未能解析目标零件";
+          }
+
+          try
+          {
+              bool ok = square_tube_slot.run2(swApp, targetPart);
+              return ok ? "ok" : "方管工艺槽2失败";
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"方管工艺槽2失败：{ex.Message}");
+              swApp.SendMsgToUser($"方管工艺槽2失败：{ex.Message}");
+              return ex.Message;
+          }
+      }
+
       private static readonly string[] MarkPartCategoryAllowedValues = { "方管", "机加件", "其他", "外购件" };
 
       private static bool IsAllowedMarkPartCategory(string? value)

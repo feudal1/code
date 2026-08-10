@@ -2082,12 +2082,14 @@ namespace tools
 	// 只有中途失败、没走到 TryDumpSlotVisualization 时，这份诊断 JSON 才会保留在磁盘上。
 	private static void TryDumpCandidatePatchFacesForDiagnostics(MathUtility math, MatingPair mating, List<Face2> candidates)
 	{
+		var candidateGroups = new List<(string Label, string Color, List<(double[] P0, double[] P1)> Segs)>();
 		try
 		{
 			string jsonPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "slot_visualization.json");
 			var sb = new System.Text.StringBuilder();
 			sb.Append("{\n");
 			sb.Append("  \"candidatePatchFaces\": [\n");
+			string[] palette = { "#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e", "#8c564b" };
 			for (int i = 0; i < candidates.Count; i++)
 			{
 				Face2 face = candidates[i];
@@ -2113,6 +2115,7 @@ namespace tools
 				}
 				sb.Append("    {\"index\": " + (i + 1) + ", \"areaMm2\": " + areaMm2.ToString("F2", CultureInfo.InvariantCulture) + ", \"segs\": " + JsonSegments(segs) + "}");
 				sb.Append((i < candidates.Count - 1) ? ",\n" : "\n");
+				candidateGroups.Add(($"面{i + 1}·", palette[i % palette.Length], segs));
 			}
 			sb.Append("  ]\n");
 			sb.Append("}\n");
@@ -2122,6 +2125,15 @@ namespace tools
 		catch (Exception ex)
 		{
 			Log($"DumpCandidatePatchFaces 异常（不影响主流程）: {ex.Message}");
+		}
+
+		try
+		{
+			UploadSlotVisualizationSvg(mating, candidateGroups, "slot_diagnostic_candidates");
+		}
+		catch (Exception ex)
+		{
+			Log($"DumpCandidatePatchFaces 入库异常（不影响主流程）: {ex.Message}");
 		}
 	}
 
@@ -2186,6 +2198,23 @@ namespace tools
 		string jsonPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "slot_visualization.json");
 		System.IO.File.WriteAllText(jsonPath, sb.ToString(), System.Text.Encoding.UTF8);
 		Log($"DumpSlotVisualization → {jsonPath}（patchA {patchASegs.Count} 边, patchB {patchBSegs.Count} 边, topReg {topSegs.Count} 边, botReg {bottomSegs.Count} 边）");
+		try
+		{
+			UploadSlotVisualizationSvg(
+				mating,
+				new List<(string Label, string Color, List<(double[] P0, double[] P1)> Segs)>
+				{
+					("A", "#d62728", patchASegs),
+					("B", "#d62728", patchBSegs),
+					("top", "#1f77b4", topSegs),
+					("bot", "#1f77b4", bottomSegs),
+				},
+				"slot_result");
+		}
+		catch (Exception ex)
+		{
+			Log($"DumpSlotVisualization 入库异常（不影响主流程）: {ex.Message}");
+		}
 		if (!_showSlotVisualizationPopup)
 		{
 			Log($"DumpSlotVisualization → 弹窗已禁用（_showSlotVisualizationPopup=false），如需打开请改源码后重编插件");
@@ -2208,6 +2237,106 @@ namespace tools
 		{
 			Log($"DumpSlotVisualization 弹窗失败: {ex.Message}");
 		}
+	}
+
+	/// <summary>
+	/// 把方管插槽几何（每组一个颜色+若干线段）渲染成 SVG 并写入本机可视化库（与折弯标注共用同一个库，
+	/// source="square_tube_slot"），这样网页「可视化」页里也能看到方管插槽的历史记录。失败只打日志。
+	/// </summary>
+	private static void UploadSlotVisualizationSvg(
+		MatingPair mating,
+		List<(string Label, string Color, List<(double[] P0, double[] P1)> Segs)> groups,
+		string kind)
+	{
+		string svg = BuildSlotVizSvg(groups);
+		if (string.IsNullOrWhiteSpace(svg))
+		{
+			Log($"UploadSlotVisualizationSvg({kind})：无可绘制线段，跳过入库");
+			return;
+		}
+
+		string partPath = "";
+		try { partPath = mating?.Host?.PartDoc?.GetPathName()?.Trim() ?? ""; } catch { }
+		bool uploaded = BendDimVisualizationStore.UploadSvg(
+			BendDimVisualizationStore.SourceSquareTubeSlot,
+			kind,
+			svg,
+			partPath: partPath);
+		Log($"UploadSlotVisualizationSvg({kind}) → {(uploaded ? "已入库" : "入库失败")}");
+	}
+
+	/// <summary>
+	/// 参考 BuildSlotVizHtml 里的 JS 画图逻辑，用纯 C# 直接生成一份等价的 SVG 字符串（可直接入库/网页展示），
+	/// 不再依赖浏览器执行 JS。取每个点的 X/Z（宿主局部坐标，米→mm），红=工具原切口，蓝=我画的 slot。
+	/// </summary>
+	private static string BuildSlotVizSvg(List<(string Label, string Color, List<(double[] P0, double[] P1)> Segs)> groups)
+	{
+		const double PxPerMm = 14.0;
+		const double PaddingMm = 6.0;
+		string Inv(double v) => v.ToString("F3", CultureInfo.InvariantCulture);
+		double Px(double mmValue) => mmValue * PxPerMm;
+
+		var allPoints = new List<(double X, double Z)>();
+		foreach (var g in groups)
+		{
+			foreach (var (p0, p1) in g.Segs)
+			{
+				allPoints.Add((p0[0] * 1000.0, p0[2] * 1000.0));
+				allPoints.Add((p1[0] * 1000.0, p1[2] * 1000.0));
+			}
+		}
+
+		if (allPoints.Count == 0)
+		{
+			return "";
+		}
+
+		double minX = allPoints.Min(p => p.X) - PaddingMm;
+		double maxX = allPoints.Max(p => p.X) + PaddingMm;
+		double minZ = allPoints.Min(p => p.Z) - PaddingMm;
+		double maxZ = allPoints.Max(p => p.Z) + PaddingMm;
+		double w = (maxX - minX) * PxPerMm;
+		double h = (maxZ - minZ) * PxPerMm;
+
+		var sb = new System.Text.StringBuilder();
+		sb.Append("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + Inv(w) + "\" height=\"" + Inv(h)
+			+ "\" viewBox=\"" + Inv(Px(minX)) + " " + Inv(Px(minZ)) + " " + Inv(w) + " " + Inv(h)
+			+ "\" style=\"background:#fff;font-family:'Microsoft YaHei',sans-serif\">\n");
+		sb.Append("<rect x=\"" + Inv(Px(minX)) + "\" y=\"" + Inv(Px(minZ)) + "\" width=\"" + Inv(w) + "\" height=\"" + Inv(h) + "\" fill=\"#fff\"/>\n");
+
+		for (double gx = Math.Floor(minX / 5.0) * 5.0; gx <= maxX; gx += 5.0)
+			sb.Append("<line x1=\"" + Inv(Px(gx)) + "\" y1=\"" + Inv(Px(minZ)) + "\" x2=\"" + Inv(Px(gx)) + "\" y2=\"" + Inv(Px(maxZ)) + "\" stroke=\"#eee\" stroke-width=\"0.3\"/>\n");
+		for (double gz = Math.Floor(minZ / 5.0) * 5.0; gz <= maxZ; gz += 5.0)
+			sb.Append("<line x1=\"" + Inv(Px(minX)) + "\" y1=\"" + Inv(Px(gz)) + "\" x2=\"" + Inv(Px(maxX)) + "\" y2=\"" + Inv(Px(gz)) + "\" stroke=\"#eee\" stroke-width=\"0.3\"/>\n");
+
+		foreach (var g in groups)
+		{
+			for (int i = 0; i < g.Segs.Count; i++)
+			{
+				double[] p0 = g.Segs[i].P0;
+				double[] p1 = g.Segs[i].P1;
+				double ax = p0[0] * 1000.0, az = p0[2] * 1000.0;
+				double bx = p1[0] * 1000.0, bz = p1[2] * 1000.0;
+				double len = Math.Sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az));
+				sb.Append("<line x1=\"" + Inv(Px(ax)) + "\" y1=\"" + Inv(Px(az)) + "\" x2=\"" + Inv(Px(bx)) + "\" y2=\"" + Inv(Px(bz)) + "\" stroke=\"" + g.Color + "\" stroke-width=\"1.4\"/>\n");
+				sb.Append("<circle cx=\"" + Inv(Px(ax)) + "\" cy=\"" + Inv(Px(az)) + "\" r=\"3.5\" fill=\"#fff\" stroke=\"" + g.Color + "\" stroke-width=\"1.2\"/>\n");
+				sb.Append("<circle cx=\"" + Inv(Px(bx)) + "\" cy=\"" + Inv(Px(bz)) + "\" r=\"3.5\" fill=\"#fff\" stroke=\"" + g.Color + "\" stroke-width=\"1.2\"/>\n");
+				double mx = (ax + bx) / 2.0, mz = (az + bz) / 2.0;
+				double dx = bx - ax, dz = bz - az;
+				double nx = -dz, nd = dx;
+				double nl = Math.Sqrt(nx * nx + nd * nd);
+				if (nl < 1e-9) nl = 1;
+				nx /= nl; nd /= nl;
+				double ox = mx + nx * 1.2, oz = mz + nd * 1.2;
+				string label = System.Security.SecurityElement.Escape(g.Label + (i + 1) + " L=" + len.ToString("F2", CultureInfo.InvariantCulture) + "mm");
+				sb.Append("<text x=\"" + Inv(Px(ox)) + "\" y=\"" + Inv(Px(oz)) + "\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"9\" font-weight=\"600\" fill=\"" + g.Color + "\">" + label + "</text>\n");
+			}
+		}
+
+		sb.Append("<text x=\"" + Inv(Px(minX + 1)) + "\" y=\"" + Inv(Px(maxZ - 1.5)) + "\" text-anchor=\"start\" font-size=\"10\" fill=\"#888\">+X (方管长向) &#8594;</text>\n");
+		sb.Append("<text x=\"" + Inv(Px(maxX - 1)) + "\" y=\"" + Inv(Px(minZ + 1.5)) + "\" text-anchor=\"end\" font-size=\"10\" fill=\"#888\">&#8593; +Z (截面短边)</text>\n");
+		sb.Append("</svg>\n");
+		return sb.ToString();
 	}
 
 	private static List<(double[] p0, double[] p1)> BuildSlotSegments(double[][] slotCorners)
@@ -3311,6 +3440,377 @@ namespace tools
 	{
 		Debug.WriteLine("[square_tube_slot] " + msg);
 		Console.WriteLine("[square_tube_slot] " + msg);
+	}
+
+	// ================= 方管工艺槽2（简化版）=================
+	// 需求：零件模式全自动。自动找到方管最长轴向（长度方向）的两个端面；
+	// 每个端面按短边方向中点连线对半剖分（保留长边完整，短边取 min~mid 一半），
+	// 画在端面本身的草图上；用"起始条件=从参考面偏移"的拉伸切除，
+	// 偏移 6.5mm（Slot2FromEndOffsetMm），深度 = 板厚+0.5mm，往管内部切；
+	// 最后把第一个凸台拉伸特征的深度尺寸（D1）加长 14mm（两端各 7mm 的等效补偿）。
+
+	private const double Slot2FromEndOffsetMm = 6.5;
+
+	private const double Slot2CutExtraMm = 0.5;
+
+	private const double Slot2LengthenTotalMm = 14.0;
+
+	/// <summary>方管工艺槽2 入口：<paramref name="partDoc"/> 必须是已保存的零件文档。</summary>
+	public static bool run2(ISldWorks swApp, ModelDoc2 partDoc)
+	{
+		Log("======== 方管工艺槽2 开始 ======== 日志文件: " + LogFileHint);
+		if (swApp == null || partDoc == null)
+		{
+			Log("中止：swApp 或 partDoc 为空");
+			return false;
+		}
+		if (partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+		{
+			swApp.SendMsgToUser("请在零件中使用「方管工艺槽2」。");
+			return false;
+		}
+		Body2 body = EnumeratePartSolidBodies(partDoc).FirstOrDefault();
+		if (body == null)
+		{
+			swApp.SendMsgToUser("未找到实体，请确认零件包含一个方管实体。");
+			return false;
+		}
+		if (!TryGetTubeAxisAndEndFaces(body, out int axisIdx, out int longIdx, out int shortIdx, out double[] box, out Face2 faceMin, out Face2 faceMax))
+		{
+			swApp.SendMsgToUser("未能自动识别方管的两个端面（请确认零件是规则方管直段，且已保存）。");
+			return false;
+		}
+		double thicknessMm = ResolveTubeWallThicknessMm(partDoc, body, faceMin ?? faceMax);
+		if (thicknessMm <= 0.1)
+		{
+			swApp.SendMsgToUser("无法确定壁厚：请检查零件名（如含 40x40x2）或自定义属性「厚度」。");
+			return false;
+		}
+		Log($"方管工艺槽2：长度轴={axisIdx} 长边轴={longIdx} 短边轴={shortIdx} 壁厚={thicknessMm:F2}mm " +
+			$"包围盒(mm)=[{box[0] * 1000.0:F1},{box[1] * 1000.0:F1},{box[2] * 1000.0:F1}]~[{box[3] * 1000.0:F1},{box[4] * 1000.0:F1},{box[5] * 1000.0:F1}]");
+
+		int okCount = 0;
+		string err1 = null;
+		if (faceMin != null && TryCreateEndSlot2(swApp, partDoc, faceMin, axisIdx, longIdx, shortIdx, box, thicknessMm, isMaxEnd: false, out err1))
+		{
+			okCount++;
+		}
+		else
+		{
+			Log("方管工艺槽2：端面(近端)切槽失败：" + err1);
+		}
+
+		// 上一刀已改变几何，Face2 引用可能失效，重新枚举后再处理另一端。
+		body = EnumeratePartSolidBodies(partDoc).FirstOrDefault();
+		if (body != null && TryGetTubeAxisAndEndFaces(body, out axisIdx, out longIdx, out shortIdx, out box, out faceMin, out faceMax) && faceMax != null
+			&& TryCreateEndSlot2(swApp, partDoc, faceMax, axisIdx, longIdx, shortIdx, box, thicknessMm, isMaxEnd: true, out string err2))
+		{
+			okCount++;
+		}
+		else
+		{
+			Log("方管工艺槽2：端面(远端)切槽失败");
+		}
+
+		if (okCount == 0)
+		{
+			swApp.SendMsgToUser("两端工艺槽均未生成成功，请查看日志：" + LogFileHint);
+			return false;
+		}
+
+		if (!TryLengthenFirstBossExtrude(partDoc, Slot2LengthenTotalMm, out string lenErr))
+		{
+			swApp.SendMsgToUser($"工艺槽已生成 {okCount}/2 端，但零件加长 {Slot2LengthenTotalMm:F0}mm 失败：{lenErr}");
+			return true;
+		}
+
+		partDoc.EditRebuild3();
+		Log("======== 方管工艺槽2 完成 ========");
+		swApp.SendMsgToUser($"方管工艺槽2完成：已生成 {okCount}/2 端工艺槽，总长已加长 {Slot2LengthenTotalMm:F0}mm。");
+		return true;
+	}
+
+	/// <summary>找到方管最长轴向（长度方向）及其两端面；同时给出截面内长边/短边对应的坐标轴索引。</summary>
+	private static bool TryGetTubeAxisAndEndFaces(Body2 body, out int axisIdx, out int longIdx, out int shortIdx, out double[] box, out Face2 faceMin, out Face2 faceMax)
+	{
+		axisIdx = 0;
+		longIdx = 1;
+		shortIdx = 2;
+		box = Array.Empty<double>();
+		faceMin = null;
+		faceMax = null;
+		if (!(body.GetBodyBox() is double[] bb) || bb.Length < 6)
+		{
+			return false;
+		}
+		box = bb;
+		double[] extents = new double[3] { bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2] };
+		axisIdx = 0;
+		for (int i = 1; i < 3; i++)
+		{
+			if (extents[i] > extents[axisIdx])
+			{
+				axisIdx = i;
+			}
+		}
+		int[] others = axisIdx switch
+		{
+			0 => new[] { 1, 2 },
+			1 => new[] { 0, 2 },
+			_ => new[] { 0, 1 },
+		};
+		longIdx = (extents[others[0]] >= extents[others[1]]) ? others[0] : others[1];
+		shortIdx = (longIdx == others[0]) ? others[1] : others[0];
+
+		double axisMin = bb[axisIdx];
+		double axisMax = bb[axisIdx + 3];
+		double tolM = Math.Max((axisMax - axisMin) * 0.02, 0.0005);
+		double bestMinArea = -1.0;
+		double bestMaxArea = -1.0;
+		foreach (Face2 face in EnumerateBodyFaces(body))
+		{
+			if (!TryGetPlanarUnitNormal(face, out double[] n))
+			{
+				continue;
+			}
+			double perp = Math.Sqrt(Math.Max(0.0, n[0] * n[0] + n[1] * n[1] + n[2] * n[2] - n[axisIdx] * n[axisIdx]));
+			if (Math.Abs(n[axisIdx]) < 0.98 || perp > 0.15)
+			{
+				continue;
+			}
+			if (!TryGetFaceCenter(face, out double[] c))
+			{
+				continue;
+			}
+			double areaM2;
+			try
+			{
+				areaM2 = face.GetArea();
+			}
+			catch
+			{
+				continue;
+			}
+			if (Math.Abs(c[axisIdx] - axisMin) < tolM && areaM2 > bestMinArea)
+			{
+				bestMinArea = areaM2;
+				faceMin = face;
+			}
+			else if (Math.Abs(c[axisIdx] - axisMax) < tolM && areaM2 > bestMaxArea)
+			{
+				bestMaxArea = areaM2;
+				faceMax = face;
+			}
+		}
+		return faceMin != null && faceMax != null;
+	}
+
+	private static double ResolveTubeWallThicknessMm(ModelDoc2 partDoc, Body2 body, Face2 endFace)
+	{
+		if (TryParseThicknessFromPartName(partDoc.GetTitle(), out double t1))
+		{
+			Log($"工艺槽2 壁厚={t1:F2}mm（来源=零件名）");
+			return t1;
+		}
+		double t2 = get_thickness.run(partDoc);
+		if (t2 > 0.1)
+		{
+			Log($"工艺槽2 壁厚={t2:F2}mm（来源=钣金/自定义属性）");
+			return t2;
+		}
+		if (TryInferWallThicknessFromBodyLineEdges(body, out double t3))
+		{
+			Log($"工艺槽2 壁厚={t3:F2}mm（来源=方管线边）");
+			return t3;
+		}
+		if (endFace != null && TryGetWallThicknessFromParallelFaces(body, endFace, out double t4))
+		{
+			Log($"工艺槽2 壁厚={t4:F2}mm（来源=平行内侧面）");
+			return t4;
+		}
+		return 0.0;
+	}
+
+	/// <summary>在指定端面上画半剖分矩形草图，并用"起始条件=偏移"做拉伸切除。</summary>
+	private static bool TryCreateEndSlot2(ISldWorks swApp, ModelDoc2 partDoc, Face2 endFace, int axisIdx, int longIdx, int shortIdx, double[] box, double thicknessMm, bool isMaxEnd, out string error)
+	{
+		error = null;
+		partDoc = ResolveSketchTargetDoc(swApp, partDoc);
+		MathUtility math = (MathUtility)swApp.GetMathUtility();
+
+		double axisVal = isMaxEnd ? box[axisIdx + 3] : box[axisIdx];
+		double shortMin = box[shortIdx];
+		double shortMax = box[shortIdx + 3];
+		double shortMid = (shortMin + shortMax) * 0.5;
+		double longMin = box[longIdx];
+		double longMax = box[longIdx + 3];
+
+		double[] MakeCorner(double longVal, double shortVal)
+		{
+			double[] p = new double[3];
+			p[axisIdx] = axisVal;
+			p[longIdx] = longVal;
+			p[shortIdx] = shortVal;
+			return p;
+		}
+
+		double[][] corners = new[]
+		{
+			MakeCorner(longMin, shortMin),
+			MakeCorner(longMax, shortMin),
+			MakeCorner(longMax, shortMid),
+			MakeCorner(longMin, shortMid),
+		};
+
+		string tag = isMaxEnd ? "工艺槽2_远端" : "工艺槽2_近端";
+		if (!TryEnterSketchOnHostFace(partDoc, endFace, out string enterErr))
+		{
+			error = enterErr ?? "无法在端面上创建草图。";
+			return false;
+		}
+		if (!TryDrawClosedRectangle(math, partDoc, corners, tag, thicknessMm, 0.0))
+		{
+			try { partDoc.SketchManager.InsertSketch(UpdateEditRebuild: false); } catch { }
+			error = "半剖分矩形草图绘制失败。";
+			return false;
+		}
+		if (!TryGetActiveSketchFeatureName(partDoc, out string sketchName))
+		{
+			try { partDoc.SketchManager.InsertSketch(UpdateEditRebuild: false); } catch { }
+			error = "无法取得草图特征名。";
+			return false;
+		}
+		partDoc.SketchManager.InsertSketch(UpdateEditRebuild: false);
+		partDoc.EditRebuild3();
+
+		double startOffsetM = Slot2FromEndOffsetMm / 1000.0;
+		double depthM = (thicknessMm + Slot2CutExtraMm) / 1000.0;
+		if (!TryFeatureCutWithStartOffset(partDoc, sketchName, endFace, depthM, startOffsetM))
+		{
+			error = "偏移切除失败。";
+			return false;
+		}
+		partDoc.EditRebuild3();
+		Log($"工艺槽2：{tag} 切除完成，偏移{Slot2FromEndOffsetMm:F2}mm 深度{thicknessMm + Slot2CutExtraMm:F2}mm");
+		return true;
+	}
+
+	/// <summary>
+	/// 起始条件=从参考面（草图平面本身）偏移 <paramref name="startOffsetM"/>，
+	/// 再沿同方向切除 <paramref name="depthM"/> 深度。依次尝试 Dir / FlipStartOffset
+	/// 组合，直到成功创建特征为止（不同零件草图基准面法向朝向不一致，无法唯一确定）。
+	/// </summary>
+	private static bool TryFeatureCutWithStartOffset(ModelDoc2 doc, string sketchName, Face2 hostFace, double depthM, double startOffsetM)
+	{
+		if (!TryGetFaceCenter(hostFace, out double[] c))
+		{
+			c = new double[3];
+		}
+		FeatureManager featureManager = doc.FeatureManager;
+		(bool dir, bool flipStart)[] combos = new (bool dir, bool flipStart)[4]
+		{
+			(true, false),
+			(true, true),
+			(false, false),
+			(false, true),
+		};
+		foreach ((bool dir, bool flipStart) combo in combos)
+		{
+			doc.ClearSelection2(All: true);
+			bool selected = doc.Extension.SelectByID2(sketchName, "SKETCH", c[0], c[1], c[2], Append: false, 0, null, 0);
+			if (!selected)
+			{
+				selected = doc.Extension.SelectByID2(sketchName, "SKETCH", 0.0, 0.0, 0.0, Append: false, 0, null, 0);
+			}
+			if (!selected)
+			{
+				continue;
+			}
+			Feature feature = featureManager.FeatureCut4(Sd: true, Flip: false, combo.dir, 0, 0, depthM, 0.0, Dchk1: false, Dchk2: false, Ddir1: false, Ddir2: false, 0.01745329251994, 0.01745329251994, OffsetReverse1: false, OffsetReverse2: false, TranslateSurface1: false, TranslateSurface2: false, NormalCut: false, UseFeatScope: true, UseAutoSelect: true, AssemblyFeatureScope: true, AutoSelectComponents: true, PropagateFeatureToParts: false, 3, startOffsetM, combo.flipStart, OptimizeGeometry: false);
+			if (feature != null)
+			{
+				Log($"工艺槽2 切除成功 Dir={combo.dir} FlipStartOffset={combo.flipStart} 偏移={startOffsetM * 1000.0:F2}mm 深度={depthM * 1000.0:F2}mm");
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// <summary>把第一个凸台拉伸特征的深度尺寸（D1）在原值基础上加长 <paramref name="addMm"/>。</summary>
+	private static bool TryLengthenFirstBossExtrude(ModelDoc2 partDoc, double addMm, out string error)
+	{
+		error = "";
+		try
+		{
+			Feature boss = FindFirstBossExtrudeFeature(partDoc);
+			if (boss == null)
+			{
+				error = "未找到第一个凸台拉伸特征。";
+				return false;
+			}
+			Dimension depthDim = FindDepthDimension(boss);
+			if (depthDim == null)
+			{
+				error = $"特征「{boss.Name}」未找到深度尺寸(D1)。";
+				return false;
+			}
+			double oldM = depthDim.SystemValue;
+			double newM = oldM + addMm / 1000.0;
+			depthDim.SystemValue = newM;
+			Log($"工艺槽2：{boss.Name} 深度 {oldM * 1000.0:F2}mm → {newM * 1000.0:F2}mm（+{addMm:F1}mm）");
+			return true;
+		}
+		catch (Exception ex)
+		{
+			error = ex.Message;
+			return false;
+		}
+	}
+
+	private static Feature FindFirstBossExtrudeFeature(ModelDoc2 partDoc)
+	{
+		for (Feature feature = (Feature)partDoc.FirstFeature(); feature != null; feature = (Feature)feature.GetNextFeature())
+		{
+			string name = feature.Name ?? "";
+			string typeName = feature.GetTypeName2() ?? "";
+			bool looksLikeCut = name.Contains("切除") || name.Contains("Cut") || name.Contains("移除") || name.Contains("Remove");
+			bool looksLikeBoss = name.Contains("凸台") || name.Contains("Boss") || name.Contains("基体") || name.Contains("Base");
+			if (looksLikeCut)
+			{
+				continue;
+			}
+			if (string.Equals(typeName, "Extrusion", StringComparison.OrdinalIgnoreCase) || looksLikeBoss)
+			{
+				return feature;
+			}
+		}
+		return null;
+	}
+
+	private static Dimension FindDepthDimension(Feature feature)
+	{
+		Dimension best = null;
+		object dispDimObj = feature.GetFirstDisplayDimension();
+		while (dispDimObj != null)
+		{
+			if (dispDimObj is DisplayDimension dispDim)
+			{
+				if (dispDim.GetDimension() is Dimension dim)
+				{
+					string fullName = dim.FullName ?? "";
+					if (fullName.StartsWith("D1@", StringComparison.OrdinalIgnoreCase))
+					{
+						return dim;
+					}
+					if (best == null)
+					{
+						best = dim;
+					}
+				}
+			}
+			dispDimObj = feature.GetNextDisplayDimension(dispDimObj as DisplayDimension);
+		}
+		return best;
 	}
     }
 }

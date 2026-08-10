@@ -9,11 +9,14 @@ using System.Text;
 namespace tools
 {
     /// <summary>
-    /// 折弯标注可视化入库。默认本机 SQLite（SW_DATA_DIR/benddim_visualizations.db）；
-    /// 优先存 SVG（矢量清晰）；仅当 SW_USE_REMOTE_DB=1 时走 ApiDbProxy。
+    /// 可视化入库（折弯标注、方管插槽等各来源共用）。默认本机 SQLite（SW_DATA_DIR/benddim_visualizations.db）；
+    /// 优先存 SVG（矢量清晰）；仅当 SW_USE_REMOTE_DB=1 时走 ApiDbProxy。用 source 字段区分来源
+    /// （默认 "benddim"；方管插槽等新来源自行传入）。
     /// </summary>
     public static class BendDimVisualizationStore
     {
+        public const string SourceBendDim = "benddim";
+        public const string SourceSquareTubeSlot = "square_tube_slot";
         public static readonly string DefaultDbPath = DataPaths.DbFile("benddim_visualizations.db");
         public const string RemoteTableName = "benddim_visualizations__benddim_visualizations";
         public const string LocalTableName = "benddim_visualizations";
@@ -134,6 +137,14 @@ namespace tools
                     connection);
                 cmd.ExecuteNonQuery();
                 EnsureLocalColumn(connection, "svg_text", "TEXT");
+                EnsureLocalColumn(connection, "source", "TEXT");
+                using (var backfill = new SQLiteCommand(
+                    "UPDATE benddim_visualizations SET source = @source WHERE source IS NULL OR source = '';",
+                    connection))
+                {
+                    backfill.Parameters.AddWithValue("@source", SourceBendDim);
+                    backfill.ExecuteNonQuery();
+                }
                 _localReady = true;
                 Console.WriteLine($"[benddim 可视化入库] 本机 SQLite: {path}");
             }
@@ -191,6 +202,15 @@ namespace tools
                     // 列已存在时忽略
                 }
 
+                try
+                {
+                    client.ExecDdl($"ALTER TABLE {RemoteTableName} ADD COLUMN source TEXT;");
+                }
+                catch
+                {
+                    // 列已存在时忽略
+                }
+
                 _remoteTableEnsured = true;
             }
         }
@@ -204,7 +224,8 @@ namespace tools
             string? drwPath,
             string? viewName,
             int dimensionCount = 0,
-            DateTime? artifactStartedAtUtc = null)
+            DateTime? artifactStartedAtUtc = null,
+            string source = SourceBendDim)
         {
             if (string.IsNullOrWhiteSpace(artifactDirectory) || !Directory.Exists(artifactDirectory))
             {
@@ -273,8 +294,8 @@ namespace tools
                 }
 
                 int inserted = PreferRemoteDb()
-                    ? InsertRemote(runId, partName, partPathTrim, drwPathTrim, viewTrim, dimensionCount, createdAt, items)
-                    : InsertLocal(runId, partName, partPathTrim, drwPathTrim, viewTrim, dimensionCount, createdAt, items);
+                    ? InsertRemote(runId, partName, partPathTrim, drwPathTrim, viewTrim, dimensionCount, createdAt, items, source)
+                    : InsertLocal(runId, partName, partPathTrim, drwPathTrim, viewTrim, dimensionCount, createdAt, items, source);
 
                 int svgN = items.Count(x => !string.IsNullOrWhiteSpace(x.SvgText));
                 Console.WriteLine(
@@ -289,6 +310,51 @@ namespace tools
             }
         }
 
+        /// <summary>
+        /// 通用单张 SVG 入库（供折弯标注以外的来源，如方管插槽，直接调用；不依赖制品目录扫描）。
+        /// 失败只打日志，不抛。
+        /// </summary>
+        public static bool UploadSvg(
+            string source,
+            string kind,
+            string svgText,
+            string? partPath = null,
+            string? drwPath = null,
+            string? viewName = null,
+            int dimensionCount = 0,
+            string? runId = null)
+        {
+            if (string.IsNullOrWhiteSpace(svgText))
+            {
+                return false;
+            }
+
+            try
+            {
+                string resolvedRunId = runId ?? Guid.NewGuid().ToString("N");
+                string createdAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                string partPathTrim = partPath?.Trim() ?? "";
+                string partName = string.IsNullOrWhiteSpace(partPathTrim)
+                    ? ""
+                    : Path.GetFileNameWithoutExtension(partPathTrim);
+                var items = new List<(string Kind, string? SvgText, byte[]? Png)> { (kind, svgText, null) };
+
+                int inserted = PreferRemoteDb()
+                    ? InsertRemote(resolvedRunId, partName, partPathTrim, drwPath?.Trim() ?? "", viewName?.Trim() ?? "", dimensionCount, createdAt, items, source)
+                    : InsertLocal(resolvedRunId, partName, partPathTrim, drwPath?.Trim() ?? "", viewName?.Trim() ?? "", dimensionCount, createdAt, items, source);
+
+                Console.WriteLine(
+                    $"[可视化入库] 已写入 {inserted}（source={source} kind={kind}）· {(PreferRemoteDb() ? "远程" : "本机")} · run={resolvedRunId} · {partName}");
+                return inserted > 0;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[可视化入库] 失败（source={source}，不影响主流程）: {ex.Message}");
+                Debug.WriteLine($"[benddim_visualizations] {ex}");
+                return false;
+            }
+        }
+
         static int InsertLocal(
             string runId,
             string partName,
@@ -297,7 +363,8 @@ namespace tools
             string viewName,
             int dimensionCount,
             string createdAt,
-            List<(string Kind, string? SvgText, byte[]? Png)> items)
+            List<(string Kind, string? SvgText, byte[]? Png)> items,
+            string source = SourceBendDim)
         {
             EnsureLocalDatabase();
             int inserted = 0;
@@ -308,9 +375,9 @@ namespace tools
             {
                 using var cmd = new SQLiteCommand(@"
                     INSERT INTO benddim_visualizations
-                        (run_id, part_name, part_path, drw_path, view_name, kind, dimension_count, png_blob, svg_text, created_at)
+                        (run_id, part_name, part_path, drw_path, view_name, kind, dimension_count, png_blob, svg_text, created_at, source)
                     VALUES
-                        (@run_id, @part_name, @part_path, @drw_path, @view_name, @kind, @dimension_count, @png_blob, @svg_text, @created_at);",
+                        (@run_id, @part_name, @part_path, @drw_path, @view_name, @kind, @dimension_count, @png_blob, @svg_text, @created_at, @source);",
                     connection, tx);
                 cmd.Parameters.AddWithValue("@run_id", runId);
                 cmd.Parameters.AddWithValue("@part_name", partName);
@@ -330,6 +397,7 @@ namespace tools
 
                 cmd.Parameters.AddWithValue("@svg_text", (object?)item.SvgText ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("@created_at", createdAt);
+                cmd.Parameters.AddWithValue("@source", source);
                 cmd.ExecuteNonQuery();
                 inserted++;
             }
@@ -346,7 +414,8 @@ namespace tools
             string viewName,
             int dimensionCount,
             string createdAt,
-            List<(string Kind, string? SvgText, byte[]? Png)> items)
+            List<(string Kind, string? SvgText, byte[]? Png)> items,
+            string source = SourceBendDim)
         {
             EnsureRemoteTable();
             var columns = new List<string>
@@ -361,6 +430,7 @@ namespace tools
                 "png_hex",
                 "svg_text",
                 "created_at",
+                "source",
             };
             var rows = items.Select(item => new Dictionary<string, object?>
             {
@@ -376,6 +446,7 @@ namespace tools
                     : "",
                 ["svg_text"] = item.SvgText ?? "",
                 ["created_at"] = createdAt,
+                ["source"] = source,
             }).ToList();
             return RemoteClient.InsertBatch(RemoteTableName, columns, rows);
         }

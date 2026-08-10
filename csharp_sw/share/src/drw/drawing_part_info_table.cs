@@ -55,7 +55,8 @@ namespace tools
             ModelDoc2 drawingDoc,
             string? partNameOverride = null,
             string? materialPropertyNameOverride = null,
-            string? mirrorNote = null)
+            string? mirrorNote = null,
+            string? materialValueOverride = null)
         {
             if (drawingDoc == null || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
             {
@@ -79,7 +80,7 @@ namespace tools
             }
 
             // 多实体 sheet 可写死「零件-实体」名；否则名称列 $PRP:"名称"（文档属性，非 $PRPSHEET）
-            PopulateInfoTable(table, PartRows, partNameOverride, materialPropertyNameOverride);
+            PopulateInfoTable(table, PartRows, partNameOverride, materialPropertyNameOverride, materialValueOverride);
             ApplyTableTextFormat(drawingDoc, table, PartTableCharHeightM);
 
             string mirrorLog = string.Empty;
@@ -125,7 +126,12 @@ namespace tools
                 return;
             }
 
-            PopulateInfoTable(table, AssemblyRows, partNameOverride: null, materialPropertyNameOverride: null);
+            PopulateInfoTable(
+                table,
+                AssemblyRows,
+                partNameOverride: null,
+                materialPropertyNameOverride: null,
+                materialValueOverride: null);
             ApplyTableTextFormat(drawingDoc, table, AssemblyTableCharHeightM);
             drawingDoc.EditRebuild3();
             Console.WriteLine("[part_info_table] 已生成装配体信息表（所属/名称/数量，$PRP，字高 3mm）。");
@@ -156,7 +162,8 @@ namespace tools
             TableAnnotation table,
             (string Label, string PropertyName)[] rows,
             string? partNameOverride,
-            string? materialPropertyNameOverride)
+            string? materialPropertyNameOverride,
+            string? materialValueOverride)
         {
             for (int i = 0; i < rows.Length; i++)
             {
@@ -166,6 +173,11 @@ namespace tools
                     && !string.IsNullOrWhiteSpace(partNameOverride))
                 {
                     table.set_Text(i, 1, partNameOverride.Trim());
+                }
+                else if (string.Equals(propertyName, PartCustomProperties.MaterialPropertyName, StringComparison.Ordinal)
+                         && !string.IsNullOrWhiteSpace(materialValueOverride))
+                {
+                    table.set_Text(i, 1, materialValueOverride.Trim());
                 }
                 else if (string.Equals(propertyName, PartCustomProperties.MaterialPropertyName, StringComparison.Ordinal)
                          && !string.IsNullOrWhiteSpace(materialPropertyNameOverride))

@@ -456,7 +456,7 @@ public class checkk_factor
             asm2bom.ComputeBomStylePartCategory(
                 swModel,
                 null,
-                allowMaterialPropertyWrite: true,
+                allowMaterialPropertyWrite: false,
                 partName,
                 allowTopologyVectorLookup: false);
         }
@@ -615,19 +615,13 @@ public class checkk_factor
 
         BomCategoryCache.InvalidatePart(swModel.GetPathName());
 
-        var appliedThicknesses = targets
-            .Select(t => t.TargetMm)
-            .Distinct()
-            .OrderBy(t => t)
-            .ToList();
-
         try
         {
             string partName = Path.GetFileNameWithoutExtension(swModel.GetPathName() ?? string.Empty);
             asm2bom.ComputeBomStylePartCategory(
                 swModel,
                 null,
-                allowMaterialPropertyWrite: true,
+                allowMaterialPropertyWrite: false,
                 partName,
                 allowTopologyVectorLookup: false);
         }
@@ -636,15 +630,7 @@ public class checkk_factor
             Console.WriteLine($"new_drw：改板厚后回写材料属性失败：{ex.Message}");
         }
 
-        // 用校验后的实时特征厚度写「材料」，避免切割清单/旧缓存写回 SPPC 2
-        if (!asm2bom.TryForceWriteSheetMetalMaterialFromLiveFeatures(swModel, out string? liveMaterial)
-            && appliedThicknesses.Count > 0)
-        {
-            asm2bom.TryForceWriteSheetMetalMaterialCustomProperty(swModel, appliedThicknesses);
-            liveMaterial = PartCustomProperties.ReadMaterialCustomProperty(swModel);
-        }
-
-        Console.WriteLine($"new_drw：改板厚后材料属性：{liveMaterial ?? PartCustomProperties.ReadMaterialCustomProperty(swModel)}");
+        Console.WriteLine("new_drw：改板厚完成，不写入零件材料自定义属性。");
 
         PartCustomProperties.TrySavePartSilent(swModel, out _);
         return true;

@@ -75,6 +75,10 @@ namespace tools
             }
 
             swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfOutputNoScale, 1);
+            // 合并钣金工程图导出的 DWG 必须使用 R2000，避免旧版 CAD/其他软件无法打开。
+            swApp.SetUserPreferenceIntegerValue(
+                (int)swUserPreferenceIntegerValue_e.swDxfVersion,
+                (int)swDxfFormat_e.swDxfFormat_R2000);
             if (exportEachSheetSeparately)
             {
                 swApp.SetUserPreferenceIntegerValue(

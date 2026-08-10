@@ -4,8 +4,10 @@
 param(
     # 可选的外部 DLL 插件清单。清单格式见 INSTALL_README.md。
     [string]$PluginManifest = "",
-    # 客户端共用服务器根地址（如内网穿透 http://106.15.47.59:41760）。空则读 distribution.client.env。
+    # 客户端共用服务器根地址（应为本地服务器的局域网地址，如 http://192.168.1.100:8787）。空则读 distribution.client.env。
     [string]$ClientServerBaseUrl = "",
+    # 可选：公开 Gist ID；客户端启动时据此读取服务器当前地址。
+    [string]$ServerGistId = "",
     # 仅在不需要桌面前端时使用。
     [switch]$SkipTypeScript,
     # 不等待按键退出，供 Electron UI 调用。
@@ -46,37 +48,52 @@ $version = Get-Date -Format "yyyyMMdd_HHmmss"
 $packageName = "工作项目助手_v$version"
 
 # ---------- 客户端共用服务器环境变量 ----------
-function Read-ClientServerBaseUrlFromFile {
-    param([string]$EnvFilePath)
+function Read-ClientConfigValueFromFile {
+    param([string]$EnvFilePath, [string]$Name)
     if (-not (Test-Path -LiteralPath $EnvFilePath -PathType Leaf)) { return "" }
     foreach ($line in Get-Content -LiteralPath $EnvFilePath -Encoding UTF8) {
         $t = $line.Trim()
         if ($t.Length -eq 0 -or $t.StartsWith("#")) { continue }
-        if ($t -match '^\s*CLIENT_SERVER_BASE_URL\s*=\s*(.+)\s*$') {
+        if ($t -match "^\s*$Name\s*=\s*(.+)\s*$") {
             return $Matches[1].Trim().Trim('"').Trim("'")
         }
     }
     return ""
 }
 
+function Read-ClientServerBaseUrlFromFile {
+    param([string]$EnvFilePath)
+    return Read-ClientConfigValueFromFile -EnvFilePath $EnvFilePath -Name "CLIENT_SERVER_BASE_URL"
+}
+
+function Read-ServerGistIdFromFile {
+    param([string]$EnvFilePath)
+    return Read-ClientConfigValueFromFile -EnvFilePath $EnvFilePath -Name "SERVER_GIST_ID"
+}
+
 $clientEnvFileInRepo = Join-Path $rootPath "distribution.client.env"
 if ([string]::IsNullOrWhiteSpace($ClientServerBaseUrl)) {
     $ClientServerBaseUrl = Read-ClientServerBaseUrlFromFile -EnvFilePath $clientEnvFileInRepo
 }
-if ([string]::IsNullOrWhiteSpace($ClientServerBaseUrl)) {
-    $ClientServerBaseUrl = "http://106.15.47.59:41760"
+if ([string]::IsNullOrWhiteSpace($ServerGistId)) {
+    $ServerGistId = Read-ServerGistIdFromFile -EnvFilePath $clientEnvFileInRepo
+}
+if ([string]::IsNullOrWhiteSpace($ClientServerBaseUrl) -and [string]::IsNullOrWhiteSpace($ServerGistId)) {
+    throw "未配置本地服务器地址。请使用 -ClientServerBaseUrl http://<服务器局域网IP>:8787，或在 distribution.client.env 中设置 CLIENT_SERVER_BASE_URL。"
 }
 $ClientServerBaseUrl = $ClientServerBaseUrl.Trim().TrimEnd("/")
+$ServerGistId = $ServerGistId.Trim()
 
 # 写入 Windows 环境变量（安装时）+ 打包进 client.env；VITE_* 在构建时注入前端
 $ClientEnvMap = [ordered]@{
     "WORK_PROJECT_SERVER_URL"     = $ClientServerBaseUrl
-    "SW_DB_PROXY_FORWARD_URL"     = "$ClientServerBaseUrl/api/db-proxy-forward"
-    "SW_USE_REMOTE_VECTOR_DB"     = "1"
-    "VITE_CHAT_API_URL"           = "$ClientServerBaseUrl/api/chat"
-    "VITE_GRAPH_API_URL"          = "$ClientServerBaseUrl/api/graph"
-    "VITE_TODO_API_URL"           = "$ClientServerBaseUrl/api/todo"
-    "VITE_CHAT_HISTORY_API_URL"   = "$ClientServerBaseUrl/api/chat-history"
+    "SW_DB_PROXY_FORWARD_URL"     = $(if ($ClientServerBaseUrl) { "$ClientServerBaseUrl/api/db-proxy-forward" } else { "" })
+    "SW_USE_REMOTE_VECTOR_DB"     = $(if ($ClientServerBaseUrl) { "1" } else { "0" })
+    "VITE_SERVER_GIST_ID"         = $ServerGistId
+    "VITE_CHAT_API_URL"           = $(if ($ClientServerBaseUrl) { "$ClientServerBaseUrl/api/chat" } else { "" })
+    "VITE_GRAPH_API_URL"          = $(if ($ClientServerBaseUrl) { "$ClientServerBaseUrl/api/graph" } else { "" })
+    "VITE_TODO_API_URL"           = $(if ($ClientServerBaseUrl) { "$ClientServerBaseUrl/api/todo" } else { "" })
+    "VITE_CHAT_HISTORY_API_URL"   = $(if ($ClientServerBaseUrl) { "$ClientServerBaseUrl/api/chat-history" } else { "" })
     "VITE_SW_QUEUE_PROXY_BASE"    = $ClientServerBaseUrl
 }
 
@@ -89,6 +106,7 @@ function Get-ClientEnvFileText {
     [void]$sb.AppendLine("# 分发客户端环境（由 build_distribution.ps1 生成）")
     [void]$sb.AppendLine("# 安装时写入 Windows 用户/系统环境变量；Electron 启动时也会加载本文件")
     [void]$sb.AppendLine("CLIENT_SERVER_BASE_URL=$ClientServerBaseUrl")
+    [void]$sb.AppendLine("SERVER_GIST_ID=$ServerGistId")
     foreach ($key in $ClientEnvMap.Keys) {
         [void]$sb.AppendLine("$key=$($ClientEnvMap[$key])")
     }

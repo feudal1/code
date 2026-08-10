@@ -216,18 +216,6 @@ namespace tools
                 phaseSw.Restart();
                 // 数量优先取「刷新模型」出图状态 / 最近 BOM 缓存，避免零件自定义属性里的陈旧合计（如左右件加总成 4）。
                 int partQuantity = ResolvePartQuantityForDrawing(swModel, partname, fullpath, out string qtySource);
-                if (PartCustomProperties.ReadQuantityCustomProperty(swModel) != partQuantity)
-                {
-                    if (PartCustomProperties.TrySetQuantity(swModel, partQuantity, out _, out string? qtyWriteErr))
-                    {
-                        Console.WriteLine($"[newdrw] 已按{qtySource}回写零件「数量」={partQuantity}");
-                    }
-                    else if (!string.IsNullOrWhiteSpace(qtyWriteErr))
-                    {
-                        Console.WriteLine($"[newdrw] 回写零件「数量」失败：{qtyWriteErr}");
-                    }
-                }
-
                 string? mirrorNote = DetectMirrorPartNote(partname, fullpath, partQuantity);
                 if (!string.IsNullOrWhiteSpace(mirrorNote))
                 {
@@ -286,24 +274,10 @@ namespace tools
                 var bomCat = asm2bom.ComputeBomStylePartCategory(
                     partdoc,
                     null,
-                    allowMaterialPropertyWrite: true,
+                    allowMaterialPropertyWrite: false,
                     partname,
                     allowTopologyVectorLookup: false,
                     preferredCategoryHint: categoryHint);
-                // ComputeBomStylePartCategory 可能仍被切割清单旧厚度带偏；再按钣金特征实时厚度覆盖一次
-                if (asm2bom.TryForceWriteSheetMetalMaterialFromLiveFeatures(partdoc, out string? liveMaterial)
-                    && !string.IsNullOrWhiteSpace(liveMaterial))
-                {
-                    Console.WriteLine($"[newdrw] 板厚确认后材料属性（特征实时）：{liveMaterial}");
-                }
-                else
-                {
-                    string materialAfterPlateConfirm = PartCustomProperties.ReadMaterialCustomProperty(partdoc);
-                    if (!string.IsNullOrWhiteSpace(materialAfterPlateConfirm))
-                    {
-                        Console.WriteLine($"[newdrw] 板厚确认后材料属性：{materialAfterPlateConfirm}");
-                    }
-                }
 
                 EnsureSilentDrawingAutomation(swApp);
 
@@ -366,7 +340,11 @@ namespace tools
                          selected_view_arc_bend_clearance.InsertPullHoleDrawingNote(swApp, existingDrawing);
                      }
                      drawing_process_flow.ApplyToDrawing(swApp, partdoc, existingDrawing, assemblyPath, insertDrawingNotes: false);
-                     PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, existingDrawing, assemblyPath);
+                     PartCustomProperties.SyncPartCustomPropertiesToDrawing(
+                         partdoc,
+                         existingDrawing,
+                         assemblyPath,
+                         asm2bom.ResolveNewDrwMaterialDisplay(partdoc));
                      // 已有工程图：只同步属性并重建，不插右下角信息表（仅新建时加表）
                      try { existingDrawing.EditRebuild3(); } catch { /* ignore */ }
                      PartCustomProperties.TrySavePartSilent(existingDrawing, out string? drwPropSaveWarn);
@@ -721,7 +699,11 @@ namespace tools
            swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
               Console.WriteLine("swDxfVersion:R2000");
                swModel.EditRebuild3();
-              PartCustomProperties.SyncPartCustomPropertiesToDrawing(partdoc, swModel, assemblyPath);
+              PartCustomProperties.SyncPartCustomPropertiesToDrawing(
+                  partdoc,
+                  swModel,
+                  assemblyPath,
+                  asm2bom.ResolveNewDrwMaterialDisplay(partdoc));
 
               if (useMultiBodyLayout)
               {
@@ -740,17 +722,20 @@ namespace tools
                       drawingDoc.ActivateSheet(sheetResult.SheetName);
                       drawing_process_flow.ApplyToDrawing(swApp, partdoc, swModel, assemblyPath, insertDrawingNotes: true);
                       string sheetPartName = $"{partBaseName}-{sheetResult.BodyLabel}";
-                      string? materialPropName = null;
+                      string? sheetMaterial = null;
                       string bodyLabel = sheetResult.BodyLabel ?? string.Empty;
                       if (!string.IsNullOrWhiteSpace(bodyLabel)
-                          && perBodyMaterial.TryGetValue(bodyLabel, out string? sheetMaterial)
-                          && !string.IsNullOrWhiteSpace(sheetMaterial))
+                          && perBodyMaterial.TryGetValue(bodyLabel, out string? resolvedSheetMaterial)
+                          && !string.IsNullOrWhiteSpace(resolvedSheetMaterial))
                       {
-                          materialPropName = bodyLabel + PartCustomProperties.MaterialPropertyName;
-                          PartCustomProperties.TryWriteCustomInfoText(
-                              swModel, materialPropName, sheetMaterial, out _);
+                          sheetMaterial = resolvedSheetMaterial;
                       }
-                      drawing_part_info_table.ApplyToDrawing(swModel, sheetPartName, materialPropName, mirrorNote);
+                      drawing_part_info_table.ApplyToDrawing(
+                          swModel,
+                          sheetPartName,
+                          materialPropertyNameOverride: null,
+                          mirrorNote: mirrorNote,
+                          materialValueOverride: sheetMaterial);
                       if (sheetResult.FlatPattern != null)
                       {
                           selected_view_note_text_size.runForView(swApp, swModel, sheetResult.FlatPattern);
