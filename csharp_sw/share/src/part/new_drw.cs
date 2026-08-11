@@ -699,11 +699,13 @@ namespace tools
            swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
               Console.WriteLine("swDxfVersion:R2000");
                swModel.EditRebuild3();
+              // 材质：写入零件「材料」自定义属性，信息表「材质」列用 $PRPSHEET 链接读取（不再输入文字）
+              string newDrwMaterial = asm2bom.ResolveNewDrwMaterialDisplay(partdoc);
               PartCustomProperties.SyncPartCustomPropertiesToDrawing(
                   partdoc,
                   swModel,
                   assemblyPath,
-                  asm2bom.ResolveNewDrwMaterialDisplay(partdoc));
+                  newDrwMaterial);
 
               if (useMultiBodyLayout)
               {
@@ -713,29 +715,37 @@ namespace tools
                       partBaseName = partname;
                   }
 
-                  // 多实体：按各实体自身厚度生成材质展示，写入工程图自定义属性「{实体名}材料」，
-                  // 信息表「材质」列链接到 $PRP:"{实体名}材料"，不同实体厚度不同时各 sheet 各链接各的
+                  // 多实体：按各实体自身厚度生成材质展示，写入零件各 FlatPattern 配置级「材料」属性，
+                  // 信息表「材质」列链接 $PRPSHEET:"材料"，各 sheet 按视图引用配置各取各的
                   var perBodyMaterial = asm2bom.ResolvePerBodyMaterialDisplay(partdoc);
+
+                  foreach (var sheetResult in multiBodySheetResults)
+                  {
+                      string bodyLabel = sheetResult.BodyLabel ?? string.Empty;
+                      if (!string.IsNullOrWhiteSpace(bodyLabel)
+                          && perBodyMaterial.TryGetValue(bodyLabel, out string? resolvedSheetMaterial)
+                          && !string.IsNullOrWhiteSpace(resolvedSheetMaterial))
+                      {
+                          string? flatPatternCfg = multi_body_sheet_metal_state.GetFlatPatternConfigurationForBody(bodyLabel);
+                          PartCustomProperties.TryWriteCustomInfoTextForConfiguration(
+                              partdoc,
+                              flatPatternCfg,
+                              PartCustomProperties.MaterialPropertyName,
+                              resolvedSheetMaterial,
+                              out _);
+                      }
+                  }
 
                   foreach (var sheetResult in multiBodySheetResults)
                   {
                       drawingDoc.ActivateSheet(sheetResult.SheetName);
                       drawing_process_flow.ApplyToDrawing(swApp, partdoc, swModel, assemblyPath, insertDrawingNotes: true);
                       string sheetPartName = $"{partBaseName}-{sheetResult.BodyLabel}";
-                      string? sheetMaterial = null;
-                      string bodyLabel = sheetResult.BodyLabel ?? string.Empty;
-                      if (!string.IsNullOrWhiteSpace(bodyLabel)
-                          && perBodyMaterial.TryGetValue(bodyLabel, out string? resolvedSheetMaterial)
-                          && !string.IsNullOrWhiteSpace(resolvedSheetMaterial))
-                      {
-                          sheetMaterial = resolvedSheetMaterial;
-                      }
                       drawing_part_info_table.ApplyToDrawing(
                           swModel,
                           sheetPartName,
                           materialPropertyNameOverride: null,
-                          mirrorNote: mirrorNote,
-                          materialValueOverride: sheetMaterial);
+                          mirrorNote: mirrorNote);
                       if (sheetResult.FlatPattern != null)
                       {
                           selected_view_note_text_size.runForView(swApp, swModel, sheetResult.FlatPattern);
@@ -744,6 +754,15 @@ namespace tools
               }
               else
               {
+                  // 单实体：写入零件文档级「材料」属性，供 $PRPSHEET:"材料" 读取
+                  if (!string.IsNullOrWhiteSpace(newDrwMaterial))
+                  {
+                      PartCustomProperties.TryWriteCustomInfoText(
+                          partdoc,
+                          PartCustomProperties.MaterialPropertyName,
+                          newDrwMaterial,
+                          out _);
+                  }
                   drawing_process_flow.ApplyToDrawing(swApp, partdoc, swModel, assemblyPath, insertDrawingNotes: true);
                   drawing_part_info_table.ApplyToDrawing(swModel, mirrorNote: mirrorNote);
                   if (view4 != null)

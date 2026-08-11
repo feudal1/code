@@ -199,25 +199,29 @@ namespace tools
                     FaceBNormalLabel = FormatFaceVisualDetailLabel(nodes[edge.NodeB], pickB.Face)
                 };
 
-                TryResolveVisualPairSheetAnchors(
-                    swApp, view, pickA.Face, pickB.Face, pickA.DistM, axis,
-                    out pair.SheetAx, out pair.SheetAy, out pair.SheetBx, out pair.SheetBy);
+                if (!TryResolveVisualPairSheetAnchors(
+                        swApp, view, pickA.Face, pickB.Face, pickA.DistM, axis,
+                        out pair.SheetAx, out pair.SheetAy, out pair.SheetBx, out pair.SheetBy))
+                    continue;
+
                 TryComputeSheetLeaderFromTwoSheetAnchors(
                     view,
                     pair.SheetAx, pair.SheetAy, pair.SheetBx, pair.SheetBy,
                     out pair.LeaderSheetX, out pair.LeaderSheetY,
                     faceA: pickA.Face, faceB: pickB.Face,
                     nodeA: nodes[edge.NodeA], nodeB: nodes[edge.NodeB]);
-                if (!TryGetNearestRecordedBendDimGeometry(
+
+                if (TryGetNearestRecordedBendDimGeometry(
                         pair.SheetAx, pair.SheetAy, pair.SheetBx, pair.SheetBy,
-                        out var geometry))
-                    continue;
-                pair.SheetAx = geometry!.AnchorAX;
-                pair.SheetAy = geometry.AnchorAY;
-                pair.SheetBx = geometry.AnchorBX;
-                pair.SheetBy = geometry.AnchorBY;
-                pair.LeaderSheetX = geometry.SheetX;
-                pair.LeaderSheetY = geometry.SheetY;
+                        out var geometry) && geometry != null)
+                {
+                    pair.SheetAx = geometry.AnchorAX;
+                    pair.SheetAy = geometry.AnchorAY;
+                    pair.SheetBx = geometry.AnchorBX;
+                    pair.SheetBy = geometry.AnchorBY;
+                    pair.LeaderSheetX = geometry.SheetX;
+                    pair.LeaderSheetY = geometry.SheetY;
+                }
 
                 pairs.Add(pair);
             }
@@ -564,16 +568,19 @@ namespace tools
                 string stem = $"benddim_inter_node_debug_{index:000}";
                 var pngPath = Path.Combine(dir, stem + ".png");
                 var svgPath = Path.Combine(dir, stem + ".svg");
+                string categoryTitle = $"节点间 · {pair.EdgeCtx}";
                 using (var bmp = RenderInterNodeSheetBitmap(
                            visibleLines, singlePair, noPlacementMarks,
-                           minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount))
+                           minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount,
+                           categoryTitle: categoryTitle))
                 {
                     bmp.Save(pngPath, ImageFormat.Png);
                 }
 
                 var svg = BuildInterNodeSheetSvg(
                     visibleLines, singlePair, noPlacementMarks,
-                    minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount);
+                    minX, minY, maxX, maxY, canvasW, canvasH, graphEdgeCount,
+                    categoryTitle: categoryTitle);
                 File.WriteAllText(svgPath, svg, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
                 Console.WriteLine($"节点间单组标注可视化已保存: {pngPath}");
                 Console.WriteLine($"节点间单组标注 SVG: {svgPath} · {pair.EdgeCtx} · {pair.DistMm:F1}mm");
@@ -1042,43 +1049,17 @@ namespace tools
                 ? $"{pair.DistMm:F1} mm"
                 : pair.MeasurementLabel;
 
-        static BendInterNodeVisualPair ToInterNodeVisualPair(BendFirstSecondaryVisualPair pair, View view)
-        {
-            var visual = new BendInterNodeVisualPair
-            {
-                EdgeCtx = pair.Angular
-                    ? $"Node={pair.NodeIndex} · 一级—一级"
-                    : $"Node={pair.NodeIndex} · {pair.FirstFaceRole}→{pair.SecondaryLevel}",
-                NodeA = pair.NodeIndex,
-                NodeB = pair.NodeIndex,
-                DistMm = pair.ExpectedDistMm,
-                MeasurementLabel = pair.Angular ? $"夹角{pair.ExpectedAngleDeg:F1}°" : "", 
-                FaceAAreaMm2 = pair.OuterFirstAreaMm2,
-                FaceBAreaMm2 = pair.SecondaryAreaMm2,
-                FaceANormalLabel = pair.FirstFaceNormalLabel,
-                FaceBNormalLabel = pair.SecondaryNormalLabel,
-                SheetAx = pair.SheetAx,
-                SheetAy = pair.SheetAy,
-                SheetBx = pair.SheetBx,
-                SheetBy = pair.SheetBy,
-                LeaderSheetX = pair.LeaderSheetX,
-                LeaderSheetY = pair.LeaderSheetY
-            };
-            if (double.IsNaN(visual.LeaderSheetX) || double.IsNaN(visual.LeaderSheetY))
-            {
-                TryComputeSheetLeaderFromTwoSheetAnchors(
-                    view,
-                    visual.SheetAx, visual.SheetAy, visual.SheetBx, visual.SheetBy,
-                    out visual.LeaderSheetX, out visual.LeaderSheetY);
-            }
-            return visual;
-        }
+        static string FormatFirstSecondaryVisualDistLabelFromInterNodeStub(BendInterNodeVisualPair pair) =>
+            string.IsNullOrWhiteSpace(pair.MeasurementLabel)
+                ? $"面距{pair.DistMm:F1} mm"
+                : pair.MeasurementLabel;
 
         static void SaveBendFirstSecondarySheetVisualization(
             ISldWorks swApp,
             View view,
             List<BendFirstSecondaryVisualPair> pairs)
         {
+            var visibleLines = CollectBendFsVisibleStraightSegmentsSheet2D(swApp, view);
             var drawable = pairs
                 .Where(p => !double.IsNaN(p.SheetAx) && !double.IsNaN(p.SheetAy) &&
                             !double.IsNaN(p.SheetBx) && !double.IsNaN(p.SheetBy))
@@ -1086,40 +1067,69 @@ namespace tools
                 .ThenBy(p => p.OuterFirstAreaMm2)
                 .ThenBy(p => p.SecondaryAreaMm2)
                 .ToList();
-            var visibleLines = CollectBendFsVisibleStraightSegmentsSheet2D(swApp, view);
             var dir = GetBendDimSourceDirectory();
             Directory.CreateDirectory(dir);
             int index = 0;
             foreach (var pair in drawable)
             {
                 index++;
-                var singlePair = new List<BendInterNodeVisualPair> { ToInterNodeVisualPair(pair, view) };
+                var single = new List<BendInterNodeVisualPair> { ToInterNodeVisualStub(pair) };
                 var noPlacementMarks = new List<BendDimLeaderPlacementMark>();
                 BuildBendFsSheetFitLayout(
-                    visibleLines, singlePair.Select(ToFirstSecondaryVisualStub).ToList(),
+                    visibleLines,
+                    single.Select(ToFirstSecondaryVisualStub).ToList(),
                     out var minX, out var minY, out var maxX, out var maxY,
                     out int canvasW, out int canvasH,
-                    extraSheetPoints: EnumerateInterNodePlacementSheetPoints(singlePair, noPlacementMarks));
+                    extraSheetPoints: EnumerateInterNodePlacementSheetPoints(single, noPlacementMarks));
+
                 string stem = pair.Angular
                     ? $"benddim_first_first_debug_{index:000}"
                     : $"benddim_first_secondary_debug_{index:000}";
                 var pngPath = Path.Combine(dir, stem + ".png");
                 var svgPath = Path.Combine(dir, stem + ".svg");
+                string categoryTitle = pair.Angular
+                    ? $"一一级 · {pair.NodeLabel}"
+                    : $"一二级 · {pair.NodeLabel}";
+
                 using (var bmp = RenderInterNodeSheetBitmap(
-                           visibleLines, singlePair, noPlacementMarks,
-                           minX, minY, maxX, maxY, canvasW, canvasH, 0))
+                           visibleLines, single, noPlacementMarks,
+                           minX, minY, maxX, maxY, canvasW, canvasH, 0, firstSecondary: true,
+                           categoryTitle: categoryTitle))
                 {
                     bmp.Save(pngPath, ImageFormat.Png);
                 }
 
                 var svg = BuildInterNodeSheetSvg(
-                    visibleLines, singlePair, noPlacementMarks,
-                    minX, minY, maxX, maxY, canvasW, canvasH, 0);
+                    visibleLines, single, noPlacementMarks,
+                    minX, minY, maxX, maxY, canvasW, canvasH, 0, firstSecondary: true,
+                    categoryTitle: categoryTitle);
                 File.WriteAllText(svgPath, svg, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                Console.WriteLine($"节点内一级关系单组原图可视化已保存: {pngPath}");
-                Console.WriteLine($"节点内一级关系单组原图 SVG: {svgPath} · Node={pair.NodeIndex} · {FormatFirstSecondaryVisualDistLabel(pair)}");
+                Console.WriteLine($"节点内一级关系单组原图可视化已保存: {pngPath} · {categoryTitle}");
+                Console.WriteLine($"节点内一级关系单组原图 SVG: {svgPath} · {categoryTitle} · {FormatFirstSecondaryVisualDistLabel(pair)}");
             }
         }
+
+        static BendInterNodeVisualPair ToInterNodeVisualStub(BendFirstSecondaryVisualPair p) =>
+            new BendInterNodeVisualPair
+            {
+                EdgeCtx = $"{p.NodeLabel} · {p.FirstFaceRole}→{p.SecondaryLevel}",
+                NodeA = p.NodeIndex,
+                NodeB = p.NodeIndex,
+                DistMm = p.ExpectedDistMm,
+                MeasurementLabel = p.Angular
+                    ? $"夹角{p.ExpectedAngleDeg:F1}°"
+                    : $"面距{p.ExpectedDistMm:F1} mm",
+                FaceAAreaMm2 = p.OuterFirstAreaMm2,
+                FaceBAreaMm2 = p.SecondaryAreaMm2,
+                FaceANormalLabel = p.FirstFaceNormalLabel,
+                FaceBNormalLabel = p.SecondaryNormalLabel,
+                SheetAx = p.SheetAx,
+                SheetAy = p.SheetAy,
+                SheetBx = p.SheetBx,
+                SheetBy = p.SheetBy,
+                LeaderSheetX = p.LeaderSheetX,
+                LeaderSheetY = p.LeaderSheetY
+            };
 
         static void BuildBendFsPairGridLayout(
             List<BendFirstSecondaryVisualPair> pairs,
@@ -1630,7 +1640,9 @@ namespace tools
             double maxY,
             int canvasW,
             int canvasH,
-            int graphEdgeCount)
+            int graphEdgeCount,
+            bool firstSecondary = false,
+            string? categoryTitle = null)
         {
             return CreateBendFsSupersampledBitmap(canvasW, canvasH, g =>
             {
@@ -1650,13 +1662,17 @@ namespace tools
                 {
                     int keptN = placementMarks.Count(m => m.Kept);
                     int dropN = placementMarks.Count(m => !m.Kept);
-                    string title =
-                        $"benddim 节点间 · 图边={graphEdgeCount} · 对={pairs.Count} · 放置✓{keptN}/×{dropN}  " +
-                        $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}";
+                    string title = !string.IsNullOrEmpty(categoryTitle)
+                        ? $"benddim {categoryTitle} · 放置✓{keptN}/×{dropN}  {DateTime.Now:yyyy-MM-dd HH:mm:ss}"
+                        : firstSecondary
+                            ? $"benddim 一级—二级 · 对={pairs.Count} · 放置✓{keptN}/×{dropN}  {DateTime.Now:yyyy-MM-dd HH:mm:ss}"
+                            : $"benddim 节点间 · 图边={graphEdgeCount} · 对={pairs.Count} · 放置✓{keptN}/×{dropN}  {DateTime.Now:yyyy-MM-dd HH:mm:ss}";
                     var titleSize = g.MeasureString(title, titleFont);
                     g.DrawString(title, titleFont, titleBrush, (canvasW - titleSize.Width) * 0.5f, 8f);
                     g.DrawString(
-                        "灰=轮廓  橙线=锚点对  紫◇=预期放置(中点⊥折弯面法向15mm，偏下往下)  绿●=实际保留  红●=Add后丢弃",
+                        firstSecondary
+                            ? "灰=零件线段  橙线=一级—二级锚点对  紫◇=文字放置位置"
+                            : "灰=轮廓  橙线=锚点对  紫◇=预期放置(中点⊥折弯面法向15mm，偏下往下)  绿●=实际保留  红●=Add后丢弃",
                         labelFont, titleBrush, 12f, 28f);
 
                     foreach (var line in visibleLines)
@@ -1678,7 +1694,9 @@ namespace tools
                         g.FillEllipse(nodeBBrush, b.X - 6.5f, b.Y - 6.5f, 13, 13);
 
                         var mid = new PointF((a.X + b.X) * 0.5f, (a.Y + b.Y) * 0.5f);
-                        string label = FormatInterNodeVisualMeasurement(p);
+                        string label = firstSecondary
+                            ? FormatFirstSecondaryVisualDistLabelFromInterNodeStub(p)
+                            : FormatInterNodeVisualMeasurement(p);
                         var labelSize = g.MeasureString(label, labelFont);
                         using (var bg = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
                         {
@@ -1691,7 +1709,9 @@ namespace tools
                             label, labelFont, dimPen.Brush,
                             mid.X - labelSize.Width * 0.5f, mid.Y - labelSize.Height);
                         g.DrawString(
-                            $"{p.EdgeCtx} · {FormatFirstSecondaryVisualFaceColumnLabel(p.FaceAAreaMm2, p.FaceANormalLabel)}",
+                            firstSecondary
+                                ? $"一级：{FormatFirstSecondaryVisualFaceColumnLabel(p.FaceAAreaMm2, p.FaceANormalLabel)}"
+                                : $"{p.EdgeCtx} · {FormatFirstSecondaryVisualFaceColumnLabel(p.FaceAAreaMm2, p.FaceANormalLabel)}",
                             labelFont, titleBrush, a.X + 6, a.Y - 14);
 
                         if (!double.IsNaN(p.LeaderSheetX) && !double.IsNaN(p.LeaderSheetY))
@@ -1742,7 +1762,9 @@ namespace tools
             double maxY,
             int canvasW,
             int canvasH,
-            int graphEdgeCount)
+            int graphEdgeCount,
+            bool firstSecondary = false,
+            string? categoryTitle = null)
         {
             int keptN = placementMarks.Count(m => m.Kept);
             int dropN = placementMarks.Count(m => !m.Kept);
@@ -1750,10 +1772,18 @@ namespace tools
             sb.AppendLine(
                 $"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{canvasW}\" height=\"{canvasH}\" viewBox=\"0 0 {canvasW} {canvasH}\">");
             sb.AppendLine("<rect width=\"100%\" height=\"100%\" fill=\"#fafcff\"/>");
+            string title = !string.IsNullOrEmpty(categoryTitle)
+                ? $"benddim {categoryTitle} · 放置✓{keptN}/×{dropN}"
+                : firstSecondary
+                    ? $"benddim 一级—二级 · 对={pairs.Count} · 放置✓{keptN}/×{dropN}"
+                    : $"benddim 节点间 · 图边={graphEdgeCount} · 对={pairs.Count} · 放置✓{keptN}/×{dropN}";
+            string legend = firstSecondary
+                ? "灰=零件线段 · 橙线=一级—二级锚点对 · 紫◇=文字放置位置"
+                : "灰=轮廓 · 橙线=锚点对 · 紫◇=预期放置(中点⊥折弯面法向，偏下往下) · 绿●=实际保留 · 红●=Add后丢弃";
             sb.AppendLine(
-                $"<text x=\"{canvasW / 2}\" y=\"28\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"18\" fill=\"#1a202c\">benddim 节点间 · 图边={graphEdgeCount} · 对={pairs.Count} · 放置✓{keptN}/×{dropN}</text>");
+                $"<text x=\"{canvasW / 2}\" y=\"28\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"18\" fill=\"#1a202c\">{EscapeSvgText(title)}</text>");
             sb.AppendLine(
-                "<text x=\"16\" y=\"52\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#1a202c\">灰=轮廓 · 橙线=锚点对 · 紫◇=预期放置(中点⊥折弯面法向，偏下往下) · 绿●=实际保留 · 红●=Add后丢弃</text>");
+                $"<text x=\"16\" y=\"52\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#1a202c\">{EscapeSvgText(legend)}</text>");
 
             foreach (var line in visibleLines)
             {
@@ -1779,10 +1809,16 @@ namespace tools
 
                 float mx = (a.X + b.X) * 0.5f;
                 float my = (a.Y + b.Y) * 0.5f - 8;
+                string measurementLabel = firstSecondary
+                    ? FormatFirstSecondaryVisualDistLabelFromInterNodeStub(p)
+                    : FormatInterNodeVisualMeasurement(p);
+                string faceLabel = firstSecondary
+                    ? $"一级：{FormatFirstSecondaryVisualFaceColumnLabel(p.FaceAAreaMm2, p.FaceANormalLabel)}"
+                    : $"{p.EdgeCtx} · {FormatFirstSecondaryVisualFaceColumnLabel(p.FaceAAreaMm2, p.FaceANormalLabel)}";
                 sb.AppendLine(
-                    $"<text x=\"{mx:F1}\" y=\"{my:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#c05621\">{EscapeSvgText(FormatInterNodeVisualMeasurement(p))}</text>");
+                    $"<text x=\"{mx:F1}\" y=\"{my:F1}\" text-anchor=\"middle\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"14\" fill=\"#c05621\">{EscapeSvgText(measurementLabel)}</text>");
                 sb.AppendLine(
-                    $"<text x=\"{a.X + 8:F1}\" y=\"{a.Y - 10:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"13\" fill=\"#1a202c\">{EscapeSvgText($"{p.EdgeCtx} · {FormatFirstSecondaryVisualFaceColumnLabel(p.FaceAAreaMm2, p.FaceANormalLabel)}")}</text>");
+                    $"<text x=\"{a.X + 8:F1}\" y=\"{a.Y - 10:F1}\" font-family=\"Microsoft YaHei UI, Segoe UI, sans-serif\" font-size=\"13\" fill=\"#1a202c\">{EscapeSvgText(faceLabel)}</text>");
 
                 if (!double.IsNaN(p.LeaderSheetX) && !double.IsNaN(p.LeaderSheetY))
                 {

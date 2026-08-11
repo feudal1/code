@@ -5,8 +5,9 @@ using SolidWorks.Interop.swconst;
 namespace tools
 {
     /// <summary>
-    /// newdrw / asmnewdrw 工程图右下角信息表，链接工程图文档自定义属性（$PRP，非 $PRPSHEET）。
-    /// 零件表：所属、材质、名称、数量；装配体表：所属、名称、数量。
+    /// newdrw / asmnewdrw 工程图右下角信息表。
+    /// 「材质」列链接到零件视图模型属性 $PRPSHEET（按 sheet 视图引用配置读取，多实体各 sheet 各取各的）；
+    /// 其余列（所属/名称/数量）链接工程图文档自定义属性 $PRP。
     /// 镜像备注以独立文本注释放在表上方，不写入表格。
     /// </summary>
     public static class drawing_part_info_table
@@ -46,17 +47,16 @@ namespace tools
         };
 
         /// <summary>
-        /// 在工程图 sheet 右下角插入/替换零件信息表（须在属性同步到工程图之后调用）。
+        /// 在工程图 sheet 右下角插入/替换零件信息表（须在材质写入零件配置级属性之后调用）。
         /// <paramref name="partNameOverride"/> 非空时「名称」列写固定文本（多实体各 sheet 用「零件名-实体名」）。
-        /// <paramref name="materialPropertyNameOverride"/> 非空时「材质」列链接到该属性名（多实体各 sheet 用「{实体名}材料」）。
+        /// <paramref name="materialPropertyNameOverride"/> 非空时「材质」列链接 $PRPSHEET 到该属性名（默认「材料」）。
         /// <paramref name="mirrorNote"/> 非空时在表上方插入独立大字文本注释（不进表）。
         /// </summary>
         public static void ApplyToDrawing(
             ModelDoc2 drawingDoc,
             string? partNameOverride = null,
             string? materialPropertyNameOverride = null,
-            string? mirrorNote = null,
-            string? materialValueOverride = null)
+            string? mirrorNote = null)
         {
             if (drawingDoc == null || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
             {
@@ -79,8 +79,8 @@ namespace tools
                 return;
             }
 
-            // 多实体 sheet 可写死「零件-实体」名；否则名称列 $PRP:"名称"（文档属性，非 $PRPSHEET）
-            PopulateInfoTable(table, PartRows, partNameOverride, materialPropertyNameOverride, materialValueOverride);
+            // 多实体 sheet 可写死「零件-实体」名；否则名称列 $PRP:"名称"（文档属性）
+            PopulateInfoTable(table, PartRows, partNameOverride, materialPropertyNameOverride);
             ApplyTableTextFormat(drawingDoc, table, PartTableCharHeightM);
 
             string mirrorLog = string.Empty;
@@ -94,10 +94,10 @@ namespace tools
             string nameNote = string.IsNullOrWhiteSpace(partNameOverride)
                 ? "名称=$PRP"
                 : $"名称={partNameOverride.Trim()}";
-            string matNote = string.IsNullOrWhiteSpace(materialPropertyNameOverride)
-                ? ""
-                : $"，材质链接=$PRP:\"{materialPropertyNameOverride.Trim()}\"";
-            Console.WriteLine($"[part_info_table] 已生成右下角零件信息表（所属/材质/名称/数量，{nameNote}{matNote}{mirrorLog}）。");
+            string matPropName = string.IsNullOrWhiteSpace(materialPropertyNameOverride)
+                ? PartCustomProperties.MaterialPropertyName
+                : materialPropertyNameOverride.Trim();
+            Console.WriteLine($"[part_info_table] 已生成右下角零件信息表（所属/材质/名称/数量，{nameNote}，材质链接=$PRPSHEET:\"{matPropName}\"{mirrorLog}）。");
         }
 
         /// <summary>
@@ -130,8 +130,7 @@ namespace tools
                 table,
                 AssemblyRows,
                 partNameOverride: null,
-                materialPropertyNameOverride: null,
-                materialValueOverride: null);
+                materialPropertyNameOverride: null);
             ApplyTableTextFormat(drawingDoc, table, AssemblyTableCharHeightM);
             drawingDoc.EditRebuild3();
             Console.WriteLine("[part_info_table] 已生成装配体信息表（所属/名称/数量，$PRP，字高 3mm）。");
@@ -162,8 +161,7 @@ namespace tools
             TableAnnotation table,
             (string Label, string PropertyName)[] rows,
             string? partNameOverride,
-            string? materialPropertyNameOverride,
-            string? materialValueOverride)
+            string? materialPropertyNameOverride)
         {
             for (int i = 0; i < rows.Length; i++)
             {
@@ -174,19 +172,18 @@ namespace tools
                 {
                     table.set_Text(i, 1, partNameOverride.Trim());
                 }
-                else if (string.Equals(propertyName, PartCustomProperties.MaterialPropertyName, StringComparison.Ordinal)
-                         && !string.IsNullOrWhiteSpace(materialValueOverride))
+                else if (string.Equals(propertyName, PartCustomProperties.MaterialPropertyName, StringComparison.Ordinal))
                 {
-                    table.set_Text(i, 1, materialValueOverride.Trim());
-                }
-                else if (string.Equals(propertyName, PartCustomProperties.MaterialPropertyName, StringComparison.Ordinal)
-                         && !string.IsNullOrWhiteSpace(materialPropertyNameOverride))
-                {
-                    table.set_Text(i, 1, $"$PRP:\"{materialPropertyNameOverride.Trim()}\"");
+                    // 材质列：链接到 sheet 视图引用模型的「材料」属性（$PRPSHEET），
+                    // 多实体各 sheet 按各自 FlatPattern 配置读取配置级「材料」属性
+                    string matPropName = string.IsNullOrWhiteSpace(materialPropertyNameOverride)
+                        ? propertyName
+                        : materialPropertyNameOverride.Trim();
+                    table.set_Text(i, 1, $"$PRPSHEET:\"{matPropName}\"");
                 }
                 else
                 {
-                    // 文档自定义属性链接（$PRP），不用图纸属性 $PRPSHEET
+                    // 其余列：文档自定义属性链接（$PRP）
                     table.set_Text(i, 1, $"$PRP:\"{propertyName}\"");
                 }
             }

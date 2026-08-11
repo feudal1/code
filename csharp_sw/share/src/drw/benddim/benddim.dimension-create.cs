@@ -1294,33 +1294,26 @@ namespace tools
                     if (!TryGetEdgeDrawingAnchorModel(swApp, view, ea, out var midEa) || midEa == null ||
                         !TryGetEdgeDrawingAnchorModel(swApp, view, eb, out var midEb) || midEb == null)
                         continue;
-                    double sepErr = 0;
-                    if (!interNodePair)
-                    {
-                        if (!AreModelPointsPlausibleForHiddenFallback(
-                                midEa, midEb, expectedDistM, out var sepM, swApp, view, faceA, faceB, bendAxis,
-                                false))
-                            continue;
-                        sepErr = Math.Abs(sepM - expectedDistM);
-                    }
 
-                    rankedPairs.Add((ea, eb, sepErr));
+                    double sepM = GetAnchorSeparationForFaceDistanceCheck(
+                        swApp, view, midEa, midEb, faceA, faceB, bendAxis, expectedDistM);
+                    if (double.IsNaN(sepM) || sepM <= 0)
+                        continue;
+
+                    if (!interNodePair &&
+                        !AreModelPointsPlausibleForHiddenFallback(
+                            midEa, midEb, expectedDistM, out _, swApp, view, faceA, faceB, bendAxis,
+                            false))
+                        continue;
+
+                    rankedPairs.Add((ea, eb, Math.Abs(sepM - expectedDistM)));
                 }
             }
 
-            if (interNodePair && rankedPairs.Count == 0)
+            if (rankedPairs.Count == 0)
             {
-                foreach (var ea in orderedA)
-                {
-                    if (!EdgeIsAdjacentToFace(ea, faceA))
-                        continue;
-                    foreach (var eb in orderedB)
-                    {
-                        if (!EdgeIsAdjacentToFace(eb, faceB))
-                            continue;
-                        rankedPairs.Add((ea, eb, 0));
-                    }
-                }
+                failReason = "无通过面距校验的棱中点配对";
+                return false;
             }
 
             rankedPairs.Sort((a, b) => a.sepErr.CompareTo(b.sepErr));

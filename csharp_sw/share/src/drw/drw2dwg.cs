@@ -133,17 +133,6 @@ namespace tools
 
                 exportedPaths.Add(dwgFileName);
                 exportedPrimaryPaths.Add(dwgFileName);
-                if (partDoc.GetType() == (int)swDocumentTypes_e.swDocPART
-                    && drawing_process_flow.HasWeldingProcessStep(swApp, partDoc, swModel)
-                    && TryCopyToWeldingProcessFolder(
-                        dwgFileName,
-                        fullpath,
-                        dwgOutputRootModelDirectoryOverride,
-                        sheetSuffix,
-                        out string weldingCopyPath))
-                {
-                    exportedPaths.Add(weldingCopyPath);
-                }
 
                 if (sheetName.Equals(originalSheetName, StringComparison.Ordinal))
                 {

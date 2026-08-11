@@ -71,6 +71,60 @@ namespace tools
             }
         }
 
+        /// <summary>
+        /// 写入配置级自定义属性（<see cref="AddCustomInfo3"/>），供 $PRPSHEET 按视图配置读取。
+        /// <paramref name="configurationName"/> 为空时回退到文档级 <see cref="TryWriteCustomInfoText"/>。
+        /// </summary>
+        public static bool TryWriteCustomInfoTextForConfiguration(
+            ModelDoc2 model,
+            string configurationName,
+            string propertyName,
+            string value,
+            out string? errorMessage)
+        {
+            errorMessage = null;
+            if (model == null)
+            {
+                errorMessage = "model 为 null";
+                return false;
+            }
+
+            string name = propertyName?.Trim() ?? string.Empty;
+            if (name.Length == 0)
+            {
+                errorMessage = "属性名不能为空";
+                return false;
+            }
+
+            string cfg = configurationName?.Trim() ?? string.Empty;
+            if (cfg.Length == 0)
+            {
+                return TryWriteCustomInfoText(model, name, value, out errorMessage);
+            }
+
+            try
+            {
+                model.DeleteCustomInfo2(cfg, name);
+                bool ok = model.AddCustomInfo3(
+                    cfg,
+                    name,
+                    (int)swCustomInfoType_e.swCustomInfoText,
+                    value ?? string.Empty);
+                if (!ok)
+                {
+                    errorMessage = $"写入配置级自定义属性「{name}」(配置={cfg}) 失败";
+                    return false;
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = ex.Message;
+                return false;
+            }
+        }
+
         public static bool TrySetQuantity(
             ModelDoc2 partDoc,
             int quantity,
