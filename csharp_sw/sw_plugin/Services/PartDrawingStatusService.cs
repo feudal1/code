@@ -40,7 +40,8 @@ namespace SolidWorksAddinStudy.Services
             ModelDoc2 assemblyModel,
             bool runKFactorBatchCheck = false,
             bool generateThumbnails = true,
-            bool skipConfigWrite = false)
+            bool skipConfigWrite = false,
+            bool reuseProgressSession = false)
         {
             var outcome = new PartDrawingRefreshOutcome();
             if (swApp == null)
@@ -71,7 +72,8 @@ namespace SolidWorksAddinStudy.Services
             {
                 CommandCancelManager.ThrowIfCancellationRequested();
                 PerfTimingLog.BeginSession("refresh_part_drawing_status", assemblyPath);
-                if (!RefreshPlanProgressStore.TryStart(assemblyPath, new List<string>()))
+                if (!reuseProgressSession
+                    && !RefreshPlanProgressStore.TryStart(assemblyPath, new List<string>()))
                 {
                     outcome.ErrorMessage = "已有刷新任务正在运行";
                     return outcome;
@@ -114,7 +116,10 @@ namespace SolidWorksAddinStudy.Services
                     outcome.ErrorMessage = "采集 BOM 失败（返回为空）";
                     refreshSessionSw.Stop();
                     PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: "BOM null");
-                    RefreshPlanProgressStore.Finish(false, outcome.ErrorMessage);
+                    if (!reuseProgressSession)
+                    {
+                        RefreshPlanProgressStore.Finish(false, outcome.ErrorMessage);
+                    }
                     return outcome;
                 }
 
@@ -435,7 +440,10 @@ namespace SolidWorksAddinStudy.Services
                     assemblyPath,
                     runtimeTimings,
                     refreshSessionSw.ElapsedMilliseconds);
-                RefreshPlanProgressStore.Finish(true, "刷新完成");
+                if (!reuseProgressSession)
+                {
+                    RefreshPlanProgressStore.Finish(true, "刷新完成");
+                }
                 PartDrawingAssemblySelection.EnsureAssemblyActiveAfterRefresh(swApp, assemblyModel);
                 return outcome;
             }
@@ -444,7 +452,10 @@ namespace SolidWorksAddinStudy.Services
                 outcome.ErrorMessage = "任务已中止";
                 refreshSessionSw.Stop();
                 PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: "cancelled");
-                RefreshPlanProgressStore.Finish(false, outcome.ErrorMessage);
+                if (!reuseProgressSession)
+                {
+                    RefreshPlanProgressStore.Finish(false, outcome.ErrorMessage);
+                }
                 PartDrawingAssemblySelection.EnsureAssemblyActiveAfterRefresh(swApp, assemblyModel);
                 return outcome;
             }
@@ -454,7 +465,10 @@ namespace SolidWorksAddinStudy.Services
                 outcome.ErrorMessage = $"采集或合并失败: {ex.Message}";
                 refreshSessionSw.Stop();
                 PerfTimingLog.EndSession("refresh_part_drawing_status", refreshSessionSw.ElapsedMilliseconds, note: ex.Message);
-                RefreshPlanProgressStore.Finish(false, outcome.ErrorMessage);
+                if (!reuseProgressSession)
+                {
+                    RefreshPlanProgressStore.Finish(false, outcome.ErrorMessage);
+                }
                 PartDrawingAssemblySelection.EnsureAssemblyActiveAfterRefresh(swApp, assemblyModel);
                 return outcome;
             }

@@ -79,6 +79,30 @@ namespace SolidWorksAddinStudy.Services
                 return outcome;
             }
 
+            // 导出前清空方管文件夹中的旧 STEP 文件，以免有旧图残留
+            if (!string.IsNullOrWhiteSpace(asmParentDir))
+            {
+                string squareTubeDir = Path.Combine(asmParentDir.Trim(), "方管");
+                try
+                {
+                    if (Directory.Exists(squareTubeDir))
+                    {
+                        foreach (string oldFile in Directory.EnumerateFiles(squareTubeDir, "*.STEP", SearchOption.TopDirectoryOnly))
+                        {
+                            try { File.Delete(oldFile); }
+                            catch (Exception delEx) { Debug.WriteLine($"清理旧 STEP 失败：{oldFile} — {delEx.Message}"); }
+                        }
+                        foreach (string oldFile in Directory.EnumerateFiles(squareTubeDir, "*.step", SearchOption.TopDirectoryOnly))
+                        {
+                            try { File.Delete(oldFile); }
+                            catch (Exception delEx) { Debug.WriteLine($"清理旧 step 失败：{oldFile} — {delEx.Message}"); }
+                        }
+                        Debug.WriteLine($"已清空方管文件夹旧 STEP：{squareTubeDir}");
+                    }
+                }
+                catch (Exception clearEx) { Debug.WriteLine($"清空方管文件夹失败：{clearEx.Message}"); }
+            }
+
             asm2bom.ApplyWholeMachineProxySetScaleToPartPathNamedQuantities(swApp, assemblyModel, pathToInfo);
 
             var importRows = new List<pipe_step_batch_import_bom_excel.Row>();

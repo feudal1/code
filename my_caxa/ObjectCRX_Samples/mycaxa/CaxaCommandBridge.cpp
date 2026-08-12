@@ -53,6 +53,52 @@ static volatile bool g_servingHttpRequest = false;
 static std::wstring g_commandOutput;
 static volatile bool g_commandEntered = false;
 
+static std::string WideToUtf8(const std::wstring& w);
+
+static std::wstring CaxaSharedRuntimeLogPath()
+{
+	DWORD length = GetEnvironmentVariable(_T("APPDATA"), NULL, 0);
+	if (length == 0)
+		return std::wstring();
+
+	std::vector<TCHAR> appData((size_t)length);
+	if (GetEnvironmentVariable(_T("APPDATA"), &appData[0], length) == 0)
+		return std::wstring();
+
+	std::wstring directory = &appData[0];
+	if (directory.empty())
+		return std::wstring();
+	directory += _T("\\SolidWorksAddinStudy");
+	CreateDirectory(directory.c_str(), NULL);
+	return directory + _T("\\plugin_runtime_log.txt");
+}
+
+static void AppendCaxaSharedRuntimeLog(const std::wstring& line)
+{
+	if (line.empty())
+		return;
+
+	const std::wstring path = CaxaSharedRuntimeLogPath();
+	const std::string utf8 = WideToUtf8(line + L"\r\n");
+	if (path.empty() || utf8.empty())
+		return;
+
+	HANDLE file = CreateFile(
+		path.c_str(),
+		FILE_APPEND_DATA,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		NULL,
+		OPEN_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL,
+		NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return;
+
+	DWORD written = 0;
+	WriteFile(file, utf8.data(), (DWORD)utf8.size(), &written, NULL);
+	CloseHandle(file);
+}
+
 void MyCaxaClearCommandOutput()
 {
 	g_commandOutput.clear();
@@ -77,6 +123,13 @@ void MyCaxaBridgeTrace(const TCHAR* fmt, ...)
 	OutputDebugString(buf);
 	OutputDebugString(_T("\n"));
 
+	SYSTEMTIME st = {};
+	GetLocalTime(&st);
+	TCHAR sharedBuf[2300] = {};
+	_stprintf_s(sharedBuf, _countof(sharedBuf), _T("[%04u-%02u-%02u %02u:%02u:%02u] [CAXA] %s"),
+		st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, buf);
+	AppendCaxaSharedRuntimeLog(sharedBuf);
+
 	TCHAR logPath[MAX_PATH] = {};
 	if (GetTempPath(MAX_PATH, logPath) == 0)
 		return;
@@ -84,8 +137,6 @@ void MyCaxaBridgeTrace(const TCHAR* fmt, ...)
 	FILE* fp = NULL;
 	if (_tfopen_s(&fp, logPath, _T("a")) != 0 || !fp)
 		return;
-	SYSTEMTIME st = {};
-	GetLocalTime(&st);
 	_ftprintf(fp, _T("[%04u-%02u-%02u %02u:%02u:%02u] %s\n"),
 		st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, buf);
 	fclose(fp);
@@ -413,6 +464,8 @@ static const TCHAR* BridgeApiCrxCommandName(const BridgeApiDef* api)
 		return _T("ClusterObb");
 	if (_stricmp(api->action, "auto_dim") == 0)
 		return _T("AutoDim");
+	if (_stricmp(api->action, "read_selected_geometry") == 0)
+		return _T("ReadSelectedGeometry");
 	return NULL;
 }
 
@@ -628,6 +681,10 @@ static std::string ExecuteBridgeApi(const BridgeApiDef* api, const std::string& 
 		return fail;
 	}
 	const std::string output = WideToUtf8(g_commandOutput);
+	MyCaxaBridgeTrace(
+		_T("bridge api %S completed outputChars=%u"),
+		logLabel ? logLabel : api->action,
+		(unsigned)output.size());
 	const bool selectionFailed =
 		output.find("未选择对象") != std::string::npos
 		|| output.find("无法根据 objectIds") != std::string::npos;

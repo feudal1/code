@@ -18,7 +18,14 @@ public partial class CadPluginCommands
 {
     private static readonly CADWLRecommendationSettings DefaultRecommendationSettings = new CADWLRecommendationSettings();
 
+    [CommandMethod("READ_SELECTED_GEOMETRY", CommandFlags.Modal | CommandFlags.UsePickSet)]
+    public void ReadSelectedGeometryCommand()
+    {
+        CadCommandBridge.CompleteReadSelectedGeometryCommand();
+    }
+
     [CommandMethod("HELLO")]
+
     public void HelloCommand()
     {
         Editor ed = Application.DocumentManager.MdiActiveDocument.Editor;

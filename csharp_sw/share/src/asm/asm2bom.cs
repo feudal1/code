@@ -2996,12 +2996,50 @@ namespace tools
             return false;
         }
 
+        private static bool IsMachiningAnnotatedAssembly(
+            Component2 component,
+            SldWorks? swApp,
+            string? asmFilePath)
+        {
+            if (component == null
+                || string.IsNullOrWhiteSpace(asmFilePath)
+                || !asmFilePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+            if (TryResolveUserBomCategoryAnnotation(doc, asmFilePath, out string category)
+                && IsMachiningPartCategory(category))
+            {
+                return true;
+            }
+
+            return swApp != null
+                && TryResolveBomCategoryFromPartPath(swApp, asmFilePath, out string pathCategory)
+                && IsMachiningPartCategory(pathCategory);
+        }
+
+        private static bool IsMachiningAnnotatedWeldmentAssembly(
+            Component2 component,
+            SldWorks? swApp,
+            string? asmFilePath)
+        {
+            return IsWeldmentAssemblyBomUnit(component, asmFilePath)
+                && IsMachiningAnnotatedAssembly(component, swApp, asmFilePath);
+        }
+
         /// <summary>
         /// 喷漆 BOM：名称带「焊接」且非不锈钢焊接件（同时含「不锈钢」+「焊接」）的装配体整件一行。
         /// </summary>
-        private static bool IsPaintBomWeldmentAssemblyUnit(Component2 component, string? asmFilePath)
+        private static bool IsPaintBomWeldmentAssemblyUnit(
+            Component2 component,
+            string? asmFilePath,
+            SldWorks? swApp = null)
         {
-            if (!IsWeldmentAssemblyBomUnit(component, asmFilePath))
+            if (!IsWeldmentAssemblyBomUnit(component, asmFilePath)
+                || IsMachiningAnnotatedAssembly(component, swApp, asmFilePath))
             {
                 return false;
             }
@@ -8639,6 +8677,11 @@ namespace tools
                 return;
             }
 
+            if (isAsm && IsMachiningAnnotatedWeldmentAssembly(component, null, partPath))
+            {
+                return;
+            }
+
             bool isPainted = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet);
             if (!isPainted && isPart)
             {
@@ -9350,10 +9393,16 @@ namespace tools
                         continue;
                     }
 
+                    if (IsMachiningAnnotatedWeldmentAssembly(component, swApp, partPath))
+                    {
+                        skipChildrenAtIndent = bomRow.IndentLevel;
+                        continue;
+                    }
+
                     // 已标注喷漆 / 名字兜底喷漆 / 名称带「焊接」（不含不锈钢焊接件）：整件一行并跳过子项。
                     bool isPaintedAsm = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet)
                         || IsDefaultPaintedAssemblyByNameRule(partPath)
-                        || IsPaintBomWeldmentAssemblyUnit(component, partPath);
+                        || IsPaintBomWeldmentAssemblyUnit(component, partPath, swApp);
                     if (!isPaintedAsm)
                     {
                         // 非喷漆中间装配体：不导出，但套数参与子件连乘。
@@ -16382,7 +16431,41 @@ namespace tools
                 return false;
             }
 
+            if (Math.Abs(nameMax - dimMax) > TubeNameDimMaxDiffToleranceMm
+                && ContainsNumberValueInText(nameSource, dimMax))
+            {
+                return false;
+            }
+
             return Math.Abs(nameMax - dimMax) > TubeNameDimMaxDiffToleranceMm;
+        }
+
+        private static bool ContainsNumberValueInText(string? text, double expectedValue)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return false;
+            }
+
+            MatchCollection matches = Regex.Matches(text, @"\d+(?:\.\d+)?");
+            foreach (Match match in matches)
+            {
+                if (match == null || !match.Success)
+                {
+                    continue;
+                }
+
+                if ((!double.TryParse(match.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                    && !double.TryParse(match.Value, NumberStyles.Float, CultureInfo.CurrentCulture, out value))
+                    || Math.Abs(value - expectedValue) > 1e-6)
+                {
+                    continue;
+                }
+
+                return true;
+            }
+
+            return false;
         }
 
         private static bool TryBuildNameDimMaxFixedDisplayName(

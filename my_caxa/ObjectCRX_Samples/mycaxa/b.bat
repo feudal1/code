@@ -6,6 +6,9 @@ set "PROJECT_DIR=%~dp0"
 set "MSBUILD="
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 
+if defined MSBUILD_EXE_PATH if exist "%MSBUILD_EXE_PATH%" set "MSBUILD=%MSBUILD_EXE_PATH%"
+if not defined MSBUILD if exist "F:\vsstudio\MSBuild\Current\Bin\MSBuild.exe" set "MSBUILD=F:\vsstudio\MSBuild\Current\Bin\MSBuild.exe"
+
 if exist "%VSWHERE%" (
     for /f "usebackq delims=" %%I in (`"%VSWHERE%" -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe`) do (
         if exist "%%I" set "MSBUILD=%%I"

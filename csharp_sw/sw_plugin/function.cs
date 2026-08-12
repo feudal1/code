@@ -3053,6 +3053,7 @@ using SolidWorksAddinStudy.Services;
 
     private sealed class AssemblyBomDrw2DwgResult
     {
+        public bool Completed;
         public int SuccessCount;
         public int MissingDrwCount;
         public int FailedCount;
@@ -3065,11 +3066,13 @@ using SolidWorksAddinStudy.Services;
     /// <param name="reportPlanProgress">为 true 时写入刷新计划进度 JSON（供前端耗时弹窗）。</param>
     /// <param name="refreshPartDrawingStatusAfter">为 false 时跳过结束后的全量刷新（避免覆盖进度弹窗数据）。</param>
     /// <param name="sheetMetalDrawingsOnly">为 true 时仅处理 BOM 类别为钣金件（含展开错误）的工程图。</param>
+    /// <param name="forceBomRefresh">为 true 时按「导出零件 BOM」同源逻辑重新生成当前装配体零件 BOM 缓存，避免沿用旧缓存导致钣金队列为 0。</param>
     private AssemblyBomDrw2DwgResult RunAssemblyBomAllDrwToDwgCore(
         ModelDoc2 swModel,
         bool reportPlanProgress = false,
         bool refreshPartDrawingStatusAfter = true,
-        bool sheetMetalDrawingsOnly = false)
+        bool sheetMetalDrawingsOnly = false,
+        bool forceBomRefresh = false)
     {
         var outcome = new AssemblyBomDrw2DwgResult();
         if (swApp == null)
@@ -3082,20 +3085,26 @@ using SolidWorksAddinStudy.Services;
         {
             RefreshPlanProgressStore.SetDynamicStageRunning(
                 "读取BOM工程图队列",
-                sheetMetalDrawingsOnly ? "从 BOM 筛选钣金件同名 SLDDRW" : "从 BOM 缓存筛选同名 SLDDRW");
+                sheetMetalDrawingsOnly
+                    ? "直接刷新模型并筛选钣金件同名 SLDDRW"
+                    : "从 BOM 缓存筛选同名 SLDDRW");
         }
 
-        if (!asm2bom.HasBomPartListForAssembly(swModel))
+        List<BomPartExportInfo> bomParts;
+        Dictionary<string, int> partPathQuantityMap;
+        if (sheetMetalDrawingsOnly)
         {
-            int bomResult = asm2bom.run(
+            PartDrawingRefreshOutcome refreshOutcome = PartDrawingStatusService.RefreshFromAssemblyModel(
                 swApp,
                 swModel,
-                "零件",
-                false,
-                shouldCancel: CommandCancelManager.ThrowIfCancellationRequested).GetAwaiter().GetResult();
-            if (bomResult != 0)
+                runKFactorBatchCheck: false,
+                generateThumbnails: false,
+                reuseProgressSession: true);
+            if (!refreshOutcome.Ok)
             {
-                outcome.Message = "无法生成当前装配体的零件 BOM 缓存，终止批量转 DWG";
+                outcome.Message = string.IsNullOrWhiteSpace(refreshOutcome.ErrorMessage)
+                    ? "刷新模型失败，终止批量转 DWG"
+                    : $"刷新模型失败，终止批量转 DWG：{refreshOutcome.ErrorMessage}";
                 swApp.SendMsgToUser(outcome.Message);
                 if (reportPlanProgress)
                 {
@@ -3104,37 +3113,98 @@ using SolidWorksAddinStudy.Services;
 
                 return outcome;
             }
-        }
 
-        List<BomPartExportInfo> bomParts = asm2bom.GetLastBomParts();
-        if (sheetMetalDrawingsOnly
-            && bomParts != null
-            && bomParts.Count > 0
-            && bomParts.TrueForAll(p => p == null || string.IsNullOrWhiteSpace(p.Category)))
-        {
-            Console.WriteLine("BOM 缓存缺少「类别」，正在重新 asm2bom 以筛选钣金工程图…");
-            int bomRefresh = asm2bom.run(
-                swApp,
-                swModel,
-                "零件",
-                false,
-                shouldCancel: CommandCancelManager.ThrowIfCancellationRequested).GetAwaiter().GetResult();
-            if (bomRefresh == 0)
+            bomParts = new List<BomPartExportInfo>();
+            partPathQuantityMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (PartStatusInfo refreshedPart in refreshOutcome.Parts ?? new List<PartStatusInfo>())
             {
-                bomParts = asm2bom.GetLastBomParts();
+                string partPath = NormalizePartPath(refreshedPart?.PartPath ?? string.Empty);
+                if (string.IsNullOrWhiteSpace(partPath))
+                {
+                    continue;
+                }
+
+                if (!int.TryParse((refreshedPart?.Quantity ?? string.Empty).Trim(), out int quantity)
+                    || quantity <= 0)
+                {
+                    quantity = 1;
+                }
+
+                var bomPart = new BomPartExportInfo
+                {
+                    PartName = refreshedPart?.PartName ?? Path.GetFileNameWithoutExtension(partPath),
+                    PartPath = partPath,
+                    Category = refreshedPart?.PartType ?? string.Empty,
+                    Quantity = quantity,
+                };
+                bomParts.Add(bomPart);
+
+                string quantityKey;
+                try
+                {
+                    quantityKey = Path.GetFullPath(partPath);
+                }
+                catch
+                {
+                    quantityKey = partPath;
+                }
+
+                if (partPathQuantityMap.TryGetValue(quantityKey, out int existingQuantity))
+                {
+                    partPathQuantityMap[quantityKey] = existingQuantity + quantity;
+                }
+                else
+                {
+                    partPathQuantityMap[quantityKey] = quantity;
+                }
             }
         }
-
-        if (bomParts == null || bomParts.Count == 0)
+        else
         {
-            outcome.Message = "BOM缓存为空，未找到可处理零件";
-            swApp.SendMsgToUser(outcome.Message);
-            if (reportPlanProgress)
+            if (forceBomRefresh || !asm2bom.HasBomPartListForAssembly(swModel))
             {
-                RefreshPlanProgressStore.SetStageError("读取BOM工程图队列", outcome.Message);
+                string refreshReason = forceBomRefresh
+                    ? "按导出零件 BOM 同源逻辑刷新当前装配体零件清单"
+                    : "当前装配体尚无可用 BOM 零件缓存";
+                Console.WriteLine($"{refreshReason}，正在执行 asm2bom…");
+                if (reportPlanProgress)
+                {
+                    RefreshPlanProgressStore.SetDynamicStageMessage("读取BOM工程图队列", refreshReason);
+                }
+
+                int bomResult = asm2bom.run(
+                    swApp,
+                    swModel,
+                    "零件",
+                    false,
+                    shouldCancel: CommandCancelManager.ThrowIfCancellationRequested).GetAwaiter().GetResult();
+                if (bomResult != 0)
+                {
+                    outcome.Message = "无法生成当前装配体的零件 BOM 缓存，终止批量转 DWG";
+                    swApp.SendMsgToUser(outcome.Message);
+                    if (reportPlanProgress)
+                    {
+                        RefreshPlanProgressStore.SetStageError("读取BOM工程图队列", outcome.Message);
+                    }
+
+                    return outcome;
+                }
             }
 
-            return outcome;
+            bomParts = asm2bom.GetLastBomParts();
+            if (bomParts == null || bomParts.Count == 0)
+            {
+                outcome.Message = "BOM缓存为空，未找到可处理零件";
+                swApp.SendMsgToUser(outcome.Message);
+                if (reportPlanProgress)
+                {
+                    RefreshPlanProgressStore.SetStageError("读取BOM工程图队列", outcome.Message);
+                }
+
+                return outcome;
+            }
+
+            partPathQuantityMap = asm2bom.BuildPartPathQuantityMap();
         }
 
         int successCount = 0;
@@ -3143,7 +3213,6 @@ using SolidWorksAddinStudy.Services;
         int skippedNonSheetMetal = 0;
         HashSet<string> processedDrwPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string assemblyPath = swModel.GetPathName()?.Trim() ?? string.Empty;
-        Dictionary<string, int> partPathQuantityMap = asm2bom.BuildPartPathQuantityMap();
 
         var queueParts = new List<RefreshPlanPart>();
         foreach (var bomPart in bomParts)
@@ -3367,11 +3436,21 @@ using SolidWorksAddinStudy.Services;
             : "";
         string resultMessage =
             $"批量完成（{scopeLabel}）：成功 {successCount}，缺少工程图 {missingDrwCount}，失败 {failedCount}{skipMsg}";
+        outcome.Completed = true;
         outcome.SuccessCount = successCount;
         outcome.MissingDrwCount = missingDrwCount;
         outcome.FailedCount = failedCount;
         outcome.Message = resultMessage;
-        swApp.SendMsgToUser(resultMessage);
+        bool allSheetMetalDrawingsExported =
+            sheetMetalDrawingsOnly
+            && queueParts.Count > 0
+            && successCount == queueParts.Count
+            && missingDrwCount == 0
+            && failedCount == 0;
+        if (!allSheetMetalDrawingsExported)
+        {
+            swApp.SendMsgToUser(resultMessage);
+        }
         Debug.WriteLine(resultMessage);
 
         if (refreshPartDrawingStatusAfter && successCount > 0)
@@ -3501,7 +3580,7 @@ using SolidWorksAddinStudy.Services;
                         sheetMetalDrawingsOnly: true);
                 }
 
-                RefreshPlanProgressStore.Finish(true, exportResult.Message);
+                RefreshPlanProgressStore.Finish(exportResult.Completed, exportResult.Message);
                 planStarted = false;
             }
             finally

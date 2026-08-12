@@ -11,6 +11,8 @@ using System.Text;
 using System.Threading;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.EditorInput;
+using Autodesk.AutoCAD.Geometry;
 using cad_tools;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -38,8 +40,18 @@ internal static class CadCommandBridge
         new() { Id = 1003, Name = "copyfile", LocalizedName = "COPYFILE", Tooltip = "保存当前图并复制文件到剪贴板" },
         new() { Id = 1004, Name = "open_dwg", LocalizedName = "open_dwg", Tooltip = "打开指定 DWG 图纸" },
         new() { Id = 1005, Name = "close_dwg", LocalizedName = "close_dwg", Tooltip = "关闭指定路径的 DWG（若已打开）；无 documentPath 则关闭活动文档" },
+        new() { Id = 1006, Name = "read_selected_geometry", LocalizedName = "read_selected_geometry", Tooltip = "读取当前选中的直线/圆弧和尺寸标注" },
     };
 
+    private sealed class GeometryReadRequest
+    {
+        public ManualResetEventSlim Done { get; } = new(false);
+        public JObject? Result { get; set; }
+        public bool Abandoned { get; set; }
+    }
+
+    private static readonly object GeometryReadLock = new();
+    private static GeometryReadRequest? _geometryReadRequest;
     private static CadCommandBridgeHttpServer? _server;
 
     internal static void Start()
@@ -118,6 +130,11 @@ internal static class CadCommandBridge
             };
         }
 
+        if (string.Equals(action, "read_selected_geometry", StringComparison.OrdinalIgnoreCase))
+        {
+            return ExecuteReadSelectedGeometryBridge();
+        }
+
         if (string.Equals(action, "open_dwg", StringComparison.OrdinalIgnoreCase))
         {
             string path = ResolveDocumentPath(request);
@@ -139,6 +156,10 @@ internal static class CadCommandBridge
             {
                 return Fail("commandName 不能为空");
             }
+            if (commandName.Equals("read_selected_geometry", StringComparison.OrdinalIgnoreCase))
+            {
+                return ExecuteReadSelectedGeometryBridge();
+            }
 
             string folderPath = (
                 request["folderPath"]?.ToString()
@@ -156,6 +177,281 @@ internal static class CadCommandBridge
         }
 
         return Fail($"未知 action: {action}");
+    }
+
+    private sealed class GeometryRecord
+    {
+        public string Type { get; init; } = "";
+        public double Length { get; init; }
+        public JObject Json { get; init; } = new();
+    }
+
+    private sealed class AnnotationRecord
+    {
+        public string Text { get; init; } = "";
+        public double Measurement { get; init; }
+    }
+
+    private static void SetGeometryReadResult(GeometryReadRequest request, JObject result)
+    {
+        lock (GeometryReadLock)
+        {
+            if (!ReferenceEquals(_geometryReadRequest, request) || request.Abandoned)
+            {
+                return;
+            }
+
+            request.Result = result;
+            request.Done.Set();
+        }
+    }
+
+    private static JObject ExecuteReadSelectedGeometryBridge()
+    {
+        Document? doc = Application.DocumentManager?.MdiActiveDocument;
+        if (doc == null)
+        {
+            return Fail("AutoCAD 没有活动图纸");
+        }
+
+        var request = new GeometryReadRequest();
+        lock (GeometryReadLock)
+        {
+            if (_geometryReadRequest != null)
+            {
+                return Fail("已有 CAD 几何读取请求正在执行");
+            }
+
+            _geometryReadRequest = request;
+        }
+
+        EventHandler? idleHandler = null;
+        idleHandler = (_, _) =>
+        {
+            if (idleHandler != null)
+            {
+                Application.Idle -= idleHandler;
+            }
+
+            try
+            {
+                Document? active = Application.DocumentManager?.MdiActiveDocument;
+                if (active == null)
+                {
+                    SetGeometryReadResult(request, Fail("AutoCAD 没有活动图纸"));
+                    return;
+                }
+
+                active.SendStringToExecute("READ_SELECTED_GEOMETRY\n", true, false, false);
+            }
+            catch (Exception ex)
+            {
+                SetGeometryReadResult(request, Fail($"无法发送 CAD 几何读取命令：{ex.Message}"));
+            }
+        };
+
+        Application.Idle += idleHandler;
+        try
+        {
+            if (!request.Done.Wait(TimeSpan.FromMinutes(3)))
+            {
+                if (idleHandler != null)
+                {
+                    Application.Idle -= idleHandler;
+                }
+
+                return Fail("CAD 几何读取超时；请确认 AutoCAD 没有弹窗或仍在等待选取");
+            }
+
+            return request.Result ?? Fail("CAD 几何读取无响应");
+        }
+        finally
+        {
+            lock (GeometryReadLock)
+            {
+                if (ReferenceEquals(_geometryReadRequest, request))
+                {
+                    request.Abandoned = true;
+                    _geometryReadRequest = null;
+                }
+            }
+
+            request.Done.Dispose();
+        }
+    }
+
+    internal static void CompleteReadSelectedGeometryCommand()
+    {
+        JObject result;
+        try
+        {
+            result = BuildReadSelectedGeometryResult();
+        }
+        catch (Exception ex)
+        {
+            result = Fail($"CAD 几何读取异常：{ex.Message}");
+        }
+
+        GeometryReadRequest? request;
+        lock (GeometryReadLock)
+        {
+            request = _geometryReadRequest;
+        }
+        if (request != null)
+        {
+            SetGeometryReadResult(request, result);
+        }
+
+        string message = result["message"]?.ToString() ?? "CAD 几何读取完成";
+        Application.DocumentManager?.MdiActiveDocument?.Editor.WriteMessage($"\n{message}\n");
+    }
+
+    private static JObject BuildReadSelectedGeometryResult()
+    {
+        Document? doc = Application.DocumentManager?.MdiActiveDocument;
+        Editor? editor = doc?.Editor;
+        if (doc == null || editor == null)
+        {
+            return Fail("AutoCAD 没有活动图纸");
+        }
+
+        PromptSelectionResult selection = editor.SelectImplied();
+        if (selection.Status != PromptStatus.OK || selection.Value == null)
+        {
+            selection = editor.GetSelection(new PromptSelectionOptions
+            {
+                MessageForAdding = "\n选择要读取的线条和对应标注: ",
+            });
+        }
+
+        if (selection.Status != PromptStatus.OK || selection.Value == null)
+        {
+            return Fail("未选择对象。");
+        }
+
+        var geometries = new List<GeometryRecord>();
+        var annotations = new List<AnnotationRecord>();
+        Database db = doc.Database;
+        using (Transaction tr = db.TransactionManager.StartTransaction())
+        {
+            foreach (ObjectId objectId in selection.Value.GetObjectIds())
+            {
+                if (!objectId.IsValid || objectId.IsErased)
+                {
+                    continue;
+                }
+
+                if (tr.GetObject(objectId, OpenMode.ForRead) is not Entity entity)
+                {
+                    continue;
+                }
+
+                string handle = objectId.Handle.ToString().ToUpperInvariant();
+                if (entity is Line line)
+                {
+                    Point3d start = line.StartPoint;
+                    Point3d end = line.EndPoint;
+                    double length = start.DistanceTo(end);
+                    geometries.Add(new GeometryRecord
+                    {
+                        Type = "line",
+                        Length = length,
+                        Json = new JObject
+                        {
+                            ["id"] = handle,
+                            ["type"] = "line",
+                            ["length"] = length,
+                            ["start"] = new JArray(start.X, start.Y, start.Z),
+                            ["end"] = new JArray(end.X, end.Y, end.Z),
+                        },
+                    });
+                }
+                else if (entity is Arc arc)
+                {
+                    double sweep = arc.EndAngle - arc.StartAngle;
+                    while (sweep < 0.0)
+                    {
+                        sweep += Math.PI * 2.0;
+                    }
+
+                    double length = Math.Abs(sweep) * arc.Radius;
+                    geometries.Add(new GeometryRecord
+                    {
+                        Type = "arc",
+                        Length = length,
+                        Json = new JObject
+                        {
+                            ["id"] = handle,
+                            ["type"] = "arc",
+                            ["length"] = length,
+                            ["radius"] = arc.Radius,
+                            ["center"] = new JArray(arc.Center.X, arc.Center.Y, arc.Center.Z),
+                            ["startAngle"] = arc.StartAngle,
+                            ["endAngle"] = arc.EndAngle,
+                        },
+                    });
+                }
+                else if (entity is Dimension dimension)
+                {
+                    double measurement = dimension.Measurement;
+                    string text = dimension.DimensionText?.Trim() ?? string.Empty;
+                    annotations.Add(new AnnotationRecord
+                    {
+                        Measurement = measurement,
+                        Text = string.IsNullOrEmpty(text)
+                            ? measurement.ToString("0.######", CultureInfo.InvariantCulture)
+                            : text,
+                    });
+                }
+            }
+
+            tr.Commit();
+        }
+
+        var used = new bool[annotations.Count];
+        var items = new JArray();
+        foreach (GeometryRecord geometry in geometries)
+        {
+            JObject item = (JObject)geometry.Json.DeepClone();
+            int matched = -1;
+            double bestDelta = double.MaxValue;
+            for (int i = 0; i < annotations.Count; i++)
+            {
+                if (used[i])
+                {
+                    continue;
+                }
+
+                double delta = Math.Abs(annotations[i].Measurement - geometry.Length);
+                if (delta < bestDelta)
+                {
+                    bestDelta = delta;
+                    matched = i;
+                }
+            }
+
+            if (matched >= 0 && (bestDelta <= 0.01 || annotations.Count == geometries.Count))
+            {
+                used[matched] = true;
+                item["annotation"] = annotations[matched].Text;
+            }
+
+            items.Add(item);
+        }
+
+        var payload = new JObject
+        {
+            ["items"] = items,
+            ["count"] = geometries.Count,
+            ["annotationCount"] = annotations.Count,
+        };
+        string output = "GEOMETRY_JSON:" + payload.ToString(Formatting.None);
+        return new JObject
+        {
+            ["success"] = true,
+            ["message"] = $"已读取 {geometries.Count} 个几何和 {annotations.Count} 个尺寸标注",
+            ["output"] = output,
+        };
     }
 
     private static string ResolveDocumentPath(JObject request)

@@ -390,8 +390,15 @@ public:
 			ACRX_CMD_MODAL | CRX_CMD_USEPICKSET,
 			&CmdAutoDimension);
 
+		crxedRegCmds->addCommand(
+			_T("MyCaxaApp"),
+			_T("GReadSelectedGeometry"),
+			_T("ReadSelectedGeometry"),
+			ACRX_CMD_MODAL | CRX_CMD_USEPICKSET,
+			&CmdReadSelectedGeometry);
+
 		crxutPrintf(
-			_T("\n[MyCaxa] 插件已加载。可用命令: CrossCenter, ClusterObb, EntityObb, BridgeStatus, DeleteDashed, AutoDim"));
+			_T("\n[MyCaxa] 插件已加载。可用命令: CrossCenter, ClusterObb, EntityObb, BridgeStatus, DeleteDashed, AutoDim, ReadSelectedGeometry"));
 		ScheduleCaxaCommandBridgeStart();
 
 		return retCode;

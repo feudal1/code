@@ -69,9 +69,17 @@ static std::string GeometryPoint(const CRxGePoint3d& p)
 void CmdReadSelectedGeometry()
 {
     MyCaxaMarkCommandEntered();
+    MyCaxaBridgeTrace(_T("CmdReadSelectedGeometry: enter thread=%u"), GetCurrentThreadId());
     crx_name ss = {};
-    if (MyCaxaAcquireUserSelection(_T("\n选择要读取的线条和对应标注: "), ss) != RTNORM)
+    const int selectionResult = MyCaxaAcquireUserSelection(_T("\n选择要读取的线条和对应标注: "), ss);
+    MyCaxaBridgeTrace(
+        _T("CmdReadSelectedGeometry: acquire rt=%d bridgeHandles=%d http=%d"),
+        selectionResult,
+        MyCaxaHasBridgeSelectionHandles() ? 1 : 0,
+        MyCaxaIsBridgeHttpInvocation() ? 1 : 0);
+    if (selectionResult != RTNORM)
     {
+        MyCaxaBridgeTrace(_T("CmdReadSelectedGeometry: selection failed rt=%d"), selectionResult);
         MyCaxaCmdMsg(_T("\n未选择对象。"));
         return;
     }
@@ -92,14 +100,29 @@ void CmdReadSelectedGeometry()
     std::vector<AnnotationRecord> annotations;
     long count = 0;
     crxedSSLength(ss, &count);
+    MyCaxaBridgeTrace(_T("CmdReadSelectedGeometry: selection count=%ld"), count);
     for (long i = 0; i < count; ++i)
     {
         crx_name ent = {};
-        if (crxedSSName(ss, i, ent) != RTNORM) continue;
+        if (crxedSSName(ss, i, ent) != RTNORM)
+        {
+            MyCaxaBridgeTrace(_T("CmdReadSelectedGeometry: crxedSSName failed index=%ld"), i);
+            continue;
+        }
         CRxDbObjectId objectId;
-        if (crxdbGetObjectId(objectId, ent) != CDraft::eOk) continue;
+        const CDraft::ErrorStatus objectIdStatus = crxdbGetObjectId(objectId, ent);
+        if (objectIdStatus != CDraft::eOk)
+        {
+            MyCaxaBridgeTrace(_T("CmdReadSelectedGeometry: crxdbGetObjectId failed index=%ld status=%d"), i, (int)objectIdStatus);
+            continue;
+        }
         CRxDbEntity* pEnt = nullptr;
-        if (crxdbOpenCRxDbEntity(pEnt, objectId, CRxDb::kForRead) != CDraft::eOk) continue;
+        const CDraft::ErrorStatus openStatus = crxdbOpenCRxDbEntity(pEnt, objectId, CRxDb::kForRead);
+        if (openStatus != CDraft::eOk || !pEnt)
+        {
+            MyCaxaBridgeTrace(_T("CmdReadSelectedGeometry: open entity failed index=%ld status=%d"), i, (int)openStatus);
+            continue;
+        }
 
         TCHAR handleBuf[64] = {};
         objectId.handle().getIntoAsciiBuffer(handleBuf);
@@ -150,6 +173,10 @@ void CmdReadSelectedGeometry()
             if (record.text.empty()) record.text = GeometryNumber(measurement);
             annotations.push_back(record);
         }
+        else
+        {
+            MyCaxaBridgeTrace(_T("CmdReadSelectedGeometry: unsupported entity index=%ld handle=%s"), i, handleBuf);
+        }
         pEnt->close();
     }
     crxedSSFree(ss);
@@ -183,6 +210,11 @@ void CmdReadSelectedGeometry()
     }
     json += "],\"count\":" + std::to_string(geometries.size())
         + ",\"annotationCount\":" + std::to_string(annotations.size()) + "}";
+    MyCaxaBridgeTrace(
+        _T("CmdReadSelectedGeometry: completed geometries=%u annotations=%u jsonChars=%u"),
+        (unsigned)geometries.size(),
+        (unsigned)annotations.size(),
+        (unsigned)json.size());
     const std::wstring wideJson = GeometryUtf8ToWide(json);
     MyCaxaCmdMsg(_T("\n%s"), wideJson.c_str());
 }
