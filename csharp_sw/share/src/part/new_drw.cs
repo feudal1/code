@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
@@ -133,7 +134,6 @@ namespace tools
         {
             LastCheckErrorForStatus = null;
             LastAbortReason = null;
-            string? incomingAssemblyPath = assemblyPath;
             // 强制忽略传入的装配体上下文，避免在零件出图时误用装配体路径
             if (!string.IsNullOrWhiteSpace(assemblyPath))
             {
@@ -152,17 +152,7 @@ namespace tools
 
             try
             {
-                // 批量路径双保险：未改且已有图时在 KCheck 前返回（正常应在 Asm2NewDrw 回调已 Skip）
-                string earlyPartPath = swModel.GetPathName()?.Trim() ?? "";
-                if (!string.IsNullOrWhiteSpace(asm2do.CurrentProgressStageKey)
-                    && !string.IsNullOrWhiteSpace(earlyPartPath)
-                    && PartDrawingDimensionRecorder.ShouldSkipUnmodifiedNewDrw(earlyPartPath, incomingAssemblyPath))
-                {
-                    MarkProgress("SkipUnmodified", 0, "early before KCheck");
-                    Console.WriteLine($"[newdrw] 批量跳过（未修改且已有工程图）: {Path.GetFileName(earlyPartPath)}");
-                    return;
-                }
-
+                // 每次 newdrw 都执行一次切割清单刷新；已有工程图也必须更新实体板厚属性。
                 var phaseSw = Stopwatch.StartNew();
                 // 出图前始终执行 K 检查并修正折弯 K（与 exportdwg 一致；无论工程图是否已存在）
                 checkk_factor.run(swApp, swModel, quiet: true);
@@ -207,6 +197,7 @@ namespace tools
                     return;
                 }
 
+                using IDisposable cutListRefreshScope = CutListProperties.BeginRefreshOnce(partdoc);
                 string partname = Path.GetFileNameWithoutExtension(fullpath);
                 if (string.IsNullOrWhiteSpace(partname))
                 {
@@ -234,14 +225,43 @@ namespace tools
                     Console.WriteLine($"[newdrw] 类别取自刷新模型 JSON：{statusPartType}");
                 }
 
+                IReadOnlyList<Body2> allSolidBodies = multi_body_drawing_views.EnumSolidBodies(partdoc);
+                IReadOnlyList<Body2> targetSolidBodies = multi_body_drawing_views.FilterBodies(
+                    allSolidBodies,
+                    bodyName,
+                    bodyNames,
+                    bodyKeyword);
+                bool explicitBodyFilter = !string.IsNullOrWhiteSpace(bodyName)
+                    || !string.IsNullOrWhiteSpace(bodyKeyword)
+                    || (bodyNames != null && bodyNames.Count > 0);
+                if (explicitBodyFilter && targetSolidBodies.Count == 0)
+                {
+                    string filterHint = !string.IsNullOrWhiteSpace(bodyName)
+                        ? bodyName!.Trim()
+                        : bodyKeyword?.Trim() ?? string.Join(",", bodyNames ?? Array.Empty<string>());
+                    Console.WriteLine($"[newdrw] 未找到匹配实体「{filterHint}」，终止出图。");
+                    try { swApp.SendMsgToUser($"未找到匹配实体「{filterHint}」，请检查实体名称。"); } catch { }
+                    return;
+                }
+
+                IReadOnlyDictionary<string, string> bodyMaterialDisplays = allSolidBodies.Count > 1 || explicitBodyFilter
+                    ? asm2bom.ResolvePerBodyMaterialDisplay(partdoc)
+                    : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
                 phaseSw.Restart();
                 EnsureSilentDrawingAutomation(swApp);
+                bool bodyMaterialOrThicknessChanged = false;
                 // 批量：板厚对不上不中止，继续出图，错误写入出图状态（蓝底）。
                 // 单件：弹窗让用户选「改为不锈钢」或「改为最近铁现货板厚」，应用后继续出图。
                 // 材料属性须在弹窗改板厚之后再写，否则右下角信息表会仍是旧的 SPPC 2。
                 if (IsBatchNewDrw)
                 {
-                    IReadOnlyList<string> plateAlerts = checkk_factor.CollectNewDrwPlateThicknessAlerts(partdoc);
+                    IReadOnlyList<string> plateAlerts = checkk_factor.CollectNewDrwPlateThicknessAlerts(
+                        partdoc,
+                        bodyName,
+                        bodyNames,
+                        bodyKeyword,
+                        bodyMaterialDisplays);
                     if (plateAlerts.Count > 0)
                     {
                         string alertText = string.Join("\n", plateAlerts);
@@ -256,7 +276,14 @@ namespace tools
                     }
                 }
                 else if (!checkk_factor.ConfirmNonStainlessIntegerPlateThicknessForNewDrw(
-                        swApp, partdoc, out string? plateThicknessBlockedReason))
+                        swApp,
+                        partdoc,
+                        bodyName,
+                        bodyNames,
+                        bodyKeyword,
+                        bodyMaterialDisplays,
+                        out bodyMaterialOrThicknessChanged,
+                        out string? plateThicknessBlockedReason))
                 {
                     MarkProgress("PlateThicknessConfirm", phaseSw.ElapsedMilliseconds, "abort");
                     LastAbortReason = string.IsNullOrWhiteSpace(plateThicknessBlockedReason)
@@ -267,6 +294,32 @@ namespace tools
                 else
                 {
                     MarkProgress("PlateThicknessConfirm", phaseSw.ElapsedMilliseconds);
+                }
+
+                if (bodyMaterialOrThicknessChanged)
+                {
+                    // ForceRebuild3 会让之前缓存的 Body2 RCW 失效；必须重新取 body，不能继续用改厚前的列表。
+                    allSolidBodies = multi_body_drawing_views.EnumSolidBodies(partdoc);
+                    targetSolidBodies = multi_body_drawing_views.FilterBodies(
+                        allSolidBodies,
+                        bodyName,
+                        bodyNames,
+                        bodyKeyword);
+                    if (explicitBodyFilter && targetSolidBodies.Count == 0)
+                    {
+                        string filterHint = !string.IsNullOrWhiteSpace(bodyName)
+                            ? bodyName!.Trim()
+                            : bodyKeyword?.Trim() ?? string.Join(",", bodyNames ?? Array.Empty<string>());
+                        LastAbortReason = $"板厚修改后未找到实体「{filterHint}」，已停止出图";
+                        Console.WriteLine($"[newdrw] {LastAbortReason}");
+                        try { swApp.SendMsgToUser(LastAbortReason); } catch { }
+                        return;
+                    }
+
+                    if (allSolidBodies.Count > 1 || explicitBodyFilter)
+                    {
+                        bodyMaterialDisplays = asm2bom.ResolvePerBodyMaterialDisplay(partdoc);
+                    }
                 }
 
                 // 与 BOM 一致：识别钣金厚度后写入零件「材料」自定义属性（SPPC/SUS + 厚度）
@@ -340,12 +393,28 @@ namespace tools
                          selected_view_arc_bend_clearance.InsertPullHoleDrawingNote(swApp, existingDrawing);
                      }
                      drawing_process_flow.ApplyToDrawing(swApp, partdoc, existingDrawing, assemblyPath, insertDrawingNotes: false);
+                     IReadOnlyList<Body2> existingSheetMetalBodies = multi_body_drawing_views.FilterSheetMetalBodies(
+                         targetSolidBodies);
+                     if (allSolidBodies.Count > 1 || explicitBodyFilter)
+                     {
+                         multi_body_sheet_metal_state.ClearBodyFlatPatternCaches();
+                     }
+
+                     Dictionary<string, string> existingBodyThicknessProperties =
+                         allSolidBodies.Count > 1 || explicitBodyFilter
+                             ? RefreshPerBodyDrawingProperties(partdoc, existingSheetMetalBodies, bodyMaterialDisplays)
+                             : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                     RefreshExistingDrawingInfoTables(
+                         existingDrawing,
+                         partdoc,
+                         existingBodyThicknessProperties,
+                         mirrorNote);
                      PartCustomProperties.SyncPartCustomPropertiesToDrawing(
                          partdoc,
                          existingDrawing,
                          assemblyPath,
                          asm2bom.ResolveNewDrwMaterialDisplay(partdoc));
-                     // 已有工程图：只同步属性并重建，不插右下角信息表（仅新建时加表）
+                     // 已有工程图：同步实体属性并重建右下角信息表，不重建视图。
                      try { existingDrawing.EditRebuild3(); } catch { /* ignore */ }
                      PartCustomProperties.TrySavePartSilent(existingDrawing, out string? drwPropSaveWarn);
                      PartCustomProperties.TrySavePartSilent(partdoc, out string? partSaveWarn);
@@ -403,44 +472,28 @@ namespace tools
                 drawingDoc.GenerateViewPaletteViews(fullpath);
                 MarkProgress("NewDocument", phaseSw.ElapsedMilliseconds);
 
-               var allSolidBodies = multi_body_drawing_views.EnumSolidBodies(partdoc);
-               IReadOnlyList<Body2> targetSolidBodies = multi_body_drawing_views.FilterBodies(
-                   allSolidBodies, bodyName, bodyNames, bodyKeyword);
-               bool explicitBodyFilter = !string.IsNullOrWhiteSpace(bodyName)
-                   || !string.IsNullOrWhiteSpace(bodyKeyword)
-                   || (bodyNames != null && bodyNames.Count > 0);
                bool useMultiBodyLayout = false;
                int skippedNonSheetMetalBodyCount = 0;
                var multiBodySheetResults = new List<multi_body_drawing_views.MultiBodySheetResult>();
-
-               if (explicitBodyFilter && targetSolidBodies.Count == 0)
-               {
-                   string filterHint = !string.IsNullOrWhiteSpace(bodyName)
-                       ? bodyName!.Trim()
-                       : bodyKeyword?.Trim() ?? string.Join(",", bodyNames ?? Array.Empty<string>());
-                   Console.WriteLine($"[newdrw] 未找到匹配实体「{filterHint}」，终止出图。");
-                   try { swApp.SendMsgToUser($"未找到匹配实体「{filterHint}」，请检查实体名称。"); } catch { }
-                   return;
-               }
 
                if (explicitBodyFilter || allSolidBodies.Count > 1)
                {
                    // 多实体只出钣金实体；非钣金实体跳过，出图完成后提示数量
                    IReadOnlyList<Body2> sheetMetalBodies =
-                       multi_body_drawing_views.FilterSheetMetalBodies(targetSolidBodies);
+                       FilterNewDrwSheetMetalBodies(targetSolidBodies);
                    skippedNonSheetMetalBodyCount = targetSolidBodies.Count - sheetMetalBodies.Count;
                    if (skippedNonSheetMetalBodyCount > 0)
                    {
                        Console.WriteLine(
-                           $"[newdrw] 跳过 {skippedNonSheetMetalBodyCount} 个非钣金实体，仅对 {sheetMetalBodies.Count} 个钣金实体出图。");
+                           $"[newdrw] 跳过 {skippedNonSheetMetalBodyCount} 个不符合钣金出图条件的实体，仅对 {sheetMetalBodies.Count} 个实体出图。");
                    }
 
                    targetSolidBodies = sheetMetalBodies;
                    if (targetSolidBodies.Count == 0)
                    {
                        string noSmMsg = explicitBodyFilter
-                           ? "匹配实体均非钣金，无法生成钣金工程图。"
-                           : "多实体零件中无钣金实体，无法生成钣金工程图。";
+                           ? $"匹配实体均非钣金或板厚超过 {asm2bom.MachiningDefaultMinPlateThicknessMm:F1}mm，无法生成钣金工程图。"
+                           : $"多实体零件中无符合钣金出图条件的实体（非钣金或板厚超过 {asm2bom.MachiningDefaultMinPlateThicknessMm:F1}mm）。";
                        Console.WriteLine($"[newdrw] {noSmMsg}");
                        try { swApp.SendMsgToUser(noSmMsg); } catch { }
                        return;
@@ -715,36 +768,22 @@ namespace tools
                       partBaseName = partname;
                   }
 
-                  // 多实体：按各实体自身厚度生成材质展示，写入零件各 FlatPattern 配置级「材料」属性，
-                  // 信息表「材质」列链接 $PRPSHEET:"材料"，各 sheet 按视图引用配置各取各的
-                  var perBodyMaterial = asm2bom.ResolvePerBodyMaterialDisplay(partdoc);
-
-                  foreach (var sheetResult in multiBodySheetResults)
-                  {
-                      string bodyLabel = sheetResult.BodyLabel ?? string.Empty;
-                      if (!string.IsNullOrWhiteSpace(bodyLabel)
-                          && perBodyMaterial.TryGetValue(bodyLabel, out string? resolvedSheetMaterial)
-                          && !string.IsNullOrWhiteSpace(resolvedSheetMaterial))
-                      {
-                          string? flatPatternCfg = multi_body_sheet_metal_state.GetFlatPatternConfigurationForBody(bodyLabel);
-                          PartCustomProperties.TryWriteCustomInfoTextForConfiguration(
-                              partdoc,
-                              flatPatternCfg,
-                              PartCustomProperties.MaterialPropertyName,
-                              resolvedSheetMaterial,
-                              out _);
-                      }
-                  }
+                  // 多实体：每个实体都刷新一次独立的材料/板厚属性；信息表按实体属性名链接。
+                  Dictionary<string, string> perBodyThicknessProperties =
+                      RefreshPerBodyDrawingProperties(partdoc, targetSolidBodies, bodyMaterialDisplays);
 
                   foreach (var sheetResult in multiBodySheetResults)
                   {
                       drawingDoc.ActivateSheet(sheetResult.SheetName);
                       drawing_process_flow.ApplyToDrawing(swApp, partdoc, swModel, assemblyPath, insertDrawingNotes: true);
                       string sheetPartName = $"{partBaseName}-{sheetResult.BodyLabel}";
+                      perBodyThicknessProperties.TryGetValue(
+                          sheetResult.BodyLabel ?? string.Empty,
+                          out string? sheetThicknessProperty);
                       drawing_part_info_table.ApplyToDrawing(
                           swModel,
                           sheetPartName,
-                          materialPropertyNameOverride: null,
+                          materialPropertyNameOverride: sheetThicknessProperty,
                           mirrorNote: mirrorNote);
                       if (sheetResult.FlatPattern != null)
                       {
@@ -834,6 +873,176 @@ namespace tools
                     swApp.UserControl = prevUserControl;
                 }
             }
+        }
+
+        /// <summary>
+        /// 刷新多实体出图使用的实体专属属性。属性写在零件文档级，名称按实体区分，
+        /// 这样已有/新建工程图的每个 sheet 都能通过明确的 $PRPSHEET 属性读取自己的板厚。
+        /// </summary>
+        static Dictionary<string, string> RefreshPerBodyDrawingProperties(
+            ModelDoc2 partdoc,
+            IReadOnlyList<Body2> bodies,
+            IReadOnlyDictionary<string, string>? materialByBody = null)
+        {
+            var propertyNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (partdoc == null || bodies == null || bodies.Count == 0)
+            {
+                return propertyNames;
+            }
+
+            IReadOnlyDictionary<string, string> resolvedMaterialByBody = materialByBody
+                ?? asm2bom.ResolvePerBodyMaterialDisplay(partdoc);
+            string fallbackMaterial = string.Empty;
+            for (int bodyIndex = 0; bodyIndex < bodies.Count; bodyIndex++)
+            {
+                Body2 body = bodies[bodyIndex];
+                string bodyLabel = multi_body_drawing_views.GetBodyLabel(body, bodyIndex);
+
+                string material = resolvedMaterialByBody.TryGetValue(bodyLabel, out string? resolved)
+                    ? resolved?.Trim() ?? string.Empty
+                    : string.Empty;
+                double thicknessMm = multi_body_drawing_views.TryGetSheetMetalThicknessMm(
+                    body,
+                    out double liveThickness)
+                    ? liveThickness
+                    : 0;
+                if (material.Length == 0 && fallbackMaterial.Length == 0)
+                {
+                    fallbackMaterial = asm2bom.ResolveNewDrwMaterialDisplay(partdoc);
+                    material = fallbackMaterial;
+                }
+                else if (material.Length == 0)
+                {
+                    material = fallbackMaterial;
+                }
+
+                if (material.Length == 0 && thicknessMm > 0.1)
+                {
+                    material = $"铁 {thicknessMm.ToString("F2", CultureInfo.InvariantCulture)}";
+                }
+                else if (material.Length > 0 && thicknessMm > 0.1)
+                {
+                    // ResolvePerBodyMaterialDisplay 可能在弹窗改厚前生成；这里以当前实体特征厚度覆盖旧数字。
+                    string kind = asm2bom.IsStainlessMaterial(material) ? "不锈钢" : "铁";
+                    material = $"{kind} {thicknessMm.ToString("F2", CultureInfo.InvariantCulture)}";
+                }
+
+                string materialPropertyName = PartCustomProperties.GetBodyMaterialPropertyName(bodyLabel);
+                string thicknessPropertyName = PartCustomProperties.GetBodyThicknessPropertyName(bodyLabel);
+                if (material.Length > 0)
+                {
+                    PartCustomProperties.TryWriteCustomInfoText(
+                        partdoc,
+                        materialPropertyName,
+                        material,
+                        out string? materialError);
+                    if (!string.IsNullOrWhiteSpace(materialError))
+                    {
+                        Console.WriteLine($"[newdrw] 实体「{bodyLabel}」材质属性写入失败：{materialError}");
+                    }
+                }
+
+                // 右下角「材质」行直接链接实体专属板厚属性；值保留材质前缀+实时板厚，便于人工查看。
+                string thicknessValue = material.Length > 0
+                    ? material
+                    : thicknessMm.ToString("F2", CultureInfo.InvariantCulture);
+                PartCustomProperties.TryWriteCustomInfoText(
+                    partdoc,
+                    thicknessPropertyName,
+                    thicknessValue,
+                    out string? thicknessError);
+                if (!string.IsNullOrWhiteSpace(thicknessError))
+                {
+                    Console.WriteLine($"[newdrw] 实体「{bodyLabel}」板厚属性写入失败：{thicknessError}");
+                }
+
+                // 保留旧的配置级「材料」属性，兼容未重建的旧表；新表使用实体专属属性。
+                string? flatPatternConfig = multi_body_sheet_metal_state.GetFlatPatternConfigurationForBody(bodyLabel);
+                if (!string.IsNullOrWhiteSpace(flatPatternConfig) && material.Length > 0)
+                {
+                    PartCustomProperties.TryWriteCustomInfoTextForConfiguration(
+                        partdoc,
+                        flatPatternConfig,
+                        PartCustomProperties.MaterialPropertyName,
+                        material,
+                        out _);
+                }
+
+                propertyNames[bodyLabel] = thicknessPropertyName;
+            }
+
+            return propertyNames;
+        }
+
+        static void RefreshExistingDrawingInfoTables(
+            ModelDoc2 drawingDoc,
+            ModelDoc2 partdoc,
+            IReadOnlyDictionary<string, string> bodyThicknessProperties,
+            string? mirrorNote)
+        {
+            if (drawingDoc is not DrawingDoc drawing
+                || bodyThicknessProperties == null
+                || bodyThicknessProperties.Count == 0)
+            {
+                return;
+            }
+
+            multi_body_drawing_views.ForEachDrawingSheet(drawing, sheetName =>
+            {
+                string? bodyName = multi_body_drawing_views.TryGetBodyNameForSheet(
+                    drawing,
+                    sheetName,
+                    partdoc);
+                if (string.IsNullOrWhiteSpace(bodyName)
+                    || !bodyThicknessProperties.TryGetValue(bodyName, out string? propertyName))
+                {
+                    return;
+                }
+
+                drawing.ActivateSheet(sheetName);
+                string basePartName = PartCustomProperties.ReadPartNameCustomProperty(partdoc);
+                if (basePartName.Length == 0)
+                {
+                    basePartName = partdoc.GetTitle()?.Trim() ?? "零件";
+                }
+
+                string partName = $"{basePartName}-{bodyName}";
+                drawing_part_info_table.ApplyToDrawing(
+                    drawingDoc,
+                    partName,
+                    materialPropertyNameOverride: propertyName,
+                    mirrorNote: mirrorNote);
+            });
+        }
+
+        static IReadOnlyList<Body2> FilterNewDrwSheetMetalBodies(IReadOnlyList<Body2> bodies)
+        {
+            if (bodies == null || bodies.Count == 0)
+            {
+                return Array.Empty<Body2>();
+            }
+
+            var result = new List<Body2>();
+            for (int i = 0; i < bodies.Count; i++)
+            {
+                Body2 body = bodies[i];
+                if (!multi_body_drawing_views.IsSheetMetalBody(body))
+                {
+                    continue;
+                }
+
+                if (multi_body_drawing_views.TryGetSheetMetalThicknessMm(body, out double thicknessMm)
+                    && asm2bom.IsMachiningByDefaultPlateThickness(thicknessMm))
+                {
+                    Console.WriteLine(
+                        $"[newdrw] 跳过实体「{multi_body_drawing_views.GetBodyLabel(body, i)}」：实时板厚 {thicknessMm:F2}mm > {asm2bom.MachiningDefaultMinPlateThicknessMm:F1}mm，按机加件处理，不生成钣金展开图。");
+                    continue;
+                }
+
+                result.Add(body);
+            }
+
+            return result;
         }
 
         /// <summary>仅新建工程图流程：打标基准面与 FixedFace2 不一致时 FlipView 平板型式视图。</summary>

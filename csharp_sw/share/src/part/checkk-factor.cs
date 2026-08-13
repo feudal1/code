@@ -97,6 +97,12 @@ public class checkk_factor
 
         double normalized = Math.Round(thicknessMm, 2);
         double nearestInteger = Math.Round(normalized, 0);
+        if (nearestInteger > 5)
+        {
+            // 5.0→4.75 是当前铁料规则的上限；不能把 10mm 按“整数-0.25”伪造为 9.75mm 现货。
+            return false;
+        }
+
         if (Type4BendTable.TryGetSpccIntegerMappedTableThickness(normalized, out suggestedThicknessMm))
         {
             return suggestedThicknessMm > 0;
@@ -129,6 +135,11 @@ public class checkk_factor
         }
 
         double normalized = Math.Round(thicknessMm, 2);
+        if (normalized > 5.5)
+        {
+            return false;
+        }
+
         if (Math.Abs(normalized - 1.0) <= Type4BendTable.ThicknessOnTableTolMm)
         {
             suggestedThicknessMm = 1.2;
@@ -183,7 +194,8 @@ public class checkk_factor
         ModelDoc2? swModel,
         double thicknessMm,
         out string alertMessage,
-        out double suggestedIronThicknessMm)
+        out double suggestedIronThicknessMm,
+        string? bodyMaterialText = null)
     {
         alertMessage = "";
         suggestedIronThicknessMm = 0;
@@ -194,8 +206,12 @@ public class checkk_factor
 
         // 设计树材料未设时 Kind=Unknown；new_drw 之后仍会写 SPPC+板厚。
         // 1.0/1.5 非整数，不能依赖 IsSpccColdRolledMaterial（只认设计树），否则会漏弹。
-        if (Type4BendTable.GetMaterialKcheckInfo(swModel).Kind == Type4BendTable.MaterialKcheckKind.Stainless
-            || asm2bom.IsStainlessMaterial(PartCustomProperties.ReadMaterialCustomProperty(swModel)))
+        bool hasBodyMaterial = !string.IsNullOrWhiteSpace(bodyMaterialText);
+        bool isStainless = hasBodyMaterial
+            ? asm2bom.IsStainlessMaterial(bodyMaterialText!)
+            : Type4BendTable.GetMaterialKcheckInfo(swModel).Kind == Type4BendTable.MaterialKcheckKind.Stainless
+                || asm2bom.IsStainlessMaterial(PartCustomProperties.ReadMaterialCustomProperty(swModel));
+        if (isStainless)
         {
             return false;
         }
@@ -209,6 +225,11 @@ public class checkk_factor
                 $"没有这个板厚：当前 {normalized:F2}mm 无对应 SPCC/SPPC 现货规格"
                 + (suggestedIronThicknessMm > 0 ? $"（建议铁 {suggestedIronThicknessMm:F2}mm）" : "。");
             return true;
+        }
+
+        if (normalized > 5.5)
+        {
+            return false;
         }
 
         if (Math.Abs(normalized - 1.0) <= Type4BendTable.ThicknessOnTableTolMm)
@@ -232,21 +253,36 @@ public class checkk_factor
 
     private readonly struct NewDrwPlateThicknessIssue
     {
-        public NewDrwPlateThicknessIssue(string alertMessage, double currentThicknessMm, double suggestedIronThicknessMm, Feature? sheetMetalFeature)
+        public NewDrwPlateThicknessIssue(
+            string alertMessage,
+            double currentThicknessMm,
+            double suggestedIronThicknessMm,
+            string bodyLabel,
+            Body2? body,
+            Feature? sheetMetalFeature)
         {
             AlertMessage = alertMessage;
             CurrentThicknessMm = currentThicknessMm;
             SuggestedIronThicknessMm = suggestedIronThicknessMm;
+            BodyLabel = bodyLabel ?? string.Empty;
+            Body = body;
             SheetMetalFeature = sheetMetalFeature;
         }
 
         public string AlertMessage { get; }
         public double CurrentThicknessMm { get; }
         public double SuggestedIronThicknessMm { get; }
+        public string BodyLabel { get; }
+        public Body2? Body { get; }
         public Feature? SheetMetalFeature { get; }
     }
 
-    private static List<NewDrwPlateThicknessIssue> CollectNewDrwPlateThicknessIssues(ModelDoc2? swModel)
+    private static List<NewDrwPlateThicknessIssue> CollectNewDrwPlateThicknessIssues(
+        ModelDoc2? swModel,
+        string? bodyName = null,
+        IReadOnlyList<string>? bodyNames = null,
+        string? bodyKeyword = null,
+        IReadOnlyDictionary<string, string>? bodyMaterialDisplays = null)
     {
         var issues = new List<NewDrwPlateThicknessIssue>();
         if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
@@ -255,13 +291,47 @@ public class checkk_factor
         }
 
         var seenAlerts = new HashSet<string>(StringComparer.Ordinal);
+        var requestedBodyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(bodyName))
+        {
+            requestedBodyNames.Add(bodyName.Trim());
+        }
+
+        if (bodyNames != null)
+        {
+            foreach (string name in bodyNames)
+            {
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    requestedBodyNames.Add(name.Trim());
+                }
+            }
+        }
+
+        string keyword = bodyKeyword?.Trim() ?? string.Empty;
+        bool hasBodyFilter = requestedBodyNames.Count > 0 || keyword.Length > 0;
         var partdoc = (PartDoc)swModel;
         object[]? bodyObjects = (object[]?)partdoc.GetBodies2((int)swBodyType_e.swSolidBody, false);
+        IReadOnlyDictionary<string, string> resolvedBodyMaterialDisplays = bodyMaterialDisplays
+            ?? (bodyObjects != null && (bodyObjects.Length > 1 || hasBodyFilter)
+                ? asm2bom.ResolvePerBodyMaterialDisplay(swModel)
+                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
         if (bodyObjects != null)
         {
-            foreach (object bodyObject in bodyObjects)
+            for (int bodyIndex = 0; bodyIndex < bodyObjects.Length; bodyIndex++)
             {
+                object bodyObject = bodyObjects[bodyIndex];
                 if (bodyObject is not Body2 body)
+                {
+                    continue;
+                }
+
+                string currentBodyName = body.Name?.Trim() ?? string.Empty;
+                if (hasBodyFilter
+                    && ((requestedBodyNames.Count > 0 && !requestedBodyNames.Contains(currentBodyName))
+                        || (requestedBodyNames.Count == 0
+                            && (keyword.Length == 0
+                                || currentBodyName.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0))))
                 {
                     continue;
                 }
@@ -271,17 +341,19 @@ public class checkk_factor
                     continue;
                 }
 
+                resolvedBodyMaterialDisplays.TryGetValue(currentBodyName, out string? bodyMaterialText);
                 if (!TryGetNonStainlessIntegerPlateThicknessIssue(
                         swModel,
                         thicknessMm,
                         out string alertMessage,
-                        out double suggestedIronThicknessMm))
+                        out double suggestedIronThicknessMm,
+                        bodyMaterialText))
                 {
                     continue;
                 }
 
-                string bodyName = body.Name ?? string.Empty;
-                string keyed = string.IsNullOrEmpty(bodyName) ? alertMessage : $"{bodyName}：{alertMessage}";
+                string currentBodyLabel = multi_body_drawing_views.GetBodyLabel(body, bodyIndex);
+                string keyed = string.IsNullOrEmpty(currentBodyLabel) ? alertMessage : $"{currentBodyLabel}：{alertMessage}";
                 if (!seenAlerts.Add(keyed))
                 {
                     continue;
@@ -291,11 +363,15 @@ public class checkk_factor
                     keyed,
                     Math.Round(thicknessMm, 2),
                     suggestedIronThicknessMm,
+                    string.IsNullOrWhiteSpace(currentBodyLabel)
+                        ? $"实体{bodyIndex + 1}"
+                        : currentBodyLabel,
+                    body,
                     sheetMetalFeature));
             }
         }
 
-        if (issues.Count == 0)
+        if (issues.Count == 0 && !hasBodyFilter)
         {
             double thicknessMm = get_thickness.run(swModel);
             if (TryGetNonStainlessIntegerPlateThicknessIssue(
@@ -309,7 +385,9 @@ public class checkk_factor
                     alertMessage,
                     Math.Round(thicknessMm, 2),
                     suggestedIronThicknessMm,
-                    smFeat));
+                    bodyLabel: "实体1",
+                    body: null,
+                    sheetMetalFeature: smFeat));
             }
         }
 
@@ -335,9 +413,19 @@ public class checkk_factor
     }
 
     /// <summary>收集 new_drw 出图前的板厚/材质现货规格告警（无问题则返回空）。</summary>
-    public static IReadOnlyList<string> CollectNewDrwPlateThicknessAlerts(ModelDoc2? swModel)
+    public static IReadOnlyList<string> CollectNewDrwPlateThicknessAlerts(
+        ModelDoc2? swModel,
+        string? bodyName = null,
+        IReadOnlyList<string>? bodyNames = null,
+        string? bodyKeyword = null,
+        IReadOnlyDictionary<string, string>? bodyMaterialDisplays = null)
     {
-        List<NewDrwPlateThicknessIssue> issues = CollectNewDrwPlateThicknessIssues(swModel);
+        List<NewDrwPlateThicknessIssue> issues = CollectNewDrwPlateThicknessIssues(
+            swModel,
+            bodyName,
+            bodyNames,
+            bodyKeyword,
+            bodyMaterialDisplays);
         if (issues.Count == 0)
         {
             return Array.Empty<string>();
@@ -355,14 +443,40 @@ public class checkk_factor
         SldWorks swApp,
         ModelDoc2 swModel,
         out string? blockedReason)
+        => ConfirmNonStainlessIntegerPlateThicknessForNewDrw(
+            swApp,
+            swModel,
+            null,
+            null,
+            null,
+            null,
+            out _,
+            out blockedReason);
+
+    /// <summary>只检查指定实体；多实体 newdrw 不得因为另一实体的板厚告警修改当前实体。</summary>
+    public static bool ConfirmNonStainlessIntegerPlateThicknessForNewDrw(
+        SldWorks swApp,
+        ModelDoc2 swModel,
+        string? bodyName,
+        IReadOnlyList<string>? bodyNames,
+        string? bodyKeyword,
+        IReadOnlyDictionary<string, string>? bodyMaterialDisplays,
+        out bool modelChanged,
+        out string? blockedReason)
     {
         blockedReason = null;
+        modelChanged = false;
         if (swApp == null || swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocPART)
         {
             return true;
         }
 
-        List<NewDrwPlateThicknessIssue> issues = CollectNewDrwPlateThicknessIssues(swModel);
+        List<NewDrwPlateThicknessIssue> issues = CollectNewDrwPlateThicknessIssues(
+            swModel,
+            bodyName,
+            bodyNames,
+            bodyKeyword,
+            bodyMaterialDisplays);
         if (issues.Count == 0)
         {
             return true;
@@ -411,6 +525,7 @@ public class checkk_factor
             }
 
             Console.WriteLine("new_drw：已将材质改为不锈钢，继续出图。");
+            modelChanged = true;
             return true;
         }
 
@@ -429,6 +544,7 @@ public class checkk_factor
         }
 
         Console.WriteLine("new_drw：已将板厚改为铁现货规格，继续出图。");
+        modelChanged = true;
         return true;
     }
 
@@ -477,10 +593,11 @@ public class checkk_factor
     {
         errorMessage = null;
         int updated = 0;
+        int baseFlangeUpdated = 0;
         var appliedFeatureKeys = new HashSet<string>(StringComparer.Ordinal);
+        var targets = new List<(string BodyLabel, Body2? Body, Feature Feat, double CurrentMm, double TargetMm)>();
 
-        // 问题条目 → 目标板厚；再扫一遍零件内全部钣金特征，避免只改到 body 关联特征而树中首个仍为 2
-        var targets = new List<(Feature Feat, double CurrentMm, double TargetMm)>();
+        // 板厚修改严格绑定到产生告警的 body。不能再因为建议厚度相同而把零件内其它实体全部改掉。
         foreach (NewDrwPlateThicknessIssue issue in issues)
         {
             if (issue.SuggestedIronThicknessMm <= 1e-9)
@@ -488,51 +605,34 @@ public class checkk_factor
                 continue;
             }
 
-            Feature? smFeat = issue.SheetMetalFeature ?? FindFirstSheetMetalFeature(swModel);
+            Feature? smFeat = issue.SheetMetalFeature;
+            if (smFeat == null && issue.Body != null)
+            {
+                smFeat = FindBodySheetMetalFeature(issue.Body);
+            }
+
+            if (smFeat == null && issue.Body == null)
+            {
+                smFeat = FindFirstSheetMetalFeature(swModel);
+            }
+
             if (smFeat == null)
             {
                 continue;
             }
 
-            string featKey = smFeat.GetID().ToString() + "@" + (smFeat.Name ?? string.Empty);
+            string featKey = SafeFeatureKey(smFeat);
             if (!appliedFeatureKeys.Add(featKey))
             {
                 continue;
             }
 
-            targets.Add((smFeat, issue.CurrentThicknessMm, Math.Round(issue.SuggestedIronThicknessMm, 2)));
-        }
-
-        var distinctTargets = issues
-            .Where(i => i.SuggestedIronThicknessMm > 1e-9)
-            .Select(i => Math.Round(i.SuggestedIronThicknessMm, 2))
-            .Distinct()
-            .ToList();
-
-        if (distinctTargets.Count == 1)
-        {
-            double commonTarget = distinctTargets[0];
-            foreach (Feature smFeat in EnumerateSheetMetalFeatures(swModel))
-            {
-                string featKey = smFeat.GetID().ToString() + "@" + (smFeat.Name ?? string.Empty);
-                if (!appliedFeatureKeys.Add(featKey))
-                {
-                    continue;
-                }
-
-                if (!TryReadSheetMetalFeatureThicknessMm(smFeat, out double curMm))
-                {
-                    continue;
-                }
-
-                // 已是目标厚度的跳过；其它钣金特征一并改到现货规格
-                if (Math.Abs(curMm - commonTarget) <= 0.05)
-                {
-                    continue;
-                }
-
-                targets.Add((smFeat, curMm, commonTarget));
-            }
+            targets.Add((
+                issue.BodyLabel,
+                issue.Body,
+                smFeat,
+                issue.CurrentThicknessMm,
+                Math.Round(issue.SuggestedIronThicknessMm, 2)));
         }
 
         if (targets.Count == 0)
@@ -541,18 +641,20 @@ public class checkk_factor
             return false;
         }
 
-        // 多实体钣金板厚常由「基体法兰」驱动：只改「钣金」特征会在 Rebuild 后弹回
-        int baseFlangeUpdated = TrySetAllBaseFlangeThicknessMm(
-            swModel,
-            distinctTargets.Count == 1 ? distinctTargets[0] : targets[0].TargetMm,
-            out string? baseFlangeLog);
-        if (!string.IsNullOrWhiteSpace(baseFlangeLog))
+        foreach ((string bodyLabel, Body2? body, Feature smFeat, double _, double targetMm) in targets)
         {
-            Console.WriteLine(baseFlangeLog);
-        }
+            int bodyBaseFlangeUpdated = TrySetBaseFlangeThicknessForBody(
+                swModel,
+                body,
+                targetMm,
+                bodyLabel,
+                out string? baseFlangeLog);
+            baseFlangeUpdated += bodyBaseFlangeUpdated;
+            if (!string.IsNullOrWhiteSpace(baseFlangeLog))
+            {
+                Console.WriteLine(baseFlangeLog);
+            }
 
-        foreach ((Feature smFeat, double currentMm, double targetMm) in targets)
-        {
             if (!TrySetSheetMetalThicknessMm(swModel, smFeat, targetMm, out string? setError))
             {
                 errorMessage = setError ?? $"设置板厚 {targetMm:F2}mm 失败";
@@ -561,13 +663,7 @@ public class checkk_factor
 
             updated++;
             Console.WriteLine(
-                $"new_drw：钣金「{smFeat.Name}」板厚 {currentMm:F2} → {targetMm:F2} mm（已提交，待重建校验）");
-        }
-
-        if (updated == 0 && baseFlangeUpdated == 0)
-        {
-            errorMessage = "没有可修改的钣金/基体法兰板厚";
-            return false;
+                $"new_drw：实体「{bodyLabel}」钣金「{smFeat.Name}」板厚 → {targetMm:F2} mm（仅修改当前实体）");
         }
 
         try
@@ -579,14 +675,13 @@ public class checkk_factor
             Console.WriteLine($"new_drw：改板厚后重建失败：{ex.Message}");
         }
 
-        // 重建后再校验：防止 Rebuild 从基体法兰把厚度弹回
-        foreach ((Feature smFeat, _, double targetMm) in targets)
+        // 重建后逐实体校验；失败重试时仍只触碰该实体的基体法兰。
+        foreach ((string bodyLabel, Body2? body, Feature smFeat, double _, double targetMm) in targets)
         {
             if (!TryReadSheetMetalFeatureThicknessMm(smFeat, out double actualMm)
                 || Math.Abs(actualMm - targetMm) > 0.05)
             {
-                // 再试一次：只改特征 Thickness，不改尺寸
-                TrySetAllBaseFlangeThicknessMm(swModel, targetMm, out _);
+                TrySetBaseFlangeThicknessForBody(swModel, body, targetMm, bodyLabel, out _);
                 TrySetSheetMetalThicknessMm(swModel, smFeat, targetMm, out _);
                 try { swModel.ForceRebuild3(false); } catch { /* ignore */ }
 
@@ -595,13 +690,20 @@ public class checkk_factor
                 {
                     LogSheetMetalThicknessDrivers(swModel);
                     errorMessage =
-                        $"改板厚后重建校验失败：钣金「{smFeat.Name}」现为 {(TryReadSheetMetalFeatureThicknessMm(smFeat, out double left) ? left.ToString("F2") : "?")}mm，期望 {targetMm:F2}mm"
-                        + "（若零件用基体法兰控厚，请确认基体法兰已同步）";
+                        $"改板厚后重建校验失败：实体「{bodyLabel}」钣金「{smFeat.Name}」现为 {(TryReadSheetMetalFeatureThicknessMm(smFeat, out double left) ? left.ToString("F2") : "?")}mm，期望 {targetMm:F2}mm"
+                        + "（请确认该实体的基体法兰是否同步）";
                     return false;
                 }
             }
 
-            Console.WriteLine($"new_drw：钣金「{smFeat.Name}」重建后板厚={actualMm:F2} mm（已校验）");
+            Console.WriteLine(
+                $"new_drw：实体「{bodyLabel}」钣金「{smFeat.Name}」重建后板厚={actualMm:F2} mm（已校验）");
+        }
+
+        if (updated == 0 && baseFlangeUpdated == 0)
+        {
+            errorMessage = "没有可修改的钣金/基体法兰板厚";
+            return false;
         }
 
         try
@@ -614,26 +716,106 @@ public class checkk_factor
         }
 
         BomCategoryCache.InvalidatePart(swModel.GetPathName());
-
-        try
-        {
-            string partName = Path.GetFileNameWithoutExtension(swModel.GetPathName() ?? string.Empty);
-            asm2bom.ComputeBomStylePartCategory(
-                swModel,
-                null,
-                allowMaterialPropertyWrite: false,
-                partName,
-                allowTopologyVectorLookup: false);
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"new_drw：改板厚后回写材料属性失败：{ex.Message}");
-        }
-
-        Console.WriteLine("new_drw：改板厚完成，不写入零件材料自定义属性。");
+        Console.WriteLine("new_drw：改板厚完成，仅更新告警实体的板厚，不写入共享材料属性。");
 
         PartCustomProperties.TrySavePartSilent(swModel, out _);
         return true;
+    }
+
+    private static Feature? FindBodySheetMetalFeature(Body2 body)
+    {
+        try
+        {
+            if (body.GetFeatures() is not object[] features)
+            {
+                return null;
+            }
+
+            foreach (object featureObject in features)
+            {
+                if (featureObject is Feature feature
+                    && string.Equals(feature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+                {
+                    return feature;
+                }
+            }
+        }
+        catch
+        {
+            // ignored
+        }
+
+        return null;
+    }
+
+    private static string SafeFeatureKey(Feature feature)
+    {
+        try
+        {
+            return feature.GetID().ToString() + "@" + (feature.Name ?? string.Empty);
+        }
+        catch
+        {
+            return (feature.Name ?? string.Empty) + "@" + feature.GetHashCode();
+        }
+    }
+
+    private static int TrySetBaseFlangeThicknessForBody(
+        ModelDoc2 swModel,
+        Body2? body,
+        double thicknessMm,
+        string bodyLabel,
+        out string? logMessage)
+    {
+        logMessage = null;
+        if (body == null)
+        {
+            // 只有无法关联实体的单实体兼容回退才允许扫全局；多实体告警均带 Body。
+            return TrySetAllBaseFlangeThicknessMm(swModel, thicknessMm, out logMessage);
+        }
+
+        try
+        {
+            if (body.GetFeatures() is not object[] features)
+            {
+                return 0;
+            }
+
+            int updated = 0;
+            var names = new List<string>();
+            foreach (object featureObject in features)
+            {
+                if (featureObject is not Feature feature
+                    || !BaseFlangeTypeNames.Contains(feature.GetTypeName2() ?? string.Empty))
+                {
+                    continue;
+                }
+
+                if (!TrySetBaseFlangeThicknessMm(swModel, feature, thicknessMm, out string? error))
+                {
+                    if (!string.IsNullOrWhiteSpace(error))
+                    {
+                        Console.WriteLine($"new_drw：实体「{bodyLabel}」基体法兰「{feature.Name}」改板厚失败：{error}");
+                    }
+                    continue;
+                }
+
+                updated++;
+                names.Add(feature.Name ?? "?");
+            }
+
+            if (updated > 0)
+            {
+                logMessage = $"new_drw：实体「{body.Name}」已改基体法兰板厚→{Math.Round(thicknessMm, 2):F2}mm：{string.Join("、", names)}";
+            }
+
+            return updated;
+        }
+        catch (Exception ex)
+        {
+            logMessage = $"new_drw：实体「{bodyLabel}」基体法兰扫描失败：{ex.Message}";
+            return 0;
+        }
     }
 
     private static IEnumerable<Feature> EnumerateSheetMetalFeatures(ModelDoc2 swModel)

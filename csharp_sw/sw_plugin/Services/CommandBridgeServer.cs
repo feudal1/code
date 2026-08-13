@@ -6102,17 +6102,19 @@ namespace SolidWorksAddinStudy
                     ? (string.IsNullOrWhiteSpace(request?.Keyword) ? null : request.Keyword.Trim())
                     : request.BodyKeyword.Trim();
                 New_drw.run(app, partDoc, assemblyPathHint, bodyName: bodyName, bodyKeyword: bodyKeyword);
-                if (!string.IsNullOrWhiteSpace(New_drw.LastAbortReason))
-                {
-                    return BridgeResponse.Fail(New_drw.LastAbortReason);
-                }
 
                 string resolvedPartPath = partDoc.GetPathName()?.Trim() ?? partPath;
+                // 即使 newdrw 因前置检查中止，也刷新一次有/无 SLDDRW 状态和检查摘要。
                 PartDrawingStatusSync.AfterHasSlddrwCreated(resolvedPartPath, assemblyPathHint);
                 PartDrawingStatusSync.AfterDrawingCheckIssue(
                     resolvedPartPath,
                     New_drw.LastCheckErrorForStatus,
                     assemblyPathHint);
+                if (!string.IsNullOrWhiteSpace(New_drw.LastAbortReason))
+                {
+                    return BridgeResponse.Fail(New_drw.LastAbortReason);
+                }
+
                 string partLabel = Path.GetFileNameWithoutExtension(resolvedPartPath);
                 return BridgeResponse.Ok($"newdrw 完成：{partLabel}");
             }

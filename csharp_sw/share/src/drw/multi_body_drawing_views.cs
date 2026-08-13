@@ -69,6 +69,44 @@ namespace tools
             return false;
         }
 
+        /// <summary>读取实体自身钣金特征的实时板厚（mm），不使用可能滞后的切割清单值。</summary>
+        public static bool TryGetSheetMetalThicknessMm(Body2? body, out double thicknessMm)
+        {
+            thicknessMm = 0;
+            if (body == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (body.GetFeatures() is not object[] features)
+                {
+                    return false;
+                }
+
+                foreach (object featureObject in features)
+                {
+                    if (featureObject is not Feature feature
+                        || !string.Equals(feature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase)
+                        || feature.GetDefinition() is not SheetMetalFeatureData data
+                        || data.Thickness <= 1e-12)
+                    {
+                        continue;
+                    }
+
+                    thicknessMm = Math.Round(data.Thickness * 1000.0, 2);
+                    return thicknessMm > 0.1;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetSheetMetalThicknessMm: {ex.Message}");
+            }
+
+            return false;
+        }
+
         /// <summary>仅保留含钣金特征的实体。</summary>
         public static IReadOnlyList<Body2> FilterSheetMetalBodies(IReadOnlyList<Body2> bodies)
         {
@@ -145,6 +183,88 @@ namespace tools
             }
 
             return filtered;
+        }
+
+        /// <summary>从已有工程图的当前图纸视图反查该 sheet 对应的实体名。</summary>
+        public static string? TryGetBodyNameForSheet(
+            DrawingDoc drawingDoc,
+            string sheetName,
+            ModelDoc2 partModel)
+        {
+            if (drawingDoc == null || string.IsNullOrWhiteSpace(sheetName) || partModel == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                if (!drawingDoc.ActivateSheet(sheetName.Trim())
+                    || drawingDoc.IGetCurrentSheet() is not Sheet sheet
+                    || sheet.GetViews() is not object[] views)
+                {
+                    return null;
+                }
+
+                for (int i = 1; i < views.Length; i++)
+                {
+                    if (views[i] is not View view)
+                    {
+                        continue;
+                    }
+
+                    if (TryGetSingleViewBodyName(view, out string bodyName))
+                    {
+                        return bodyName;
+                    }
+
+                    string configName = view.ReferencedConfiguration?.Trim() ?? string.Empty;
+                    if (multi_body_sheet_metal_state.TryGetBodyNameForFlatPatternConfiguration(
+                            partModel,
+                            configName,
+                            out string flatBodyName))
+                    {
+                        return flatBodyName;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetBodyNameForSheet({sheetName}): {ex.Message}");
+            }
+
+            return null;
+        }
+
+        /// <summary>已有多实体工程图中逐 sheet 调用回调，避免调用方重复处理图纸遍历。</summary>
+        public static void ForEachDrawingSheet(
+            DrawingDoc drawingDoc,
+            Action<string> action)
+        {
+            if (drawingDoc == null || action == null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (drawingDoc.GetSheetNames() is not object[] sheetNames)
+                {
+                    return;
+                }
+
+                foreach (object sheetObject in sheetNames)
+                {
+                    string name = sheetObject?.ToString()?.Trim() ?? string.Empty;
+                    if (name.Length > 0)
+                    {
+                        action(name);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ForEachDrawingSheet: {ex.Message}");
+            }
         }
 
         /// <summary>
@@ -476,10 +596,8 @@ namespace tools
 
             ApplyDrawingViewDisplaySettings(drawingModel, drawingDoc, view1, bodyLabel);
 
-            PrepareParentViewForUnfold(swApp, drawingModel, drawingDoc, partModel, view1, bodyLabel);
             view2 = TryCreateUnfoldedViewForBody(
                 swApp, drawingModel, drawingDoc, partModel, view1, bodyLabel, probeX + probeStep, probeY);
-            PrepareParentViewForUnfold(swApp, drawingModel, drawingDoc, partModel, view1, bodyLabel);
             view3 = TryCreateUnfoldedViewForBody(
                 swApp, drawingModel, drawingDoc, partModel, view1, bodyLabel, probeX, probeY + probeStep);
             view4 = TryCreateFlatPatternViewForBody(
@@ -1004,7 +1122,7 @@ namespace tools
                     return false;
                 }
 
-                bodyName = body.Name?.Trim() ?? string.Empty;
+                bodyName = GetBodyLabel(body, 0);
                 return !string.IsNullOrWhiteSpace(bodyName);
             }
             catch
@@ -1022,7 +1140,7 @@ namespace tools
             double x,
             double y)
         {
-            string bodyName = sampleBody.Name?.Trim() ?? "";
+            string bodyName = GetBodyLabel(sampleBody, 0);
             var candidateNames = new[] { "*前视", "*Front", "*上视", "*Top", "*右视", "*Right" };
 
             string? bestName = null;
@@ -1144,9 +1262,10 @@ namespace tools
                     continue;
                 }
 
-                foreach (Body2 body in raw.OfType<Body2>())
+                for (int i = 0; i < raw.Length; i++)
                 {
-                    if (string.Equals(body.Name?.Trim(), target, StringComparison.OrdinalIgnoreCase))
+                    if (raw[i] is Body2 body
+                        && string.Equals(GetBodyLabel(body, i), target, StringComparison.OrdinalIgnoreCase))
                     {
                         return body;
                     }
@@ -1156,10 +1275,35 @@ namespace tools
             return null;
         }
 
-        static string GetBodyLabel(Body2 body, int index)
+        public static string GetBodyLabel(Body2 body, int index)
         {
             string name = body.Name?.Trim() ?? "";
-            return string.IsNullOrWhiteSpace(name) ? $"实体{index + 1}" : name;
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                return name;
+            }
+
+            try
+            {
+                if (body.GetFeatures() is object[] features)
+                {
+                    for (int i = features.Length - 1; i >= 0; i--)
+                    {
+                        if (features[i] is Feature feature
+                            && string.Equals(feature.GetTypeName2(), "FlatPattern", StringComparison.OrdinalIgnoreCase)
+                            && !string.IsNullOrWhiteSpace(feature.Name))
+                        {
+                            return feature.Name.Trim();
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return $"实体{index + 1}";
         }
 
         static double GetViewOutlineArea(View view)

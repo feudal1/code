@@ -515,13 +515,20 @@ namespace tools
             public double BlankArea { get; }
             public bool HasBlankArea { get; }
             public double SheetMetalThicknessMm { get; }
+            public string MaterialText { get; }
 
-            public SheetMetalCutListProps(string dimensionDisplay, double blankArea, bool hasBlankArea, double sheetMetalThicknessMm)
+            public SheetMetalCutListProps(
+                string dimensionDisplay,
+                double blankArea,
+                bool hasBlankArea,
+                double sheetMetalThicknessMm,
+                string materialText = "")
             {
                 DimensionDisplay = dimensionDisplay ?? "";
                 BlankArea = blankArea;
                 HasBlankArea = hasBlankArea;
                 SheetMetalThicknessMm = sheetMetalThicknessMm;
+                MaterialText = materialText?.Trim() ?? "";
             }
         }
 
@@ -552,7 +559,7 @@ namespace tools
 
             List<Body2> foldedSheetMetalBodies = CollectSheetMetalFoldedSolidBodies(part);
 
-            var pending = new List<(Body2? linkedBody, string dimensionStr, double blankAreaMm2, bool hasBlankArea, double thicknessMm)>();
+            var pending = new List<(Body2? linkedBody, string dimensionStr, double blankAreaMm2, bool hasBlankArea, double thicknessMm, string materialText)>();
             int sheetMetalCutListOrdinal = 0;
             Feature subfeat = (Feature)cutListFolder.GetFirstSubFeature();
             while (subfeat != null)
@@ -589,7 +596,13 @@ namespace tools
                 }
 
                 string dimensionStr = CutListProperties.FormatSheetMetalDimensionDisplay(meas, FormatDimension);
-                pending.Add((linkedBody, dimensionStr, meas.BlankBoundingBoxArea, meas.HasBlankBoundingBoxArea, meas.SheetMetalThickness));
+                pending.Add((
+                    linkedBody,
+                    dimensionStr,
+                    meas.BlankBoundingBoxArea,
+                    meas.HasBlankBoundingBoxArea,
+                    meas.SheetMetalThickness,
+                    meas.MaterialText));
 
                 sheetMetalCutListOrdinal++;
                 subfeat = (Feature)subfeat.GetNextSubFeature();
@@ -597,7 +610,7 @@ namespace tools
 
             for (int pi = 0; pi < pending.Count; pi++)
             {
-                (Body2? linkedBody, string dimensionStr, double blankAreaMm2, bool hasBlankArea, double thicknessMm) item = pending[pi];
+                (Body2? linkedBody, string dimensionStr, double blankAreaMm2, bool hasBlankArea, double thicknessMm, string materialText) item = pending[pi];
                 Body2? body = item.linkedBody;
                 if (body == null && pi < foldedSheetMetalBodies.Count)
                 {
@@ -615,7 +628,12 @@ namespace tools
                     continue;
                 }
 
-                map[mapKey] = new SheetMetalCutListProps(item.dimensionStr, item.blankAreaMm2, item.hasBlankArea, item.thicknessMm);
+                map[mapKey] = new SheetMetalCutListProps(
+                    item.dimensionStr,
+                    item.blankAreaMm2,
+                    item.hasBlankArea,
+                    item.thicknessMm,
+                    item.materialText);
             }
 
             return map;
@@ -736,13 +754,25 @@ namespace tools
                     thicknessMm = cutProps.SheetMetalThicknessMm;
                 }
 
+                // 改板厚后切割清单可能仍保留旧值；实体材质/板厚展示优先读取当前 body 的钣金特征。
+                if (multi_body_drawing_views.TryGetSheetMetalThicknessMm(body, out double liveThicknessMm))
+                {
+                    thicknessMm = liveThicknessMm;
+                }
+
                 string bodyBoxDimensionStr = TryFormatSheetMetalBodyBoxDisplay(body);
                 if (string.IsNullOrEmpty(bodyBoxDimensionStr))
                 {
                     bodyBoxDimensionStr = unfoldedDimensionStr;
                 }
 
-                string materialDisplay = FormatSimplifiedBomMaterialDisplay(isStainlessSheetMetal, thicknessMm);
+                bool bodyIsStainless = isStainlessSheetMetal;
+                if (!string.IsNullOrWhiteSpace(cutProps.MaterialText))
+                {
+                    bodyIsStainless = IsStainlessMaterial(cutProps.MaterialText);
+                }
+
+                string materialDisplay = FormatSimplifiedBomMaterialDisplay(bodyIsStainless, thicknessMm);
 
                 rows.Add(new SheetMetalBomEntityRow(
                     entityName,

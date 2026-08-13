@@ -1377,7 +1377,6 @@ using SolidWorksAddinStudy.Services;
             Console.WriteLine("\n=== 装配体批量新建工程图（钣金件 newdrw）===");
             PerfTimingLog.BeginSession("asm2newdrw", assemblyPath);
             var batchSw = Stopwatch.StartNew();
-            int skippedUnmodified = 0;
             string[]? processed = asm2do.run(
                 swApp,
                 swModel,
@@ -1388,20 +1387,8 @@ using SolidWorksAddinStudy.Services;
                     string stageKey = asm2do.CurrentProgressStageKey
                         ?? $"newdrw：{(string.IsNullOrWhiteSpace(partPath) ? (model.GetTitle() ?? "零件") : Path.GetFileNameWithoutExtension(partPath))}";
 
-                    // 未修改且零件旁/装配体旁已有图 → 整件跳过（路径须与 New_drw 落盘一致，见 FindExistingDrawingPath）
-                    if (PartDrawingDimensionRecorder.ShouldSkipUnmodifiedNewDrw(partPath, assemblyPath))
-                    {
-                        skippedUnmodified++;
-                        string? skippedDrw = PartDrawingDimensionRecorder.FindExistingDrawingPath(partPath, assemblyPath);
-                        RefreshPlanProgressStore.AppendDynamicStageDetail(
-                            stageKey,
-                            "SkipUnmodified",
-                            skippedDrw ?? "零件未修改且已有工程图",
-                            0);
-                        Console.WriteLine($"[批量跳过] 零件未修改，跳过 newdrw: {Path.GetFileName(partPath)}");
-                        return 1; // 视为已处理
-                    }
-
+                    // 每次批量 newdrw 都打开零件并刷新一次，即使同名工程图已经存在；
+                    // 已有图的分支只同步属性/各 sheet 信息表，不重建视图。
                     // 细分耗时由 New_drw.run 写入本 stageKey（KCheck/CreateProbeViews/BendDim/SaveAs 等）
                     var prepSw = Stopwatch.StartNew();
                     add_name2info.run(model);
@@ -1420,45 +1407,24 @@ using SolidWorksAddinStudy.Services;
                     string? checkErr = New_drw.LastCheckErrorForStatus;
                     string? drwPath = PartDrawingDimensionRecorder.FindExistingDrawingPath(partPath, assemblyPath)
                         ?? Path.ChangeExtension(partPath, ".slddrw");
-                    if (!string.IsNullOrEmpty(drwPath) && File.Exists(drwPath))
-                    {
-                        PartDrawingStatusSync.AfterHasSlddrwCreated(partPath, assemblyPath);
-                        PartDrawingStatusSync.AfterDrawingCheckIssue(
-                            partPath,
-                            checkErr,
-                            assemblyPath);
-                        return 1;
-                    }
-
-                    // 板厚对上等已记入状态但工程图未落盘时，仍写回出图状态页
-                    if (!string.IsNullOrWhiteSpace(checkErr))
-                    {
-                        PartDrawingStatusSync.AfterDrawingCheckIssue(partPath, checkErr, assemblyPath);
-                    }
-
-                    return 0;
+                    // 无论工程图是否落盘，都刷新一次有/无 SLDDRW 状态。
+                    PartDrawingStatusSync.AfterHasSlddrwCreated(partPath, assemblyPath);
+                    PartDrawingStatusSync.AfterDrawingCheckIssue(
+                        partPath,
+                        checkErr,
+                        assemblyPath);
+                    return !string.IsNullOrEmpty(drwPath) && File.Exists(drwPath) ? 1 : 0;
                 },
                 sheetMetalPartsOnly: true,
                 discardPartFileChangesOnClose: false,
                 skipPartsWithExistingDrawing: false,
                 progressStagePrefix: "newdrw：",
-                shouldSkipBeforeOpen: (partPath, _) =>
-                {
-                    if (!PartDrawingDimensionRecorder.ShouldSkipUnmodifiedNewDrw(partPath, assemblyPath))
-                    {
-                        return false;
-                    }
-
-                    skippedUnmodified++;
-                    Console.WriteLine($"[批量跳过] OpenDoc 前跳过未修改零件: {Path.GetFileName(partPath)}");
-                    return true;
-                });
+                shouldSkipBeforeOpen: null);
             batchSw.Stop();
             PerfTimingLog.EndSession("asm2newdrw", batchSw.ElapsedMilliseconds);
 
             int count = processed?.Length ?? 0;
-            string skipMsg = skippedUnmodified > 0 ? $"（跳过 {skippedUnmodified} 个未修改零件）" : "";
-            string doneMsg = $"批量新建工程图完成：共处理 {count} 个钣金件{skipMsg}";
+            string doneMsg = $"批量新建工程图完成：共处理 {count} 个钣金件";
             RefreshPlanProgressStore.Finish(true, doneMsg);
             planStarted = false;
             swApp.SendMsgToUser($"{doneMsg}（详见输出窗口与进度弹窗）");

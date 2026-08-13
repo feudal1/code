@@ -12,7 +12,7 @@ namespace SolidWorksAddinStudy.Services
         public static void AfterHasSlddrwCreated(string partFullPath, string? assemblyPathHint = null)
         {
             string path = (partFullPath ?? string.Empty).Trim();
-            if (path.Length == 0 || !PartDrawingDrwFileStatus.DetectSiblingSlddrw(path))
+            if (path.Length == 0)
             {
                 return;
             }
@@ -20,6 +20,7 @@ namespace SolidWorksAddinStudy.Services
             try
             {
                 string asm = ResolveAssemblyPath(assemblyPathHint);
+                // newdrw 每次都刷新一次；没有工程图时也要把状态明确写成「无SLDDRW」。
                 PartDrawingStatusPublisher.TryApplyHasSlddrwFromPart(path, asm, out _, out _);
             }
             catch (Exception ex)

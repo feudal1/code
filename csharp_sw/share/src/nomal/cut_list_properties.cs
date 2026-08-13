@@ -16,6 +16,8 @@ namespace tools
         public double BlankBoundingBoxArea { get; }
         public bool HasBlankBoundingBoxArea { get; }
         public bool IsSheetMetal { get; }
+        /// <summary>切割清单项的实体级材质文本（若模型未写入则为空）。</summary>
+        public string MaterialText { get; }
 
         public CutListItemMeasurements(
             double boundingBoxLength,
@@ -23,7 +25,8 @@ namespace tools
             double sheetMetalThickness,
             double blankBoundingBoxArea,
             bool hasBlankBoundingBoxArea,
-            bool isSheetMetal)
+            bool isSheetMetal,
+            string materialText = "")
         {
             BoundingBoxLength = boundingBoxLength;
             BoundingBoxWidth = boundingBoxWidth;
@@ -31,12 +34,85 @@ namespace tools
             BlankBoundingBoxArea = blankBoundingBoxArea;
             HasBlankBoundingBoxArea = hasBlankBoundingBoxArea;
             IsSheetMetal = isSheetMetal;
+            MaterialText = materialText?.Trim() ?? "";
         }
     }
 
     /// <summary>SolidWorks 切割清单项自定义属性名（中文/英文界面）；优先读 <c>GetAll3</c> 的 resolved 求值，失败时对<strong>实际属性名</strong>及已知中/英文别名逐条 <c>Get2</c> 回退。</summary>
     public static class CutListProperties
     {
+        private static int s_refreshOnceDepth;
+        private static bool s_refreshOnceCompleted;
+
+        /// <summary>
+        /// 为一次 NewDRW 建立切割清单刷新作用域：首次进入时刷新一次，作用域内的重复读取只读缓存。
+        /// SolidWorks 的 UpdateCutList 是 COM 重操作，必须避免每个实体/每个阶段重复调用。
+        /// </summary>
+        public static IDisposable BeginRefreshOnce(ModelDoc2? partModel)
+        {
+            bool outermost = s_refreshOnceDepth == 0;
+            s_refreshOnceDepth++;
+            if (outermost)
+            {
+                s_refreshOnceCompleted = false;
+                RefreshModelCutList(partModel);
+            }
+
+            return new RefreshOnceScope();
+        }
+
+        private sealed class RefreshOnceScope : IDisposable
+        {
+            private bool _disposed;
+
+            public void Dispose()
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                s_refreshOnceDepth = Math.Max(0, s_refreshOnceDepth - 1);
+                if (s_refreshOnceDepth == 0)
+                {
+                    s_refreshOnceCompleted = false;
+                }
+            }
+        }
+
+        private static void RefreshModelCutList(ModelDoc2? partModel)
+        {
+            if (partModel == null || partModel.GetType() != (int)SolidWorks.Interop.swconst.swDocumentTypes_e.swDocPART)
+            {
+                s_refreshOnceCompleted = true;
+                return;
+            }
+
+            try
+            {
+                Feature? feature = (Feature?)partModel.FirstFeature();
+                while (feature != null)
+                {
+                    if (string.Equals(feature.GetTypeName2(), "SolidBodyFolder", StringComparison.OrdinalIgnoreCase))
+                    {
+                        PrepareCutListFolder(feature.GetSpecificFeature2() as BodyFolder);
+                        return;
+                    }
+
+                    feature = (Feature?)feature.GetNextFeature();
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"RefreshModelCutList: {ex.Message}");
+            }
+            finally
+            {
+                s_refreshOnceCompleted = true;
+            }
+        }
+
         private static readonly string[] ThicknessPropertyNames =
         {
             "钣金厚度",
@@ -63,6 +139,14 @@ namespace tools
             "边界框区域 - 空白",
             "Bounding Box Area-Blank",
             "Bounding Box Area - Blank",
+        };
+
+        private static readonly string[] MaterialPropertyNames =
+        {
+            "材料",
+            "材质",
+            "Material",
+            "SW-Material",
         };
 
         /// <summary>属性名规范化：去空格/标点，小写，便于中英文别名匹配。</summary>
@@ -147,6 +231,20 @@ namespace tools
             return k.Contains("bounding") && k.Contains("width");
         }
 
+        public static bool IsMaterialProperty(string? propName)
+        {
+            string k = NormalizePropertyKey(propName);
+            if (k.Length == 0)
+            {
+                return false;
+            }
+
+            return k.Equals("材料", StringComparison.Ordinal)
+                || k.Equals("材质", StringComparison.Ordinal)
+                || k.Equals("material", StringComparison.Ordinal)
+                || k.Equals("swmaterial", StringComparison.Ordinal);
+        }
+
         /// <summary>表面积：SW 英文 <c>Bounding Box Area-Blank</c>，中文「边界框区域-空白」等；排除不含 blank/空白 的普通 Bounding Box Area。</summary>
         public static bool IsBlankBoundingBoxArea(string? propName)
         {
@@ -172,6 +270,11 @@ namespace tools
                 return;
             }
 
+            if (s_refreshOnceDepth > 0 && s_refreshOnceCompleted)
+            {
+                return;
+            }
+
             try
             {
                 bodyFolder.SetAutomaticCutList(true);
@@ -181,6 +284,13 @@ namespace tools
             catch (Exception ex)
             {
                 Debug.WriteLine($"PrepareCutListFolder: {ex.Message}");
+            }
+            finally
+            {
+                if (s_refreshOnceDepth > 0)
+                {
+                    s_refreshOnceCompleted = true;
+                }
             }
         }
 
@@ -214,11 +324,13 @@ namespace tools
             double blankArea = 0;
             bool hasBlank = false;
             bool isSheetMetal = false;
+            string materialText = "";
 
             var lengthNames = new List<string>();
             var widthNames = new List<string>();
             var thicknessNames = new List<string>();
             var blankAreaNames = new List<string>();
+            var materialNames = new List<string>();
 
             for (int j = 0; j < propNames.Length; j++)
             {
@@ -246,6 +358,11 @@ namespace tools
                 if (IsBlankBoundingBoxArea(propName))
                 {
                     AddUniqueName(blankAreaNames, propName);
+                }
+
+                if (IsMaterialProperty(propName))
+                {
+                    AddUniqueName(materialNames, propName);
                 }
 
                 string raw = GetPropertyValueAt(rawValues, resolvedValues, j);
@@ -281,6 +398,11 @@ namespace tools
                     thickness = tVal;
                     isSheetMetal = true;
                 }
+
+                if (IsMaterialProperty(propName) && materialText.Length == 0)
+                {
+                    materialText = raw.Trim();
+                }
             }
 
             ApplyMeasurementFallbacksFromGet2(
@@ -289,14 +411,23 @@ namespace tools
                 widthNames,
                 thicknessNames,
                 blankAreaNames,
+                materialNames,
                 ref length,
                 ref width,
                 ref thickness,
                 ref blankArea,
                 ref hasBlank,
-                ref isSheetMetal);
+                ref isSheetMetal,
+                ref materialText);
 
-            measurements = new CutListItemMeasurements(length, width, thickness, blankArea, hasBlank, isSheetMetal);
+            measurements = new CutListItemMeasurements(
+                length,
+                width,
+                thickness,
+                blankArea,
+                hasBlank,
+                isSheetMetal,
+                materialText);
             return isSheetMetal;
         }
 
@@ -307,12 +438,14 @@ namespace tools
             IReadOnlyList<string> discoveredWidthNames,
             IReadOnlyList<string> discoveredThicknessNames,
             IReadOnlyList<string> discoveredBlankAreaNames,
+            IReadOnlyList<string> discoveredMaterialNames,
             ref double length,
             ref double width,
             ref double thickness,
             ref double blankArea,
             ref bool hasBlank,
-            ref bool isSheetMetal)
+            ref bool isSheetMetal,
+            ref string materialText)
         {
             if (!isSheetMetal)
             {
@@ -321,6 +454,11 @@ namespace tools
                     thickness = tVal;
                     isSheetMetal = true;
                 }
+            }
+
+            if (materialText.Length == 0)
+            {
+                TryReadFirstText(manager, discoveredMaterialNames, MaterialPropertyNames, out materialText);
             }
 
             if (length <= 0)
@@ -341,6 +479,40 @@ namespace tools
                     hasBlank = true;
                 }
             }
+        }
+
+        private static bool TryReadFirstText(
+            CustomPropertyManager manager,
+            IReadOnlyList<string> discoveredNames,
+            IReadOnlyList<string> canonicalNames,
+            out string value)
+        {
+            value = "";
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (IReadOnlyList<string> names in new[] { discoveredNames, canonicalNames })
+            {
+                if (names == null)
+                {
+                    continue;
+                }
+
+                foreach (string name in names)
+                {
+                    if (string.IsNullOrWhiteSpace(name) || !seen.Add(name.Trim()))
+                    {
+                        continue;
+                    }
+
+                    if (TryGetResolvedPropertyValue(manager, name.Trim(), out string text)
+                        && !string.IsNullOrWhiteSpace(text))
+                    {
+                        value = text.Trim();
+                        return true;
+                    }
+                }
+            }
+
+            return false;
         }
 
         private static bool TryReadFirstNumeric(

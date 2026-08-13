@@ -6,8 +6,8 @@ namespace tools
 {
     /// <summary>
     /// newdrw / asmnewdrw 工程图右下角信息表。
-    /// 「材质」列链接到零件视图模型属性 $PRPSHEET（按 sheet 视图引用配置读取，多实体各 sheet 各取各的）；
-    /// 其余列（所属/名称/数量）链接工程图文档自定义属性 $PRP。
+    /// 「材质」列链接到零件视图模型属性 $PRPSHEET；多实体由调用方传入实体专属「板厚_实体名」属性，
+    /// 避免依赖当前活动配置，确保每个 sheet 读取自己的板厚；其余列链接工程图文档自定义属性 $PRP。
     /// 镜像备注以独立文本注释放在表上方，不写入表格。
     /// </summary>
     public static class drawing_part_info_table
@@ -49,7 +49,7 @@ namespace tools
         /// <summary>
         /// 在工程图 sheet 右下角插入/替换零件信息表（须在材质写入零件配置级属性之后调用）。
         /// <paramref name="partNameOverride"/> 非空时「名称」列写固定文本（多实体各 sheet 用「零件名-实体名」）。
-        /// <paramref name="materialPropertyNameOverride"/> 非空时「材质」列链接 $PRPSHEET 到该属性名（默认「材料」）。
+        /// <paramref name="materialPropertyNameOverride"/> 非空时「材质」列链接 $PRPSHEET 到该实体专属属性名（默认「材料」）。
         /// <paramref name="mirrorNote"/> 非空时在表上方插入独立大字文本注释（不进表）。
         /// </summary>
         public static void ApplyToDrawing(
@@ -174,8 +174,7 @@ namespace tools
                 }
                 else if (string.Equals(propertyName, PartCustomProperties.MaterialPropertyName, StringComparison.Ordinal))
                 {
-                    // 材质列：链接到 sheet 视图引用模型的「材料」属性（$PRPSHEET），
-                    // 多实体各 sheet 按各自 FlatPattern 配置读取配置级「材料」属性
+                    // 材质列：链接到 sheet 视图引用模型的实体专属属性（$PRPSHEET）。
                     string matPropName = string.IsNullOrWhiteSpace(materialPropertyNameOverride)
                         ? propertyName
                         : materialPropertyNameOverride.Trim();

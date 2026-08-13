@@ -19,6 +19,9 @@ namespace tools
         public const string QuantityPropertyName = "数量";
         public const string PartNamePropertyName = "名称";
         public const string BelongingAssemblyPropertyName = "所属装配体";
+        /// <summary>多实体 newdrw 使用实体专属的材质/板厚属性，避免 $PRPSHEET 读取到其它实体的值。</summary>
+        public const string BodyMaterialPropertyPrefix = "材料_";
+        public const string BodyThicknessPropertyPrefix = "板厚_";
 
         private static readonly string[] Sus201MaterialNameCandidates =
         {
@@ -69,6 +72,38 @@ namespace tools
                 errorMessage = ex.Message;
                 return false;
             }
+        }
+
+        /// <summary>返回实体专属材质属性名；名称经过 SolidWorks 自定义属性安全化处理。</summary>
+        public static string GetBodyMaterialPropertyName(string? bodyName)
+            => BuildBodyPropertyName(BodyMaterialPropertyPrefix, bodyName);
+
+        /// <summary>返回实体专属板厚属性名；名称经过 SolidWorks 自定义属性安全化处理。</summary>
+        public static string GetBodyThicknessPropertyName(string? bodyName)
+            => BuildBodyPropertyName(BodyThicknessPropertyPrefix, bodyName);
+
+        private static string BuildBodyPropertyName(string prefix, string? bodyName)
+        {
+            string raw = string.IsNullOrWhiteSpace(bodyName) ? "实体" : bodyName.Trim();
+            char[] invalid = { '\\', '/', ':', '*', '?', '"', '<', '>', '|' };
+            foreach (char ch in invalid)
+            {
+                raw = raw.Replace(ch, '_');
+            }
+
+            raw = raw.Trim();
+            if (raw.Length == 0)
+            {
+                raw = "实体";
+            }
+
+            const int maxBodyTokenLength = 80;
+            if (raw.Length > maxBodyTokenLength)
+            {
+                raw = raw.Substring(0, maxBodyTokenLength);
+            }
+
+            return prefix + raw;
         }
 
         /// <summary>

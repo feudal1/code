@@ -15,11 +15,15 @@ namespace tools
 
         static readonly Dictionary<string, string> s_bodyToFlatPatternFeatureName =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        static string s_preparedPartPath = string.Empty;
+        static bool s_allFlatPatternsSuppressed;
 
         public static void ClearBodyFlatPatternCaches()
         {
             s_bodyToFlatPatternConfig.Clear();
             s_bodyToFlatPatternFeatureName.Clear();
+            s_preparedPartPath = string.Empty;
+            s_allFlatPatternsSuppressed = false;
         }
 
         public static string? GetFlatPatternConfigurationForBody(string bodyName)
@@ -61,9 +65,11 @@ namespace tools
             }
 
             BuildBodyFlatPatternFeatureMap(partModel);
-            foreach (Body2 body in multi_body_drawing_views.EnumSolidBodies(partModel))
+            IReadOnlyList<Body2> bodies = multi_body_drawing_views.EnumSolidBodies(partModel);
+            for (int bodyIndex = 0; bodyIndex < bodies.Count; bodyIndex++)
             {
-                string label = body.Name?.Trim() ?? string.Empty;
+                Body2 body = bodies[bodyIndex];
+                string label = multi_body_drawing_views.GetBodyLabel(body, bodyIndex);
                 if (string.IsNullOrEmpty(label))
                 {
                     continue;
@@ -123,12 +129,21 @@ namespace tools
                 return;
             }
 
+            string partKey = GetPartCacheKey(partModel);
             bool switchedToFolded = EnsureFoldedConfiguration(partModel);
-            TrySuppressAllFlatPatterns(partModel, rebuild: !switchedToFolded);
-
-            foreach (Body2 body in multi_body_drawing_views.EnumSolidBodies(partModel))
+            bool samePreparedPart = string.Equals(s_preparedPartPath, partKey, StringComparison.OrdinalIgnoreCase);
+            if (!samePreparedPart || !s_allFlatPatternsSuppressed)
             {
-                string label = body.Name?.Trim() ?? string.Empty;
+                TrySuppressAllFlatPatterns(partModel, rebuild: !switchedToFolded);
+                s_preparedPartPath = partKey;
+                s_allFlatPatternsSuppressed = true;
+            }
+
+            IReadOnlyList<Body2> bodies = multi_body_drawing_views.EnumSolidBodies(partModel);
+            for (int bodyIndex = 0; bodyIndex < bodies.Count; bodyIndex++)
+            {
+                Body2 body = bodies[bodyIndex];
+                string label = multi_body_drawing_views.GetBodyLabel(body, bodyIndex);
                 if (string.IsNullOrEmpty(label))
                 {
                     continue;
@@ -170,6 +185,7 @@ namespace tools
                     {
                         partModel.ShowConfiguration2(cached);
                         partModel.EditRebuild3();
+                        s_allFlatPatternsSuppressed = false;
                     }
                     catch
                     {
@@ -284,8 +300,15 @@ namespace tools
                 return false;
             }
 
+            string partKey = GetPartCacheKey(partModel);
             bool switchedToFolded = EnsureFoldedConfiguration(partModel);
-            TrySuppressAllFlatPatterns(partModel, rebuild: !switchedToFolded);
+            bool samePreparedPart = string.Equals(s_preparedPartPath, partKey, StringComparison.OrdinalIgnoreCase);
+            if (!samePreparedPart || !s_allFlatPatternsSuppressed)
+            {
+                TrySuppressAllFlatPatterns(partModel, rebuild: !switchedToFolded);
+                s_preparedPartPath = partKey;
+                s_allFlatPatternsSuppressed = true;
+            }
 
             if (string.IsNullOrWhiteSpace(bodyName))
             {
@@ -332,6 +355,7 @@ namespace tools
 
             int suppressedOthers = 0;
             bool targetActive = TryUnsuppressFlatPatternFeature(target);
+            s_allFlatPatternsSuppressed = false;
 
             foreach (Feature feat in EnumerateAllFlatPatternFeatures(partModel))
             {
@@ -597,6 +621,24 @@ namespace tools
                     // ignored
                 }
             }
+        }
+
+        static string GetPartCacheKey(ModelDoc2 partModel)
+        {
+            try
+            {
+                string path = partModel.GetPathName()?.Trim() ?? string.Empty;
+                if (path.Length > 0)
+                {
+                    return path;
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return partModel.GetTitle()?.Trim() ?? string.Empty;
         }
 
         static string GetActiveConfigurationName(ModelDoc2 partModel)

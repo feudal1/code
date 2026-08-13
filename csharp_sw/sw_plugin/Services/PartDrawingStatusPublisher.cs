@@ -581,7 +581,7 @@ namespace SolidWorksAddinStudy.Services
         }
 
         /// <summary>
-        /// newdrw / new_drw_cnc 成功后：将匹配行的 SLDDRW 列标为「有SLDDRW」并写入 drawingPath。
+        /// newdrw / new_drw_cnc 后刷新匹配行的 SLDDRW 列和 drawingPath；没有工程图时写入「无SLDDRW」。
         /// </summary>
         public static bool TryApplyHasSlddrwFromPart(
             string partFullPath,
@@ -599,10 +599,7 @@ namespace SolidWorksAddinStudy.Services
             }
 
             string drwPath = PartDrawingDrwFileStatus.GetSiblingSlddrwPath(path);
-            if (drwPath.Length == 0)
-            {
-                return false;
-            }
+            string hasSlddrw = drwPath.Length > 0 ? "有SLDDRW" : "无SLDDRW";
 
             string partName = Path.GetFileNameWithoutExtension(path) ?? string.Empty;
             return TryPatchMatchedRows(
@@ -612,9 +609,9 @@ namespace SolidWorksAddinStudy.Services
                 row =>
                 {
                     bool rowChanged = false;
-                    if (!string.Equals(EffectiveHasSlddrw(row), "有SLDDRW", StringComparison.Ordinal))
+                    if (!string.Equals(EffectiveHasSlddrw(row), hasSlddrw, StringComparison.Ordinal))
                     {
-                        row.HasSlddrw = "有SLDDRW";
+                        row.HasSlddrw = hasSlddrw;
                         row.HasDrwLegacy = null;
                         rowChanged = true;
                     }
