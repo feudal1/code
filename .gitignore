@@ -24,3 +24,4 @@ my_typescript/bom-tunnel.err.log
 my_typescript/ngrok.exe
 my_typescript/cpolar.exe
 my_typescript/cloudflared.exe
+my_typescript/bom-publish-stdout.log
