@@ -13,6 +13,9 @@ desktop.ini
 distribution/
 my_typescript/dist/
 my_typescript/dist-electron/
+my_typescript/dist-web/
+_tmp_scripts/**/bin/
+_tmp_scripts/**/obj/
 
 # Runtime logs (written by watcher / tunnel processes, not source)
 my_typescript/bom-tunnel-watcher.log
