@@ -28,3 +28,6 @@ my_typescript/ngrok.exe
 my_typescript/cpolar.exe
 my_typescript/cloudflared.exe
 my_typescript/bom-publish-stdout.log
+
+# deepseek-harness (cloned by 启动DSH-Web.bat; keep it OUT of this repo)
+deepseek-harness/
