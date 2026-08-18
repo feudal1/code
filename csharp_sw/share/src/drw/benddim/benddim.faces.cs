@@ -1725,6 +1725,78 @@ namespace tools
             if (m < 1e-12) return null;
             return new[] { v[0] / m, v[1] / m, v[2] / m };
         }
+        /// <summary>棱两端点在图纸上的投影方向（归一化）与投影跨度；圆棱取弦投影。</summary>
+        static bool TryGetEdgeSheetSpanDirection2D(
+            ISldWorks swApp,
+            View view,
+            Edge edge,
+            out double dirX,
+            out double dirY,
+            out double sheetLenM)
+        {
+            dirX = dirY = 0;
+            sheetLenM = 0;
+            if (!TryGetEdgeSpanEndpointsModel(edge, out var p0, out var p1, out _))
+                return false;
+            if (!TryModelPointToSheetXY(swApp, view, p0, out var x0, out var y0) ||
+                !TryModelPointToSheetXY(swApp, view, p1, out var x1, out var y1))
+                return false;
+            double dx = x1 - x0;
+            double dy = y1 - y0;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 1e-12)
+                return false;
+            dirX = dx / len;
+            dirY = dy / len;
+            sheetLenM = len;
+            return true;
+        }
+
+        /// <summary>
+        /// 非直线棱（端部圆弧）在图纸上的投影是否近似直线：采样点对弦的最大偏离。
+        /// 折弯端部圆弧所在平面包含折弯轴（轴⊥图面），投影即弦；圆头折边由此获得直线轮廓边。
+        /// </summary>
+        static bool TryGetEdgeSheetProjectionStraightnessM(
+            ISldWorks swApp,
+            View view,
+            Edge edge,
+            out double sheetLenM,
+            out double maxDevM)
+        {
+            sheetLenM = 0;
+            maxDevM = 0;
+            var c = (Curve)edge.GetCurve();
+            if (c == null)
+                return false;
+            if (c.IsLine())
+                return TryGetEdgeSheetSpanDirection2D(swApp, view, edge, out _, out _, out sheetLenM);
+
+            if (!TryGetEdgeSheetSpanDirection2D(swApp, view, edge, out var ux, out var uy, out sheetLenM))
+                return false;
+            if (sheetLenM < 1e-12)
+                return false;
+            if (!TryGetEdgeSpanEndpointsModel(edge, out var p0, out _, out _) ||
+                !TryModelPointToSheetXY(swApp, view, p0, out var ax, out var ay))
+                return false;
+
+            c.GetEndParams(out var t0, out var t1, out _, out _);
+            const int samples = 9;
+            for (int i = 1; i < samples; i++)
+            {
+                double t = t0 + (t1 - t0) * i / (samples - 1);
+                if (!TryCurveEvaluatePoint3D(c, t, out var pt) || pt == null ||
+                    !TryModelPointToSheetXY(swApp, view, pt, out var sx, out var sy))
+                    continue;
+                double rx = sx - ax;
+                double ry = sy - ay;
+                double cross = Math.Abs(rx * uy - ry * ux);
+                if (cross > maxDevM)
+                    maxDevM = cross;
+            }
+
+            return true;
+        }
+
         static List<Edge> GetEdgesForInnerInnerDimension(
             Face face,
             double[] axis,
@@ -1781,6 +1853,34 @@ namespace tools
             var label = string.IsNullOrEmpty(faceLevel) ? "" : $"[{faceLevel}] ";
             foreach (var item in candidates)
                 BendDimLogVerbose($"  {label}候选标注边(内一级面间·与轴非平行优先)，长度: {item.len * 1000:F2} mm");
+
+            if (candidates.Count == 0 && rankByVisibility)
+            {
+                // 圆弧轮廓回退：端部圆弧（圆头折边）在图纸上投影为直线轮廓，可作非90°角度轮廓边
+                var arcCandidates = new List<(Edge edge, double len, double absCos, bool visible)>();
+                foreach (Edge e in (object[])face.GetEdges())
+                {
+                    var c = (Curve)e.GetCurve();
+                    if (c == null || c.IsLine()) continue;
+                    if (!TryGetEdgeSheetProjectionStraightnessM(swApp, view, e, out var sheetLenM, out var maxDevM))
+                        continue;
+                    if (sheetLenM < InnerInnerMinEdgeLengthM || maxDevM > InnerInnerArcProjectionMaxDevM)
+                        continue;
+                    bool vis = FindVisibleEdge(swApp, view, e) != null;
+                    arcCandidates.Add((e, sheetLenM, 0.5, vis));
+                }
+
+                if (arcCandidates.Count > 0)
+                {
+                    arcCandidates.Sort((a, b) =>
+                    {
+                        if (a.visible != b.visible) return b.visible.CompareTo(a.visible);
+                        return b.len.CompareTo(a.len);
+                    });
+                    Console.WriteLine($"  {label}圆弧轮廓边回退（图纸投影直线），共 {arcCandidates.Count} 条");
+                    candidates.AddRange(arcCandidates);
+                }
+            }
 
             if (candidates.Count == 0)
             {

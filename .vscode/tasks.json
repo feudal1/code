@@ -198,7 +198,7 @@
             "command": "dotnet",
             "args": [
                 "build",
-                "${workspaceFolder}/csharp_cad/cad_plugin/cad_plugin.csproj",
+                "${workspaceFolder}/csharp_cad/cad.sln",
                 "-c",
                 "Debug",
                 "/property:GenerateFullPaths=true",
@@ -270,6 +270,116 @@
                 "cad-plugin: resolve pid"
             ],
             "problemMatcher": []
+        },
+        {
+            "label": "cad-plugin: reload (build + hot reload)",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/reload-cad-plugin.ps1"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "cad-plugin: deploy staging (no build)",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/reload-cad-plugin.ps1",
+                "-SkipBuild"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "CAD插件: 编译并热重载",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "cad-plugin: reload (build + hot reload)"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": false
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "cad-plugin: bridge reload_plugin",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/cad-bridge-request.ps1",
+                "{\"action\":\"reload_plugin\"}"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "caxa-plugin: build and hot reload",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/reload-caxa.ps1"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
+        },
+        {
+            "label": "caxa-plugin: deploy staging (no build)",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/.vscode/scripts/reload-caxa.ps1",
+                "-SkipBuild"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "showReuseMessage": false
+            }
         }
     ]
 }

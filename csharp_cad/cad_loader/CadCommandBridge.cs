@@ -1,4 +1,4 @@
-namespace cad_plugin;
+namespace cad_loader;
 
 using System;
 using System.Collections.Generic;
@@ -10,16 +10,16 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using Autodesk.AutoCAD.ApplicationServices;
-using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.EditorInput;
-using Autodesk.AutoCAD.Geometry;
-using cad_tools;
+using CadContracts;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 /// <summary>
 /// AutoCAD 插件 HTTP 命令桥（默认 127.0.0.1:8792，环境变量 MY_C_CAD_BRIDGE_HTTP_PORT 可改端口）。
-/// 协议对齐 SW / CAXA：POST JSON，action 为 ping / list_commands / execute_command / open_dwg。
+/// 协议对齐 SW / CAXA：POST JSON，action 为 ping / list_commands / execute_command / open_dwg /
+/// read_selected_geometry / reload_plugin / get_plugin_host_info。
+/// 桥常驻在 cad_loader 壳中，热重载核心不会中断桥（业务动作转发到 ICadPluginCore）。
 /// </summary>
 internal static class CadCommandBridge
 {
@@ -41,6 +41,8 @@ internal static class CadCommandBridge
         new() { Id = 1004, Name = "open_dwg", LocalizedName = "open_dwg", Tooltip = "打开指定 DWG 图纸" },
         new() { Id = 1005, Name = "close_dwg", LocalizedName = "close_dwg", Tooltip = "关闭指定路径的 DWG（若已打开）；无 documentPath 则关闭活动文档" },
         new() { Id = 1006, Name = "read_selected_geometry", LocalizedName = "read_selected_geometry", Tooltip = "读取当前选中的直线/圆弧和尺寸标注" },
+        new() { Id = 1007, Name = "reload_plugin", LocalizedName = "CAD_HOTRELOAD", Tooltip = "热重载业务核心到当前 active 槽" },
+        new() { Id = 1008, Name = "get_plugin_host_info", LocalizedName = "CAD_CORE_INFO", Tooltip = "查看 loader 与业务核心信息" },
     };
 
     private sealed class GeometryReadRequest
@@ -53,6 +55,7 @@ internal static class CadCommandBridge
     private static readonly object GeometryReadLock = new();
     private static GeometryReadRequest? _geometryReadRequest;
     private static CadCommandBridgeHttpServer? _server;
+    private static int _listenPort;
 
     internal static void Start()
     {
@@ -75,9 +78,12 @@ internal static class CadCommandBridge
 
             _server = new CadCommandBridgeHttpServer(port, HandleRequest);
             _server.Start();
+            _listenPort = port;
+            CadLog.Trace($"CAD 命令桥 HTTP 已启动: http://127.0.0.1:{port}/");
         }
         catch (Exception ex)
         {
+            CadLog.Trace($"CAD 命令桥 HTTP 启动失败: {ex.Message}");
             Debug.WriteLine($"CAD 命令桥 HTTP 启动失败: {ex.Message}");
         }
     }
@@ -88,14 +94,68 @@ internal static class CadCommandBridge
         {
             _server?.Dispose();
             _server = null;
+            _listenPort = 0;
+            CadLog.Trace("CAD 命令桥 HTTP 已停止");
         }
         catch (Exception ex)
         {
+            CadLog.Trace($"CAD 命令桥停止失败: {ex.Message}");
             Debug.WriteLine($"CAD 命令桥停止失败: {ex.Message}");
         }
     }
 
+    public static string GetStatusText()
+    {
+        return _server != null
+            ? $"命令桥运行中: http://127.0.0.1:{_listenPort}/"
+            : "命令桥未运行";
+    }
+
+    /// <summary>不写日志的桥动作（轮询类，避免刷屏）。</summary>
+    private static readonly HashSet<string> SkipLogActions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ping",
+        "get_plugin_host_info",
+    };
+
     private static JObject HandleRequest(JObject request)
+    {
+        string action = (request["action"]?.ToString() ?? string.Empty).Trim();
+        bool logAction = !string.IsNullOrEmpty(action) && !SkipLogActions.Contains(action);
+        var sw = Stopwatch.StartNew();
+        if (logAction)
+        {
+            CadLog.Trace($"[HTTP] action={action}");
+        }
+
+        JObject response;
+        try
+        {
+            response = HandleRequestInner(request);
+        }
+        catch (Exception ex)
+        {
+            response = Fail($"处理异常: {ex.Message}");
+        }
+
+        if (logAction)
+        {
+            string message = response["message"]?.ToString() ?? "";
+            if (message.Length > 200)
+            {
+                message = message.Substring(0, 200) + "…";
+            }
+
+            bool success = response["success"]?.Type == JTokenType.Boolean
+                && (bool)response["success"]!;
+            CadLog.Trace(
+                $"[HTTP] action={action} 完成 (+{sw.ElapsedMilliseconds}ms) success={success}{(message.Length > 0 ? $" msg={message}" : "")}");
+        }
+
+        return response;
+    }
+
+    private static JObject HandleRequestInner(JObject request)
     {
         string action = (request["action"]?.ToString() ?? string.Empty).Trim();
         if (string.IsNullOrEmpty(action))
@@ -130,6 +190,20 @@ internal static class CadCommandBridge
             };
         }
 
+        if (string.Equals(action, "get_plugin_host_info", StringComparison.OrdinalIgnoreCase))
+        {
+            return Ok(CadCoreHostController.Instance.GetPluginHostInfo());
+        }
+
+        if (string.Equals(action, "reload_plugin", StringComparison.OrdinalIgnoreCase))
+        {
+            return RunOnCadMainThread(() =>
+            {
+                bool ok = CadCoreHostController.TryHotReloadStatic(out string message);
+                return ok ? Ok(message) : Fail(message);
+            });
+        }
+
         if (string.Equals(action, "read_selected_geometry", StringComparison.OrdinalIgnoreCase))
         {
             return ExecuteReadSelectedGeometryBridge();
@@ -143,7 +217,7 @@ internal static class CadCommandBridge
                 return Fail("documentPath 不能为空");
             }
 
-            return RunOnCadMainThread(() => ExecuteOpenDwg(path));
+            return RunOnCadMainThread(() => ForwardToCore("open_dwg", new JObject { ["documentPath"] = path }));
         }
 
         if (string.Equals(action, "execute_command", StringComparison.OrdinalIgnoreCase))
@@ -171,25 +245,80 @@ internal static class CadCommandBridge
                 ?? request["savePath"]?.ToString()
                 ?? string.Empty).Trim();
             bool keepOpen = request["keepOpen"]?.Type == JTokenType.Boolean
-                && (bool)request["keepOpen"];
+                && (bool)request["keepOpen"]!;
 
-            return RunOnCadMainThread(() => ExecuteCommand(commandName, folderPath, documentPath, outputPath, keepOpen));
+            string coreAction = MapCommandToCoreAction(commandName);
+            if (coreAction == null)
+            {
+                return Fail($"未找到命令: {commandName}");
+            }
+
+            var args = new JObject
+            {
+                ["folderPath"] = folderPath,
+                ["documentPath"] = documentPath,
+                ["outputPath"] = outputPath,
+                ["keepOpen"] = keepOpen,
+            };
+            return RunOnCadMainThread(() => ForwardToCore(coreAction, args));
         }
 
         return Fail($"未知 action: {action}");
     }
 
-    private sealed class GeometryRecord
+    private static string? MapCommandToCoreAction(string commandName)
     {
-        public string Type { get; init; } = "";
-        public double Length { get; init; }
-        public JObject Json { get; init; } = new();
+        string key = commandName.Trim().ToLowerInvariant();
+        switch (key)
+        {
+            case "hello":
+                return "hello";
+            case "mergedwg":
+                return "mergedwg";
+            case "copyfile":
+                return "copyfile";
+            case "open_dwg":
+                return "open_dwg";
+            case "close_dwg":
+                return "close_dwg";
+            default:
+                return null;
+        }
     }
 
-    private sealed class AnnotationRecord
+    private static JObject ForwardToCore(string coreAction, JObject args)
     {
-        public string Text { get; init; } = "";
-        public double Measurement { get; init; }
+        ICadPluginCore? core = CadCoreHostController.Instance.Core;
+        if (core == null)
+        {
+            return Fail("业务核心未加载（先构建 cad_plugin 并部署 core 槽，或重启 AutoCAD）");
+        }
+
+        try
+        {
+            string resultJson = core.ExecuteBridgeAction(coreAction, args.ToString(Formatting.None));
+            if (string.IsNullOrWhiteSpace(resultJson))
+            {
+                return Fail("业务核心返回空结果");
+            }
+
+            try
+            {
+                return JObject.Parse(resultJson);
+            }
+            catch
+            {
+                return new JObject
+                {
+                    ["success"] = true,
+                    ["message"] = resultJson,
+                };
+            }
+        }
+        catch (Exception ex)
+        {
+            return Fail($"业务核心执行异常: {ex.Message}");
+        }
     }
 
     private static void SetGeometryReadResult(GeometryReadRequest request, JObject result)
@@ -214,6 +343,7 @@ internal static class CadCommandBridge
             return Fail("AutoCAD 没有活动图纸");
         }
 
+        CadLog.Trace("[HTTP] read_selected_geometry 已排队：等待 CAD 命令线程完成选取读取");
         var request = new GeometryReadRequest();
         lock (GeometryReadLock)
         {
@@ -253,7 +383,7 @@ internal static class CadCommandBridge
         Application.Idle += idleHandler;
         try
         {
-            if (!request.Done.Wait(TimeSpan.FromMinutes(3)))
+            if (!request.Done.Wait(TimeSpan.FromMinutes(10)))
             {
                 if (idleHandler != null)
                 {
@@ -280,12 +410,22 @@ internal static class CadCommandBridge
         }
     }
 
+    /// <summary>由壳的 [CommandMethod] READ_SELECTED_GEOMETRY 调用（命令线程）：核心构造结果后完成挂起请求。</summary>
     internal static void CompleteReadSelectedGeometryCommand()
     {
         JObject result;
         try
         {
-            result = BuildReadSelectedGeometryResult();
+            ICadPluginCore? core = CadCoreHostController.Instance.Core;
+            if (core == null)
+            {
+                result = Fail("业务核心未加载");
+            }
+            else
+            {
+                string resultJson = core.ExecuteBridgeAction("read_selected_geometry_complete", "{}");
+                result = JObject.Parse(resultJson);
+            }
         }
         catch (Exception ex)
         {
@@ -304,154 +444,7 @@ internal static class CadCommandBridge
 
         string message = result["message"]?.ToString() ?? "CAD 几何读取完成";
         Application.DocumentManager?.MdiActiveDocument?.Editor.WriteMessage($"\n{message}\n");
-    }
-
-    private static JObject BuildReadSelectedGeometryResult()
-    {
-        Document? doc = Application.DocumentManager?.MdiActiveDocument;
-        Editor? editor = doc?.Editor;
-        if (doc == null || editor == null)
-        {
-            return Fail("AutoCAD 没有活动图纸");
-        }
-
-        PromptSelectionResult selection = editor.SelectImplied();
-        if (selection.Status != PromptStatus.OK || selection.Value == null)
-        {
-            selection = editor.GetSelection(new PromptSelectionOptions
-            {
-                MessageForAdding = "\n选择要读取的线条和对应标注: ",
-            });
-        }
-
-        if (selection.Status != PromptStatus.OK || selection.Value == null)
-        {
-            return Fail("未选择对象。");
-        }
-
-        var geometries = new List<GeometryRecord>();
-        var annotations = new List<AnnotationRecord>();
-        Database db = doc.Database;
-        using (Transaction tr = db.TransactionManager.StartTransaction())
-        {
-            foreach (ObjectId objectId in selection.Value.GetObjectIds())
-            {
-                if (!objectId.IsValid || objectId.IsErased)
-                {
-                    continue;
-                }
-
-                if (tr.GetObject(objectId, OpenMode.ForRead) is not Entity entity)
-                {
-                    continue;
-                }
-
-                string handle = objectId.Handle.ToString().ToUpperInvariant();
-                if (entity is Line line)
-                {
-                    Point3d start = line.StartPoint;
-                    Point3d end = line.EndPoint;
-                    double length = start.DistanceTo(end);
-                    geometries.Add(new GeometryRecord
-                    {
-                        Type = "line",
-                        Length = length,
-                        Json = new JObject
-                        {
-                            ["id"] = handle,
-                            ["type"] = "line",
-                            ["length"] = length,
-                            ["start"] = new JArray(start.X, start.Y, start.Z),
-                            ["end"] = new JArray(end.X, end.Y, end.Z),
-                        },
-                    });
-                }
-                else if (entity is Arc arc)
-                {
-                    double sweep = arc.EndAngle - arc.StartAngle;
-                    while (sweep < 0.0)
-                    {
-                        sweep += Math.PI * 2.0;
-                    }
-
-                    double length = Math.Abs(sweep) * arc.Radius;
-                    geometries.Add(new GeometryRecord
-                    {
-                        Type = "arc",
-                        Length = length,
-                        Json = new JObject
-                        {
-                            ["id"] = handle,
-                            ["type"] = "arc",
-                            ["length"] = length,
-                            ["radius"] = arc.Radius,
-                            ["center"] = new JArray(arc.Center.X, arc.Center.Y, arc.Center.Z),
-                            ["startAngle"] = arc.StartAngle,
-                            ["endAngle"] = arc.EndAngle,
-                        },
-                    });
-                }
-                else if (entity is Dimension dimension)
-                {
-                    double measurement = dimension.Measurement;
-                    string text = dimension.DimensionText?.Trim() ?? string.Empty;
-                    annotations.Add(new AnnotationRecord
-                    {
-                        Measurement = measurement,
-                        Text = string.IsNullOrEmpty(text)
-                            ? measurement.ToString("0.######", CultureInfo.InvariantCulture)
-                            : text,
-                    });
-                }
-            }
-
-            tr.Commit();
-        }
-
-        var used = new bool[annotations.Count];
-        var items = new JArray();
-        foreach (GeometryRecord geometry in geometries)
-        {
-            JObject item = (JObject)geometry.Json.DeepClone();
-            int matched = -1;
-            double bestDelta = double.MaxValue;
-            for (int i = 0; i < annotations.Count; i++)
-            {
-                if (used[i])
-                {
-                    continue;
-                }
-
-                double delta = Math.Abs(annotations[i].Measurement - geometry.Length);
-                if (delta < bestDelta)
-                {
-                    bestDelta = delta;
-                    matched = i;
-                }
-            }
-
-            if (matched >= 0 && (bestDelta <= 0.01 || annotations.Count == geometries.Count))
-            {
-                used[matched] = true;
-                item["annotation"] = annotations[matched].Text;
-            }
-
-            items.Add(item);
-        }
-
-        var payload = new JObject
-        {
-            ["items"] = items,
-            ["count"] = geometries.Count,
-            ["annotationCount"] = annotations.Count,
-        };
-        string output = "GEOMETRY_JSON:" + payload.ToString(Formatting.None);
-        return new JObject
-        {
-            ["success"] = true,
-            ["message"] = $"已读取 {geometries.Count} 个几何和 {annotations.Count} 个尺寸标注",
-            ["output"] = output,
-        };
+        CadLog.Trace($"[HTTP] read_selected_geometry 完成: {message}");
     }
 
     private static string ResolveDocumentPath(JObject request)
@@ -461,120 +454,6 @@ internal static class CadCommandBridge
             ?? request["filePath"]?.ToString()
             ?? request["path"]?.ToString()
             ?? string.Empty).Trim();
-    }
-
-    private static JObject ExecuteCommand(string commandName, string folderPath, string documentPath, string outputPath, bool keepOpen = false)
-    {
-        string key = commandName.Trim();
-        if (key.Equals("HELLO", StringComparison.OrdinalIgnoreCase)
-            || key.Equals("hello", StringComparison.OrdinalIgnoreCase))
-        {
-            Document? doc = Application.DocumentManager.MdiActiveDocument;
-            doc?.Editor.WriteMessage("\nHello from CAD Plugin (HTTP bridge)!\n");
-            return Ok("HELLO 已执行");
-        }
-
-        if (key.Equals("mergedwg", StringComparison.OrdinalIgnoreCase))
-        {
-            try
-            {
-                string? savedPath = draw_divider.process_subfolders_with_divider(
-                    string.IsNullOrEmpty(folderPath) ? null : folderPath,
-                    string.IsNullOrEmpty(outputPath) ? null : outputPath,
-                    keepOpen);
-                if (!string.IsNullOrEmpty(savedPath))
-                {
-                    return new JObject
-                    {
-                        ["success"] = true,
-                        ["message"] = $"mergedwg 已保存: {savedPath}",
-                        ["outputPath"] = savedPath,
-                    };
-                }
-
-                return Ok(string.IsNullOrEmpty(folderPath)
-                    ? "mergedwg 已执行（用户选择目录）"
-                    : $"mergedwg 已处理: {folderPath}");
-            }
-            catch (Exception ex)
-            {
-                return Fail(ex.Message);
-            }
-        }
-
-        if (key.Equals("COPYFILE", StringComparison.OrdinalIgnoreCase)
-            || key.Equals("copyfile", StringComparison.OrdinalIgnoreCase))
-        {
-            copy_file_to_clipboard.Result result = copy_file_to_clipboard.Run();
-            if (result.Success)
-            {
-                return Ok($"已复制到剪贴板: {Path.GetFileName(result.FilePath)}");
-            }
-
-            return Fail(result.ErrorMessage ?? "copyfile 失败");
-        }
-
-        if (key.Equals("open_dwg", StringComparison.OrdinalIgnoreCase))
-        {
-            if (string.IsNullOrEmpty(documentPath))
-            {
-                return Fail("open_dwg 需要 documentPath");
-            }
-
-            return ExecuteOpenDwg(documentPath);
-        }
-
-        if (key.Equals("close_dwg", StringComparison.OrdinalIgnoreCase))
-        {
-            try
-            {
-                bool ok = close_cad_doc.run(string.IsNullOrEmpty(documentPath) ? null : documentPath);
-                return ok
-                    ? Ok(string.IsNullOrEmpty(documentPath)
-                        ? "已关闭活动 CAD 文档"
-                        : $"close_dwg 已处理: {Path.GetFileName(documentPath)}")
-                    : Fail("close_dwg 失败");
-            }
-            catch (Exception ex)
-            {
-                return Fail(ex.Message);
-            }
-        }
-
-        return Fail($"未找到命令: {commandName}");
-    }
-
-    private static JObject ExecuteOpenDwg(string rawPath)
-    {
-        string path;
-        try
-        {
-            path = Path.GetFullPath(rawPath.Trim());
-        }
-        catch (Exception ex)
-        {
-            return Fail($"路径无效: {ex.Message}");
-        }
-
-        if (!File.Exists(path))
-        {
-            return Fail($"文件不存在: {path}");
-        }
-
-        if (!path.EndsWith(".dwg", StringComparison.OrdinalIgnoreCase))
-        {
-            return Fail("open_dwg 仅支持 .dwg");
-        }
-
-        bool ok = open_cad_doc_by_name.run(path);
-        return ok
-            ? new JObject
-            {
-                ["success"] = true,
-                ["message"] = $"已打开: {Path.GetFileName(path)}",
-                ["activeDocumentPath"] = path,
-            }
-            : Fail($"打开失败: {path}");
     }
 
     private static JObject RunOnCadMainThread(Func<JObject> action)
@@ -719,6 +598,7 @@ internal static class CadCommandBridge
             }
             catch (Exception ex)
             {
+                CadLog.Trace($"CAD HTTP 桥处理异常: {ex.Message}");
                 Debug.WriteLine($"CAD HTTP 桥处理异常: {ex.Message}");
             }
         }

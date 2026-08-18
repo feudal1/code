@@ -1,0 +1,12569 @@
+﻿//https://help.solidworks.com/2023/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ITableAnnotation_members.html
+using NPOI.SS.UserModel;
+using NPOI.SS.Util;
+using NPOI.XSSF.UserModel;
+using SolidWorks.Interop.sldworks;
+using INpoiSheet = NPOI.SS.UserModel.ISheet;
+using SolidWorks.Interop.swconst;
+using System;
+using System.Diagnostics;
+using System.Threading.Tasks;
+using System.Collections.Generic;
+using System.Linq;
+using System.IO;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+using System.Drawing.Drawing2D;
+
+namespace tools
+{
+    /// <summary>BOM 瀵煎嚭 Excel 鏃剁缉鐣ュ浘鍒椾綅缃瓥鐣ャ€?/summary>
+    public enum BomExcelThumbnailPlacement
+    {
+        /// <summary>鑷缓 Excel锛堢涓€鍒楅浂浠跺悕銆佺浜屽垪缂╃暐鍥撅級鎴栧宸叉湁琛ㄥ湪闆朵欢鍚嶅垪<strong>涔嬪悗鎻掑叆</strong>缂╃暐鍥惧垪鏃堕噰鐢ㄣ€?/summary>
+        StandaloneWorkbookFirstColumn = 0,
+
+        /// <summary>SolidWorks <c>BomTableAnnotation.SaveAsExcel</c> 鐢熸垚鐨勮〃鏍硷細缂╃暐鍥捐拷鍔犲湪<strong>鏈€鍚庝竴鍒?/strong>锛堜笉鎵撲贡 SW 鍘熸湁鍒楅『搴忥級銆?/summary>
+        SolidWorksSaveAsExcelAppendLastColumn = 1,
+    }
+
+    public class BomPartExportInfo
+    {
+        public string PartName { get; set; } = string.Empty;
+        public string PartPath { get; set; } = string.Empty;
+        /// <summary>瑁呴厤浣撲腑寮曠敤璇ラ浂浠剁殑閰嶇疆鍚嶏紱<see cref="ModelDoc2.SaveBMP"/> 瀵煎嚭鍓嶄細鍒囨崲鍒拌閰嶇疆銆?/summary>
+        public string ReferencedConfiguration { get; set; } = string.Empty;
+        /// <summary>涓?BOM銆岀被鍒€嶅垪涓€鑷达紙閽ｉ噾浠?/ 閽ｉ噾浠跺睍寮€閿欒 / 绠′欢 / 鏈哄姞浠?/ 缁勫悎浠?/ 鍏朵粬锛夛紝渚?asm2do 鎵归噺瀵煎嚭鏃惰烦杩囬潪閽ｉ噾鎵撳紑銆?/summary>
+        public string Category { get; set; } = string.Empty;
+        /// <summary>澶氬疄浣撻挘閲戜欢鏃剁殑瀹炰綋鍚嶏紙Body.Name锛夛紱SaveBMP 瀵煎嚭鍓嶄細瀛ょ珛璇ュ疄浣撱€?/summary>
+        public string EntityName { get; set; } = string.Empty;
+        /// <summary>瑁呴厤浣?BOM 涓闆朵欢鐨勬€绘暟閲忥紙涓庛€屾暟閲忋€嶅垪涓€鑷达級锛涚浠?STEP 鎸夋鏁伴噺澶嶅埗瀹炰緥銆?/summary>
+        public int Quantity { get; set; } = 1;
+    }
+
+    /// <summary>浠诲姟绐楁牸闆朵欢鍒楄〃琛岋紙涓庤閰嶄綋 BOM 瀵煎嚭閫昏緫鍚屾簮锛屼絾涓嶇粡杩?asm2bom 鐨勭紦瀛樹笌浠诲姟绐楁牸鍥炶皟锛夈€?/summary>
+    public class TaskPaneBomPartRow
+    {
+        public string PartName { get; set; } = string.Empty;
+        public string PartType { get; set; } = string.Empty;
+        public string Dimension { get; set; } = string.Empty;
+        public string IsDrawn { get; set; } = "鏈嚭鍥?;
+        public string Quantity { get; set; } = string.Empty;
+        /// <summary>闆朵欢鏂囨。瀹屾暣璺緞锛堢敤浜庢柟绠?STEP 璺緞鎺ㄦ柇绛夛級銆?/summary>
+        public string PartPath { get; set; } = string.Empty;
+    }
+
+    public class asm2bom
+    {
+        /// <summary>涓?BOM 琛ㄣ€岃鏍煎昂瀵搞€嶃€岀被鍒€嶅垪鍐欏叆閫昏緫鍚屾簮锛堥挘閲戜欢 / 閽ｉ噾浠跺睍寮€閿欒 / 绠′欢 / 鏈哄姞浠?/ 缁勫悎浠?/ 鍏朵粬锛夛紱鑻ラ浂浠朵笂瀛樺湪銆屾枃妗ｇ被鍒€嶇瓑鑷畾涔夊睘鎬у垯<strong>浼樺厛</strong>閲囩敤锛屼笌鍑犱綍鎺ㄦ柇涓嶄竴鑷存椂浠ユ枃妗ｄ负鍑嗐€?/summary>
+        public readonly struct BomPartCategoryResolution
+        {
+            public string Category { get; }
+            public string DimensionDisplay { get; }
+            /// <summary>閽ｉ噾浠跺垏鍓叉竻鍗曞睍寮€鍖呭洿鐩掑昂瀵革紙鍘?BOM銆岃鏍煎昂瀵搞€嶉€昏緫锛夛紱闈為挘閲戜负绌恒€?/summary>
+            public string UnfoldedDimensionDisplay { get; }
+            public double CutListBlankAreaSum { get; }
+            public bool HasCutListBlankAreaProp { get; }
+            /// <summary>鍒囧壊娓呭崟閽ｉ噾鍘氬害锛坢m锛夛紱闈為挘閲戞垨鏈瘑鍒椂涓?0銆?/summary>
+            public double SheetMetalThicknessMm { get; }
+            /// <summary>BOM銆屾潗璐ㄣ€嶅垪灞曠ず锛堥搧/涓嶉攬閽紝鍙甫鏉垮帤锛夈€?/summary>
+            public string MaterialDisplay { get; }
+            /// <summary>鏄惁涓嶉攬閽㈤挘閲戯紙鎬婚噸閲忓瘑搴︾敤 7.93锛屽惁鍒?7.85锛夈€?/summary>
+            public bool IsStainlessSheetMetal { get; }
+            public int MaterialCustomPropertyWrites { get; }
+            /// <summary>闈為挘閲戝垎鏀椂鍒囧壊娓呭崟澶栨帓搴忓悗鐨勬渶灏忓寘鍥村昂瀵革紙mm锛夛紝渚涢挘閲戝鍑烘ā寮忋€岀枒浼兼湭杞挘閲戙€嶆彁绀猴紱閽ｉ噾鍒嗘敮涓?null銆?/summary>
+            public double? NonSheetMetalSortedMinDimensionMm { get; }
+            /// <summary>缂撳瓨鏃堕檮甯︾殑褰掍竴鍖栭浂浠跺悕锛堟潵鑷?<c>component.Name2</c> 鐨勫彾瀛愬悕锛夛紝渚涖€屾柟绠℃暣鏈恒€嶇瓑鍦烘櫙鍦ㄧ紦瀛樺懡涓椂鐩存帴澶嶇敤锛岄伩鍏嶅姣忎釜 instance 鍐嶈皟涓€娆?<c>Name2</c> COM銆?/summary>
+            public string NormalizedName { get; }
+
+            public BomPartCategoryResolution(
+                string category,
+                string dimensionDisplay,
+                string unfoldedDimensionDisplay,
+                double cutListBlankAreaSum,
+                bool hasCutListBlankAreaProp,
+                double sheetMetalThicknessMm,
+                string materialDisplay,
+                bool isStainlessSheetMetal,
+                int materialCustomPropertyWrites,
+                double? nonSheetMetalSortedMinDimensionMm,
+                string normalizedName = "")
+            {
+                Category = category;
+                DimensionDisplay = dimensionDisplay;
+                UnfoldedDimensionDisplay = unfoldedDimensionDisplay ?? "";
+                CutListBlankAreaSum = cutListBlankAreaSum;
+                HasCutListBlankAreaProp = hasCutListBlankAreaProp;
+                SheetMetalThicknessMm = sheetMetalThicknessMm;
+                MaterialDisplay = materialDisplay ?? "";
+                IsStainlessSheetMetal = isStainlessSheetMetal;
+                MaterialCustomPropertyWrites = materialCustomPropertyWrites;
+                NonSheetMetalSortedMinDimensionMm = nonSheetMetalSortedMinDimensionMm;
+                NormalizedName = normalizedName ?? "";
+            }
+        }
+
+        /// <summary>鍗曚釜閽ｉ噾鍒囧壊娓呭崟/瀹炰綋锛屼緵閽ｉ噾 BOM 鎸夊疄浣撴媶琛屻€?/summary>
+        private readonly struct SheetMetalBomEntityRow
+        {
+            public string EntityName { get; }
+            /// <summary>瀹炰綋 <see cref="Body2.GetBodyBox"/> 瑙勬牸灏哄銆?/summary>
+            public string DimensionDisplay { get; }
+            /// <summary>鍒囧壊娓呭崟灞曞紑鍖呭洿鐩掑昂瀵搞€?/summary>
+            public string UnfoldedDimensionDisplay { get; }
+            public double CutListBlankArea { get; }
+            public bool HasCutListBlankArea { get; }
+            /// <summary>鍒囧壊娓呭崟閽ｉ噾鍘氬害锛坢m锛夈€?/summary>
+            public double SheetMetalThicknessMm { get; }
+            public string MaterialDisplay { get; }
+            public bool IsStainlessSheetMetal { get; }
+
+            public SheetMetalBomEntityRow(
+                string entityName,
+                string dimensionDisplay,
+                string unfoldedDimensionDisplay,
+                double cutListBlankArea,
+                bool hasCutListBlankArea,
+                double sheetMetalThicknessMm,
+                string materialDisplay,
+                bool isStainlessSheetMetal)
+            {
+                EntityName = entityName ?? "";
+                DimensionDisplay = dimensionDisplay ?? "";
+                UnfoldedDimensionDisplay = unfoldedDimensionDisplay ?? "";
+                CutListBlankArea = cutListBlankArea;
+                HasCutListBlankArea = hasCutListBlankArea;
+                SheetMetalThicknessMm = sheetMetalThicknessMm;
+                MaterialDisplay = materialDisplay ?? "";
+                IsStainlessSheetMetal = isStainlessSheetMetal;
+            }
+        }
+
+        /// <summary>閽ｉ噾 BOM 琛屽悕锛氶浂浠跺悕 + 瀹炰綋鍚嶏紙涓?checkk-factor / exportdwg2_body 鍛藉悕涔犳儻涓€鑷达級銆?/summary>
+        private static string MakeSheetMetalBomDisplayName(string partName, string entityName)
+        {
+            string p = partName?.Trim() ?? "";
+            string e = entityName?.Trim() ?? "";
+            if (string.IsNullOrEmpty(e))
+            {
+                return p;
+            }
+
+            if (string.IsNullOrEmpty(p))
+            {
+                return e;
+            }
+
+            return p + " " + e;
+        }
+
+        private static bool TryGetBodyBoxMm(
+            Body2 body,
+            out double xmin,
+            out double ymin,
+            out double zmin,
+            out double xmax,
+            out double ymax,
+            out double zmax)
+        {
+            xmin = ymin = zmin = xmax = ymax = zmax = 0;
+            if (body == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                double[]? bb = body.GetBodyBox() as double[];
+                if (bb == null || bb.Length < 6)
+                {
+                    return false;
+                }
+
+                xmin = bb[0] * 1000.0;
+                ymin = bb[1] * 1000.0;
+                zmin = bb[2] * 1000.0;
+                xmax = bb[3] * 1000.0;
+                ymax = bb[4] * 1000.0;
+                zmax = bb[5] * 1000.0;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetBodyBoxMm: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static bool TryGetBodiesUnionBoxMm(
+            IEnumerable<Body2> bodies,
+            out double xmin,
+            out double ymin,
+            out double zmin,
+            out double xmax,
+            out double ymax,
+            out double zmax)
+        {
+            xmin = ymin = zmin = xmax = ymax = zmax = 0;
+            double bxmin = double.PositiveInfinity;
+            double bymin = double.PositiveInfinity;
+            double bzmin = double.PositiveInfinity;
+            double bxmax = double.NegativeInfinity;
+            double bymax = double.NegativeInfinity;
+            double bzmax = double.NegativeInfinity;
+            bool any = false;
+
+            foreach (Body2 body in bodies)
+            {
+                if (!TryGetBodyBoxMm(body, out double uxmin, out double uymin, out double uzmin, out double uxmax, out double uymax, out double uzmax))
+                {
+                    continue;
+                }
+
+                bxmin = Math.Min(bxmin, uxmin);
+                bymin = Math.Min(bymin, uymin);
+                bzmin = Math.Min(bzmin, uzmin);
+                bxmax = Math.Max(bxmax, uxmax);
+                bymax = Math.Max(bymax, uymax);
+                bzmax = Math.Max(bzmax, uzmax);
+                any = true;
+            }
+
+            if (!any)
+            {
+                return false;
+            }
+
+            xmin = bxmin;
+            ymin = bymin;
+            zmin = bzmin;
+            xmax = bxmax;
+            ymax = bymax;
+            zmax = bzmax;
+            return true;
+        }
+
+        private static string FormatBoxDimensionDisplayFromMmExtents(
+            double xmin,
+            double ymin,
+            double zmin,
+            double xmax,
+            double ymax,
+            double zmax)
+        {
+            double length = Math.Abs(xmax - xmin);
+            double width = Math.Abs(ymax - ymin);
+            double height = Math.Abs(zmax - zmin);
+            double[] dims = { length, width, height };
+            Array.Sort(dims);
+            return $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
+        }
+
+        private static string TryFormatSheetMetalBodyBoxDisplay(Body2 body)
+        {
+            if (!TryGetBodyBoxMm(body, out double xmin, out double ymin, out double zmin, out double xmax, out double ymax, out double zmax))
+            {
+                return "";
+            }
+
+            return FormatBoxDimensionDisplayFromMmExtents(xmin, ymin, zmin, xmax, ymax, zmax);
+        }
+
+        private static string TryFormatSheetMetalBodiesUnionBoxDisplay(PartDoc part)
+        {
+            if (part == null)
+            {
+                return "";
+            }
+
+            var sheetMetalBodies = new List<Body2>();
+            object[]? bodiesObj = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+            if (bodiesObj != null)
+            {
+                foreach (object bodyObj in bodiesObj)
+                {
+                    if (bodyObj is Body2 body && IsSheetMetalFoldedSolidBody(body))
+                    {
+                        sheetMetalBodies.Add(body);
+                    }
+                }
+            }
+
+            if (sheetMetalBodies.Count == 0
+                || !TryGetBodiesUnionBoxMm(sheetMetalBodies, out double xmin, out double ymin, out double zmin, out double xmax, out double ymax, out double zmax))
+            {
+                return "";
+            }
+
+            return FormatBoxDimensionDisplayFromMmExtents(xmin, ymin, zmin, xmax, ymax, zmax);
+        }
+
+        /// <summary>瀹炰綋鍚嶄笌鍒囧壊娓呭崟椤瑰悕鍖归厤锛氬叏绛夈€佸悗缂€銆佹垨銆岄浂浠跺悕 瀹炰綋鍚嶃€嶄腑绌烘牸鍚庣殑瀹炰綋娈点€?/summary>
+        private static bool BodyNameMatchesCutListKey(string bodyName, string cutListKey)
+        {
+            string b = bodyName?.Trim() ?? "";
+            string k = cutListKey?.Trim() ?? "";
+            if (string.IsNullOrEmpty(b) || string.IsNullOrEmpty(k))
+            {
+                return false;
+            }
+
+            if (string.Equals(b, k, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (b.EndsWith(k, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            int lastSpace = b.LastIndexOf(' ');
+            if (lastSpace >= 0)
+            {
+                string tail = b.Substring(lastSpace + 1).Trim();
+                if (string.Equals(tail, k, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>浠庡垏鍓叉竻鍗曞瓙鐗瑰緛鍚嶅幓鎺夈€屽垏鍓叉竻鍗?銆嶇瓑鍓嶇紑锛屽洖閫€涓虹壒寰佸悕銆?/summary>
+        private static string NormalizeCutListFeatureName(string? featureName)
+        {
+            string n = featureName?.Trim() ?? "";
+            if (n.StartsWith("鍒囧壊娓呭崟-", StringComparison.Ordinal))
+            {
+                return n.Substring("鍒囧壊娓呭崟-".Length).Trim();
+            }
+
+            if (n.StartsWith("Cut-List-", StringComparison.OrdinalIgnoreCase))
+            {
+                return n.Length > 9 ? n.Substring(9).Trim() : n;
+            }
+
+            return n;
+        }
+
+        private static bool BodyHasSheetMetalFeature(Body2 body)
+        {
+            object[]? features = body.GetFeatures() as object[];
+            if (features == null || features.Length == 0)
+            {
+                return false;
+            }
+
+            foreach (object featureObject in features)
+            {
+                if (featureObject is Feature feature
+                    && string.Equals(feature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsSketchLikeFeatureTypeName(string? typeName)
+        {
+            if (string.IsNullOrWhiteSpace(typeName))
+            {
+                return false;
+            }
+
+            if (string.Equals(typeName, "ProfileFeature", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "3DProfileFeature", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(typeName, "Sketch", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return typeName.IndexOf("Sketch", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool TryGetBodyLastFeature(Body2 body, out Feature lastFeature)
+        {
+            lastFeature = null!;
+            object[]? features = body.GetFeatures() as object[];
+            if (features == null || features.Length == 0)
+            {
+                return false;
+            }
+
+            if (features[features.Length - 1] is Feature feature)
+            {
+                lastFeature = feature;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 閽ｉ噾 BOM / 鍒囧壊娓呭崟瀵归綈锛氱壒寰佹爲鏈壒寰侀潪 FlatPattern銆侀潪鑽夊浘锛屼笖鍚?SheetMetal銆?        /// 涓?exportdwg2_body 鐨勫睍寮€瀹炰綋锛堟湯鐗瑰緛 FlatPattern锛夌浉瀵癸紱瀹炰綋鍚嶅彇 <see cref="Body2.Name"/>銆?        /// </summary>
+        private static bool IsSheetMetalFoldedSolidBody(Body2 body)
+        {
+            if (!BodyHasSheetMetalFeature(body) || !TryGetBodyLastFeature(body, out Feature lastFeature))
+            {
+                return false;
+            }
+
+            string lastType = lastFeature.GetTypeName2() ?? "";
+            if (string.Equals(lastType, "FlatPattern", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return !IsSketchLikeFeatureTypeName(lastType);
+        }
+
+        private static List<Body2> CollectSheetMetalFoldedSolidBodies(PartDoc part)
+        {
+            var list = new List<Body2>();
+            if (part == null)
+            {
+                return list;
+            }
+
+            try
+            {
+                object[]? partBodies = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                if (partBodies == null || partBodies.Length == 0)
+                {
+                    return list;
+                }
+
+                foreach (object bodyObj in partBodies)
+                {
+                    if (bodyObj is Body2 body && IsSheetMetalFoldedSolidBody(body))
+                    {
+                        list.Add(body);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"CollectSheetMetalFoldedSolidBodies GetBodies2: {ex.Message}");
+            }
+
+            return list;
+        }
+
+        private readonly struct SheetMetalCutListProps
+        {
+            public string DimensionDisplay { get; }
+            public double BlankArea { get; }
+            public bool HasBlankArea { get; }
+            public double SheetMetalThicknessMm { get; }
+
+            public SheetMetalCutListProps(string dimensionDisplay, double blankArea, bool hasBlankArea, double sheetMetalThicknessMm)
+            {
+                DimensionDisplay = dimensionDisplay ?? "";
+                BlankArea = blankArea;
+                HasBlankArea = hasBlankArea;
+                SheetMetalThicknessMm = sheetMetalThicknessMm;
+            }
+        }
+
+        /// <summary>浠庡垏鍓叉竻鍗曞瓙椤硅鍙栬鏍?闈㈢Н锛屾寜瀹炰綋鍚嶏紙Body.Name锛夊缓绱㈠紩锛屼笉閲囩敤鍒囧壊娓呭崟鐗瑰緛鍚嶄綔涓?BOM 瀹炰綋鍚嶃€?/summary>
+        private static Dictionary<string, SheetMetalCutListProps> BuildSheetMetalCutListPropsByBodyName(PartDoc part)
+        {
+            var map = new Dictionary<string, SheetMetalCutListProps>(StringComparer.OrdinalIgnoreCase);
+            Feature? cutListFolder = null;
+            Feature swFeature = (Feature)part.FirstFeature();
+            while (swFeature != null)
+            {
+                if (swFeature.GetTypeName2() == "SolidBodyFolder")
+                {
+                    cutListFolder = swFeature;
+                    break;
+                }
+
+                swFeature = (Feature)swFeature.GetNextFeature();
+            }
+
+            if (cutListFolder == null)
+            {
+                return map;
+            }
+
+            BodyFolder swBodyFolder = (BodyFolder)cutListFolder.GetSpecificFeature2();
+            CutListProperties.PrepareCutListFolder(swBodyFolder);
+
+            List<Body2> foldedSheetMetalBodies = CollectSheetMetalFoldedSolidBodies(part);
+
+            var pending = new List<(Body2? linkedBody, string dimensionStr, double blankAreaMm2, bool hasBlankArea, double thicknessMm)>();
+            int sheetMetalCutListOrdinal = 0;
+            Feature subfeat = (Feature)cutListFolder.GetFirstSubFeature();
+            while (subfeat != null)
+            {
+                if (!CutListProperties.TryReadItemMeasurements(subfeat.CustomPropertyManager, out CutListItemMeasurements meas)
+                    || !meas.IsSheetMetal)
+                {
+                    subfeat = (Feature)subfeat.GetNextSubFeature();
+                    continue;
+                }
+
+                Body2? linkedBody = null;
+                string cutListKey = NormalizeCutListFeatureName(subfeat.Name);
+                string subfeatName = subfeat.Name?.Trim() ?? "";
+                foreach (Body2 candidate in foldedSheetMetalBodies)
+                {
+                    string bn = candidate.Name?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(bn))
+                    {
+                        continue;
+                    }
+
+                    if (BodyNameMatchesCutListKey(bn, cutListKey)
+                        || BodyNameMatchesCutListKey(bn, subfeatName))
+                    {
+                        linkedBody = candidate;
+                        break;
+                    }
+                }
+
+                if (linkedBody == null && sheetMetalCutListOrdinal < foldedSheetMetalBodies.Count)
+                {
+                    linkedBody = foldedSheetMetalBodies[sheetMetalCutListOrdinal];
+                }
+
+                string dimensionStr = CutListProperties.FormatSheetMetalDimensionDisplay(meas, FormatDimension);
+                pending.Add((linkedBody, dimensionStr, meas.BlankBoundingBoxArea, meas.HasBlankBoundingBoxArea, meas.SheetMetalThickness));
+
+                sheetMetalCutListOrdinal++;
+                subfeat = (Feature)subfeat.GetNextSubFeature();
+            }
+
+            for (int pi = 0; pi < pending.Count; pi++)
+            {
+                (Body2? linkedBody, string dimensionStr, double blankAreaMm2, bool hasBlankArea, double thicknessMm) item = pending[pi];
+                Body2? body = item.linkedBody;
+                if (body == null && pi < foldedSheetMetalBodies.Count)
+                {
+                    body = foldedSheetMetalBodies[pi];
+                }
+
+                if (body == null || string.IsNullOrWhiteSpace(body.Name))
+                {
+                    continue;
+                }
+
+                map[body.Name.Trim()] = new SheetMetalCutListProps(item.dimensionStr, item.blankAreaMm2, item.hasBlankArea, item.thicknessMm);
+            }
+
+            return map;
+        }
+
+        private static bool TryGetSheetMetalCutListPropsForBody(
+            string bodyName,
+            Dictionary<string, SheetMetalCutListProps> cutListByBodyName,
+            out SheetMetalCutListProps props)
+        {
+            props = default;
+            if (string.IsNullOrWhiteSpace(bodyName) || cutListByBodyName.Count == 0)
+            {
+                return false;
+            }
+
+            if (cutListByBodyName.TryGetValue(bodyName.Trim(), out props))
+            {
+                return true;
+            }
+
+            foreach (KeyValuePair<string, SheetMetalCutListProps> kvp in cutListByBodyName)
+            {
+                if (BodyNameMatchesCutListKey(bodyName, kvp.Key))
+                {
+                    props = kvp.Value;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 澶氬疄浣撻浂浠讹細鎸夊疄浣撳悕杩斿洖鏉愯川灞曠ず瀛楃涓诧紙濡傘€孲PPC 2.00銆嶃€屼笉閿堥挗 3.00銆嶏級锛?        /// 渚?newdrw 澶氬疄浣撳伐绋嬪浘淇℃伅琛ㄦ寜鍚勫疄浣撳帤搴﹀～鍐欍€屾潗璐ㄣ€嶅垪銆?        /// </summary>
+        public static Dictionary<string, string> ResolvePerBodyMaterialDisplay(ModelDoc2 partDoc)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return result;
+            }
+
+            var entities = EnumerateSheetMetalBomEntities(partDoc, null);
+            foreach (var entity in entities)
+            {
+                if (!string.IsNullOrEmpty(entity.EntityName) && !string.IsNullOrEmpty(entity.MaterialDisplay))
+                {
+                    result[entity.EntityName] = entity.MaterialDisplay;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>鎸夊疄浣?body 閬嶅巻锛堝疄浣撳悕 = <see cref="Body2.Name"/>锛夛紝鍒囧壊娓呭崟浠呮彁渚涜鏍?闈㈢Н銆?/summary>
+        private static List<SheetMetalBomEntityRow> EnumerateSheetMetalBomEntities(ModelDoc2 partDoc, Component2? targetComponent)
+        {
+            var rows = new List<SheetMetalBomEntityRow>();
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return rows;
+            }
+
+            TryActivateReferencedConfigurationForBomPart(partDoc, targetComponent);
+            PartDoc part = (PartDoc)partDoc;
+            Dictionary<string, SheetMetalCutListProps> cutListByBodyName = BuildSheetMetalCutListPropsByBodyName(part);
+
+            bool isStainlessSheetMetal = IsStainlessSheetMetalPart(partDoc, targetComponent);
+
+            object[]? bodiesObj = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+            if (bodiesObj == null || bodiesObj.Length == 0)
+            {
+                return rows;
+            }
+
+            var sheetMetalBodies = new List<Body2>();
+            foreach (object bodyObj in bodiesObj)
+            {
+                if (bodyObj is Body2 body && IsSheetMetalFoldedSolidBody(body))
+                {
+                    sheetMetalBodies.Add(body);
+                }
+            }
+
+            foreach (Body2 body in sheetMetalBodies)
+            {
+                string entityName = body.Name?.Trim() ?? "";
+                if (string.IsNullOrEmpty(entityName))
+                {
+                    continue;
+                }
+
+                string unfoldedDimensionStr = "";
+                double blankAreaMm2 = 0;
+                bool hasBlankArea = false;
+                double thicknessMm = 0;
+                if (TryGetSheetMetalCutListPropsForBody(entityName, cutListByBodyName, out SheetMetalCutListProps cutProps))
+                {
+                    unfoldedDimensionStr = cutProps.DimensionDisplay;
+                    blankAreaMm2 = cutProps.BlankArea;
+                    hasBlankArea = cutProps.HasBlankArea;
+                    thicknessMm = cutProps.SheetMetalThicknessMm;
+                }
+
+                string bodyBoxDimensionStr = TryFormatSheetMetalBodyBoxDisplay(body);
+                if (string.IsNullOrEmpty(bodyBoxDimensionStr))
+                {
+                    bodyBoxDimensionStr = unfoldedDimensionStr;
+                }
+
+                string materialDisplay = FormatSimplifiedBomMaterialDisplay(isStainlessSheetMetal, thicknessMm);
+
+                rows.Add(new SheetMetalBomEntityRow(
+                    entityName,
+                    bodyBoxDimensionStr,
+                    unfoldedDimensionStr,
+                    blankAreaMm2,
+                    hasBlankArea,
+                    thicknessMm,
+                    materialDisplay,
+                    isStainlessSheetMetal));
+            }
+
+            return rows;
+        }
+
+        private static bool DwgCacheContainsSheetMetalEntity(
+            string partName,
+            string entityName,
+            Dictionary<string, bool> dwgFileCache)
+        {
+            if (dwgFileCache == null || dwgFileCache.Count == 0)
+            {
+                return false;
+            }
+
+            string[] candidates =
+            {
+                MakeSheetMetalBomDisplayName(partName, entityName),
+                $"{partName}_{entityName}",
+                $"{partName}-{entityName}",
+                partName + entityName,
+            };
+
+            foreach (string candidate in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(candidate))
+                {
+                    continue;
+                }
+
+                if (dwgFileCache.ContainsKey(candidate))
+                {
+                    return true;
+                }
+
+                string clean = candidate.Replace(" ", "").Replace("-", "").Replace("_", "");
+                if (dwgFileCache.ContainsKey(clean))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>鍐?Excel 鏃舵寜瀹炰綋瑕嗙洊鍗曞厓鏍硷細闆朵欢鍚嶃€佽鏍煎昂瀵搞€佸睍寮€灏哄銆佽〃闈㈢Н銆佹潗璐ㄣ€佹€婚噸閲忋€佹€诲柗娑傞潰绉€?/summary>
+        private static string GetBomCellTextForExcelExport(
+            TableAnnotation table,
+            int bomRow,
+            int col,
+            BomColumnIndices bomCols,
+            string basePartName,
+            SheetMetalBomEntityRow entity)
+        {
+            if (col == bomCols.PartName)
+            {
+                return MakeSheetMetalBomDisplayName(basePartName, entity.EntityName);
+            }
+
+            if (bomCols.HasDimensionColumn && col == bomCols.Dimension)
+            {
+                return entity.DimensionDisplay;
+            }
+
+            if (bomCols.HasUnfoldedDimensionColumn && col == bomCols.UnfoldedDimension)
+            {
+                return entity.UnfoldedDimensionDisplay;
+            }
+
+            if (bomCols.HasSurfaceAreaColumn && bomCols.SurfaceArea >= 0 && col == bomCols.SurfaceArea)
+            {
+                return entity.HasCutListBlankArea
+                    ? ((int)Math.Round(entity.CutListBlankArea)).ToString()
+                    : "";
+            }
+
+            if (bomCols.HasMaterialColumn && bomCols.Material >= 0 && col == bomCols.Material)
+            {
+                return entity.MaterialDisplay;
+            }
+
+            if (bomCols.HasTotalWeightColumn && bomCols.TotalWeight >= 0 && col == bomCols.TotalWeight)
+            {
+                int qty = ReadBomRowQuantityOrZero(table, bomRow, bomCols);
+                double surfaceMm2 = entity.HasCutListBlankArea ? entity.CutListBlankArea : 0;
+                return FormatTotalWeightDisplay(qty, entity.SheetMetalThicknessMm, surfaceMm2, entity.IsStainlessSheetMetal);
+            }
+
+            if (bomCols.HasTotalSprayAreaColumn && bomCols.TotalSprayArea >= 0 && col == bomCols.TotalSprayArea)
+            {
+                int qty = ReadBomRowQuantityOrZero(table, bomRow, bomCols);
+                double surfaceMm2 = entity.HasCutListBlankArea ? entity.CutListBlankArea : 0;
+                return FormatTotalSprayAreaDisplay(qty, surfaceMm2);
+            }
+
+            return SafeGetBomCellText(table, bomRow, col);
+        }
+
+        /// <summary>
+        /// 璁＄畻涓?<see cref="run"/> 涓?BOM 琛屾洿鏂颁竴鑷寸殑闆朵欢绫诲埆涓庤鏍煎昂瀵稿瓧绗︿覆锛堜笉鍚啓鍥炴暟閲忕瓑鍏跺畠鍓綔鐢級銆?        /// 绫诲埆锛氬垏鍓叉竻鍗曞凡璇嗗埆閽ｉ噾涓旀澘鍘氫笉瓒呰繃 <see cref="MachiningDefaultMinPlateThicknessMm"/> mm 鏃跺垽涓洪挘閲戜欢锛?        /// 鏉垮帤瓒呰繃璇ラ槇鍊奸粯璁ゅ垽涓烘満鍔犱欢锛涙爣娉?鏂囨。鏄庣‘涓恒€岀浠躲€嶃€屾満鍔犱欢銆嶃€屽璐欢銆嶆椂鍙鐩栭挘閲戞帹鏂€?        /// 闈為挘閲戞椂浠嶅彲璇绘嫇鎵戝簱鎴栥€屾枃妗ｇ被鍒€嶇瓑鑷畾涔夊睘鎬цˉ鍏ㄧ被鍒€?        /// </summary>
+        /// <param name="allowMaterialPropertyWrite">涓?true 鏃讹紝鍦ㄨ瘑鍒埌閽ｉ噾鍘氬害鍚庡彲鑳藉啓鍏ャ€屾潗鏂欍€嶈嚜瀹氫箟灞炴€э紙涓庡鍑烘祦绋嬩竴鑷达級銆?/param>
+        /// <param name="logPartName">鍐欏叆鏉愭枡灞炴€ф椂鐨勬棩蹇楃敤闆朵欢鍚嶏紝鍙负 null 鏃剁敤鏂囨。鏍囬銆?/param>
+        public static BomPartCategoryResolution ComputeBomStylePartCategory(
+            ModelDoc2 partDoc,
+            Component2? targetComponent,
+            bool allowMaterialPropertyWrite,
+            string? logPartName = null)
+        {
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return new BomPartCategoryResolution("", "", "", 0, false, 0, "", false, 0, null, "");
+            }
+
+            string partLogName = string.IsNullOrWhiteSpace(logPartName) ? (partDoc.GetTitle() ?? "") : logPartName;
+
+            // 鏍囨敞/鏂囨。鎸囧畾鐨勩€屾満鍔犱欢銆嶃€岀浠躲€嶃€屽璐欢銆嶇瓑浼樺厛浜庡垏鍓叉竻鍗曢挘閲戞帹鏂?            bool materialPropertyWriteAllowed = allowMaterialPropertyWrite;
+            if (TryResolveForcedBomCategory(partDoc, out string forcedCategoryEarly)
+                && IsUserForcedCategoryOverSheetMetal(forcedCategoryEarly))
+            {
+                materialPropertyWriteAllowed = false;
+            }
+
+            // GetPartBox / 鍒囧壊娓呭崟 / 鎷撴墤浣撳潎闅忋€屽綋鍓嶆縺娲婚厤缃€嶅彉鍖栵紱瑁呴厤浣?BOM 琛屽繀椤诲榻愯瀹炰緥鐨勫紩鐢ㄩ厤缃紝鍚﹀垯浼氳鍒板叾瀹冮厤缃殑灏哄锛堟柟绠″父瑙佷负鎴潰閿欐垚 60x75.6 绛夛級銆?            TryActivateReferencedConfigurationForBomPart(partDoc, targetComponent);
+
+            PartDoc part = (PartDoc)partDoc;
+            Feature swFeature = (Feature)part.FirstFeature();
+            bool isSheetMetal = false;
+            double thickness = 0;
+            double boundingBoxLength = 0;
+            double boundingBoxWidth = 0;
+            double cutListBlankAreaSum = 0;
+            bool hasCutListBlankAreaProp = false;
+            int materialWrites = 0;
+
+            Feature cutListFolder = null;
+            while (swFeature != null)
+            {
+                if (swFeature.GetTypeName2() == "SolidBodyFolder")
+                {
+                    cutListFolder = swFeature;
+                    break;
+                }
+                swFeature = (Feature)swFeature.GetNextFeature();
+            }
+
+            if (cutListFolder != null)
+            {
+                BodyFolder swBodyFolder = (BodyFolder)cutListFolder.GetSpecificFeature2();
+                CutListProperties.PrepareCutListFolder(swBodyFolder);
+
+                Feature subfeat = (Feature)cutListFolder.GetFirstSubFeature();
+                var sheetMetalThicknessesForMaterial = new List<double>();
+
+                while (subfeat != null)
+                {
+                    if (CutListProperties.TryReadItemMeasurements(subfeat.CustomPropertyManager, out CutListItemMeasurements meas)
+                        && meas.IsSheetMetal)
+                    {
+                        if (meas.BoundingBoxLength > 0)
+                        {
+                            boundingBoxLength = meas.BoundingBoxLength;
+                        }
+
+                        if (meas.BoundingBoxWidth > 0)
+                        {
+                            boundingBoxWidth = meas.BoundingBoxWidth;
+                        }
+
+                        if (meas.HasBlankBoundingBoxArea)
+                        {
+                            cutListBlankAreaSum += meas.BlankBoundingBoxArea;
+                            hasCutListBlankAreaProp = true;
+                        }
+
+                        thickness = meas.SheetMetalThickness;
+                        isSheetMetal = true;
+
+                        if (meas.SheetMetalThickness > 0.1)
+                        {
+                            sheetMetalThicknessesForMaterial.Add(meas.SheetMetalThickness);
+                        }
+                    }
+
+                    subfeat = (Feature)subfeat.GetNextSubFeature();
+                }
+
+                if (materialPropertyWriteAllowed && sheetMetalThicknessesForMaterial.Count > 0)
+                {
+                    TryWriteSheetMetalMaterialCustomProperty(
+                        partDoc,
+                        part,
+                        targetComponent,
+                        sheetMetalThicknessesForMaterial,
+                        partLogName,
+                        ref materialWrites);
+                }
+            }
+
+            TryBoostSheetMetalDetectionFromFeatureTree(part, ref isSheetMetal, ref thickness, ref boundingBoxLength, ref boundingBoxWidth);
+
+            string dimensionStr = "";
+            string unfoldedDimensionStr = "";
+            string categoryStr = "";
+            double? nonSheetMinDim = null;
+
+            bool hasForcedCategory = TryResolveForcedBomCategory(partDoc, out string forcedCategory);
+            bool forcedUserCategoryOverSheetMetal = hasForcedCategory
+                && IsUserForcedCategoryOverSheetMetal(forcedCategory);
+
+            if (forcedUserCategoryOverSheetMetal)
+            {
+                categoryStr = forcedCategory;
+                FillPartDimensionDisplayForCategory(
+                    part,
+                    isSheetMetal,
+                    boundingBoxLength,
+                    boundingBoxWidth,
+                    thickness,
+                    forcedCategory,
+                    out dimensionStr,
+                    out nonSheetMinDim);
+                Console.WriteLine($"鎸囧畾绫诲埆 '{partLogName}' -> {categoryStr}, 灏哄: {dimensionStr}");
+            }
+            else if (isSheetMetal && boundingBoxLength > 0 && boundingBoxWidth > 0)
+            {
+                double maxLength = Math.Max(boundingBoxLength, boundingBoxWidth);
+                double minLength = Math.Min(boundingBoxLength, boundingBoxWidth);
+                double[] dimensions = new double[] { maxLength, minLength, thickness };
+                Array.Sort(dimensions);
+                unfoldedDimensionStr = $"{FormatDimension(dimensions[0])}x{FormatDimension(dimensions[1])}x{FormatDimension(dimensions[2])}";
+                dimensionStr = TryFormatSheetMetalBodiesUnionBoxDisplay(part);
+                if (string.IsNullOrEmpty(dimensionStr))
+                {
+                    dimensionStr = unfoldedDimensionStr;
+                }
+
+                if (IsMachiningByDefaultPlateThickness(thickness))
+                {
+                    categoryStr = "鏈哄姞浠?;
+                    Debug.WriteLine(
+                        $"鏈哄姞浠?鏉垮帤>{MachiningDefaultMinPlateThicknessMm}mm) '{partLogName}' 瑙勬牸灏哄: {dimensionStr}, 鏉垮帤: {thickness:F2}mm");
+                }
+                else
+                {
+                    categoryStr = "閽ｉ噾浠?;
+                    Debug.WriteLine(
+                        $"閽ｉ噾浠?'{partLogName}' 瑙勬牸灏哄(GetBodyBox): {dimensionStr}, 灞曞紑灏哄: {unfoldedDimensionStr}, 绫诲埆: {categoryStr}");
+                }
+            }
+            else if (isSheetMetal)
+            {
+                if (IsMachiningByDefaultPlateThickness(thickness))
+                {
+                    var dimensions = PartDimensionHelper.GetPartDimensions(part);
+                    double[] dims = new double[] { dimensions.length, dimensions.width, dimensions.height };
+                    Array.Sort(dims);
+                    nonSheetMinDim = dims[0];
+                    dimensionStr = $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
+                    categoryStr = "鏈哄姞浠?;
+                    Debug.WriteLine(
+                        $"鏈哄姞浠?鏉垮帤>{MachiningDefaultMinPlateThicknessMm}mm) '{partLogName}' 灏哄: {dimensionStr}, 鏉垮帤: {thickness:F2}mm");
+                }
+                else
+                {
+                    PartDimensionHelper.GetPartDimensions(part);
+                    dimensionStr = "000";
+                    categoryStr = "閽ｉ噾浠跺睍寮€閿欒";
+                }
+            }
+            else if (hasForcedCategory)
+            {
+                categoryStr = forcedCategory;
+                FillPartDimensionDisplayForCategory(
+                    part,
+                    isSheetMetal,
+                    boundingBoxLength,
+                    boundingBoxWidth,
+                    thickness,
+                    forcedCategory,
+                    out dimensionStr,
+                    out nonSheetMinDim);
+                Console.WriteLine($"鎸囧畾绫诲埆 '{partLogName}' -> {categoryStr}, 灏哄: {dimensionStr}");
+            }
+            else
+            {
+                var dimensions = PartDimensionHelper.GetPartDimensions(part);
+
+                double[] dims = new double[] { dimensions.length, dimensions.width, dimensions.height };
+                Array.Sort(dims);
+                nonSheetMinDim = dims[0];
+                dimensionStr = $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
+
+                bool isTubePart = IsTubePart(partDoc);
+                bool isMachiningPart = IsMachiningPart(partDoc);
+                if (isTubePart)
+                {
+                    categoryStr = "绠′欢";
+                    Console.WriteLine($"绠′欢 '{partLogName}' 灏哄: {dimensionStr}");
+                }
+                else if (isMachiningPart)
+                {
+                    categoryStr = "鏈哄姞浠?;
+                    Console.WriteLine($"鏈哄姞浠?'{partLogName}' 灏哄: {dimensionStr}");
+                }
+                else
+                {
+                    object[] children = targetComponent != null ? (object[])targetComponent.GetChildren() : null;
+                    if (children != null && children.Length > 0)
+                    {
+                        categoryStr = "缁勫悎浠?;
+                        Console.WriteLine($"缁勫悎浠?'{partLogName}' 灏哄: {dimensionStr}");
+                    }
+                    else
+                    {
+                        categoryStr = "鍏朵粬";
+                    }
+                }
+            }
+
+            bool isStainlessSheetMetal = isSheetMetal && IsStainlessSheetMetalPart(partDoc, targetComponent);
+            string materialDisplay = ResolveSheetMetalBomMaterialDisplay(partDoc, targetComponent, thickness, isSheetMetal);
+
+            return new BomPartCategoryResolution(
+                categoryStr,
+                dimensionStr,
+                unfoldedDimensionStr,
+                cutListBlankAreaSum,
+                hasCutListBlankAreaProp,
+                thickness,
+                materialDisplay,
+                isStainlessSheetMetal,
+                materialWrites,
+                nonSheetMinDim,
+                partLogName);
+        }
+
+        /// <summary>闆朵欢 solid body 鏁伴噺锛堝惈闅愯棌锛夈€?/summary>
+        public static int CountSolidBodies(ModelDoc2 partDoc)
+        {
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return 0;
+            }
+
+            try
+            {
+                object[]? bodiesObj = ((PartDoc)partDoc).GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                return bodiesObj?.Length ?? 0;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"CountSolidBodies: {ex.Message}");
+                return 0;
+            }
+        }
+
+        /// <summary>鍗曞疄浣撻浂浠舵椂杩斿洖璇ュ疄浣撳悕锛涘瀹炰綋鎴栨棤瀹炰綋鏃惰繑鍥?null銆?/summary>
+        public static string? TryGetSingleSolidBodyName(ModelDoc2 partDoc)
+        {
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return null;
+            }
+
+            try
+            {
+                object[]? bodiesObj = ((PartDoc)partDoc).GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                if (bodiesObj == null || bodiesObj.Length != 1 || bodiesObj[0] is not Body2 body)
+                {
+                    return null;
+                }
+
+                string name = body.Name?.Trim() ?? "";
+                return string.IsNullOrEmpty(name) ? null : name;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetSingleSolidBodyName: {ex.Message}");
+                return null;
+            }
+        }
+
+        private static Body2? FindSolidBodyByName(PartDoc part, string bodyName)
+        {
+            if (part == null || string.IsNullOrWhiteSpace(bodyName))
+            {
+                return null;
+            }
+
+            string target = bodyName.Trim();
+            try
+            {
+                object[]? bodiesObj = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                if (bodiesObj == null)
+                {
+                    return null;
+                }
+
+                foreach (object bodyObj in bodiesObj)
+                {
+                    if (bodyObj is not Body2 body)
+                    {
+                        continue;
+                    }
+
+                    string bn = body.Name?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(bn))
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(bn, target, StringComparison.OrdinalIgnoreCase)
+                        || BodyNameMatchesCutListKey(bn, target))
+                    {
+                        return body;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"FindSolidBodyByName: {ex.Message}");
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 澶氬疄浣撻浂浠讹細鎸夊崟涓?solid body 鎺ㄦ柇 BOM 绫诲埆锛堥挘閲戜欢/鏈哄姞浠?绠′欢/鍏朵粬锛夛紝涓嶅皢鏁翠釜闆朵欢瑙嗕负鍗曚竴閽ｉ噾浠躲€?        /// </summary>
+        public static string ComputeBomStyleEntityCategory(
+            ModelDoc2 partDoc,
+            Component2? targetComponent,
+            string bodyName)
+        {
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART
+                || string.IsNullOrWhiteSpace(bodyName))
+            {
+                return "";
+            }
+
+            TryActivateReferencedConfigurationForBomPart(partDoc, targetComponent);
+            PartDoc part = (PartDoc)partDoc;
+            string entityName = bodyName.Trim();
+            Body2? targetBody = FindSolidBodyByName(part, entityName);
+            if (targetBody == null)
+            {
+                return "鍏朵粬";
+            }
+
+            Dictionary<string, SheetMetalCutListProps> cutListByBodyName = BuildSheetMetalCutListPropsByBodyName(part);
+            if (IsSheetMetalFoldedSolidBody(targetBody))
+            {
+                double thicknessMm = 0;
+                if (TryGetSheetMetalCutListPropsForBody(entityName, cutListByBodyName, out SheetMetalCutListProps cutProps))
+                {
+                    thicknessMm = cutProps.SheetMetalThicknessMm;
+                }
+
+                return IsMachiningByDefaultPlateThickness(thicknessMm) ? "鏈哄姞浠? : "閽ｉ噾浠?;
+            }
+
+            if (IsTubeBodyByTopology(partDoc, entityName))
+            {
+                return "绠′欢";
+            }
+
+            return "鍏朵粬";
+        }
+
+        /// <summary>瀵规寚瀹?body 鎵ц WL 鏂圭鍖归厤锛堜笌 <see cref="IsTubePart"/> 涓嫇鎵戝垎鏀竴鑷达紝浣嗕粎鏌ュ崟涓疄浣擄級銆?/summary>
+        public static bool IsTubeBodyByTopology(ModelDoc2 partDoc, string bodyName)
+        {
+            if (partDoc == null || string.IsNullOrWhiteSpace(bodyName))
+            {
+                return false;
+            }
+
+            try
+            {
+                TopologyDatabase? db = TopologyLabeler.GetDatabase();
+                if (db == null)
+                {
+                    return false;
+                }
+
+                List<BodyGraph> graphs;
+                lock (_topologyMatchLock)
+                {
+                    graphs = FaceGraphBuilder.BuildGraphs(partDoc);
+                }
+
+                if (graphs == null || graphs.Count == 0)
+                {
+                    return false;
+                }
+
+                string target = bodyName.Trim();
+                BodyGraph? graph = graphs.FirstOrDefault(g =>
+                    string.Equals(g.BodyName?.Trim(), target, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(g.FullBodyName?.Trim(), target, StringComparison.OrdinalIgnoreCase)
+                    || BodyNameMatchesCutListKey(g.BodyName ?? "", target));
+
+                if (graph == null)
+                {
+                    return false;
+                }
+
+                const double exactMatchThreshold = 0.999999;
+                List<Dictionary<string, int>> wlFreq;
+                lock (_topologyMatchLock)
+                {
+                    wlFreq = WLGraphKernel.PerformWLIterations(graph, iterations: 1);
+                }
+
+                if (wlFreq == null || wlFreq.Count == 0)
+                {
+                    return false;
+                }
+
+                var matches = db.FindBodiesByWLTags(
+                    wlFreq,
+                    topK: 5,
+                    minSimilarity: exactMatchThreshold,
+                    labelValueKeyword: "鏂圭");
+                foreach (var match in matches)
+                {
+                    if (match.Similarity < exactMatchThreshold)
+                    {
+                        continue;
+                    }
+
+                    string labelValue = match.LabelValue?.Trim() ?? string.Empty;
+                    if (labelValue.Contains("鏂圭") || labelValue.Contains("绠′欢"))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"IsTubeBodyByTopology: {ex.Message}");
+            }
+
+            return false;
+        }
+
+        /// <summary>浠庨浂浠舵枃浠惰嚜瀹氫箟灞炴€ц鍙栥€屾枃妗ｇ被鍒€嶇瓑骞舵槧灏勪负 BOM 鏍囧噯绫诲埆锛涙棤鏈夋晥鏄犲皠鏃惰繑鍥?false銆?/summary>
+        private static bool TryResolveBomCategoryFromPartDocumentCustomProperties(ModelDoc2 partDoc, out string bomCategory)
+        {
+            bomCategory = "";
+            if (partDoc == null)
+            {
+                return false;
+            }
+
+            foreach (string key in DocumentCategoryCustomPropertyKeys)
+            {
+                string raw;
+                try
+                {
+                    raw = partDoc.GetCustomInfoValue("", key)?.Trim() ?? "";
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (string.IsNullOrEmpty(raw))
+                {
+                    continue;
+                }
+
+                if (TryMapRawDocumentCategoryToBomCategory(raw, out string mapped))
+                {
+                    bomCategory = mapped;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 鍒囧壊娓呭崟鏈瘑鍒挘閲戙€佷絾鐗瑰緛鏍戝惈 SheetMetal 鏃惰ˉ鍒や负閽ｉ噾锛堥伩鍏嶄粎鏈夋姌寮壒寰併€佹竻鍗曞睘鎬ф湭姹傚€兼椂琚綊涓恒€屽叾浠栥€嶏級銆?        /// </summary>
+        private static void TryBoostSheetMetalDetectionFromFeatureTree(
+            PartDoc part,
+            ref bool isSheetMetal,
+            ref double thickness,
+            ref double boundingBoxLength,
+            ref double boundingBoxWidth)
+        {
+            if (isSheetMetal || part == null)
+            {
+                return;
+            }
+
+            if (!PartHasSheetMetalFeatureInTree(part))
+            {
+                return;
+            }
+
+            Feature? cutListFolder = null;
+            Feature swFeature = (Feature)part.FirstFeature();
+            while (swFeature != null)
+            {
+                if (swFeature.GetTypeName2() == "SolidBodyFolder")
+                {
+                    cutListFolder = swFeature;
+                    break;
+                }
+
+                swFeature = (Feature)swFeature.GetNextFeature();
+            }
+
+            if (cutListFolder != null)
+            {
+                BodyFolder swBodyFolder = (BodyFolder)cutListFolder.GetSpecificFeature2();
+                CutListProperties.PrepareCutListFolder(swBodyFolder);
+
+                Feature subfeat = (Feature)cutListFolder.GetFirstSubFeature();
+                while (subfeat != null)
+                {
+                    if (CutListProperties.TryReadItemMeasurements(subfeat.CustomPropertyManager, out CutListItemMeasurements meas))
+                    {
+                        if (meas.SheetMetalThickness > 0.1)
+                        {
+                            thickness = meas.SheetMetalThickness;
+                        }
+
+                        if (meas.BoundingBoxLength > 0)
+                        {
+                            boundingBoxLength = meas.BoundingBoxLength;
+                        }
+
+                        if (meas.BoundingBoxWidth > 0)
+                        {
+                            boundingBoxWidth = meas.BoundingBoxWidth;
+                        }
+                    }
+
+                    subfeat = (Feature)subfeat.GetNextSubFeature();
+                }
+            }
+
+            if (thickness <= 0.1)
+            {
+                double t = get_thickness_from_solidfolder.run((ModelDoc2)part);
+                if (t > 0.1)
+                {
+                    thickness = t;
+                }
+            }
+
+            isSheetMetal = true;
+            Debug.WriteLine($"鐗瑰緛鏍戣ˉ鍒ら挘閲? {((ModelDoc2)part).GetTitle()}, 鍘氬害={thickness:F2}, 灞曞紑妗?{boundingBoxLength:F1}x{boundingBoxWidth:F1}");
+        }
+
+        private static bool PartHasSheetMetalFeatureInTree(PartDoc part)
+        {
+            try
+            {
+                object[]? partBodies = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                if (partBodies != null)
+                {
+                    foreach (object bodyObject in partBodies)
+                    {
+                        if (bodyObject is Body2 body && BodyHasSheetMetalFeature(body))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"PartHasSheetMetalFeatureInTree GetBodies2: {ex.Message}");
+            }
+
+            Feature swFeature = (Feature)part.FirstFeature();
+            while (swFeature != null)
+            {
+                if (string.Equals(swFeature.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                swFeature = (Feature)swFeature.GetNextFeature();
+            }
+
+            return false;
+        }
+
+        /// <summary>鎷撴墤搴撶敤鎴枫€岄浂浠剁被鍒€嶆垨闆朵欢鏂囦欢鑷畾涔夊睘鎬э紱闈為挘閲戞椂鐢ㄤ簬琛ュ叏绫诲埆锛岀浠?鏈哄姞浠?澶栬喘浠跺彲瑕嗙洊鍒囧壊娓呭崟銆?/summary>
+        private static bool TryResolveForcedBomCategory(ModelDoc2 partDoc, out string bomCategory)
+        {
+            if (TryResolveBomCategoryFromUserTopologyLabel(partDoc, out bomCategory))
+            {
+                return true;
+            }
+
+            return TryResolveBomCategoryFromPartDocumentCustomProperties(partDoc, out bomCategory);
+        }
+
+        /// <summary>璇诲彇鎷撴墤搴?<c>user_labels</c> 涓闆朵欢鐨勩€屽熀纭€鍨嬫潗銆嶅苟鏄犲皠涓?BOM 鏍囧噯绫诲埆銆?/summary>
+        private static bool TryResolveBomCategoryFromUserTopologyLabel(ModelDoc2 partDoc, out string bomCategory)
+        {
+            bomCategory = "";
+            try
+            {
+                if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                {
+                    return false;
+                }
+
+                TopologyDatabase? db = TopologyLabeler.GetDatabase();
+                if (db == null)
+                {
+                    return false;
+                }
+
+                string partTitle = partDoc.GetTitle() ?? string.Empty;
+                string partPath = partDoc.GetPathName() ?? string.Empty;
+                string? cat = db.TryGetUserBaseProfileType(partTitle, partPath);
+                if (string.IsNullOrWhiteSpace(cat))
+                {
+                    return false;
+                }
+
+                return TryMapRawDocumentCategoryToBomCategory(cat.Trim(), out bomCategory);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"璇诲彇鎷撴墤鍩虹鍨嬫潗鏍囨敞澶辫触: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>鏍囨敞涓烘柟绠?鏈哄姞浠?鍏朵粬/澶栬喘浠剁瓑鏃跺啓鍏ラ浂浠躲€岄浂浠剁被鍒€嶈嚜瀹氫箟灞炴€э紝渚?BOM 涓庡嚭鍥剧姸鎬佸埛鏂拌鍙栥€?/summary>
+        public static bool TryWritePartDocumentCategoryCustomProperty(ModelDoc2 partDoc, string categoryValue)
+        {
+            if (partDoc == null || string.IsNullOrWhiteSpace(categoryValue))
+            {
+                return false;
+            }
+
+            string raw = categoryValue.Trim();
+            string mapped = TryMapRawDocumentCategoryToBomCategory(raw, out string bomCat) ? bomCat : raw;
+
+            try
+            {
+                partDoc.DeleteCustomInfo2("", "闆朵欢绫诲埆");
+                return partDoc.AddCustomInfo2("闆朵欢绫诲埆", (int)swCustomInfoType_e.swCustomInfoText, mapped);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"鍐欏叆闆朵欢绫诲埆鑷畾涔夊睘鎬уけ璐? {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>娓呴櫎闆朵欢涓婁笌 BOM 绫诲埆鐩稿叧鐨勮嚜瀹氫箟灞炴€э紙鏂囨。绫诲埆/闆朵欢绫诲埆/绫诲埆锛夈€?/summary>
+        public static void TryClearPartDocumentCategoryCustomProperties(ModelDoc2 partDoc)
+        {
+            if (partDoc == null)
+            {
+                return;
+            }
+
+            foreach (string key in DocumentCategoryCustomPropertyKeys)
+            {
+                try
+                {
+                    partDoc.DeleteCustomInfo2("", key);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"娓呴櫎闆朵欢鑷畾涔夊睘鎬?{key} 澶辫触: {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>涓哄凡淇濆瓨鐨勯浂浠舵垨瑁呴厤浣撳啓鍏ャ€岄浂浠剁被鍒€嶆枃妗ｅ睘鎬э紙蹇呰鏃堕潤榛樻墦寮€銆佷繚瀛樺悗鍏抽棴锛夈€?/summary>
+        public static bool TryWriteDocumentCategoryCustomPropertyByPath(
+            SldWorks swApp,
+            string filePath,
+            string categoryValue,
+            out string message)
+        {
+            message = string.Empty;
+            if (swApp == null)
+            {
+                message = "SolidWorks 鏈垵濮嬪寲";
+                return false;
+            }
+
+            string normalizedPath = filePath?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(normalizedPath))
+            {
+                message = "鏂囦欢璺緞涓虹┖";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(categoryValue))
+            {
+                message = "绫诲埆涓嶈兘涓虹┖";
+                return false;
+            }
+
+            bool openedHere = false;
+            ModelDoc2? model = TryGetAlreadyOpenModelByPath(swApp, normalizedPath);
+            if (model == null)
+            {
+                string ext = Path.GetExtension(normalizedPath);
+                int docType;
+                if (ext.Equals(".sldprt", StringComparison.OrdinalIgnoreCase))
+                {
+                    docType = (int)swDocumentTypes_e.swDocPART;
+                }
+                else if (ext.Equals(".sldasm", StringComparison.OrdinalIgnoreCase))
+                {
+                    docType = (int)swDocumentTypes_e.swDocASSEMBLY;
+                }
+                else
+                {
+                    message = "浠呮敮鎸?.sldprt 鎴?.sldasm 鏂囦欢";
+                    return false;
+                }
+
+                try
+                {
+                    int errors = 0;
+                    int warnings = 0;
+                    model = swApp.OpenDoc6(
+                        normalizedPath,
+                        docType,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                        string.Empty,
+                        ref errors,
+                        ref warnings) as ModelDoc2;
+                    openedHere = model != null;
+                }
+                catch (Exception ex)
+                {
+                    message = $"鎵撳紑鏂囨。澶辫触: {ex.Message}";
+                    return false;
+                }
+            }
+
+            if (model == null)
+            {
+                message = "鏃犳硶鎵撳紑鐩爣鏂囨。";
+                return false;
+            }
+
+            if (!TryWritePartDocumentCategoryCustomProperty(model, categoryValue))
+            {
+                if (openedHere)
+                {
+                    fast_document_close.CloseWithoutSave(swApp, model, normalizedPath);
+                }
+
+                message = "鍐欏叆鏂囨。銆岄浂浠剁被鍒€嶅け璐?;
+                return false;
+            }
+
+            try
+            {
+                int errors = 0;
+                int warnings = 0;
+                model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+            }
+            catch (Exception ex)
+            {
+                if (openedHere)
+                {
+                    fast_document_close.CloseWithoutSave(swApp, model, normalizedPath);
+                }
+
+                message = $"淇濆瓨鏂囨。澶辫触: {ex.Message}";
+                return false;
+            }
+
+            string displayName = Path.GetFileNameWithoutExtension(normalizedPath);
+            if (openedHere)
+            {
+                try
+                {
+                    swApp.CloseDoc(model.GetTitle());
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"鍏抽棴涓存椂鎵撳紑鐨勬枃妗ｅけ璐ワ細{ex.Message}");
+                }
+            }
+
+            message = displayName;
+            return true;
+        }
+
+        /// <summary>瑁呴厤浣撴枃妗ｅ睘鎬э細鏍囨敞涓恒€屾暣鏈恒€嶆椂鍐欏叆锛屼緵闆朵欢 BOM 鎸夋暣鏈哄垎娈点€?/summary>
+        public const string WholeMachineAssemblyTypePropertyKey = "瑁呴厤浣撶被鍨?;
+
+        /// <summary>瑁呴厤浣撴枃妗ｅ睘鎬с€岃閰嶄綋绫诲瀷銆? 鏁存満銆?/summary>
+        public const string WholeMachineAssemblyTypeValue = "鏁存満";
+
+        /// <summary>瑁呴厤浣?闆朵欢鏄惁宸叉爣娉ㄤ负鏁存満锛堣鏂囨。灞炴€с€岃閰嶄綋绫诲瀷銆嶏級銆?/summary>
+        public static bool IsWholeMachineAssembly(ModelDoc2? doc)
+        {
+            if (doc == null)
+            {
+                return false;
+            }
+
+            int docType = doc.GetType();
+            if (docType != (int)swDocumentTypes_e.swDocASSEMBLY
+                && docType != (int)swDocumentTypes_e.swDocPART)
+            {
+                return false;
+            }
+
+            try
+            {
+                string raw = doc.GetCustomInfoValue("", WholeMachineAssemblyTypePropertyKey)?.Trim() ?? string.Empty;
+                return string.Equals(raw, WholeMachineAssemblyTypeValue, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool IsWholeMachineAssemblyComponent(Component2? component)
+        {
+            if (component == null)
+            {
+                return false;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            return component.GetModelDoc2() is ModelDoc2 doc && IsWholeMachineAssembly(doc);
+        }
+
+        /// <summary>
+        /// 鎸夋枃浠惰矾寰勫垽瀹氳閰嶄綋/闆朵欢鏄惁鏍囦簡銆岃閰嶄綋绫诲瀷銆? 鏁存満銆?        /// 涓嶄緷璧?component 鏄惁宸茶В鏋愶紙瀵煎嚭鏃堕浂浠跺彲鑳戒负杞婚噺鏈В鏋愩€?c>GetModelDoc2</c> 杩斿洖 null锛夛紱
+        /// 蹇呰鏃堕潤榛?<c>OpenDoc6</c> 鎵撳紑 鈫?璇?custom prop 鈫?鍏抽棴銆?        /// </summary>
+        public static bool IsWholeMachineAssemblyByPath(SldWorks? swApp, string filePath)
+        {
+            if (swApp == null || string.IsNullOrWhiteSpace(filePath))
+            {
+                return false;
+            }
+
+            string path = filePath.Trim();
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            if (!path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                && !path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            int docType = path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                ? (int)swDocumentTypes_e.swDocPART
+                : (int)swDocumentTypes_e.swDocASSEMBLY;
+
+            bool openedHere = false;
+            ModelDoc2? doc = null;
+            try
+            {
+                doc = swApp.GetOpenDocumentByName(path) as ModelDoc2;
+                if (doc == null)
+                {
+                    try
+                    {
+                        string fileName = Path.GetFileName(path);
+                        if (!string.IsNullOrEmpty(fileName))
+                        {
+                            doc = swApp.GetOpenDocumentByName(fileName) as ModelDoc2;
+                        }
+                    }
+                    catch
+                    {
+                        // 蹇界暐,缁х画灏濊瘯 OpenDoc6
+                    }
+                }
+
+                if (doc == null)
+                {
+                    int errors = 0;
+                    int warnings = 0;
+                    doc = swApp.OpenDoc6(
+                        path,
+                        docType,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                        string.Empty,
+                        ref errors,
+                        ref warnings) as ModelDoc2;
+                    openedHere = doc != null;
+                }
+
+                if (doc == null)
+                {
+                    return false;
+                }
+
+                return IsWholeMachineAssembly(doc);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"IsWholeMachineAssemblyByPath({path}): {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                if (openedHere && doc != null)
+                {
+                    try
+                    {
+                        swApp.CloseDoc(doc.GetTitle());
+                    }
+                    catch (Exception closeEx)
+                    {
+                        Debug.WriteLine($"IsWholeMachineAssemblyByPath 鍏抽棴涓存椂鏂囨。澶辫触锛歿closeEx.Message}");
+                    }
+                }
+            }
+        }
+
+        private static bool TryWriteDocumentTextCustomProperty(ModelDoc2 model, string propertyKey, string propertyValue)
+        {
+            if (model == null || string.IsNullOrWhiteSpace(propertyKey))
+            {
+                return false;
+            }
+
+            try
+            {
+                model.DeleteCustomInfo2("", propertyKey);
+                return model.AddCustomInfo2(
+                    propertyKey,
+                    (int)swCustomInfoType_e.swCustomInfoText,
+                    propertyValue?.Trim() ?? string.Empty);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"鍐欏叆鏂囨。鑷畾涔夊睘鎬?{propertyKey} 澶辫触: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>涓哄凡淇濆瓨鐨勮閰嶄綋/闆朵欢鍐欏叆銆岃閰嶄綋绫诲瀷銆? 鏁存満锛堝繀瑕佹椂闈欓粯鎵撳紑銆佷繚瀛樺悗鍏抽棴锛夈€?/summary>
+        public static bool TryMarkWholeMachineAssemblyByPath(SldWorks swApp, string filePath, out string message)
+        {
+            return TryWriteAssemblyTextCustomPropertyByPath(
+                swApp,
+                filePath,
+                WholeMachineAssemblyTypePropertyKey,
+                WholeMachineAssemblyTypeValue,
+                "鏁存満",
+                out message);
+        }
+
+        /// <summary>娓呴櫎銆岃閰嶄綋绫诲瀷銆嶆暣鏈烘爣娉紙鏀寔 .sldasm 瀛愯閰嶄綋涓?.sldprt 闆朵欢锛夈€?/summary>
+        public static bool TryClearWholeMachineAssemblyMarkByPath(SldWorks swApp, string filePath, out string message)
+        {
+            message = string.Empty;
+            if (swApp == null)
+            {
+                message = "SolidWorks 鏈垵濮嬪寲";
+                return false;
+            }
+
+            string normalizedPath = filePath?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(normalizedPath)
+                || !(normalizedPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)
+                     || normalizedPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)))
+            {
+                message = "浠呮敮鎸?.sldasm / .sldprt 鏂囨。";
+                return false;
+            }
+
+            int docType = normalizedPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                ? (int)swDocumentTypes_e.swDocPART
+                : (int)swDocumentTypes_e.swDocASSEMBLY;
+
+            bool openedHere = false;
+            ModelDoc2? model = TryGetAlreadyOpenModelByPath(swApp, normalizedPath);
+            if (model == null)
+            {
+                try
+                {
+                    int errors = 0;
+                    int warnings = 0;
+                    model = swApp.OpenDoc6(
+                        normalizedPath,
+                        docType,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                        string.Empty,
+                        ref errors,
+                        ref warnings) as ModelDoc2;
+                    openedHere = model != null;
+                }
+                catch (Exception ex)
+                {
+                    message = $"鎵撳紑鏂囨。澶辫触: {ex.Message}";
+                    return false;
+                }
+            }
+
+            if (model == null)
+            {
+                message = "鏃犳硶鎵撳紑鐩爣鏂囨。";
+                return false;
+            }
+
+            try
+            {
+                model.DeleteCustomInfo2("", WholeMachineAssemblyTypePropertyKey);
+                int errors = 0;
+                int warnings = 0;
+                model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+            }
+            catch (Exception ex)
+            {
+                if (openedHere)
+                {
+                    fast_document_close.CloseWithoutSave(swApp, model, normalizedPath);
+                }
+
+                message = $"淇濆瓨鏂囨。澶辫触: {ex.Message}";
+                return false;
+            }
+
+            string displayName = Path.GetFileNameWithoutExtension(normalizedPath);
+            if (openedHere)
+            {
+                try
+                {
+                    swApp.CloseDoc(model.GetTitle());
+                }
+                catch (Exception closeEx)
+                {
+                    Debug.WriteLine($"鍏抽棴涓存椂鎵撳紑鐨勬枃妗ｅけ璐ワ細{closeEx.Message}");
+                }
+            }
+
+            message = displayName;
+            return true;
+        }
+
+        private static bool TryWriteAssemblyTextCustomPropertyByPath(
+            SldWorks swApp,
+            string filePath,
+            string propertyKey,
+            string propertyValue,
+            string labelForMessage,
+            out string message)
+        {
+            message = string.Empty;
+            if (swApp == null)
+            {
+                message = "SolidWorks 鏈垵濮嬪寲";
+                return false;
+            }
+
+            string normalizedPath = filePath?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(normalizedPath)
+                || !(normalizedPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)
+                     || normalizedPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)))
+            {
+                message = "浠呮敮鎸?.sldasm / .sldprt 鏂囨。";
+                return false;
+            }
+
+            int docType = normalizedPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                ? (int)swDocumentTypes_e.swDocPART
+                : (int)swDocumentTypes_e.swDocASSEMBLY;
+
+            bool openedHere = false;
+            ModelDoc2? model = TryGetAlreadyOpenModelByPath(swApp, normalizedPath);
+            if (model == null)
+            {
+                try
+                {
+                    int errors = 0;
+                    int warnings = 0;
+                    model = swApp.OpenDoc6(
+                        normalizedPath,
+                        docType,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                        string.Empty,
+                        ref errors,
+                        ref warnings) as ModelDoc2;
+                    openedHere = model != null;
+                }
+                catch (Exception ex)
+                {
+                    message = $"鎵撳紑鏂囨。澶辫触: {ex.Message}";
+                    return false;
+                }
+            }
+
+            if (model == null)
+            {
+                message = "鏃犳硶鎵撳紑鐩爣鏂囨。";
+                return false;
+            }
+
+            if (!TryWriteDocumentTextCustomProperty(model, propertyKey, propertyValue))
+            {
+                if (openedHere)
+                {
+                    fast_document_close.CloseWithoutSave(swApp, model, normalizedPath);
+                }
+
+                message = $"鍐欏叆鏂囨。灞炴€с€寋propertyKey}銆嶅け璐?;
+                return false;
+            }
+
+            try
+            {
+                int errors = 0;
+                int warnings = 0;
+                model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+            }
+            catch (Exception ex)
+            {
+                if (openedHere)
+                {
+                    fast_document_close.CloseWithoutSave(swApp, model, normalizedPath);
+                }
+
+                message = $"淇濆瓨鏂囨。澶辫触: {ex.Message}";
+                return false;
+            }
+
+            string displayName = Path.GetFileNameWithoutExtension(normalizedPath);
+            if (openedHere)
+            {
+                try
+                {
+                    swApp.CloseDoc(model.GetTitle());
+                }
+                catch (Exception closeEx)
+                {
+                    Debug.WriteLine($"鍏抽棴涓存椂鎵撳紑鐨勬枃妗ｅけ璐ワ細{closeEx.Message}");
+                }
+            }
+
+            message = displayName;
+            return true;
+        }
+
+        private static void FillPartDimensionDisplayForCategory(
+            PartDoc part,
+            bool isSheetMetal,
+            double boundingBoxLength,
+            double boundingBoxWidth,
+            double thickness,
+            string category,
+            out string dimensionStr,
+            out double? nonSheetMinDim)
+        {
+            dimensionStr = "";
+            nonSheetMinDim = null;
+
+            bool useSheetMetalUnfoldBox = isSheetMetal
+                && boundingBoxLength > 0
+                && boundingBoxWidth > 0
+                && IsSheetMetalExpandCategory(category);
+
+            if (useSheetMetalUnfoldBox)
+            {
+                double maxLength = Math.Max(boundingBoxLength, boundingBoxWidth);
+                double minLength = Math.Min(boundingBoxLength, boundingBoxWidth);
+                double[] dimensions = new double[] { maxLength, minLength, thickness };
+                Array.Sort(dimensions);
+                dimensionStr = $"{FormatDimension(dimensions[0])}x{FormatDimension(dimensions[1])}x{FormatDimension(dimensions[2])}";
+                return;
+            }
+
+            if (isSheetMetal && IsSheetMetalExpandErrorCategory(category))
+            {
+                PartDimensionHelper.GetPartDimensions(part);
+                dimensionStr = "000";
+                return;
+            }
+
+            var dimensionsStruct = PartDimensionHelper.GetPartDimensions(part);
+            double[] dims = new double[] { dimensionsStruct.length, dimensionsStruct.width, dimensionsStruct.height };
+            Array.Sort(dims);
+            nonSheetMinDim = dims[0];
+            dimensionStr = $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
+        }
+
+        /// <summary>涓?PDM/浼佷笟妯℃澘甯歌瀛楁涓€鑷达細鎸夐『搴忓皾璇曪紝鍏堝懡涓殑涓哄噯銆?/summary>
+        private static readonly string[] DocumentCategoryCustomPropertyKeys =
+        {
+            "鏂囨。绫诲埆",
+            "闆朵欢绫诲埆",
+            "绫诲埆",
+        };
+
+        /// <summary>灏嗗睘鎬т腑鐨勬枃瀛楁槧灏勪负 BOM銆岀被鍒€嶅垪鏍囧噯绫诲埆涔嬩竴锛涙棤娉曡瘑鍒垯杩斿洖 false銆?/summary>
+        private static bool TryMapRawDocumentCategoryToBomCategory(string raw, out string mapped)
+        {
+            mapped = "";
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return false;
+            }
+
+            string s = raw.Trim();
+            if (string.Equals(s, "閽ｉ噾浠?, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "閽ｉ噾浠跺睍寮€閿欒", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "绠′欢", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "鏈哄姞浠?, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "缁勫悎浠?, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "鍏朵粬", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "澶栬喘浠?, StringComparison.OrdinalIgnoreCase))
+            {
+                mapped = s;
+                return true;
+            }
+
+            string compact = s.Replace(" ", "").Replace("\t", "");
+            if (compact.Length == 0)
+            {
+                return false;
+            }
+
+            if (compact.Contains("灞曞紑") && (compact.Contains("閿?) || compact.Contains("瑾?)))
+            {
+                mapped = "閽ｉ噾浠跺睍寮€閿欒";
+                return true;
+            }
+
+            if (compact.Contains("閽ｉ噾") || compact.Contains("鏉块噾"))
+            {
+                mapped = "閽ｉ噾浠?;
+                return true;
+            }
+
+            if (compact.Contains("鏂圭")
+                || compact.Contains("绠′欢")
+                || compact.Contains("鍦嗙")
+                || compact.Contains("鐒婄")
+                || compact.Contains("绠℃潗"))
+            {
+                mapped = "绠′欢";
+                return true;
+            }
+
+            if (compact.Contains("鏈哄姞"))
+            {
+                mapped = "鏈哄姞浠?;
+                return true;
+            }
+
+            if (compact.Contains("缁勫悎"))
+            {
+                mapped = "缁勫悎浠?;
+                return true;
+            }
+
+            if (compact.Contains("鍏朵粬") || compact.Contains("鍏跺畠"))
+            {
+                mapped = "鍏朵粬";
+                return true;
+            }
+
+            if (compact.Contains("澶栬喘"))
+            {
+                mapped = "澶栬喘浠?;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>涓?<see cref="asm2do"/> 鎵归噺灞曞紑瀵煎嚭绛涢€変竴鑷达紙浠呮甯搁挘閲戜欢锛屼笉鍚睍寮€閿欒锛夈€?/summary>
+        public static bool IsSheetMetalExpandCategory(string? category) =>
+            string.Equals((category ?? string.Empty).Trim(), "閽ｉ噾浠?, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>BOM銆岀被鍒€嶄负閽ｉ噾浣嗗睍寮€鍥惧紓甯革紝鎵归噺灞曞紑瀵煎嚭搴旇烦杩囥€?/summary>
+        public static bool IsSheetMetalExpandErrorCategory(string? category) =>
+            string.Equals((category ?? string.Empty).Trim(), "閽ｉ噾浠跺睍寮€閿欒", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>涓?asm2check / 鎵归噺淇鎶樺集绛変竴鑷达細鍚甯搁挘閲戜笌灞曞紑閿欒绫汇€?/summary>
+        public static bool IsSheetMetalBomCategory(string? category) =>
+            IsSheetMetalExpandCategory(category) || IsSheetMetalExpandErrorCategory(category);
+
+        /// <summary>浠诲姟绐楁牸 / 妗ユ帴 UI锛氶挘閲戜欢灞曠ず灞曞紑灏哄锛屽叾瀹冪被鍒睍绀鸿鏍煎昂瀵搞€?/summary>
+        public static string ResolveBomPartDimensionForUiDisplay(BomPartCategoryResolution resolution)
+        {
+            if (IsSheetMetalBomCategory(resolution.Category)
+                && !string.IsNullOrEmpty(resolution.UnfoldedDimensionDisplay))
+            {
+                return resolution.UnfoldedDimensionDisplay;
+            }
+
+            return resolution.DimensionDisplay ?? "";
+        }
+
+        /// <summary>鍚?<see cref="ResolveBomPartDimensionForUiDisplay"/>锛岀┖涓叉椂杩斿洖 null锛堜緵 JSON 妗ユ帴锛夈€?/summary>
+        public static string? ResolveBomPartDimensionForUiDisplayOrNull(BomPartCategoryResolution resolution)
+        {
+            string display = ResolveBomPartDimensionForUiDisplay(resolution);
+            return string.IsNullOrEmpty(display) ? null : display;
+        }
+
+        /// <summary>闆朵欢鍑哄浘鐘舵€侀〉銆岄浂浠剁被鍨嬨€嶅睍绀猴細灏嗐€岄挘閲戜欢灞曞紑閿欒銆嶅苟鍏ャ€岄挘閲戜欢銆嶏紙BOM銆岀被鍒€嶅垪浠嶄繚鐣欑粏鍒嗭級銆?/summary>
+        public static string NormalizePartDrawingDisplayType(string? partType)
+        {
+            string t = (partType ?? string.Empty).Trim();
+            if (string.Equals(t, "閽ｉ噾浠跺睍寮€閿欒", StringComparison.OrdinalIgnoreCase))
+            {
+                return "閽ｉ噾浠?;
+            }
+
+            return t;
+        }
+
+        /// <summary>涓?BOM銆岀被鍒€嶅垪銆佺浠朵笓椤瑰鍑哄強 STEP 鍑哄浘鍒ゅ畾涓€鑷淬€?/summary>
+        public static bool IsPipePartCategory(string? category) =>
+            string.Equals((category ?? string.Empty).Trim(), "绠′欢", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>鏉垮帤瓒呰繃姝ゅ€硷紙mm锛夋椂榛樿褰掑叆鏈哄姞浠讹紝涓嶅啀鎸夐挘閲戜欢澶勭悊銆?/summary>
+        public const double MachiningDefaultMinPlateThicknessMm = 8.0;
+
+        /// <summary>鏉垮帤涓ユ牸澶т簬 <see cref="MachiningDefaultMinPlateThicknessMm"/> mm 鏃惰涓烘満鍔犱欢榛樿瑙勫垯銆?/summary>
+        public static bool IsMachiningByDefaultPlateThickness(double thicknessMm) =>
+            thicknessMm > MachiningDefaultMinPlateThicknessMm + 1e-9;
+
+        /// <summary>涓?BOM銆岀被鍒€嶅垪銆佹満鍔犱笓椤瑰鍑轰竴鑷淬€?/summary>
+        public static bool IsMachiningPartCategory(string? category) =>
+            string.Equals((category ?? string.Empty).Trim(), "鏈哄姞浠?, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>涓?BOM銆岀被鍒€嶅垪銆佸璐欢鏍囨敞涓€鑷淬€?/summary>
+        public static bool IsPurchasedPartCategory(string? category) =>
+            string.Equals((category ?? string.Empty).Trim(), "澶栬喘浠?, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>闆朵欢 BOM锛氭枃妗ｅ睘鎬ф爣娉ㄤ负澶栬喘浠剁殑瀛愯閰嶄綋锛堜笉灞曞紑瀛愪欢锛屽崟鐙竴琛岋級銆?/summary>
+        private static bool IsPurchasedAssemblyBomUnit(Component2 component, string? asmFilePath)
+        {
+            if (component == null
+                || string.IsNullOrWhiteSpace(asmFilePath)
+                || !asmFilePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+            if (doc == null || doc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return false;
+            }
+
+            return TryResolveBomCategoryFromPartDocumentCustomProperties(doc, out string cat)
+                && IsPurchasedPartCategory(cat);
+        }
+
+        /// <summary>闆朵欢 BOM锛氬柗婕嗚閰嶄綋鎴栧璐欢瑁呴厤浣撳潎鍗曠嫭鎴愯銆佷笉灞曞紑瀛愪欢銆?/summary>
+        private static bool IsPartBomStandaloneAssemblyUnit(
+            Component2 component,
+            string asmFilePath,
+            HashSet<string> paintedNameSet)
+        {
+            return PaintedPartVectorStore.IsFileMarkedAsPainted(asmFilePath, paintedNameSet)
+                || IsPurchasedAssemblyBomUnit(component, asmFilePath);
+        }
+
+        /// <summary>鐢ㄦ埛鏍囨敞鎴栨枃妗ｅ睘鎬ф寚瀹氱殑绫诲埆鍙鐩栧垏鍓叉竻鍗曢挘閲戞帹鏂€?/summary>
+        private static bool IsUserForcedCategoryOverSheetMetal(string? category) =>
+            IsMachiningPartCategory(category)
+            || IsPipePartCategory(category)
+            || IsPurchasedPartCategory(category);
+
+        /// <summary>
+        /// 闆朵欢瀹炰綋 <see cref="Body2.GetBodyBox"/> 骞堕泦瑙勬牸锛堥暱脳瀹矫楀帤鍗囧簭锛屾绫筹紱涓?BOM 瑙勬牸灏哄鏍煎紡涓€鑷达級銆?        /// </summary>
+        public static string FormatPartSolidBodiesUnionBoxDisplay(PartDoc part)
+        {
+            if (part == null)
+            {
+                return "";
+            }
+
+            (double length, double width, double height) = PartDimensionHelper.GetPartDimensions(part);
+            double[] dims = { length, width, height };
+            if (dims[0] <= 0 && dims[1] <= 0 && dims[2] <= 0)
+            {
+                return "";
+            }
+
+            Array.Sort(dims);
+            return $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
+        }
+
+        /// <summary>闆朵欢 BOM銆屽昂瀵搞€嶅垪锛氫竴寰嬩娇鐢ㄥ疄浣撳苟闆嗗寘鍥寸洅锛堥挘閲戜害涓嶇敤灞曞紑灏哄锛夈€?/summary>
+        public static string ResolveBomPartBoundingBoxDimensionForPartBom(BomPartCategoryResolution resolution)
+        {
+            if (!string.IsNullOrEmpty(resolution.DimensionDisplay))
+            {
+                return resolution.DimensionDisplay;
+            }
+
+            return resolution.UnfoldedDimensionDisplay ?? "";
+        }
+
+        /// <summary>瑁呴厤浣撶粍浠跺疄渚嬪湪瑁呴厤鍧愭爣绯讳笅鐨勮酱瀵归綈鍖呭洿鐩掞紙姣背锛岄暱脳瀹矫楅珮鍗囧簭锛夈€?/summary>
+        private static string ResolveComponentBoundingBoxDimensionDisplay(Component2 component)
+        {
+            if (component == null)
+            {
+                return "";
+            }
+
+            try
+            {
+                object? boxObj = component.GetBox(false, false);
+                if (boxObj is not double[] box || box.Length < 6)
+                {
+                    return "";
+                }
+
+                double length = Math.Abs(box[3] - box[0]) * 1000.0;
+                double width = Math.Abs(box[4] - box[1]) * 1000.0;
+                double height = Math.Abs(box[5] - box[2]) * 1000.0;
+                double[] dims = { length, width, height };
+                Array.Sort(dims);
+                if (dims[0] <= 0 && dims[1] <= 0 && dims[2] <= 0)
+                {
+                    return "";
+                }
+
+                return $"{FormatDimension(dims[0])}x{FormatDimension(dims[1])}x{FormatDimension(dims[2])}";
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ResolveComponentBoundingBoxDimensionDisplay: {ex.Message}");
+                return "";
+            }
+        }
+
+        /// <summary>闆朵欢鎴愬搧灏哄锛氫紭鍏堝疄浣撳苟闆嗗寘鍥寸洅锛堜笌 BOM 瑙勬牸涓€鑷达級锛屾棤瀹炰綋鏃跺洖閫€ GetPartBox锛堟绫筹紝闀棵楀脳楂樺崌搴忥級銆?/summary>
+        private static string ResolvePartSpecDimension(PartDoc part)
+        {
+            if (part == null)
+            {
+                return "";
+            }
+
+            try
+            {
+                var dims = PartDimensionHelper.GetPartDimensions(part);
+                if (dims.length <= 0 && dims.width <= 0 && dims.height <= 0)
+                {
+                    return "";
+                }
+
+                double[] sortedDims = { dims.length, dims.width, dims.height };
+                Array.Sort(sortedDims);
+                return $"{FormatDimension(sortedDims[0])}x{FormatDimension(sortedDims[1])}x{FormatDimension(sortedDims[2])}";
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ResolvePartSpecDimension: {ex.Message}");
+                return "";
+            }
+        }
+
+        /// <summary>浠?<see cref="GetLastBomParts"/> 鎸夐浂浠跺畬鏁磋矾寰勬煡銆岀被鍒€嶏紱璺緞鎸?<see cref="Path.GetFullPath"/> 瑙勮寖鍖栧悗鍖归厤銆?/summary>
+        public static bool TryGetCachedBomCategoryForPartPath(string? partFullPath, out string category)
+        {
+            category = string.Empty;
+            if (string.IsNullOrWhiteSpace(partFullPath))
+            {
+                return false;
+            }
+
+            string key = NormalizePartPathKey(partFullPath);
+            if (string.IsNullOrEmpty(key))
+            {
+                return false;
+            }
+
+            foreach (BomPartExportInfo p in GetLastBomParts())
+            {
+                if (p == null || string.IsNullOrWhiteSpace(p.PartPath))
+                {
+                    continue;
+                }
+
+                if (!string.Equals(NormalizePartPathKey(p.PartPath), key, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                category = p.Category?.Trim() ?? string.Empty;
+                return !string.IsNullOrEmpty(category);
+            }
+
+            return false;
+        }
+
+        private static string NormalizePartPathKey(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                return Path.GetFullPath(path.Trim());
+            }
+            catch
+            {
+                return path.Trim();
+            }
+        }
+
+        /// <summary>缁勪欢鑷韩鎴栦换涓€鐖剁骇琚帇缂╋紙鎶戝埗锛夋椂锛屼笉搴旇鍏?BOM 瀵煎嚭涓庢柟绠?STEP銆?/summary>
+        private static bool IsComponentEffectivelySuppressed(Component2? component)
+        {
+            Component2? cur = component;
+            while (cur != null)
+            {
+                try
+                {
+                    if (cur.IsSuppressed())
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                    return true;
+                }
+
+                try
+                {
+                    cur = cur.GetParent() as Component2;
+                }
+                catch
+                {
+                    break;
+                }
+            }
+
+            return false;
+        }
+
+        private static string? TryGetComponentPartPath(Component2 component)
+        {
+            if (component == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                string path = component.GetPathName()?.Trim() ?? string.Empty;
+                if (!string.IsNullOrEmpty(path))
+                {
+                    return path;
+                }
+            }
+            catch
+            {
+                // ignore
+            }
+
+            try
+            {
+                return (component.GetModelDoc2() as ModelDoc2)?.GetPathName()?.Trim();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>浠呯粺璁¤閰嶄綋涓湭鍘嬬缉鐨?.sldprt 瀹炰緥鏁伴噺锛堝悓璺緞绱姞锛夛紝渚涙柟绠?STEP 瀵煎叆 BOM 鏁伴噺鍒椼€?/summary>
+        public static Dictionary<string, int> BuildUnsuppressedPartPathQuantityMap(AssemblyDoc assembly)
+        {
+            var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (assembly == null)
+            {
+                return result;
+            }
+
+            object[]? allComponents = assembly.GetComponents(false) as object[];
+            if (allComponents == null)
+            {
+                return result;
+            }
+
+            foreach (object compObj in allComponents)
+            {
+                if (compObj is not Component2 comp || IsComponentEffectivelySuppressed(comp))
+                {
+                    continue;
+                }
+
+                string? path = TryGetComponentPartPath(comp);
+                if (string.IsNullOrWhiteSpace(path)
+                    || !path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string key = NormalizePartPathKey(path);
+                if (string.IsNullOrEmpty(key))
+                {
+                    continue;
+                }
+
+                if (result.TryGetValue(key, out int existing))
+                {
+                    result[key] = existing + 1;
+                }
+                else
+                {
+                    result[key] = 1;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// 鍦ㄦ寜瑁呴厤浣撳疄渚嬭绠?BOM 瑙勬牸鍓嶏紝灏嗛浂浠舵枃妗ｆ縺娲诲埌璇ョ粍浠剁殑寮曠敤閰嶇疆锛堜笌缂╃暐鍥惧鍑虹瓑澶勪竴鑷达級銆?        /// </summary>
+        private static void TryActivateReferencedConfigurationForBomPart(ModelDoc2 partDoc, Component2? targetComponent)
+        {
+            if (partDoc == null || targetComponent == null)
+            {
+                return;
+            }
+
+            string cfg = targetComponent.ReferencedConfiguration?.Trim() ?? "";
+            if (string.IsNullOrEmpty(cfg))
+            {
+                return;
+            }
+
+            try
+            {
+                partDoc.ShowConfiguration2(cfg);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"BOM 瑙勬牸: ShowConfiguration2 澶辫触 part={partDoc.GetTitle()}, cfg={cfg}: {ex.Message}");
+            }
+        }
+
+        /// <summary>閽ｉ噾/鏂圭涓撻」 BOM 闇€鎵撳紑闆朵欢锛涜交鍖栨椂 <c>GetModelDoc2</c> 甯镐负 null銆傝繕鍘熷け璐ユ椂蹇界暐锛岀敱鍚庣画銆岄潪闆朵欢琛屻€嶉€昏緫鍒犺銆?/summary>
+        private static void TryResolveLightweightComponentForBomFilter(Component2? component)
+        {
+            if (component == null)
+            {
+                return;
+            }
+
+            try
+            {
+                int sup = component.GetSuppression();
+                if (sup == (int)swComponentSuppressionState_e.swComponentLightweight)
+                {
+                    component.SetSuppression2((int)swComponentSuppressionState_e.swComponentFullyResolved);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryResolveLightweightComponentForBomFilter: {ex.Message}");
+            }
+        }
+
+        /// <summary>閫掑綊瑙ｆ瀽瑁呴厤鏍戜腑鍏ㄩ儴杞诲寲瀛愯閰嶄綋涓哄畬鍏ㄨВ鏋愶紝纭繚鍚庣画 <c>GetComponents(true)</c> 鑳介€掑綊杩涘叆鎵€鏈夊眰绾с€?/summary>
+        private static void ResolveAllLightweightComponents(AssemblyDoc asmDoc)
+        {
+            try
+            {
+                object[]? children = asmDoc.GetComponents(false) as object[];
+                if (children == null)
+                {
+                    return;
+                }
+
+                foreach (object childObj in children)
+                {
+                    if (childObj is not Component2 childComp)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        int sup = childComp.GetSuppression();
+                        if (sup == (int)swComponentSuppressionState_e.swComponentLightweight)
+                        {
+                            childComp.SetSuppression2((int)swComponentSuppressionState_e.swComponentFullyResolved);
+                        }
+
+                        // 濡傛灉鏄瓙瑁呴厤浣擄紝閫掑綊瑙ｆ瀽鍏跺唴閮ㄨ交鍖栫粍浠?                        if (sup == (int)swComponentSuppressionState_e.swComponentLightweight
+                            || sup == (int)swComponentSuppressionState_e.swComponentFullyResolved)
+                        {
+                            ModelDoc2? childDoc = childComp.GetModelDoc2() as ModelDoc2;
+                            if (childDoc != null && childDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                            {
+                                ResolveAllLightweightComponents((AssemblyDoc)childDoc);
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"ResolveAllLightweightComponents: 缁勪欢 {childComp.Name2} 瑙ｆ瀽澶辫触: {ex.Message}");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ResolveAllLightweightComponents: {ex.Message}");
+            }
+        }
+
+        private static readonly object _bomCacheLock = new object();
+        private static readonly object _topologyMatchLock = new object();
+        private static readonly object _topologyResultCacheLock = new object();
+        private static readonly Dictionary<string, bool> _tubeTopologyMatchCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>浠诲姟绐楁牸涓撶敤閲囬泦妯″紡缁撴潫鏃讹紝鐢?<see cref="CollectPartRowsForTaskPaneAsync"/> 璇诲彇銆?/summary>
+        private static List<TaskPaneBomPartRow>? _lastTaskPaneCollection;
+        /// <summary>鏈 BOM 閬嶅巻涓娴嬪埌宸叉湁宸ョ▼鍥?DWG 鐨勯浂浠跺悕锛堜笉鍐?Excel 琛ㄣ€屾槸鍚﹀嚭鍥俱€嶅垪锛屼粎渚涗换鍔＄獥鏍?鍑哄浘鐘舵€侀噰闆嗭級銆?/summary>
+        private static Dictionary<string, string>? _bomPartDrawnDuringBuild;
+
+        private static List<BomPartExportInfo> _lastBomParts = new List<BomPartExportInfo>();
+        private static bool _hasGeneratedPartList = false;
+        /// <summary>鏈€杩戜竴娆″啓鍏?<see cref="_lastBomParts"/> 鐨勮閰嶄綋瀹屾暣璺緞锛堜换鍔＄獥鏍奸噰闆嗘ā寮忎笉浼氭洿鏂版椤癸級銆?/summary>
+        private static string? _lastBomAssemblyFullPath;
+
+        /// <summary>
+        /// 鍒犮€岃鏄庛€嶇瓑鍒楀悗锛屽湪闆朵欢鍙峰悗渚濇鎻掑叆鍒楋紙閽ｉ噾浠跺鍑烘椂涓恒€岃鏍煎昂瀵搞€佸睍寮€灏哄銆佽〃闈㈢Н銆佹潗璐ㄣ€佹€婚噸閲忋€佹€诲柗娑傞潰绉€佺被鍒€佹€绘暟銆嶏紝鍚﹀垯涓恒€岃鏍煎昂瀵搞€佺被鍒€佹€绘暟銆嶏級锛涙爣鍑嗘ā鏉裤€屾暟閲忋€嶅垪淇濈暀鍦ㄨ〃鏈€鍙充晶銆傚垪绱㈠紩鐢?<see cref="ResolveBomColumnIndicesFromTitles"/> 鎸夋爣棰樿В鏋愩€?        /// </summary>
+        private const int BomColPartName = 0;
+        /// <summary>鏃犮€屽崟濂楁暟閲忋€嶅垪鏃讹紝鏁伴噺璇诲啓鍦ㄦ爣鍑嗐€屾暟閲忋€嶅垪锛屽垹璇存槑/椤圭洰鍙峰苟鎻掑叆鑷畾涔夊垪鍚庡吀鍨嬩负绱㈠紩 5銆?/summary>
+        private const int BomColQty = 5;
+        private const int BomColDimension = 1;
+        private const int BomColCategory = 2;
+
+        /// <summary>妯悜鎵弿 BOM 琛ㄥ垪鏍囬鏃剁殑涓婇檺锛圫olidWorks 杩斿洖鏃犳晥鍒楃储寮曟椂浼氭姏寮傚父锛岀敤 continue 璺宠繃鑰岄潪 break锛夈€?/summary>
+        private const int BomTableMaxColumnScan = 64;
+
+        /// <summary>BOM 瀵煎嚭 Excel 缂╃暐鍥惧祵鍏ユ渶澶у儚绱犲/楂橈紙褰卞搷琛岄珮锛夈€?/summary>
+        private const int BomExcelThumbnailMaxWidthPx = 120;
+        private const int BomExcelThumbnailMaxHeightPx = 72;
+
+        /// <summary>BOM 瀵煎嚭 Excel 鍚缉鐣ュ浘鏁版嵁琛岀殑琛岄珮涓婁笅闄愶紙纾咃級銆?/summary>
+        private const float BomExcelRowMinHeightPoints = 40f;
+        private const float BomExcelRowMaxHeightPoints = 72f;
+
+        /// <summary>鑷缓 BOM Excel锛氱涓€鍒楅浂浠跺悕銆佺浜屽垪宓屽叆缂╃暐鍥撅紙0 璧峰鍒楃储寮曪級銆?/summary>
+        private const int BomExcelPartNameColumnIndex = 0;
+        private const int BomExcelThumbnailColumnIndex = 1;
+
+        /// <summary>涓庤閰嶄綋缁勪欢鏄犲皠銆佺缉鐣ュ浘鏌ユ壘鍏辩敤锛氬幓鎺夊疄渚嬪墠缂€涓庢湯灏俱€?瀹炰緥鍙枫€嶏紝涓?BOM 闆朵欢鍚嶅垪瀵归綈銆?/summary>
+        private static string NormalizeComponentLeafNameForBomMatch(string? componentName2)
+        {
+            if (string.IsNullOrEmpty(componentName2))
+            {
+                return string.Empty;
+            }
+
+            string componentName = componentName2;
+            int slashIndex = componentName.LastIndexOf('/');
+            if (slashIndex >= 0 && slashIndex < componentName.Length - 1)
+            {
+                componentName = componentName.Substring(slashIndex + 1);
+            }
+
+            int lastDashIndex = componentName.LastIndexOf('-');
+            if (lastDashIndex > 0 && lastDashIndex < componentName.Length - 1)
+            {
+                string suffix = componentName.Substring(lastDashIndex + 1);
+                if (int.TryParse(suffix, out _))
+                {
+                    componentName = componentName.Substring(0, lastDashIndex);
+                }
+            }
+
+            return componentName;
+        }
+
+        private static void RegisterComponentAliasForBomMap(
+            Dictionary<string, Component2> componentMap,
+            string aliasName,
+            Component2 component)
+        {
+            if (string.IsNullOrWhiteSpace(aliasName))
+            {
+                return;
+            }
+
+            if (!componentMap.TryGetValue(aliasName, out Component2? existing))
+            {
+                componentMap[aliasName] = component;
+                return;
+            }
+
+            if (IsComponentPart(component, resolveLightweight: false)
+                && !IsComponentPart(existing, resolveLightweight: false))
+            {
+                componentMap[aliasName] = component;
+            }
+        }
+
+        /// <summary>
+        /// BOM 闆朵欢鍚?鈫?瑁呴厤缁勪欢锛氱簿纭悕銆佸紩鐢ㄩ厤缃悕銆佸幓 [...]銆佺鐩樻枃浠跺悕銆佸敮涓€ -鍚庣紑锛堝 HL035锛夊洖閫€銆?        /// </summary>
+        private static bool TryFindComponentForBomPartName(
+            string bomPartName,
+            Dictionary<string, Component2> componentMap,
+            out Component2? component)
+        {
+            component = null;
+            if (string.IsNullOrWhiteSpace(bomPartName) || componentMap == null || componentMap.Count == 0)
+            {
+                return false;
+            }
+
+            if (componentMap.TryGetValue(bomPartName, out component))
+            {
+                return true;
+            }
+
+            string strippedBrackets = Regex.Replace(bomPartName, @"\[[^\]]*\]", string.Empty).Trim();
+            if (!string.Equals(strippedBrackets, bomPartName, StringComparison.OrdinalIgnoreCase)
+                && componentMap.TryGetValue(strippedBrackets, out component))
+            {
+                Console.WriteLine($"BOM 缁勪欢鍖归厤: '{bomPartName}' 鈫?'{strippedBrackets}'锛堝幓鏂规嫭鍙凤級");
+                return true;
+            }
+
+            if (!TryExtractBomCatalogSuffix(bomPartName, out string catalogSuffix))
+            {
+                return false;
+            }
+
+            Component2? unique = null;
+            int matchCount = 0;
+            string matchedName = "";
+            foreach (KeyValuePair<string, Component2> kv in componentMap)
+            {
+                if (kv.Value == null)
+                {
+                    continue;
+                }
+
+                string compName = kv.Key;
+                if (!compName.EndsWith("-" + catalogSuffix, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(compName, catalogSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                unique = kv.Value;
+                matchedName = compName;
+                matchCount++;
+                if (matchCount > 1)
+                {
+                    break;
+                }
+            }
+
+            if (matchCount == 1 && unique != null)
+            {
+                component = unique;
+                Console.WriteLine($"BOM 缁勪欢鍖归厤: '{bomPartName}' 鈫?'{matchedName}'锛堝悗缂€ {catalogSuffix}锛?);
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool TryExtractBomCatalogSuffix(string bomPartName, out string suffix)
+        {
+            suffix = string.Empty;
+            int idx = bomPartName.LastIndexOf('-');
+            if (idx <= 0 || idx >= bomPartName.Length - 1)
+            {
+                return false;
+            }
+
+            suffix = bomPartName.Substring(idx + 1).Trim();
+            if (string.IsNullOrEmpty(suffix) || int.TryParse(suffix, out _))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static string ResolveCanonicalBomPartDisplayName(
+            string bomPartName,
+            Component2 component,
+            string partPath)
+        {
+            string canonical = NormalizeComponentLeafNameForBomMatch(component.Name2);
+            if (string.IsNullOrWhiteSpace(canonical) && !string.IsNullOrWhiteSpace(partPath))
+            {
+                canonical = Path.GetFileNameWithoutExtension(partPath);
+            }
+
+            if (string.IsNullOrWhiteSpace(canonical))
+            {
+                return bomPartName;
+            }
+
+            return canonical;
+        }
+
+        private static string MakeBomPartExportRowKey(string? partPath, string? bomPartName)
+        {
+            string p = partPath?.Trim() ?? "";
+            string n = bomPartName?.Trim() ?? "";
+            if (string.IsNullOrEmpty(p))
+            {
+                return n;
+            }
+
+            if (string.IsNullOrEmpty(n))
+            {
+                return p;
+            }
+
+            return p + '\u241F' + n;
+        }
+
+        private static string SanitizeThumbnailBaseFileName(string? bomPartName, string? fallbackFromPath)
+        {
+            string raw = bomPartName?.Trim() ?? "";
+            if (string.IsNullOrEmpty(raw))
+            {
+                raw = string.IsNullOrEmpty(fallbackFromPath)
+                    ? "part"
+                    : Path.GetFileNameWithoutExtension(fallbackFromPath);
+            }
+
+            try
+            {
+                // NFKC锛氬叏瑙掓暟瀛?瀛楁瘝锛堝 闆朵欢锛旓級涓庡崐瑙掞紙闆朵欢4锛夌粺涓€锛岄伩鍏?PNG 鏂囦欢鍚嶄笌 BOM 鍗曞厓鏍煎瓧绗︿覆涓嶄竴鑷淬€?                raw = raw.Normalize(NormalizationForm.FormKC);
+            }
+            catch
+            {
+                // 蹇界暐寮傚父缂栫爜
+            }
+
+            foreach (char c in Path.GetInvalidFileNameChars())
+            {
+                raw = raw.Replace(c, '_');
+            }
+
+            raw = raw.Trim();
+            return string.IsNullOrEmpty(raw) ? "part" : raw;
+        }
+
+        /// <summary>缂╃暐鍥炬枃浠跺悕涓?BOM 鍗曞厓鏍兼瘮瀵圭敤锛氬幓鍏紡鍓嶇紑銆丯FKC锛堝惈鍏ㄨ鏁板瓧鈫掑崐瑙掞級銆佸幓鎺夋ā鍨嬫墿灞曞悕锛岄伩鍏嶄腑鏂囧悕鍙娿€岄浂浠讹紨銆嶄笌銆岄浂浠?銆嶄笉瀵归綈銆?/summary>
+        private static string NormalizeThumbnailLookupKey(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return "";
+            }
+
+            string s = raw.Trim().Replace("=", "");
+            try
+            {
+                s = s.Normalize(NormalizationForm.FormKC);
+            }
+            catch
+            {
+                // ignore
+            }
+
+            s = StripSolidWorksDocumentExtensionForCompare(s);
+            try
+            {
+                s = s.Normalize(NormalizationForm.FormKC);
+            }
+            catch
+            {
+                // ignore
+            }
+
+            return s.Trim();
+        }
+
+        private static string StripSolidWorksDocumentExtensionForCompare(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                return "";
+            }
+
+            string n = name.Trim();
+            string[] exts =
+            {
+                ".sldprt", ".sldasm", ".SLDPRT", ".SLDASM",
+                ".prt", ".PRT", ".asm", ".ASM",
+            };
+
+            foreach (string ext in exts)
+            {
+                if (n.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+                {
+                    return n.Substring(0, n.Length - ext.Length).TrimEnd();
+                }
+            }
+
+            return n;
+        }
+
+        /// <summary>BOM 鏁版嵁鍒楃储寮曪紙鎸?<see cref="GetColumnTitle2"/> 瑙ｆ瀽锛夛紱涓庡垹銆岃鏄庛€嶅悗鎻掑叆鍒楅€昏緫鏃犲叧鐨勬ā鏉垮彲鍦ㄥ墠闈㈠鍔犮€屾枃妗ｉ瑙堛€嶃€岄」鐩彿銆嶇瓑鍒椼€?/summary>
+        private readonly struct BomColumnIndices
+        {
+            public readonly int PartName;
+            /// <summary>鏁伴噺璇诲啓鐨勫垪锛堟爣鍑嗐€屾暟閲忋€嶅垪锛屼笌鎻掑叆鐨勩€岃鏍煎昂瀵搞€嶇瓑骞跺垪鏃剁敱鏍囬瑙ｆ瀽锛夈€?/summary>
+            public readonly int Qty;
+            /// <summary>绗簩澶勩€屾暟閲忋€嶅垪锛堟瀬灏戣锛夛紱鏃犮€屽崟濂楁暟閲忋€嶆椂涓€鑸负 -1銆?/summary>
+            public readonly int QtyFallbackRead;
+            public readonly int Dimension;
+            public readonly int Category;
+            public readonly int Drawn;
+            /// <summary>琛ㄥ唴瀛樺湪銆屾槸鍚﹀嚭鍥俱€?銆屽伐绋嬪浘銆嶅垪锛堟棫琛ㄦ垨鎵嬪伐妯℃澘锛夛紱鏂扮敓鎴愮殑 BOM 涓嶅啀鎻掑叆璇ュ垪銆?/summary>
+            public readonly bool HasDrawnColumn;
+            /// <summary>瑙ｆ瀽鍒般€岃鏍煎昂瀵搞€嶅垪鏍囬鏃朵负 true锛涙湭鎵惧埌鍒欎笉鍐欏叆灏哄浠ュ厤鍐欏埌閿欒鍒椼€?/summary>
+            public readonly bool HasDimensionColumn;
+            /// <summary>銆屽睍寮€灏哄銆嶅垪锛堜粎閽ｉ噾 BOM 鎻掑叆锛夛紱鏈彃鍏ユ垨鏈В鏋愬埌鏍囬鏃朵负 -1銆?/summary>
+            public readonly int UnfoldedDimension;
+            public readonly bool HasUnfoldedDimensionColumn;
+            /// <summary>銆岃〃闈㈢Н銆嶅垪锛堜粎閽ｉ噾 BOM 鎻掑叆锛夛紱鏈彃鍏ユ垨鏈В鏋愬埌鏍囬鏃朵负 -1銆?/summary>
+            public readonly int SurfaceArea;
+            public readonly bool HasSurfaceAreaColumn;
+            /// <summary>銆屾潗璐ㄣ€嶅垪锛堜粎閽ｉ噾 BOM 鎻掑叆锛夛紱鏈彃鍏ユ垨鏈В鏋愬埌鏍囬鏃朵负 -1銆?/summary>
+            public readonly int Material;
+            public readonly bool HasMaterialColumn;
+            /// <summary>銆屾€婚噸閲忋€嶅垪锛堜粎閽ｉ噾 BOM 鎻掑叆锛屾暟閲徝楁澘鍘毭楄〃闈㈢Н脳閽㈠瘑搴︼級锛涙湭鎻掑叆鎴栨湭瑙ｆ瀽鍒版爣棰樻椂涓?-1銆?/summary>
+            public readonly int TotalWeight;
+            public readonly bool HasTotalWeightColumn;
+            /// <summary>銆屾€诲柗娑傞潰绉€嶅垪锛堜粎閽ｉ噾 BOM 鎻掑叆锛屾暟閲徝楄〃闈㈢Н梅10鈦睹? 鍙岄潰锛屽崟浣?m虏锛夛紱鏈彃鍏ユ垨鏈В鏋愬埌鏍囬鏃朵负 -1銆?/summary>
+            public readonly int TotalSprayArea;
+            public readonly bool HasTotalSprayAreaColumn;
+
+            public BomColumnIndices(
+                int partName,
+                int qty,
+                int qtyFallbackRead,
+                int dimension,
+                int unfoldedDimension,
+                int category,
+                int drawn,
+                bool hasDrawnColumn,
+                bool hasDimensionColumn,
+                bool hasUnfoldedDimensionColumn,
+                int surfaceArea,
+                bool hasSurfaceAreaColumn,
+                int material,
+                bool hasMaterialColumn,
+                int weight,
+                bool hasWeightColumn,
+                int totalSprayArea,
+                bool hasTotalSprayAreaColumn)
+            {
+                PartName = partName;
+                Qty = qty;
+                QtyFallbackRead = qtyFallbackRead;
+                Dimension = dimension;
+                UnfoldedDimension = unfoldedDimension;
+                Category = category;
+                Drawn = drawn;
+                HasDrawnColumn = hasDrawnColumn;
+                HasDimensionColumn = hasDimensionColumn;
+                HasUnfoldedDimensionColumn = hasUnfoldedDimensionColumn;
+                SurfaceArea = surfaceArea;
+                HasSurfaceAreaColumn = hasSurfaceAreaColumn;
+                Material = material;
+                HasMaterialColumn = hasMaterialColumn;
+                TotalWeight = weight;
+                HasTotalWeightColumn = hasWeightColumn;
+                TotalSprayArea = totalSprayArea;
+                HasTotalSprayAreaColumn = hasTotalSprayAreaColumn;
+            }
+        }
+
+        private static bool IsBomDrawnStatusColumnTitle(string n)
+        {
+            return string.Equals(n, "鏄惁鍑哄浘", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "宸ョ▼鍥?, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void MarkBomPartDrawnDuringBuild(string? partDisplayName)
+        {
+            if (string.IsNullOrWhiteSpace(partDisplayName))
+            {
+                return;
+            }
+
+            if (_bomPartDrawnDuringBuild == null)
+            {
+                _bomPartDrawnDuringBuild = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            _bomPartDrawnDuringBuild[partDisplayName.Trim()] = "宸插嚭鍥?;
+        }
+
+        private static bool IsBomPartNameColumnTitle(string n)
+        {
+            return string.Equals(n, "闆朵欢鍙?, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "PART NUMBER", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "PART NO", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "PART NO.", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "闆朵欢鍚嶇О", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "鍚嶇О", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "NAME", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>鎸夋爣棰樻湭璁ゅ嚭闆朵欢鍚嶅垪鏃讹細璺宠繃鏁伴噺绫讳笌鎻掍欢鍥哄畾鍒楋紝鍙栫涓€涓枒浼奸浂浠跺悕绉板垪锛堥殣钘忓垪鍚庡嬁榛樿鐢ㄧ储寮?0锛夈€?/summary>
+        private static int GuessBomPartNameColumnIndexFromTitles(TableAnnotation table)
+        {
+            for (int c = 0; c < BomTableMaxColumnScan; c++)
+            {
+                try
+                {
+                    string raw = table.GetColumnTitle2(c, false);
+                    if (string.IsNullOrEmpty(raw))
+                    {
+                        continue;
+                    }
+
+                    string n = NormalizeBomColumnTitleForMatch(raw);
+                    if (string.IsNullOrEmpty(n))
+                    {
+                        continue;
+                    }
+
+                    if (IsBomTotalQtyColumnTitle(n) || IsBomQtyPerSetColumnTitle(n))
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(n, "瑙勬牸灏哄", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "灞曞紑灏哄", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "琛ㄩ潰绉?, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "鏉愯川", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "鏉愭枡", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "鎬婚噸閲?, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "閲嶉噺", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "鎬诲柗娑傞潰绉?, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "绫诲埆", StringComparison.OrdinalIgnoreCase)
+                        || IsBomDrawnStatusColumnTitle(n)
+                        || string.Equals(n, "鎬绘暟", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    return c;
+                }
+                catch
+                {
+                    continue;
+                }
+            }
+
+            return -1;
+        }
+
+        /// <summary>銆屽崟濂楁暟閲忋€嶁€斺€斿父涓庤閰?BOM 瑙勫垯鑱斿姩锛岄儴鍒嗘ā鏉跨敱銆屾暟閲忋€嶆淳鐢熴€?/summary>
+        private static bool IsBomQtyPerSetColumnTitle(string n)
+        {
+            return string.Equals(n, "鍗曞鏁伴噺", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>鏍囧噯妯℃澘銆屾暟閲忋€嶅垪鏍囬锛堜笉鍚€屾€绘暟銆嶏級銆傛湭鎻掑叆銆屽崟濂楁暟閲忋€嶆椂鍗虫暟閲忎富鍒椼€?/summary>
+        private static bool IsBomTotalQtyColumnTitle(string n)
+        {
+            if (string.Equals(n, "鎬绘暟", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return string.Equals(n, "鏁伴噺", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "QUANTITY", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "QTY", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// 鏁伴噺涓诲垪绱㈠紩锛氳嫢瀛樺湪銆屽崟濂楁暟閲忋€嶅垪鍒欎紭鍏堬紱鍚﹀垯浣跨敤鏍囧噯銆屾暟閲忋€嶅垪銆?        /// </summary>
+        private static int ResolveQtyPrimaryColumnIndex(int colQtyPerSet, int colQuantity)
+        {
+            if (colQtyPerSet >= 0)
+            {
+                return colQtyPerSet;
+            }
+
+            if (colQuantity >= 0)
+            {
+                return colQuantity;
+            }
+
+            return BomColQty;
+        }
+
+        /// <summary>鏍规嵁鍒楁爣棰樿В鏋愰浂浠跺悕銆佹暟閲忋€佽鏍煎昂瀵搞€佺被鍒瓑鍒楃储寮曪紱瑙ｆ瀽涓嶅埌鐨勯」娌跨敤鍒犲垪鍚庣殑榛樿绱㈠紩銆?/summary>
+        private static BomColumnIndices ResolveBomColumnIndicesFromTitles(TableAnnotation table)
+        {
+            int part = BomColPartName;
+            int qty = BomColQty;
+            int dim = BomColDimension;
+            int cat = BomColCategory;
+            int drawn = -1;
+
+            int foundPart = -1;
+            int foundQtyPerSet = -1;
+            int foundQuantity = -1;
+            int foundDim = -1;
+            int foundUnfoldedDim = -1;
+            int foundCat = -1;
+            int foundDrawn = -1;
+            int foundSurfaceArea = -1;
+            int foundMaterial = -1;
+            int foundTotalWeight = -1;
+            int foundTotalSprayArea = -1;
+
+            for (int c = 0; c < BomTableMaxColumnScan; c++)
+            {
+                try
+                {
+                    string raw = table.GetColumnTitle2(c, false);
+                    if (string.IsNullOrEmpty(raw))
+                    {
+                        continue;
+                    }
+
+                    string n = NormalizeBomColumnTitleForMatch(raw);
+                    if (string.IsNullOrEmpty(n))
+                    {
+                        continue;
+                    }
+
+                    if (foundPart < 0 && IsBomPartNameColumnTitle(n))
+                    {
+                        foundPart = c;
+                    }
+
+                    if (foundQtyPerSet < 0 && IsBomQtyPerSetColumnTitle(n))
+                    {
+                        foundQtyPerSet = c;
+                    }
+
+                    if (foundQuantity < 0 && IsBomTotalQtyColumnTitle(n))
+                    {
+                        foundQuantity = c;
+                    }
+
+                    if (foundDim < 0 && string.Equals(n, "瑙勬牸灏哄", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundDim = c;
+                    }
+
+                    if (foundUnfoldedDim < 0 && string.Equals(n, "灞曞紑灏哄", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundUnfoldedDim = c;
+                    }
+
+                    if (foundCat < 0 && string.Equals(n, "绫诲埆", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundCat = c;
+                    }
+
+                    if (foundDrawn < 0 && IsBomDrawnStatusColumnTitle(n))
+                    {
+                        foundDrawn = c;
+                    }
+
+                    if (foundSurfaceArea < 0 && string.Equals(n, "琛ㄩ潰绉?, StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundSurfaceArea = c;
+                    }
+
+                    if (foundMaterial < 0
+                        && (string.Equals(n, "鏉愯川", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(n, "鏉愭枡", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        foundMaterial = c;
+                    }
+
+                    if (foundTotalWeight < 0
+                        && (string.Equals(n, "鎬婚噸閲?, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(n, "閲嶉噺", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        foundTotalWeight = c;
+                    }
+
+                    if (foundTotalSprayArea < 0 && string.Equals(n, "鎬诲柗娑傞潰绉?, StringComparison.OrdinalIgnoreCase))
+                    {
+                        foundTotalSprayArea = c;
+                    }
+                }
+                catch
+                {
+                    continue;
+                }
+            }
+
+            if (foundPart >= 0)
+            {
+                part = foundPart;
+            }
+            else
+            {
+                int guessed = GuessBomPartNameColumnIndexFromTitles(table);
+                if (guessed >= 0)
+                {
+                    part = guessed;
+                }
+            }
+
+            // 鍒楅敊涔辨椂銆屾ā鏉挎暟閲忋€嶅彲鑳戒笌闆朵欢鍚嶅垪绱㈠紩鍐茬獊锛岀姝㈡妸鍚屼竴鍒楁棦褰撻浂浠跺悕鍙堝綋鏁伴噺鍥為€€銆?            if (foundQuantity >= 0 && foundQuantity == part)
+            {
+                foundQuantity = -1;
+            }
+
+            if (foundQtyPerSet >= 0 || foundQuantity >= 0)
+            {
+                qty = ResolveQtyPrimaryColumnIndex(foundQtyPerSet, foundQuantity);
+            }
+
+            int qtyFallbackRead = -1;
+            if (foundQuantity >= 0 && foundQuantity != qty && foundQuantity != part)
+            {
+                qtyFallbackRead = foundQuantity;
+            }
+
+            bool hasDim = foundDim >= 0;
+            if (hasDim)
+            {
+                dim = foundDim;
+            }
+
+            int unfoldedDim = -1;
+            bool hasUnfoldedDim = foundUnfoldedDim >= 0;
+            if (hasUnfoldedDim)
+            {
+                unfoldedDim = foundUnfoldedDim;
+            }
+
+            if (foundCat >= 0)
+            {
+                cat = foundCat;
+            }
+
+            bool hasDrawnCol = foundDrawn >= 0;
+            if (hasDrawnCol)
+            {
+                drawn = foundDrawn;
+            }
+
+            int surfaceAreaCol = foundSurfaceArea >= 0 ? foundSurfaceArea : -1;
+            bool hasSurfaceAreaCol = foundSurfaceArea >= 0;
+
+            int materialCol = foundMaterial >= 0 ? foundMaterial : -1;
+            bool hasMaterialCol = foundMaterial >= 0;
+
+            int totalWeightCol = foundTotalWeight >= 0 ? foundTotalWeight : -1;
+            bool hasTotalWeightCol = foundTotalWeight >= 0;
+
+            int totalSprayAreaCol = foundTotalSprayArea >= 0 ? foundTotalSprayArea : -1;
+            bool hasTotalSprayAreaCol = foundTotalSprayArea >= 0;
+
+            Console.WriteLine($"BOM 鍒楃储寮曪紙0 璧峰锛屾寜鍒楁爣棰樿В鏋愶級: 闆朵欢鍙?{part}, 鏁伴噺鍒?{qty}{(qtyFallbackRead >= 0 ? $", 鏁伴噺璇绘暟鍥為€€鍒?{qtyFallbackRead}" : "")}, 瑙勬牸灏哄={(hasDim ? dim.ToString() : "鏈壘鍒?)}, 灞曞紑灏哄={(hasUnfoldedDim ? unfoldedDim.ToString() : "鏈壘鍒?)}, 琛ㄩ潰绉?{(hasSurfaceAreaCol ? surfaceAreaCol.ToString() : "鏈壘鍒?)}, 鏉愯川={(hasMaterialCol ? materialCol.ToString() : "鏈壘鍒?)}, 鎬婚噸閲?{(hasTotalWeightCol ? totalWeightCol.ToString() : "鏈壘鍒?)}, 鎬诲柗娑傞潰绉?{(hasTotalSprayAreaCol ? totalSprayAreaCol.ToString() : "鏈壘鍒?)}, 绫诲埆={cat}{(hasDrawnCol ? $", 鍑哄浘鐘舵€佸垪={drawn}" : "")}");
+            return new BomColumnIndices(part, qty, qtyFallbackRead, dim, unfoldedDim, cat, drawn, hasDrawnCol, hasDim, hasUnfoldedDim, surfaceAreaCol, hasSurfaceAreaCol, materialCol, hasMaterialCol, totalWeightCol, hasTotalWeightCol, totalSprayAreaCol, hasTotalSprayAreaCol);
+        }
+
+        public static bool HasGeneratedPartList()
+        {
+            lock (_bomCacheLock)
+            {
+                return _hasGeneratedPartList;
+            }
+        }
+
+        /// <summary>
+        /// 鍏ㄥ眬 BOM 闆朵欢缂撳瓨鏄惁瀛樺湪涓斿搴旀寚瀹氱殑瑁呴厤浣撴枃妗ｏ紙鐢ㄤ簬 asm2do / 鎵归噺鍛戒护锛岄伩鍏嶆部鐢ㄤ笂涓€娆＄殑瑁呴厤浣撴竻鍗曪級銆?        /// </summary>
+        public static bool HasBomPartListForAssembly(ModelDoc2? swModel)
+        {
+            if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return false;
+            }
+
+            string path = swModel.GetPathName();
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return false;
+            }
+
+            lock (_bomCacheLock)
+            {
+                if (!_hasGeneratedPartList || string.IsNullOrWhiteSpace(_lastBomAssemblyFullPath))
+                {
+                    return false;
+                }
+
+                return string.Equals(_lastBomAssemblyFullPath, path.Trim(), StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        public static List<BomPartExportInfo> GetLastBomParts()
+        {
+            lock (_bomCacheLock)
+            {
+                return new List<BomPartExportInfo>(_lastBomParts);
+            }
+        }
+
+        /// <summary>闆朵欢璺緞 鈫?BOM 鎬绘暟閲忥紙鍚岃矾寰勫琛屾椂绱姞锛夛紝渚涚浠?STEP 鎸夋暟閲忓鍒躲€?/summary>
+        public static Dictionary<string, int> BuildPartPathQuantityMap()
+        {
+            var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (BomPartExportInfo part in GetLastBomParts())
+            {
+                if (part == null || string.IsNullOrWhiteSpace(part.PartPath))
+                {
+                    continue;
+                }
+
+                string path = NormalizePartPathKey(part.PartPath);
+                if (string.IsNullOrEmpty(path))
+                {
+                    continue;
+                }
+
+                int qty = part.Quantity > 0 ? part.Quantity : 1;
+                if (result.TryGetValue(path, out int existing))
+                {
+                    result[path] = existing + qty;
+                }
+                else
+                {
+                    result[path] = qty;
+                }
+            }
+
+            return result;
+        }
+
+        private static void SetLastBomParts(List<BomPartExportInfo> parts, string assemblyFullPath)
+        {
+            lock (_bomCacheLock)
+            {
+                _lastBomParts = parts ?? new List<BomPartExportInfo>();
+                _hasGeneratedPartList = true;
+                _lastBomAssemblyFullPath = string.IsNullOrWhiteSpace(assemblyFullPath)
+                    ? null
+                    : assemblyFullPath.Trim();
+            }
+        }
+
+        public static void ResetPartListCache()
+        {
+            lock (_bomCacheLock)
+            {
+                _lastBomParts = new List<BomPartExportInfo>();
+                _hasGeneratedPartList = false;
+                _lastBomAssemblyFullPath = null;
+            }
+        }
+
+        /// <summary>
+        /// 瀹夸富宸插缓绔?WinForms 娑堟伅寰幆鏃舵车閫佹秷鎭紝鍑忚交 STA 闀挎椂闂翠笉澶勭悊闃熷垪瀵艰嚧鐨?ContextSwitchDeadlock (MDA) 涓?COM 灏侀€佽秴鏃躲€?        /// </summary>
+        private static void PumpStaMessagesIfHosted()
+        {
+            try
+            {
+                if (Application.MessageLoop)
+                {
+                    Application.DoEvents();
+                }
+            }
+            catch
+            {
+                // 蹇界暐锛氶潪 GUI 瀹夸富鎴?MessageLoop 涓嶅彲鐢?            }
+        }
+        
+        /// <summary>
+        /// 杩愯BOM瀵煎嚭
+        /// </summary>
+        /// <param name="swApp">SolidWorks搴旂敤</param>
+        /// <param name="swModel">妯″瀷鏂囨。</param>
+        /// <param name="pardoc">瀵煎嚭绫诲瀷锛氶挘閲戜欢涓嬫枡/閽ｉ噾浠跺伐绋嬪浘/閽ｉ噾浠?鍚屼笅鏂?/绠′欢/瑁呴厤浣?瑁呴厤浣撳眰绾ц〃/闆朵欢</param>
+        /// <param name="exportExcel">鏄惁瀵煎嚭骞舵墦寮€Excel锛堥粯璁rue锛?/param>
+        /// <param name="embedThumbnailsInExcel">
+        /// 涓?<c>true</c> 鏃跺啓 Excel 鏃剁洿鎺ヤ粠 <see cref="PartDrawingDimensionDatabase"/> 宓屽叆缂╃暐鍥撅紙搴撲腑鏃犲浘鍒欏皾璇曞凡鏈?PNG 缂撳瓨锛涗笉 SaveBMP銆佷笉鍐欏簱锛夈€傞噸鏂扮敓鎴愪粎鐢?new_drw 鍑哄浘鏃跺啓鍏ュ簱銆?        /// 涓?<c>false</c> 鏃朵笉鎻掑浘锛屼粎瀵煎嚭琛ㄦ牸銆?        /// </param>
+        static public async Task<int> run(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            string pardoc,
+            bool exportExcel = true,
+            bool taskPaneCollectionMode = false,
+            bool writePartCustomPropertiesInTaskPaneMode = false,
+            bool embedThumbnailsInExcel = true)
+        {
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                swApp.CommandInProgress = true;
+                if (!taskPaneCollectionMode)
+                {
+                    ResetPartListCache();
+                }
+                var bomPartsForExport = new Dictionary<string, BomPartExportInfo>(StringComparer.OrdinalIgnoreCase);
+                /// <summary>閽ｉ噾 BOM锛歋W 琛ㄤ粛涓€琛?闆朵欢锛屽啓 Excel 鏃舵寜瀹炰綋鎷嗗琛岋紙閿负 SW BOM 琛屽彿锛? 璧峰锛夈€?/summary>
+                var sheetMetalExcelRowExpansions = new Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>();
+                string exportType = string.IsNullOrWhiteSpace(pardoc) ? "闆朵欢" : pardoc.Trim();
+                bool isAssemblyMode = string.Equals(exportType, "瑁呴厤浣?, StringComparison.OrdinalIgnoreCase);
+                bool isHierarchicalAssemblyBom = string.Equals(exportType, "瑁呴厤浣撳眰绾ц〃", StringComparison.OrdinalIgnoreCase);
+                bool isPaintUnitPartBom = string.Equals(exportType, "鍠锋紗鍗曚綅闆朵欢BOM", StringComparison.OrdinalIgnoreCase);
+
+                Console.WriteLine($"=== 寮€濮婤OM瀵煎嚭锛坽exportType}锛?==");
+                // 纭繚鏄閰嶄綋
+                if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    string msg = "閿欒锛氬綋鍓嶆枃妗ｄ笉鏄閰嶄綋銆?;
+                    Console.WriteLine(msg);
+                    if (isHierarchicalAssemblyBom || isPaintUnitPartBom)
+                    {
+                        swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                    }
+
+                    return -1;
+                }
+                string fullPath = swModel.GetPathName();
+
+                if (string.IsNullOrEmpty(fullPath))
+                {
+                    string msg = "閿欒锛氭枃妗ｅ皻鏈繚瀛橈紝璇峰厛淇濆瓨鏂囦欢銆?;
+                    Console.WriteLine(msg);
+                    if (isHierarchicalAssemblyBom || isPaintUnitPartBom)
+                    {
+                        swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                    }
+
+                    return -1;
+                }
+
+                string assemblyDirectory = Path.GetDirectoryName(fullPath) ?? string.Empty;
+
+                bool filterSheetMetalBlanking = string.Equals(exportType, "閽ｉ噾浠朵笅鏂?, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(exportType, "閽ｉ噾浠?, StringComparison.OrdinalIgnoreCase);
+                bool filterSheetMetalDrawing = string.Equals(exportType, "閽ｉ噾浠跺伐绋嬪浘", StringComparison.OrdinalIgnoreCase);
+                bool filterSheetMetal = filterSheetMetalBlanking || filterSheetMetalDrawing;
+                /// <summary>涓嬫枡 BOM 鎸夊疄浣撴媶琛岋紱宸ョ▼鍥?BOM 涓€琛?闆朵欢銆?/summary>
+                bool sheetMetalSplitByEntity = filterSheetMetalBlanking;
+                bool filterTube = string.Equals(exportType, "绠′欢", StringComparison.OrdinalIgnoreCase);
+                bool filterMachining = string.Equals(exportType, "鏈哄姞浠?, StringComparison.OrdinalIgnoreCase);
+                bool filterPart = string.Equals(exportType, "闆朵欢", StringComparison.OrdinalIgnoreCase);
+                bool isValidType = isAssemblyMode || isHierarchicalAssemblyBom || isPaintUnitPartBom || filterSheetMetal || filterTube || filterMachining || filterPart;
+                if (!isValidType)
+                {
+                    Console.WriteLine($"閿欒锛氫笉鏀寔鐨勫鍑虹被鍨?'{exportType}'锛屼粎鏀寔锛氶挘閲戜欢涓嬫枡/閽ｉ噾浠跺伐绋嬪浘/閽ｉ噾浠?绠′欢/鏈哄姞浠?瑁呴厤浣?瑁呴厤浣撳眰绾ц〃/鍠锋紗鍗曚綅闆朵欢BOM/闆朵欢");
+                    return -1;
+                }
+
+                // 瑁呴厤浣撳眰绾ц〃锛氳閰嶆爲閫掑綊鍠锋紗浠讹紱缂╃暐鍥?SaveBMP 鈫?PNG銆?                if (isHierarchicalAssemblyBom)
+                {
+                    return RunHierarchicalAssemblyBomDirectExcel(
+                        swApp,
+                        swModel,
+                        fullPath,
+                        assemblyDirectory,
+                        exportExcel,
+                        embedThumbnailsInExcel,
+                        taskPaneCollectionMode,
+                        stopwatch);
+                }
+
+                // 鍠锋紗鍗曚綅闆朵欢 BOM锛氬叏閮ㄩ浂浠剁撼鍏ワ紱鍠锋紗瑁呴厤浣撲笉灞曞紑瀛愪欢锛涘尯鍒嗗柗婕?闈炲柗婕嗕笌閽ｉ噾/鏂圭/鏈哄姞銆?                if (isPaintUnitPartBom)
+                {
+                    return RunPaintUnitPartBomDirectExcel(
+                        swApp,
+                        swModel,
+                        fullPath,
+                        assemblyDirectory,
+                        exportExcel,
+                        embedThumbnailsInExcel,
+                        taskPaneCollectionMode,
+                        stopwatch);
+                }
+
+                // 閽ｉ噾/鏂圭 BOM 浜у嚭鐩綍鍒嗗埆涓烘ā鍨嬬洰褰曚笅銆岄挘閲戙€嶃€屾柟绠°€嶏紱瑁呴厤浣?闆朵欢 BOM 鐨?DWG 棰勬壂鏍逛笌 drw2dwg 涓€鑷寸敤銆岄挘閲戙€嶏紙涓嶅啀鎷兼帴瑁呴厤鏂囦欢澶瑰悕鍓嶇紑锛?                string outputRootName;
+                if (filterSheetMetal)
+                {
+                    outputRootName = "閽ｉ噾";
+                }
+                else if (filterTube)
+                {
+                    outputRootName = "鏂圭";
+                }
+                else if (filterMachining)
+                {
+                    outputRootName = "鏈哄姞";
+                }
+                else
+                {
+                    outputRootName = "閽ｉ噾";
+                }
+
+                var drawingSearchRoots = new List<string>();
+                string currentDrawingRoot = Path.Combine(assemblyDirectory, outputRootName);
+                drawingSearchRoots.Add(currentDrawingRoot);
+                // 浠诲姟绐楁牸/鍏ㄩ浂浠跺嚭鍥剧姸鎬侊細鏈哄姞宸ョ▼鍥?DWG 鍙兘鍦ㄣ€岄挘閲慭CNC銆嶏紝涔熷彲鑳借惤鍦ㄣ€屾満鍔犮€嶇洰褰?                if (filterPart)
+                {
+                    string machiningRoot = Path.Combine(assemblyDirectory, "鏈哄姞");
+                    if (!drawingSearchRoots.Contains(machiningRoot, StringComparer.OrdinalIgnoreCase))
+                    {
+                        drawingSearchRoots.Add(machiningRoot);
+                    }
+                }
+
+                ModelDocExtension swModelDocExt = (ModelDocExtension)swModel.Extension;
+                BomTableAnnotation swBOMAnnotation;
+                TableAnnotation swTableAnnotation;
+                string tableTemplate;
+                int bomType;
+
+                string? resolvedTemplate = ResolveBomTableTemplatePath();
+                if (string.IsNullOrEmpty(resolvedTemplate))
+                {
+                    Console.WriteLine("閿欒锛氭湭鎵惧埌 bom-standard.sldbomtbt 妯℃澘鏂囦欢銆?);
+                    return -1;
+                }
+
+                tableTemplate = resolvedTemplate;
+                string Configuration = swApp.GetActiveConfigurationName(swModel.GetPathName());
+                List<string> suspectedUnconvertedSheetMetalParts = new List<string>();
+                int materialPropWriteCount = 0;
+                int quantityPropWriteCount = 0;
+                int assemblyPropWriteCount = 0;
+
+                // 鏍规嵁瀵煎嚭绫诲瀷閫夋嫨 BOM 绫诲瀷
+                bool DetailedCutList=false;
+                if (isAssemblyMode)
+                {
+                    bomType = (int)swBomType_e.swBomType_Indented;  // 椤跺眰瑁呴厤浣?BOM锛堝寘鍚瓙瑁呴厤浣擄級
+                }
+                else
+                {
+                    bomType = (int)swBomType_e.swBomType_PartsOnly;  // 浠呴浂浠跺紡 BOM
+                }
+              
+                swBOMAnnotation = (BomTableAnnotation)swModelDocExt.InsertBomTable3(
+                    tableTemplate, 
+                    1260, 
+                    556, 
+                    bomType, 
+                    Configuration, 
+                    true, 
+                    (int)swNumberingType_e.swNumberingType_Detailed, 
+                    DetailedCutList
+                );
+
+                if (swBOMAnnotation == null)
+                {
+                    Console.WriteLine("閿欒锛氭棤娉曟彃鍏?BOM 琛ㄣ€?);
+                    return -1;
+                }
+
+                PumpStaMessagesIfHosted();
+
+                // 鑾峰彇 BOM 琛ㄦ敞閲婁俊鎭?                swTableAnnotation = (TableAnnotation)swBOMAnnotation;
+                var swBOMAnnotation2 = swBOMAnnotation;
+                TryDeleteBomDescriptionColumn(swTableAnnotation, swModel);
+
+                TryDeleteBomItemNumberColumn(swTableAnnotation, swModel);
+
+                // 鍦ㄩ浂浠跺彿鍒楀悗渚濇鎻掑叆鑷畾涔夊垪锛涗笉鍐嶆彃鍏ャ€屽崟濂楁暟閲忋€嶏紝鏁伴噺鐩存帴浣跨敤 SolidWorks 妯℃澘鑷甫鐨勩€屾暟閲忋€嶅垪锛堜綅浜庢渶鍙充晶锛夈€?                const int afterPart = 1;
+                swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart, "瑙勬牸灏哄", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                if (filterSheetMetal)
+                {
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 1, "灞曞紑灏哄", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 2, "琛ㄩ潰绉?, (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 3, "鏉愯川", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 4, "鎬婚噸閲?, (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 5, "鎬诲柗娑傞潰绉?, (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 6, "绫诲埆", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 7, "鎬绘暟", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                }
+                else
+                {
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 1, "绫诲埆", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                    swTableAnnotation.InsertColumn2((int)swTableItemInsertPosition_e.swTableItemInsertPosition_After, afterPart + 2, "鎬绘暟", (int)swInsertTableColumnWidthStyle_e.swInsertColumn_DefaultWidth);
+                }
+
+                PumpStaMessagesIfHosted();
+
+                _bomPartDrawnDuringBuild = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                BomColumnIndices bomCols = ResolveBomColumnIndicesFromTitles(swTableAnnotation);
+                var count = swTableAnnotation.RowCount;
+   
+                // 鑾峰彇闆朵欢鏂囨。 - 浣跨敤 GetComponents 鏂规硶閬嶅巻鎵€鏈夌粍浠舵潵鏌ユ壘
+                AssemblyDoc swAssembly = (AssemblyDoc)swModel;
+                Component2 targetComponent = null;
+                                
+                // 鑾峰彇鎵€鏈夌粍浠?                object[] allComponents = (object[])swAssembly.GetComponents(false);
+                
+                // 鍒涘缓瀛楀吀鐢ㄤ簬绱姞姣忎釜闆朵欢鐨勬暟閲?                Dictionary<string, int> partCountDict = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                
+                // 浼樺寲锛氶鍏堟瀯寤虹粍浠跺悕绉板埌缁勪欢鐨勬槧灏勫瓧鍏革紝閬垮厤姣忔閮介亶鍘嗘墍鏈夌粍浠?                Console.WriteLine($"姝ｅ湪鏋勫缓缁勪欢绱㈠紩锛屽叡 {allComponents.Length} 涓粍浠?..");
+                Dictionary<string, Component2> componentMap = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
+                int componentLoopIndex = 0;
+                foreach (object compObj in allComponents)
+                {
+                    componentLoopIndex++;
+                    if ((componentLoopIndex & 511) == 0)
+                    {
+                        PumpStaMessagesIfHosted();
+                    }
+
+                    Component2 component = (Component2)compObj;
+                    RegisterComponentForBomMap(componentMap, component);
+                }
+                Console.WriteLine($"缁勪欢绱㈠紩鏋勫缓瀹屾垚锛屽叡 {componentMap.Count} 涓敮涓€缁勪欢锛岃€楁椂: {stopwatch.ElapsedMilliseconds}ms");
+
+                // 浼樺寲1: 棰勫厛鎵弿DWG鏂囦欢锛屾瀯寤哄揩閫熸煡鎵惧瓧鍏?                Console.WriteLine("姝ｅ湪棰勬壂鎻廌WG鏂囦欢...");
+                Dictionary<string, bool> dwgFileCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                foreach (string searchRoot in drawingSearchRoots)
+                {
+                    if (!Directory.Exists(searchRoot))
+                    {
+                        continue;
+                    }
+
+                    int dwgFoundInRoot = 0;
+                    foreach (string dwgFile in Directory.EnumerateFiles(searchRoot, "*.dwg", SearchOption.AllDirectories))
+                    {
+                        dwgFoundInRoot++;
+                        if ((dwgFoundInRoot & 511) == 0)
+                        {
+                            PumpStaMessagesIfHosted();
+                        }
+
+                        string fileNameWithoutExt = Path.GetFileNameWithoutExtension(dwgFile);
+                        // 瀛樺偍鍘熷鍚嶇О鍜屾竻鐞嗗悗鐨勫悕绉?                        dwgFileCache[fileNameWithoutExt] = true;
+                        
+                        // 涔熷瓨鍌ㄦ竻鐞嗗悗鐨勭増鏈紙鍘婚櫎绌烘牸銆佽繛瀛楃绛夛級
+                        string cleanName = fileNameWithoutExt.Replace(" ", "").Replace("-", "").Replace("_", "");
+                        dwgFileCache[cleanName] = true;
+                    }
+                    Console.WriteLine($"棰勬壂鎻忕洰褰? {searchRoot}锛屾柊澧?{dwgFoundInRoot} 涓狣WG鏂囦欢锛岃€楁椂: {stopwatch.ElapsedMilliseconds}ms");
+                }
+                Console.WriteLine($"棰勬壂鎻忕粨鏉燂紝DWG绱㈠紩鍏?{dwgFileCache.Count} 鏉★紝鑰楁椂: {stopwatch.ElapsedMilliseconds}ms");
+                
+                int currentRowCount = count;
+                var categoryCache = new Dictionary<string, BomPartCategoryResolution>(StringComparer.OrdinalIgnoreCase);
+                var deletedRowIndices = new List<int>();
+                // 姝ｅ悜閬嶅巻BOM琛ㄨ
+                int asmfactor = 1;
+                PumpStaMessagesIfHosted();
+                for (int i = 1; i <= currentRowCount; i++)
+                {
+                    if ((i & 7) == 0)
+                    {
+                        PumpStaMessagesIfHosted();
+                    }
+
+                    var cellText = swTableAnnotation.get_Text(i, bomCols.PartName);
+                    if (cellText == null)
+                    {
+                        Console.WriteLine($"璀﹀憡锛氱 {i} 琛屽垪绱㈠紩 {bomCols.PartName}锛? 璧峰锛岄浂浠跺悕锛夊崟鍏冩牸涓虹┖锛岃烦杩囥€?);
+                        continue;
+                    }
+                    var partname = cellText.Trim();
+                    if (IsLikelyBomHeaderTitleCell(partname))
+                    {
+                        continue;
+                    }
+
+                    swTableAnnotation.set_Text(i, bomCols.PartName, partname.Replace("=", ""));
+                    Debug.WriteLine($"partname:{partname}");
+
+
+                    
+                    // 浼樺寲2: 浣跨敤缂撳瓨鐨凞WG鏂囦欢瀛楀吀蹇€熸煡鎵?                    bool dwgExists = false;
+                    if (dwgFileCache.ContainsKey(partname))
+                    {
+                        dwgExists = true;
+                    }
+                    else
+                    {
+                        // 灏濊瘯娓呯悊鍚庣殑鍚嶇О鍖归厤
+                        string cleanPartName = partname.Replace(" ", "").Replace("-", "").Replace("_", "");
+                        dwgExists = dwgFileCache.ContainsKey(cleanPartName);
+                    }
+                    
+         
+                        if (dwgExists)
+                        {
+                            MarkBomPartDrawnDuringBuild(partname);
+                        }
+                        // 鏁伴噺锛氬啓鍏ユ爣鍑嗐€屾暟閲忋€嶅垪锛堣В鏋愬緱鍒扮殑 qty锛夛紱鑻ュ彟鏈夌浜屾暟閲忓垪鍒欏洖閫€璇绘暟
+                        string itemCountText = swTableAnnotation.get_Text(i, bomCols.Qty)?.Trim() ?? "";
+                        if (string.IsNullOrEmpty(itemCountText) && bomCols.QtyFallbackRead >= 0)
+                        {
+                            itemCountText = swTableAnnotation.get_Text(i, bomCols.QtyFallbackRead)?.Trim() ?? "";
+                        }
+
+                        int itemcount = 0;
+                        if (!string.IsNullOrEmpty(itemCountText))
+                        {
+                            if (!int.TryParse(itemCountText, out itemcount))
+                            {
+                                Console.WriteLine($"璀﹀憡锛歿partname}绗?{i} 琛屾暟閲忓垪'{itemCountText}' 鏃犳硶杞崲涓烘暣鏁帮紝浣跨敤榛樿鍊?0銆?);
+                                itemcount = 0;
+                            }
+                        }
+                        else
+                        {
+                            Console.WriteLine($"璀﹀憡锛氱 {i} 琛屾暟閲忓垪鍙婂洖閫€鍒椾负绌猴紝浣跨敤榛樿鍊?0銆?);
+                        }
+                 
+    
+     
+                    
+                            List<string> quantityAccumulationKeys = new List<string> { partname };
+                            try
+                            {
+                                // 浼樺寲锛氱洿鎺ヤ粠瀛楀吀涓煡鎵剧粍浠讹紝鑰屼笉鏄亶鍘嗘墍鏈夌粍浠?                                if (!TryFindComponentForBomPartName(partname, componentMap, out Component2? foundComponent))
+                                {
+                                    Console.WriteLine($"璀﹀憡锛氭湭鎵惧埌缁勪欢 '{partname}'锛岃烦杩囪琛屻€?);
+                                    deletedRowIndices.Add(i);
+                                    continue;
+                                }
+
+                                targetComponent = foundComponent;
+                                if (IsComponentEffectivelySuppressed(targetComponent))
+                                {
+                                    Console.WriteLine($"璺宠繃鍘嬬缉锛堟姂鍒讹級缁勪欢: row={i}, part={partname}");
+                                    deletedRowIndices.Add(i);
+                                    continue;
+                                }
+
+                                if (filterSheetMetal || filterTube || filterMachining || filterPart)
+                                {
+                                    TryResolveLightweightComponentForBomFilter(targetComponent);
+                                }
+
+                                ModelDoc2 partDoc = (ModelDoc2)targetComponent.GetModelDoc2();
+                                int rowDocType = partDoc?.GetType() ?? -1;
+
+                                // 棰勬壂 DWG 浠呭湪瑁呴厤浣撲晶銆宱utputRootName銆嶇洰褰曚笅锛屼笌 drw2dwg 鍐欏叆鐨勩€屾ā鍨嬬洰褰昞閽ｉ噾\鈥︺€嶅父涓嶄竴鑷达紱姝ゅ鎸?DwgOutputPaths 鍐嶅垽涓€娆?                                if (!dwgExists && partDoc != null)
+                                {
+                                    try
+                                    {
+                                        string modelPath = partDoc.GetPathName();
+                                        if (!string.IsNullOrEmpty(modelPath)
+                                            && DwgOutputPaths.ExportedDrawingDwgExists(modelPath, partDoc, assemblyDirectory))
+                                        {
+                                            dwgExists = true;
+                                            MarkBomPartDrawnDuringBuild(partname);
+                                        }
+                                    }
+                                    catch (Exception dwgEx)
+                                    {
+                                        Debug.WriteLine($"DWG 璺緞鏍￠獙({partname}): {dwgEx.Message}");
+                                    }
+                                }
+
+                                // 瑁呴厤浣撴ā寮忔椂锛屽彧淇濈暀璇ヨ瀵瑰簲缁勪欢鏂囨。绫诲瀷涓鸿閰嶄綋鐨勮
+                                if (isAssemblyMode && rowDocType != (int)swDocumentTypes_e.swDocASSEMBLY)
+                                {
+                                    Console.WriteLine($"璺宠繃闈炶閰嶄綋琛? row={i}, part={partname}, docType={rowDocType}");
+                                    deletedRowIndices.Add(i);
+                                    continue;
+                                }
+
+                                // 閽ｉ噾/鏂圭/闆朵欢鍑哄浘鐘舵€侊細蹇呴』鑳芥墦寮€闆朵欢骞跺啓鍏ョ被鍒紱瑁呴厤浣撴棤鏉垮帤涓斾細涓庡悓鍚嶉浂浠跺啿绐侊紝椤绘帓闄ゃ€?                                if ((filterSheetMetal || filterTube || filterMachining || filterPart)
+                                    && (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART))
+                                {
+                                    Console.WriteLine($"璺宠繃闈為浂浠舵垨鏈姞杞借: row={i}, part={partname}, docNull={partDoc == null}, docType={rowDocType}");
+                                    deletedRowIndices.Add(i);
+                                    continue;
+                                }
+
+                                if (partDoc != null && partDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
+                                {
+                                    string partPath = partDoc.GetPathName();
+                                    if (string.IsNullOrEmpty(partPath))
+                                    {
+                                        partPath = targetComponent.GetPathName() ?? "";
+                                    }
+
+                                    string canonicalPartName = ResolveCanonicalBomPartDisplayName(
+                                        partname,
+                                        targetComponent,
+                                        partPath);
+                                    if (!string.Equals(canonicalPartName, partname, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        Console.WriteLine(
+                                            $"BOM 闆朵欢鍚嶆槧灏? '{partname}' 鈫?'{canonicalPartName}'锛堥厤缃悕鈫掔粍浠?鏂囦欢鍚嶏級");
+                                    }
+
+                                    bool allowMaterialWrite = !taskPaneCollectionMode || writePartCustomPropertiesInTaskPaneMode;
+                                    List<SheetMetalBomEntityRow>? sheetMetalEntities = null;
+                                    if (filterSheetMetal)
+                                    {
+                                        sheetMetalEntities = EnumerateSheetMetalBomEntities(partDoc, targetComponent);
+                                    }
+
+                                    bool willSplitSheetMetalBodies = sheetMetalSplitByEntity
+                                        && sheetMetalEntities != null
+                                        && sheetMetalEntities.Count > 1;
+
+                                    BomPartCategoryResolution catRes;
+                                    if (categoryCache.TryGetValue(partPath, out BomPartCategoryResolution cached))
+                                    {
+                                        catRes = cached;
+                                    }
+                                    else
+                                    {
+                                        catRes = ComputeBomStylePartCategory(
+                                            partDoc,
+                                            targetComponent,
+                                            allowMaterialWrite && !willSplitSheetMetalBodies,
+                                            partname);
+                                        categoryCache[partPath] = catRes;
+                                    }
+                                    materialPropWriteCount += catRes.MaterialCustomPropertyWrites;
+                                    string dimensionStr = catRes.DimensionDisplay;
+                                    string unfoldedDimensionStr = catRes.UnfoldedDimensionDisplay;
+                                    string categoryStr = catRes.Category;
+                                    bool hasCutListBlankAreaProp = catRes.HasCutListBlankAreaProp;
+                                    double cutListBlankAreaSum = catRes.CutListBlankAreaSum;
+                                    double sheetMetalThicknessMm = catRes.SheetMetalThicknessMm;
+                                    bool isStainlessSheetMetal = catRes.IsStainlessSheetMetal;
+
+                                    if (filterSheetMetal
+                                        && catRes.Category != "閽ｉ噾浠?
+                                        && catRes.NonSheetMetalSortedMinDimensionMm is double minDimMm
+                                        && minDimMm < 10)
+                                    {
+                                        string suspect = $"{partname}({FormatDimension(minDimMm)}mm)";
+                                        if (!suspectedUnconvertedSheetMetalParts.Contains(suspect))
+                                        {
+                                            suspectedUnconvertedSheetMetalParts.Add(suspect);
+                                        }
+                                    }
+
+                                    // 杩囨护妯″紡锛氬彧淇濈暀鍖归厤绫诲瀷
+                                    bool shouldKeepRow = true;
+                                    if (filterSheetMetal)
+                                    {
+                                        shouldKeepRow = categoryStr == "閽ｉ噾浠?;
+                                    }
+                                    else if (filterTube)
+                                    {
+                                        shouldKeepRow = categoryStr == "绠′欢";
+                                    }
+                                    else if (filterMachining)
+                                    {
+                                        shouldKeepRow = categoryStr == "鏈哄姞浠?;
+                                    }
+
+                                    if (!shouldKeepRow)
+                                    {
+                                        Console.WriteLine($"璺宠繃涓嶅尮閰嶇被鍨嬭: row={i}, part={partname}, category={categoryStr}, target={exportType}");
+                                        deletedRowIndices.Add(i);
+                                        continue;
+                                    }
+
+                                    itemcount = itemcount * asmfactor;
+
+                                    if (sheetMetalSplitByEntity
+                                        && categoryStr == "閽ｉ噾浠?
+                                        && sheetMetalEntities != null
+                                        && sheetMetalEntities.Count > 0)
+                                    {
+                                        sheetMetalExcelRowExpansions[i] = sheetMetalEntities;
+                                        quantityAccumulationKeys = new List<string>(sheetMetalEntities.Count);
+                                        foreach (SheetMetalBomEntityRow entityRow in sheetMetalEntities)
+                                        {
+                                            string displayName = MakeSheetMetalBomDisplayName(partname, entityRow.EntityName);
+                                            quantityAccumulationKeys.Add(displayName);
+
+                                            string entityRowKey = MakeBomPartExportRowKey(partPath, displayName);
+                                            if (!string.IsNullOrEmpty(entityRowKey) && !bomPartsForExport.ContainsKey(entityRowKey))
+                                            {
+                                                bomPartsForExport[entityRowKey] = new BomPartExportInfo
+                                                {
+                                                    PartName = displayName,
+                                                    PartPath = partPath,
+                                                    ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? "",
+                                                    Category = categoryStr,
+                                                    EntityName = entityRow.EntityName
+                                                };
+                                            }
+
+                                            if (!dwgExists
+                                                && DwgCacheContainsSheetMetalEntity(partname, entityRow.EntityName, dwgFileCache))
+                                            {
+                                                dwgExists = true;
+                                                MarkBomPartDrawnDuringBuild(displayName);
+                                            }
+                                        }
+                                    }
+
+                                    bool hasSheetMetalEntityRows = sheetMetalSplitByEntity
+                                        && sheetMetalEntities != null
+                                        && sheetMetalEntities.Count > 0;
+                                    if (!hasSheetMetalEntityRows)
+                                    {
+                                        string rowKey = MakeBomPartExportRowKey(partPath, canonicalPartName);
+                                        if (!string.IsNullOrEmpty(rowKey) && !bomPartsForExport.ContainsKey(rowKey))
+                                        {
+                                            bomPartsForExport[rowKey] = new BomPartExportInfo
+                                            {
+                                                PartName = canonicalPartName,
+                                                PartPath = partPath,
+                                                ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? "",
+                                                Category = categoryStr
+                                            };
+                                        }
+                                    }
+
+                                    List<(int row, int col, string text)> pendingUpdates = new List<(int, int, string)>();
+
+                                    if (bomCols.HasDimensionColumn)
+                                    {
+                                        string dimensionForDisplay = dimensionStr;
+                                        if (taskPaneCollectionMode
+                                            && categoryStr == "閽ｉ噾浠?
+                                            && !string.IsNullOrEmpty(unfoldedDimensionStr))
+                                        {
+                                            dimensionForDisplay = unfoldedDimensionStr;
+                                        }
+
+                                        pendingUpdates.Add((i, bomCols.Dimension, dimensionForDisplay));
+                                    }
+
+                                    if (filterSheetMetal
+                                        && bomCols.HasUnfoldedDimensionColumn
+                                        && bomCols.UnfoldedDimension >= 0
+                                        && categoryStr == "閽ｉ噾浠?)
+                                    {
+                                        pendingUpdates.Add((i, bomCols.UnfoldedDimension, unfoldedDimensionStr));
+                                    }
+
+                                    if (filterSheetMetal && bomCols.HasSurfaceAreaColumn && bomCols.SurfaceArea >= 0 && categoryStr == "閽ｉ噾浠?)
+                                    {
+                                        string areaText = hasCutListBlankAreaProp
+                                            ? ((int)Math.Round(cutListBlankAreaSum)).ToString()
+                                            : "";
+                                        pendingUpdates.Add((i, bomCols.SurfaceArea, areaText));
+                                    }
+
+                                    if (filterSheetMetal
+                                        && bomCols.HasMaterialColumn
+                                        && bomCols.Material >= 0
+                                        && categoryStr == "閽ｉ噾浠?)
+                                    {
+                                        string materialText = FormatSimplifiedBomMaterialDisplay(isStainlessSheetMetal, sheetMetalThicknessMm);
+                                        if (!string.IsNullOrEmpty(materialText))
+                                        {
+                                            pendingUpdates.Add((i, bomCols.Material, materialText));
+                                        }
+                                    }
+
+                                    if (filterSheetMetal
+                                        && bomCols.HasTotalWeightColumn
+                                        && bomCols.TotalWeight >= 0
+                                        && categoryStr == "閽ｉ噾浠?)
+                                    {
+                                        double surfaceForWeight = hasCutListBlankAreaProp ? cutListBlankAreaSum : 0;
+                                        string weightText = FormatTotalWeightDisplay(itemcount, sheetMetalThicknessMm, surfaceForWeight, isStainlessSheetMetal);
+                                        if (!string.IsNullOrEmpty(weightText))
+                                        {
+                                            pendingUpdates.Add((i, bomCols.TotalWeight, weightText));
+                                        }
+                                    }
+
+                                    if (filterSheetMetal
+                                        && bomCols.HasTotalSprayAreaColumn
+                                        && bomCols.TotalSprayArea >= 0
+                                        && categoryStr == "閽ｉ噾浠?)
+                                    {
+                                        double surfaceForSpray = hasCutListBlankAreaProp ? cutListBlankAreaSum : 0;
+                                        string sprayText = FormatTotalSprayAreaDisplay(itemcount, surfaceForSpray);
+                                        if (!string.IsNullOrEmpty(sprayText))
+                                        {
+                                            pendingUpdates.Add((i, bomCols.TotalSprayArea, sprayText));
+                                        }
+                                    }
+
+                                    pendingUpdates.Add((i, bomCols.Category, categoryStr));
+                                    pendingUpdates.Add((i, bomCols.Qty, itemcount.ToString()));
+
+                                    if (!taskPaneCollectionMode || writePartCustomPropertiesInTaskPaneMode)
+                                    {
+                                        partDoc.DeleteCustomInfo2("", PartCustomProperties.QuantityPropertyName);
+                                        int accumulatedCount = partCountDict.ContainsKey(partname) ? partCountDict[partname] : itemcount;
+                                        bool result = partDoc.AddCustomInfo2(
+                                            PartCustomProperties.QuantityPropertyName,
+                                            (int)swCustomInfoType_e.swCustomInfoText,
+                                            accumulatedCount.ToString());
+                                        if (result)
+                                        {
+                                            quantityPropWriteCount++;
+                                        }
+
+                                        Console.WriteLine($"娣诲姞鏁伴噺鑷畾涔変俊鎭粨鏋? {result},partcount:{accumulatedCount},partname:{partname}");
+
+                                        if (PartCustomProperties.TrySetBelongingAssembly(partDoc, fullPath, out _))
+                                        {
+                                            assemblyPropWriteCount++;
+                                        }
+                                    }
+
+                                    foreach (var update in pendingUpdates)
+                                    {
+                                        swTableAnnotation.set_Text(update.row, update.col, update.text);
+                                    }
+                                }
+                                else if (partDoc != null && partDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY && isAssemblyMode)
+                                {
+                                    string subAsmPath = partDoc.GetPathName();
+                                    if (string.IsNullOrEmpty(subAsmPath))
+                                    {
+                                        subAsmPath = targetComponent.GetPathName() ?? "";
+                                    }
+
+                                    string rowKeyAsm = MakeBomPartExportRowKey(subAsmPath, partname);
+                                    if (!string.IsNullOrEmpty(rowKeyAsm) && !bomPartsForExport.ContainsKey(rowKeyAsm))
+                                    {
+                                        bomPartsForExport[rowKeyAsm] = new BomPartExportInfo
+                                        {
+                                            PartName = partname,
+                                            PartPath = subAsmPath,
+                                            ReferencedConfiguration = targetComponent.ReferencedConfiguration ?? "",
+                                            Category = "缁勫悎浠?
+                                        };
+                                    }
+                                }
+                                
+                                
+                            }
+                            catch (Exception ex)
+                            {
+                                Debug.WriteLine($"鑾峰彇绠′欢 '{partname}' 灏哄鏃跺嚭閿? {ex.Message}");
+                                if (filterSheetMetal || filterTube || filterMachining)
+                                {
+                                    Console.WriteLine($"涓撻」BOM寮傚父璺宠繃琛? row={i}, part={partname}");
+                                    deletedRowIndices.Add(i);
+                                }
+
+                                continue;
+                            }
+                    
+                    
+                       
+                    
+                            // 绱姞闆朵欢鏁伴噺鍒板瓧鍏革紙澶氶挘閲戝疄浣撴媶琛屾椂鎸夈€岄浂浠跺悕+瀹炰綋鍚嶃€嶅垎鍒疮鍔狅級
+                            foreach (string qtyKey in quantityAccumulationKeys)
+                            {
+                                if (!partCountDict.ContainsKey(qtyKey))
+                                {
+                                    partCountDict[qtyKey] = 0;
+                                }
+
+                                partCountDict[qtyKey] += itemcount;
+                            }
+                    }
+
+                // 鎵归噺鍒犻櫎闈炲尮閰嶈锛堜粠搴曞悜涓婏紝閬垮厤閫愯鍒犻櫎鏃剁殑绱㈠紩鍋忕Щ鍜屽娆?BOM 閲嶅缓锛?                if (deletedRowIndices.Count > 0)
+                {
+                    var swBatch = System.Diagnostics.Stopwatch.StartNew();
+                    deletedRowIndices.Sort((a, b) => b.CompareTo(a)); // 闄嶅簭 鈫?浠庡簳鍚戜笂鍒犻櫎
+                    foreach (int ri in deletedRowIndices)
+                    {
+                        swTableAnnotation.DeleteRow2(ri, false);
+                    }
+                    currentRowCount -= deletedRowIndices.Count;
+                    Console.WriteLine($"=== BOM 鎵归噺鍒犻櫎 {deletedRowIndices.Count} 琛岋紝鑰楁椂: {swBatch.ElapsedMilliseconds}ms ===");
+                    Console.WriteLine($"=== BOM 鏈€缁堣鏁? {currentRowCount}锛堝師濮?{count} 琛岋紝鍒犻櫎 {deletedRowIndices.Count} 琛岋級===");
+                }
+                else
+                {
+                    Console.WriteLine($"=== BOM 鏃犻渶鍒犻櫎浠讳綍琛岋紝鏈€缁堣鏁? {currentRowCount} ===");
+                }
+
+                Console.WriteLine($"=== BOM 绫诲埆瑙ｆ瀽缂撳瓨缁熻: {categoryCache.Count} 涓嫭绔嬮浂浠惰矾寰勮缂撳瓨 ===");
+
+                string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
+                string excelFileName = asmBase + ".xlsx";
+                if (filterPart) excelFileName = asmBase + "_part.xlsx";
+                if (filterSheetMetalDrawing) excelFileName = asmBase + "_宸ョ▼鍥?xlsx";
+                else if (filterSheetMetalBlanking) excelFileName = asmBase + "_涓嬫枡.xlsx";
+                if (filterTube) excelFileName = asmBase + "_鏂圭.xlsx";
+                if (filterMachining) excelFileName = asmBase + "_鏈哄姞.xlsx";
+                if (isAssemblyMode) excelFileName = asmBase + "_asm.xlsx";
+
+                string bomExcelDir = assemblyDirectory;
+                if (filterSheetMetal || filterTube || filterMachining)
+                {
+                    bomExcelDir = Path.Combine(assemblyDirectory, outputRootName);
+                    Directory.CreateDirectory(bomExcelDir);
+                }
+                string excelpath = Path.Combine(bomExcelDir, excelFileName);
+                bool bomExcelWriteOk = true;
+
+                // 鍙湪闇€瑕佸鍑?Excel 鏃朵繚瀛橈細浠?TableAnnotation 璇诲崟鍏冩牸鐢?NPOI 鍐?xlsx锛屼笉璋冪敤 BomTableAnnotation.SaveAsExcel銆?                // embedThumbnailsInExcel 涓?true 鏃讹細鍐?Excel 鏃剁洿鎺ヤ粠搴撳祵鍏ョ缉鐣ュ浘锛堜笉棰勫厛鎵归噺鍐?PNG銆佷笉 SaveBMP锛夈€?                if (exportExcel)
+                {
+                    string? thumbDirForExcel = taskPaneCollectionMode
+                        ? null
+                        : (embedThumbnailsInExcel
+                            ? BomThumbnailPaths.GetOrCreateThumbnailDirectoryForAssembly(fullPath)
+                            : null);
+                    if (!taskPaneCollectionMode && embedThumbnailsInExcel)
+                    {
+                        Console.WriteLine("=== BOM锛氬啓 Excel 鏃朵粠搴撳祵鍏ョ缉鐣ュ浘锛堜笉棰勫厛鍐?PNG銆佷笉 SaveBMP锛?==");
+                    }
+                    Console.WriteLine(embedThumbnailsInExcel
+                        ? "=== BOM锛氬紑濮嬪啓鍏?Excel锛堢涓€鍒楅浂浠跺悕銆佺浜屽垪缂╃暐鍥撅細浼樺厛搴?BLOB锛屽叾娆?data 鐩綍 PNG锛涙棤鍥惧垯鐣欑┖锛?=="
+                        : "=== BOM锛氬紑濮嬪啓鍏?Excel锛堜笉鍚缉鐣ュ浘鎻掑浘锛屼粎琛ㄦ牸锛?==");
+                    Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? expansionsForExcel = sheetMetalSplitByEntity && sheetMetalExcelRowExpansions.Count > 0
+                        ? sheetMetalExcelRowExpansions
+                        : null;
+                    string? assemblyTitleForExcel = (filterSheetMetal || filterTube || filterMachining)
+                        ? GetAssemblyDisplayName(swModel, fullPath)
+                        : null;
+                    bomExcelWriteOk = TryWriteBomExcelFromSolidWorksTable(
+                        swTableAnnotation,
+                        bomCols,
+                        currentRowCount,
+                        excelpath,
+                        thumbDirForExcel,
+                        bomPartsForExport.Values,
+                        expansionsForExcel,
+                        assemblyTitleForExcel,
+                        out string? writeErr,
+                        assemblyFullPath: fullPath);
+                    if (!bomExcelWriteOk)
+                    {
+                        swApp.SendMsgToUser2(
+                            $"BOM 瀵煎嚭 Excel 澶辫触锛歿writeErr ?? "鏈煡鍘熷洜"}",
+                            (int)swMessageBoxIcon_e.swMbWarning,
+                            (int)swMessageBoxBtn_e.swMbOk);
+                    }
+                }
+            
+            swBOMAnnotation=swBOMAnnotation2;
+
+                if (taskPaneCollectionMode)
+                {
+                    _lastTaskPaneCollection = ExtractTaskPaneRowsFromBomTable(swTableAnnotation);
+                    AttachPartPathsToTaskPaneRows(_lastTaskPaneCollection, bomPartsForExport);
+                }
+                else
+                {
+                    _lastTaskPaneCollection = null;
+                }
+
+                // 鍚屾 BOM 闆朵欢娓呭崟锛堝惈鏁伴噺锛夛紝渚?asm2do / 绠′欢 STEP 绛夋祦绋嬪鐢紱浠诲姟绐楁牸閲囬泦妯″紡涔熼渶瑕?                foreach (BomPartExportInfo info in bomPartsForExport.Values)
+                {
+                    if (!string.IsNullOrWhiteSpace(info.PartName)
+                        && partCountDict.TryGetValue(info.PartName, out int qty)
+                        && qty > 0)
+                    {
+                        info.Quantity = qty;
+                    }
+                    else
+                    {
+                        info.Quantity = 1;
+                    }
+                }
+
+                SetLastBomParts(new List<BomPartExportInfo>(bomPartsForExport.Values), fullPath);
+                PartAssemblyMembershipIndexer.TryIndexFromBom(fullPath, bomPartsForExport.Values);
+
+                // 鏂圭 BOM锛氳拷鍔犳暣鏈洪〉闈?                if (filterTube && exportExcel && bomExcelWriteOk && File.Exists(excelpath))
+                {
+                    try
+                    {
+                        Console.WriteLine("=== 鏂圭 BOM锛氬紑濮嬫敹闆嗘暣鏈哄垎缁勬暟鎹?===");
+                        List<TubeWholeMachineRow> tubeRows = CollectTubeWholeMachineRows(
+                            (AssemblyDoc)swModel,
+                            swApp,
+                            fullPath);
+                        Console.WriteLine($"鏂圭鏁存満鏁版嵁鏀堕泦瀹屾垚锛屽叡 {tubeRows.Count} 琛屻€?);
+
+                        if (tubeRows.Count > 0)
+                        {
+                            string displayName = GetAssemblyDisplayName(swModel, fullPath);
+                            List<TubeWholeMachineSection> sections = BuildTubeWholeMachineSections(
+                                tubeRows,
+                                displayName);
+                            Console.WriteLine($"鏂圭鏁存満鍒嗙粍瀹屾垚锛屽叡 {sections.Count} 涓垎缁勩€?);
+
+                            TryAppendTubeWholeMachineSheet(
+                                excelpath,
+                                sections,
+                                displayName,
+                                out string? wholeMachineErr);
+
+                            if (wholeMachineErr != null)
+                                Console.WriteLine($"鏂圭鏁存満 sheet 鍐欏叆澶辫触: {wholeMachineErr}");
+                            else
+                                Console.WriteLine("鏂圭鏁存満 sheet 鍐欏叆鎴愬姛銆?);
+                        }
+                        else
+                        {
+                            Console.WriteLine("鏂圭鏁存満锛氭湭鏀堕泦鍒版柟绠￠浂浠舵暟鎹紝璺宠繃鏁存満椤甸潰銆?);
+                        }
+                    }
+                    catch (Exception tubeWmEx)
+                    {
+                        Console.WriteLine($"鏂圭鏁存満椤甸潰鍐欏叆寮傚父: {tubeWmEx}");
+                    }
+                }
+
+                // 鍙湪闇€瑕佹椂鍚姩 Excel 鏂囦欢
+                if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
+                {
+                    BomExportHistoryPublisher.RecordExport(fullPath, exportType, excelpath);
+                    string displayName = GetAssemblyDisplayName(swModel, fullPath);
+                    TryRecordBomWorkflowStandardExport(
+                        fullPath,
+                        exportType,
+                        excelpath,
+                        displayName,
+                        bomPartsForExport.Values);
+                    ProcessStartInfo startInfo = new ProcessStartInfo(excelpath)
+                    {
+                        UseShellExecute = true
+                    };
+                    Process.Start(startInfo);
+                }
+
+                if (exportExcel && !bomExcelWriteOk)
+                {
+                    return -1;
+                }
+
+                if (filterSheetMetal && suspectedUnconvertedSheetMetalParts.Count > 0)
+                {
+                    string preview = string.Join("锛?, suspectedUnconvertedSheetMetalParts.GetRange(0, Math.Min(8, suspectedUnconvertedSheetMetalParts.Count)));
+                    string tip = $"妫€娴嬪埌{suspectedUnconvertedSheetMetalParts.Count}涓潪閽ｉ噾浠舵渶灏忓昂瀵稿皬浜?0mm锛屽彲鑳芥湁鏈浆鍖栫殑閽ｉ噾浠躲€俓n绀轰緥锛歿preview}";
+                    swApp.SendMsgToUser2(tip, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                }
+                
+                Console.WriteLine($"\n=== BOM瀵煎嚭瀹屾垚 ===");
+                Console.WriteLine($"灞炴€у啓鍏ョ粺璁? 鏉愭枡 {materialPropWriteCount} 椤? 鏁伴噺 {quantityPropWriteCount} 椤? 鎵€灞炶閰嶄綋 {assemblyPropWriteCount} 椤?);
+                Console.WriteLine($"鎬昏€楁椂: {stopwatch.ElapsedMilliseconds}ms ({stopwatch.Elapsed.TotalSeconds:F2}绉?");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"鍙戠敓閿欒锛歿ex.Message}");
+                Console.WriteLine(ex.StackTrace);
+                try
+                {
+                    swApp?.SendMsgToUser2(
+                        $"BOM 瀵煎嚭寮傚父锛歿ex.Message}",
+                        (int)swMessageBoxIcon_e.swMbWarning,
+                        (int)swMessageBoxBtn_e.swMbOk);
+                }
+                catch
+                {
+                    // 蹇界暐浜屾 COM 寮傚父
+                }
+
+                return -1;
+            }
+            finally
+            {
+                swApp.CommandInProgress = false;
+            }
+        }
+
+        private static bool _npoiRuntimeDependenciesEnsured;
+
+        /// <summary>
+        /// SolidWorks 瀹夸富甯稿拷鐣?dll.config锛涘湪棣栨 NPOI/Span 鍐?Excel 鍓嶄粠鎻掍欢鐩綍棰勫姞杞?System.Memory 绛夛紝閬垮厤 MemoryExtensions 绫诲瀷鍒濆鍊艰瀹氶」寮傚父銆?        /// </summary>
+        public static void EnsureNpoiRuntimeDependenciesForSolidWorksHost()
+        {
+            if (_npoiRuntimeDependenciesEnsured)
+            {
+                return;
+            }
+
+            try
+            {
+                string? pluginDir = TryResolvePluginOutputDirectory();
+                if (string.IsNullOrEmpty(pluginDir))
+                {
+                    return;
+                }
+
+                string[] preloadNames =
+                {
+                    "System.Runtime.CompilerServices.Unsafe",
+                    "System.Buffers",
+                    "System.Numerics.Vectors",
+                    "System.Memory",
+                };
+                foreach (string name in preloadNames)
+                {
+                    string path = Path.Combine(pluginDir, name + ".dll");
+                    if (File.Exists(path))
+                    {
+                        Assembly.LoadFrom(path);
+                    }
+                }
+
+                string memPath = Path.Combine(pluginDir, "System.Memory.dll");
+                if (File.Exists(memPath))
+                {
+                    Assembly memAsm = Assembly.LoadFrom(memPath);
+                    Type? extType = memAsm.GetType("System.MemoryExtensions");
+                    if (extType != null)
+                    {
+                        RuntimeHelpers.RunClassConstructor(extType.TypeHandle);
+                    }
+                }
+
+                _npoiRuntimeDependenciesEnsured = true;
+            }
+            catch (Exception ex)
+            {
+                _npoiRuntimeDependenciesEnsured = false;
+                Console.WriteLine(
+                    $"棰勫姞杞?NPOI 渚濊禆澶辫触锛堝啓 Excel 鍙兘鎶?System.MemoryExtensions 寮傚父锛岃纭鎻掍欢鐩綍鍚?System.Memory.dll锛夛細{ex.Message}");
+            }
+        }
+
+        /// <summary>涓?BOM Excel 鍗曞厓鏍兼牱寮忓姞涓婂洓杈圭粏妗嗙嚎锛堢瓑鍚?Excel銆屾墍鏈夋绾裤€嶏級銆?/summary>
+        public static void ApplyBomExcelAllBorders(ICellStyle style)
+        {
+            style.BorderTop = NPOI.SS.UserModel.BorderStyle.Thin;
+            style.BorderBottom = NPOI.SS.UserModel.BorderStyle.Thin;
+            style.BorderLeft = NPOI.SS.UserModel.BorderStyle.Thin;
+            style.BorderRight = NPOI.SS.UserModel.BorderStyle.Thin;
+        }
+
+        private static ICellStyle CreateBomExcelCenteredStyle(IWorkbook wb)
+        {
+            ICellStyle style = wb.CreateCellStyle();
+            style.Alignment = NPOI.SS.UserModel.HorizontalAlignment.Center;
+            style.VerticalAlignment = VerticalAlignment.Center;
+            ApplyBomExcelAllBorders(style);
+            return style;
+        }
+
+        private static ICellStyle CreateBomExcelBoldCenteredStyle(IWorkbook wb, ICellStyle baseStyle)
+        {
+            ICellStyle style = wb.CreateCellStyle();
+            style.CloneStyleFrom(baseStyle);
+            IFont font = wb.CreateFont();
+            font.IsBold = true;
+            style.SetFont(font);
+            return style;
+        }
+
+        private static ICellStyle CreateBomExcelHyperlinkStyle(IWorkbook wb, ICellStyle baseStyle)
+        {
+            ICellStyle style = wb.CreateCellStyle();
+            style.CloneStyleFrom(baseStyle);
+            IFont font = wb.CreateFont();
+            font.Underline = FontUnderlineType.Single;
+            font.Color = IndexedColors.Blue.Index;
+            style.SetFont(font);
+            return style;
+        }
+
+        private static string SanitizeExcelSheetName(string? title)
+        {
+            string s = (title ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(s))
+            {
+                s = "Sheet";
+            }
+
+            foreach (char c in new[] { '\\', '/', '*', '?', ':', '[', ']' })
+            {
+                s = s.Replace(c, '_');
+            }
+
+            if (s.Length > 31)
+            {
+                s = s.Substring(0, 31);
+            }
+
+            return s;
+        }
+
+        private static string MakeUniqueExcelSheetName(string baseName, HashSet<string> usedNames)
+        {
+            string name = SanitizeExcelSheetName(baseName);
+            if (usedNames.Add(name))
+            {
+                return name;
+            }
+
+            for (int i = 2; i < 100; i++)
+            {
+                string suffix = $"_{i}";
+                string truncated = name.Length + suffix.Length > 31
+                    ? name.Substring(0, 31 - suffix.Length) + suffix
+                    : name + suffix;
+                if (usedNames.Add(truncated))
+                {
+                    return truncated;
+                }
+            }
+
+            string fallback = $"S{usedNames.Count + 1}";
+            usedNames.Add(fallback);
+            return fallback;
+        }
+
+        private static string FormatPaintUnitPartBomSectionTitle(PaintUnitPartBomSection section)
+        {
+            if (section.AssemblySetCount > 0)
+            {
+                return $"{section.SectionTitle}  {section.AssemblySetCount}濂?;
+            }
+
+            return section.SectionTitle;
+        }
+
+        private static void ApplyPaintUnitPartBomSheetColumnWidths(INpoiSheet sheet)
+        {
+            sheet.SetColumnWidth(BomExcelPartNameColumnIndex, 42 * 256);
+            sheet.SetColumnWidth(BomExcelThumbnailColumnIndex, 16 * 256);
+            sheet.SetColumnWidth(2, 10 * 256);
+            sheet.SetColumnWidth(3, 18 * 256);
+            sheet.SetColumnWidth(4, 18 * 256);
+            sheet.SetColumnWidth(5, 12 * 256);
+            sheet.SetColumnWidth(6, 10 * 256);
+            sheet.SetColumnWidth(7, 16 * 256);
+        }
+
+        private static string BuildExcelInternalSheetHyperlinkAddress(string sheetName) =>
+            $"'{sheetName.Replace("'", "''")}'!A1";
+
+        /// <summary>鏁存満鐩綍椤碉細鏁存満鍚嶇О鍙偣鍑昏烦杞埌瀵瑰簲宸ヤ綔琛ㄣ€?/summary>
+        private static void WriteWholeMachinePartBomIndexSheet(
+            XSSFWorkbook wb,
+            INpoiSheet indexSheet,
+            string assemblyDisplayName,
+            IReadOnlyList<(PaintUnitPartBomSection Section, string SheetName)> sectionSheets,
+            ICellStyle titleMerged,
+            ICellStyle centered,
+            ICellStyle hyperlinkStyle)
+        {
+            indexSheet.SetColumnWidth(0, 8 * 256);
+            indexSheet.SetColumnWidth(1, 48 * 256);
+            indexSheet.SetColumnWidth(2, 10 * 256);
+
+            int row0 = 0;
+            IRow titleRow = indexSheet.CreateRow(row0);
+            ICell titleCell = titleRow.CreateCell(0);
+            titleCell.SetCellValue(assemblyDisplayName);
+            titleCell.CellStyle = titleMerged;
+            for (int c = 1; c <= 2; c++)
+            {
+                titleRow.CreateCell(c).CellStyle = titleMerged;
+            }
+
+            indexSheet.AddMergedRegion(new CellRangeAddress(row0, row0, 0, 2));
+
+            row0++;
+            IRow headerRow = indexSheet.CreateRow(row0);
+            string[] indexHeaders = { "搴忓彿", "鏁存満鍚嶇О", "濂楁暟" };
+            for (int c = 0; c < indexHeaders.Length; c++)
+            {
+                ICell hc = headerRow.CreateCell(c);
+                hc.SetCellValue(indexHeaders[c]);
+                hc.CellStyle = titleMerged;
+            }
+
+            ICreationHelper creationHelper = wb.GetCreationHelper();
+            for (int i = 0; i < sectionSheets.Count; i++)
+            {
+                (PaintUnitPartBomSection section, string sheetName) = sectionSheets[i];
+                row0++;
+                IRow dataRow = indexSheet.CreateRow(row0);
+
+                ICell seqCell = dataRow.CreateCell(0);
+                seqCell.SetCellValue(i + 1);
+                seqCell.CellStyle = centered;
+
+                ICell nameCell = dataRow.CreateCell(1);
+                string displayName = string.IsNullOrEmpty(section.SectionTitle) ? "鍏跺畠" : section.SectionTitle;
+                nameCell.SetCellValue(displayName);
+                IHyperlink link = creationHelper.CreateHyperlink(HyperlinkType.Document);
+                link.Address = BuildExcelInternalSheetHyperlinkAddress(sheetName);
+                nameCell.Hyperlink = link;
+                nameCell.CellStyle = hyperlinkStyle;
+
+                ICell setCell = dataRow.CreateCell(2);
+                setCell.SetCellValue(section.AssemblySetCount > 0 ? section.AssemblySetCount.ToString() : "");
+                setCell.CellStyle = centered;
+            }
+        }
+
+        private static int WritePaintUnitPartBomSectionToSheet(
+            XSSFWorkbook wb,
+            INpoiSheet sheet,
+            PaintUnitPartBomSection section,
+            int startRow0,
+            bool writeSectionTitle,
+            ICellStyle titleMerged,
+            ICellStyle centered,
+            string[] headers,
+            int lastCol,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            string? assemblyFullPath,
+            bool writeBackToIndexLink = false,
+            string indexSheetName = "鐩綍",
+            ICellStyle? hyperlinkStyle = null,
+            HashSet<string>? usedSheetNames = null,
+            Dictionary<string, string>? partWholeMachineSheetNameByPath = null)
+        {
+            int excelRow0 = startRow0;
+            IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
+
+            if (writeBackToIndexLink && hyperlinkStyle != null)
+            {
+                excelRow0++;
+                IRow backRow = sheet.CreateRow(excelRow0);
+                ICell backCell = backRow.CreateCell(0);
+                backCell.SetCellValue("杩斿洖鐩綍");
+                IHyperlink backLink = wb.GetCreationHelper().CreateHyperlink(HyperlinkType.Document);
+                backLink.Address = BuildExcelInternalSheetHyperlinkAddress(indexSheetName);
+                backCell.Hyperlink = backLink;
+                backCell.CellStyle = hyperlinkStyle;
+                EnsureBomExcelRowCellStyles(backRow, 0, lastCol, centered);
+                backCell.CellStyle = hyperlinkStyle;
+            }
+
+            if (writeSectionTitle)
+            {
+                excelRow0++;
+                IRow sectionTitleRow = sheet.CreateRow(excelRow0);
+                ICell sectionTitleCell = sectionTitleRow.CreateCell(0);
+                sectionTitleCell.SetCellValue(FormatPaintUnitPartBomSectionTitle(section));
+                sectionTitleCell.CellStyle = titleMerged;
+                for (int c = 1; c <= lastCol; c++)
+                {
+                    sectionTitleRow.CreateCell(c).CellStyle = titleMerged;
+                }
+
+                sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 0, lastCol));
+            }
+
+            excelRow0++;
+            IRow columnHeaderRow = sheet.CreateRow(excelRow0);
+            for (int c = 0; c < headers.Length; c++)
+            {
+                ICell hc = columnHeaderRow.CreateCell(c);
+                hc.SetCellValue(headers[c]);
+                hc.CellStyle = titleMerged;
+            }
+
+            foreach (PaintUnitPartBomRow row in section.Rows)
+            {
+                excelRow0++;
+                IRow dataRow = sheet.CreateRow(excelRow0);
+
+                ICell nameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
+                nameCell.SetCellValue(row.PartName);
+                nameCell.CellStyle = centered;
+
+                if (row.HasExpandableChildren
+                    && hyperlinkStyle != null
+                    && wb != null
+                    && usedSheetNames != null)
+                {
+                    string childSheetName = MakeUniqueExcelSheetName("瀛愪欢_" + row.PartName, usedSheetNames);
+                    INpoiSheet childSheet = wb.CreateSheet(childSheetName);
+                    ApplyPaintUnitPartBomSheetColumnWidths(childSheet);
+                    WritePaintUnitPartBomChildContentsSheet(
+                        wb,
+                        childSheet,
+                        row.PartName,
+                        row.Children,
+                        titleMerged,
+                        centered,
+                        headers,
+                        lastCol,
+                        parentSheetName: sheet.SheetName,
+                        hyperlinkStyle,
+                        thumbnailDirectory,
+                        thumbnailExportFallback,
+                        assemblyFullPath);
+
+                    IHyperlink link = wb.GetCreationHelper().CreateHyperlink(HyperlinkType.Document);
+                    link.Address = BuildExcelInternalSheetHyperlinkAddress(childSheetName);
+                    nameCell.Hyperlink = link;
+                    nameCell.CellStyle = hyperlinkStyle;
+                }
+                else if (!string.IsNullOrEmpty(row.PartWholeMachineBomPath)
+                    && hyperlinkStyle != null
+                    && wb != null
+                    && partWholeMachineSheetNameByPath != null
+                    && partWholeMachineSheetNameByPath.TryGetValue(row.PartWholeMachineBomPath, out string? wholeMachineSheetName)
+                    && !string.IsNullOrEmpty(wholeMachineSheetName))
+                {
+                    IHyperlink link = wb.GetCreationHelper().CreateHyperlink(HyperlinkType.Document);
+                    link.Address = BuildExcelInternalSheetHyperlinkAddress(wholeMachineSheetName);
+                    nameCell.Hyperlink = link;
+                    nameCell.CellStyle = hyperlinkStyle;
+                }
+
+                // 闆朵欢鏁存満琛岋細缂╃暐鍥句粠 PartDrawingDimensionDatabase 鍙栵紙涓庡瓙浠跺叡鐢ㄦ煡琛ㄩ€昏緫锛涗笉鍐欏簱銆佷笉 SaveBMP锛夈€?                if (!string.IsNullOrEmpty(row.PartWholeMachineBomPath)
+                    && wb != null
+                    && drawingPatriarch != null)
+                {
+                    byte[]? dbPng = TryGetThumbnailPngBytesFromDatabaseForBomDisplayName(
+                        row.PartName,
+                        thumbnailExportFallback);
+                    if (dbPng != null && dbPng.Length > 0)
+                    {
+                        TryEmbedBomThumbnailInExcelCell(
+                            wb,
+                            drawingPatriarch,
+                            dataRow,
+                            BomExcelThumbnailColumnIndex,
+                            excelRow0,
+                            dbPng,
+                            $"闆朵欢鏁存満銆寋row.PartName}銆?);
+                    }
+                }
+
+                ICell qtyCell = dataRow.CreateCell(2);
+                qtyCell.SetCellValue(row.Quantity > 0 ? row.Quantity.ToString() : "");
+                qtyCell.CellStyle = centered;
+
+                ICell dimCell = dataRow.CreateCell(3);
+                dimCell.SetCellValue(row.Dimension);
+                dimCell.CellStyle = centered;
+
+                ICell specDimCell = dataRow.CreateCell(4);
+                specDimCell.SetCellValue(row.SpecDimension);
+                specDimCell.CellStyle = centered;
+
+                ICell paintCell = dataRow.CreateCell(5);
+                paintCell.SetCellValue(row.PaintStatus);
+                paintCell.CellStyle = centered;
+
+                ICell catCell = dataRow.CreateCell(6);
+                catCell.SetCellValue(row.CategoryGroup);
+                catCell.CellStyle = centered;
+
+                ICell colorCell = dataRow.CreateCell(7);
+                colorCell.SetCellValue(row.PaintColor);
+                colorCell.CellStyle = centered;
+
+                TryEmbedTopLevelRowThumbnailFromSavedPng(
+                    wb,
+                    drawingPatriarch,
+                    dataRow,
+                    excelRow0,
+                    row.PartName,
+                    thumbnailDirectory,
+                    thumbnailExportFallback,
+                    assemblyFullPath: assemblyFullPath);
+
+                EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
+            }
+
+            return excelRow0;
+        }
+
+        /// <summary>缁勫悎浠?/ 鐒婃帴瀛愯閰嶄綋鍐呴儴瀛愰」宸ヤ綔琛紙浠庝富琛ㄩ浂浠跺彿閾炬帴杩涘叆锛夈€?/summary>
+        private static void WritePaintUnitPartBomChildContentsSheet(
+            XSSFWorkbook wb,
+            INpoiSheet sheet,
+            string parentPartName,
+            IReadOnlyList<PaintUnitPartBomRow> children,
+            ICellStyle titleMerged,
+            ICellStyle centered,
+            string[] headers,
+            int lastCol,
+            string parentSheetName,
+            ICellStyle hyperlinkStyle,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            string? assemblyFullPath)
+        {
+            int excelRow0 = 0;
+            IRow titleRow = sheet.CreateRow(excelRow0);
+            ICell titleCell = titleRow.CreateCell(0);
+            titleCell.SetCellValue($"銆寋parentPartName}銆嶅唴閮ㄥ瓙浠讹紙{children.Count} 椤癸級");
+            titleCell.CellStyle = titleMerged;
+            for (int c = 1; c <= lastCol; c++)
+            {
+                titleRow.CreateCell(c).CellStyle = titleMerged;
+            }
+
+            sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 0, lastCol));
+
+            excelRow0++;
+            IRow backRow = sheet.CreateRow(excelRow0);
+            ICell backCell = backRow.CreateCell(0);
+            backCell.SetCellValue("杩斿洖涓婄骇");
+            IHyperlink backLink = wb.GetCreationHelper().CreateHyperlink(HyperlinkType.Document);
+            backLink.Address = BuildExcelInternalSheetHyperlinkAddress(parentSheetName);
+            backCell.Hyperlink = backLink;
+            backCell.CellStyle = hyperlinkStyle;
+
+            excelRow0++;
+            IRow headerRow = sheet.CreateRow(excelRow0);
+            for (int c = 0; c < headers.Length; c++)
+            {
+                ICell hc = headerRow.CreateCell(c);
+                hc.SetCellValue(headers[c]);
+                hc.CellStyle = titleMerged;
+            }
+
+            IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
+
+            foreach (PaintUnitPartBomRow child in children)
+            {
+                excelRow0++;
+                IRow dataRow = sheet.CreateRow(excelRow0);
+                dataRow.CreateCell(BomExcelPartNameColumnIndex).SetCellValue(child.PartName);
+                dataRow.CreateCell(2).SetCellValue(child.Quantity > 0 ? child.Quantity.ToString() : "");
+                dataRow.CreateCell(3).SetCellValue(child.Dimension);
+                dataRow.CreateCell(4).SetCellValue(child.SpecDimension);
+                dataRow.CreateCell(5).SetCellValue(child.PaintStatus);
+                dataRow.CreateCell(6).SetCellValue(child.CategoryGroup);
+                dataRow.CreateCell(7).SetCellValue(child.PaintColor);
+
+                TryEmbedTopLevelRowThumbnailFromSavedPng(
+                    wb,
+                    drawingPatriarch,
+                    dataRow,
+                    excelRow0,
+                    child.PartName,
+                    thumbnailDirectory,
+                    thumbnailExportFallback,
+                    assemblyFullPath: assemblyFullPath);
+
+                EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
+            }
+        }
+
+        /// <summary>纭繚琛屽唴鎸囧畾鍒楄寖鍥寸殑姣忎釜鍗曞厓鏍奸兘鏈夋牱寮忥紙鍚缉鐣ュ浘鍒楃瓑鏈崟鐙祴鍊肩殑鏍硷級锛涘凡鏈夎秴閾炬帴鐨勫崟鍏冩牸淇濈暀鍏舵牱寮忎笉琚鐩栥€?/summary>
+        private static void EnsureBomExcelRowCellStyles(IRow row, int firstCol0, int lastCol0, ICellStyle style)
+        {
+            for (int c = firstCol0; c <= lastCol0; c++)
+            {
+                ICell cell = row.GetCell(c);
+                if (cell == null)
+                {
+                    cell = row.CreateCell(c);
+                }
+
+                // 淇濈暀宸茶缃殑瓒呴摼鎺ユ牱寮忥紝閬垮厤瑕嗙洊缁勫悎浠剁瓑鍙烦杞鐨勮摑鑹蹭笅鍒掔嚎澶栬
+                if (cell.Hyperlink != null)
+                {
+                    continue;
+                }
+
+                cell.CellStyle = style;
+            }
+        }
+
+        /// <summary>缁熻灞傜骇 BOM 娈靛唴瀛愯閰嶄綋缁勬暟锛屼笉鐢?LINQ Sum锛岄伩鍏?SW 瀹夸富 System.MemoryExtensions 寮傚父銆?/summary>
+        private static int CountHierarchicalBomGroups(IReadOnlyList<HierarchicalBomExcelSection> sections)
+        {
+            if (sections == null)
+            {
+                return 0;
+            }
+
+            int total = 0;
+            foreach (HierarchicalBomExcelSection section in sections)
+            {
+                if (section.Groups != null)
+                {
+                    total += section.Groups.Count;
+                }
+            }
+
+            return total;
+        }
+
+
+        /// <summary>瀛楀吀鎸夐敭鍚嶆帓搴忥紙蹇界暐澶у皬鍐欙級锛屼笉鐢?LINQ OrderBy锛岄伩鍏?SW 瀹夸富 System.MemoryExtensions 寮傚父銆?/summary>
+        private static List<KeyValuePair<string, TValue>> SortDictionaryKeysIgnoreCase<TValue>(Dictionary<string, TValue> dict)
+        {
+            var list = new List<KeyValuePair<string, TValue>>(dict);
+            list.Sort((a, b) => string.Compare(a.Key, b.Key, StringComparison.OrdinalIgnoreCase));
+            return list;
+        }
+
+        /// <summary>灞傜骇 BOM 缂╃暐鍥撅細鍠锋紗浠剁瓑瀛愰」 .sldprt / .sldasm锛屾寜璺緞鍘婚噸銆?/summary>
+        private static List<BomPartExportInfo> CollectDistinctHierarchicalThumbnailExports(
+            IEnumerable<BomPartExportInfo> bomParts,
+            string? excludeMainAssemblyPath)
+        {
+            var result = new List<BomPartExportInfo>();
+            var seenPaths = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            string? mainAsmFull = null;
+            if (!string.IsNullOrWhiteSpace(excludeMainAssemblyPath) && File.Exists(excludeMainAssemblyPath))
+            {
+                try
+                {
+                    mainAsmFull = Path.GetFullPath(excludeMainAssemblyPath);
+                }
+                catch
+                {
+                    mainAsmFull = excludeMainAssemblyPath;
+                }
+            }
+
+            foreach (BomPartExportInfo p in bomParts)
+            {
+                string path = p.PartPath?.Trim() ?? "";
+                if (path.Length == 0)
+                {
+                    continue;
+                }
+
+                string ext = Path.GetExtension(path);
+                if (!string.Equals(ext, ".sldasm", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(ext, ".sldprt", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(mainAsmFull))
+                {
+                    try
+                    {
+                        if (string.Equals(Path.GetFullPath(path), mainAsmFull, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                    }
+                    catch
+                    {
+                        // 蹇界暐
+                    }
+                }
+
+                if (seenPaths.ContainsKey(path))
+                {
+                    continue;
+                }
+
+                seenPaths[path] = true;
+                result.Add(p);
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// 灏?BOM 姣忎竴琛屽鍑轰负涓€寮?PNG锛氭枃浠跺悕閲囩敤 BOM 闆朵欢鍚嶏紙闀滃儚绛変笌鍚屽悕闆朵欢鍖哄垎锛夈€?        /// 浠呬粠 <see cref="PartDrawingDimensionDatabase"/> 鍐欏嚭宸叉湁缂╃暐鍥撅紝涓嶈皟鐢?SaveBMP锛堥噸鏂扮敓鎴愮敱 new_drw 鍑哄浘鏃跺啓鍏ュ簱锛夈€?        /// </summary>
+        /// <param name="skipExistingThumbnailFiles">涓?<c>true</c> 鏃惰嫢鐩爣 PNG 宸插瓨鍦ㄥ垯涓嶅啀瀵煎嚭锛堢缉鐭?BOM 瀵煎嚭鑰楁椂锛夈€?/param>
+        /// <param name="hierarchicalAssemblyMode">瑁呴厤浣撳眰绾ц〃锛氬瓙椤?.sldprt / .sldasm 缂╃暐鍥撅紝鎸夎矾寰勫幓閲嶃€?/param>
+        /// <param name="sharedExistingThumbnailDirectories">鍚堝苟瀵煎嚭绛夊満鏅細鍏跺畠瑁呴厤浣撴 data 缂╃暐鍥剧洰褰曚腑宸叉湁鍚屽悕 PNG 鏃朵篃瑙嗕负宸插瓨鍦ㄣ€?/param>
+        private static void ExportBomModelThumbnails(
+            SldWorks swApp,
+            string assemblyFullPath,
+            IEnumerable<BomPartExportInfo> bomParts,
+            bool skipExistingThumbnailFiles = true,
+            bool hierarchicalAssemblyMode = false,
+            IReadOnlyList<string>? sharedExistingThumbnailDirectories = null)
+        {
+            if (swApp == null || string.IsNullOrWhiteSpace(assemblyFullPath))
+            {
+                return;
+            }
+
+            string thumbDir;
+            try
+            {
+                thumbDir = BomThumbnailPaths.GetOrCreateThumbnailDirectoryForAssembly(assemblyFullPath);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"鍒涘缓缂╃暐鍥剧洰褰曞け璐ワ細{ex.Message}");
+                return;
+            }
+
+            int ok = 0;
+            int reusedExisting = 0;
+            int fail = 0;
+            int index = 0;
+
+            string? mainAsmPathFull = null;
+            if (hierarchicalAssemblyMode && File.Exists(assemblyFullPath))
+            {
+                try
+                {
+                    mainAsmPathFull = Path.GetFullPath(assemblyFullPath);
+                }
+                catch
+                {
+                    mainAsmPathFull = assemblyFullPath;
+                }
+            }
+
+            List<BomPartExportInfo> items;
+            if (hierarchicalAssemblyMode)
+            {
+                items = CollectDistinctHierarchicalThumbnailExports(bomParts, assemblyFullPath);
+            }
+            else
+            {
+                items = bomParts is List<BomPartExportInfo> list
+                    ? list
+                    : new List<BomPartExportInfo>(bomParts);
+            }
+
+            foreach (BomPartExportInfo info in items)
+            {
+                index++;
+                string modelPath = info.PartPath?.Trim() ?? "";
+                if (string.IsNullOrWhiteSpace(modelPath) || !File.Exists(modelPath))
+                {
+                    fail++;
+                    PumpStaMessagesIfHosted();
+                    continue;
+                }
+
+                string ext = Path.GetExtension(modelPath);
+                if (hierarchicalAssemblyMode)
+                {
+                    if (!string.Equals(ext, ".sldprt", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(ext, ".sldasm", StringComparison.OrdinalIgnoreCase))
+                    {
+                        PumpStaMessagesIfHosted();
+                        continue;
+                    }
+
+                    if (string.Equals(ext, ".sldasm", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try
+                        {
+                            if (!string.IsNullOrEmpty(mainAsmPathFull)
+                                && string.Equals(Path.GetFullPath(modelPath), mainAsmPathFull, StringComparison.OrdinalIgnoreCase))
+                            {
+                                fail++;
+                                PumpStaMessagesIfHosted();
+                                continue;
+                            }
+                        }
+                        catch
+                        {
+                            // 蹇界暐璺緞瑙勮寖鍖栧け璐?                        }
+                    }
+                }
+                else if (!string.Equals(ext, ".sldprt", StringComparison.OrdinalIgnoreCase)
+                         && !string.Equals(ext, ".sldasm", StringComparison.OrdinalIgnoreCase))
+                {
+                    PumpStaMessagesIfHosted();
+                    continue;
+                }
+
+                string pngBase = SanitizeThumbnailBaseFileName(info.PartName, modelPath);
+                string pngPath = Path.Combine(thumbDir, pngBase + ".png");
+                if (skipExistingThumbnailFiles)
+                {
+                    if (File.Exists(pngPath))
+                    {
+                        reusedExisting++;
+                        PumpStaMessagesIfHosted();
+                        continue;
+                    }
+
+                    if (sharedExistingThumbnailDirectories != null
+                        && sharedExistingThumbnailDirectories.Count > 0
+                        && !string.IsNullOrEmpty(
+                            TryResolveThumbnailImageAcrossDirectories(
+                                sharedExistingThumbnailDirectories,
+                                info.PartName,
+                                new[] { info })))
+                    {
+                        reusedExisting++;
+                        PumpStaMessagesIfHosted();
+                        continue;
+                    }
+                }
+
+                bool got = TryWriteThumbnailPngFromDatabase(info.PartName, modelPath, pngPath);
+
+                if (got)
+                {
+                    ok++;
+                }
+                else
+                {
+                    fail++;
+                }
+
+                if (hierarchicalAssemblyMode && (index & 15) == 0)
+                {
+                    Console.WriteLine($"灞傜骇 BOM 缂╃暐鍥捐繘搴︼細{index} 椤癸紙搴撳啓鍑?{ok}锛岃烦杩?鏃犲簱鍥?{fail}锛夆€?);
+                }
+
+                PumpStaMessagesIfHosted();
+            }
+
+            if (hierarchicalAssemblyMode)
+            {
+                Console.WriteLine(
+                    $"灞傜骇 BOM 缂╃暐鍥撅紙搴撯啋PNG锛涘凡鏈?PNG 璺宠繃锛夛細搴撳啓鍑?{ok}锛屾部鐢ㄥ凡鏈?{reusedExisting}锛屾棤搴撳浘/璺宠繃 {fail}锛岀洰褰曪細{thumbDir}");
+            }
+            else if (skipExistingThumbnailFiles && reusedExisting > 0)
+            {
+                Console.WriteLine(
+                    $"BOM 缂╃暐鍥撅紙搴撯啋PNG锛涘凡鏈夎烦杩囷級锛氬簱鍐欏嚭 {ok}锛屾部鐢ㄥ凡鏈?{reusedExisting}锛屾棤搴撳浘/璺宠繃 {fail}锛岀洰褰曪細{thumbDir}");
+            }
+            else
+            {
+                Console.WriteLine(
+                    $"BOM 缂╃暐鍥撅紙搴撯啋PNG锛夛細搴撳啓鍑?{ok}锛屾棤搴撳浘/璺宠繃 {fail}锛岀洰褰曪細{thumbDir}");
+            }
+        }
+
+        /// <summary>
+        /// 鎸?<see cref="GetLastBomParts"/> 缂撳瓨鍚?<see cref="BomThumbnailPaths"/> data 鐩綍浠庡簱鍐欏嚭 PNG銆備笌 <see cref="run"/> 鍦ㄥ啓 Excel 鍓嶈ˉ鍏呯己澶辩缉鐣ュ浘鐨勯€昏緫鍚屾簮锛涙湰鍛戒护鐢ㄤ簬浠呰ˉ鍥俱€佷笉鏁磋〃閲嶅 Excel銆?        /// </summary>
+        /// <param name="overwriteExisting">涓?<c>false</c> 鏃跺凡瀛樺湪鐨勫悓鍚?PNG 璺宠繃锛涗负 <c>true</c> 鏃跺叏閮ㄤ粠搴撹鐩栧啓鍑猴紙浠嶄笉 SaveBMP锛夈€?/param>
+        /// <returns>鏄惁宸插紑濮嬪鍑猴紙瑁呴厤浣撱€佺紦瀛樸€佹竻鍗曟湁鏁堬級銆?/returns>
+        public static bool TryExportBomThumbnailsFromCachedBom(SldWorks swApp, ModelDoc2 assemblyModel, bool overwriteExisting, out string? failureReason)
+        {
+            failureReason = null;
+            if (swApp == null || assemblyModel == null)
+            {
+                failureReason = "SolidWorks 鎴栨枃妗ｆ棤鏁堛€?;
+                return false;
+            }
+
+            if (assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                failureReason = "褰撳墠鏂囨。涓嶆槸瑁呴厤浣撱€?;
+                return false;
+            }
+
+            string fullPath = assemblyModel.GetPathName();
+            if (string.IsNullOrWhiteSpace(fullPath))
+            {
+                failureReason = "瑁呴厤浣撳皻鏈繚瀛橈紝鏃犳硶纭畾缂╃暐鍥捐緭鍑虹洰褰曘€?;
+                return false;
+            }
+
+            if (!HasBomPartListForAssembly(assemblyModel))
+            {
+                failureReason = "鏃犱笌鏈閰嶄綋涓€鑷寸殑 BOM 闆朵欢缂撳瓨锛岃鍏堟墽琛屼竴娆°€屽鍑築OM銆嶇被鍛戒护鐢熸垚娓呭崟銆?;
+                return false;
+            }
+
+            List<BomPartExportInfo> parts = GetLastBomParts();
+            if (parts == null || parts.Count == 0)
+            {
+                failureReason = "BOM 闆朵欢娓呭崟涓虹┖銆?;
+                return false;
+            }
+
+            Console.WriteLine(overwriteExisting
+                ? "=== BOM 缂╃暐鍥撅細浠庡簱寮哄埗瑕嗙洊鍐欏嚭鍏ㄩ儴 PNG锛堜笉 SaveBMP锛?=="
+                : "=== BOM 缂╃暐鍥撅細浠庡簱瀵煎嚭缂哄け PNG锛堝凡瀛樺湪鏂囦欢璺宠繃锛?==");
+            ExportBomModelThumbnails(swApp, fullPath, parts, skipExistingThumbnailFiles: !overwriteExisting);
+            Console.WriteLine("=== BOM 缂╃暐鍥撅細瀵煎嚭缁撴潫 ===");
+            return true;
+        }
+
+        /// <summary>涓?csproj 澶嶅埗鍒拌緭鍑虹洰褰曠殑鏂囦欢鍚嶄竴鑷达紙<c>bom-standard.sldbomtbt</c>锛夈€?/summary>
+        public const string BomTableTemplateFileName = "bom-standard.sldbomtbt";
+
+        /// <summary>
+        /// Loader 鐑噸杞藉悗瑙ｆ瀽鎻掍欢 core slot 鐩綍锛堝叕寮€ API锛屼緵 DWG/妯℃澘/K 琛ㄧ瓑璧勬簮閰嶇疆鍏辩敤锛夈€?        /// </summary>
+        public static string? ResolvePluginOutputDirectory() => TryResolvePluginOutputDirectory();
+
+        /// <summary>
+        /// Loader 缁?<c>Load(byte[])</c> 鍔犺浇 core 鏃?<see cref="Assembly.Location"/> 涓虹┖锛岄』鍥為€€
+        /// <c>PluginRootDirectory</c> / <c>InstanceSlotDirectory</c> / <c>PluginHotReload.TryGetCoreSlot</c>銆?        /// </summary>
+        private static string? TryResolvePluginOutputDirectory()
+        {
+            try
+            {
+                string? location = typeof(asm2bom).Assembly.Location;
+                if (!string.IsNullOrWhiteSpace(location))
+                {
+                    string? dir = Path.GetDirectoryName(location);
+                    if (!string.IsNullOrWhiteSpace(dir))
+                    {
+                        return dir;
+                    }
+                }
+
+                string? injected = TryGetInjectedPluginRootDirectory();
+                if (!string.IsNullOrWhiteSpace(injected))
+                {
+                    return injected;
+                }
+
+                if (!string.IsNullOrWhiteSpace(AppContext.BaseDirectory))
+                {
+                    return AppContext.BaseDirectory;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryResolvePluginOutputDirectory: {ex.Message}");
+            }
+
+            return null;
+        }
+
+        private static Assembly? FindSwPluginAssembly()
+        {
+            foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                try
+                {
+                    if (string.Equals(asm.GetName().Name, "sw_plugin", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return asm;
+                    }
+                }
+                catch
+                {
+                    // ignored
+                }
+            }
+
+            return null;
+        }
+
+        private static string? TryGetInjectedPluginRootDirectory()
+        {
+            try
+            {
+                // 鐩存帴閬嶅巻鎵€鏈夌▼搴忛泦鎵?AddinStudy 绫诲瀷锛岀粫杩?assembly 瀹炰緥鍖归厤闂
+                foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    try
+                    {
+                        Type? addinType = asm.GetType(
+                            "SolidWorksAddinStudy.AddinStudy",
+                            throwOnError: false);
+                        if (addinType == null)
+                        {
+                            continue;
+                        }
+
+                        // 浼樺厛鍙?InstanceSlotDirectory锛坰w_plugin 杩愯鏃跺繀瀹氬凡鍒濆鍖栵級
+                        PropertyInfo? currentProp = addinType.GetProperty(
+                            "Current",
+                            BindingFlags.Public | BindingFlags.Static);
+                        object? current = currentProp?.GetValue(null);
+                        if (current != null)
+                        {
+                            PropertyInfo? instanceProp = addinType.GetProperty(
+                                "InstanceSlotDirectory",
+                                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                            if (instanceProp?.GetValue(current) is string instanceSlot
+                                && !string.IsNullOrWhiteSpace(instanceSlot))
+                            {
+                                return instanceSlot;
+                            }
+                        }
+
+                        // 鍥為€€锛歅luginRootDirectory
+                        PropertyInfo? rootProp = addinType.GetProperty(
+                            "PluginRootDirectory",
+                            BindingFlags.Public | BindingFlags.Static);
+                        if (rootProp?.GetValue(null) is string root && !string.IsNullOrWhiteSpace(root))
+                        {
+                            return root;
+                        }
+                    }
+                    catch
+                    {
+                        // ignored per assembly
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetInjectedPluginRootDirectory: {ex.Message}");
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 瑙ｆ瀽 BOM 琛ㄦā鏉胯矾寰勶細浼樺厛鎻掍欢/share 绋嬪簭闆嗘墍鍦ㄨ緭鍑虹洰褰曪紙涓?<c>my_a4.DRWDOT</c> 绛夊悓婧愶紝涓嶇敤 SW 瀹夎璺緞纭紪鐮侊級銆?        /// </summary>
+        public static string? ResolveBomTableTemplatePath()
+        {
+            string? path = ResolvePluginOutputFilePath(BomTableTemplateFileName);
+            if (path != null)
+            {
+                Console.WriteLine($"BOM 妯℃澘锛堟彃浠惰緭鍑虹洰褰曪級: {path}");
+            }
+            else
+            {
+                Console.WriteLine("BOM 妯℃澘锛氭棤娉曡В鏋愭彃浠惰緭鍑虹洰褰曟垨鎵句笉鍒?bom-standard.sldbomtbt锛堢儹閲嶈浇鍚?Assembly.Location 鍙兘涓虹┖锛夈€?);
+            }
+
+            return path;
+        }
+
+        /// <summary>
+        /// 瑙ｆ瀽宸ョ▼鍥炬ā鏉匡紙濡?<c>all_space_a4</c> / <c>my_a4</c> / <c>space</c>锛夛紱Loader 鐑噸杞藉悗椤昏蛋 slot 鐩綍锛屼笉鑳戒緷璧?<see cref="Assembly.Location"/>銆?        /// </summary>
+        public static string? ResolveDrawingTemplatePath(string templateBaseName)
+        {
+            if (string.IsNullOrWhiteSpace(templateBaseName))
+            {
+                return null;
+            }
+
+            string? path = ResolvePluginOutputFilePath(templateBaseName + ".drwdot");
+            if (path != null)
+            {
+                Console.WriteLine($"宸ョ▼鍥炬ā鏉匡紙鎻掍欢杈撳嚭鐩綍锛? {path}");
+                return path;
+            }
+
+            path = ResolvePluginOutputFilePath(templateBaseName + ".DRWDOT");
+            if (path != null)
+            {
+                Console.WriteLine($"宸ョ▼鍥炬ā鏉匡紙鎻掍欢杈撳嚭鐩綍锛? {path}");
+                return path;
+            }
+
+            string? dllDir = TryResolvePluginOutputDirectory();
+            Console.WriteLine(
+                dllDir == null
+                    ? $"宸ョ▼鍥炬ā鏉挎湭鎵惧埌锛歿templateBaseName}.DRWDOT锛堟棤娉曡В鏋愭彃浠惰緭鍑虹洰褰曪級"
+                    : $"宸ョ▼鍥炬ā鏉挎湭鎵惧埌锛歿Path.Combine(dllDir, templateBaseName + ".DRWDOT")}");
+            return null;
+        }
+
+        /// <summary>瑙ｆ瀽宸ョ▼鍥惧浘绾告牸寮忥紙濡?<c>all_space_a4.slddrt</c>锛夛紱NewSheet4 鐨?TemplateName 椤荤敤姝よ矾寰勩€?/summary>
+        public static string? ResolveSheetFormatPath(string formatBaseName)
+        {
+            if (string.IsNullOrWhiteSpace(formatBaseName))
+            {
+                return null;
+            }
+
+            string? path = ResolvePluginOutputFilePath(formatBaseName + ".slddrt");
+            if (path != null)
+            {
+                Console.WriteLine($"宸ョ▼鍥惧浘绾告牸寮忥紙鎻掍欢杈撳嚭鐩綍锛? {path}");
+                return path;
+            }
+
+            path = ResolvePluginOutputFilePath(formatBaseName + ".SLDDRT");
+            if (path != null)
+            {
+                Console.WriteLine($"宸ョ▼鍥惧浘绾告牸寮忥紙鎻掍欢杈撳嚭鐩綍锛? {path}");
+                return path;
+            }
+
+            return null;
+        }
+
+        /// <summary>鍦ㄦ彃浠?core slot / 杈撳嚭鐩綍鏌ユ壘璧勬簮鏂囦欢锛圖RWDOT銆丅OM 妯℃澘绛夛級銆?/summary>
+        public static string? ResolvePluginOutputFilePath(string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                return null;
+            }
+
+            string? dllDir = TryResolvePluginOutputDirectory();
+            if (string.IsNullOrWhiteSpace(dllDir))
+            {
+                return null;
+            }
+
+            string path = Path.Combine(dllDir, fileName);
+            return File.Exists(path) ? path : null;
+        }
+
+        /// <summary>DXF/DWG 瀵煎嚭鏄犲皠琛紙涓?sw_plugin 鍚?core slot锛夈€?/summary>
+        public static string? ResolveDxfMappingFilePath() => ResolvePluginOutputFilePath("dwgmaping");
+
+        private static Dictionary<string, Component2> BuildComponentMapForBomMatch(AssemblyDoc swAssembly)
+        {
+            var componentMap = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase);
+            object[]? allComponents = swAssembly.GetComponents(false) as object[];
+            if (allComponents == null)
+            {
+                return componentMap;
+            }
+
+            foreach (object compObj in allComponents)
+            {
+                if (compObj is not Component2 component)
+                {
+                    continue;
+                }
+
+                RegisterComponentForBomMap(componentMap, component);
+            }
+
+            return componentMap;
+        }
+
+        /// <summary>
+        /// 杞婚噺璇诲彇 SW 缂╄繘 BOM锛堜粎椤圭洰鍙?闆朵欢鍙?鏁伴噺锛屼笉鍋氱被鍒?瑙勬牸/DWG 绛夐噸閫昏緫锛夛紝鐢ㄤ簬灞傜骇琛ㄥ垎缁勩€?        /// </summary>
+        private static bool TryBuildHierarchicalGroupsFromBomTable(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            out List<HierarchicalAssemblyBomGroup> groups,
+            out string? failureReason)
+        {
+            groups = new List<HierarchicalAssemblyBomGroup>();
+            failureReason = null;
+
+            string? template = ResolveBomTableTemplatePath();
+            if (string.IsNullOrEmpty(template))
+            {
+                failureReason = "鏈壘鍒?bom-standard.sldbomtbt 妯℃澘鏂囦欢銆?;
+                return false;
+            }
+
+            string configuration = swApp.GetActiveConfigurationName(swModel.GetPathName());
+            ModelDocExtension ext = swModel.Extension;
+            BomTableAnnotation? bomAnnotation = null;
+
+            int[][] insertCoords = { new[] { 0, 0 }, new[] { 1260, 556 } };
+            foreach (int[] xy in insertCoords)
+            {
+                try
+                {
+                    bomAnnotation = (BomTableAnnotation)ext.InsertBomTable3(
+                        template,
+                        xy[0],
+                        xy[1],
+                        (int)swBomType_e.swBomType_Indented,
+                        configuration,
+                        true,
+                        (int)swNumberingType_e.swNumberingType_Detailed,
+                        false);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"InsertBomTable3({xy[0]},{xy[1]}): {ex.Message}");
+                }
+
+                if (bomAnnotation != null)
+                {
+                    break;
+                }
+            }
+
+            if (bomAnnotation == null)
+            {
+                failureReason = $"鏃犳硶鎻掑叆 BOM 琛紙妯℃澘锛歿template}锛夈€?;
+                return false;
+            }
+
+            PumpStaMessagesIfHosted();
+            TableAnnotation table = (TableAnnotation)bomAnnotation;
+            int rowCount = table.RowCount;
+
+            var itemNumbersByRow = new Dictionary<int, string>();
+            CaptureBomItemNumbersByRow(table, rowCount, itemNumbersByRow);
+            TryDeleteBomDescriptionColumn(table, swModel);
+            TryDeleteBomItemNumberColumn(table, swModel);
+
+            BomColumnIndices bomCols = ResolveBomColumnIndicesFromTitles(table);
+            Dictionary<string, Component2> componentMap = BuildComponentMapForBomMatch((AssemblyDoc)swModel);
+
+            List<HierarchicalBomTableRow> tableRows = CollectHierarchicalBomTableRows(
+                table,
+                bomCols,
+                rowCount,
+                itemNumbersByRow,
+                componentMap);
+
+            groups = BuildHierarchicalAssemblyGroups(tableRows);
+            RegisterHierarchicalGroupPartsForExport(groups, componentMap, bomPartsForExport);
+            if (groups.Count == 0)
+            {
+                failureReason = "BOM 琛ㄥ凡鐢熸垚锛屼絾鏈В鏋愬埌涓€绾у瓙瑁呴厤浣撳垎缁勩€?;
+                return false;
+            }
+
+            Console.WriteLine($"灞傜骇 BOM锛氬凡浠?SW BOM 璇诲彇 {tableRows.Count} 琛?鈫?{groups.Count} 缁勶紙妯℃澘 {template}锛?);
+            return true;
+        }
+
+        private static void TryRecordBomWorkflowPaintExport(
+            string assemblyPath,
+            string excelPath,
+            string assemblyDisplayName,
+            IReadOnlyList<TopLevelBomExportRow> topRows)
+        {
+            try
+            {
+                var items = topRows
+                    .Where(r => !string.IsNullOrWhiteSpace(r.DisplayName))
+                    .Select((r, i) => new BomWorkflowItemRecord
+                    {
+                        RowIndex = i,
+                        PartName = r.DisplayName,
+                        Quantity = r.Quantity > 0 ? r.Quantity : 1,
+                        CategoryGroup = "鍠锋紗",
+                        PaintColor = r.PaintColor ?? "",
+                        PaintStatus = "鍠锋紗",
+                    })
+                    .ToList();
+                new BomWorkflowDatabase().UpsertExportWithItems(
+                    assemblyPath,
+                    "鍠锋紗",
+                    excelPath,
+                    assemblyDisplayName,
+                    items);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryRecordBomWorkflowPaintExport: {ex.Message}");
+            }
+        }
+
+        private static void TryRecordBomWorkflowPaintUnitExport(
+            string assemblyPath,
+            string excelPath,
+            string assemblyDisplayName,
+            IReadOnlyList<PaintUnitPartBomRow> rows)
+        {
+            try
+            {
+                var items = rows
+                    .Where(r => !string.IsNullOrWhiteSpace(r.PartName))
+                    .Select(r =>
+                    {
+                        var children = r.HasExpandableChildren
+                            ? r.Children
+                                .Where(c => !string.IsNullOrWhiteSpace(c.PartName))
+                                .Select((c, i) => new BomWorkflowItemChildRecord
+                                {
+                                    ParentPartName = r.PartName,
+                                    RowIndex = i,
+                                    PartName = c.PartName,
+                                    Quantity = c.Quantity > 0 ? c.Quantity : 1,
+                                    Dimension = c.Dimension ?? "",
+                                    CategoryGroup = c.CategoryGroup ?? "",
+                                    PaintStatus = c.PaintStatus ?? "",
+                                    PaintColor = c.PaintColor ?? "",
+                                })
+                                .ToList()
+                            : new List<BomWorkflowItemChildRecord>();
+                        return new BomWorkflowItemRecord
+                        {
+                            PartName = r.PartName,
+                            Quantity = r.Quantity > 0 ? r.Quantity : 1,
+                            Dimension = r.Dimension ?? "",
+                            CategoryGroup = r.CategoryGroup ?? "",
+                            PaintStatus = r.PaintStatus ?? "",
+                            PaintColor = r.PaintColor ?? "",
+                            PartPath = r.PartPath ?? "",
+                            ChildCount = children.Count,
+                            Children = children,
+                        };
+                    })
+                    .ToList();
+                items.Sort(BomWorkflowDatabase.CompareItemsByCategoryThenName);
+                for (int i = 0; i < items.Count; i++)
+                {
+                    items[i].RowIndex = i;
+                }
+
+                new BomWorkflowDatabase().UpsertExportWithItems(
+                    assemblyPath,
+                    "鍠锋紗鍗曚綅闆朵欢BOM",
+                    excelPath,
+                    assemblyDisplayName,
+                    items);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryRecordBomWorkflowPaintUnitExport: {ex.Message}");
+            }
+        }
+
+        private static bool BomPartIncludedInExportType(BomPartExportInfo part, string exportType)
+        {
+            bool filterSheetMetalBlanking = string.Equals(exportType, "閽ｉ噾浠朵笅鏂?, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(exportType, "閽ｉ噾浠?, StringComparison.OrdinalIgnoreCase);
+            bool filterSheetMetalDrawing = string.Equals(exportType, "閽ｉ噾浠跺伐绋嬪浘", StringComparison.OrdinalIgnoreCase);
+            bool filterSheetMetal = filterSheetMetalBlanking || filterSheetMetalDrawing;
+            bool filterTube = string.Equals(exportType, "绠′欢", StringComparison.OrdinalIgnoreCase);
+            bool filterMachining = string.Equals(exportType, "鏈哄姞浠?, StringComparison.OrdinalIgnoreCase);
+            bool filterPart = string.Equals(exportType, "闆朵欢", StringComparison.OrdinalIgnoreCase);
+            bool isAssemblyMode = string.Equals(exportType, "瑁呴厤浣?, StringComparison.OrdinalIgnoreCase);
+
+            string cat = part.Category ?? "";
+            if (filterSheetMetal)
+            {
+                return IsSheetMetalBomCategory(cat);
+            }
+
+            if (filterTube)
+            {
+                return IsPipePartCategory(cat);
+            }
+
+            if (filterMachining)
+            {
+                return IsMachiningPartCategory(cat);
+            }
+
+            if (filterPart)
+            {
+                return true;
+            }
+
+            if (isAssemblyMode)
+            {
+                return string.Equals(cat, "缁勫悎浠?, StringComparison.OrdinalIgnoreCase)
+                    || cat.IndexOf("瑁呴厤", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+
+            return true;
+        }
+
+        private static void TryRecordBomWorkflowStandardExport(
+            string assemblyPath,
+            string exportType,
+            string excelPath,
+            string assemblyDisplayName,
+            IEnumerable<BomPartExportInfo> bomParts)
+        {
+            try
+            {
+                var items = new List<BomWorkflowItemRecord>();
+                foreach (BomPartExportInfo part in bomParts ?? Array.Empty<BomPartExportInfo>())
+                {
+                    if (!BomPartIncludedInExportType(part, exportType))
+                    {
+                        continue;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(part.PartName))
+                    {
+                        continue;
+                    }
+
+                    items.Add(new BomWorkflowItemRecord
+                    {
+                        RowIndex = items.Count,
+                        PartName = part.PartName,
+                        Quantity = part.Quantity > 0 ? part.Quantity : 1,
+                        CategoryGroup = BomWorkflowDatabase.MapBomCategoryToGroup(part.Category),
+                    });
+                }
+
+                items.Sort(BomWorkflowDatabase.CompareItemsByCategoryThenName);
+                for (int i = 0; i < items.Count; i++)
+                {
+                    items[i].RowIndex = i;
+                }
+
+                new BomWorkflowDatabase().UpsertExportWithItems(
+                    assemblyPath,
+                    exportType,
+                    excelPath,
+                    assemblyDisplayName,
+                    items);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryRecordBomWorkflowStandardExport: {ex.Message}");
+            }
+        }
+
+        /// <summary>椤跺眰 BOM 琛岋紙褰撳墠瑁呴厤浣撶涓€绾э細闆朵欢 + 瀛愯閰嶄綋瀹炰緥锛夈€?/summary>
+        private readonly struct TopLevelBomExportRow
+        {
+            public string DisplayName { get; }
+            public int Quantity { get; }
+            public string PaintColor { get; }
+            /// <summary>闆朵欢 BOM锛氭墍灞炴暣鏈鸿閰嶄綋鏄剧ず鍚嶏紙绌?= 鏈綊灞炴暣鏈猴級銆?/summary>
+            public string WholeMachineGroup { get; }
+            /// <summary>浠呭鈥滈浂浠舵暣鏈衡€濊鏈夋晥锛氭暟鎹簱(bom_workflow.db)涓悓鍚嶅鍑鸿褰曠殑 Excel 璺緞锛堢┖ = 鏈壘鍒帮紝瀵煎嚭鏃朵笉鍔犺秴閾炬帴锛夈€?/summary>
+            public string PartWholeMachineBomPath { get; }
+
+            public TopLevelBomExportRow(
+                string displayName,
+                int quantity,
+                string paintColor = "",
+                string wholeMachineGroup = "",
+                string partWholeMachineBomPath = "")
+            {
+                DisplayName = displayName ?? "";
+                Quantity = quantity;
+                PaintColor = paintColor ?? "";
+                WholeMachineGroup = wholeMachineGroup ?? "";
+                PartWholeMachineBomPath = partWholeMachineBomPath ?? "";
+            }
+        }
+
+        /// <summary>浠庡柗婕嗕欢鍚戦噺搴撴寜缁勪欢纾佺洏璺緞璇诲彇鍠锋紗棰滆壊銆?/summary>
+        private static string TryGetPaintColorFromComponent(Component2 component)
+        {
+            if (component == null)
+            {
+                return "";
+            }
+
+            if (!TryResolveBomComponentDiskPath(component, out string partPath))
+            {
+                return "";
+            }
+
+            return PaintedPartVectorStore.GetPaintColorByFilePath(partPath);
+        }
+
+        /// <summary>缁熻瑁呴厤浣撴枃浠跺湪褰撳墠瑁呴厤浣撶壒寰佹爲涓殑瀹炰緥鏁帮紙<see cref="AssemblyDoc.GetComponents"/> false = 鍏ㄦ爲锛夈€?/summary>
+        private static int CountAssemblyInstancesInParent(AssemblyDoc parentAssembly, string targetAssemblyFullPath)
+        {
+            if (parentAssembly == null || string.IsNullOrWhiteSpace(targetAssemblyFullPath))
+            {
+                return 0;
+            }
+
+            string targetFull;
+            try
+            {
+                targetFull = Path.GetFullPath(targetAssemblyFullPath.Trim());
+            }
+            catch
+            {
+                targetFull = targetAssemblyFullPath.Trim();
+            }
+
+            int count = 0;
+            object[]? allComponents = parentAssembly.GetComponents(false) as object[];
+            if (allComponents == null)
+            {
+                return 0;
+            }
+
+            foreach (object compObj in allComponents)
+            {
+                if (compObj is not Component2 comp)
+                {
+                    continue;
+                }
+
+                string path = comp.GetPathName()?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(path)
+                    || !(path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)
+                         || path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (string.Equals(Path.GetFullPath(path), targetFull, StringComparison.OrdinalIgnoreCase))
+                    {
+                        count++;
+                    }
+                }
+                catch
+                {
+                    if (string.Equals(path, targetAssemblyFullPath.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        count++;
+                    }
+                }
+            }
+
+            return count;
+        }
+
+        /// <summary>褰撳墠瑁呴厤浣撴樉绀哄悕锛堟枃浠跺悕鏃犳墿灞曞悕锛屽惁鍒欑敤鏍囬锛夈€?/summary>
+        private static string GetAssemblyDisplayName(ModelDoc2 swModel, string fullPath)
+        {
+            string? fromPath = string.IsNullOrWhiteSpace(fullPath)
+                ? null
+                : Path.GetFileNameWithoutExtension(fullPath);
+            if (!string.IsNullOrWhiteSpace(fromPath))
+            {
+                return fromPath.Trim();
+            }
+
+            string? title = swModel.GetTitle()?.Trim();
+            return string.IsNullOrWhiteSpace(title) ? "瑁呴厤浣? : title;
+        }
+
+        /// <summary>璇诲彇褰撳墠瑁呴厤浣撶涓€绾э紙<see cref="AssemblyDoc.GetComponents"/> 鍙傛暟 true = 浠呴《灞傦紝false 浼氶€掑綊鍏ㄩ儴闆朵欢锛夈€?/summary>
+        private static List<TopLevelBomExportRow> BuildTopLevelBomRowsFromTree(
+            AssemblyDoc swAssembly,
+            string mainAssemblyFullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport)
+        {
+            var result = new List<TopLevelBomExportRow>();
+            object[]? topComponents = swAssembly.GetComponents(true) as object[];
+            if (topComponents == null || topComponents.Length == 0)
+            {
+                return result;
+            }
+
+            var comps = new List<Component2>();
+            foreach (object compObj in topComponents)
+            {
+                if (compObj is Component2 comp)
+                {
+                    comps.Add(comp);
+                }
+            }
+
+            if (comps.Count > 1)
+            {
+                comps.Reverse();
+            }
+
+            var nameOrder = new List<string>();
+            var qtyByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (Component2 comp in comps)
+            {
+                string name = NormalizeComponentLeafNameForBomMatch(comp.Name2);
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                string path = comp.GetPathName()?.Trim() ?? "";
+                if (string.IsNullOrEmpty(path))
+                {
+                    continue;
+                }
+
+                string ext = Path.GetExtension(path);
+                if (!string.Equals(ext, ".sldprt", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(ext, ".sldasm", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                TryRegisterHierarchicalComponentForThumbnail(
+                    comp,
+                    name,
+                    bomPartsForExport,
+                    mainAssemblyFullPath);
+
+                if (!qtyByName.ContainsKey(name))
+                {
+                    nameOrder.Add(name);
+                }
+
+                qtyByName.TryGetValue(name, out int existingQty);
+                qtyByName[name] = existingQty + 1;
+            }
+
+            foreach (string name in nameOrder)
+            {
+                qtyByName.TryGetValue(name, out int qty);
+                result.Add(new TopLevelBomExportRow(name, qty));
+            }
+
+            Console.WriteLine($"灞傜骇 BOM锛氳閰嶆爲椤跺眰 {result.Count} 椤癸紙闆朵欢+瀛愯閰嶄綋锛夈€?);
+            return result;
+        }
+
+        /// <summary>浠呯涓€绾у瓙瑁呴厤浣擄紙<see cref="GetTopLevelSubAssemblies"/>锛夛紝涓嶅惈椤跺眰闆朵欢涓庝簩绾у睍寮€銆?/summary>
+        private static List<TopLevelBomExportRow> BuildTopLevelSubAssemblyBomRowsFromTree(
+            AssemblyDoc swAssembly,
+            string mainAssemblyFullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport)
+        {
+            var result = new List<TopLevelBomExportRow>();
+            List<Component2> topSubAssemblies = GetTopLevelSubAssemblies(swAssembly);
+            if (topSubAssemblies.Count == 0)
+            {
+                return result;
+            }
+
+            var nameOrder = new List<string>();
+            var qtyByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (Component2 comp in topSubAssemblies)
+            {
+                string name = NormalizeComponentLeafNameForBomMatch(comp.Name2);
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                TryRegisterHierarchicalComponentForThumbnail(
+                    comp,
+                    name,
+                    bomPartsForExport,
+                    mainAssemblyFullPath);
+
+                if (!qtyByName.ContainsKey(name))
+                {
+                    nameOrder.Add(name);
+                }
+
+                qtyByName.TryGetValue(name, out int existingQty);
+                qtyByName[name] = existingQty + 1;
+            }
+
+            foreach (string name in nameOrder)
+            {
+                qtyByName.TryGetValue(name, out int qty);
+                result.Add(new TopLevelBomExportRow(name, qty));
+            }
+
+            Console.WriteLine($"灞傜骇 BOM锛氫粎涓€绾у瓙瑁呴厤浣?{result.Count} 椤广€?);
+            return result;
+        }
+
+        /// <summary>
+        /// 浠庤閰嶆爲閫掑綊鏀堕泦 BOM 椤癸細鏈哄姞浠躲€佸璐欢榛樿鍏ヨ〃锛涢挘閲戦粯璁よ鍒欒 <paramref name="includeStainlessSheetMetal"/>锛涘叾浣欓浂浠?瑁呴厤浣撻渶鍚戦噺搴撳柗婕嗘爣娉紱鏈爣娉ㄥ瓙瑁呴厤浣撶户缁悜涓嬫壘闆朵欢銆?        /// </summary>
+        private static List<TopLevelBomExportRow> BuildPaintedDescendantBomRowsFromTree(
+            AssemblyDoc swAssembly,
+            string mainAssemblyFullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            HashSet<string> paintedNameSet,
+            bool includeStainlessSheetMetal = false)
+        {
+            var nameOrder = new List<string>();
+            var qtyByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var paintColorByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            object[]? topComponents = swAssembly.GetComponents(true) as object[];
+            if (topComponents != null)
+            {
+                foreach (object compObj in topComponents)
+                {
+                    if (compObj is Component2 topComp)
+                    {
+                        CollectPaintedDescendantsFromComponent(
+                            topComp,
+                            mainAssemblyFullPath,
+                            bomPartsForExport,
+                            paintedNameSet,
+                            nameOrder,
+                            qtyByName,
+                            paintColorByName,
+                            includeStainlessSheetMetal);
+                    }
+                }
+            }
+
+            var result = new List<TopLevelBomExportRow>();
+            foreach (string name in nameOrder)
+            {
+                qtyByName.TryGetValue(name, out int qty);
+                paintColorByName.TryGetValue(name, out string? paintColor);
+                result.Add(new TopLevelBomExportRow(name, qty, paintColor ?? ""));
+            }
+
+            string sheetMetalRule = includeStainlessSheetMetal
+                ? "閽ｉ噾浠讹紙鍚笉閿堥挗锛夈€佹満鍔犱欢銆佸璐欢榛樿绾冲叆"
+                : "閽ｉ噾闈炰笉閿堥挗銆佹満鍔犱欢銆佸璐欢榛樿绾冲叆";
+            Console.WriteLine(
+                $"灞傜骇 BOM锛氶€掑綊 BOM 椤?{result.Count} 涓紙鍚戦噺搴?{paintedNameSet.Count} 涓枃妗ｅ悕锛泏sheetMetalRule}锛夈€?);
+            return result;
+        }
+
+        /// <summary>闆朵欢 BOM锛氭満鍔犱欢/澶栬喘浠跺潎涓嶈嚜鍔ㄧ撼鍏ュ柗婕?BOM锛涗粎闈炰笉閿堥挗閽ｉ噾浠堕粯璁ょ撼鍏ワ紝鍏朵綑闇€鍚戦噺搴撳柗婕嗘爣娉ㄣ€?/summary>
+        private static bool IsPartBomAutoIncludeByMachiningOrPurchased(Component2 component)
+        {
+            // 鏈哄姞浠躲€佸璐欢鍧囦笉鑷姩绾冲叆鍠锋紗 BOM
+            return false;
+        }
+
+        /// <summary>
+        /// 鍠锋紗 BOM 鍚嶅瓧鍏滃簳瑙勫垯锛氳閰嶄綋鏂囦欢鍚嶏紙涓嶅惈鎵╁睍鍚嶏級鍖呭惈涓嬪垪浠讳竴鍏抽敭瀛楁椂锛岄粯璁よ涓哄柗婕嗕欢銆?        /// 浠呭湪銆屾湭琚汉宸ユ爣娉ㄣ€嶏紙鍗冲柗婕嗕欢鍚戦噺搴撲腑鏃犺褰曪級鏃剁敓鏁堬紱鍛戒腑鍚庝笉鍐欏洖鍚戦噺搴擄紝涔熶笉瑕嗙洊浜哄伐鏍囨敞銆?        /// 褰撳墠鍏抽敭瀛楋細瑁呴厤涓棿鏉嗐€佸墠鍚庢敮鎾戙€?        /// </summary>
+        private static readonly string[] DefaultPaintedAssemblyNameKeywords =
+        {
+            "瑁呴厤涓棿鏉?,
+            "鍓嶅悗鏀拺",
+        };
+
+        /// <summary>鍠锋紗 BOM 鍚嶅瓧鍏滃簳鍒ゅ畾锛氫粎瀵?.sldasm 瑁呴厤浣撶敓鏁堬紝鎸夋枃浠跺悕瀛愪覆鍖归厤鍏抽敭瀛椼€?/summary>
+        private static bool IsDefaultPaintedAssemblyByNameRule(string partPath)
+        {
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                return false;
+            }
+
+            if (!partPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string? name = PaintedPartVectorStore.ExtractDocumentNameFromPath(partPath);
+            if (string.IsNullOrEmpty(name))
+            {
+                return false;
+            }
+
+            foreach (string keyword in DefaultPaintedAssemblyNameKeywords)
+            {
+                if (name.IndexOf(keyword, StringComparison.Ordinal) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 鍠锋紗宸ヨ壓娴佺▼ / 鍠锋紗 BOM锛歋PCC/鍐疯涧绛夐潪涓嶉攬閽㈤挘閲戦粯璁よ涓哄柗婕嗕欢銆?        /// 鍠锋紗 BOM 浠呴潪涓嶉攬閽紱闆朵欢 BOM 鍙惈涓嶉攬閽紙<paramref name="includeStainlessSheetMetal"/>锛夈€?        /// </summary>
+        public static bool IsDefaultPaintSheetMetalPart(
+            ModelDoc2 partDoc,
+            Component2? component = null,
+            bool includeStainlessSheetMetal = false)
+        {
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return false;
+            }
+
+            BomPartCategoryResolution category = ComputeBomStylePartCategory(
+                partDoc,
+                component,
+                allowMaterialPropertyWrite: false);
+            if (!IsSheetMetalBomCategory(category.Category))
+            {
+                return false;
+            }
+
+            if (includeStainlessSheetMetal)
+            {
+                return true;
+            }
+
+            return !IsStainlessSheetMetalPart(partDoc, component);
+        }
+
+        /// <summary>瑁呴厤鏍戣妭鐐癸細鍚?<see cref="IsDefaultPaintSheetMetalPart"/>銆?/summary>
+        private static bool IsDefaultPaintPartBySheetMetal(Component2 component, bool includeStainlessSheetMetal = false)
+        {
+            if (component == null)
+            {
+                return false;
+            }
+
+            ModelDoc2? partDoc = component.GetModelDoc2() as ModelDoc2;
+            if (partDoc == null)
+            {
+                TryResolveLightweightComponentForBomFilter(component);
+                partDoc = component.GetModelDoc2() as ModelDoc2;
+            }
+
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return false;
+            }
+
+            return IsDefaultPaintSheetMetalPart(partDoc, component, includeStainlessSheetMetal);
+        }
+
+        private static bool IsStainlessSheetMetalPart(ModelDoc2 partDoc, Component2? component)
+        {
+            string materialConfig = component?.ReferencedConfiguration?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(materialConfig))
+            {
+                materialConfig = "Default";
+            }
+
+            var part = (PartDoc)partDoc;
+            string materialDataName = string.Empty;
+            string materialName = part.GetMaterialPropertyName2(materialConfig, out materialDataName) ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(materialName)
+                && !string.Equals(materialConfig, "Default", StringComparison.OrdinalIgnoreCase))
+            {
+                materialName = part.GetMaterialPropertyName2("Default", out materialDataName) ?? string.Empty;
+            }
+
+            if (IsStainlessMaterial(materialName) || IsStainlessMaterial(materialDataName))
+            {
+                return true;
+            }
+
+            string customMaterial = partDoc.GetCustomInfoValue("", "鏉愭枡")?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(customMaterial))
+            {
+                customMaterial = partDoc.GetCustomInfoValue("Default", "鏉愭枡")?.Trim() ?? string.Empty;
+            }
+
+            if (string.IsNullOrEmpty(customMaterial))
+            {
+                return false;
+            }
+
+            if (customMaterial.StartsWith("SUS", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return IsStainlessMaterial(customMaterial);
+        }
+
+        /// <summary>BOM銆屾潗璐ㄣ€嶅垪锛氫粎鍖哄垎閾?/ 涓嶉攬閽紝鍙檮甯︽澘鍘氾紙mm锛夈€?/summary>
+        private static string ResolveSheetMetalBomMaterialDisplay(
+            ModelDoc2 partDoc,
+            Component2? component,
+            double thicknessMm,
+            bool isSheetMetal)
+        {
+            if (partDoc == null)
+            {
+                return "";
+            }
+
+            string rawMaterial = ResolveSheetMetalBomMaterialSourceText(partDoc, component, thicknessMm, isSheetMetal);
+            bool isStainless = IsStainlessSheetMetalPart(partDoc, component);
+            if (!isStainless && !string.IsNullOrWhiteSpace(rawMaterial))
+            {
+                isStainless = IsStainlessMaterial(rawMaterial);
+            }
+
+            double displayThickness = thicknessMm;
+            if (displayThickness <= 0 && TryParseThicknessFromMaterialText(rawMaterial, out double parsedThickness))
+            {
+                displayThickness = parsedThickness;
+            }
+
+            return FormatSimplifiedBomMaterialDisplay(isStainless, displayThickness);
+        }
+
+        private static string ResolveSheetMetalBomMaterialSourceText(
+            ModelDoc2 partDoc,
+            Component2? component,
+            double thicknessMm,
+            bool isSheetMetal)
+        {
+            string customMaterial = partDoc.GetCustomInfoValue("", "鏉愭枡")?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(customMaterial))
+            {
+                customMaterial = partDoc.GetCustomInfoValue("Default", "鏉愭枡")?.Trim() ?? string.Empty;
+            }
+
+            if (!string.IsNullOrEmpty(customMaterial))
+            {
+                return customMaterial;
+            }
+
+            string materialConfig = component?.ReferencedConfiguration?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(materialConfig))
+            {
+                materialConfig = "Default";
+            }
+
+            if (partDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
+            {
+                var part = (PartDoc)partDoc;
+                string materialDataName = string.Empty;
+                string materialName = part.GetMaterialPropertyName2(materialConfig, out materialDataName) ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(materialName)
+                    && !string.Equals(materialConfig, "Default", StringComparison.OrdinalIgnoreCase))
+                {
+                    materialName = part.GetMaterialPropertyName2("Default", out materialDataName) ?? string.Empty;
+                }
+
+                if (!string.IsNullOrWhiteSpace(materialName))
+                {
+                    return materialName.Trim();
+                }
+
+                if (!string.IsNullOrWhiteSpace(materialDataName))
+                {
+                    return materialDataName.Trim();
+                }
+            }
+
+            if (isSheetMetal && thicknessMm > 0)
+            {
+                bool stainless = IsStainlessSheetMetalPart(partDoc, component);
+                return (stainless ? "SUS " : "SPPC ") + thicknessMm.ToString("F2");
+            }
+
+            return "";
+        }
+
+        private static bool TryParseThicknessFromMaterialText(string? rawMaterial, out double thicknessMm)
+        {
+            thicknessMm = 0;
+            if (string.IsNullOrWhiteSpace(rawMaterial))
+            {
+                return false;
+            }
+
+            string text = rawMaterial.Trim();
+            int tEq = text.IndexOf("T=", StringComparison.OrdinalIgnoreCase);
+            if (tEq >= 0 && tEq + 2 < text.Length)
+            {
+                if (CutListProperties.TryParseNumeric(text.Substring(tEq + 2), out thicknessMm) && thicknessMm > 0.1)
+                {
+                    return true;
+                }
+            }
+
+            string[] parts = text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = parts.Length - 1; i >= 0; i--)
+            {
+                if (CutListProperties.TryParseNumeric(parts[i], out thicknessMm) && thicknessMm > 0.1)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static string FormatSimplifiedBomMaterialDisplay(bool isStainless, double thicknessMm)
+        {
+            string kind = isStainless ? "涓嶉攬閽? : "閾?;
+            if (thicknessMm > 0)
+            {
+                return kind + " " + FormatDimension(thicknessMm);
+            }
+
+            return kind;
+        }
+
+        private static bool TryResolveBomComponentDiskPath(Component2 component, out string partPath)
+        {
+            partPath = component.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(partPath))
+            {
+                TryResolveLightweightComponentForBomFilter(component);
+                partPath = (component.GetModelDoc2() as ModelDoc2)?.GetPathName()?.Trim() ?? string.Empty;
+            }
+
+            return !string.IsNullOrEmpty(partPath);
+        }
+
+        private static bool ShouldSkipBomComponentBecauseMainAssembly(string partPath, string mainAssemblyFullPath)
+        {
+            if (string.IsNullOrWhiteSpace(mainAssemblyFullPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                return string.Equals(
+                    Path.GetFullPath(partPath),
+                    Path.GetFullPath(mainAssemblyFullPath),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void RegisterTopLevelBomRowFromComponent(
+            Component2 component,
+            string mainAssemblyFullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            List<string> nameOrder,
+            Dictionary<string, int> qtyByName,
+            Dictionary<string, string> paintColorByName)
+        {
+            string name = NormalizeComponentLeafNameForBomMatch(component.Name2);
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return;
+            }
+
+            TryRegisterHierarchicalComponentForThumbnail(
+                component,
+                name,
+                bomPartsForExport,
+                mainAssemblyFullPath);
+
+            if (!qtyByName.ContainsKey(name))
+            {
+                nameOrder.Add(name);
+                string paintColor = TryGetPaintColorFromComponent(component);
+                if (!string.IsNullOrEmpty(paintColor))
+                {
+                    paintColorByName[name] = paintColor;
+                }
+            }
+
+            qtyByName.TryGetValue(name, out int existingQty);
+            qtyByName[name] = existingQty + 1;
+        }
+
+        private static void CollectPaintedDescendantsFromComponent(
+            Component2 component,
+            string mainAssemblyFullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            HashSet<string> paintedNameSet,
+            List<string> nameOrder,
+            Dictionary<string, int> qtyByName,
+            Dictionary<string, string> paintColorByName,
+            bool includeStainlessSheetMetal = false)
+        {
+            if (component == null)
+            {
+                return;
+            }
+
+            if (IsComponentEffectivelySuppressed(component))
+            {
+                return;
+            }
+
+            if (!TryResolveBomComponentDiskPath(component, out string partPath))
+            {
+                return;
+            }
+
+            if (ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
+            {
+                return;
+            }
+
+            bool isPart = partPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+            bool isAsm = partPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+            if (!isPart && !isAsm)
+            {
+                return;
+            }
+
+            bool isPainted = PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet);
+            if (!isPainted && isPart)
+            {
+                isPainted = IsDefaultPaintPartBySheetMetal(component, includeStainlessSheetMetal)
+                    || IsPartBomAutoIncludeByMachiningOrPurchased(component);
+            }
+            if (!isPainted && isAsm)
+            {
+                // 鍚嶅瓧鍏滃簳锛氳閰嶄綋鍚嶅惈銆岃閰嶄腑闂存潌銆?銆屽墠鍚庢敮鎾戙€嶆寜鍠锋紗浠讹紱涓嶅啓鍥炲悜閲忓簱锛屼笉瑕嗙洊浜哄伐鏍囨敞銆?                isPainted = IsDefaultPaintedAssemblyByNameRule(partPath);
+            }
+
+            if (isPainted)
+            {
+                RegisterTopLevelBomRowFromComponent(
+                    component,
+                    mainAssemblyFullPath,
+                    bomPartsForExport,
+                    nameOrder,
+                    qtyByName,
+                    paintColorByName);
+                return;
+            }
+
+            if (!isAsm)
+            {
+                return;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            object[]? children = component.GetChildren() as object[];
+            if (children == null)
+            {
+                return;
+            }
+
+            foreach (object childObj in children)
+            {
+                if (childObj is Component2 childComp)
+                {
+                    CollectPaintedDescendantsFromComponent(
+                        childComp,
+                        mainAssemblyFullPath,
+                        bomPartsForExport,
+                        paintedNameSet,
+                        nameOrder,
+                        qtyByName,
+                        paintColorByName,
+                        includeStainlessSheetMetal);
+                }
+            }
+        }
+
+        private static string MakePartBomAggregationKey(string wholeMachineGroup, string partName)
+        {
+            string group = wholeMachineGroup?.Trim() ?? string.Empty;
+            string name = partName?.Trim() ?? string.Empty;
+            return string.IsNullOrEmpty(group) ? name : group + "\0" + name;
+        }
+
+        private static void RegisterPartBomRowFromComponent(
+            Component2 component,
+            string mainAssemblyFullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            List<string> rowOrder,
+            Dictionary<string, int> qtyByKey,
+            Dictionary<string, string> paintColorByKey,
+            string wholeMachineGroup,
+            Dictionary<string, string> partWholeMachineBomPathByKey,
+            string partWholeMachineBomPath = "")
+        {
+            string name = NormalizeComponentLeafNameForBomMatch(component.Name2);
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return;
+            }
+
+            string group = wholeMachineGroup?.Trim() ?? string.Empty;
+            string key = MakePartBomAggregationKey(group, name);
+
+            TryRegisterHierarchicalComponentForThumbnail(
+                component,
+                name,
+                bomPartsForExport,
+                mainAssemblyFullPath);
+
+            if (!qtyByKey.ContainsKey(key))
+            {
+                rowOrder.Add(key);
+                string paintColor = TryGetPaintColorFromComponent(component);
+                if (!string.IsNullOrEmpty(paintColor))
+                {
+                    paintColorByKey[key] = paintColor;
+                }
+
+                if (!string.IsNullOrWhiteSpace(partWholeMachineBomPath))
+                {
+                    partWholeMachineBomPathByKey[key] = partWholeMachineBomPath;
+                }
+            }
+
+            qtyByKey.TryGetValue(key, out int existingQty);
+            qtyByKey[key] = existingQty + 1;
+        }
+
+        /// <summary>鍦?BomWorkflowDatabase 涓寜闆朵欢鍚嶆煡鏈€杩戠殑瀵煎嚭 Excel锛堝彲鑳戒负绌猴級銆?/summary>
+        private static string TryResolvePartWholeMachineBomFromDatabase(string partName)
+        {
+            if (string.IsNullOrWhiteSpace(partName))
+            {
+                return "";
+            }
+
+            try
+            {
+                BomWorkflowExportRecord? rec = new BomWorkflowDatabase().FindExportByPartName(partName);
+                if (rec == null)
+                {
+                    return "";
+                }
+
+                string path = (rec.ExcelPath ?? "").Trim();
+                if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                {
+                    Console.WriteLine(
+                        $"[闆朵欢鏁存満] 鏁版嵁搴撳懡涓€寋partName}銆?{rec.Id}锛坽rec.AssemblyDisplayName}锛夛紝浣?Excel 涓嶅瓨鍦? {path}");
+                    return "";
+                }
+
+                Console.WriteLine(
+                    $"[闆朵欢鏁存満] 鏁版嵁搴撳懡涓€寋partName}銆?{rec.Id} 鈫?{path}");
+                return path;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"鏌ヨ闆朵欢鏁存満鐨?BomWorkflowDatabase 澶辫触({partName}): {ex.Message}");
+                return "";
+            }
+        }
+
+        /// <summary>
+        /// 闆朵欢 BOM锛?063锛夛細鍏ㄩ儴 .sldprt 绾冲叆锛涘柗婕嗚閰嶄綋鎴栧璐欢瑁呴厤浣撳彧鍑轰竴琛屻€佷笉灞曞紑瀛愰浂浠讹紱鏈爣娉ㄥ瓙瑁呴厤浣撶户缁悜涓嬫壘銆?        /// 閬嶅巻鏃惰閰嶄綋鏍囨敞銆屾暣鏈恒€嶅垯鍏朵笅闆朵欢褰掑睘璇ユ暣鏈烘銆?        /// </summary>
+        private static List<TopLevelBomExportRow> BuildPartBomDescendantRowsFromTree(
+            AssemblyDoc swAssembly,
+            SldWorks? swApp,
+            string mainAssemblyFullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            HashSet<string> paintedNameSet,
+            out Dictionary<string, string> wholeMachineGroupToAssemblyPath)
+        {
+            var rowOrder = new List<string>();
+            var qtyByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var paintColorByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var partWholeMachineBomPathByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            wholeMachineGroupToAssemblyPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            object[]? topComponents = swAssembly.GetComponents(true) as object[];
+            if (topComponents != null)
+            {
+                foreach (object compObj in topComponents)
+                {
+                    if (compObj is Component2 topComp)
+                    {
+                        CollectPartBomDescendantsFromComponent(
+                            topComp,
+                            swApp,
+                            mainAssemblyFullPath,
+                            bomPartsForExport,
+                            paintedNameSet,
+                            rowOrder,
+                            qtyByKey,
+                            paintColorByKey,
+                            partWholeMachineBomPathByKey,
+                            currentWholeMachineGroup: null,
+                            wholeMachineGroupToAssemblyPath);
+                    }
+                }
+            }
+
+            var result = new List<TopLevelBomExportRow>();
+            foreach (string key in rowOrder)
+            {
+                qtyByKey.TryGetValue(key, out int qty);
+                paintColorByKey.TryGetValue(key, out string? paintColor);
+                partWholeMachineBomPathByKey.TryGetValue(key, out string? partWholeMachineBomPath);
+                SplitPartBomAggregationKey(key, out string group, out string name);
+                result.Add(new TopLevelBomExportRow(
+                    name,
+                    qty,
+                    paintColor ?? "",
+                    group,
+                    partWholeMachineBomPath ?? ""));
+            }
+
+            int wholeMachineGroupCount = wholeMachineGroupToAssemblyPath.Count;
+            Console.WriteLine(
+                wholeMachineGroupCount > 0
+                    ? $"闆朵欢 BOM锛氶€掑綊鏀堕泦 {result.Count} 椤癸紝褰掑睘 {wholeMachineGroupCount} 涓暣鏈烘銆?
+                    : $"闆朵欢 BOM锛氶€掑綊鏀堕泦 {result.Count} 椤癸紙鍏ㄩ儴闆朵欢绾冲叆锛涘柗婕?澶栬喘瑁呴厤浣撲笉灞曞紑瀛愪欢锛涘悜閲忓簱 {paintedNameSet.Count} 涓枃妗ｅ悕锛夈€?);
+            return result;
+        }
+
+        private static void SplitPartBomAggregationKey(string key, out string wholeMachineGroup, out string partName)
+        {
+            wholeMachineGroup = string.Empty;
+            partName = key ?? string.Empty;
+            int sep = key?.IndexOf('\0') ?? -1;
+            if (sep < 0)
+            {
+                return;
+            }
+
+            wholeMachineGroup = key!.Substring(0, sep);
+            partName = key.Substring(sep + 1);
+        }
+
+        private static void CollectPartBomDescendantsFromComponent(
+            Component2 component,
+            SldWorks? swApp,
+            string mainAssemblyFullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            HashSet<string> paintedNameSet,
+            List<string> rowOrder,
+            Dictionary<string, int> qtyByKey,
+            Dictionary<string, string> paintColorByKey,
+            Dictionary<string, string> partWholeMachineBomPathByKey,
+            string? currentWholeMachineGroup,
+            Dictionary<string, string> wholeMachineGroupToAssemblyPath)
+        {
+            if (component == null)
+            {
+                return;
+            }
+
+            if (IsComponentEffectivelySuppressed(component))
+            {
+                return;
+            }
+
+            if (!TryResolveBomComponentDiskPath(component, out string partPath))
+            {
+                return;
+            }
+
+            if (ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
+            {
+                return;
+            }
+
+            bool isPart = partPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+            bool isAsm = partPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+            if (!isPart && !isAsm)
+            {
+                return;
+            }
+
+            string? groupForThisNode = currentWholeMachineGroup;
+            if (isAsm && IsWholeMachineAssemblyComponent(component))
+            {
+                string wholeMachineName = NormalizeComponentLeafNameForBomMatch(component.Name2);
+                if (!string.IsNullOrWhiteSpace(wholeMachineName))
+                {
+                    groupForThisNode = wholeMachineName;
+                    wholeMachineGroupToAssemblyPath[wholeMachineName] = partPath;
+                }
+            }
+
+            string? partWholeMachineBomPath = null;
+            if (isPart)
+            {
+                bool isPartWholeMachine = IsWholeMachineAssemblyComponent(component);
+                if (!isPartWholeMachine)
+                {
+                    // 瀵煎嚭鍦烘櫙涓嬮浂浠跺彲鑳戒负杞婚噺鏈В鏋?鈫?fallback: 鎸夋枃浠惰矾寰勭洿鎺ヨ custom prop
+                    isPartWholeMachine = IsWholeMachineAssemblyByPath(swApp, partPath);
+                }
+
+                if (isPartWholeMachine)
+                {
+                    string partName = NormalizeComponentLeafNameForBomMatch(component.Name2);
+                    if (!string.IsNullOrWhiteSpace(partName))
+                    {
+                        groupForThisNode = partName;
+                        wholeMachineGroupToAssemblyPath[partName] = partPath;
+                        partWholeMachineBomPath = TryResolvePartWholeMachineBomFromDatabase(partName);
+                    }
+                }
+            }
+
+            string groupForRows = groupForThisNode?.Trim() ?? string.Empty;
+
+            if (isPart)
+            {
+                RegisterPartBomRowFromComponent(
+                    component,
+                    mainAssemblyFullPath,
+                    bomPartsForExport,
+                    rowOrder,
+                    qtyByKey,
+                    paintColorByKey,
+                    groupForRows,
+                    partWholeMachineBomPathByKey,
+                    partWholeMachineBomPath ?? "");
+                return;
+            }
+
+            if (IsPartBomStandaloneAssemblyUnit(component, partPath, paintedNameSet))
+            {
+                RegisterPartBomRowFromComponent(
+                    component,
+                    mainAssemblyFullPath,
+                    bomPartsForExport,
+                    rowOrder,
+                    qtyByKey,
+                    paintColorByKey,
+                    groupForRows,
+                    partWholeMachineBomPathByKey,
+                    partWholeMachineBomPath ?? "");
+                return;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            object[]? children = component.GetChildren() as object[];
+            if (children == null)
+            {
+                return;
+            }
+
+            foreach (object childObj in children)
+            {
+                if (childObj is Component2 childComp)
+                {
+                    CollectPartBomDescendantsFromComponent(
+                        childComp,
+                        swApp,
+                        mainAssemblyFullPath,
+                        bomPartsForExport,
+                        paintedNameSet,
+                        rowOrder,
+                        qtyByKey,
+                        paintColorByKey,
+                        partWholeMachineBomPathByKey,
+                        groupForThisNode,
+                        wholeMachineGroupToAssemblyPath);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 瀛愯閰嶄綋 / 鐒婃帴浠?/ 缁勫悎浠讹紙涓?BOM 鍗曡涓嶅睍寮€锛夌殑鍐呴儴瀛愰」锛氫粠璇?.sldasm 鐨勭洿鎺ュ瓙缁勪欢鎸夐浂浠?BOM 瑙勫垯鎵佸钩鏀堕泦銆?        /// </summary>
+        private static List<PaintUnitPartBomRow> BuildInnerPartBomRowsForSubAssembly(
+            Component2 subAsmComp,
+            SldWorks? swApp,
+            string mainAssemblyFullPath,
+            HashSet<string> paintedNameSet,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport)
+        {
+            var rows = new List<PaintUnitPartBomRow>();
+            if (subAsmComp == null)
+            {
+                return rows;
+            }
+
+            var rowOrder = new List<string>();
+            var qtyByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var paintColorByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var partWholeMachineBomPathByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var wholeMachineGroupToAssemblyPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            TryResolveLightweightComponentForBomFilter(subAsmComp);
+            object[]? children = subAsmComp.GetChildren() as object[];
+            if (children == null || children.Length == 0)
+            {
+                return rows;
+            }
+
+            foreach (object childObj in children)
+            {
+                if (childObj is not Component2 childComp)
+                {
+                    continue;
+                }
+
+                CollectPartBomDescendantsFromComponent(
+                    childComp,
+                    swApp,
+                    mainAssemblyFullPath,
+                    bomPartsForExport,
+                    paintedNameSet,
+                    rowOrder,
+                    qtyByKey,
+                    paintColorByKey,
+                    partWholeMachineBomPathByKey,
+                    currentWholeMachineGroup: null,
+                    wholeMachineGroupToAssemblyPath);
+            }
+
+            Dictionary<string, Component2> componentMap = BuildComponentMapForBomMatch((AssemblyDoc)subAsmComp.GetModelDoc2());
+            foreach (string key in rowOrder)
+            {
+                qtyByKey.TryGetValue(key, out int qty);
+                paintColorByKey.TryGetValue(key, out string? paintColor);
+                SplitPartBomAggregationKey(key, out _, out string name);
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                if (!componentMap.TryGetValue(name, out Component2? unitComp) || unitComp == null)
+                {
+                    rows.Add(new PaintUnitPartBomRow(
+                        name,
+                        qty > 0 ? qty : 1,
+                        "",
+                        "",
+                        "",
+                        "",
+                        paintColor ?? ""));
+                    continue;
+                }
+
+                var unit = new TopLevelBomExportRow(name, qty > 0 ? qty : 1, paintColor ?? "");
+                if (TryBuildPaintUnitPartBomRow(
+                        unit,
+                        unitComp,
+                        swApp,
+                        paintedNameSet,
+                        bomPartsForExport,
+                        mainAssemblyFullPath,
+                        out PaintUnitPartBomRow innerRow))
+                {
+                    rows.Add(innerRow);
+                }
+            }
+
+            return rows;
+        }
+
+        /// <summary>1063 涓撶敤锛氳閰嶆爲閫掑綊鏀堕泦闆朵欢 BOM 琛岋紙鍚湭鏍囨敞闆朵欢锛涘柗婕?澶栬喘瑁呴厤浣撲笉灞曞紑瀛愪欢锛夈€?/summary>
+        private static bool TryCollectPartBomDescendantRows(
+            ModelDoc2 asmModel,
+            SldWorks? swApp,
+            string fullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            out List<TopLevelBomExportRow> rows,
+            out Dictionary<string, string> wholeMachineGroupToAssemblyPath)
+        {
+            rows = new List<TopLevelBomExportRow>();
+            wholeMachineGroupToAssemblyPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (asmModel == null || asmModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return false;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
+
+            rows = BuildPartBomDescendantRowsFromTree(
+                (AssemblyDoc)asmModel,
+                swApp,
+                fullPath,
+                bomPartsForExport,
+                paintedNameSet,
+                out wholeMachineGroupToAssemblyPath);
+            if (rows.Count > 0)
+            {
+                Console.WriteLine("=== 闆朵欢 BOM锛氭暟鎹簮 = 瑁呴厤鏍戯紙鍏ㄩ儴闆朵欢锛涘柗婕?澶栬喘瑁呴厤浣撲笉灞曞紑瀛愪欢锛?==");
+                return true;
+            }
+
+            rows = new List<TopLevelBomExportRow>();
+            return false;
+        }
+
+        /// <summary>1045 鍏辩敤锛氳閰嶆爲閫掑綊鏀堕泦鍠锋紗浠讹紙閽ｉ噾闈炰笉閿堥挗榛樿锛涜閰嶄綋浠呭悜閲忓簱鏍囨敞锛涙湭鏍囨敞瀛愯閰嶄綋缁х画鍚戜笅鎵撅級銆?/summary>
+        private static bool TryCollectPaintedDescendantBomRows(
+            ModelDoc2 asmModel,
+            string fullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            out List<TopLevelBomExportRow> rows,
+            bool includeStainlessSheetMetal = false)
+        {
+            rows = new List<TopLevelBomExportRow>();
+            if (asmModel == null || asmModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return false;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
+
+            rows = BuildPaintedDescendantBomRowsFromTree(
+                (AssemblyDoc)asmModel,
+                fullPath,
+                bomPartsForExport,
+                paintedNameSet,
+                includeStainlessSheetMetal);
+            if (rows.Count > 0)
+            {
+                Console.WriteLine("=== 灞傜骇 BOM锛氭暟鎹簮 = 瑁呴厤鏍戯紙閫掑綊鍠锋紗浠讹級===");
+                return true;
+            }
+
+            rows = new List<TopLevelBomExportRow>();
+            return false;
+        }
+
+        /// <summary>鎻掑叆 TopLevel BOM 琛ㄨ鍙栫涓€绾ц锛堝け璐ヨ繑鍥?false锛夈€?/summary>
+        private static bool TryBuildTopLevelBomRowsFromBomTable(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            string assemblyDisplayName,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            out List<TopLevelBomExportRow> rows,
+            out string? failureReason)
+        {
+            rows = new List<TopLevelBomExportRow>();
+            failureReason = null;
+
+            string? template = ResolveBomTableTemplatePath();
+            if (string.IsNullOrEmpty(template))
+            {
+                failureReason = "鏈壘鍒?bom-standard.sldbomtbt 妯℃澘鏂囦欢銆?;
+                return false;
+            }
+
+            string configuration = swApp.GetActiveConfigurationName(swModel.GetPathName());
+            ModelDocExtension ext = swModel.Extension;
+            BomTableAnnotation? bomAnnotation = null;
+            int topLevelBomType = 3;
+
+            int[][] insertCoords = { new[] { 0, 0 }, new[] { 1260, 556 } };
+            foreach (int[] xy in insertCoords)
+            {
+                try
+                {
+                    bomAnnotation = (BomTableAnnotation)ext.InsertBomTable3(
+                        template,
+                        xy[0],
+                        xy[1],
+                        topLevelBomType,
+                        configuration,
+                        true,
+                        (int)swNumberingType_e.swNumberingType_Detailed,
+                        false);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"InsertBomTable3 TopLevel({xy[0]},{xy[1]}): {ex.Message}");
+                }
+
+                if (bomAnnotation != null)
+                {
+                    break;
+                }
+            }
+
+            if (bomAnnotation == null)
+            {
+                failureReason = $"鏃犳硶鎻掑叆 TopLevel BOM 琛紙妯℃澘锛歿template}锛夈€?;
+                return false;
+            }
+
+            PumpStaMessagesIfHosted();
+            TableAnnotation table = (TableAnnotation)bomAnnotation;
+            int rowCount = table.RowCount;
+            TryDeleteBomDescriptionColumn(table, swModel);
+            TryDeleteBomItemNumberColumn(table, swModel);
+            BomColumnIndices bomCols = ResolveBomColumnIndicesFromTitles(table);
+            Dictionary<string, Component2> componentMap = BuildComponentMapForBomMatch((AssemblyDoc)swModel);
+
+            for (int bomRow = 1; bomRow <= rowCount; bomRow++)
+            {
+                string rawPartName = SafeGetBomCellText(table, bomRow, bomCols.PartName);
+                string partName = rawPartName.Trim().Replace("=", "");
+                if (string.IsNullOrEmpty(partName) || IsLikelyBomHeaderTitleCell(partName))
+                {
+                    continue;
+                }
+
+                if (string.Equals(partName, assemblyDisplayName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                int qty = 0;
+                TryReadBomRowQuantity(table, bomCols, bomRow, out qty);
+                if (qty <= 0)
+                {
+                    qty = 1;
+                }
+
+                if (componentMap.TryGetValue(partName, out Component2? comp))
+                {
+                    TryRegisterHierarchicalComponentForThumbnail(
+                        comp,
+                        partName,
+                        bomPartsForExport,
+                        swModel.GetPathName());
+                }
+
+                rows.Add(new TopLevelBomExportRow(partName, qty));
+            }
+
+            if (rows.Count == 0)
+            {
+                failureReason = "TopLevel BOM 琛ㄦ棤鏈夋晥鏁版嵁琛屻€?;
+                return false;
+            }
+
+            Console.WriteLine($"灞傜骇 BOM锛氬凡浠?TopLevel BOM 璇诲彇 {rows.Count} 琛屻€?);
+            return true;
+        }
+
+        /// <summary>
+        /// 瑁呴厤浣撳眰绾?BOM锛氶琛屽綋鍓嶈閰嶄綋鍚嶇О + 浠呬竴绾у瓙瑁呴厤浣撴暟鎹锛堟棤浜岀骇闆朵欢锛夛紱缂╃暐鍥?SaveBMP 鈫?PNG銆?        /// </summary>
+        private static int RunHierarchicalAssemblyBomDirectExcel(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            string fullPath,
+            string assemblyDirectory,
+            bool exportExcel,
+            bool embedThumbnailsInExcel,
+            bool taskPaneCollectionMode,
+            System.Diagnostics.Stopwatch stopwatch)
+        {
+            var bomPartsForExport = new Dictionary<string, BomPartExportInfo>(StringComparer.OrdinalIgnoreCase);
+            if (!taskPaneCollectionMode)
+            {
+                ResetPartListCache();
+            }
+
+            string outputRootName = "閽ｉ噾";
+            var drawingSearchRoots = new List<string>
+            {
+                Path.Combine(assemblyDirectory, outputRootName)
+            };
+
+            Dictionary<string, bool> dwgFileCache = ScanDwgFilesForBomExport(drawingSearchRoots);
+            Console.WriteLine($"灞傜骇 BOM锛欴WG 棰勬壂鎻忋€寋outputRootName}銆嶅叡 {dwgFileCache.Count} 鏉＄储寮曪紙涓嶉€愪欢瑙ｆ瀽鏉垮帤锛夈€?);
+
+            if (!TryCollectPaintedDescendantBomRows(
+                    swModel,
+                    fullPath,
+                    bomPartsForExport,
+                    out List<TopLevelBomExportRow> topRows))
+            {
+                string msg = "鏈壘鍒板柗婕嗕欢瀛愰」锛堥挘閲戦潪涓嶉攬閽欢浼氳嚜鍔ㄧ撼鍏ワ紱瑁呴厤浣撻渶鏍囨敞鍠锋紗浠讹紱璇风‘璁ら浂浠?瀛愯閰嶄綋宸蹭繚瀛樺埌纾佺洏锛夈€?;
+                Console.WriteLine(msg);
+                swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                return -1;
+            }
+
+            string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
+            string bomExcelDir = Path.Combine(assemblyDirectory, outputRootName);
+            Directory.CreateDirectory(bomExcelDir);
+            string excelpath = Path.Combine(bomExcelDir, asmBase + "_鍠锋紗.xlsx");
+            bool bomExcelWriteOk = true;
+            string containerName = GetAssemblyDisplayName(swModel, fullPath);
+
+            if (exportExcel)
+            {
+                string? thumbDirForExcel = taskPaneCollectionMode
+                    ? null
+                    : (embedThumbnailsInExcel
+                        ? BomThumbnailPaths.GetOrCreateThumbnailDirectoryForAssembly(fullPath)
+                        : null);
+                if (!taskPaneCollectionMode && embedThumbnailsInExcel)
+                {
+                    Console.WriteLine("=== 灞傜骇 BOM锛氬啓 Excel 鏃朵粠搴撳祵鍏ョ缉鐣ュ浘锛堜笉棰勫厛鍐?PNG銆佷笉 SaveBMP锛?==");
+                }
+
+                bomExcelWriteOk = TryWriteTopLevelAssemblyBomExcel(
+                    swApp,
+                    containerName,
+                    topRows,
+                    excelpath,
+                    thumbDirForExcel,
+                    bomPartsForExport.Values,
+                    dwgFileCache,
+                    out string? writeErr,
+                    dwgAssemblyDirectory: assemblyDirectory,
+                    assemblyFullPath: fullPath);
+
+                if (!bomExcelWriteOk)
+                {
+                    string hint = writeErr != null && writeErr.IndexOf("MemoryExtensions", StringComparison.OrdinalIgnoreCase) >= 0
+                        ? $"{writeErr}锛堥潪鍐呭瓨涓嶈冻锛氬涓烘彃浠剁洰褰?System.Memory.dll 鐗堟湰鍐茬獊锛岃閲嶆柊缂栬瘧閮ㄧ讲鎻掍欢骞剁‘璁や笌 sw_plugin.dll 鍚岀洰褰曪級"
+                        : writeErr ?? "鏈煡鍘熷洜";
+                    swApp.SendMsgToUser2(
+                        $"瑁呴厤浣撳眰绾?BOM 瀵煎嚭澶辫触锛歿hint}",
+                        (int)swMessageBoxIcon_e.swMbWarning,
+                        (int)swMessageBoxBtn_e.swMbOk);
+                }
+                else
+                {
+                    Console.WriteLine($"瑁呴厤浣撳眰绾?BOM 宸插鍑猴細{excelpath}");
+                }
+            }
+
+            if (!taskPaneCollectionMode)
+            {
+                SetLastBomParts(new List<BomPartExportInfo>(bomPartsForExport.Values), fullPath);
+                _lastTaskPaneCollection = null;
+            }
+
+            if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
+            {
+                BomExportHistoryPublisher.RecordExport(fullPath, "鍠锋紗", excelpath);
+                TryRecordBomWorkflowPaintExport(fullPath, excelpath, containerName, topRows);
+                Process.Start(new ProcessStartInfo(excelpath) { UseShellExecute = true });
+            }
+
+            Console.WriteLine(
+                $"=== 灞傜骇 BOM 瀵煎嚭瀹屾垚锛屻€寋containerName}銆嶄笅 {topRows.Count} 涓柗婕嗕欢瀛愰」锛岃€楁椂 {stopwatch.ElapsedMilliseconds}ms ===");
+            return bomExcelWriteOk ? 0 : -1;
+        }
+
+        /// <summary>鍠锋紗鍗曚綅闆朵欢 BOM 涓€琛岋紙涓€琛屽搴斿柗婕?BOM 涓€椤癸細闆朵欢鎴栧柗婕嗚閰嶄綋锛屼笉灞曞紑瀛愪欢锛夈€?/summary>
+        private readonly struct PaintUnitPartBomRow
+        {
+            public string PartName { get; }
+            public int Quantity { get; }
+            public string Dimension { get; }
+            /// <summary>瑙勬牸灏哄锛氭垚鍝佸昂瀵革紙GetPartBox / 瑁呴厤浣撶粍浠跺寘鍥寸洅锛夛紝闀棵楀脳楂樺崌搴忋€?/summary>
+            public string SpecDimension { get; }
+            public string PaintStatus { get; }
+            public string CategoryGroup { get; }
+            public string PaintColor { get; }
+            /// <summary>鎵€灞炴暣鏈鸿閰嶄綋鏄剧ず鍚嶏紙绌?= 鏈綊灞炴暣鏈猴級銆?/summary>
+            public string WholeMachineGroup { get; }
+            /// <summary>浠呭鈥滈浂浠舵暣鏈衡€濊鏈夋晥锛氭暟鎹簱(bom_workflow.db)涓悓鍚嶅鍑鸿褰曠殑 Excel 璺緞锛堢┖ = 鏈壘鍒帮紝瀵煎嚭鏃朵笉鍔犺秴閾炬帴锛夈€?/summary>
+            public string PartWholeMachineBomPath { get; }
+            /// <summary>瀛愯閰嶄綋纾佺洏璺緞锛?sldasm锛夛紱鍙睍寮€鏌ョ湅鍐呴儴瀛愪欢鏃朵负闈炵┖銆?/summary>
+            public string PartPath { get; }
+            /// <summary>瀛愯閰嶄綋 / 缁勫悎浠跺唴閮ㄥ瓙椤癸紙涓昏〃涓嶅睍寮€锛岀偣閾炬帴鎴?UI 灞曞紑鏌ョ湅锛夈€?/summary>
+            public IReadOnlyList<PaintUnitPartBomRow> Children { get; }
+
+            public PaintUnitPartBomRow(
+                string partName,
+                int quantity,
+                string dimension,
+                string specDimension,
+                string paintStatus,
+                string categoryGroup,
+                string paintColor = "",
+                string wholeMachineGroup = "",
+                string partPath = "",
+                IReadOnlyList<PaintUnitPartBomRow>? children = null,
+                string partWholeMachineBomPath = "")
+            {
+                PartName = partName ?? "";
+                Quantity = quantity;
+                Dimension = dimension ?? "";
+                SpecDimension = specDimension ?? "";
+                PaintStatus = paintStatus ?? "";
+                CategoryGroup = categoryGroup ?? "";
+                PaintColor = paintColor ?? "";
+                WholeMachineGroup = wholeMachineGroup ?? "";
+                PartPath = partPath ?? "";
+                Children = children ?? Array.Empty<PaintUnitPartBomRow>();
+                PartWholeMachineBomPath = partWholeMachineBomPath ?? "";
+            }
+
+            public bool HasExpandableChildren => Children != null && Children.Count > 0;
+        }
+
+        private sealed class PaintUnitPartBomSection
+        {
+            public string SectionTitle { get; }
+            public int AssemblySetCount { get; }
+            public IReadOnlyList<PaintUnitPartBomRow> Rows { get; }
+
+            public PaintUnitPartBomSection(
+                string sectionTitle,
+                IReadOnlyList<PaintUnitPartBomRow> rows,
+                int assemblySetCount = 0)
+            {
+                SectionTitle = sectionTitle ?? "";
+                Rows = rows ?? Array.Empty<PaintUnitPartBomRow>();
+                AssemblySetCount = assemblySetCount;
+            }
+        }
+
+        /// <summary>闆朵欢 BOM 鍒嗙粍锛氶挘閲?/ 鏂圭 / 鏈哄姞 / 澶栬喘锛涘叾瀹冪被鍒繑鍥炵┖涓层€?/summary>
+        private static string ResolvePaintUnitPartCategoryGroup(string category)
+        {
+            if (IsSheetMetalBomCategory(category))
+            {
+                return "閽ｉ噾";
+            }
+
+            if (IsPipePartCategory(category))
+            {
+                return "鏂圭";
+            }
+
+            if (IsMachiningPartCategory(category))
+            {
+                return "鏈哄姞";
+            }
+
+            if (IsPurchasedPartCategory(category))
+            {
+                return "澶栬喘";
+            }
+
+            return "";
+        }
+
+        private static bool IsPartComponentPainted(
+            Component2 component,
+            string partPath,
+            HashSet<string> paintedNameSet)
+        {
+            if (!string.IsNullOrWhiteSpace(partPath)
+                && PaintedPartVectorStore.IsFileMarkedAsPainted(partPath, paintedNameSet))
+            {
+                return true;
+            }
+
+            return IsDefaultPaintPartBySheetMetal(component);
+        }
+
+        /// <summary>
+        /// 鍠锋紗 BOM 涓€椤?鈫?闆朵欢 BOM 涓€琛岋細鍠锋紗瑁呴厤浣撳彧鍑鸿閰嶄綋鏈韩锛堢缉鐣ュ浘/鏁伴噺锛夛紝涓嶅睍寮€瀛愰浂浠讹紱鐙珛鍠锋紗闆朵欢鍑鸿闆朵欢銆?        /// </summary>
+        private static bool TryBuildPaintUnitPartBomRow(
+            TopLevelBomExportRow unit,
+            Component2 unitComp,
+            SldWorks? swApp,
+            HashSet<string> paintedNameSet,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            string mainAssemblyFullPath,
+            out PaintUnitPartBomRow row)
+        {
+            row = default;
+            string name = unit.DisplayName.Trim();
+            if (string.IsNullOrEmpty(name))
+            {
+                return false;
+            }
+
+            TryRegisterHierarchicalComponentForThumbnail(
+                unitComp,
+                name,
+                bomPartsForExport,
+                mainAssemblyFullPath);
+
+            int qty = unit.Quantity > 0 ? unit.Quantity : 1;
+            string paintColor = unit.PaintColor ?? "";
+            string specDim = "";
+
+            if (IsComponentSubAssembly(unitComp, resolveLightweight: true))
+            {
+                string asmPath = unitComp.GetPathName()?.Trim() ?? "";
+                bool isPainted = !string.IsNullOrWhiteSpace(asmPath)
+                    && PaintedPartVectorStore.IsFileMarkedAsPainted(asmPath, paintedNameSet);
+                bool isPurchased = IsPurchasedAssemblyBomUnit(unitComp, asmPath);
+                List<PaintUnitPartBomRow> innerRows = BuildInnerPartBomRowsForSubAssembly(
+                    unitComp,
+                    swApp,
+                    mainAssemblyFullPath,
+                    paintedNameSet,
+                    bomPartsForExport);
+                specDim = ResolveComponentBoundingBoxDimensionDisplay(unitComp);
+                row = new PaintUnitPartBomRow(
+                    name,
+                    qty,
+                    specDim,
+                    specDim,
+                    isPainted ? "鍠锋紗" : "闈炲柗婕?,
+                    isPurchased ? "澶栬喘" : "缁勫悎浠?,
+                    paintColor,
+                    unit.WholeMachineGroup,
+                    asmPath,
+                    innerRows,
+                    partWholeMachineBomPath: unit.PartWholeMachineBomPath);
+                return true;
+            }
+
+            TryResolveLightweightComponentForBomFilter(unitComp);
+            ModelDoc2? doc = unitComp.GetModelDoc2() as ModelDoc2;
+            if (doc == null || doc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return false;
+            }
+
+            string partPath = doc.GetPathName()?.Trim() ?? unitComp.GetPathName()?.Trim() ?? "";
+            BomPartCategoryResolution catRes = ComputeBomStylePartCategory(
+                doc,
+                unitComp,
+                allowMaterialPropertyWrite: false);
+            string categoryGroup = ResolvePaintUnitPartCategoryGroup(catRes.Category);
+            if (string.IsNullOrEmpty(categoryGroup))
+            {
+                string fallback = NormalizePartDrawingDisplayType(catRes.Category);
+                categoryGroup = string.IsNullOrEmpty(fallback) ? catRes.Category : fallback;
+            }
+
+            bool painted = IsPartComponentPainted(unitComp, partPath, paintedNameSet);
+            PartDoc part = (PartDoc)doc;
+            specDim = ResolvePartSpecDimension(part);
+            row = new PaintUnitPartBomRow(
+                name,
+                qty,
+                ResolveBomPartBoundingBoxDimensionForPartBom(catRes),
+                specDim,
+                painted ? "鍠锋紗" : "闈炲柗婕?,
+                categoryGroup,
+                paintColor,
+                unit.WholeMachineGroup,
+                partWholeMachineBomPath: unit.PartWholeMachineBomPath);
+            return true;
+        }
+
+        private static List<PaintUnitPartBomRow> BuildPaintUnitPartBomRows(
+            AssemblyDoc swAssembly,
+            SldWorks? swApp,
+            string mainAssemblyFullPath,
+            IReadOnlyList<TopLevelBomExportRow> paintUnits,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            HashSet<string> paintedNameSet)
+        {
+            var rows = new List<PaintUnitPartBomRow>();
+            Dictionary<string, Component2> componentMap = BuildComponentMapForBomMatch(swAssembly);
+
+            foreach (TopLevelBomExportRow unit in paintUnits)
+            {
+                if (string.IsNullOrWhiteSpace(unit.DisplayName))
+                {
+                    continue;
+                }
+
+                if (!componentMap.TryGetValue(unit.DisplayName, out Component2? unitComp) || unitComp == null)
+                {
+                    Console.WriteLine($"闆朵欢 BOM锛氳烦杩囨湭瀹氫綅缁勪欢銆寋unit.DisplayName}銆?);
+                    continue;
+                }
+
+                if (!TryBuildPaintUnitPartBomRow(
+                        unit,
+                        unitComp,
+                        swApp,
+                        paintedNameSet,
+                        bomPartsForExport,
+                        mainAssemblyFullPath,
+                        out PaintUnitPartBomRow row))
+                {
+                    Console.WriteLine($"闆朵欢 BOM锛氭棤娉曡В鏋愬柗婕嗗崟浣嶃€寋unit.DisplayName}銆?);
+                    continue;
+                }
+
+                rows.Add(row);
+            }
+
+            return rows;
+        }
+
+        private static List<PaintUnitPartBomSection> BuildPaintUnitPartBomSections(
+            AssemblyDoc parentAssembly,
+            IReadOnlyList<PaintUnitPartBomRow> partRows,
+            Dictionary<string, string> wholeMachineGroupToAssemblyPath,
+            string rootAssemblyDisplayName)
+        {
+            var sections = new List<PaintUnitPartBomSection>();
+            if (partRows == null || partRows.Count == 0)
+            {
+                return sections;
+            }
+
+            bool hasWholeMachineGroups = false;
+            foreach (PaintUnitPartBomRow row in partRows)
+            {
+                if (!string.IsNullOrWhiteSpace(row.WholeMachineGroup))
+                {
+                    hasWholeMachineGroups = true;
+                    break;
+                }
+            }
+
+            if (!hasWholeMachineGroups)
+            {
+                sections.Add(new PaintUnitPartBomSection(rootAssemblyDisplayName, partRows));
+                return sections;
+            }
+
+            var groupOrder = new List<string>();
+            var rowsByGroup = new Dictionary<string, List<PaintUnitPartBomRow>>(StringComparer.OrdinalIgnoreCase);
+            foreach (PaintUnitPartBomRow row in partRows)
+            {
+                string group = row.WholeMachineGroup?.Trim() ?? string.Empty;
+                if (!rowsByGroup.TryGetValue(group, out List<PaintUnitPartBomRow>? bucket))
+                {
+                    bucket = new List<PaintUnitPartBomRow>();
+                    rowsByGroup[group] = bucket;
+                    groupOrder.Add(group);
+                }
+
+                bucket.Add(row);
+            }
+
+            foreach (string group in groupOrder)
+            {
+                if (!rowsByGroup.TryGetValue(group, out List<PaintUnitPartBomRow>? bucket) || bucket.Count == 0)
+                {
+                    continue;
+                }
+
+                bucket.Sort((a, b) => BomWorkflowDatabase.CompareItemsByCategoryThenName(
+                    new BomWorkflowItemRecord { CategoryGroup = a.CategoryGroup, PartName = a.PartName, ProductionStatus = BomProductionStatus.DefaultStatus },
+                    new BomWorkflowItemRecord { CategoryGroup = b.CategoryGroup, PartName = b.PartName, ProductionStatus = BomProductionStatus.DefaultStatus }));
+
+                string sectionTitle = string.IsNullOrEmpty(group) ? "鍏跺畠" : group;
+                int setCount = 0;
+                if (!string.IsNullOrEmpty(group)
+                    && wholeMachineGroupToAssemblyPath.TryGetValue(group, out string? asmPath)
+                    && !string.IsNullOrWhiteSpace(asmPath))
+                {
+                    setCount = CountAssemblyInstancesInParent(parentAssembly, asmPath);
+                }
+
+                sections.Add(new PaintUnitPartBomSection(sectionTitle, bucket, setCount));
+            }
+
+            return sections;
+        }
+
+        /// <summary>
+        /// 瀵煎嚭闆朵欢 BOM锛氬叏閮ㄩ浂浠剁撼鍏ワ紙鍚湭鏍囨敞锛夛紱鍚戦噺搴撴爣娉ㄧ殑鍠锋紗瑁呴厤浣撳彧鍑轰竴琛屻€佷笉灞曞紑瀛愪欢锛涜緭鍑恒€岄挘閲慭瑁呴厤浣撳悕_闆朵欢BOM.xlsx銆嶃€?        /// 瑁呴厤浣撴爣娉ㄣ€屾暣鏈恒€嶆椂鎸夋暣鏈哄垎娈靛啓鍑猴紙鍘?1048 鍚堝苟閫昏緫锛夈€?        /// </summary>
+        private static int RunPaintUnitPartBomDirectExcel(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            string fullPath,
+            string assemblyDirectory,
+            bool exportExcel,
+            bool embedThumbnailsInExcel,
+            bool taskPaneCollectionMode,
+            System.Diagnostics.Stopwatch stopwatch)
+        {
+            var bomPartsForExport = new Dictionary<string, BomPartExportInfo>(StringComparer.OrdinalIgnoreCase);
+            if (!taskPaneCollectionMode)
+            {
+                ResetPartListCache();
+            }
+
+            if (!TryCollectPartBomDescendantRows(
+                    swModel,
+                    swApp,
+                    fullPath,
+                    bomPartsForExport,
+                    out List<TopLevelBomExportRow> paintUnits,
+                    out Dictionary<string, string> wholeMachineGroupToAssemblyPath))
+            {
+                string msg = "鏈壘鍒板彲瀵煎嚭鐨勯浂浠?BOM 椤癸紙瑁呴厤浣撲笅鏃犳湁鏁堥浂浠讹紱鍠锋紗瑁呴厤浣撲笉灞曞紑瀛愪欢锛夈€?;
+                Console.WriteLine(msg);
+                swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                return -1;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
+            List<PaintUnitPartBomRow> partRows = BuildPaintUnitPartBomRows(
+                (AssemblyDoc)swModel,
+                swApp,
+                fullPath,
+                paintUnits,
+                bomPartsForExport,
+                paintedNameSet);
+            partRows.Sort((a, b) => BomWorkflowDatabase.CompareItemsByCategoryThenName(
+                new BomWorkflowItemRecord { CategoryGroup = a.CategoryGroup, PartName = a.PartName, ProductionStatus = BomProductionStatus.DefaultStatus },
+                new BomWorkflowItemRecord { CategoryGroup = b.CategoryGroup, PartName = b.PartName, ProductionStatus = BomProductionStatus.DefaultStatus }));
+
+            if (partRows.Count == 0)
+            {
+                string msg = "鍠锋紗鍗曚綅鏈兘瑙ｆ瀽涓洪浂浠?BOM 琛岋紝鏃犳硶瀵煎嚭銆?;
+                Console.WriteLine(msg);
+                swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                return -1;
+            }
+
+            string containerName = GetAssemblyDisplayName(swModel, fullPath);
+            List<PaintUnitPartBomSection> sections = BuildPaintUnitPartBomSections(
+                (AssemblyDoc)swModel,
+                partRows,
+                wholeMachineGroupToAssemblyPath,
+                containerName);
+
+            if (sections.Count == 0)
+            {
+                string msg = "鍠锋紗鍗曚綅鏈兘瑙ｆ瀽涓洪浂浠?BOM 琛岋紝鏃犳硶瀵煎嚭銆?;
+                Console.WriteLine(msg);
+                swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                return -1;
+            }
+
+            string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
+            string outputRootName = "閽ｉ噾";
+            string bomExcelDir = Path.Combine(assemblyDirectory, outputRootName);
+            Directory.CreateDirectory(bomExcelDir);
+            string excelpath = Path.Combine(bomExcelDir, asmBase + "_闆朵欢BOM.xlsx");
+            bool bomExcelWriteOk = true;
+
+            if (exportExcel)
+            {
+                string? thumbDirForExcel = taskPaneCollectionMode
+                    ? null
+                    : (embedThumbnailsInExcel
+                        ? BomThumbnailPaths.GetOrCreateThumbnailDirectoryForAssembly(fullPath)
+                        : null);
+                if (!taskPaneCollectionMode && embedThumbnailsInExcel)
+                {
+                    Console.WriteLine("=== 闆朵欢 BOM锛氬啓 Excel 鏃朵粠搴撳祵鍏ョ缉鐣ュ浘锛堜笉棰勫厛鍐?PNG銆佷笉 SaveBMP锛?==");
+                }
+
+                bomExcelWriteOk = TryWritePaintUnitPartBomExcel(
+                    swApp,
+                    containerName,
+                    sections,
+                    excelpath,
+                    thumbDirForExcel,
+                    bomPartsForExport.Values,
+                    out string? writeErr,
+                    assemblyFullPath: fullPath);
+
+                if (!bomExcelWriteOk)
+                {
+                    swApp.SendMsgToUser2(
+                        $"闆朵欢 BOM 瀵煎嚭澶辫触锛歿writeErr ?? "鏈煡鍘熷洜"}",
+                        (int)swMessageBoxIcon_e.swMbWarning,
+                        (int)swMessageBoxBtn_e.swMbOk);
+                }
+                else
+                {
+                    Console.WriteLine($"闆朵欢 BOM 宸插鍑猴細{excelpath}");
+                }
+            }
+
+            if (!taskPaneCollectionMode)
+            {
+                SetLastBomParts(new List<BomPartExportInfo>(bomPartsForExport.Values), fullPath);
+                _lastTaskPaneCollection = null;
+            }
+
+            if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
+            {
+                BomExportHistoryPublisher.RecordExport(fullPath, "鍠锋紗鍗曚綅闆朵欢BOM", excelpath);
+                TryRecordBomWorkflowPaintUnitExport(fullPath, excelpath, containerName, partRows);
+                Process.Start(new ProcessStartInfo(excelpath) { UseShellExecute = true });
+            }
+
+            Console.WriteLine(
+                $"=== 闆朵欢 BOM 瀵煎嚭瀹屾垚锛寋partRows.Count} 涓柗婕嗗崟浣嶃€亄sections.Count} 涓垎娈碉紝鑰楁椂 {stopwatch.ElapsedMilliseconds}ms ===");
+            return bomExcelWriteOk ? 0 : -1;
+        }
+
+        /// <summary>浠庢簮 xlsx 澶嶅埗鎵€鏈?sheet 鍒扮洰鏍?workbook锛圢POI 涓嶆彁渚涘師鐢熻法 workbook 澶嶅埗锛屾晠閫?cell 澶嶅埗鍊间笌鏍峰紡锛夈€?/summary>
+        private static bool TryCloneSheetsFromXlsx(
+            XSSFWorkbook targetWb,
+            string sourceXlsxPath,
+            string newSheetNamePrefix,
+            HashSet<string> usedSheetNames,
+            out List<string> clonedSheetNames,
+            out string? error)
+        {
+            clonedSheetNames = new List<string>();
+            error = null;
+
+            if (string.IsNullOrWhiteSpace(sourceXlsxPath) || !File.Exists(sourceXlsxPath))
+            {
+                error = $"婧?BOM 鏂囦欢涓嶅瓨鍦? {sourceXlsxPath}";
+                return false;
+            }
+
+            try
+            {
+                using var stream = new FileStream(sourceXlsxPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Read);
+                using var sourceWb = new XSSFWorkbook(stream);
+                int sheetCount = sourceWb.NumberOfSheets;
+                for (int i = 0; i < sheetCount; i++)
+                {
+                    NPOI.SS.UserModel.ISheet src = sourceWb.GetSheetAt(i);
+                    if (src == null)
+                    {
+                        continue;
+                    }
+
+                    string srcName = string.IsNullOrWhiteSpace(src.SheetName) ? $"Sheet{i}" : src.SheetName;
+                    string baseName = $"{newSheetNamePrefix}-{srcName}";
+                    string newName = MakeUniqueExcelSheetName(baseName, usedSheetNames);
+                    INpoiSheet dst = targetWb.CreateSheet(newName);
+                    clonedSheetNames.Add(newName);
+
+                    for (int c = 0; c < 32; c++)
+                    {
+                        try { dst.SetColumnWidth(c, src.GetColumnWidth(c)); }
+                        catch { }
+                    }
+
+                    int lastRow = src.LastRowNum;
+                    for (int r = 0; r <= lastRow; r++)
+                    {
+                        IRow? srcRow = src.GetRow(r);
+                        if (srcRow == null)
+                        {
+                            continue;
+                        }
+
+                        IRow dstRow = dst.CreateRow(r);
+                        try { dstRow.Height = srcRow.Height; } catch { }
+                        short lastCell = srcRow.LastCellNum;
+                        for (int c = 0; c < lastCell; c++)
+                        {
+                            ICell? srcCell = srcRow.GetCell(c);
+                            if (srcCell == null)
+                            {
+                                continue;
+                            }
+
+                            ICell dstCell = dstRow.CreateCell(c);
+                            CopyBomCellValue(srcCell, dstCell);
+                            if (srcCell.CellStyle != null)
+                            {
+                                try
+                                {
+                                    var newStyle = targetWb.CreateCellStyle();
+                                    newStyle.CloneStyleFrom(srcCell.CellStyle);
+                                    dstCell.CellStyle = newStyle;
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = $"鍏嬮殕婧?BOM 澶辫触({sourceXlsxPath}): {ex.Message}";
+                return false;
+            }
+        }
+
+        private static void CopyBomCellValue(ICell src, ICell dst)
+        {
+            if (src == null || dst == null)
+            {
+                return;
+            }
+
+            try
+            {
+                switch (src.CellType)
+                {
+                    case CellType.Numeric:
+                        if (DateUtil.IsCellDateFormatted(src))
+                        {
+                            try
+                            {
+                                DateTime? dt = src.DateCellValue;
+                                if (dt.HasValue)
+                                {
+                                    dst.SetCellValue(dt.Value);
+                                }
+                                else
+                                {
+                                    dst.SetCellValue(src.NumericCellValue);
+                                }
+                            }
+                            catch { dst.SetCellValue(src.NumericCellValue); }
+                        }
+                        else
+                        {
+                            dst.SetCellValue(src.NumericCellValue);
+                        }
+                        break;
+                    case CellType.String:
+                        dst.SetCellValue(src.StringCellValue ?? "");
+                        break;
+                    case CellType.Boolean:
+                        dst.SetCellValue(src.BooleanCellValue);
+                        break;
+                    case CellType.Formula:
+                        try { dst.SetCellFormula(src.CellFormula); } catch { }
+                        break;
+                    case CellType.Error:
+                        try { dst.SetCellErrorValue(src.ErrorCellValue); } catch { }
+                        break;
+                    case CellType.Blank:
+                    default:
+                        break;
+                }
+            }
+            catch
+            {
+                // 鍗曞厓鏍煎鍒跺け璐ヤ笉闃诲鏁磋〃
+            }
+        }
+
+        private static bool TryWritePaintUnitPartBomExcel(
+            SldWorks? swApp,
+            string assemblyDisplayName,
+            IReadOnlyList<PaintUnitPartBomSection> sections,
+            string excelPath,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            out string? failureReason,
+            string? assemblyFullPath = null)
+        {
+            failureReason = null;
+            if (sections == null || sections.Count == 0 || string.IsNullOrWhiteSpace(excelPath))
+            {
+                failureReason = sections == null || sections.Count == 0
+                    ? "鏃犻浂浠?BOM 鏁版嵁銆?
+                    : "Excel 璺緞鏃犳晥銆?;
+                return false;
+            }
+
+            int totalRows = 0;
+            foreach (PaintUnitPartBomSection section in sections)
+            {
+                if (section?.Rows != null)
+                {
+                    totalRows += section.Rows.Count;
+                }
+            }
+
+            if (totalRows == 0)
+            {
+                failureReason = "鏃犻浂浠?BOM 鏁版嵁銆?;
+                return false;
+            }
+
+            try
+            {
+                EnsureNpoiRuntimeDependenciesForSolidWorksHost();
+
+                string? dir = Path.GetDirectoryName(excelPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                var wb = new XSSFWorkbook();
+                ICellStyle centered = CreateBomExcelCenteredStyle(wb);
+                ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
+                ICellStyle hyperlinkStyle = CreateBomExcelHyperlinkStyle(wb, centered);
+
+                string[] headers = { "闆朵欢鍙?, "缂╃暐鍥?, "鏁伴噺", "灏哄", "瑙勬牸灏哄", "鍠锋紗/闈炲柗婕?, "绫诲埆", "鍠锋紗棰滆壊" };
+                const int lastCol = 7;
+
+                // 棰勫厛鍏嬮殕鎵€鏈夈€岄浂浠舵暣鏈恒€嶅搴旂殑婧?BOM sheet 鍒颁富 workbook锛?                // 浠呭湪鍒涘缓鐩綍 / 鏁存満鍒嗘 sheet 涔嬪墠寤哄ソ,纭繚涓?BOM 琛岃秴閾炬帴鐩爣宸插瓨鍦ㄣ€?                var partWholeMachineSheetNameByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var preCloneUsedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "鐩綍" };
+                var uniqueWholeMachinePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (PaintUnitPartBomSection section in sections)
+                {
+                    if (section?.Rows == null)
+                    {
+                        continue;
+                    }
+
+                    foreach (PaintUnitPartBomRow row in section.Rows)
+                    {
+                        string p = (row.PartWholeMachineBomPath ?? "").Trim();
+                        if (!string.IsNullOrEmpty(p))
+                        {
+                            uniqueWholeMachinePaths.Add(p);
+                        }
+                    }
+                }
+
+                if (uniqueWholeMachinePaths.Count > 0)
+                {
+                    int cloneIndex = 0;
+                    foreach (string srcPath in uniqueWholeMachinePaths)
+                    {
+                        cloneIndex++;
+                        string prefix = $"闆朵欢鏁存満{cloneIndex}";
+                        if (TryCloneSheetsFromXlsx(wb, srcPath, prefix, preCloneUsedNames, out List<string> cloned, out string? cloneErr))
+                        {
+                            if (cloned.Count > 0)
+                            {
+                                partWholeMachineSheetNameByPath[srcPath] = cloned[0];
+                                Console.WriteLine($"[闆朵欢鏁存満] 宸插悎骞舵簮 BOM: {srcPath} 鈫?sheet銆寋cloned[0]}銆?);
+                            }
+                        }
+                        else
+                        {
+                            Console.WriteLine($"[闆朵欢鏁存満] 鍚堝苟婧?BOM 澶辫触锛堣灏嗕笉杩炴帴锛? {cloneErr}");
+                        }
+                    }
+                }
+
+                bool multipleSections = sections.Count > 1
+                    || (sections.Count == 1
+                        && !string.Equals(
+                            sections[0].SectionTitle?.Trim(),
+                            assemblyDisplayName?.Trim(),
+                            StringComparison.OrdinalIgnoreCase));
+
+                if (multipleSections)
+                {
+                    var sectionSheets = new List<(PaintUnitPartBomSection Section, string SheetName)>();
+                    var usedSheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "鐩綍" };
+                    foreach (string preName in preCloneUsedNames)
+                    {
+                        if (!preName.Equals("鐩綍", StringComparison.OrdinalIgnoreCase))
+                        {
+                            usedSheetNames.Add(preName);
+                        }
+                    }
+
+                    foreach (PaintUnitPartBomSection section in sections)
+                    {
+                        if (section.Rows == null || section.Rows.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        string sectionLabel = string.IsNullOrEmpty(section.SectionTitle) ? "鍏跺畠" : section.SectionTitle;
+                        string sheetName = MakeUniqueExcelSheetName(sectionLabel, usedSheetNames);
+                        sectionSheets.Add((section, sheetName));
+                    }
+
+                    if (sectionSheets.Count == 0)
+                    {
+                        failureReason = "鏃犻浂浠?BOM 鏁版嵁銆?;
+                        wb.Close();
+                        return false;
+                    }
+
+                    INpoiSheet indexSheet = wb.CreateSheet("鐩綍");
+                    WriteWholeMachinePartBomIndexSheet(
+                        wb,
+                        indexSheet,
+                        assemblyDisplayName,
+                        sectionSheets,
+                        titleMerged,
+                        centered,
+                        hyperlinkStyle);
+
+                    foreach ((PaintUnitPartBomSection section, string sheetName) in sectionSheets)
+                    {
+                        INpoiSheet sectionSheet = wb.CreateSheet(sheetName);
+                        ApplyPaintUnitPartBomSheetColumnWidths(sectionSheet);
+                        WritePaintUnitPartBomSectionToSheet(
+                            wb,
+                            sectionSheet,
+                            section,
+                            startRow0: -1,
+                            writeSectionTitle: true,
+                            titleMerged,
+                            centered,
+                            headers,
+                            lastCol,
+                            thumbnailDirectory,
+                            thumbnailExportFallback,
+                            assemblyFullPath,
+                            writeBackToIndexLink: true,
+                            indexSheetName: "鐩綍",
+                            hyperlinkStyle,
+                            usedSheetNames,
+                            partWholeMachineSheetNameByPath);
+                    }
+                }
+                else
+                {
+                    INpoiSheet sheet = wb.CreateSheet("闆朵欢BOM");
+                    ApplyPaintUnitPartBomSheetColumnWidths(sheet);
+                    var usedSheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "闆朵欢BOM" };
+                    foreach (string preName in preCloneUsedNames)
+                    {
+                        if (!preName.Equals("闆朵欢BOM", StringComparison.OrdinalIgnoreCase))
+                        {
+                            usedSheetNames.Add(preName);
+                        }
+                    }
+
+                    int excelRow0 = 0;
+                    IRow rootTitleRow = sheet.CreateRow(excelRow0);
+                    ICell asmTitleCell = rootTitleRow.CreateCell(0);
+                    asmTitleCell.SetCellValue(assemblyDisplayName);
+                    asmTitleCell.CellStyle = titleMerged;
+                    for (int c = 1; c <= lastCol; c++)
+                    {
+                        rootTitleRow.CreateCell(c).CellStyle = titleMerged;
+                    }
+
+                    sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 0, lastCol));
+
+                    foreach (PaintUnitPartBomSection section in sections)
+                    {
+                        if (section.Rows == null || section.Rows.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        excelRow0 = WritePaintUnitPartBomSectionToSheet(
+                            wb,
+                            sheet,
+                            section,
+                            excelRow0,
+                            writeSectionTitle: false,
+                            titleMerged,
+                            centered,
+                            headers,
+                            lastCol,
+                            thumbnailDirectory,
+                            thumbnailExportFallback,
+                            assemblyFullPath,
+                            writeBackToIndexLink: false,
+                            indexSheetName: "鐩綍",
+                            hyperlinkStyle,
+                            usedSheetNames,
+                            partWholeMachineSheetNameByPath);
+                    }
+                }
+
+                // 鏀跺熬锛氭妸銆岀洰褰曘€峴heet 璋冨埌绗?0 浣嶏紙棰勫厠闅嗙殑銆岄浂浠舵暣鏈篘-鈥︺€嶃€乻ection sheet 鍒涘缓椤哄簭鍙兘鎺掑湪鐩綍鍓嶉潰锛夛紝
+                // 鍚屾椂鎶婃椿鍔?sheet 璁句负銆岀洰褰曘€嶏紝璁╃敤鎴锋墦寮€ Excel 鐩存帴鐪嬪埌鐩綍鑰屼笉鏄煇涓鍏嬮殕 sheet銆?                int totalSheets = wb.NumberOfSheets;
+                string firstSheetName = multipleSections ? "鐩綍" : "闆朵欢BOM";
+                if (totalSheets > 1)
+                {
+                    try
+                    {
+                        if (multipleSections)
+                        {
+                            int idx = wb.GetSheetIndex("鐩綍");
+                            if (idx > 0)
+                            {
+                                wb.SetSheetOrder("鐩綍", 0);
+                            }
+                        }
+
+                        wb.SetActiveSheet(0);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[闆朵欢BOM] 璋冩暣 sheet 椤哄簭/娲诲姩 sheet 澶辫触锛歿ex.Message}");
+                    }
+                }
+
+                _ = firstSheetName; // 浠呯敤浜庡彲璇绘€?瀹為檯椤哄簭鐢?multipleSections 鍒嗘敮鍐冲畾
+
+                using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
+                {
+                    wb.Write(fsOut);
+                }
+
+                wb.Close();
+                Console.WriteLine(
+                    multipleSections
+                        ? $"宸插啓鍏ラ浂浠?BOM Excel锛歿excelPath}锛堢洰褰?+ {sections.Count} 涓暣鏈哄伐浣滆〃銆亄totalRows} 琛岋級"
+                        : $"宸插啓鍏ラ浂浠?BOM Excel锛歿excelPath}锛坽totalRows} 琛岋級");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Exception root = ex;
+                while (root.InnerException != null)
+                {
+                    root = root.InnerException;
+                }
+
+                failureReason = root.Message;
+                Console.WriteLine($"鍐欏叆闆朵欢 BOM Excel 澶辫触锛歿ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>浼樺厛瑁呴厤鏍戝垎缁勶紝澶辫触鏃跺洖閫€ SW 缂╄繘 BOM 琛ㄣ€?/summary>
+        private static bool TryCollectHierarchicalAssemblyBomGroups(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            string fullPath,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            out List<HierarchicalAssemblyBomGroup> groups)
+        {
+            groups = BuildHierarchicalAssemblyGroupsFromTree(
+                (AssemblyDoc)swModel,
+                bomPartsForExport,
+                fullPath);
+            if (groups.Count > 0)
+            {
+                Console.WriteLine("=== 灞傜骇 BOM锛氭暟鎹簮 = 瑁呴厤鏍戯紙浠呬竴绾у瓙瑁呴厤浣擄紝渚涜〃鍥為€€锛?==");
+                return true;
+            }
+
+            if (TryBuildHierarchicalGroupsFromBomTable(
+                    swApp,
+                    swModel,
+                    bomPartsForExport,
+                    out groups,
+                    out string? tableReason))
+            {
+                Console.WriteLine("=== 灞傜骇 BOM锛氭暟鎹簮 = SW 缂╄繘 BOM 琛紙瑁呴厤鏍戞湭瑙ｆ瀽鍒板瓙瑁呴厤浣撶粍鏃剁殑鍥為€€锛?==");
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(tableReason))
+            {
+                Console.WriteLine($"灞傜骇 BOM锛歿tableReason}");
+            }
+
+            groups = new List<HierarchicalAssemblyBomGroup>();
+            return false;
+        }
+
+        /// <summary>灞傜骇 BOM 涓撶敤锛?see cref="ModelDoc2.SaveBMP"/> 鈫?PNG锛堜笌 1011 涓€鑷达級銆?/summary>
+        private static void ExportHierarchicalBomThumbnails(
+            SldWorks swApp,
+            string assemblyFullPath,
+            IEnumerable<BomPartExportInfo> bomParts,
+            bool skipExistingThumbnailFiles = true,
+            IReadOnlyList<string>? sharedExistingThumbnailDirectories = null)
+        {
+            ExportBomModelThumbnails(
+                swApp,
+                assemblyFullPath,
+                bomParts,
+                skipExistingThumbnailFiles,
+                hierarchicalAssemblyMode: true,
+                sharedExistingThumbnailDirectories: sharedExistingThumbnailDirectories);
+        }
+
+        /// <summary>
+        /// 椤跺眰 BOM Excel锛氱 1 琛屾€昏鍚嶇О锛堝悎骞舵棤鍥撅級锛涚 2 琛屽垪鍚嶏紱浠ヤ笅 = 绗竴绾х粍浠?+ SaveBMP PNG銆?        /// </summary>
+        private static bool TryWriteTopLevelAssemblyBomExcel(
+            SldWorks? swApp,
+            string assemblyDisplayName,
+            IReadOnlyList<TopLevelBomExportRow> topRows,
+            string excelPath,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            Dictionary<string, bool> dwgFileCache,
+            out string? failureReason,
+            string? dwgAssemblyDirectory = null,
+            string? assemblyFullPath = null)
+        {
+            failureReason = null;
+            if (topRows == null || topRows.Count == 0 || string.IsNullOrWhiteSpace(excelPath))
+            {
+                failureReason = topRows == null || topRows.Count == 0
+                    ? "鏃犻《灞?BOM 鏁版嵁銆?
+                    : "Excel 璺緞鏃犳晥銆?;
+                return false;
+            }
+
+            try
+            {
+                EnsureNpoiRuntimeDependenciesForSolidWorksHost();
+
+                string? dir = Path.GetDirectoryName(excelPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                string? dwgRoot = string.IsNullOrWhiteSpace(dwgAssemblyDirectory) ? dir : dwgAssemblyDirectory;
+
+                var wb = new XSSFWorkbook();
+                INpoiSheet sheet = wb.CreateSheet("BOM");
+                sheet.SetColumnWidth(BomExcelPartNameColumnIndex, 42 * 256);
+                sheet.SetColumnWidth(BomExcelThumbnailColumnIndex, 16 * 256);
+                sheet.SetColumnWidth(2, 10 * 256);
+                sheet.SetColumnWidth(3, 16 * 256);
+
+                ICellStyle centered = CreateBomExcelCenteredStyle(wb);
+                ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
+
+                IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
+                int excelRow0 = 0;
+                const int lastCol = 3;
+
+                IRow rootTitleRow = sheet.CreateRow(excelRow0);
+                ICell asmTitleCell = rootTitleRow.CreateCell(0);
+                asmTitleCell.SetCellValue(assemblyDisplayName);
+                asmTitleCell.CellStyle = titleMerged;
+                rootTitleRow.CreateCell(1).CellStyle = titleMerged;
+                rootTitleRow.CreateCell(2).CellStyle = titleMerged;
+                rootTitleRow.CreateCell(3).CellStyle = titleMerged;
+                sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 0, 3));
+
+                excelRow0++;
+                IRow columnHeaderRow = sheet.CreateRow(excelRow0);
+                string[] headers = { "闆朵欢鍙?, "缂╃暐鍥?, "鏁伴噺", "鍠锋紗棰滆壊" };
+                for (int c = 0; c < headers.Length; c++)
+                {
+                    ICell hc = columnHeaderRow.CreateCell(c);
+                    hc.SetCellValue(headers[c]);
+                    hc.CellStyle = titleMerged;
+                }
+
+                foreach (TopLevelBomExportRow row in topRows)
+                {
+                    excelRow0++;
+                    IRow dataRow = sheet.CreateRow(excelRow0);
+
+                    ICell nameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
+                    nameCell.SetCellValue(row.DisplayName);
+                    nameCell.CellStyle = centered;
+
+                    string qtyText = row.Quantity > 0 ? row.Quantity.ToString() : "";
+
+                    ICell qtyCell = dataRow.CreateCell(2);
+                    qtyCell.SetCellValue(qtyText);
+                    qtyCell.CellStyle = centered;
+
+                    ICell paintColorCell = dataRow.CreateCell(3);
+                    paintColorCell.SetCellValue(row.PaintColor);
+                    paintColorCell.CellStyle = centered;
+
+                    TryEmbedTopLevelRowThumbnailFromSavedPng(
+                        wb,
+                        drawingPatriarch,
+                        dataRow,
+                        excelRow0,
+                        row.DisplayName,
+                        thumbnailDirectory,
+                        thumbnailExportFallback,
+                        assemblyFullPath: assemblyFullPath);
+
+                    EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
+                }
+
+                using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
+                {
+                    wb.Write(fsOut);
+                }
+
+                wb.Close();
+                Console.WriteLine($"宸插啓鍏ラ《灞?BOM Excel锛歿excelPath}锛堟€昏銆寋assemblyDisplayName}銆? {topRows.Count} 椤癸級");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Exception root = ex;
+                while (root.InnerException != null)
+                {
+                    root = root.InnerException;
+                }
+
+                failureReason = root.Message;
+                Console.WriteLine($"鍐欏叆椤跺眰 BOM Excel 澶辫触锛歿ex.Message}");
+                return false;
+            }
+        }
+
+        private static Dictionary<string, bool> ScanDwgFilesForBomExport(IEnumerable<string> drawingSearchRoots)
+        {
+            var dwgFileCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            foreach (string searchRoot in drawingSearchRoots)
+            {
+                if (!Directory.Exists(searchRoot))
+                {
+                    continue;
+                }
+
+                foreach (string dwgFile in Directory.EnumerateFiles(searchRoot, "*.dwg", SearchOption.AllDirectories))
+                {
+                    string fileNameWithoutExt = Path.GetFileNameWithoutExtension(dwgFile);
+                    dwgFileCache[fileNameWithoutExt] = true;
+                    string cleanName = fileNameWithoutExt.Replace(" ", "").Replace("-", "").Replace("_", "");
+                    dwgFileCache[cleanName] = true;
+                }
+            }
+
+            return dwgFileCache;
+        }
+
+        /// <summary>
+        /// 鍒ゆ柇 BOM 琛屾槸鍚﹀凡鏈夊伐绋嬪浘 DWG锛堜笌 <see cref="run"/> 涓€昏緫涓€鑷达細棰勬壂缂撳瓨 + <see cref="DwgOutputPaths"/> 璺緞锛夈€?        /// </summary>
+        private static bool TryResolveBomRowDwgExported(
+            string partDisplayName,
+            Dictionary<string, bool> dwgFileCache,
+            IEnumerable<BomPartExportInfo>? bomParts,
+            string? assemblyDirectoryForDwg,
+            SldWorks? swApp)
+        {
+            if (!string.IsNullOrWhiteSpace(partDisplayName))
+            {
+                if (dwgFileCache.ContainsKey(partDisplayName))
+                {
+                    return true;
+                }
+
+                string cleanPartName = partDisplayName.Replace(" ", "").Replace("-", "").Replace("_", "");
+                if (dwgFileCache.ContainsKey(cleanPartName))
+                {
+                    return true;
+                }
+            }
+
+            BomPartExportInfo? info = FindBomPartExportInfoByDisplayName(partDisplayName, bomParts);
+            string modelPath = info?.PartPath?.Trim() ?? "";
+            if (string.IsNullOrEmpty(modelPath) || !File.Exists(modelPath))
+            {
+                return false;
+            }
+
+            if (TryDwgExistsForModelPathQuick(modelPath, assemblyDirectoryForDwg))
+            {
+                return true;
+            }
+
+            if (swApp == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                string fullTarget = Path.GetFullPath(modelPath);
+                ModelDoc2? partDoc = TryGetAlreadyOpenModelByPath(swApp, fullTarget);
+                if (partDoc != null
+                    && DwgOutputPaths.ExportedDrawingDwgExists(modelPath, partDoc, assemblyDirectoryForDwg))
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryResolveBomRowDwgExported({partDisplayName}): {ex.Message}");
+            }
+
+            return false;
+        }
+
+        /// <summary>涓嶆墦寮€妯″瀷锛屾寜 drw2dwg 甯歌杈撳嚭鐩綍妫€鏌?DWG 鏄惁宸插瓨鍦ㄣ€?/summary>
+        private static bool TryDwgExistsForModelPathQuick(string modelPath, string? assemblyDirectoryOverride)
+        {
+            string? dir = Path.GetDirectoryName(modelPath);
+            string baseName = Path.GetFileNameWithoutExtension(modelPath);
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(baseName))
+            {
+                return false;
+            }
+
+            string besideDwg = Path.Combine(dir, baseName + ".dwg");
+            if (File.Exists(besideDwg))
+            {
+                return true;
+            }
+
+            string drwPath = Path.Combine(dir, baseName + ".slddrw");
+            if (!File.Exists(drwPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                var settings = DwgOutputPaths.Get();
+                string engUnderPart = Path.Combine(DwgOutputPaths.ResolveOutputRoot(dir), settings.EngineeringFolder);
+                if (File.Exists(Path.Combine(engUnderPart, baseName + ".dwg")))
+                {
+                    return true;
+                }
+
+                if (Directory.Exists(engUnderPart)
+                    && Directory.GetFiles(engUnderPart, baseName + "_*.dwg").Length > 0)
+                {
+                    return true;
+                }
+
+                if (Directory.Exists(engUnderPart))
+                {
+                    foreach (string sub in Directory.GetDirectories(engUnderPart))
+                    {
+                        if (File.Exists(Path.Combine(sub, baseName + ".dwg")))
+                        {
+                            return true;
+                        }
+
+                        if (Directory.GetFiles(sub, baseName + "_*.dwg").Length > 0)
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(assemblyDirectoryOverride)
+                    && !string.Equals(
+                        Path.GetFullPath(assemblyDirectoryOverride),
+                        Path.GetFullPath(dir),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    string engUnderAsm = Path.Combine(
+                        DwgOutputPaths.ResolveOutputRoot(assemblyDirectoryOverride),
+                        settings.EngineeringFolder);
+                    if (File.Exists(Path.Combine(engUnderAsm, baseName + ".dwg")))
+                    {
+                        return true;
+                    }
+
+                    if (Directory.Exists(engUnderAsm)
+                        && Directory.GetFiles(engUnderAsm, baseName + "_*.dwg").Length > 0)
+                    {
+                        return true;
+                    }
+
+                    if (Directory.Exists(engUnderAsm))
+                    {
+                        foreach (string sub in Directory.GetDirectories(engUnderAsm))
+                        {
+                            if (File.Exists(Path.Combine(sub, baseName + ".dwg")))
+                            {
+                                return true;
+                            }
+
+                            if (Directory.GetFiles(sub, baseName + "_*.dwg").Length > 0)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryDwgExistsForModelPathQuick: {ex.Message}");
+            }
+
+            return false;
+        }
+
+        private static bool IsComponentSubAssembly(Component2 component, bool resolveLightweight = true)
+        {
+            string path = component.GetPathName()?.Trim() ?? "";
+            if (path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (!resolveLightweight)
+            {
+                return false;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+            return doc?.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY;
+        }
+
+        private static bool IsComponentPart(Component2 component, bool resolveLightweight = true)
+        {
+            string path = component.GetPathName()?.Trim() ?? "";
+            if (path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (!resolveLightweight)
+            {
+                return false;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+            return doc?.GetType() == (int)swDocumentTypes_e.swDocPART;
+        }
+
+        /// <summary>
+        /// 瑁呴厤浣撶粍浠跺悕 鈫?BOM 闆朵欢鍚嶅垪锛氬悓鍚?.sldasm 涓?.sldprt 骞跺瓨鏃朵紭鍏堢櫥璁伴浂浠讹紝閬垮厤鍑哄浘鐘舵€?K 鍥犲瓙璇墦寮€瑁呴厤浣擄紙鏃犳澘鍘氾級銆?        /// </summary>
+        private static void RegisterComponentForBomMap(Dictionary<string, Component2> componentMap, Component2 component)
+        {
+            if (IsComponentEffectivelySuppressed(component))
+            {
+                return;
+            }
+
+            string componentName = NormalizeComponentLeafNameForBomMatch(component.Name2);
+            if (string.IsNullOrEmpty(componentName))
+            {
+                return;
+            }
+
+            if (!componentMap.TryGetValue(componentName, out Component2? existing))
+            {
+                componentMap[componentName] = component;
+            }
+            else if (IsComponentPart(component, resolveLightweight: false)
+                && !IsComponentPart(existing, resolveLightweight: false))
+            {
+                componentMap[componentName] = component;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+            string partPath = doc?.GetPathName()?.Trim() ?? component.GetPathName()?.Trim() ?? "";
+            if (string.IsNullOrEmpty(partPath))
+            {
+                return;
+            }
+
+            string fileStem = Path.GetFileNameWithoutExtension(partPath);
+            if (!string.Equals(fileStem, componentName, StringComparison.OrdinalIgnoreCase))
+            {
+                RegisterComponentAliasForBomMap(componentMap, fileStem, component);
+            }
+
+            string configName = component.ReferencedConfiguration?.Trim() ?? "";
+            if (!string.IsNullOrEmpty(configName)
+                && !string.Equals(configName, componentName, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(configName, fileStem, StringComparison.OrdinalIgnoreCase))
+            {
+                RegisterComponentAliasForBomMap(componentMap, configName, component);
+            }
+        }
+
+        private static void TryRegisterBomPartExportFromComponent(
+            Component2 component,
+            string displayName,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport)
+        {
+            if (component == null || string.IsNullOrWhiteSpace(displayName))
+            {
+                return;
+            }
+
+            if (IsComponentEffectivelySuppressed(component))
+            {
+                return;
+            }
+
+            TryResolveLightweightComponentForBomFilter(component);
+            ModelDoc2? doc = component.GetModelDoc2() as ModelDoc2;
+            string partPath = doc?.GetPathName() ?? component.GetPathName() ?? "";
+            if (string.IsNullOrEmpty(partPath))
+            {
+                return;
+            }
+
+            string rowKey = MakeBomPartExportRowKey(partPath, displayName);
+            if (string.IsNullOrEmpty(rowKey) || bomPartsForExport.ContainsKey(rowKey))
+            {
+                return;
+            }
+
+            bomPartsForExport[rowKey] = new BomPartExportInfo
+            {
+                PartName = displayName,
+                PartPath = partPath,
+                ReferencedConfiguration = component.ReferencedConfiguration ?? "",
+                Category = IsComponentSubAssembly(component) ? "缁勫悎浠? : "鍏朵粬"
+            };
+        }
+
+        private sealed class HierarchicalGroupAccumulator
+        {
+            public int HeaderInstanceCount;
+        }
+
+        /// <summary>鏍硅閰嶄綋涓嬩粎椤跺眰瀛愯閰嶄綋锛?see cref="AssemblyDoc.GetComponents"/> 鍙傛暟 true = 浠呯涓€绾э紝false 浼氶€掑綊鍏ㄩ儴闆朵欢锛夈€?/summary>
+        private static List<Component2> GetTopLevelSubAssemblies(AssemblyDoc swAssembly)
+        {
+            var result = new List<Component2>();
+            object[]? topComponents = swAssembly.GetComponents(true) as object[];
+            if (topComponents == null)
+            {
+                return result;
+            }
+
+            foreach (object compObj in topComponents)
+            {
+                if (compObj is Component2 comp && IsComponentSubAssembly(comp, resolveLightweight: true))
+                {
+                    result.Add(comp);
+                }
+            }
+
+            // SW API 杩斿洖椤哄簭甯镐笌鐗瑰緛鏍戞樉绀虹浉鍙嶏細鍙嶈浆鍚庝负鎬昏閰嶄綋鑷笂鑰屼笅锛堟爲椤?鈫?Excel 闈犲墠琛岋級銆?            if (result.Count > 1)
+            {
+                result.Reverse();
+            }
+
+            return result;
+        }
+
+        /// <summary>灞傜骇琛細鐧昏涓€绾у瓙瑁呴厤浣?.sldasm)銆?/summary>
+        private static void TryRegisterHierarchicalComponentForThumbnail(
+            Component2 component,
+            string displayName,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            string? excludeMainAssemblyPath)
+        {
+            if (component == null || string.IsNullOrWhiteSpace(displayName))
+            {
+                return;
+            }
+
+            string partPath = component.GetPathName()?.Trim() ?? "";
+            if (string.IsNullOrEmpty(partPath))
+            {
+                return;
+            }
+
+            string ext = Path.GetExtension(partPath);
+            bool isPart = string.Equals(ext, ".sldprt", StringComparison.OrdinalIgnoreCase);
+            bool isAsm = string.Equals(ext, ".sldasm", StringComparison.OrdinalIgnoreCase);
+            if (!isPart && !isAsm)
+            {
+                return;
+            }
+
+            if (isAsm && !string.IsNullOrWhiteSpace(excludeMainAssemblyPath))
+            {
+                try
+                {
+                    if (string.Equals(
+                            Path.GetFullPath(partPath),
+                            Path.GetFullPath(excludeMainAssemblyPath),
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+                }
+                catch
+                {
+                    // 蹇界暐
+                }
+            }
+
+            string rowKey = MakeBomPartExportRowKey(partPath, displayName);
+            if (string.IsNullOrEmpty(rowKey) || bomPartsForExport.ContainsKey(rowKey))
+            {
+                return;
+            }
+
+            bomPartsForExport[rowKey] = new BomPartExportInfo
+            {
+                PartName = displayName,
+                PartPath = partPath,
+                ReferencedConfiguration = component.ReferencedConfiguration ?? "",
+                Category = isAsm ? "缁勫悎浠? : "鍏朵粬"
+            };
+        }
+
+        /// <summary>鎸夐《灞傚瓙瑁呴厤浣撳垎缁勶細浠呮爣棰樿锛堜緵 BOM 琛ㄥ洖閫€锛夛紝涓嶅惈浜岀骇闆朵欢銆?/summary>
+        private static List<HierarchicalAssemblyBomGroup> BuildHierarchicalAssemblyGroupsFromTree(
+            AssemblyDoc swAssembly,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport,
+            string mainAssemblyFullPath)
+        {
+            var groups = new List<HierarchicalAssemblyBomGroup>();
+            List<Component2> topSubAssemblies = GetTopLevelSubAssemblies(swAssembly);
+            if (topSubAssemblies.Count == 0)
+            {
+                Console.WriteLine("灞傜骇 BOM锛氶《灞傛棤瀛愯閰嶄綋锛圙etComponents(true) 鏈瘑鍒埌 .sldasm锛夈€?);
+                return groups;
+            }
+
+            Console.WriteLine($"灞傜骇 BOM锛氭寜闇€鎵弿 {topSubAssemblies.Count} 涓《灞傚瓙瑁呴厤浣擄紙涓嶉亶鍘嗘暣妫垫繁灞傛爲锛夈€?);
+
+            var accByHeader = new Dictionary<string, HierarchicalGroupAccumulator>(StringComparer.OrdinalIgnoreCase);
+            var groupOrder = new List<string>();
+            foreach (Component2 subAsmComp in topSubAssemblies)
+            {
+                PumpStaMessagesIfHosted();
+                string headerName = NormalizeComponentLeafNameForBomMatch(subAsmComp.Name2);
+                if (string.IsNullOrWhiteSpace(headerName))
+                {
+                    continue;
+                }
+
+                if (!accByHeader.TryGetValue(headerName, out HierarchicalGroupAccumulator? acc))
+                {
+                    acc = new HierarchicalGroupAccumulator();
+                    accByHeader[headerName] = acc;
+                    groupOrder.Add(headerName);
+                    TryRegisterHierarchicalComponentForThumbnail(
+                        subAsmComp,
+                        headerName,
+                        bomPartsForExport,
+                        mainAssemblyFullPath);
+                }
+
+                acc.HeaderInstanceCount++;
+            }
+
+            int rowIndex = 0;
+            foreach (string headerName in groupOrder)
+            {
+                if (!accByHeader.TryGetValue(headerName, out HierarchicalGroupAccumulator? acc))
+                {
+                    continue;
+                }
+
+                int headerQty = acc.HeaderInstanceCount;
+                rowIndex++;
+                var headerRow = new HierarchicalBomTableRow(
+                    rowIndex,
+                    0,
+                    headerName,
+                    headerQty,
+                    (int)swDocumentTypes_e.swDocASSEMBLY);
+
+                groups.Add(new HierarchicalAssemblyBomGroup(headerRow, Array.Empty<HierarchicalBomTableRow>()));
+                Console.WriteLine($"灞傜骇 BOM 缁勶細{headerName} 脳{headerQty}濂?);
+            }
+
+            return groups;
+        }
+
+        private static void CaptureBomItemNumbersByRow(
+            TableAnnotation table,
+            int bomDataRowCount,
+            Dictionary<int, string> itemNumbersByRow)
+        {
+            itemNumbersByRow.Clear();
+            int itemCol = FindItemNumberColumnIndex0Based(table);
+            if (itemCol < 0)
+            {
+                Console.WriteLine("鎻愮ず锛氬眰绾?BOM 鏈壘鍒般€岄」鐩彿銆嶅垪锛屽皢鎸夐浂浠跺悕鍒楀墠瀵肩┖鏍兼帹鏂缉杩涖€?);
+                return;
+            }
+
+            for (int bomRow = 1; bomRow <= bomDataRowCount; bomRow++)
+            {
+                itemNumbersByRow[bomRow] = SafeGetBomCellText(table, bomRow, itemCol).Trim();
+            }
+        }
+
+        /// <summary>鐢遍」鐩彿銆? / 1.1 / 1.1.2銆嶅緱鍒扮缉杩涘眰绾э紙鐐规暟锛夈€?/summary>
+        private static int GetBomItemIndentLevel(string? itemNumber, string? partNameFallback)
+        {
+            if (!string.IsNullOrWhiteSpace(itemNumber))
+            {
+                string s = itemNumber.Trim();
+                int dots = 0;
+                foreach (char c in s)
+                {
+                    if (c == '.')
+                    {
+                        dots++;
+                    }
+                }
+
+                return dots;
+            }
+
+            if (string.IsNullOrEmpty(partNameFallback))
+            {
+                return -1;
+            }
+
+            int leadingSpaces = 0;
+            foreach (char c in partNameFallback)
+            {
+                if (c == ' ')
+                {
+                    leadingSpaces++;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            return leadingSpaces > 0 ? Math.Max(0, leadingSpaces / 2) : 0;
+        }
+
+        private static bool TryReadBomRowQuantity(TableAnnotation table, BomColumnIndices bomCols, int bomRow, out int quantity)
+        {
+            quantity = 0;
+            string itemCountText = SafeGetBomCellText(table, bomRow, bomCols.Qty).Trim();
+            if (string.IsNullOrEmpty(itemCountText) && bomCols.QtyFallbackRead >= 0)
+            {
+                itemCountText = SafeGetBomCellText(table, bomRow, bomCols.QtyFallbackRead).Trim();
+            }
+
+            if (string.IsNullOrEmpty(itemCountText))
+            {
+                return false;
+            }
+
+            return int.TryParse(itemCountText, out quantity);
+        }
+
+        private static int ResolveBomRowDocType(string partName, Dictionary<string, Component2> componentMap)
+        {
+            if (!componentMap.TryGetValue(partName, out Component2? comp) || comp == null)
+            {
+                return -1;
+            }
+
+            TryResolveLightweightComponentForBomFilter(comp);
+
+            string compPath = comp.GetPathName()?.Trim() ?? "";
+            if (compPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                return (int)swDocumentTypes_e.swDocASSEMBLY;
+            }
+
+            if (compPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+            {
+                return (int)swDocumentTypes_e.swDocPART;
+            }
+
+            ModelDoc2? doc = comp.GetModelDoc2() as ModelDoc2;
+            return doc?.GetType() ?? -1;
+        }
+
+        private static List<HierarchicalBomTableRow> CollectHierarchicalBomTableRows(
+            TableAnnotation table,
+            BomColumnIndices bomCols,
+            int bomDataRowCount,
+            Dictionary<int, string> itemNumbersByRow,
+            Dictionary<string, Component2> componentMap)
+        {
+            var rows = new List<HierarchicalBomTableRow>();
+            for (int bomRow = 1; bomRow <= bomDataRowCount; bomRow++)
+            {
+                string rawPartName = SafeGetBomCellText(table, bomRow, bomCols.PartName);
+                string partName = rawPartName.Trim().Replace("=", "");
+                if (string.IsNullOrEmpty(partName) || IsLikelyBomHeaderTitleCell(partName))
+                {
+                    continue;
+                }
+
+                itemNumbersByRow.TryGetValue(bomRow, out string? itemNo);
+                int indent = GetBomItemIndentLevel(itemNo, rawPartName);
+                if (indent < 0)
+                {
+                    continue;
+                }
+
+                int qty = 0;
+                TryReadBomRowQuantity(table, bomCols, bomRow, out qty);
+                int docType = ResolveBomRowDocType(partName, componentMap);
+
+                rows.Add(new HierarchicalBomTableRow(bomRow, indent, partName, qty, docType));
+            }
+
+            return rows;
+        }
+
+        /// <summary>涓?Excel 鍒嗙粍琛岀櫥璁扮缉鐣ュ浘锛堜粎涓€绾у瓙瑁呴厤浣擄級銆?/summary>
+        private static void RegisterHierarchicalGroupPartsForExport(
+            IReadOnlyList<HierarchicalAssemblyBomGroup> groups,
+            Dictionary<string, Component2> componentMap,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport)
+        {
+            if (groups == null || groups.Count == 0)
+            {
+                return;
+            }
+
+            foreach (HierarchicalAssemblyBomGroup group in groups)
+            {
+                if (componentMap.TryGetValue(group.Header.PartName, out Component2? headerComp))
+                {
+                    TryRegisterHierarchicalComponentForThumbnail(
+                        headerComp,
+                        group.Header.PartName,
+                        bomPartsForExport,
+                        null);
+                }
+            }
+
+            Console.WriteLine($"灞傜骇 BOM锛氱櫥璁扮缉鐣ュ浘 {bomPartsForExport.Count} 椤癸紙{groups.Count} 涓竴绾у瓙瑁呴厤浣擄級銆?);
+        }
+
+        /// <summary>瑁呴厤浣撳眰绾?BOM 瀵煎嚭琛岋紙缂╄繘 BOM + 椤圭洰鍙峰眰绾э級銆?/summary>
+        private readonly struct HierarchicalBomTableRow
+        {
+            public int BomRowIndex { get; }
+            public int IndentLevel { get; }
+            public string PartName { get; }
+            public int Quantity { get; }
+            public int DocType { get; }
+
+            public HierarchicalBomTableRow(int bomRowIndex, int indentLevel, string partName, int quantity, int docType)
+            {
+                BomRowIndex = bomRowIndex;
+                IndentLevel = indentLevel;
+                PartName = partName ?? "";
+                Quantity = quantity;
+                DocType = docType;
+            }
+
+            public bool IsAssembly => DocType == (int)swDocumentTypes_e.swDocASSEMBLY;
+            public bool IsPart => DocType == (int)swDocumentTypes_e.swDocPART;
+        }
+
+        private readonly struct HierarchicalAssemblyBomGroup
+        {
+            public HierarchicalBomTableRow Header { get; }
+            public IReadOnlyList<HierarchicalBomTableRow> ChildParts { get; }
+
+            public HierarchicalAssemblyBomGroup(
+                HierarchicalBomTableRow header,
+                IReadOnlyList<HierarchicalBomTableRow> childParts)
+            {
+                Header = header;
+                ChildParts = childParts;
+            }
+        }
+
+        /// <summary>Excel 涓€娈碉細鍚堝苟琛?= 褰撳墠/閫変腑瑁呴厤浣撳悕绉帮紱鍏朵笅涓轰竴绾у瓙瑁呴厤浣撶粍涓庝簩绾ч浂浠惰銆?/summary>
+        private readonly struct HierarchicalBomExcelSection
+        {
+            public string ContainerDisplayName { get; }
+            public IReadOnlyList<HierarchicalAssemblyBomGroup> Groups { get; }
+
+            public HierarchicalBomExcelSection(
+                string containerDisplayName,
+                IReadOnlyList<HierarchicalAssemblyBomGroup> groups)
+            {
+                ContainerDisplayName = containerDisplayName ?? "";
+                Groups = groups ?? Array.Empty<HierarchicalAssemblyBomGroup>();
+            }
+        }
+
+        private static List<HierarchicalAssemblyBomGroup> BuildHierarchicalAssemblyGroups(
+            IReadOnlyList<HierarchicalBomTableRow> tableRows)
+        {
+            var groups = new List<HierarchicalAssemblyBomGroup>();
+            if (tableRows == null || tableRows.Count == 0)
+            {
+                return groups;
+            }
+
+            var assemblyRows = new List<HierarchicalBomTableRow>();
+            foreach (HierarchicalBomTableRow r in tableRows)
+            {
+                if (r.IsAssembly)
+                {
+                    assemblyRows.Add(r);
+                }
+            }
+
+            if (assemblyRows.Count == 0)
+            {
+                Console.WriteLine("灞傜骇 BOM锛欱OM 琛ㄤ腑鏈瘑鍒埌瑁呴厤浣撹锛堣纭瀛愯閰嶄綋宸茶В鏋?闈炶交鍖栵級銆?);
+                return groups;
+            }
+
+            int rootIndent = assemblyRows[0].IndentLevel;
+            for (int i = 1; i < assemblyRows.Count; i++)
+            {
+                if (assemblyRows[i].IndentLevel < rootIndent)
+                {
+                    rootIndent = assemblyRows[i].IndentLevel;
+                }
+            }
+
+            var subAsmHeaders = new List<HierarchicalBomTableRow>();
+            foreach (HierarchicalBomTableRow r in assemblyRows)
+            {
+                if (r.IndentLevel > rootIndent)
+                {
+                    subAsmHeaders.Add(r);
+                }
+            }
+
+            if (subAsmHeaders.Count == 0 && assemblyRows.Count > 1)
+            {
+                for (int i = 1; i < assemblyRows.Count; i++)
+                {
+                    subAsmHeaders.Add(assemblyRows[i]);
+                }
+            }
+
+            int headerIndent = -1;
+            if (subAsmHeaders.Count > 0)
+            {
+                headerIndent = subAsmHeaders[0].IndentLevel;
+                for (int i = 1; i < subAsmHeaders.Count; i++)
+                {
+                    if (subAsmHeaders[i].IndentLevel < headerIndent)
+                    {
+                        headerIndent = subAsmHeaders[i].IndentLevel;
+                    }
+                }
+            }
+
+            if (headerIndent < 0)
+            {
+                Console.WriteLine("灞傜骇 BOM锛氫粎鏈夐《灞傝閰嶄綋锛屾湭鎵惧埌涓€绾у瓙瑁呴厤浣撴爣棰樿銆?);
+                return groups;
+            }
+
+            var headerCandidates = new List<HierarchicalBomTableRow>();
+            foreach (HierarchicalBomTableRow r in subAsmHeaders)
+            {
+                if (r.IndentLevel == headerIndent)
+                {
+                    headerCandidates.Add(r);
+                }
+            }
+
+            headerCandidates.Sort((a, b) => a.BomRowIndex.CompareTo(b.BomRowIndex));
+            // SW 缂╄繘 BOM 琛ㄨ鍙疯嚜涓婅€屼笅閫掑锛涗繚鎸佷笌瑁呴厤浣撶壒寰佹爲涓€鑷达紝涓嶅啀鎸夊悕绉版帓搴忋€?            foreach (HierarchicalBomTableRow row in headerCandidates)
+            {
+                groups.Add(new HierarchicalAssemblyBomGroup(row, Array.Empty<HierarchicalBomTableRow>()));
+            }
+
+            return groups;
+        }
+
+        /// <summary>浠?data / 鏃х増銆?缂╃暐鍥?銆嶇洰褰曞祵鍏?SaveBMP 宸蹭繚瀛樼殑 PNG锛堜笉鐢?GetPreviewBitmapFile锛夈€?/summary>
+        private static bool TryEmbedTopLevelRowThumbnailFromSavedPng(
+            XSSFWorkbook wb,
+            IDrawing drawingPatriarch,
+            IRow row,
+            int excelRow0,
+            string displayName,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            IReadOnlyList<string>? additionalThumbnailDirectories = null,
+            string? assemblyFullPath = null)
+        {
+            List<string> thumbSearchDirs = BuildHierarchicalThumbnailSearchDirectories(
+                displayName,
+                thumbnailDirectory,
+                thumbnailExportFallback,
+                additionalThumbnailDirectories,
+                assemblyFullPath);
+            if (thumbSearchDirs.Count == 0)
+            {
+                return false;
+            }
+
+            string? imgPath = TryResolveThumbnailImageAcrossDirectories(
+                thumbSearchDirs,
+                displayName,
+                thumbnailExportFallback);
+
+            return TryEmbedBomRowThumbnailFromDatabaseOrDisk(
+                wb,
+                drawingPatriarch,
+                row,
+                thumbCol0: BomExcelThumbnailColumnIndex,
+                excelRow0,
+                displayName,
+                thumbnailExportFallback,
+                imgPath,
+                $"灞傜骇 BOM 宓屽叆缂╃暐鍥惧け璐ワ紙{displayName}锛?);
+        }
+
+        /// <summary>鎸夐浂浠跺彿鏌ユ壘妯″瀷璺緞锛屾寜闇€浠庡簱鍐欏嚭 PNG 鍒?data 缂╃暐鍥剧洰褰曪紙涓?SaveBMP锛夈€?/summary>
+        private static string? TryResolveHierarchicalThumbnailPngOnDemand(
+            SldWorks? swApp,
+            string partName,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            string? thumbnailDirectory)
+        {
+            if (string.IsNullOrWhiteSpace(partName) || string.IsNullOrWhiteSpace(thumbnailDirectory))
+            {
+                return null;
+            }
+
+            BomPartExportInfo? info = FindBomPartExportInfoByDisplayName(partName, thumbnailExportFallback);
+            string modelPath = info?.PartPath?.Trim() ?? "";
+            if (string.IsNullOrEmpty(modelPath) || !File.Exists(modelPath))
+            {
+                return null;
+            }
+
+            try
+            {
+                Directory.CreateDirectory(thumbnailDirectory);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryResolveHierarchicalThumbnailPngOnDemand 鍒涘缓鐩綍澶辫触锛歿ex.Message}");
+                return null;
+            }
+
+            string pngBase = SanitizeThumbnailBaseFileName(partName, modelPath);
+            string pngPath = Path.Combine(thumbnailDirectory, pngBase + ".png");
+            if (TryWriteThumbnailPngFromDatabase(partName, modelPath, pngPath))
+            {
+                return pngPath;
+            }
+
+            return null;
+        }
+
+        private static List<string> BuildHierarchicalThumbnailSearchDirectories(
+            string displayName,
+            string? preferredDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            IReadOnlyList<string>? additionalThumbnailDirectories,
+            string? assemblyFullPath = null)
+        {
+            var dirs = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            BomPartExportInfo? info = FindBomPartExportInfoByDisplayName(displayName, thumbnailExportFallback);
+            string modelPath = info?.PartPath?.Trim() ?? "";
+            string? assemblyForSearch = assemblyFullPath;
+            if (string.IsNullOrWhiteSpace(assemblyForSearch)
+                && !string.IsNullOrEmpty(modelPath)
+                && string.Equals(Path.GetExtension(modelPath), ".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                assemblyForSearch = modelPath;
+            }
+
+            BomThumbnailPaths.AppendSearchDirectories(
+                dirs,
+                seen,
+                preferredDirectory,
+                assemblyForSearch,
+                modelPath,
+                additionalThumbnailDirectories);
+            return dirs;
+        }
+
+        private static string? TryResolveThumbnailImageAcrossDirectories(
+            IEnumerable<string> directories,
+            string displayName,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback)
+        {
+            foreach (string dir in directories)
+            {
+                if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                {
+                    continue;
+                }
+
+                string? imgPath = TryResolveThumbnailImageFile(dir, displayName, thumbnailExportFallback);
+                if (!string.IsNullOrEmpty(imgPath))
+                {
+                    return imgPath;
+                }
+            }
+
+            return null;
+        }
+
+        private static bool TryEmbedHierarchicalRowThumbnail(
+            SldWorks? swApp,
+            XSSFWorkbook wb,
+            IDrawing drawingPatriarch,
+            IRow row,
+            int excelRow0,
+            string displayName,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            IReadOnlyList<string>? additionalThumbnailDirectories = null,
+            bool regenerateThumbnailsOnEmbed = false)
+        {
+            string? imgPath = null;
+            List<string> thumbSearchDirs = BuildHierarchicalThumbnailSearchDirectories(
+                displayName,
+                thumbnailDirectory,
+                thumbnailExportFallback,
+                additionalThumbnailDirectories);
+            if (thumbSearchDirs.Count > 0)
+            {
+                imgPath = TryResolveThumbnailImageAcrossDirectories(
+                    thumbSearchDirs,
+                    displayName,
+                    thumbnailExportFallback);
+            }
+
+            return TryEmbedBomRowThumbnailFromDatabaseOrDisk(
+                wb,
+                drawingPatriarch,
+                row,
+                thumbCol0: BomExcelThumbnailColumnIndex,
+                excelRow0,
+                displayName,
+                thumbnailExportFallback,
+                imgPath,
+                $"灞傜骇 BOM 宓屽叆缂╃暐鍥惧け璐ワ紙{displayName}锛?);
+        }
+
+        private static BomPartExportInfo? FindBomPartExportInfoByDisplayName(
+            string partName,
+            IEnumerable<BomPartExportInfo>? candidates)
+        {
+            if (string.IsNullOrWhiteSpace(partName) || candidates == null)
+            {
+                return null;
+            }
+
+            BomPartExportInfo? exact = null;
+            BomPartExportInfo? norm = null;
+            string key = NormalizeThumbnailLookupKey(partName);
+            foreach (BomPartExportInfo info in candidates)
+            {
+                if (string.Equals(info.PartName, partName, StringComparison.OrdinalIgnoreCase))
+                {
+                    exact = info;
+                    break;
+                }
+
+                if (norm == null
+                    && string.Equals(NormalizeThumbnailLookupKey(info.PartName), key, StringComparison.OrdinalIgnoreCase))
+                {
+                    norm = info;
+                }
+            }
+
+            return exact ?? norm;
+        }
+
+        /// <summary>
+        /// 瑁呴厤浣撳眰绾?BOM锛氶琛?褰撳墠/閫変腑瑁呴厤浣撳悕绉帮紱涓€绾у瓙瑁呴厤浣撳悎骞惰锛涗簩绾ч浂浠惰锛堢缉鐣ュ浘銆佹暟閲忥級銆?        /// </summary>
+        private static bool TryWriteBomHierarchicalAssemblyExcel(
+            SldWorks? swApp,
+            IReadOnlyList<HierarchicalBomExcelSection> sections,
+            string excelPath,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            Dictionary<string, bool> dwgFileCache,
+            out string? failureReason,
+            IReadOnlyList<string>? additionalThumbnailDirectories = null,
+            string? dwgAssemblyDirectory = null,
+            bool regenerateThumbnailsOnEmbed = false)
+        {
+            failureReason = null;
+            if (sections == null || sections.Count == 0 || string.IsNullOrWhiteSpace(excelPath))
+            {
+                failureReason = sections == null || sections.Count == 0
+                    ? "鏃犲眰绾?BOM 鍒嗙粍鏁版嵁銆?
+                    : "Excel 璺緞鏃犳晥銆?;
+                return false;
+            }
+
+            int totalGroups = CountHierarchicalBomGroups(sections);
+            if (totalGroups == 0)
+            {
+                failureReason = "鏃犲眰绾?BOM 鍒嗙粍鏁版嵁銆?;
+                return false;
+            }
+
+            try
+            {
+                EnsureNpoiRuntimeDependenciesForSolidWorksHost();
+
+                string? dir = Path.GetDirectoryName(excelPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                string? dwgRoot = string.IsNullOrWhiteSpace(dwgAssemblyDirectory) ? dir : dwgAssemblyDirectory;
+
+                var wb = new XSSFWorkbook();
+                INpoiSheet sheet = wb.CreateSheet("BOM");
+                sheet.SetColumnWidth(BomExcelPartNameColumnIndex, 42 * 256);
+                sheet.SetColumnWidth(BomExcelThumbnailColumnIndex, 16 * 256);
+                sheet.SetColumnWidth(2, 10 * 256);
+
+                ICellStyle centered = CreateBomExcelCenteredStyle(wb);
+                ICellStyle headerMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
+                ICellStyle containerTitleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
+
+                string[] headers = { "闆朵欢鍙?, "缂╃暐鍥?, "鏁伴噺" };
+                IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
+                int excelRow0 = -1;
+                const int lastCol = 2;
+
+                foreach (HierarchicalBomExcelSection section in sections)
+                {
+                    if (section.Groups.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    excelRow0++;
+                    IRow containerRow = sheet.CreateRow(excelRow0);
+                    ICell containerCell = containerRow.CreateCell(0);
+                    containerCell.SetCellValue(section.ContainerDisplayName);
+                    containerCell.CellStyle = containerTitleMerged;
+                    containerRow.CreateCell(1).CellStyle = containerTitleMerged;
+                    containerRow.CreateCell(2).CellStyle = containerTitleMerged;
+                    sheet.AddMergedRegion(new CellRangeAddress(excelRow0, excelRow0, 0, 2));
+
+                    excelRow0++;
+                    IRow columnHeaderRow = sheet.CreateRow(excelRow0);
+                    for (int c = 0; c < headers.Length; c++)
+                    {
+                        ICell hc = columnHeaderRow.CreateCell(c);
+                        hc.SetCellValue(headers[c]);
+                        hc.CellStyle = headerMerged;
+                    }
+
+                    foreach (HierarchicalAssemblyBomGroup group in section.Groups)
+                    {
+                    excelRow0++;
+                    IRow asmHeaderRow = sheet.CreateRow(excelRow0);
+                    string headerText = group.Header.Quantity > 0
+                        ? $"{group.Header.PartName}  {group.Header.Quantity}濂?
+                        : group.Header.PartName;
+
+                    TryEmbedHierarchicalRowThumbnail(
+                        swApp,
+                        wb,
+                        drawingPatriarch,
+                        asmHeaderRow,
+                        excelRow0,
+                        group.Header.PartName,
+                        thumbnailDirectory,
+                        thumbnailExportFallback,
+                            additionalThumbnailDirectories,
+                            regenerateThumbnailsOnEmbed);
+
+                    ICell titleCell = asmHeaderRow.CreateCell(BomExcelPartNameColumnIndex);
+                    titleCell.SetCellValue(headerText);
+                    titleCell.CellStyle = headerMerged;
+                    asmHeaderRow.CreateCell(2).CellStyle = headerMerged;
+                    EnsureBomExcelRowCellStyles(asmHeaderRow, 0, lastCol, headerMerged);
+
+                    foreach (HierarchicalBomTableRow child in group.ChildParts)
+                    {
+                        excelRow0++;
+                        IRow dataRow = sheet.CreateRow(excelRow0);
+
+                        ICell nameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
+                        nameCell.SetCellValue(child.PartName);
+                        nameCell.CellStyle = centered;
+
+                        string qtyText = child.Quantity > 0 ? child.Quantity.ToString() : "";
+                        bool dwgOk = TryResolveBomRowDwgExported(
+                            child.PartName,
+                            dwgFileCache,
+                            thumbnailExportFallback,
+                            dwgRoot,
+                            swApp);
+
+                        if (!string.IsNullOrEmpty(qtyText) && dwgOk)
+                        {
+                            qtyText += " 鈭?;
+                        }
+
+                        ICell qtyCell = dataRow.CreateCell(2);
+                        qtyCell.SetCellValue(qtyText);
+                        qtyCell.CellStyle = centered;
+
+                        TryEmbedHierarchicalRowThumbnail(
+                            swApp,
+                            wb,
+                            drawingPatriarch,
+                            dataRow,
+                            excelRow0,
+                            child.PartName,
+                            thumbnailDirectory,
+                            thumbnailExportFallback,
+                            additionalThumbnailDirectories,
+                            regenerateThumbnailsOnEmbed);
+
+                        EnsureBomExcelRowCellStyles(dataRow, 0, lastCol, centered);
+                    }
+                    }
+                }
+
+                using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
+                {
+                    wb.Write(fsOut);
+                }
+
+                wb.Close();
+                Console.WriteLine($"宸插啓鍏ヨ閰嶄綋灞傜骇 BOM Excel锛歿excelPath}锛坽sections.Count} 娈?/ {totalGroups} 涓瓙瑁呴厤浣撶粍锛?);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Exception root = ex;
+                while (root.InnerException != null)
+                {
+                    root = root.InnerException;
+                }
+
+                failureReason = root.Message;
+                Console.WriteLine($"鍐欏叆瑁呴厤浣撳眰绾?BOM Excel 澶辫触锛歿ex.Message}");
+                if (!ReferenceEquals(root, ex))
+                {
+                    Console.WriteLine($"  鏍瑰洜锛歿root.GetType().Name}: {root.Message}");
+                }
+
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 鏍规嵁鍐呭瓨涓凡缂栬緫鐨?<see cref="TableAnnotation"/> 鍐欏嚭 .xlsx锛堢涓€鍒楅浂浠跺悕銆佺浜屽垪銆岀缉鐣ュ浘銆嶏紝鍏跺悗涓哄悇 BOM 鍒楋級锛屼笉璋冪敤 <c>BomTableAnnotation.SaveAsExcel</c>銆?        /// <paramref name="assemblyDisplayName"/> 闈炵┖鏃跺湪绗?1 琛屽啓鍏ュ悎骞剁殑瑁呴厤浣撳悕绉帮紙鏂圭/閽ｉ噾 BOM锛夛紝绗?2 琛屼负鍒楀悕銆?        /// </summary>
+        private static bool TryWriteBomExcelFromSolidWorksTable(
+            TableAnnotation table,
+            BomColumnIndices bomCols,
+            int bomDataRowCount,
+            string excelPath,
+            string? thumbnailDirectory,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? sheetMetalRowExpansions,
+            string? assemblyDisplayName,
+            out string? failureReason,
+            string? assemblyFullPath = null)
+        {
+            failureReason = null;
+
+            if (table == null || string.IsNullOrWhiteSpace(excelPath))
+            {
+                failureReason = "琛ㄦ牸鎴?Excel 璺緞鏃犳晥銆?;
+                return false;
+            }
+
+            try
+            {
+                int colCount = GetBomTablePhysicalColumnCount(table, bomCols, bomDataRowCount);
+                string? dir = Path.GetDirectoryName(excelPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                var wb = new XSSFWorkbook();
+                INpoiSheet sheet = wb.CreateSheet("BOM");
+                sheet.SetColumnWidth(BomExcelPartNameColumnIndex, 42 * 256);
+                sheet.SetColumnWidth(BomExcelThumbnailColumnIndex, 16 * 256);
+
+                ICellStyle centered = CreateBomExcelCenteredStyle(wb);
+                ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
+
+                int excelRowIndex = 0;
+                bool hasAssemblyTitleRow = !string.IsNullOrWhiteSpace(assemblyDisplayName);
+                int lastExcelCol0 = colCount;
+                if (hasAssemblyTitleRow)
+                {
+                    IRow asmTitleRow = sheet.CreateRow(excelRowIndex);
+                    ICell asmTitleCell = asmTitleRow.CreateCell(0);
+                    asmTitleCell.SetCellValue(assemblyDisplayName!.Trim());
+                    asmTitleCell.CellStyle = titleMerged;
+                    for (int c = 1; c <= lastExcelCol0; c++)
+                    {
+                        asmTitleRow.CreateCell(c).CellStyle = titleMerged;
+                    }
+
+                    sheet.AddMergedRegion(new CellRangeAddress(excelRowIndex, excelRowIndex, 0, lastExcelCol0));
+                    excelRowIndex++;
+                }
+
+                IRow headerRow = sheet.CreateRow(excelRowIndex);
+                string partNameHeader = SafeGetBomColumnTitle(table, bomCols.PartName);
+                string partNameHeaderPlain = NormalizeBomColumnTitleForMatch(partNameHeader);
+                ICell partNameTitleCell = headerRow.CreateCell(BomExcelPartNameColumnIndex);
+                partNameTitleCell.SetCellValue(string.IsNullOrWhiteSpace(partNameHeaderPlain) ? "闆朵欢鍙? : partNameHeaderPlain);
+                partNameTitleCell.CellStyle = hasAssemblyTitleRow ? titleMerged : centered;
+
+                ICell thumbTitleCell = headerRow.CreateCell(BomExcelThumbnailColumnIndex);
+                thumbTitleCell.SetCellValue("缂╃暐鍥?);
+                thumbTitleCell.CellStyle = hasAssemblyTitleRow ? titleMerged : centered;
+
+                int excelHeaderCol = 2;
+                for (int c = 0; c < colCount; c++)
+                {
+                    if (c == bomCols.PartName)
+                    {
+                        continue;
+                    }
+
+                    string title = SafeGetBomColumnTitle(table, c);
+                    string titlePlain = NormalizeBomColumnTitleForMatch(title);
+                    ICell hc = headerRow.CreateCell(excelHeaderCol++);
+                    hc.SetCellValue(string.IsNullOrWhiteSpace(titlePlain) ? $"鍒梴c + 1}" : titlePlain);
+                    hc.CellStyle = hasAssemblyTitleRow ? titleMerged : centered;
+                }
+
+                excelRowIndex++;
+
+                Dictionary<string, string>? thumbNormKeyToPath = null;
+                var thumbSearchDirs = new List<string>();
+                BomThumbnailPaths.AppendSearchDirectories(
+                    thumbSearchDirs,
+                    null,
+                    thumbnailDirectory,
+                    assemblyFullPath,
+                    modelFullPath: null);
+                foreach (string searchDir in thumbSearchDirs)
+                {
+                    if (string.IsNullOrWhiteSpace(searchDir) || !Directory.Exists(searchDir))
+                    {
+                        continue;
+                    }
+
+                    Dictionary<string, string> partial = BuildThumbnailNormKeyToPathIndex(searchDir);
+                    if (partial.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    if (thumbNormKeyToPath == null)
+                    {
+                        thumbNormKeyToPath = partial;
+                    }
+                    else
+                    {
+                        foreach (KeyValuePair<string, string> kv in partial)
+                        {
+                            if (!thumbNormKeyToPath.ContainsKey(kv.Key))
+                            {
+                                thumbNormKeyToPath[kv.Key] = kv.Value;
+                            }
+                        }
+                    }
+                }
+
+                IDrawing drawingPatriarch = sheet.CreateDrawingPatriarch();
+
+                for (int bomRow = 1; bomRow <= bomDataRowCount; bomRow++)
+                {
+                    string basePartName = SafeGetBomCellText(table, bomRow, bomCols.PartName).Trim().Replace("=", "");
+                    IReadOnlyList<SheetMetalBomEntityRow>? entityRows = null;
+                    if (sheetMetalRowExpansions != null)
+                    {
+                        sheetMetalRowExpansions.TryGetValue(bomRow, out entityRows);
+                    }
+
+                    bool expandEntities = entityRows != null && entityRows.Count > 0;
+                    int writeCount = expandEntities ? entityRows!.Count : 1;
+                    for (int entityIndex = 0; entityIndex < writeCount; entityIndex++)
+                    {
+                        int excelRow0 = excelRowIndex;
+                        excelRowIndex++;
+                        SheetMetalBomEntityRow entityItem = expandEntities ? entityRows![entityIndex] : default;
+
+                        string partNameForThumb = expandEntities
+                            ? MakeSheetMetalBomDisplayName(basePartName, entityItem.EntityName)
+                            : basePartName;
+
+                        IRow dataRow = sheet.CreateRow(excelRow0);
+                        string partNameCellText = expandEntities
+                            ? GetBomCellTextForExcelExport(table, bomRow, bomCols.PartName, bomCols, basePartName, entityItem)
+                            : SafeGetBomCellText(table, bomRow, bomCols.PartName);
+                        ICell partNameCell = dataRow.CreateCell(BomExcelPartNameColumnIndex);
+                        SetBomExcelCellValue(partNameCell, partNameCellText);
+                        partNameCell.CellStyle = centered;
+
+                        int excelDataCol = 2;
+                        for (int c = 0; c < colCount; c++)
+                        {
+                            if (c == bomCols.PartName)
+                            {
+                                continue;
+                            }
+
+                            ICell dc = dataRow.CreateCell(excelDataCol++);
+                            string cellText = expandEntities
+                                ? GetBomCellTextForExcelExport(table, bomRow, c, bomCols, basePartName, entityItem)
+                                : SafeGetBomCellText(table, bomRow, c);
+                            SetBomExcelCellValue(dc, cellText);
+                            dc.CellStyle = centered;
+                        }
+
+                        string? imgPath = null;
+                        if (!string.IsNullOrWhiteSpace(thumbnailDirectory) && Directory.Exists(thumbnailDirectory))
+                        {
+                            imgPath = TryPickThumbnailPathForBomRow(
+                                thumbnailDirectory,
+                                table,
+                                bomRow,
+                                bomCols,
+                                colCount,
+                                partNameForThumb,
+                                thumbNormKeyToPath,
+                                thumbnailExportFallback);
+                        }
+
+                        TryEmbedBomRowThumbnailFromDatabaseOrDisk(
+                            wb,
+                            drawingPatriarch,
+                            dataRow,
+                            thumbCol0: BomExcelThumbnailColumnIndex,
+                            excelRow0,
+                            partNameForThumb,
+                            thumbnailExportFallback,
+                            imgPath,
+                            $"宓屽叆 BOM 琛寋bomRow} 缂╃暐鍥惧け璐?);
+
+                        EnsureBomExcelRowCellStyles(dataRow, 0, lastExcelCol0, centered);
+                    }
+                }
+
+                using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
+                {
+                    wb.Write(fsOut);
+                }
+
+                wb.Close();
+                Console.WriteLine(hasAssemblyTitleRow
+                    ? $"宸插啓鍏?BOM Excel锛堥琛岃閰嶄綋銆寋assemblyDisplayName}銆嶏級锛歿excelPath}"
+                    : $"宸插啓鍏?BOM Excel锛圱ableAnnotation 鈫?NPOI锛屾湭璋冪敤 SaveAsExcel锛夛細{excelPath}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failureReason = ex.Message;
+                Console.WriteLine($"鍐欏叆 BOM Excel 澶辫触锛歿ex.Message}");
+                return false;
+            }
+        }
+
+        private static int GetBomTablePhysicalColumnCount(TableAnnotation table, BomColumnIndices bomCols, int bomDataRowCount)
+        {
+            int maxIdx = -1;
+
+            for (int c = 0; c < BomTableMaxColumnScan; c++)
+            {
+                try
+                {
+                    string title = table.GetColumnTitle2(c, false) ?? "";
+                    if (!string.IsNullOrWhiteSpace(title))
+                    {
+                        maxIdx = Math.Max(maxIdx, c);
+                    }
+                }
+                catch
+                {
+                    break;
+                }
+            }
+
+            void considerCol(int col)
+            {
+                if (col >= 0)
+                {
+                    maxIdx = Math.Max(maxIdx, col);
+                }
+            }
+
+            considerCol(bomCols.PartName);
+            considerCol(bomCols.Qty);
+            considerCol(bomCols.QtyFallbackRead);
+            considerCol(bomCols.Dimension);
+            considerCol(bomCols.UnfoldedDimension);
+            considerCol(bomCols.Category);
+            if (bomCols.HasDrawnColumn)
+            {
+                considerCol(bomCols.Drawn);
+            }
+
+            considerCol(bomCols.SurfaceArea);
+            considerCol(bomCols.Material);
+            considerCol(bomCols.TotalWeight);
+            considerCol(bomCols.TotalSprayArea);
+
+            int sampleMax = Math.Min(bomDataRowCount, 10);
+            for (int sampleRow = 1; sampleRow <= sampleMax; sampleRow++)
+            {
+                for (int c = 0; c < BomTableMaxColumnScan; c++)
+                {
+                    try
+                    {
+                        string t = table.get_Text(sampleRow, c);
+                        if (!string.IsNullOrWhiteSpace(t))
+                        {
+                            maxIdx = Math.Max(maxIdx, c);
+                        }
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+                }
+            }
+
+            return Math.Max(1, maxIdx + 1);
+        }
+
+        private static string SafeGetBomColumnTitle(TableAnnotation table, int colIndex)
+        {
+            try
+            {
+                return table.GetColumnTitle2(colIndex, false) ?? "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static string SafeGetBomCellText(TableAnnotation table, int rowIndex, int colIndex)
+        {
+            try
+            {
+                return table.get_Text(rowIndex, colIndex) ?? "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        /// <summary>鏁存牸涓虹函鏁板瓧锛堝彲鍚崈鍒嗕綅閫楀彿銆佸皬鏁扮偣锛夋椂瑙ｆ瀽涓?Excel 鏁板€硷紱鍚?脳銆佸瓧姣嶇瓑鍗曚綅/灏哄绗﹀彿鍒欏け璐ャ€?/summary>
+        private static bool TryParseBomExcelNumeric(string? text, out double value)
+        {
+            value = 0;
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return false;
+            }
+
+            string s = text.Trim();
+            if (s.Length == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (char.IsDigit(ch) || ch == '.' || ch == '-' || ch == '+' || ch == ',')
+                {
+                    continue;
+                }
+
+                return false;
+            }
+
+            string normalized = s.Replace(",", ".");
+            if (double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+            {
+                return true;
+            }
+
+            return double.TryParse(s, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture, out value);
+        }
+
+        /// <summary>鍚?NPOI 鍗曞厓鏍煎啓鍏?BOM 鍊硷細鏁存牸鍙В鏋愪负绾暟瀛楁椂浣跨敤 <see cref="ICell.SetCellValue(double)"/>锛屽惁鍒欎负鏂囨湰銆?/summary>
+        private static void SetBomExcelCellValue(ICell cell, string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                cell.SetBlank();
+                return;
+            }
+
+            string trimmed = text.Trim();
+            if (TryParseBomExcelNumeric(trimmed, out double num))
+            {
+                cell.SetCellValue(num);
+                return;
+            }
+
+            cell.SetCellValue(trimmed);
+        }
+
+        /// <summary>
+        /// 灏?data / 鏃х増銆?缂╃暐鍥?銆嶇洰褰曚笅涓?BOM 闆朵欢鍚嶅搴旂殑鍥剧墖鍐欏叆 Excel銆係olidWorks <c>SaveAsExcel</c> 浜х墿璇蜂娇鐢?<see cref="BomExcelThumbnailPlacement.SolidWorksSaveAsExcelAppendLastColumn"/>锛涜嚜琛岀敓鎴愮殑琛ㄦ牸浣跨敤 <see cref="BomExcelThumbnailPlacement.StandaloneWorkbookFirstColumn"/>锛堢涓€鍒楅浂浠跺悕銆佺浜屽垪缂╃暐鍥撅級銆?        /// </summary>
+        /// <returns>鏄惁宸叉垚鍔熸彃鍏ャ€岀缉鐣ュ浘銆嶅垪骞朵繚瀛樻枃浠躲€?/returns>
+        public static bool TryEmbedBomThumbnailsIntoExcel(string excelPath, string thumbnailDirectory, BomExcelThumbnailPlacement placement, out string? failureReason)
+        {
+            failureReason = null;
+
+            if (string.IsNullOrWhiteSpace(excelPath) || !File.Exists(excelPath))
+            {
+                failureReason = "Excel 璺緞鏃犳晥鎴栨枃浠朵笉瀛樺湪銆?;
+                return false;
+            }
+
+            if (!string.Equals(Path.GetExtension(excelPath), ".xlsx", StringComparison.OrdinalIgnoreCase))
+            {
+                failureReason = "褰撳墠浠呮敮鎸?.xlsx锛圫olidWorks 鑻ュ鍑轰负 .xls 鍒欐棤娉曟彃鍏ュ浘鐗囧垪锛夈€?;
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(thumbnailDirectory) && !Directory.Exists(thumbnailDirectory))
+            {
+                try
+                {
+                    Directory.CreateDirectory(thumbnailDirectory);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"鍒涘缓缂╃暐鍥剧洰褰曞け璐ワ紙灏嗙户缁彃鍏ョ┖缂╃暐鍥惧垪锛夛細{ex.Message}");
+                }
+            }
+
+            try
+            {
+                XSSFWorkbook wb;
+                using (var fsIn = new FileStream(excelPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    wb = new XSSFWorkbook(fsIn);
+                }
+
+                if (wb.NumberOfSheets == 0)
+                {
+                    failureReason = "宸ヤ綔绨夸腑娌℃湁宸ヤ綔琛ㄣ€?;
+                    return false;
+                }
+
+                INpoiSheet sheet = wb.GetSheetAt(0);
+
+                if (!TryDetectExcelHeaderRowAndPartNameColumn(sheet, out int headerRow0, out int partCol0))
+                {
+                    failureReason = "鏈湪琛ㄥご涓瘑鍒€岄浂浠跺彿/鍚嶇О銆嶅垪锛堣妫€鏌?SolidWorks 瀵煎嚭鐨?Excel 棣栬鎴栧墠鍑犺鏄惁鍚浂浠跺垪鏍囬锛夈€?;
+                    return false;
+                }
+
+                int lastRow0 = sheet.LastRowNum;
+                var dataRows = new List<(int excelRow0, string partName)>();
+                for (int r = headerRow0 + 1; r <= lastRow0; r++)
+                {
+                    string cellText = GetNpoiCellText(sheet, r, partCol0);
+                    if (string.IsNullOrEmpty(cellText))
+                    {
+                        continue;
+                    }
+
+                    if (IsLikelyBomHeaderTitleCell(cellText))
+                    {
+                        continue;
+                    }
+
+                    dataRows.Add((r, cellText.Replace("=", "")));
+                }
+
+                if (dataRows.Count == 0)
+                {
+                    failureReason = "闆朵欢鍚嶅垪涓嬫柟娌℃湁鏁版嵁琛屻€?;
+                    return false;
+                }
+
+                int thumbCol0;
+                if (placement == BomExcelThumbnailPlacement.StandaloneWorkbookFirstColumn)
+                {
+                    int maxCol = GetMaxColumnIndexInclusiveNpoi(sheet);
+                    int insertAtCol = partCol0 + 1;
+                    InsertColumnAtByShiftingRightNpoi(sheet, insertAtCol, maxCol, lastRow0);
+                    thumbCol0 = insertAtCol;
+                }
+                else
+                {
+                    int lastCol0 = FindLastNonEmptyColumnInExcelHeaderRow(sheet, headerRow0);
+                    thumbCol0 = lastCol0 + 1;
+                }
+
+                IRow headerRowObj = sheet.GetRow(headerRow0) ?? sheet.CreateRow(headerRow0);
+                ICell thumbHeaderCell = headerRowObj.GetCell(thumbCol0) ?? headerRowObj.CreateCell(thumbCol0);
+                thumbHeaderCell.SetCellValue("缂╃暐鍥?);
+                sheet.SetColumnWidth(thumbCol0, 16 * 256);
+
+                IDrawing drawing = sheet.DrawingPatriarch;
+                if (drawing == null)
+                {
+                    drawing = sheet.CreateDrawingPatriarch();
+                }
+
+
+                foreach ((int excelRow0, string partName) in dataRows)
+                {
+                    string? imgPath = string.IsNullOrWhiteSpace(thumbnailDirectory) || !Directory.Exists(thumbnailDirectory)
+                        ? null
+                        : TryResolveThumbnailImageFile(thumbnailDirectory, partName);
+                    if (string.IsNullOrEmpty(imgPath))
+                    {
+                        continue;
+                    }
+
+                    IRow rowForHeight = sheet.GetRow(excelRow0) ?? sheet.CreateRow(excelRow0);
+                    TryEmbedBomThumbnailInExcelCell(
+                        wb,
+                        drawing,
+                        rowForHeight,
+                        thumbCol0,
+                        excelRow0,
+                        imgPath,
+                        $"宓屽叆鍥剧墖澶辫触 琛寋excelRow0}銆寋partName}銆?);
+                }
+
+                using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
+                {
+                    wb.Write(fsOut);
+                }
+
+                wb.Close();
+                Console.WriteLine($"宸插祵鍏?Excel 缂╃暐鍥惧垪锛坽placement}锛孨POI锛夛細{excelPath}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failureReason = ex.Message;
+                Console.WriteLine($"宓屽叆 Excel 缂╃暐鍥惧け璐ワ細{ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>鍏煎鏃ц皟鐢細涓嶈繑鍥炲け璐ュ師鍥犮€?/summary>
+        public static void EmbedBomThumbnailsIntoExcel(string excelPath, string thumbnailDirectory, BomExcelThumbnailPlacement placement)
+        {
+            TryEmbedBomThumbnailsIntoExcel(excelPath, thumbnailDirectory, placement, out _);
+        }
+
+        private static bool IsLikelyExcelPartNameHeader(string normalizedTitle)
+        {
+            if (string.IsNullOrWhiteSpace(normalizedTitle))
+            {
+                return false;
+            }
+
+            if (IsBomPartNameColumnTitle(normalizedTitle))
+            {
+                return true;
+            }
+
+            string compact = normalizedTitle.Replace(" ", "").Replace('\u00A0', ' ').Replace(" ", "");
+            if (compact.IndexOf("闆朵欢鍙?, StringComparison.Ordinal) >= 0
+                || compact.IndexOf("闆朵欢鍚嶇О", StringComparison.Ordinal) >= 0
+                || compact.IndexOf("闆朵欢鍚?, StringComparison.Ordinal) >= 0)
+            {
+                return true;
+            }
+
+            string upper = compact.ToUpperInvariant();
+            return upper.IndexOf("PARTNUMBER", StringComparison.Ordinal) >= 0
+                || upper.IndexOf("PARTNO", StringComparison.Ordinal) >= 0;
+        }
+
+        private static bool TryDetectExcelHeaderRowAndPartNameColumn(INpoiSheet ws, out int headerRow0, out int partCol0)
+        {
+            headerRow0 = 0;
+            partCol0 = -1;
+            int sheetLastRow = ws.LastRowNum;
+            if (sheetLastRow < 0)
+            {
+                sheetLastRow = 0;
+            }
+
+            int maxScanRow = Math.Min(Math.Max(sheetLastRow, 7), 11);
+
+            for (int hr = 0; hr <= maxScanRow; hr++)
+            {
+                IRow row = ws.GetRow(hr);
+                int limit = row?.LastCellNum ?? 0;
+                if (limit < 32)
+                {
+                    limit = 32;
+                }
+
+                limit = Math.Min(Math.Max(limit, 32), 128);
+
+                for (int c = 0; c < limit; c++)
+                {
+                    string raw = GetNpoiCellText(ws, hr, c);
+                    string n = NormalizeBomColumnTitleForMatch(raw);
+                    if (IsLikelyExcelPartNameHeader(n))
+                    {
+                        headerRow0 = hr;
+                        partCol0 = c;
+                        return true;
+                    }
+                }
+            }
+
+            for (int hr = 0; hr <= Math.Min(5, maxScanRow); hr++)
+            {
+                string raw = GetNpoiCellText(ws, hr, 1);
+                string n = NormalizeBomColumnTitleForMatch(raw);
+                if (IsLikelyExcelPartNameHeader(n))
+                {
+                    headerRow0 = hr;
+                    partCol0 = 1;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static int FindLastNonEmptyColumnInExcelHeaderRow(INpoiSheet ws, int headerRow0)
+        {
+            int limit = 128;
+            int max = 0;
+
+            for (int c = 0; c < limit; c++)
+            {
+                if (!string.IsNullOrWhiteSpace(GetNpoiCellText(ws, headerRow0, c)))
+                {
+                    max = c;
+                }
+            }
+
+            return max;
+        }
+
+        private static int GetMaxColumnIndexInclusiveNpoi(INpoiSheet sheet)
+        {
+            int max = 0;
+            int lastRow = sheet.LastRowNum;
+            for (int r = sheet.FirstRowNum; r <= lastRow; r++)
+            {
+                IRow row = sheet.GetRow(r);
+                if (row == null)
+                {
+                    continue;
+                }
+
+                if (row.LastCellNum > 0)
+                {
+                    max = Math.Max(max, row.LastCellNum - 1);
+                }
+            }
+
+            return max;
+        }
+
+        private static void InsertColumnAtByShiftingRightNpoi(INpoiSheet sheet, int insertAtCol, int maxColInclusive, int lastRowInclusive)
+        {
+            for (int r = sheet.FirstRowNum; r <= lastRowInclusive; r++)
+            {
+                IRow row = sheet.GetRow(r);
+                if (row == null)
+                {
+                    continue;
+                }
+
+                for (int c = maxColInclusive; c >= insertAtCol; c--)
+                {
+                    ICell? src = row.GetCell(c);
+                    if (src == null)
+                    {
+                        continue;
+                    }
+
+                    ICell dest = row.CreateCell(c + 1);
+                    CopyNpoiCell(src, dest);
+                    row.RemoveCell(src);
+                }
+            }
+        }
+
+        private static void InsertFirstColumnByShiftingRightNpoi(INpoiSheet sheet, int maxColInclusive, int lastRowInclusive)
+        {
+            InsertColumnAtByShiftingRightNpoi(sheet, 0, maxColInclusive, lastRowInclusive);
+        }
+
+        private static void CopyNpoiCell(ICell src, ICell dest)
+        {
+            dest.RemoveCellComment();
+            dest.CellStyle = src.CellStyle;
+            dest.Hyperlink = src.Hyperlink;
+
+            switch (src.CellType)
+            {
+                case CellType.String:
+                    dest.SetCellValue(src.StringCellValue);
+                    break;
+                case CellType.Numeric:
+                    dest.SetCellValue(src.NumericCellValue);
+                    break;
+                case CellType.Boolean:
+                    dest.SetCellValue(src.BooleanCellValue);
+                    break;
+                case CellType.Formula:
+                    dest.SetCellFormula(src.CellFormula);
+                    break;
+                case CellType.Blank:
+                    dest.SetBlank();
+                    break;
+                case CellType.Error:
+                    dest.SetCellErrorValue(src.ErrorCellValue);
+                    break;
+                default:
+                    dest.SetBlank();
+                    break;
+            }
+        }
+
+        private static string GetNpoiCellText(INpoiSheet? sheet, int row0, int col0)
+        {
+            if (sheet == null)
+            {
+                return string.Empty;
+            }
+
+            IRow? row = sheet.GetRow(row0);
+            return CellValueAsString(row?.GetCell(col0));
+        }
+
+        private static string CellValueAsString(ICell? cell)
+        {
+            if (cell == null)
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                switch (cell.CellType)
+                {
+                    case CellType.Blank:
+                        return string.Empty;
+                    case CellType.String:
+                        return cell.StringCellValue?.Trim() ?? string.Empty;
+                    case CellType.Boolean:
+                        return cell.BooleanCellValue.ToString();
+                    case CellType.Numeric:
+                        if (DateUtil.IsCellDateFormatted(cell))
+                        {
+                            return cell.DateCellValue.ToString();
+                        }
+
+                        return cell.NumericCellValue.ToString(CultureInfo.InvariantCulture);
+                    case CellType.Formula:
+                        switch (cell.CachedFormulaResultType)
+                        {
+                            case CellType.String:
+                                return cell.StringCellValue?.Trim() ?? string.Empty;
+                            case CellType.Boolean:
+                                return cell.BooleanCellValue.ToString();
+                            case CellType.Numeric:
+                                if (DateUtil.IsCellDateFormatted(cell))
+                                {
+                                    return cell.DateCellValue.ToString();
+                                }
+
+                                return cell.NumericCellValue.ToString(CultureInfo.InvariantCulture);
+                            default:
+                                return string.Empty;
+                        }
+
+                    default:
+                        return string.Empty;
+                }
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        /// <summary>鎸夌鐩樹笂宸叉湁 PNG/BMP/JPG 鐨勭湡瀹炴枃浠跺悕锛堟棤鎵╁睍鍚嶏級鍋?NFKC 閿?鈫?瀹屾暣璺緞锛屼紭鍏堜簬銆屾嫾璺緞 + File.Exists銆嶏紝閬垮厤 BOM 鏂囨湰涓?NTFS 瀛樺偍褰㈠紡缁嗗井涓嶄竴鑷淬€?/summary>
+        private static Dictionary<string, string> BuildThumbnailNormKeyToPathIndex(string thumbnailDirectory)
+        {
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (string.IsNullOrWhiteSpace(thumbnailDirectory) || !Directory.Exists(thumbnailDirectory))
+            {
+                return map;
+            }
+
+            try
+            {
+                foreach (string extPat in new[] { "*.png", "*.bmp", "*.jpg", "*.jpeg" })
+                {
+                    foreach (string fullPath in Directory.EnumerateFiles(thumbnailDirectory, extPat))
+                    {
+                        string stem = Path.GetFileNameWithoutExtension(fullPath);
+                        string k = NormalizeThumbnailLookupKey(stem);
+                        if (string.IsNullOrEmpty(k))
+                        {
+                            continue;
+                        }
+
+                        if (!map.ContainsKey(k))
+                        {
+                            map[k] = fullPath;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"BuildThumbnailNormKeyToPathIndex: {ex.Message}");
+            }
+
+            return map;
+        }
+
+        private static string? TryGetThumbnailPathFromNormIndex(Dictionary<string, string> map, string bomCellPartName)
+        {
+            string k = NormalizeThumbnailLookupKey(bomCellPartName);
+            if (string.IsNullOrEmpty(k))
+            {
+                return null;
+            }
+
+            return map.TryGetValue(k, out string? p) ? p : null;
+        }
+
+        /// <summary>棣栭€夌敤鐩綍绱㈠紩鍖归厤锛涘叾娆?TryResolve锛涙渶鍚庡湪闆朵欢鍚嶅垪鏈懡涓椂鎵弿璇ヨ鍏跺畠鍒楋紙搴斿闆朵欢鍙峰垪绱㈠紩鎴?COM 璇荤┖锛夈€?/summary>
+        private static string? TryPickThumbnailPathForBomRow(
+            string thumbnailDirectory,
+            TableAnnotation table,
+            int bomRow,
+            BomColumnIndices bomCols,
+            int colCount,
+            string partNameForThumb,
+            Dictionary<string, string>? thumbNormKeyToPath,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback)
+        {
+            if (thumbNormKeyToPath != null && thumbNormKeyToPath.Count > 0)
+            {
+                string? byPrimary = TryGetThumbnailPathFromNormIndex(thumbNormKeyToPath, partNameForThumb);
+                if (!string.IsNullOrEmpty(byPrimary))
+                {
+                    return byPrimary;
+                }
+            }
+
+            string? byResolve = TryResolveThumbnailImageFile(thumbnailDirectory, partNameForThumb, thumbnailExportFallback);
+            if (!string.IsNullOrEmpty(byResolve))
+            {
+                return byResolve;
+            }
+
+            if (thumbNormKeyToPath == null || thumbNormKeyToPath.Count == 0)
+            {
+                return null;
+            }
+
+            for (int c = 0; c < colCount; c++)
+            {
+                if (c == bomCols.PartName)
+                {
+                    continue;
+                }
+
+                string alt = SafeGetBomCellText(table, bomRow, c).Trim().Replace("=", "");
+                if (string.IsNullOrWhiteSpace(alt))
+                {
+                    continue;
+                }
+
+                string? hit = TryGetThumbnailPathFromNormIndex(thumbNormKeyToPath, alt);
+                if (!string.IsNullOrEmpty(hit))
+                {
+                    Console.WriteLine($"BOM 缂╃暐鍥撅細琛寋bomRow} 闆朵欢鍚嶅垪鏈尮閰嶅浘鐗囷紝宸茬敤鍒楃储寮?{c} 鐨勫崟鍏冩牸鏂囨湰鍖归厤锛氥€寋alt}銆?);
+                    return hit;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(partNameForThumb))
+            {
+                Debug.WriteLine($"BOM 缂╃暐鍥撅細琛寋bomRow} 鏈尮閰嶅浘鐗囷紱闆朵欢鍚嶅垪銆寋partNameForThumb}銆嶈鑼冨寲閿€寋NormalizeThumbnailLookupKey(partNameForThumb)}銆嶏紱绱㈠紩鏉＄洰鏁?{thumbNormKeyToPath.Count}銆?);
+            }
+
+            return null;
+        }
+
+        /// <param name="exportInfosFallback">涓庡鍑?PNG 鏃剁浉鍚岀殑 <see cref="BomPartExportInfo"/>锛岀敤浜?BOM 鍗曞厓鏍间笌鏂囦欢鍚嶇暐鏈夊樊寮傛椂鐨勪簩娆″尮閰嶃€?/param>
+        private static string? TryResolveThumbnailImageFile(
+            string thumbnailDirectory,
+            string bomPartNameFromExcel,
+            IEnumerable<BomPartExportInfo>? exportInfosFallback = null)
+        {
+            if (string.IsNullOrWhiteSpace(thumbnailDirectory) || !Directory.Exists(thumbnailDirectory))
+            {
+                return null;
+            }
+
+            string baseName = SanitizeThumbnailBaseFileName(bomPartNameFromExcel, "");
+            foreach (string ext in new[] { ".png", ".bmp", ".jpg", ".jpeg" })
+            {
+                string p = Path.Combine(thumbnailDirectory, baseName + ext);
+                if (File.Exists(p))
+                {
+                    return p;
+                }
+            }
+
+            string lookupKey = NormalizeThumbnailLookupKey(bomPartNameFromExcel);
+            try
+            {
+                foreach (string extPat in new[] { "*.png", "*.bmp", "*.jpg", "*.jpeg" })
+                {
+                    foreach (string fullPath in Directory.EnumerateFiles(thumbnailDirectory, extPat))
+                    {
+                        string fnNoExt = Path.GetFileNameWithoutExtension(fullPath);
+                        if (string.Equals(NormalizeThumbnailLookupKey(fnNoExt), lookupKey, StringComparison.Ordinal))
+                        {
+                            return fullPath;
+                        }
+
+                        string sanitizedFn = SanitizeThumbnailBaseFileName(fnNoExt, "");
+                        if (string.Equals(sanitizedFn, baseName, StringComparison.Ordinal))
+                        {
+                            return fullPath;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryResolveThumbnailImageFile 鎵弿鐩綍澶辫触锛歿ex.Message}");
+            }
+
+            if (exportInfosFallback != null)
+            {
+                foreach (BomPartExportInfo info in exportInfosFallback)
+                {
+                    if (!string.Equals(
+                            NormalizeThumbnailLookupKey(bomPartNameFromExcel),
+                            NormalizeThumbnailLookupKey(info.PartName),
+                            StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    string expectedBase = SanitizeThumbnailBaseFileName(info.PartName, info.PartPath);
+                    foreach (string ext in new[] { ".png", ".bmp", ".jpg", ".jpeg" })
+                    {
+                        string candidate = Path.Combine(thumbnailDirectory, expectedBase + ext);
+                        if (File.Exists(candidate))
+                        {
+                            return candidate;
+                        }
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static PictureType ResolveBomThumbnailPictureType(string imagePath)
+        {
+            string ext = Path.GetExtension(imagePath) ?? "";
+            if (string.Equals(ext, ".jpg", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".jpeg", StringComparison.OrdinalIgnoreCase))
+            {
+                return PictureType.JPEG;
+            }
+
+            if (string.Equals(ext, ".bmp", StringComparison.OrdinalIgnoreCase))
+            {
+                return PictureType.BMP;
+            }
+
+            return PictureType.PNG;
+        }
+
+        /// <summary>浼樺厛浠?<see cref="PartDrawingDimensionDatabase"/> 鍙?BLOB锛涙湭鍛戒腑鍐嶅皾璇曠鐩?PNG銆?/summary>
+        private static bool TryEmbedBomRowThumbnailFromDatabaseOrDisk(
+            XSSFWorkbook wb,
+            IDrawing drawing,
+            IRow row,
+            int thumbCol0,
+            int excelRow0,
+            string displayName,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
+            string? imgPath,
+            string failureLogPrefix)
+        {
+            byte[]? dbPng = TryGetThumbnailPngBytesFromDatabaseForBomDisplayName(displayName, thumbnailExportFallback);
+            if (dbPng != null
+                && TryEmbedBomThumbnailInExcelCell(
+                    wb,
+                    drawing,
+                    row,
+                    thumbCol0,
+                    excelRow0,
+                    dbPng,
+                    failureLogPrefix))
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrEmpty(imgPath))
+            {
+                return TryEmbedBomThumbnailInExcelCell(
+                    wb,
+                    drawing,
+                    row,
+                    thumbCol0,
+                    excelRow0,
+                    imgPath,
+                    failureLogPrefix);
+            }
+
+            return false;
+        }
+
+        private static byte[]? TryGetThumbnailPngBytesFromDatabaseForBomDisplayName(
+            string displayName,
+            IEnumerable<BomPartExportInfo>? thumbnailExportFallback)
+        {
+            if (string.IsNullOrWhiteSpace(displayName))
+            {
+                return null;
+            }
+
+            var db = new PartDrawingDimensionDatabase();
+            byte[]? byName = db.TryGetLatestThumbnailByPartName(displayName.Trim());
+            if (byName != null && byName.Length > 0)
+            {
+                return byName;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 灏嗙缉鐣ュ浘宓屽叆 Excel 鍗曞厓鏍硷細閿氬畾鍒?<paramref name="thumbCol0"/> 鍒楀綋鍓嶈锛?see cref="AnchorType.MoveAndResize"/> 骞剁缉鏀捐嚦鍗曞厓鏍煎唴銆?        /// </summary>
+        private static bool TryEmbedBomThumbnailInExcelCell(
+            XSSFWorkbook wb,
+            IDrawing drawing,
+            IRow row,
+            int thumbCol0,
+            int excelRow0,
+            byte[] picBytes,
+            string failureLogPrefix)
+        {
+            if (picBytes == null || picBytes.Length == 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                GetScaledThumbnailPixelSize(
+                    picBytes,
+                    BomExcelThumbnailMaxWidthPx,
+                    BomExcelThumbnailMaxHeightPx,
+                    out _,
+                    out int ph);
+                int picIdx = wb.AddPicture(picBytes, PictureType.PNG);
+
+                var anchor = new XSSFClientAnchor(0, 0, 0, 0, thumbCol0, excelRow0, thumbCol0 + 1, excelRow0 + 1);
+                anchor.AnchorType = AnchorType.MoveAndResize;
+
+                if (drawing.CreatePicture(anchor, picIdx) is XSSFPicture picture)
+                {
+                    picture.Resize(1.0);
+                }
+
+                row.HeightInPoints = (float)Math.Min(
+                    BomExcelRowMaxHeightPoints,
+                    Math.Max(BomExcelRowMinHeightPoints, ph * 72.0 / 96.0));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{failureLogPrefix}锛歿ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 灏嗙缉鐣ュ浘宓屽叆 Excel 鍗曞厓鏍硷細閿氬畾鍒?<paramref name="thumbCol0"/> 鍒楀綋鍓嶈锛?see cref="AnchorType.MoveAndResize"/> 骞剁缉鏀捐嚦鍗曞厓鏍煎唴銆?        /// </summary>
+        private static bool TryEmbedBomThumbnailInExcelCell(
+            XSSFWorkbook wb,
+            IDrawing drawing,
+            IRow row,
+            int thumbCol0,
+            int excelRow0,
+            string imgPath,
+            string failureLogPrefix)
+        {
+            try
+            {
+                GetScaledThumbnailPixelSize(
+                    imgPath,
+                    BomExcelThumbnailMaxWidthPx,
+                    BomExcelThumbnailMaxHeightPx,
+                    out _,
+                    out int ph);
+                byte[] picBytes = File.ReadAllBytes(imgPath);
+                int picIdx = wb.AddPicture(picBytes, ResolveBomThumbnailPictureType(imgPath));
+
+                var anchor = new XSSFClientAnchor(0, 0, 0, 0, thumbCol0, excelRow0, thumbCol0 + 1, excelRow0 + 1);
+                anchor.AnchorType = AnchorType.MoveAndResize;
+
+                if (drawing.CreatePicture(anchor, picIdx) is XSSFPicture picture)
+                {
+                    picture.Resize(1.0);
+                }
+
+                row.HeightInPoints = (float)Math.Min(
+                    BomExcelRowMaxHeightPoints,
+                    Math.Max(BomExcelRowMinHeightPoints, ph * 72.0 / 96.0));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"{failureLogPrefix}锛歿ex.Message}");
+                return false;
+            }
+        }
+
+        private static void GetScaledThumbnailPixelSize(byte[] pngBytes, int maxW, int maxH, out int w, out int h)
+        {
+            w = maxW;
+            h = maxH;
+            try
+            {
+                using var ms = new MemoryStream(pngBytes);
+                using var img = Image.FromStream(ms);
+                double scale = Math.Min(Math.Min(maxW / (double)img.Width, maxH / (double)img.Height), 1.0);
+                w = Math.Max(1, (int)Math.Round(img.Width * scale));
+                h = Math.Max(1, (int)Math.Round(img.Height * scale));
+            }
+            catch
+            {
+                // 蹇界暐锛屼娇鐢ㄩ粯璁ゅ昂瀵?            }
+        }
+
+        private static void GetScaledThumbnailPixelSize(string imagePath, int maxW, int maxH, out int w, out int h)
+        {
+            w = maxW;
+            h = maxH;
+            try
+            {
+                using var img = Image.FromFile(imagePath);
+                double scale = Math.Min(Math.Min(maxW / (double)img.Width, maxH / (double)img.Height), 1.0);
+                w = Math.Max(1, (int)Math.Round(img.Width * scale));
+                h = Math.Max(1, (int)Math.Round(img.Height * scale));
+            }
+            catch
+            {
+                // 蹇界暐锛屼娇鐢ㄩ粯璁ゅ昂瀵?            }
+        }
+
+        private static List<string> BuildPreviewConfigurationAttempts(BomPartExportInfo info)
+        {
+            var list = new List<string>();
+            void AddUnique(string? cfg)
+            {
+                string c = cfg ?? "";
+                if (list.Exists(x => string.Equals(x, c, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return;
+                }
+
+                list.Add(c);
+            }
+
+            AddUnique(info.ReferencedConfiguration);
+            AddUnique("");
+            AddUnique("Default");
+            AddUnique("榛樿");
+            return list;
+        }
+
+        private const int MinValidBmpFileBytes = 54;
+        private const int MaxThumbnailDimensionPx = 8192;
+
+        private static bool IsLikelyValidBitmapFile(string bmpPath)
+        {
+            try
+            {
+                var fi = new FileInfo(bmpPath);
+                if (!fi.Exists || fi.Length < MinValidBmpFileBytes)
+                {
+                    return false;
+                }
+
+                byte[] hdr = new byte[26];
+                using (var fs = new FileStream(bmpPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    if (fs.Read(hdr, 0, hdr.Length) < hdr.Length)
+                    {
+                        return false;
+                    }
+                }
+
+                if (hdr[0] != (byte)'B' || hdr[1] != (byte)'M')
+                {
+                    return false;
+                }
+
+                int w = BitConverter.ToInt32(hdr, 18);
+                int h = Math.Abs(BitConverter.ToInt32(hdr, 22));
+                return w > 0 && h > 0 && w <= MaxThumbnailDimensionPx && h <= MaxThumbnailDimensionPx;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void EnsureDirectoryForFilePath(string filePath)
+        {
+            string? dir = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+        }
+
+        private static string ToExtendedPath(string path)
+        {
+            string full = Path.GetFullPath(path);
+            if (full.StartsWith(@"\\?\", StringComparison.Ordinal))
+            {
+                return full;
+            }
+
+            if (full.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                return @"\\?\UNC\" + full.Substring(2);
+            }
+
+            return @"\\?\" + full;
+        }
+
+        private static void CopyFileToDestinationAllowingLongPath(string sourcePath, string destPath)
+        {
+            EnsureDirectoryForFilePath(destPath);
+            if (destPath.Length >= 240 || sourcePath.Length >= 240)
+            {
+                string srcExt = ToExtendedPath(sourcePath);
+                string destExt = ToExtendedPath(destPath);
+                if (File.Exists(destExt))
+                {
+                    File.Delete(destExt);
+                }
+
+                File.Copy(srcExt, destExt);
+                return;
+            }
+
+            if (File.Exists(destPath))
+            {
+                File.Delete(destPath);
+            }
+
+            File.Copy(sourcePath, destPath);
+        }
+
+        private static bool TryConvertBmpFileToPngFile(string bmpPath, string pngOutPath, bool whitenBackground)
+        {
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(bmpPath);
+                using (var ms = new MemoryStream(bytes))
+                using (Image loaded = Image.FromStream(ms))
+                {
+                    if (loaded.Width <= 0 || loaded.Height <= 0)
+                    {
+                        return false;
+                    }
+
+                    using (Bitmap argb = new Bitmap(loaded.Width, loaded.Height, PixelFormat.Format32bppArgb))
+                    {
+                        using (Graphics g = Graphics.FromImage(argb))
+                        {
+                            // 涓嶇敤鐧藉簳鍐嶇粯鍒讹紝閬垮厤 GDI+ 鎻掑€兼敼鑹诧紱婧愭嫹璐濅繚鐣欓浂浠舵湰鑹?                            g.CompositingMode = CompositingMode.SourceCopy;
+                            g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                            g.DrawImage(loaded, 0, 0, loaded.Width, loaded.Height);
+                        }
+
+                        if (whitenBackground)
+                        {
+                            try
+                            {
+                                WhitenPreviewBackgroundConnectedToEdges(argb);
+                            }
+                            catch (Exception ex)
+                            {
+                                Debug.WriteLine($"WhitenPreviewBackgroundConnectedToEdges: {ex.Message}");
+                            }
+                        }
+
+                        argb.Save(pngOutPath, ImageFormat.Png);
+                    }
+                }
+
+                return File.Exists(pngOutPath);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryConvertBmpFileToPngFile (whiten={whitenBackground}): {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// SW 棰勮 BMP 鏈韩寰€寰€宸叉槸褰╄壊瑙嗗彛搴曪紙闈?绾㈡笎鍙樼瓑锛夛紱鍙﹀鐤戦毦 BMP 涓嶅疁鍐嶇敤鍗曠函 Clone銆?        /// 缁樺埗鍒?32bpp ARGB 鍚庢寜杈规閲囨牱鑹插仛杩為€氬煙婕傜櫧锛屽敖閲忓緱鍒扮櫧搴曠缉鐣ュ浘銆?        /// </summary>
+        private static bool TrySaveBmpToPngArgb(string bmpPath, string pngOutPath)
+        {
+            if (string.IsNullOrWhiteSpace(bmpPath) || string.IsNullOrWhiteSpace(pngOutPath))
+            {
+                return false;
+            }
+
+            if (!IsLikelyValidBitmapFile(bmpPath))
+            {
+                Debug.WriteLine($"TrySaveBmpToPngArgb: 鏃犳晥鎴栬繃灏忕殑 BMP锛歿bmpPath}");
+                return false;
+            }
+
+            try
+            {
+                EnsureDirectoryForFilePath(pngOutPath);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TrySaveBmpToPngArgb: 鏃犳硶鍒涘缓杈撳嚭鐩綍锛歿ex.Message}");
+                return false;
+            }
+
+            string tempPng = Path.Combine(Path.GetTempPath(), "swbom_png_" + Guid.NewGuid().ToString("N") + ".png");
+            try
+            {
+                if (!TryConvertBmpFileToPngFile(bmpPath, tempPng, whitenBackground: true))
+                {
+                    return false;
+                }
+
+                CopyFileToDestinationAllowingLongPath(tempPng, pngOutPath);
+                return File.Exists(pngOutPath);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TrySaveBmpToPngArgb: {bmpPath} -> {pngOutPath}: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPng))
+                    {
+                        File.Delete(tempPng);
+                    }
+                }
+                catch
+                {
+                    // 蹇界暐
+                }
+            }
+        }
+
+        /// <summary>鍒ゆ柇鍍忕礌鏄惁鍍?SW 鍥惧舰鍖烘笎鍙樺簳锛堥潚/绫宠壊锛夛紝鐢ㄤ簬閬垮厤鎶婅创杈圭殑闆朵欢涔熸紓鐧姐€?/summary>
+        private static bool IsLikelySolidWorksViewportBackground(int r, int g, int b)
+        {
+            if (r > 245 && g > 245 && b > 245)
+            {
+                return true;
+            }
+
+            int sum = r + g + b;
+            if (sum < 200)
+            {
+                return false;
+            }
+
+            if (b >= g && b >= r && b > 85 && g > 65)
+            {
+                return true;
+            }
+
+            if (r >= 135 && g >= 105 && b >= 85 && r >= b - 20)
+            {
+                return true;
+            }
+
+            return r > 155 && g > 165 && b > 175 && b >= r - 15;
+        }
+
+        /// <summary>
+        /// 浠呮紓鐧戒笌 SW 瑙嗗彛娓愬彉搴曡繛閫氱殑鍖哄煙锛氳竟妗嗕笂鍏堢瓫鑳屾櫙鑹蹭綔鍙傝€冿紝鍐?BFS锛涙紓鐧介潰绉繃澶у垯鏀惧純锛岄槻姝㈤浂浠跺彂鐏?鍙戠櫧銆?        /// </summary>
+        private static void WhitenPreviewBackgroundConnectedToEdges(Bitmap bmp)
+        {
+            int w = bmp.Width;
+            int h = bmp.Height;
+            if (w < 2 || h < 2)
+            {
+                return;
+            }
+
+            const int nearWhiteDistSq = 900;
+            const int bgMatchDistSq = 105 * 105;
+            const double maxWhitenAreaRatio = 0.48;
+
+            BitmapData? data = null;
+            try
+            {
+                data = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+                int stride = data.Stride;
+                int strideAbs = Math.Abs(stride);
+                byte[] buf = new byte[strideAbs * h];
+                Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+                byte[] original = (byte[])buf.Clone();
+
+                int ox(int x, int y) => y * strideAbs + x * 4;
+
+                byte B(int i) => buf[i];
+                byte G(int i) => buf[i + 1];
+                byte R(int i) => buf[i + 2];
+
+                bool NearWhite(int i)
+                {
+                    int dr = 255 - R(i);
+                    int dg = 255 - G(i);
+                    int db = 255 - B(i);
+                    return dr * dr + dg * dg + db * db <= nearWhiteDistSq;
+                }
+
+                int i00 = ox(0, 0);
+                int iW = ox(w - 1, 0);
+                int iH = ox(0, h - 1);
+                int iWH = ox(w - 1, h - 1);
+                if (NearWhite(i00) && NearWhite(iW) && NearWhite(iH) && NearWhite(iWH))
+                {
+                    return;
+                }
+
+                var refIdx = new List<int>();
+                var refSeen = new HashSet<int>();
+                void AddRefPixel(int x, int y)
+                {
+                    int p = ox(x, y);
+                    if (!refSeen.Add(p))
+                    {
+                        return;
+                    }
+
+                    if (NearWhite(p) || IsLikelySolidWorksViewportBackground(R(p), G(p), B(p)))
+                    {
+                        refIdx.Add(p);
+                    }
+                }
+
+                int edgeStep = Math.Max(2, Math.Min(w, h) / 12);
+                for (int x = 0; x < w; x += edgeStep)
+                {
+                    AddRefPixel(x, 0);
+                    AddRefPixel(x, h - 1);
+                }
+
+                for (int y = edgeStep; y < h - 1; y += edgeStep)
+                {
+                    AddRefPixel(0, y);
+                    AddRefPixel(w - 1, y);
+                }
+
+                if (refIdx.Count == 0)
+                {
+                    return;
+                }
+
+                bool MatchBg(int i)
+                {
+                    int r = R(i), g = G(i), b = B(i);
+                    for (int k = 0; k < refIdx.Count; k++)
+                    {
+                        int ri = refIdx[k];
+                        if (DistSqRgb(r, g, b, R(ri), G(ri), B(ri)) <= bgMatchDistSq)
+                        {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                }
+
+                bool[] vis = new bool[w * h];
+                var q = new Queue<int>();
+                int whitenedCount = 0;
+
+                void TryEnqueue(int x, int y)
+                {
+                    if ((uint)x >= (uint)w || (uint)y >= (uint)h)
+                    {
+                        return;
+                    }
+
+                    int id = y * w + x;
+                    if (vis[id])
+                    {
+                        return;
+                    }
+
+                    int pi = ox(x, y);
+                    if (!MatchBg(pi))
+                    {
+                        return;
+                    }
+
+                    vis[id] = true;
+                    q.Enqueue(id);
+                }
+
+                for (int x = 0; x < w; x++)
+                {
+                    TryEnqueue(x, 0);
+                    TryEnqueue(x, h - 1);
+                }
+
+                for (int y = 1; y < h - 1; y++)
+                {
+                    TryEnqueue(0, y);
+                    TryEnqueue(w - 1, y);
+                }
+
+                while (q.Count > 0)
+                {
+                    int id = q.Dequeue();
+                    int x = id % w;
+                    int y = id / w;
+                    int pi = ox(x, y);
+                    buf[pi] = 255;
+                    buf[pi + 1] = 255;
+                    buf[pi + 2] = 255;
+                    buf[pi + 3] = 255;
+                    whitenedCount++;
+
+                    TryEnqueue(x + 1, y);
+                    TryEnqueue(x - 1, y);
+                    TryEnqueue(x, y + 1);
+                    TryEnqueue(x, y - 1);
+                }
+
+                if (whitenedCount > w * h * maxWhitenAreaRatio)
+                {
+                    Buffer.BlockCopy(original, 0, buf, 0, buf.Length);
+                    Debug.WriteLine($"WhitenPreviewBackground: 婕傜櫧闈㈢Н杩囧ぇ({whitenedCount}/{w * h})锛屽凡淇濈暀鍘熷浘棰滆壊銆?);
+                    return;
+                }
+
+                Marshal.Copy(buf, 0, data.Scan0, buf.Length);
+            }
+            finally
+            {
+                if (data != null)
+                {
+                    bmp.UnlockBits(data);
+                }
+            }
+        }
+
+        private static int DistSqRgb(int r1, int g1, int b1, int r2, int g2, int b2)
+        {
+            int dr = r1 - r2;
+            int dg = g1 - g2;
+            int db = b1 - b2;
+            return dr * dr + dg * dg + db * db;
+        }
+
+        private sealed class BomBodyVisibilityState
+        {
+            public Body2 Body { get; set; } = null!;
+            public bool WasVisible { get; set; }
+        }
+
+        /// <summary>澶氬疄浣撻浂浠讹細闅愯棌鍏跺畠瀹炰綋銆佹樉绀虹洰鏍囧疄浣擄紝渚夸簬 SaveBMP 寰楀埌鍗曞疄浣撶缉鐣ュ浘銆?/summary>
+        private static bool TryPrepareSheetMetalEntityThumbnailView(
+            ModelDoc2 partDoc,
+            string entityName,
+            out List<BomBodyVisibilityState>? visibilityRestore)
+        {
+            visibilityRestore = null;
+            if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+            {
+                return false;
+            }
+
+            string targetName = entityName.Trim();
+            if (string.IsNullOrEmpty(targetName))
+            {
+                return false;
+            }
+
+            PartDoc part = (PartDoc)partDoc;
+            object[]? bodiesObj = part.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+            if (bodiesObj == null || bodiesObj.Length <= 1)
+            {
+                return false;
+            }
+
+            Body2? targetBody = null;
+            var states = new List<BomBodyVisibilityState>();
+            foreach (object bodyObj in bodiesObj)
+            {
+                if (bodyObj is not Body2 body)
+                {
+                    continue;
+                }
+
+                bool wasVisible = body.Visible;
+                states.Add(new BomBodyVisibilityState { Body = body, WasVisible = wasVisible });
+                string bodyName = body.Name?.Trim() ?? "";
+                if (targetBody == null && string.Equals(bodyName, targetName, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetBody = body;
+                }
+            }
+
+            if (targetBody == null)
+            {
+                return false;
+            }
+
+            visibilityRestore = states;
+            foreach (BomBodyVisibilityState st in states)
+            {
+                if (ReferenceEquals(st.Body, targetBody) || !st.WasVisible)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    st.Body.HideBody(true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"HideBody({st.Body.Name}): {ex.Message}");
+                }
+            }
+
+            try
+            {
+                targetBody.HideBody(false);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Show target body '{targetName}': {ex.Message}");
+                return false;
+            }
+
+            try
+            {
+                partDoc.GraphicsRedraw2();
+            }
+            catch
+            {
+                // 蹇界暐
+            }
+
+            return true;
+        }
+
+        private static void RestoreSheetMetalEntityThumbnailView(
+            ModelDoc2? partDoc,
+            List<BomBodyVisibilityState>? visibilityRestore)
+        {
+            if (partDoc == null || visibilityRestore == null || visibilityRestore.Count == 0)
+            {
+                return;
+            }
+
+            foreach (BomBodyVisibilityState st in visibilityRestore)
+            {
+                try
+                {
+                    st.Body.HideBody(!st.WasVisible);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"RestoreBodyVisibility({st.Body.Name}): {ex.Message}");
+                }
+            }
+
+            try
+            {
+                partDoc.GraphicsRedraw2();
+            }
+            catch
+            {
+                // 蹇界暐
+            }
+        }
+
+        /// <summary>宸插湪 SW 涓墦寮€鐨勬枃妗ｏ紙鎸夊畬鏁磋矾寰勫尮閰嶏級銆?/summary>
+        private static ModelDoc2? TryGetAlreadyOpenModelByPath(SldWorks swApp, string fullPath)
+        {
+            if (swApp == null || string.IsNullOrWhiteSpace(fullPath))
+            {
+                return null;
+            }
+
+            try
+            {
+                string target = Path.GetFullPath(fullPath);
+                object? docsObj = swApp.GetDocuments();
+                if (docsObj is not object[] docs)
+                {
+                    return null;
+                }
+
+                foreach (object o in docs)
+                {
+                    if (o is not ModelDoc2 md)
+                    {
+                        continue;
+                    }
+
+                    string? p = md.GetPathName();
+                    if (string.IsNullOrEmpty(p))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        if (string.Equals(Path.GetFullPath(p), target, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return md;
+                        }
+                    }
+                    catch
+                    {
+                        // 蹇界暐鏃犳晥璺緞
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetAlreadyOpenModelByPath: {ex.Message}");
+            }
+
+            return null;
+        }
+
+        /// <summary>SaveBMP 浼樺厛锛屽け璐ュ啀鐢ㄦ枃妗ｉ瑙堝浘锛涗緵 new_drw 绛夊嚭鍥惧啓搴擄紝BOM 瀵煎嚭涓嶈皟鐢ㄣ€?/summary>
+        public static bool TryExportPartThumbnailPngBytes(
+            SldWorks swApp,
+            string documentPath,
+            out byte[]? pngBytes,
+            string? referencedConfiguration = null,
+            string? entityName = null)
+        {
+            pngBytes = null;
+            if (swApp == null || string.IsNullOrWhiteSpace(documentPath))
+            {
+                return false;
+            }
+
+            var info = new BomPartExportInfo
+            {
+                PartPath = documentPath,
+                PartName = Path.GetFileNameWithoutExtension(documentPath),
+                ReferencedConfiguration = referencedConfiguration ?? "",
+                EntityName = entityName ?? ""
+            };
+
+            string tempPng = Path.Combine(Path.GetTempPath(), "sw_topo_thumb_" + Guid.NewGuid().ToString("N") + ".png");
+            try
+            {
+                if (!TryExportBomThumbnailToPng(swApp, info, documentPath, tempPng))
+                {
+                    return false;
+                }
+
+                pngBytes = File.ReadAllBytes(tempPng);
+                return pngBytes.Length > 0;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryExportPartThumbnailPngBytes: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPng))
+                    {
+                        File.Delete(tempPng);
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+        }
+
+        /// <summary>浠?<see cref="PartDrawingDimensionDatabase"/> 鎸夐浂浠跺悕鍙栫缉鐣ュ浘 BLOB 鍐欏嚭 PNG锛圔OM 瀵煎嚭鐢紝涓?SaveBMP锛夈€?/summary>
+        private static bool TryWriteThumbnailPngFromDatabase(string partName, string modelPath, string pngOutPath)
+        {
+            if (string.IsNullOrWhiteSpace(pngOutPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                var db = new PartDrawingDimensionDatabase();
+                string lookupName = (partName ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(lookupName) && !string.IsNullOrWhiteSpace(modelPath))
+                {
+                    lookupName = Path.GetFileNameWithoutExtension(modelPath);
+                }
+
+                if (string.IsNullOrWhiteSpace(lookupName))
+                {
+                    return false;
+                }
+
+                byte[]? pngBytes = db.TryGetLatestThumbnailByPartName(lookupName);
+                if (pngBytes == null || pngBytes.Length == 0)
+                {
+                    return false;
+                }
+
+                string? dir = Path.GetDirectoryName(pngOutPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                File.WriteAllBytes(pngOutPath, pngBytes);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryWriteThumbnailPngFromDatabase: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static bool TryExportBomThumbnailToPng(
+            SldWorks swApp,
+            BomPartExportInfo info,
+            string documentPath,
+            string pngOutPath)
+        {
+            if (TryExportBomThumbnailViaSaveBmp(swApp, info, documentPath, pngOutPath))
+            {
+                return true;
+            }
+
+            return TryExportBomThumbnailViaPreviewBitmapFile(swApp, info, documentPath, pngOutPath);
+        }
+
+        /// <summary>SaveBMP 缂╃暐鍥撅細缁熶竴鍒囨崲鍒扮瓑杞存祴锛?c>ShowNamedView2</c> + <see cref="swStandardViews_e.swIsometricView"/>锛夈€?/summary>
+        private static void TryApplyBomThumbnailIsometricView(ModelDoc2 workDoc)
+        {
+            if (workDoc == null)
+            {
+                return;
+            }
+
+            string[] viewNames =
+            {
+                "*绛夎酱娴?,
+                "*绛夎酱渚?,
+                "*Isometric",
+            };
+
+            int stdView = (int)swStandardViews_e.swIsometricView;
+            foreach (string viewName in viewNames)
+            {
+                try
+                {
+                    workDoc.ShowNamedView2(viewName, stdView);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"BOM 缂╃暐鍥?ShowNamedView2({viewName}): {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// <see cref="ModelDoc2.SaveBMP"/>锛?see cref="IModelDoc2"/>锛夛細绗簩涓€佺涓変釜鍙傛暟涓?0 鏃朵娇鐢ㄥ浘褰㈢獥鍙ｅ昂瀵革紱杩斿洖 <c>false</c> 琛ㄧず鏈敓鎴愭枃浠躲€?        /// 瀵煎嚭鍓嶅厛 <see cref="TryApplyBomThumbnailIsometricView"/>锛屽啀 <see cref="ModelDoc2.ViewZoomtofit2"/> 灞呬腑閫傞厤銆?        /// 闇€鎵撳紑骞舵縺娲绘枃妗ｏ紱鑻ヤ负鏈嚱鏁版墦寮€鐨勬枃妗ｄ細鍦ㄧ粨鏉熸椂<strong>涓嶄繚瀛?/strong>蹇€熷叧闂紙<see cref="fast_document_close.CloseWithoutSave"/>锛夛紱鑻ユ枃妗ｆ鍓嶅凡鎵撳紑鍒欏鍑虹粨鏉熷悗璁?<c>Visible=false</c>銆?        /// </summary>
+        private static bool TryExportBomThumbnailViaSaveBmp(SldWorks swApp, BomPartExportInfo info, string documentPath, string pngOutPath)
+        {
+            if (swApp == null || info == null || string.IsNullOrWhiteSpace(documentPath) || string.IsNullOrWhiteSpace(pngOutPath))
+            {
+                return false;
+            }
+
+            if (!File.Exists(documentPath))
+            {
+                return false;
+            }
+
+            string pathExt = Path.GetExtension(documentPath);
+            int docTypeSw;
+            if (string.Equals(pathExt, ".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                docTypeSw = (int)swDocumentTypes_e.swDocASSEMBLY;
+            }
+            else if (string.Equals(pathExt, ".sldprt", StringComparison.OrdinalIgnoreCase))
+            {
+                docTypeSw = (int)swDocumentTypes_e.swDocPART;
+            }
+            else
+            {
+                return false;
+            }
+
+            string tempBmp = Path.Combine(Path.GetTempPath(), "swbom_savebmp_" + Guid.NewGuid().ToString("N") + ".bmp");
+            string restoreTitle = "";
+            ModelDoc2? workDoc = null;
+            bool weOpened = false;
+
+            try
+            {
+                try
+                {
+                    ModelDoc2? activeBefore = swApp.ActiveDoc as ModelDoc2;
+                    restoreTitle = activeBefore?.GetTitle() ?? "";
+                }
+                catch
+                {
+                    restoreTitle = "";
+                }
+
+                try
+                {
+                    string fullTarget = Path.GetFullPath(documentPath);
+                    workDoc = TryGetAlreadyOpenModelByPath(swApp, fullTarget);
+                }
+                catch
+                {
+                    workDoc = null;
+                }
+
+                if (workDoc == null)
+                {
+                    int errors = 0;
+                    int warnings = 0;
+                    workDoc = swApp.OpenDoc6(
+                        documentPath,
+                        docTypeSw,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                        "",
+                        ref errors,
+                        ref warnings) as ModelDoc2;
+                    weOpened = workDoc != null;
+                }
+
+                if (workDoc == null)
+                {
+                    return false;
+                }
+
+                try
+                {
+                    string workTitle = workDoc.GetTitle() ?? "";
+                    if (!string.IsNullOrWhiteSpace(workTitle))
+                    {
+                        int actErr = 0;
+                        swApp.ActivateDoc3(
+                            workTitle,
+                            true,
+                            (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                            ref actErr);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"SaveBMP ActivateDoc3: {ex.Message}");
+                }
+
+                PumpStaMessagesIfHosted();
+
+                string cfg = info.ReferencedConfiguration?.Trim() ?? "";
+                if (!string.IsNullOrEmpty(cfg))
+                {
+                    try
+                    {
+                        workDoc.ShowConfiguration2(cfg);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"ShowConfiguration2({cfg}): {ex.Message}");
+                    }
+
+                    PumpStaMessagesIfHosted();
+                }
+
+                List<BomBodyVisibilityState>? bodyVisRestore = null;
+                if (docTypeSw == (int)swDocumentTypes_e.swDocPART
+                    && !string.IsNullOrWhiteSpace(info.EntityName))
+                {
+                    TryPrepareSheetMetalEntityThumbnailView(workDoc, info.EntityName, out bodyVisRestore);
+                }
+
+                try
+                {
+                    TryApplyBomThumbnailIsometricView(workDoc);
+
+                    try
+                    {
+                        workDoc.ViewZoomtofit2();
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"BOM 缂╃暐鍥?ViewZoomtofit2: {ex.Message}");
+                    }
+
+                    PumpStaMessagesIfHosted();
+
+                    bool saveBmpOk = workDoc.SaveBMP(tempBmp, 0, 0);
+                    if (!saveBmpOk || !File.Exists(tempBmp))
+                    {
+                        return false;
+                    }
+
+                    return TrySaveBmpToPngArgb(tempBmp, pngOutPath);
+                }
+                finally
+                {
+                    RestoreSheetMetalEntityThumbnailView(workDoc, bodyVisRestore);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryExportBomThumbnailViaSaveBmp: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempBmp))
+                    {
+                        File.Delete(tempBmp);
+                    }
+                }
+                catch
+                {
+                    // 蹇界暐
+                }
+
+                if (weOpened && workDoc != null)
+                {
+                    fast_document_close.CloseWithoutSave(swApp, workDoc, documentPath);
+                }
+                else if (workDoc != null)
+                {
+                    try
+                    {
+                        workDoc.Visible = false;
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"BOM 缂╃暐鍥?Visible=false: {ex.Message}");
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(restoreTitle))
+                {
+                    try
+                    {
+                        int re = 0;
+                        swApp.ActivateDoc3(
+                            restoreTitle,
+                            true,
+                            (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                            ref re);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"鎭㈠娲诲姩鏂囨。: {ex.Message}");
+                    }
+                }
+
+                PumpStaMessagesIfHosted();
+            }
+        }
+
+        /// <summary>
+        /// <see cref="ISldWorks.GetPreviewBitmapFile"/> 灏嗘枃妗ｅ唴淇濆瓨鐨勯瑙堝啓鍑轰负 BMP锛屽啀缁?<see cref="TrySaveBmpToPngArgb"/> 淇濆瓨 PNG锛堜笉鎵撳紑妯″瀷锛夈€?        /// </summary>
+        private static bool TryExportBomThumbnailViaPreviewBitmapFile(
+            SldWorks swApp,
+            BomPartExportInfo info,
+            string documentPath,
+            string pngOutPath)
+        {
+            if (swApp == null || info == null || string.IsNullOrWhiteSpace(documentPath) || string.IsNullOrWhiteSpace(pngOutPath))
+            {
+                return false;
+            }
+
+            if (!File.Exists(documentPath))
+            {
+                return false;
+            }
+
+            string tempBmp = Path.Combine(Path.GetTempPath(), "swbom_thumb_" + Guid.NewGuid().ToString("N") + ".bmp");
+            List<string> configAttempts = BuildPreviewConfigurationAttempts(info);
+
+            try
+            {
+                foreach (string cfg in configAttempts)
+                {
+                    try
+                    {
+                        if (File.Exists(tempBmp))
+                        {
+                            try
+                            {
+                                File.Delete(tempBmp);
+                            }
+                            catch
+                            {
+                                // 蹇界暐
+                            }
+                        }
+
+                        bool apiOk = swApp.GetPreviewBitmapFile(documentPath, cfg, tempBmp);
+                        if (!apiOk || !File.Exists(tempBmp) || !IsLikelyValidBitmapFile(tempBmp))
+                        {
+                            PumpStaMessagesIfHosted();
+                            continue;
+                        }
+
+                        if (TrySaveBmpToPngArgb(tempBmp, pngOutPath))
+                        {
+                            return true;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"GetPreviewBitmapFile('{documentPath}', cfg='{cfg}'): {ex.Message}");
+                    }
+                }
+
+                Debug.WriteLine($"鏃犳硶浠庢枃妗ｉ瑙堢敓鎴愮缉鐣ュ浘锛堣淇濆瓨妯″瀷浠ユ洿鏂伴瑙堬級锛歿documentPath}");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"棰勮瀵煎嚭缂╃暐鍥惧紓甯革細{documentPath} -> {pngOutPath}锛寋ex.Message}");
+                return false;
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempBmp))
+                    {
+                        File.Delete(tempBmp);
+                    }
+                }
+                catch
+                {
+                    // 蹇界暐
+                }
+            }
+        }
+
+        /// <summary>纰抽挗瀵嗗害 7.85 g/cm鲁锛涗笉閿堥挗 7.93 g/cm鲁锛屾崲绠椾负 kg/mm鲁銆?/summary>
+        private const double SheetMetalCarbonSteelDensityKgPerMm3 = 7.85 / 1_000_000.0;
+        private const double SheetMetalStainlessSteelDensityKgPerMm3 = 7.93 / 1_000_000.0;
+
+        private static double ResolveSheetMetalDensityKgPerMm3(bool isStainless)
+        {
+            return isStainless ? SheetMetalStainlessSteelDensityKgPerMm3 : SheetMetalCarbonSteelDensityKgPerMm3;
+        }
+
+        /// <summary>鐢辨澘鍘氾紙mm锛壝楄〃闈㈢Н锛坢m虏锛夎绠椾綋绉紝鍐嶆寜鏉愯川瀵嗗害鎹㈢畻鍗曚欢閲嶉噺锛坘g锛夈€?/summary>
+        private static bool TryComputeUnitSheetMetalWeightKgFromThicknessAndArea(
+            double thicknessMm,
+            double surfaceAreaMm2,
+            bool isStainless,
+            out double weightKg)
+        {
+            weightKg = 0;
+            if (thicknessMm <= 0 || surfaceAreaMm2 <= 0)
+            {
+                return false;
+            }
+
+            double volumeMm3 = thicknessMm * surfaceAreaMm2;
+            weightKg = volumeMm3 * ResolveSheetMetalDensityKgPerMm3(isStainless);
+            return weightKg > 0;
+        }
+
+        /// <summary>鎬婚噸閲忥紙kg锛? 鏁伴噺 脳 鏉垮帤(mm) 脳 琛ㄩ潰绉?mm虏) 脳 鏉愯川瀵嗗害銆?/summary>
+        private static bool TryComputeTotalWeightKg(
+            int quantity,
+            double thicknessMm,
+            double surfaceAreaMm2,
+            bool isStainless,
+            out double totalWeightKg)
+        {
+            totalWeightKg = 0;
+            if (quantity <= 0
+                || !TryComputeUnitSheetMetalWeightKgFromThicknessAndArea(thicknessMm, surfaceAreaMm2, isStainless, out double unitWeightKg))
+            {
+                return false;
+            }
+
+            totalWeightKg = unitWeightKg * quantity;
+            return totalWeightKg > 0;
+        }
+
+        private static string FormatTotalWeightDisplay(int quantity, double thicknessMm, double surfaceAreaMm2, bool isStainless)
+        {
+            if (!TryComputeTotalWeightKg(quantity, thicknessMm, surfaceAreaMm2, isStainless, out double totalWeightKg))
+            {
+                return "";
+            }
+
+            return Math.Round(totalWeightKg, 2).ToString("F2", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>鎬婚噸閲忥紙kg锛? 鏁伴噺 脳 鏉垮帤(mm) 脳 琛ㄩ潰绉?mm虏) 脳 鏉愯川瀵嗗害锛堥搧 7.85 / 涓嶉攬閽?7.93 g/cm鲁锛夈€?/summary>
+        public static string FormatSheetMetalTotalWeightKgDisplay(
+            int quantity,
+            double thicknessMm,
+            double surfaceAreaMm2,
+            bool isStainlessSheetMetal)
+        {
+            return FormatTotalWeightDisplay(quantity, thicknessMm, surfaceAreaMm2, isStainlessSheetMetal);
+        }
+
+        /// <summary>鎬诲柗娑傞潰绉紙m虏锛? 鏁伴噺 脳 琛ㄩ潰绉?mm虏) 梅 10鈦?脳 2锛堝弻闈級銆?/summary>
+        private static bool TryComputeTotalSprayAreaSqM(int quantity, double surfaceAreaMm2, out double totalSprayAreaSqM)
+        {
+            totalSprayAreaSqM = 0;
+            if (quantity <= 0 || surfaceAreaMm2 <= 0)
+            {
+                return false;
+            }
+
+            totalSprayAreaSqM = quantity * surfaceAreaMm2 / 1_000_000.0 * 2.0;
+            return totalSprayAreaSqM > 0;
+        }
+
+        private static string FormatTotalSprayAreaDisplay(int quantity, double surfaceAreaMm2)
+        {
+            if (!TryComputeTotalSprayAreaSqM(quantity, surfaceAreaMm2, out double areaSqM))
+            {
+                return "";
+            }
+
+            return Math.Round(areaSqM, 2).ToString("F2", CultureInfo.InvariantCulture);
+        }
+
+        private static int ReadBomRowQuantityOrZero(TableAnnotation table, int bomRow, BomColumnIndices bomCols)
+        {
+            return TryReadBomRowQuantity(table, bomCols, bomRow, out int quantity) ? quantity : 0;
+        }
+
+        /// <summary>
+        /// 鏍煎紡鍖栧昂瀵稿€硷紝濡傛灉鑳藉彇鏁村垯杩斿洖鏁存暟褰㈠紡锛屽惁鍒欎繚鐣欎竴浣嶅皬鏁?        /// </summary>
+        /// <param name="value">灏哄鍊?/param>
+        /// <returns>鏍煎紡鍖栧悗鐨勫瓧绗︿覆</returns>
+        static private string FormatDimension(double value)
+        {
+            if (Math.Abs(value - Math.Round(value)) < 1e-9)
+            {
+                return ((int)Math.Round(value)).ToString();
+            }
+            else
+            {
+                return value.ToString("F1");
+            }
+        }
+
+        /// <summary>璁捐鏍戞潗璐ㄥ悕/鑷畾涔夊睘鎬ф槸鍚﹀簲瑙嗕负涓嶉攬閽紙AISI 浠呰瘑鍒凡鐭ヤ笉閿堥挗鐗屽彿锛?0xx 绛夌⒊閽笉绠楋級銆?/summary>
+        public static bool IsStainlessMaterial(string materialText)
+        {
+            if (string.IsNullOrWhiteSpace(materialText))
+            {
+                return false;
+            }
+
+            string normalized = materialText.Trim().ToLowerInvariant();
+            if (normalized.Contains("涓嶉攬閽?)
+                || normalized.Contains("sus")
+                || normalized.Contains("stainless"))
+            {
+                return true;
+            }
+
+            if (normalized.Contains("aisi"))
+            {
+                return IsKnownAisiStainlessGrade(normalized);
+            }
+
+            return false;
+        }
+
+        /// <summary>AISI 10xx锛堝 1045锛変负纰抽挗锛?xx/201/202/430 绛変负涓嶉攬閽紱鏈瘑鍒墝鍙烽粯璁ら潪涓嶉攬閽€?/summary>
+        private static bool IsKnownAisiStainlessGrade(string normalized)
+        {
+            if (Regex.IsMatch(normalized, @"aisi\s*10\d{2}"))
+            {
+                return false;
+            }
+
+            if (Regex.IsMatch(normalized, @"aisi\s*20[12]"))
+            {
+                return true;
+            }
+
+            if (Regex.IsMatch(normalized, @"aisi\s*3\d{2}"))
+            {
+                return true;
+            }
+
+            if (Regex.IsMatch(normalized, @"aisi\s*43[01]") || Regex.IsMatch(normalized, @"aisi\s*440"))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void TryWriteSheetMetalMaterialCustomProperty(
+            ModelDoc2 partDoc,
+            PartDoc part,
+            Component2? targetComponent,
+            IEnumerable<double> thicknessesMm,
+            string partLogName,
+            ref int materialWrites)
+        {
+            var distinctThicknesses = thicknessesMm
+                .Where(t => t > 0.1)
+                .Select(t => Math.Round(t, 2))
+                .Distinct()
+                .OrderBy(t => t)
+                .ToList();
+            if (distinctThicknesses.Count == 0)
+            {
+                return;
+            }
+
+            string prefix = ResolveSheetMetalMaterialPrefix(part, targetComponent);
+            string material = string.Join(
+                "+",
+                distinctThicknesses.Select(t => prefix + FormatDimension(t)));
+
+            partDoc.DeleteCustomInfo2("", "鏉愭枡");
+            bool materialResult = partDoc.AddCustomInfo2("鏉愭枡", (int)swCustomInfoType_e.swCustomInfoText, material);
+            if (materialResult)
+            {
+                materialWrites++;
+            }
+
+            Console.WriteLine($"娣诲姞鏉愭枡鑷畾涔変俊鎭粨鏋? {materialResult},partname:{partLogName},material:{material}");
+        }
+
+        private static string ResolveSheetMetalMaterialPrefix(PartDoc part, Component2? targetComponent)
+        {
+            string materialConfig = targetComponent?.ReferencedConfiguration?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(materialConfig))
+            {
+                materialConfig = "Default";
+            }
+
+            string materialName = part.GetMaterialPropertyName2(materialConfig, out string materialDataName) ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(materialName)
+                && !string.Equals(materialConfig, "Default", StringComparison.OrdinalIgnoreCase))
+            {
+                materialName = part.GetMaterialPropertyName2("Default", out materialDataName) ?? string.Empty;
+            }
+
+            if (IsStainlessMaterial(materialName) || IsStainlessMaterial(materialDataName))
+            {
+                return "SUS ";
+            }
+
+            return "SPPC ";
+        }
+
+        static private bool IsMachiningPart(ModelDoc2 partDoc)
+        {
+            if (partDoc == null)
+            {
+                return false;
+            }
+
+            if (IsMachiningPartByUserPartCategoryLabel(partDoc))
+            {
+                return true;
+            }
+
+            string title = partDoc.GetTitle() ?? string.Empty;
+            if (title.Length > 0 && title.Contains("鏈哄姞"))
+            {
+                return true;
+            }
+
+            if (IsMachiningByDefaultPlateThickness(get_thickness.run(partDoc)))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 鎷撴墤搴?<c>user_labels</c> 涓闆朵欢鐨勩€岄浂浠剁被鍒€嶅惈鏈哄姞鏃惰涓烘満鍔犱欢銆?        /// </summary>
+        static private bool IsMachiningPartByUserPartCategoryLabel(ModelDoc2 partDoc)
+        {
+            try
+            {
+                if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                {
+                    return false;
+                }
+
+                TopologyDatabase? db = TopologyLabeler.GetDatabase();
+                if (db == null)
+                {
+                    return false;
+                }
+
+                string partTitle = partDoc.GetTitle() ?? string.Empty;
+                string partPath = partDoc.GetPathName() ?? string.Empty;
+                string? cat = db.TryGetUserBaseProfileType(partTitle, partPath);
+                if (string.IsNullOrWhiteSpace(cat))
+                {
+                    return false;
+                }
+
+                return cat.Trim().IndexOf("鏈哄姞", StringComparison.Ordinal) >= 0;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"璇诲彇鏈哄姞浠剁被鍒爣娉ㄥけ璐? {ex.Message}");
+                return false;
+            }
+        }
+
+        static private bool IsTubePart(ModelDoc2 partDoc)
+        {
+            if (partDoc == null)
+            {
+                return false;
+            }
+
+            // 1) WL 涓庡簱涓凡鏍囨柟绠?绠′欢鐨?body 寮哄尮閰?            if (IsTubePartByTopology(partDoc))
+            {
+                return true;
+            }
+
+            // 2) 涓庛€屾煡璇㈡爣娉ㄣ€嶄竴鑷达細闆朵欢鍦ㄥ簱涓湁銆岄浂浠剁被鍒€嶇敤鎴锋爣娉紙濡?鏂圭锛夋椂锛屼粛鎸夌浠跺鐞嗭紙闀滃儚绛夊鑷?WL 涓嶅懡涓椂锛?            if (IsTubePartByUserPartCategoryLabel(partDoc))
+            {
+                return true;
+            }
+
+            // 3) 鍚嶇О鍚€屾柟绠°€嶏紙涓?STEP 璺緞銆佸嚭鍥惧垽瀹氫腑鐨勬枃浠跺悕鍥為€€涓€鑷达級
+            string title = partDoc.GetTitle() ?? string.Empty;
+            if (title.Length > 0 && title.Contains("鏂圭"))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 鎷撴墤搴?<c>user_labels</c> 涓闆朵欢鐨勩€岄浂浠剁被鍒€嶅惈鏂圭/绠′欢鏃惰涓虹浠讹紝涓庢ˉ鎺?<c>query_part_category</c> 鍙ｅ緞涓€鑷淬€?        /// </summary>
+        static private bool IsTubePartByUserPartCategoryLabel(ModelDoc2 partDoc)
+        {
+            try
+            {
+                if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                {
+                    return false;
+                }
+
+                TopologyDatabase? db = TopologyLabeler.GetDatabase();
+                if (db == null)
+                {
+                    return false;
+                }
+
+                string partTitle = partDoc.GetTitle() ?? string.Empty;
+                string partPath = partDoc.GetPathName() ?? string.Empty;
+                string? cat = db.TryGetUserBaseProfileType(partTitle, partPath);
+                if (string.IsNullOrWhiteSpace(cat))
+                {
+                    return false;
+                }
+
+                string c = cat.Trim();
+                return c.IndexOf("鏂圭", StringComparison.Ordinal) >= 0
+                       || c.IndexOf("绠′欢", StringComparison.Ordinal) >= 0;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"璇诲彇闆朵欢绫诲埆鏍囨敞澶辫触: {ex.Message}");
+                return false;
+            }
+        }
+
+        static private bool IsTubePartByTopology(ModelDoc2 partDoc)
+        {
+            try
+            {
+                if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                {
+                    return false;
+                }
+
+                string cacheKey = BuildTopologyCacheKey(partDoc);
+                if (!string.IsNullOrWhiteSpace(cacheKey))
+                {
+                    lock (_topologyResultCacheLock)
+                    {
+                        if (_tubeTopologyMatchCache.TryGetValue(cacheKey, out bool cachedResult))
+                        {
+                            return cachedResult;
+                        }
+                    }
+                }
+
+                TopologyDatabase? db = TopologyLabeler.GetDatabase();
+                if (db == null)
+                {
+                    return false;
+                }
+
+                List<BodyGraph> graphs;
+                lock (_topologyMatchLock)
+                {
+                    graphs = FaceGraphBuilder.BuildGraphs(partDoc);
+                }
+
+                if (graphs == null || graphs.Count == 0)
+                {
+                    return false;
+                }
+
+                const double exactMatchThreshold = 0.999999;
+                bool matched = false;
+                foreach (var graph in graphs)
+                {
+                    List<Dictionary<string, int>> wlFreq;
+                    lock (_topologyMatchLock)
+                    {
+                        wlFreq = WLGraphKernel.PerformWLIterations(graph, iterations: 1);
+                    }
+
+                    if (wlFreq == null || wlFreq.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    var querySw = Stopwatch.StartNew();
+                    var matches = db.FindBodiesByWLTags(
+                        wlFreq,
+                        topK: 5,
+                        minSimilarity: exactMatchThreshold,
+                        labelValueKeyword: "鏂圭");
+                    querySw.Stop();
+                    Console.WriteLine($"[鎬ц兘] 鏂圭鎷撴墤鏌ヨ鑰楁椂: {querySw.ElapsedMilliseconds}ms, part={partDoc.GetTitle()}, body={graph.FullBodyName}");
+                    foreach (var match in matches)
+                    {
+                        if (match.Similarity < exactMatchThreshold)
+                        {
+                            continue;
+                        }
+
+                        string labelValue = match.LabelValue?.Trim() ?? string.Empty;
+                        if (labelValue.Contains("鏂圭") || labelValue.Contains("绠′欢"))
+                        {
+                            Console.WriteLine($"鎷撴墤璇嗗埆绠′欢鍛戒腑: part={partDoc.GetTitle()}, body={graph.FullBodyName}, label={labelValue}, sim={match.Similarity:F6}");
+                            matched = true;
+                            break;
+                        }
+                    }
+
+                    if (matched)
+                    {
+                        break;
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(cacheKey))
+                {
+                    lock (_topologyResultCacheLock)
+                    {
+                        _tubeTopologyMatchCache[cacheKey] = matched;
+                    }
+                }
+
+                return matched;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"鎷撴墤璇嗗埆绠′欢澶辫触: {ex.Message}");
+            }
+
+            return false;
+        }
+
+        static private string BuildTopologyCacheKey(ModelDoc2 partDoc)
+        {
+            string path = partDoc.GetPathName();
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                if (File.Exists(path))
+                {
+                    DateTime lastWrite = File.GetLastWriteTimeUtc(path);
+                    return $"{path}|{lastWrite.Ticks}";
+                }
+                return $"{path}|nosave";
+            }
+
+            string title = partDoc.GetTitle() ?? string.Empty;
+            return string.IsNullOrWhiteSpace(title) ? string.Empty : $"title:{title}";
+        }
+
+        private static string NormalizeBomColumnTitleForMatch(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return string.Empty;
+            }
+
+            bool inTag = false;
+            var sb = new System.Text.StringBuilder(raw.Length);
+            foreach (char ch in raw)
+            {
+                if (ch == '<')
+                {
+                    inTag = true;
+                }
+                else if (ch == '>')
+                {
+                    inTag = false;
+                }
+                else if (!inTag)
+                {
+                    sb.Append(ch);
+                }
+            }
+
+            string s = sb.ToString();
+            s = s.Replace('\u00A0', ' ').Replace('\u3000', ' ');
+            while (s.Contains("  "))
+            {
+                s = s.Replace("  ", " ");
+            }
+
+            return s.Trim();
+        }
+
+        /// <summary>浠呭尮閰嶃€岃鏄庛€嶅垪鏍囬锛堣嫳鏂?DESCRIPTION锛夛紝涓嶈璁ゃ€屽悕绉般€嶃€岄浂浠跺彿銆嶇瓑銆?/summary>
+        private static bool IsDescriptionColumnTitleNormalized(string normalizedTitle)
+        {
+            if (string.IsNullOrEmpty(normalizedTitle))
+            {
+                return false;
+            }
+
+            string t = normalizedTitle.Trim();
+            if (string.Equals(t, "鍚嶇О", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            return string.Equals(t, "璇存槑", StringComparison.Ordinal)
+                || string.Equals(t, "DESCRIPTION", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>瑁呴厤浣?BOM 妯℃澘鑷甫鐨勩€岄」鐩彿 / ITEM NO銆嶅垪锛堥潪闆朵欢鍙凤級銆?/summary>
+        private static bool IsItemNumberColumnTitleNormalized(string normalizedTitle)
+        {
+            if (string.IsNullOrEmpty(normalizedTitle))
+            {
+                return false;
+            }
+
+            string t = normalizedTitle.Trim();
+            return string.Equals(t, "椤圭洰鍙?, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "ITEM NO.", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "ITEM NO", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "ITEM NUMBER", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>鏌ユ壘鏍囬涓恒€岄」鐩彿銆嶇瓑搴忓彿鍒楋紙0 璧峰锛夛紱鎵句笉鍒拌繑鍥?-1銆?/summary>
+        private static int FindItemNumberColumnIndex0Based(TableAnnotation table)
+        {
+            for (int c = 0; c < BomTableMaxColumnScan; c++)
+            {
+                try
+                {
+                    string raw = table.GetColumnTitle2(c, false);
+                    if (string.IsNullOrEmpty(raw))
+                    {
+                        continue;
+                    }
+
+                    string n = NormalizeBomColumnTitleForMatch(raw);
+                    if (IsItemNumberColumnTitleNormalized(n))
+                    {
+                        return c;
+                    }
+                }
+                catch
+                {
+                    continue;
+                }
+            }
+
+            return -1;
+        }
+
+        /// <summary>鎸夊垪鏍囬鍒犻櫎銆岄」鐩彿銆嶅垪锛涙瘡娆℃彃鍏?BOM 閮戒細浠庢ā鏉垮甫鍑鸿鍒楋紝鏁呴渶鍦ㄥ鍑烘祦绋嬩腑鏄惧紡鍒犻櫎銆?/summary>
+        public static bool TryDeleteBomItemNumberColumn(TableAnnotation swTableAnnotation, ModelDoc2 swModel)
+        {
+            int idx = FindItemNumberColumnIndex0Based(swTableAnnotation);
+            if (idx < 0)
+            {
+                Console.WriteLine("鎻愮ず锛氭湭鎵惧埌鏍囬涓恒€岄」鐩彿銆嶇殑鍒楋紝璺宠繃鍒犲垪銆?);
+                return false;
+            }
+
+            string title = swTableAnnotation.GetColumnTitle2(idx, false) ?? "";
+            LogBomTableAllColumns(swTableAnnotation, "鍒犮€岄」鐩彿銆嶅垪鍓?);
+            bool ok = swTableAnnotation.DeleteColumn2(idx, false);
+            // 涓?EditRebuild3锛氶伩鍏嶉噸寤哄悗妯℃澘銆屾暟閲忋€嶅垪鍐嶆鍑虹幇銆?            PumpStaMessagesIfHosted();
+            Console.WriteLine($"鍒犮€岄」鐩彿銆嶅垪: index={idx}, title={title}, result={ok}");
+            LogBomTableAllColumns(swTableAnnotation, "鍒犮€岄」鐩彿銆嶅垪鍚?);
+            return ok;
+        }
+
+        /// <summary>璋冭瘯锛氭墦鍗?BOM 鍒楋紙鍒犲垪鏃跺鐓э級銆傞粯璁ゅ彧鍒椼€屾湁鏍囬 / Hidden / 瀹藉害鈮? / 璇诲彇鍑洪敊銆嶇殑绱㈠紩锛涙湯灏句竴琛屾眹鎬汇€岀储寮曗啋瑙勮寖鍖栨爣棰樸€嶃€?/summary>
+        private static void LogBomTableAllColumns(TableAnnotation table, string phaseNote)
+        {
+            Console.WriteLine($"--- BOM 鍒?[{phaseNote}]锛堟壂鎻?0..{BomTableMaxColumnScan - 1}锛岀┖鍗犱綅妲戒笉閫愯鎵撳嵃锛?--");
+            var summaryPairs = new List<string>();
+            int placeholderSlots = 0;
+
+            for (int c = 0; c < BomTableMaxColumnScan; c++)
+            {
+                try
+                {
+                    string raw = table.GetColumnTitle2(c, false) ?? "";
+                    bool hidden = false;
+                    try
+                    {
+                        hidden = table.ColumnHidden[c];
+                    }
+                    catch
+                    {
+                    }
+
+                    double w = 0;
+                    bool gotW = false;
+                    try
+                    {
+                        w = table.GetColumnWidth(c);
+                        gotW = true;
+                    }
+                    catch
+                    {
+                    }
+
+                    bool hasTitle = !string.IsNullOrWhiteSpace(raw);
+                    bool wideEnough = gotW && Math.Abs(w) > 1e-15;
+                    bool interesting = hasTitle || hidden || wideEnough;
+
+                    if (hasTitle)
+                    {
+                        string n = NormalizeBomColumnTitleForMatch(raw);
+                        summaryPairs.Add($"{c}鈫抺(string.IsNullOrEmpty(n) ? "?" : n)}");
+                    }
+
+                    if (!interesting)
+                    {
+                        placeholderSlots++;
+                        continue;
+                    }
+
+                    string norm = hasTitle ? NormalizeBomColumnTitleForMatch(raw) : "";
+                    string titleDisp = hasTitle ? raw.Replace("\r", " ").Replace("\n", " ") : "(鏃犳爣棰?";
+                    string normDisp = string.IsNullOrEmpty(norm) ? "-" : norm;
+                    string widthStr = gotW ? w.ToString(System.Globalization.CultureInfo.InvariantCulture) : "?";
+                    Console.WriteLine($"  [{c,2}] title={titleDisp} norm=<{normDisp}> Hidden={hidden} Width={widthStr}");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"  [{c,2}] 璇诲彇澶辫触: {ex.Message}");
+                }
+            }
+
+            if (summaryPairs.Count > 0)
+            {
+                Console.WriteLine($"  绱㈠紩鈫抧orm鏍囬: {string.Join(", ", summaryPairs)}");
+            }
+
+            if (placeholderSlots > 0)
+            {
+                Console.WriteLine($"  锛堢渷鐣?{placeholderSlots} 涓崰浣嶇储寮曪細鏃犳爣棰樹笖瀹藉害涓?0锛?);
+            }
+
+            Console.WriteLine("--- BOM 鍒?缁撴潫 ---");
+        }
+
+        /// <summary>鍘嗗彶 API锛氭浘灏濊瘯鍒犻櫎/鎶戝埗妯℃澘銆屾暟閲忋€嶅垪锛涘綋鍓嶆祦绋嬩繚鐣欒鍒楀苟鐩存帴鍐欏叆浠舵暟锛屾鏂规硶鎭掍负 no-op銆?/summary>
+        public static bool TryDeleteBomSwDefaultQuantityColumn(TableAnnotation swTableAnnotation, ModelDoc2 swModel)
+        {
+            return false;
+        }
+
+        /// <summary>鏌ユ壘鏍囬涓恒€岃鏄庛€嶇殑鍒楋紙0 璧峰锛夛紱鎵句笉鍒拌繑鍥?-1銆?/summary>
+        private static int FindDescriptionColumnIndex0Based(TableAnnotation table)
+        {
+            for (int c = 0; c < BomTableMaxColumnScan; c++)
+            {
+                try
+                {
+                    string raw = table.GetColumnTitle2(c, false);
+                    if (string.IsNullOrEmpty(raw))
+                    {
+                        continue;
+                    }
+
+                    string n = NormalizeBomColumnTitleForMatch(raw);
+                    if (IsDescriptionColumnTitleNormalized(n))
+                    {
+                        return c;
+                    }
+                }
+                catch
+                {
+                    continue;
+                }
+            }
+
+            return -1;
+        }
+
+        /// <summary>鎸夊垪鏍囬鍒犻櫎銆岃鏄庛€嶅垪锛涗笉璇垹銆屽悕绉般€嶃€傛棤銆岃鏄庛€嶅垪鍒欒烦杩囥€?/summary>
+        public static bool TryDeleteBomDescriptionColumn(TableAnnotation swTableAnnotation, ModelDoc2 swModel)
+        {
+            int idx = FindDescriptionColumnIndex0Based(swTableAnnotation);
+            if (idx < 0)
+            {
+                Console.WriteLine("鎻愮ず锛氭湭鎵惧埌鏍囬涓恒€岃鏄庛€嶇殑鍒楋紝璺宠繃鍒犲垪锛堜繚鐣欏悕绉扮瓑鍒楋級銆?);
+                return false;
+            }
+
+            string title = swTableAnnotation.GetColumnTitle2(idx, false) ?? "";
+            LogBomTableAllColumns(swTableAnnotation, "鍒犮€岃鏄庛€嶅垪鍓?);
+            bool ok = swTableAnnotation.DeleteColumn2(idx, false);
+            // 涓?EditRebuild3锛氭暣妯￠噸寤轰細鎶婃爣鍑?BOM 妯℃澘銆屾暟閲忋€嶅垪鍐嶆瀵归綈鍑烘潵銆?            PumpStaMessagesIfHosted();
+            Console.WriteLine($"鍒犮€岃鏄庛€嶅垪: index={idx}, title={title}, result={ok}");
+            LogBomTableAllColumns(swTableAnnotation, "鍒犮€岃鏄庛€嶅垪鍚?);
+            return ok;
+        }
+
+        static bool IsLikelyBomHeaderTitleCell(string partColumnText)
+        {
+            if (string.IsNullOrWhiteSpace(partColumnText))
+            {
+                return false;
+            }
+
+            string t = NormalizeBomColumnTitleForMatch(partColumnText).Trim();
+            return string.Equals(t, "闆朵欢鍙?, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "PART NUMBER", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "闆朵欢鍚嶇О", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>浠?BOM 琛ㄦ彁鍙栦换鍔＄獥鏍肩敤闆朵欢琛岋紙涓嶈Е鍙戜换鍔＄獥鏍?UI锛夈€?/summary>
+        static private List<TaskPaneBomPartRow> ExtractTaskPaneRowsFromBomTable(TableAnnotation swTableAnnotation)
+        {
+            var rows = new List<TaskPaneBomPartRow>();
+            try
+            {
+                BomColumnIndices cols = ResolveBomColumnIndicesFromTitles(swTableAnnotation);
+                int rowCount = swTableAnnotation.RowCount;
+                for (int i = 1; i < rowCount; i++)
+                {
+                    string partName = swTableAnnotation.get_Text(i, cols.PartName)?.Trim() ?? "";
+                    if (IsLikelyBomHeaderTitleCell(partName))
+                    {
+                        continue;
+                    }
+
+                    string quantity = swTableAnnotation.get_Text(i, cols.Qty)?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(quantity) && cols.QtyFallbackRead >= 0)
+                    {
+                        quantity = swTableAnnotation.get_Text(i, cols.QtyFallbackRead)?.Trim() ?? "";
+                    }
+                    string dimension = string.Empty;
+                    if (cols.HasUnfoldedDimensionColumn && cols.UnfoldedDimension >= 0)
+                    {
+                        dimension = swTableAnnotation.get_Text(i, cols.UnfoldedDimension)?.Trim() ?? "";
+                    }
+
+                    if (string.IsNullOrEmpty(dimension) && cols.HasDimensionColumn)
+                    {
+                        dimension = swTableAnnotation.get_Text(i, cols.Dimension)?.Trim() ?? "";
+                    }
+                    string partType = NormalizePartDrawingDisplayType(
+                        swTableAnnotation.get_Text(i, cols.Category)?.Trim() ?? "");
+                    string isDrawn = "鏈嚭鍥?;
+                    if (_bomPartDrawnDuringBuild != null
+                        && _bomPartDrawnDuringBuild.TryGetValue(partName, out string? drawnFromBuild))
+                    {
+                        isDrawn = drawnFromBuild;
+                    }
+                    else if (cols.HasDrawnColumn && cols.Drawn >= 0)
+                    {
+                        isDrawn = swTableAnnotation.get_Text(i, cols.Drawn)?.Trim() ?? "鏈嚭鍥?;
+                    }
+
+                    if (!string.IsNullOrEmpty(partName))
+                    {
+                        rows.Add(new TaskPaneBomPartRow
+                        {
+                            PartName = partName,
+                            PartType = partType,
+                            Dimension = dimension,
+                            IsDrawn = isDrawn,
+                            Quantity = quantity
+                        });
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ExtractTaskPaneRowsFromBomTable: {ex.Message}");
+            }
+
+            return rows;
+        }
+
+        private static void AttachPartPathsToTaskPaneRows(
+            List<TaskPaneBomPartRow>? rows,
+            Dictionary<string, BomPartExportInfo> bomPartsForExport)
+        {
+            if (rows == null || rows.Count == 0 || bomPartsForExport == null || bomPartsForExport.Count == 0)
+            {
+                return;
+            }
+
+            foreach (TaskPaneBomPartRow row in rows)
+            {
+                if (row == null || string.IsNullOrWhiteSpace(row.PartName))
+                {
+                    continue;
+                }
+
+                string? fallbackPath = null;
+                foreach (BomPartExportInfo info in bomPartsForExport.Values)
+                {
+                    if (info == null || string.IsNullOrWhiteSpace(info.PartPath))
+                    {
+                        continue;
+                    }
+
+                    bool nameMatch = string.Equals(info.PartName, row.PartName, StringComparison.OrdinalIgnoreCase)
+                        || (!string.IsNullOrWhiteSpace(info.ReferencedConfiguration)
+                            && string.Equals(info.ReferencedConfiguration, row.PartName, StringComparison.OrdinalIgnoreCase));
+                    if (!nameMatch)
+                    {
+                        continue;
+                    }
+
+                    string path = info.PartPath.Trim();
+                    if (path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        row.PartPath = path;
+                        if (!string.IsNullOrWhiteSpace(info.PartName))
+                        {
+                            row.PartName = info.PartName;
+                        }
+
+                        fallbackPath = null;
+                        break;
+                    }
+
+                    fallbackPath ??= path;
+                }
+
+                if (string.IsNullOrWhiteSpace(row.PartPath) && !string.IsNullOrWhiteSpace(fallbackPath))
+                {
+                    row.PartPath = fallbackPath;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 浠呬负浠诲姟绐楁牸 / 鍒锋柊妯″瀷閲囬泦銆岄浂浠躲€嶅紡 BOM 琛岋細涓嶅啓 Excel锛涗細鍚屾 <see cref="GetLastBomParts"/>锛堝惈鏁伴噺锛変緵绠′欢 STEP 绛夊鐢ㄣ€?        /// </summary>
+        public static async Task<List<TaskPaneBomPartRow>?> CollectPartRowsForTaskPaneAsync(SldWorks swApp, ModelDoc2 swModel)
+        {
+            _lastTaskPaneCollection = null;
+            int code = await run(
+                swApp,
+                swModel,
+                "闆朵欢",
+                false,
+                taskPaneCollectionMode: true,
+                writePartCustomPropertiesInTaskPaneMode: true);
+            if (code != 0)
+            {
+                return null;
+            }
+
+            return _lastTaskPaneCollection ?? new List<TaskPaneBomPartRow>();
+        }
+
+        /// <summary>
+        /// 瑁呴厤鏍戝叏閮?.sldprt锛堝惈瀛愯閰嶄綋鍐呴浂浠讹級鍙婂柗婕?/ 澶栬喘瀛愯閰嶄綋锛屼緵鍒锋柊妯″瀷琛ョ缉鐣ュ浘锛汢OM 鎵佸钩琛ㄤ笉鍚殑瀛愪欢涔熶細杩斿洖銆?        /// 閲囩敤鎵嬪姩閫掑綊锛圙etChildren锛夋浛浠?GetComponents(true)锛岀‘淇濊交鍖栧瓙瑁呴厤浣撲篃鑳借姝ｇ‘閬嶅巻銆?        /// </summary>
+        public static List<(string PartPath, string PartName, string Category)> CollectAllPartThumbnailCandidatesFromAssembly(
+            ModelDoc2? assemblyModel)
+        {
+            var result = new List<(string PartPath, string PartName, string Category)>();
+            if (assemblyModel == null || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return result;
+            }
+
+            PaintedPartVectorStore.Initialize();
+            HashSet<string> paintedNameSet = PaintedPartVectorStore.LoadPaintedDocumentNameSet();
+
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var asmDoc = (AssemblyDoc)assemblyModel;
+
+            // 浣跨敤鎵嬪姩閫掑綊鏇夸唬 GetComponents(true)锛岄€愬眰灞曞紑瀛愯閰嶄綋
+            int totalFound = 0;
+            int subAsmEntered = 0;
+            CollectThumbnailCandidatesRecursive(asmDoc, paintedNameSet, seenPaths, result, ref totalFound, ref subAsmEntered);
+
+            Console.WriteLine($"[缂╃暐鍥惧€欓€塢 鎵嬪姩閫掑綊閬嶅巻 {totalFound} 涓粍浠讹紙杩涘叆 {subAsmEntered} 涓瓙瑁呴厤浣擄級");
+            Console.WriteLine($"[缂╃暐鍥惧€欓€塢 鍘婚噸鍚?{result.Count} 涓€欓€夛紙闆朵欢 + 鍠锋紗/澶栬喘瀛愯閰嶄綋锛?);
+
+            return result;
+        }
+
+        /// <summary>閫掑綊閬嶅巻瑁呴厤浣擄紝鏀堕泦鎵€鏈夐浂浠跺強鍠锋紗/澶栬喘瀛愯閰嶄綋浣滀负缂╃暐鍥惧€欓€夈€?/summary>
+        private static void CollectThumbnailCandidatesRecursive(
+            AssemblyDoc asmDoc,
+            HashSet<string> paintedNameSet,
+            HashSet<string> seenPaths,
+            List<(string PartPath, string PartName, string Category)> result,
+            ref int totalFound,
+            ref int subAsmEntered)
+        {
+            object[]? children = asmDoc.GetComponents(false) as object[];
+            if (children == null || children.Length == 0)
+            {
+                return;
+            }
+
+            totalFound += children.Length;
+
+            foreach (object childObj in children)
+            {
+                if (childObj is not Component2 comp || IsComponentEffectivelySuppressed(comp))
+                {
+                    continue;
+                }
+
+                TryResolveLightweightComponentForBomFilter(comp);
+                ModelDoc2? childDoc = comp.GetModelDoc2() as ModelDoc2;
+
+                string path;
+                if (childDoc != null)
+                {
+                    path = childDoc.GetPathName()?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(path))
+                    {
+                        path = comp.GetPathName()?.Trim() ?? "";
+                    }
+                }
+                else
+                {
+                    path = comp.GetPathName()?.Trim() ?? "";
+                }
+
+                if (string.IsNullOrEmpty(path))
+                {
+                    continue;
+                }
+
+                bool pathIsPart = path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+                bool pathIsAsm = path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+                if (!pathIsPart && !pathIsAsm)
+                {
+                    continue;
+                }
+
+                string resolvedPath = path;
+                try
+                {
+                    resolvedPath = Path.GetFullPath(resolvedPath);
+                }
+                catch
+                {
+                    // 淇濈暀鍘熻矾寰?                }
+
+                // 瀛愯閰嶄綋锛氬鏋滄槸鍠锋紗/澶栬喘鐙珛鍗曞厓锛屼綔涓哄€欓€夊姞鍏ワ紱鍚﹀垯閫掑綊杩涘叆鍏跺唴閮?                if (pathIsAsm)
+                {
+                    if (IsPartBomStandaloneAssemblyUnit(comp, path, paintedNameSet))
+                    {
+                        if (seenPaths.Add(resolvedPath))
+                        {
+                            string partName = NormalizeComponentLeafNameForBomMatch(comp.Name2);
+                            if (string.IsNullOrWhiteSpace(partName))
+                            {
+                                partName = Path.GetFileNameWithoutExtension(resolvedPath);
+                            }
+
+                            result.Add((resolvedPath, partName, "缁勫悎浠?));
+                        }
+                    }
+                    else if (childDoc != null && childDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        // 闈炵嫭绔嬪瓙瑁呴厤浣?鈫?閫掑綊灞曞紑
+                        subAsmEntered++;
+                        CollectThumbnailCandidatesRecursive(
+                            (AssemblyDoc)childDoc,
+                            paintedNameSet,
+                            seenPaths,
+                            result,
+                            ref totalFound,
+                            ref subAsmEntered);
+                    }
+
+                    continue;
+                }
+
+                // 闆朵欢锛氬叏閮ㄧ撼鍏?                if (!seenPaths.Add(resolvedPath))
+                {
+                    continue;
+                }
+
+                string partName2 = NormalizeComponentLeafNameForBomMatch(comp.Name2);
+                if (string.IsNullOrWhiteSpace(partName2))
+                {
+                    partName2 = Path.GetFileNameWithoutExtension(resolvedPath);
+                }
+
+                string category;
+                if (childDoc != null && childDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
+                {
+                    BomPartCategoryResolution catRes = ComputeBomStylePartCategory(
+                        childDoc,
+                        comp,
+                        allowMaterialPropertyWrite: false,
+                        partName2);
+                    category = catRes.Category ?? "";
+                }
+                else
+                {
+                    category = "鍏朵粬";
+                }
+
+                result.Add((resolvedPath, partName2, category));
+            }
+        }
+
+        /// <summary>鏂圭鏁存満椤甸潰琛屾暟鎹€?/summary>
+        private readonly struct TubeWholeMachineRow
+        {
+            public string PartName { get; }
+            public int Quantity { get; }
+            public string Dimension { get; }
+            public string Category { get; }
+            public string WholeMachineGroup { get; }
+
+            public TubeWholeMachineRow(string partName, int quantity, string dimension, string category, string wholeMachineGroup)
+            {
+                PartName = partName ?? "";
+                Quantity = quantity;
+                Dimension = dimension ?? "";
+                Category = category ?? "";
+                WholeMachineGroup = wholeMachineGroup ?? "";
+            }
+        }
+
+        private sealed class TubeWholeMachineSection
+        {
+            public string SectionTitle { get; }
+            public IReadOnlyList<TubeWholeMachineRow> Rows { get; }
+            public int TubeKindCount { get; }
+            public int TotalTubeCount { get; }
+
+            public TubeWholeMachineSection(string sectionTitle, IReadOnlyList<TubeWholeMachineRow> rows)
+            {
+                SectionTitle = sectionTitle ?? "";
+                Rows = rows ?? Array.Empty<TubeWholeMachineRow>();
+                TubeKindCount = Rows.Count;
+                TotalTubeCount = 0;
+                foreach (TubeWholeMachineRow row in Rows)
+                {
+                    TotalTubeCount += row.Quantity;
+                }
+            }
+        }
+
+        private static List<TubeWholeMachineRow> CollectTubeWholeMachineRows(
+            AssemblyDoc rootAssembly,
+            SldWorks swApp,
+            string mainAssemblyFullPath)
+        {
+            var rows = new List<TubeWholeMachineRow>();
+            var categoryCache = new Dictionary<string, BomPartCategoryResolution>(StringComparer.OrdinalIgnoreCase);
+            // 鎸?asm 璺緞缂撳瓨銆屾槸鍚︽暣鏈鸿閰嶄綋銆?鍚屼竴 asm 琚娆″紩鐢ㄦ椂鍙娴嬩竴娆?            var wholeMachineAsmCache = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+            object[]? topComponents = rootAssembly.GetComponents(false) as object[];
+            if (topComponents == null)
+                return rows;
+
+            int partCount = 0, tubeCount = 0, cachedCount = 0;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+
+            foreach (object compObj in topComponents)
+            {
+                if (compObj is Component2 topComp)
+                {
+                    CollectTubeRowsRecursive(
+                        topComp,
+                        swApp,
+                        mainAssemblyFullPath,
+                        currentWholeMachineGroup: null,
+                        rows,
+                        categoryCache,
+                        wholeMachineAsmCache,
+                        ref partCount,
+                        ref tubeCount,
+                        ref cachedCount);
+                }
+            }
+
+            sw.Stop();
+            Console.WriteLine($"鏂圭鏁存満鏁版嵁鏀堕泦瀹屾垚: {rows.Count} 琛岋紙{partCount} 涓浂浠跺疄渚? {tubeCount} 涓浠? {cachedCount} 娆＄紦瀛樺懡涓級锛岃€楁椂: {sw.ElapsedMilliseconds}ms");
+            return rows;
+        }
+
+        private static void CollectTubeRowsRecursive(
+            Component2 component,
+            SldWorks swApp,
+            string mainAssemblyFullPath,
+            string? currentWholeMachineGroup,
+            List<TubeWholeMachineRow> rows,
+            Dictionary<string, BomPartCategoryResolution> categoryCache,
+            Dictionary<string, string?> wholeMachineAsmCache,
+            ref int partCount,
+            ref int tubeCount,
+            ref int cachedCount)
+        {
+            if (component == null || IsComponentEffectivelySuppressed(component))
+                return;
+
+            if (!TryResolveBomComponentDiskPath(component, out string partPath)
+                || ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
+                return;
+
+            bool isPart = partPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+            bool isAsm = partPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+            if (!isPart && !isAsm)
+                return;
+
+            string? groupForThisNode = currentWholeMachineGroup;
+            if (isAsm)
+            {
+                // 鎸?asm 璺緞缂撳瓨銆屾槸鍚︽暣鏈鸿閰嶄綋 + 鏁存満鍚嶃€?鍚屼竴 asm 琚娆″紩鐢ㄦ椂鍙仛涓€娆?GetModelDoc2 / IsWholeMachineAssembly 妫€娴?                string? cachedWholeMachineName;
+                if (wholeMachineAsmCache.TryGetValue(partPath, out string? cachedName))
+                {
+                    cachedWholeMachineName = cachedName;
+                }
+                else
+                {
+                    if (IsWholeMachineAssemblyComponent(component))
+                    {
+                        cachedWholeMachineName = NormalizeComponentLeafNameForBomMatch(component.Name2);
+                        if (string.IsNullOrWhiteSpace(cachedWholeMachineName))
+                            cachedWholeMachineName = null;
+                    }
+                    else
+                    {
+                        cachedWholeMachineName = null;
+                    }
+                    wholeMachineAsmCache[partPath] = cachedWholeMachineName;
+                }
+
+                if (!string.IsNullOrWhiteSpace(cachedWholeMachineName))
+                    groupForThisNode = cachedWholeMachineName;
+            }
+
+            if (isPart)
+            {
+                partCount++;
+
+                BomPartCategoryResolution catRes;
+                if (categoryCache.TryGetValue(partPath, out BomPartCategoryResolution cached))
+                {
+                    catRes = cached;
+                    cachedCount++;
+                }
+                else
+                {
+                    TryResolveLightweightComponentForBomFilter(component);
+                    ModelDoc2? partDoc = component.GetModelDoc2() as ModelDoc2;
+                    if (partDoc == null)
+                        return;
+
+                    string partName = NormalizeComponentLeafNameForBomMatch(component.Name2);
+                    if (string.IsNullOrWhiteSpace(partName))
+                        partName = Path.GetFileNameWithoutExtension(partPath);
+
+                    var partSw = System.Diagnostics.Stopwatch.StartNew();
+                    catRes = ComputeBomStylePartCategory(
+                        partDoc,
+                        component,
+                        allowMaterialPropertyWrite: false,
+                        partName);
+                    partSw.Stop();
+                    if (catRes.Category == "绠′欢")
+                        Console.WriteLine($"[鏂圭鏁存満] 棣栨鍒嗘瀽: {partName} 褰掔被銆岀浠躲€嶈€楁椂 {partSw.ElapsedMilliseconds}ms");
+
+                    categoryCache[partPath] = catRes;
+                }
+
+                // 鍙敹闆嗙浠讹紝鎺掗櫎鍏朵粬绫诲埆
+                if (catRes.Category == "绠′欢")
+                {
+                    tubeCount++;
+                    // 缂撳瓨鍛戒腑鏃剁洿鎺ュ鐢?NormalizedName,閬垮厤鍐嶈皟涓€娆?component.Name2 COM
+                    string partName = !string.IsNullOrWhiteSpace(catRes.NormalizedName)
+                        ? catRes.NormalizedName
+                        : Path.GetFileNameWithoutExtension(partPath);
+
+                    rows.Add(new TubeWholeMachineRow(
+                        partName,
+                        1,
+                        catRes.DimensionDisplay ?? "",
+                        catRes.Category,
+                        groupForThisNode ?? ""));
+                }
+            }
+            else if (isAsm)
+            {
+                TryResolveLightweightComponentForBomFilter(component);
+                object[]? children = component.GetChildren() as object[];
+                if (children != null)
+                {
+                    foreach (object childObj in children)
+                    {
+                        if (childObj is Component2 childComp)
+                        {
+                            CollectTubeRowsRecursive(
+                                childComp,
+                                swApp,
+                                mainAssemblyFullPath,
+                                groupForThisNode,
+                                rows,
+                                categoryCache,
+                                wholeMachineAsmCache,
+                                ref partCount,
+                                ref tubeCount,
+                                ref cachedCount);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static List<TubeWholeMachineSection> BuildTubeWholeMachineSections(
+            IReadOnlyList<TubeWholeMachineRow> rows,
+            string assemblyDisplayName)
+        {
+            var sections = new List<TubeWholeMachineSection>();
+            if (rows == null || rows.Count == 0)
+                return sections;
+
+            // 鍏堟寜鏁存満 + 闆朵欢鍚嶅悎骞舵暟閲?            var merged = new Dictionary<string, TubeWholeMachineRow>(StringComparer.OrdinalIgnoreCase);
+            foreach (TubeWholeMachineRow row in rows)
+            {
+                string key = $"{(row.WholeMachineGroup ?? "")}\0{row.PartName}";
+                if (merged.TryGetValue(key, out TubeWholeMachineRow existing))
+                {
+                    merged[key] = new TubeWholeMachineRow(
+                        existing.PartName,
+                        existing.Quantity + row.Quantity,
+                        existing.Dimension,
+                        existing.Category,
+                        existing.WholeMachineGroup);
+                }
+                else
+                {
+                    merged[key] = row;
+                }
+            }
+
+            // 鎸夋暣鏈哄垎缁?            bool hasAnyGroup = false;
+            var groupOrder = new List<string>();
+            var rowsByGroup = new Dictionary<string, List<TubeWholeMachineRow>>(StringComparer.OrdinalIgnoreCase);
+            foreach (TubeWholeMachineRow row in merged.Values)
+            {
+                string group = (row.WholeMachineGroup ?? "").Trim();
+                if (!string.IsNullOrEmpty(group))
+                    hasAnyGroup = true;
+
+                if (!rowsByGroup.TryGetValue(group, out List<TubeWholeMachineRow>? bucket))
+                {
+                    bucket = new List<TubeWholeMachineRow>();
+                    rowsByGroup[group] = bucket;
+                    groupOrder.Add(group);
+                }
+
+                bucket.Add(row);
+            }
+
+            if (!hasAnyGroup)
+            {
+                var allRows = new List<TubeWholeMachineRow>();
+                foreach (List<TubeWholeMachineRow> bucket in rowsByGroup.Values)
+                    allRows.AddRange(bucket);
+
+                allRows.Sort((a, b) => string.Compare(a.PartName, b.PartName, StringComparison.OrdinalIgnoreCase));
+                sections.Add(new TubeWholeMachineSection(assemblyDisplayName, allRows));
+                return sections;
+            }
+
+            foreach (string group in groupOrder)
+            {
+                // 璺宠繃涓嶅睘浜庝换浣曟暣鏈鸿閰嶄綋鐨勫绔嬬浠讹紙group 涓虹┖锛夛紝涓嶈緭鍑?鍏跺畠"鍒嗙粍
+                if (string.IsNullOrEmpty(group))
+                    continue;
+
+                if (!rowsByGroup.TryGetValue(group, out List<TubeWholeMachineRow>? bucket) || bucket.Count == 0)
+                    continue;
+
+                bucket.Sort((a, b) => string.Compare(a.PartName, b.PartName, StringComparison.OrdinalIgnoreCase));
+                sections.Add(new TubeWholeMachineSection(group, bucket));
+            }
+
+            return sections;
+        }
+
+        private static bool TryAppendTubeWholeMachineSheet(
+            string excelPath,
+            IReadOnlyList<TubeWholeMachineSection> sections,
+            string assemblyDisplayName,
+            out string? failureReason)
+        {
+            failureReason = null;
+            if (sections == null || sections.Count == 0 || string.IsNullOrWhiteSpace(excelPath) || !File.Exists(excelPath))
+            {
+                failureReason = sections == null || sections.Count == 0 ? "鏃犳柟绠℃暣鏈烘暟鎹€? : "Excel 鏂囦欢涓嶅瓨鍦ㄣ€?;
+                return false;
+            }
+
+            // 鍒氬啓瀹?BOM 鐨?.xlsx 绔嬪埢琚湰鍑芥暟鎵撳紑,瀹规槗琚?Defender/绱㈠紩鍣?Excel 棰勮鐭殏鍗犵敤銆?            // 杩欓噷瀵规暣娈佃鏀瑰啓娴佺▼鍔?5 娆￠噸璇?绾挎€ч€€閬?150/300/450/600/750ms銆?            const int maxAttempts = 5;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                try
+                {
+                    // 鏄惧紡鐢?FileStream 璇诲彇骞跺湪 using 鍧楅€€鍑烘椂绔嬪嵆閲婃斁鍙ユ焺锛?                    // 閬垮厤 NPOI 鍐呴儴淇濈暀鏂囦欢鍙ユ焺瀵艰嚧鍚庣画鍐欏嚭鏃舵挒閿?                    XSSFWorkbook wb;
+                    using (var fsIn = new FileStream(excelPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    {
+                        wb = new XSSFWorkbook(fsIn);
+                    }
+
+                    ICellStyle centered = CreateBomExcelCenteredStyle(wb);
+                    ICellStyle titleMerged = CreateBomExcelBoldCenteredStyle(wb, centered);
+
+                    string sheetName = "鏁存満";
+                    var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    for (int s = 0; s < wb.NumberOfSheets; s++)
+                        usedNames.Add(wb.GetSheetName(s) ?? "");
+
+                    sheetName = MakeUniqueExcelSheetName(sheetName, usedNames);
+                    INpoiSheet sheet = wb.CreateSheet(sheetName);
+
+                    const int colPartName = 0;
+                    const int colQty = 1;
+                    const int colDimension = 2;
+                    const int colCategory = 3;
+                    const int colWholeMachine = 4;
+                    const int lastCol = colWholeMachine;
+
+                    sheet.SetColumnWidth(colWholeMachine, 28 * 256);
+                    sheet.SetColumnWidth(colPartName, 42 * 256);
+                    sheet.SetColumnWidth(colQty, 10 * 256);
+                    sheet.SetColumnWidth(colDimension, 24 * 256);
+                    sheet.SetColumnWidth(colCategory, 10 * 256);
+
+                    int excelRowIndex = 0;
+
+                    // 鏍囬琛?                    IRow titleRow = sheet.CreateRow(excelRowIndex);
+                    ICell titleCell = titleRow.CreateCell(0);
+                    titleCell.SetCellValue($"鏂圭鏁存満鍒嗙粍 - {assemblyDisplayName}");
+                    titleCell.CellStyle = titleMerged;
+                    for (int c = 1; c <= lastCol; c++)
+                        titleRow.CreateCell(c).CellStyle = titleMerged;
+                    sheet.AddMergedRegion(new CellRangeAddress(excelRowIndex, excelRowIndex, 0, lastCol));
+                    excelRowIndex++;
+
+                    // 琛ㄥご琛?                    IRow headerRow = sheet.CreateRow(excelRowIndex);
+                    string[] headers = { "闆朵欢鍙?, "鏁伴噺", "瑙勬牸灏哄", "绫诲埆", "鏁存満" };
+                    for (int c = 0; c < headers.Length; c++)
+                    {
+                        ICell hc = headerRow.CreateCell(c);
+                        hc.SetCellValue(headers[c]);
+                        hc.CellStyle = titleMerged;
+                    }
+                    excelRowIndex++;
+
+                    foreach (TubeWholeMachineSection section in sections)
+                    {
+                        if (section.Rows == null || section.Rows.Count == 0)
+                            continue;
+
+                        // 鍒嗙粍鏍囬琛?                        if (sections.Count > 1)
+                        {
+                            IRow groupHeaderRow = sheet.CreateRow(excelRowIndex);
+                            ICell ghc = groupHeaderRow.CreateCell(0);
+                            string machineLabel = string.IsNullOrEmpty(section.SectionTitle) ? "鍏跺畠" : section.SectionTitle;
+                            ghc.SetCellValue($"銆恵machineLabel}銆?);
+                            ghc.CellStyle = titleMerged;
+                            for (int c = 1; c <= lastCol; c++)
+                                groupHeaderRow.CreateCell(c).CellStyle = titleMerged;
+                            sheet.AddMergedRegion(new CellRangeAddress(excelRowIndex, excelRowIndex, 0, lastCol));
+                            excelRowIndex++;
+                        }
+
+                        foreach (TubeWholeMachineRow row in section.Rows)
+                        {
+                            IRow dataRow = sheet.CreateRow(excelRowIndex);
+                            dataRow.CreateCell(colPartName).SetCellValue(row.PartName);
+                            dataRow.CreateCell(colQty).SetCellValue(row.Quantity);
+                            dataRow.CreateCell(colDimension).SetCellValue(row.Dimension);
+                            dataRow.CreateCell(colCategory).SetCellValue(row.Category);
+                            dataRow.CreateCell(colWholeMachine).SetCellValue(
+                                string.IsNullOrEmpty(section.SectionTitle) ? "" : section.SectionTitle);
+                            for (int c = 0; c <= lastCol; c++)
+                                dataRow.GetCell(c)!.CellStyle = centered;
+                            excelRowIndex++;
+                        }
+
+                        // 鏈粍鍚堣琛?                        IRow sumRow = sheet.CreateRow(excelRowIndex);
+                        sumRow.CreateCell(colPartName).SetCellValue($"鍚堣 {section.TubeKindCount} 绉?{section.TotalTubeCount} 鏍?);
+                        sumRow.GetCell(colPartName)!.CellStyle = titleMerged;
+                        for (int c = 1; c <= lastCol; c++)
+                            sumRow.CreateCell(c).CellStyle = titleMerged;
+                        sheet.AddMergedRegion(new CellRangeAddress(excelRowIndex, excelRowIndex, 0, lastCol));
+                        excelRowIndex++;
+                    }
+
+                    // 鐢ㄧ嫭绔?FileStream 鍐欏嚭锛岃鐩栧師鏂囦欢
+                    using (var outFs = new FileStream(excelPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        wb.Write(outFs, false);
+                    }
+
+                    wb.Close();
+                    return true;
+                }
+                catch (IOException) when (attempt < maxAttempts)
+                {
+                    int delayMs = 150 * attempt;
+                    Console.WriteLine($"鏂圭鏁存満 sheet 绗?{attempt}/{maxAttempts} 娆″啓鍏ュ洜鏂囦欢鍗犵敤澶辫触,绛夊緟 {delayMs}ms 鍚庨噸璇?);
+                    Task.Delay(delayMs).GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    failureReason = ex.Message;
+                    Console.WriteLine($"鏂圭鏁存満 sheet 鍐欏叆寮傚父: {ex}");
+                    return false;
+                }
+            }
+            failureReason = $"鏂圭鏁存満 sheet 鍐欏叆閲嶈瘯 {maxAttempts} 娆″悗浠嶅け璐?鏂囦欢鍙兘琚叾浠栬繘绋嬮暱鏈熷崰鐢?";
+            Console.WriteLine(failureReason);
+            return false;
+        }
+    }
+}

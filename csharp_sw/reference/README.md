@@ -35,7 +35,7 @@ sw.ai_create_equation('离边', '60')
 # 关联尺寸到方程式
 sw.ai_link_dimension_to_equation('D2@草图1@零件名.Part', '离边')
 
-# 应用固定梁方程式
+# 应用固定梁尺寸值（缺任一尺寸名即报错，不回退方程式）
 sw.apply_fixed_beam_equations(design_length_mm=3000, center_distance_mm=95)
 ```
 

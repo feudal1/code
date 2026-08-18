@@ -427,6 +427,8 @@ namespace tools
                          Console.WriteLine($"工程图属性同步后保存: {drwPropSaveWarn}");
                      }
                      PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw", assemblyPath);
+                     // 出图后记录工程图尺寸公差（独立库 drawing_tolerances.db；失败不影响出图）
+                     DrawingToleranceScanner.RecordDrawingTolerances(existingDrawing, assemblyPath, "new_drw");
                      MarkProgress("OpenExistingDrw", phaseSw.ElapsedMilliseconds);
                      return;
                  }
@@ -826,6 +828,8 @@ namespace tools
               }
   Console.WriteLine($"成功，已创建工程图{drwpath}");
               PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat, drwpath, "new_drw", assemblyPath);
+              // 出图后记录工程图尺寸公差（独立库 drawing_tolerances.db；失败不影响出图）
+              DrawingToleranceScanner.RecordDrawingTolerances(swModel, assemblyPath, "new_drw");
               ReportPanelBendDimCheck(swApp, swModel);
               MarkProgress("SaveAs", phaseSw.ElapsedMilliseconds);
 

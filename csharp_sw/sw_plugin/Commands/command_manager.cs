@@ -187,7 +187,9 @@ namespace SolidWorksAddinStudy
                     (int)swDocumentTypes_e.swDocDRAWING,
                 };
 
-                string[] tabTitles = { PluginRibbonTabTitle, LegacyPluginToolsTabTitle };
+                // 「调试工具」是旧版调试构建遗留的 CommandManager 页签（当前源码已无此页签，
+                // 但 SW 会把历史页签缓存在 HKCU\...\CommandManager\*Context\TabN 并随插件加载恢复）。
+                string[] tabTitles = { PluginRibbonTabTitle, LegacyPluginToolsTabTitle, "调试工具" };
                 foreach (int docType in docTypes)
                 {
                     foreach (string tabTitle in tabTitles)

@@ -7,6 +7,7 @@ set "MSBUILD="
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 
 if defined MSBUILD_EXE_PATH if exist "%MSBUILD_EXE_PATH%" set "MSBUILD=%MSBUILD_EXE_PATH%"
+if not defined MSBUILD if exist "D:\vs\MSBuild\Current\Bin\MSBuild.exe" set "MSBUILD=D:\vs\MSBuild\Current\Bin\MSBuild.exe"
 if not defined MSBUILD if exist "F:\vsstudio\MSBuild\Current\Bin\MSBuild.exe" set "MSBUILD=F:\vsstudio\MSBuild\Current\Bin\MSBuild.exe"
 
 if exist "%VSWHERE%" (

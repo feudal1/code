@@ -308,6 +308,14 @@ namespace SolidWorksAddinStudy
         [JsonProperty("partDrawingRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgePartDrawingRow>? PartDrawingRows { get; set; }
 
+        /// <summary>工程图尺寸公差记录行（<c>scan_drawing_tolerances</c> / <c>list_drawing_tolerances</c>）。</summary>
+        [JsonProperty("drawingToleranceRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeDrawingToleranceRow>? DrawingToleranceRows { get; set; }
+
+        /// <summary><c>scan/list_drawing_tolerances</c>：公差库 SQLite 路径。</summary>
+        [JsonProperty("drawingToleranceDbPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? DrawingToleranceDbPath { get; set; }
+
         /// <summary><c>list_assembly_part_file_paths</c>：装配体 BOM 各零件的 SLDPRT/SLDASM 与同级 SLDDRW 磁盘路径。</summary>
         [JsonProperty("assemblyPartFileRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeAssemblyPartFileRow>? AssemblyPartFileRows { get; set; }
@@ -590,11 +598,11 @@ namespace SolidWorksAddinStudy
         [JsonProperty("fixedBeamEquationUpdates", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeFixedBeamEquationUpdateRow>? FixedBeamEquationUpdates { get; set; }
 
-        /// <summary><c>apply_fixed_beam_equations</c>：尺寸名与方程式均未齐备，需前端打开 AI 尺寸映射。</summary>
+        /// <summary><c>apply_fixed_beam_equations</c>：4 个尺寸（总长/离边/孔数/中心距）缺任意一个，需前端打开 AI 尺寸映射。</summary>
         [JsonProperty("needsDimensionMapping", NullValueHandling = NullValueHandling.Ignore)]
         public bool? NeedsDimensionMapping { get; set; }
 
-        /// <summary><c>apply_fixed_beam_equations</c>：实际写入方式 dimension / equation。</summary>
+        /// <summary><c>apply_fixed_beam_equations</c>：实际写入方式 dimension（不回退方程式）。</summary>
         [JsonProperty("fixedBeamApplyMode", NullValueHandling = NullValueHandling.Ignore)]
         public string? FixedBeamApplyMode { get; set; }
 
@@ -805,6 +813,57 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("marked", NullValueHandling = NullValueHandling.Ignore)]
         public bool Marked { get; set; }
+    }
+
+    internal sealed class BridgeDrawingToleranceRow
+    {
+        [JsonProperty("id")]
+        public long Id { get; set; }
+
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("partPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PartPath { get; set; }
+
+        [JsonProperty("drwPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? DrwPath { get; set; }
+
+        [JsonProperty("assemblyPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? AssemblyPath { get; set; }
+
+        [JsonProperty("dimensionFullName")]
+        public string DimensionFullName { get; set; } = "";
+
+        [JsonProperty("dimensionValue", NullValueHandling = NullValueHandling.Ignore)]
+        public double? DimensionValue { get; set; }
+
+        [JsonProperty("isAngular", NullValueHandling = NullValueHandling.Ignore)]
+        public bool IsAngular { get; set; }
+
+        [JsonProperty("toleranceType")]
+        public string ToleranceType { get; set; } = "";
+
+        [JsonProperty("upperDev", NullValueHandling = NullValueHandling.Ignore)]
+        public double? UpperDev { get; set; }
+
+        [JsonProperty("lowerDev", NullValueHandling = NullValueHandling.Ignore)]
+        public double? LowerDev { get; set; }
+
+        [JsonProperty("limitText", NullValueHandling = NullValueHandling.Ignore)]
+        public string LimitText { get; set; } = "";
+
+        [JsonProperty("fitText", NullValueHandling = NullValueHandling.Ignore)]
+        public string FitText { get; set; } = "";
+
+        [JsonProperty("toleranceText")]
+        public string ToleranceText { get; set; } = "";
+
+        [JsonProperty("source", NullValueHandling = NullValueHandling.Ignore)]
+        public string Source { get; set; } = "";
+
+        [JsonProperty("updatedAt", NullValueHandling = NullValueHandling.Ignore)]
+        public string UpdatedAt { get; set; } = "";
     }
 
     internal sealed class BridgeAssemblyPartFileRow
@@ -1871,6 +1930,21 @@ namespace SolidWorksAddinStudy
                 return SetPartDrawingMarkBridge(request);
             }
 
+            if (string.Equals(rawAction, "clear_part_drawing_status", StringComparison.OrdinalIgnoreCase))
+            {
+                return ClearPartDrawingStatusBridge();
+            }
+
+            if (string.Equals(rawAction, "scan_drawing_tolerances", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ScanDrawingTolerancesBridge(request));
+            }
+
+            if (string.Equals(rawAction, "list_drawing_tolerances", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListDrawingTolerancesBridge(request);
+            }
+
             if (string.Equals(rawAction, "ping", StringComparison.OrdinalIgnoreCase))
             {
                 return BridgeResponse.Ok("pong");
@@ -2009,6 +2083,178 @@ namespace SolidWorksAddinStudy
                 AssemblyPath = asmPath,
                 PartDrawingRows = parts.Select(ToBridgePartDrawingRow).ToList(),
                 PartDrawingSnapshotUpdatedAt = updatedAt
+            };
+        }
+
+        /// <summary>
+        /// 零件出图状态页：清除出图状态（删最新快照 JSON 与当前装配体持久化项目、清空绑定装配体）。
+        /// 清空绑定后 copyfile（复制工程图到剪贴板）不再把 DWG 额外复制到订单（装配体）文件夹。
+        /// </summary>
+        private static BridgeResponse ClearPartDrawingStatusBridge()
+        {
+            string cleared = PartDrawingStatusService.ClearDrawingStatus();
+            string head = string.IsNullOrEmpty(cleared)
+                ? "已清除出图状态（原无装配体记录）"
+                : $"已清除出图状态：{cleared}";
+            return BridgeResponse.Ok(head + "；已解除装配体绑定，之后复制工程图不再额外复制到订单文件夹。");
+        }
+
+        /// <summary>
+        /// 扫描工程图尺寸公差并写入 drawing_tolerances.db（整图替换）。
+        /// 目标：当前活动工程图，或 request.DocumentPath / argument 指定的 .slddrw（静默打开，扫完关闭）。
+        /// </summary>
+        private BridgeResponse ScanDrawingTolerancesBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string drwPath = (
+                request?.DocumentPath
+                ?? request?.Argument
+                ?? string.Empty).Trim();
+            string asmPath = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+
+            ModelDoc2? drawingModel = null;
+            bool openedHere = false;
+            try
+            {
+                if (drwPath.Length > 0)
+                {
+                    ModelDoc2? active = app.IActiveDoc2;
+                    string activePath = active?.GetPathName()?.Trim() ?? string.Empty;
+                    if (active != null
+                        && active.GetType() == (int)swDocumentTypes_e.swDocDRAWING
+                        && string.Equals(activePath, drwPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        drawingModel = active;
+                    }
+                    else
+                    {
+                        int errors = 0;
+                        int warnings = 0;
+                        ModelDoc2? opened = app.OpenDoc6(
+                            drwPath,
+                            (int)swDocumentTypes_e.swDocDRAWING,
+                            (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                            string.Empty,
+                            ref errors,
+                            ref warnings) as ModelDoc2;
+                        if (opened == null)
+                        {
+                            return BridgeResponse.Fail($"打开工程图失败：{drwPath}（errors={errors}）");
+                        }
+
+                        drawingModel = opened;
+                        openedHere = true;
+                    }
+                }
+                else
+                {
+                    ModelDoc2? active = app.IActiveDoc2;
+                    if (active == null || active.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+                    {
+                        return BridgeResponse.Fail("当前没有打开的工程图（请先打开 .slddrw，或传 documentPath 指定工程图）");
+                    }
+
+                    drawingModel = active;
+                }
+
+                int count = DrawingToleranceScanner.RecordDrawingTolerances(
+                    drawingModel,
+                    string.IsNullOrEmpty(asmPath) ? null : asmPath,
+                    "bridge_scan");
+                string scannedPath = drawingModel.GetPathName()?.Trim() ?? string.Empty;
+                List<DrawingToleranceRecord> rows = scannedPath.Length > 0
+                    ? new DrawingToleranceDatabase().ListRecords(drwPath: scannedPath, limit: 5000)
+                    : new List<DrawingToleranceRecord>();
+
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = count > 0
+                        ? $"已记录 {count} 个带公差的尺寸"
+                        : "该工程图没有带公差的尺寸",
+                    DrawingToleranceRows = rows.Select(ToBridgeDrawingToleranceRow).ToList(),
+                    DrawingToleranceDbPath = DrawingToleranceDatabase.DefaultDbPath
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"扫描公差失败: {ex.Message}");
+            }
+            finally
+            {
+                if (openedHere && drawingModel != null)
+                {
+                    try
+                    {
+                        app.CloseDoc(drawingModel.GetTitle() ?? string.Empty);
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+                }
+            }
+        }
+
+        /// <summary>读取 drawing_tolerances.db 公差记录（search 模糊 / partName / drwPath 过滤）。</summary>
+        private static BridgeResponse ListDrawingTolerancesBridge(BridgeRequest? request)
+        {
+            string search = (
+                request?.Search
+                ?? request?.Query
+                ?? request?.Keyword
+                ?? string.Empty).Trim();
+            string partName = (request?.PartName ?? string.Empty).Trim();
+            string drwPath = (
+                request?.DocumentPath
+                ?? string.Empty).Trim();
+            int limit = request?.Limit ?? 500;
+            try
+            {
+                List<DrawingToleranceRecord> rows =
+                    new DrawingToleranceDatabase().ListRecords(search, partName, drwPath, limit);
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = rows.Count > 0 ? $"共 {rows.Count} 条公差记录" : "暂无公差记录",
+                    DrawingToleranceRows = rows.Select(ToBridgeDrawingToleranceRow).ToList(),
+                    DrawingToleranceDbPath = DrawingToleranceDatabase.DefaultDbPath
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"读取公差记录失败: {ex.Message}");
+            }
+        }
+
+        private static BridgeDrawingToleranceRow ToBridgeDrawingToleranceRow(DrawingToleranceRecord r)
+        {
+            return new BridgeDrawingToleranceRow
+            {
+                Id = r.Id,
+                PartName = r.PartName ?? string.Empty,
+                PartPath = r.PartPath,
+                DrwPath = r.DrwPath,
+                AssemblyPath = r.AssemblyPath,
+                DimensionFullName = r.DimensionFullName ?? string.Empty,
+                DimensionValue = r.DimensionValue,
+                IsAngular = r.IsAngular,
+                ToleranceType = r.ToleranceType ?? string.Empty,
+                UpperDev = r.UpperDev,
+                LowerDev = r.LowerDev,
+                LimitText = r.LimitText ?? string.Empty,
+                FitText = r.FitText ?? string.Empty,
+                ToleranceText = r.ToleranceText ?? string.Empty,
+                Source = r.Source ?? string.Empty,
+                UpdatedAt = r.UpdatedAt ?? string.Empty,
             };
         }
 
@@ -3735,7 +3981,8 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
-        /// 按 11 齿规则计算并写入固定梁：优先按尺寸名（总长/离边/孔数/中心距），否则回退方程式；均缺则需 AI 映射。
+        /// 按 11 齿规则计算并写入固定梁：按尺寸名（总长/离边/孔数/中心距）写入；
+        /// 缺任意一个尺寸 → 不执行任何尺寸值修改，报错并提示 AI 映射（不回退方程式）。
         /// </summary>
         private BridgeResponse ApplyFixedBeamEquationsBridge(BridgeRequest? request)
         {
@@ -7487,6 +7734,12 @@ namespace SolidWorksAddinStudy
                     return RunOnMainThread(() => RunPartDrawingNewDrwBridge(request));
                 case "set_part_drawing_mark":
                     return SetPartDrawingMarkBridge(request);
+                case "clear_part_drawing_status":
+                    return ClearPartDrawingStatusBridge();
+                case "scan_drawing_tolerances":
+                    return RunOnMainThread(() => ScanDrawingTolerancesBridge(request));
+                case "list_drawing_tolerances":
+                    return ListDrawingTolerancesBridge(request);
                 case "create_empty_assembly":
                     return RunOnMainThread(() => CreateEmptyAssemblyBridge(request));
                 case "insert_assembly_component":
@@ -7844,6 +8097,21 @@ namespace SolidWorksAddinStudy
                 return SetPartDrawingMarkBridge(request);
             }
 
+            if (string.Equals(actionName, "clear_part_drawing_status", StringComparison.OrdinalIgnoreCase))
+            {
+                return ClearPartDrawingStatusBridge();
+            }
+
+            if (string.Equals(actionName, "scan_drawing_tolerances", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ScanDrawingTolerancesBridge(request));
+            }
+
+            if (string.Equals(actionName, "list_drawing_tolerances", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListDrawingTolerancesBridge(request);
+            }
+
             if (string.Equals(actionName, "list_tools", StringComparison.OrdinalIgnoreCase))
             {
                 return new BridgeResponse
@@ -8044,6 +8312,21 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "set_part_drawing_mark",
                     Description = "标记或取消标记零件出图状态行（参数: partName、marked；可选 assemblyPath、partPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "clear_part_drawing_status",
+                    Description = "清除零件出图状态：删除最新快照 JSON 与当前装配体持久化项目、清空绑定装配体；之后复制工程图到剪贴板不再把 DWG 额外复制到订单（装配体）文件夹"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "scan_drawing_tolerances",
+                    Description = "扫描工程图尺寸公差写入 drawing_tolerances.db（整图替换）：当前活动 .slddrw，或传 documentPath 指定工程图静默扫描；可选 assemblyPath 记录所属装配体"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "list_drawing_tolerances",
+                    Description = "读取 drawing_tolerances.db 公差记录（search 模糊匹配零件名/公差文本/尺寸名；可选 partName、documentPath 精确过滤；limit 默认 500）"
                 },
                 new BridgeActionInfo
                 {
@@ -8735,6 +9018,35 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "clear_part_drawing_status",
+                    Description = "清除零件出图状态（删最新快照 JSON 与当前装配体持久化项目、清空绑定装配体；copyfile 不再镜像 DWG 到订单文件夹）",
+                    InputSchema = McpNoArgsSchema("")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "scan_drawing_tolerances",
+                    Description = "扫描工程图尺寸公差写入 drawing_tolerances.db（整图替换）：当前活动 .slddrw，或 documentPath 指定工程图静默扫描",
+                    InputSchema = McpObjectSchema(
+                        "无参数扫描当前活动工程图；documentPath 可指定 .slddrw 完整路径",
+                        ("documentPath", "string", "工程图 .slddrw 完整路径（可选，缺省当前活动工程图）"),
+                        ("assemblyPath", "string", "所属装配体完整路径（可选，记录上下文）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "list_drawing_tolerances",
+                    Description = "读取 drawing_tolerances.db 公差记录（search 模糊匹配；partName/documentPath 精确过滤）",
+                    InputSchema = McpObjectSchema(
+                        "search 可选；partName、documentPath 可选；limit 默认 500",
+                        ("search", "string", "模糊搜索零件名、公差文本或尺寸全名"),
+                        ("partName", "string", "按零件名精确过滤"),
+                        ("documentPath", "string", "按工程图完整路径过滤"),
+                        ("limit", "integer", "返回条数上限，默认 500"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "create_empty_assembly",
                     Description = "新建空装配体并保存到指定路径",
                     InputSchema = McpObjectSchema(
@@ -9304,6 +9616,12 @@ namespace SolidWorksAddinStudy
                     };
                     return WithSwChatToolLog(name, SetPartDrawingMarkBridge(sub));
                 }
+                case "clear_part_drawing_status":
+                    return WithSwChatToolLog(name, ClearPartDrawingStatusBridge());
+                case "scan_drawing_tolerances":
+                    return WithSwChatToolLog(name, RunOnMainThread(() => ScanDrawingTolerancesBridge(request)));
+                case "list_drawing_tolerances":
+                    return WithSwChatToolLog(name, ListDrawingTolerancesBridge(request));
                 case "create_empty_assembly":
                 {
                     string docPath = (

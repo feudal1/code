@@ -1758,15 +1758,32 @@ namespace tools
         static bool IsEdgeDirectionPlausibleForBendAngle(
             Edge edgeA,
             Edge edgeB,
-            double expectedAngleDeg)
+            double expectedAngleDeg,
+            ISldWorks? swApp = null,
+            View? view = null)
         {
             if (double.IsNaN(expectedAngleDeg) || expectedAngleDeg <= 0)
                 return true;
-            if (!TryGetEdgeLineEndpointsModel(edgeA, out var a0, out var a1, out _) ||
-                !TryGetEdgeLineEndpointsModel(edgeB, out var b0, out var b1, out _))
+            double acute;
+            if (TryGetEdgeLineEndpointsModel(edgeA, out var a0, out var a1, out _) &&
+                TryGetEdgeLineEndpointsModel(edgeB, out var b0, out var b1, out _))
+            {
+                acute = AcuteAngleBetweenLineDirectionsDegrees(a0, a1, b0, b1);
+            }
+            else if (swApp != null && view != null &&
+                     TryGetEdgeSheetSpanDirection2D(swApp, view, edgeA, out var dax, out var day, out _) &&
+                     TryGetEdgeSheetSpanDirection2D(swApp, view, edgeB, out var dbx, out var dby, out _))
+            {
+                // 圆弧轮廓边（投影为直线）：用图纸投影方向判断夹角
+                double c = Math.Abs(dax * dbx + day * dby);
+                c = Math.Min(1.0, Math.Max(-1.0, c));
+                acute = Math.Acos(c) * 180.0 / Math.PI;
+            }
+            else
+            {
                 return true;
+            }
 
-            double acute = AcuteAngleBetweenLineDirectionsDegrees(a0, a1, b0, b1);
             if (double.IsNaN(acute))
                 return true;
 
@@ -1902,7 +1919,7 @@ namespace tools
                 return false;
             }
 
-            var ranked = new List<(Edge ea, Edge eb, int visScore, double angErr)>();
+            var ranked = new List<(Edge ea, Edge eb, int visScore, double angErr, int arcCount)>();
             foreach (var ea in edgesA)
             {
                 if (!EdgeIsAdjacentToFace(ea, faceA))
@@ -1911,7 +1928,7 @@ namespace tools
                 {
                     if (!EdgeIsAdjacentToFace(eb, faceB))
                         continue;
-                    if (!IsEdgeDirectionPlausibleForBendAngle(ea, eb, expectedAngleDeg))
+                    if (!IsEdgeDirectionPlausibleForBendAngle(ea, eb, expectedAngleDeg, swApp, view))
                         continue;
                     if (!TryGetEdgeDrawingAnchorModel(swApp, view, ea, out var midA) || midA == null ||
                         !TryGetEdgeDrawingAnchorModel(swApp, view, eb, out var midB) || midB == null)
@@ -1930,13 +1947,26 @@ namespace tools
                                 Math.Abs(acute - (180.0 - expectedAngleDeg)));
                         }
                     }
+                    else if (!double.IsNaN(expectedAngleDeg) && expectedAngleDeg > 0 &&
+                             TryGetEdgeSheetSpanDirection2D(swApp, view, ea, out var dax, out var day, out _) &&
+                             TryGetEdgeSheetSpanDirection2D(swApp, view, eb, out var dbx, out var dby, out _))
+                    {
+                        double c = Math.Abs(dax * dbx + day * dby);
+                        c = Math.Min(1.0, Math.Max(-1.0, c));
+                        double acute2d = Math.Acos(c) * 180.0 / Math.PI;
+                        angErr = Math.Min(
+                            Math.Abs(acute2d - expectedAngleDeg),
+                            Math.Abs(acute2d - (180.0 - expectedAngleDeg)));
+                    }
 
                     int vis = 0;
                     if (FindVisibleEdge(swApp, view, ea) != null)
                         vis++;
                     if (FindVisibleEdge(swApp, view, eb) != null)
                         vis++;
-                    ranked.Add((ea, eb, vis, angErr));
+                    int arcCount = (TryGetEdgeLineEndpointsModel(ea, out _, out _, out _) ? 0 : 1) +
+                                   (TryGetEdgeLineEndpointsModel(eb, out _, out _, out _) ? 0 : 1);
+                    ranked.Add((ea, eb, vis, angErr, arcCount));
                 }
             }
 
@@ -1950,11 +1980,14 @@ namespace tools
             {
                 if (a.visScore != b.visScore)
                     return b.visScore.CompareTo(a.visScore);
+                if (a.arcCount != b.arcCount)
+                    return a.arcCount.CompareTo(b.arcCount);
                 return a.angErr.CompareTo(b.angErr);
             });
 
             string? lastFail = null;
-            foreach (var (ea, eb, _, angErr) in ranked)
+            bool angleLeaderDebugDumped = false;
+            foreach (var (ea, eb, _, angErr, _) in ranked)
             {
                 if (!TryGetEdgeDrawingAnchorModel(swApp, view, ea, out var midEa) || midEa == null ||
                     !TryGetEdgeDrawingAnchorModel(swApp, view, eb, out var midEb) || midEb == null)
@@ -1994,12 +2027,64 @@ namespace tools
                         break;
                     }
 
+                    string leaderMode = "常规";
                     if (!BendNodeIsAbout90Degrees(node) &&
                         TryComputeNon90AngularInnerLeaderFromModelPoints(
                             swApp, view, node, midEa, midEb, out var innerLeaderX, out var innerLeaderY))
                     {
                         x = innerLeaderX;
                         y = innerLeaderY;
+                        leaderMode = "内弧圆心";
+                    }
+                    else if (!BendNodeIsAbout90Degrees(node) && node != null &&
+                             node.InnerCylinderFace != null &&
+                             TryGetInnerBendArcMidpointModel(node.InnerCylinderFace, out var arcMidM) &&
+                             arcMidM != null &&
+                             TryModelPointToSheetXY(swApp, view, arcMidM, out var arcSX, out var arcSY) &&
+                             TryModelPointToSheetXY(swApp, view, midEa, out var eaSX, out var eaSY) &&
+                             TryModelPointToSheetXY(swApp, view, midEb, out var ebSX, out var ebSY))
+                    {
+                        // 内弧圆心退化回退：向三点外接圆圆心一侧（圆弧凹侧/折弯开口内侧）偏移固定 15mm。
+                        // 三点近共线时圆心在远处，其方向即圆弧凹侧法向（此件三点水平共线、圆心在下 → 文字向下入凹侧）。
+                        double mx = (eaSX + ebSX) * 0.5;
+                        double my = (eaSY + ebSY) * 0.5;
+                        double d = 2.0 * (eaSX * (ebSY - arcSY) + ebSX * (arcSY - eaSY) + arcSX * (eaSY - ebSY));
+                        double ox = double.NaN;
+                        double oy = double.NaN;
+                        if (Math.Abs(d) > 1e-12)
+                        {
+                            double a2 = eaSX * eaSX + eaSY * eaSY;
+                            double b2 = ebSX * ebSX + ebSY * ebSY;
+                            double c2 = arcSX * arcSX + arcSY * arcSY;
+                            ox = (a2 * (ebSY - arcSY) + b2 * (arcSY - eaSY) + c2 * (eaSY - ebSY)) / d;
+                            oy = (a2 * (arcSX - ebSX) + b2 * (eaSX - arcSX) + c2 * (ebSX - eaSX)) / d;
+                        }
+                        double dirX = double.IsNaN(ox) || double.IsNaN(oy) ? 0 : ox - mx;
+                        double dirY = double.IsNaN(ox) || double.IsNaN(oy) ? 0 : oy - my;
+                        double dirLen = Math.Sqrt(dirX * dirX + dirY * dirY);
+                        if (dirLen > 1e-9)
+                        {
+                            x = mx + dirX / dirLen * DimensionTextPerpBaseOffsetM;
+                            y = my + dirY / dirLen * DimensionTextPerpBaseOffsetM;
+                            leaderMode = "凹侧回退";
+                        }
+                    }
+
+                    // 首次尝试导出放置诊断（三点 + 外接圆圆心 + 实际放置点）并记录视图十字标记
+                    if (!angleLeaderDebugDumped)
+                    {
+                        angleLeaderDebugDumped = true;
+                        BendDimDumpAngleLeaderDebug(
+                            swApp, view, node, midEa, midEb, x, y, leaderMode);
+                        if (BendDimDebugDrawAngleAnchorPoints && node?.InnerCylinderFace != null &&
+                            TryGetInnerBendArcMidpointModel(node.InnerCylinderFace, out var arcAnchorM) &&
+                            arcAnchorM != null)
+                        {
+                            _bendDimAngleAnchorDebugPoints ??= new List<(double[] model, string tag)>();
+                            _bendDimAngleAnchorDebugPoints.Add((midEa, "A板棱中点"));
+                            _bendDimAngleAnchorDebugPoints.Add((midEb, "B折边弧中点"));
+                            _bendDimAngleAnchorDebugPoints.Add((arcAnchorM, "C内弧中点"));
+                        }
                     }
 
                     var added = swModel.AddDimension2(x, y, 0) as DisplayDimension;

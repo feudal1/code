@@ -44,6 +44,7 @@ static const int kDefaultPort = 8791;
 static const int kMaxPortAttempts = 10;
 static SOCKET g_listenSocket = INVALID_SOCKET;
 static volatile bool g_running = false;
+static volatile bool g_stopping = false;
 static volatile int g_listenPort = 0;
 static HANDLE g_acceptThread = NULL;
 static HANDLE g_scheduleThread = NULL;
@@ -169,6 +170,7 @@ void MyCaxaCmdMsg(const TCHAR* fmt, ...)
 }
 
 static void StartCaxaCommandBridge();
+static void ShutdownCaxaCommandBridge();
 static void PrintBridgeStatus(bool tryProbe);
 static void AppCtxEnsureBridgeAndStatus(void* pData);
 
@@ -755,6 +757,12 @@ static std::string HandleBridgeJson(const std::string& json)
 		return "{\"success\":true,\"message\":\"pong\"}";
 	if (action == "list_commands")
 		return BuildListCommandsJson();
+	if (action == "shutdown")
+	{
+		// caxa_loader 热重载前调用：彻底关闭本桥（含延迟启动线程），返回后即可安全 CRXUNLOAD。
+		ShutdownCaxaCommandBridge();
+		return "{\"success\":true,\"message\":\"命令桥已关闭，可安全卸载插件\"}";
+	}
 
 	const BridgeApiDef* api = FindApiByAction(action);
 	if (api)
@@ -1130,7 +1138,7 @@ int GetCaxaCommandBridgePort()
 
 static void StartCaxaCommandBridge()
 {
-	if (g_running)
+	if (g_running || g_stopping)
 		return;
 
 	if (!g_wsaStarted)
@@ -1233,6 +1241,47 @@ void StopCaxaCommandBridge()
 		CloseHandle(g_scheduleThread);
 		g_scheduleThread = NULL;
 	}
+	g_listenPort = 0;
+	if (g_wsaStarted)
+	{
+		WSACleanup();
+		g_wsaStarted = false;
+	}
+}
+
+/**
+ * 热重载专用关停（HTTP action "shutdown" 调用，供 caxa_loader 在 CRXUNLOAD 前使用）：
+ * 与 StopCaxaCommandBridge 的区别 ——
+ *  1. 先置 g_stopping，防止延迟启动线程（DelayedBridgeStartThread）在关停期间把桥重新拉起；
+ *  2. 给 g_scheduleThread 更长的等待（6s），确保它完全退出后再卸载 DLL，避免线程驻留在被卸载的模块里。
+ * 注意：由桥自身的 accept 线程调用时，对自身句柄的等待会超时（3s）后继续，属预期行为。
+ */
+static void ShutdownCaxaCommandBridge()
+{
+	if (g_stopping)
+		return;
+	g_stopping = true;
+	g_running = false;
+
+	if (g_scheduleThread)
+	{
+		WaitForSingleObject(g_scheduleThread, 6000);
+		CloseHandle(g_scheduleThread);
+		g_scheduleThread = NULL;
+	}
+
+	if (g_listenSocket != INVALID_SOCKET)
+	{
+		closesocket(g_listenSocket);
+		g_listenSocket = INVALID_SOCKET;
+	}
+	if (g_acceptThread)
+	{
+		WaitForSingleObject(g_acceptThread, 3000);
+		CloseHandle(g_acceptThread);
+		g_acceptThread = NULL;
+	}
+	UninstallMainWindowHook();
 	g_listenPort = 0;
 	if (g_wsaStarted)
 	{

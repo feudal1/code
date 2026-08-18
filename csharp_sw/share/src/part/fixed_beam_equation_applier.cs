@@ -9,7 +9,8 @@ using SolidWorks.Interop.swconst;
 namespace tools;
 
 /// <summary>
-/// 固定梁零件应用：优先按尺寸名（总长、离边、孔数、中心距）写入；若无则回退全局变量方程式。
+/// 固定梁零件应用：按尺寸名（总长、离边、孔数、中心距）写入。
+/// 四个尺寸缺任意一个 → 不执行任何尺寸值修改，直接报错（不回退方程式，需 AI 尺寸映射）。
 /// </summary>
 public static class FixedBeamEquationApplier
 {
@@ -102,9 +103,9 @@ public static class FixedBeamEquationApplier
         public double CenterDistanceMm { get; set; }
         public FixedBeamMountHole.CalcResult? Calc { get; set; }
         public List<EquationUpdateRow> Updates { get; } = new();
-        /// <summary>尺寸名与方程式均未齐备，需前端打开 AI 映射。</summary>
+        /// <summary>尺寸名未齐备（缺任意一个），需前端打开 AI 映射。</summary>
         public bool NeedsDimensionMapping { get; set; }
-        /// <summary>dimension / equation。</summary>
+        /// <summary>dimension。</summary>
         public string ApplyMode { get; set; } = "";
     }
 
@@ -230,12 +231,8 @@ public static class FixedBeamEquationApplier
             string.IsNullOrEmpty(result.PartPath) ? partDoc.GetTitle() ?? "" : result.PartPath);
 
         List<NamedDimension> dims = CollectNamedDimensions(partDoc);
-        var equationEntries = EquationModifier.CollectEquationSnapshots(swApp, new List<ModelDoc2> { partDoc });
 
-        double centerDistance = ResolveCenterDistanceMm(
-            centerDistanceMm,
-            dims,
-            equationEntries);
+        double centerDistance = ResolveCenterDistanceMm(centerDistanceMm, dims);
         result.CenterDistanceMm = centerDistance;
 
         if (!FixedBeamMountHole.TryCalculate(
@@ -266,33 +263,23 @@ public static class FixedBeamEquationApplier
             ["centerDistance"] = centerDistance,
         };
 
-        // 1) 优先按尺寸名写入（同名/同关键字多个尺寸一并改）
-        if (TryResolveDimensionTargets(dims, out Dictionary<string, List<NamedDimension>> dimTargets, out _))
+        // 1) 按尺寸名写入（同名/同关键字多个尺寸一并改）。
+        //    缺任意一个尺寸 → 不执行任何尺寸值修改，直接报错（不回退方程式）。
+        if (TryResolveDimensionTargets(dims, out Dictionary<string, List<NamedDimension>> dimTargets, out string? dimErr))
         {
             return ApplyByDimensions(partDoc, result, dimTargets, numericValues, calc.Value);
         }
 
-        // 2) 回退：全局变量方程式（同名变量多个一并改）
-        if (equationEntries.Count > 0
-            && TryResolveEquationTargets(equationEntries, out Dictionary<string, List<EquationSnapshotEntry>> eqTargets, out _))
-        {
-            return ApplyByEquations(swApp, result, eqTargets, numericValues, calc.Value);
-        }
-
-        // 3) 两者都不齐 → 交给前端 AI 映射
+        // 2) 尺寸不齐 → 报错，交给前端 AI 映射（不回退方程式）
         var missingLabels = Targets.Select(t => t.Keywords[0]).ToList();
         string dimNames = string.Join("、",
             dims.Select(d => d.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase));
-        string eqNames = string.Join("、",
-            equationEntries.Select(e => e.VariableName).Where(v => !string.IsNullOrWhiteSpace(v)));
 
         result.NeedsDimensionMapping = true;
         result.Message =
-            $"{NeedsDimensionMappingMarker}：零件尺寸名或方程式需含 总长、离边、孔数、中心距。"
-            + "请用 AI 尺寸映射选择后应用。"
-            + (string.IsNullOrEmpty(dimNames) ? " 当前无可用尺寸名。" : $" 已有尺寸名：{dimNames}。")
-            + (string.IsNullOrEmpty(eqNames) ? " 当前无全局变量方程式。" : $" 已有方程式：{eqNames}。")
-            + $" 缺少：{string.Join("、", missingLabels)}。";
+            $"{NeedsDimensionMappingMarker}：固定梁零件缺少尺寸（{dimErr ?? string.Join("、", missingLabels)}），"
+            + "未执行任何尺寸值修改。请用 AI 尺寸映射选择全部 4 个尺寸（总长、离边、孔数、中心距）后应用。"
+            + (string.IsNullOrEmpty(dimNames) ? " 当前无可用尺寸名。" : $" 已有尺寸名：{dimNames}。");
         return result;
     }
 
@@ -354,61 +341,9 @@ public static class FixedBeamEquationApplier
         return result;
     }
 
-    private static ApplyResult ApplyByEquations(
-        SldWorks swApp,
-        ApplyResult result,
-        Dictionary<string, List<EquationSnapshotEntry>> targets,
-        Dictionary<string, double> numericValues,
-        FixedBeamMountHole.CalcResult calc)
-    {
-        result.ApplyMode = "equation";
-        var snapshots = new List<EquationSnapshotEntry>();
-        foreach ((string role, string[] _) in Targets)
-        {
-            List<EquationSnapshotEntry> entriesForRole = targets[role];
-            foreach (EquationSnapshotEntry entry in entriesForRole)
-            {
-                string oldValue = entry.ValueExpression ?? "";
-                string newValue = FormatEquationValue(numericValues[role], oldValue);
-                result.Updates.Add(new EquationUpdateRow
-                {
-                    Role = role,
-                    VariableName = entry.VariableName ?? "",
-                    OldValue = oldValue,
-                    NewValue = newValue,
-                });
-
-                snapshots.Add(new EquationSnapshotEntry
-                {
-                    PartStorageKey = entry.PartStorageKey,
-                    PartDisplayLabel = entry.PartDisplayLabel,
-                    EquationIndex = entry.EquationIndex,
-                    VariableName = entry.VariableName,
-                    ValueExpression = newValue,
-                });
-            }
-        }
-
-        string applyMessage = EquationModifier.ApplyEquationSnapshots(swApp, snapshots);
-        bool ok = applyMessage.IndexOf("失败 0 条", StringComparison.OrdinalIgnoreCase) >= 0
-            && System.Text.RegularExpressions.Regex.IsMatch(applyMessage, @"成功\s+[1-9]\d*\s*条");
-
-        foreach (EquationUpdateRow row in result.Updates)
-        {
-            row.Applied = ok;
-        }
-
-        result.Success = ok;
-        result.Message = ok
-            ? $"已按方程式更新 {result.PartName}：{calc.ToothLabel} {calc.Formula}，孔数 {FixedBeamMountHole.ComputeHoleCount(calc.SegmentCount)}，离边 {FormatMm(calc.EdgeDistanceMm)} mm（{applyMessage}）"
-            : applyMessage;
-        return result;
-    }
-
     private static double ResolveCenterDistanceMm(
         double? centerDistanceMm,
-        List<NamedDimension> dims,
-        IList<EquationSnapshotEntry> equationEntries)
+        List<NamedDimension> dims)
     {
         if (centerDistanceMm.HasValue && centerDistanceMm.Value > 0)
         {
@@ -420,15 +355,6 @@ public static class FixedBeamEquationApplier
             && centerDim.ValueMm > 0)
         {
             return centerDim.ValueMm;
-        }
-
-        if (equationEntries.Count > 0
-            && TryFindEquation(equationEntries, new[] { "中心距" }, out EquationSnapshotEntry? eq)
-            && eq != null
-            && TryReadNumericEquation(eq, out double fromEq)
-            && fromEq > 0)
-        {
-            return fromEq;
         }
 
         return FixedBeamMountHole.DefaultCenterDistanceMm;
@@ -559,126 +485,6 @@ public static class FixedBeamEquationApplier
         List<NamedDimension> hits = FindAllDimensions(dims, keywords);
         found = hits.Count > 0 ? hits[0] : null;
         return found != null;
-    }
-
-    private static bool TryResolveEquationTargets(
-        IList<EquationSnapshotEntry> entries,
-        out Dictionary<string, List<EquationSnapshotEntry>> targets,
-        out string? error)
-    {
-        targets = new Dictionary<string, List<EquationSnapshotEntry>>(StringComparer.OrdinalIgnoreCase);
-        error = null;
-        var missing = new List<string>();
-
-        foreach ((string role, string[] keywords) in Targets)
-        {
-            List<EquationSnapshotEntry> hits = FindAllEquations(entries, keywords);
-            if (hits.Count == 0)
-            {
-                missing.Add(string.Join("/", keywords));
-                continue;
-            }
-
-            targets[role] = hits;
-        }
-
-        if (missing.Count > 0)
-        {
-            error = "缺少方程式变量：" + string.Join("、", missing)
-                + "。已有变量："
-                + string.Join("、", entries.Select(e => e.VariableName).Where(v => !string.IsNullOrWhiteSpace(v)));
-            return false;
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// 查找匹配关键字的全部方程式变量：优先精确同名，否则名称包含关键字的全部命中。
-    /// </summary>
-    private static List<EquationSnapshotEntry> FindAllEquations(
-        IList<EquationSnapshotEntry> entries,
-        string[] keywords)
-    {
-        foreach (string keyword in keywords)
-        {
-            var exact = entries
-                .Where(e => string.Equals(e.VariableName?.Trim(), keyword, StringComparison.OrdinalIgnoreCase))
-                .GroupBy(e => e.EquationIndex)
-                .Select(g => g.First())
-                .ToList();
-            if (exact.Count > 0)
-            {
-                return exact;
-            }
-
-            var contains = entries
-                .Where(e => (e.VariableName ?? "").IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
-                .GroupBy(e => e.EquationIndex)
-                .Select(g => g.First())
-                .ToList();
-            if (contains.Count > 0)
-            {
-                return contains;
-            }
-        }
-
-        return new List<EquationSnapshotEntry>();
-    }
-
-    private static bool TryFindEquation(
-        IList<EquationSnapshotEntry> entries,
-        string[] keywords,
-        out EquationSnapshotEntry? found)
-    {
-        List<EquationSnapshotEntry> hits = FindAllEquations(entries, keywords);
-        found = hits.Count > 0 ? hits[0] : null;
-        return found != null;
-    }
-
-    private static bool TryReadNumericEquation(EquationSnapshotEntry entry, out double value)
-    {
-        value = 0;
-        string raw = (entry.ValueExpression ?? "").Trim();
-        if (string.IsNullOrEmpty(raw))
-        {
-            return false;
-        }
-
-        if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
-        {
-            return true;
-        }
-
-        return double.TryParse(raw, NumberStyles.Float, CultureInfo.CurrentCulture, out value);
-    }
-
-    private static string FormatEquationValue(double value, string? referenceExpression)
-    {
-        string reference = (referenceExpression ?? "").Trim();
-        if (reference.IndexOf('.') >= 0)
-        {
-            int dot = reference.IndexOf('.');
-            int decimals = reference.Length - dot - 1;
-            if (decimals < 1)
-            {
-                decimals = 1;
-            }
-
-            if (decimals > 4)
-            {
-                decimals = 4;
-            }
-
-            return value.ToString("F" + decimals, CultureInfo.InvariantCulture);
-        }
-
-        if (Math.Abs(value - Math.Round(value)) < 1e-9)
-        {
-            return ((int)Math.Round(value)).ToString(CultureInfo.InvariantCulture);
-        }
-
-        return value.ToString("0.##", CultureInfo.InvariantCulture);
     }
 
     private static string FormatMm(double value)

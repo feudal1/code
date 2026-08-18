@@ -130,6 +130,28 @@ namespace SolidWorksAddinStudy.Services
             }
         }
 
+        /// <summary>
+        /// 删除最新出图状态快照 JSON（零件出图状态页「清除出图状态」用；页面随之显示空状态，
+        /// 且复制工程图时不再因旧绑定把 DWG 额外复制到订单文件夹）。
+        /// </summary>
+        public static void ClearLatest()
+        {
+            lock (FileLock)
+            {
+                try
+                {
+                    if (File.Exists(LatestJsonPath))
+                    {
+                        File.Delete(LatestJsonPath);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"PartDrawingStatusPublisher.ClearLatest: {ex.Message}");
+                }
+            }
+        }
+
         public static void WriteLatest(string assemblyFullPath, IReadOnlyList<PartStatusInfo> parts)
         {
             try

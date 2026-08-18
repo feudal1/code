@@ -606,7 +606,7 @@ static bool FeatureDefinesOneBendData(Feature feat)
             return IsSameFace(secFace, terminal) || FacesAreGeometricallySamePlane(secFace, terminal);
         }
 
-        /// <summary>同节点多个二级面时，取面积远小于最大者的末端面（大法兰 vs 传播末端小面）。</summary>
+        /// <summary>同节点多个二级面时，取面积最小者作末端面（不要求远小于最大面）。</summary>
         static bool TryResolveInnerArcTerminalSecondaryFace(
             IEnumerable<(Face face, string level, Face sourceFirstFace, Face? bridgeArcFace)> secondaries,
             out Face? terminalFace)
@@ -626,8 +626,7 @@ static bool FeatureDefinesOneBendData(Feature feat)
                 return false;
 
             double minA = planes.Min(f => GetFaceAreaMm2(f));
-            double maxA = planes.Max(f => GetFaceAreaMm2(f));
-            if (maxA <= 1e-6 || minA >= maxA * InnerArcTerminalSecondaryMaxAreaRatio)
+            if (minA <= 1e-6)
                 return false;
 
             double areaTol = Math.Max(minA * 0.02, 0.01);

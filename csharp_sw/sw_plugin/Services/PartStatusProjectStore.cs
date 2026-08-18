@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -185,6 +186,56 @@ namespace SolidWorksAddinStudy.Services
                 if (disk.PartMarks.TryGetValue(key, out bool marked) && marked)
                 {
                     p.Marked = true;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 删除指定装配体持久化的出图状态项目（快照 / 已出图 / 标记），并清理指向它的 latest_project 引用。
+        /// 零件出图状态页「清除出图状态」使用：下次刷新该装配体时从零开始，不再恢复旧状态。
+        /// </summary>
+        public static void ClearProject(string assemblyFullPath)
+        {
+            if (string.IsNullOrWhiteSpace(assemblyFullPath))
+            {
+                return;
+            }
+
+            string normalized = assemblyFullPath.Trim();
+            lock (FileLock)
+            {
+                try
+                {
+                    string path = GetStoreFilePath(normalized);
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                    }
+
+                    if (File.Exists(LatestProjectPath))
+                    {
+                        try
+                        {
+                            string json = File.ReadAllText(LatestProjectPath, Encoding.UTF8);
+                            LatestProjectRef? dto = JsonConvert.DeserializeObject<LatestProjectRef>(json);
+                            if (dto != null
+                                && string.Equals(
+                                    dto.AssemblyPath?.Trim(),
+                                    normalized,
+                                    StringComparison.OrdinalIgnoreCase))
+                            {
+                                File.Delete(LatestProjectPath);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"PartStatusProjectStore.ClearProject: 清理 latest_project 失败: {ex.Message}");
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"PartStatusProjectStore.ClearProject: {ex.Message}");
                 }
             }
         }

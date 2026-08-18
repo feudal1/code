@@ -99,7 +99,7 @@ class SWApi:
 
     def apply_fixed_beam_equations(self, design_length_mm: float, center_distance_mm: float = 95, tooth_key: str = '11') -> Optional[Dict[str, Any]]:
         """
-        应用固定梁方程式
+        应用固定梁尺寸值（只按尺寸名 总长/离边/孔数/中心距 写入；缺任意一个即报错，不回退方程式）
 
         Args:
             design_length_mm: 设计总长(mm)

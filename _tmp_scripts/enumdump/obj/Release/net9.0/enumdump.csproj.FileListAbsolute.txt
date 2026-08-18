@@ -1,0 +1,14 @@
+E:\code\code\_tmp_scripts\enumdump\bin\Release\net9.0\enumdump.exe
+E:\code\code\_tmp_scripts\enumdump\bin\Release\net9.0\enumdump.deps.json
+E:\code\code\_tmp_scripts\enumdump\bin\Release\net9.0\enumdump.runtimeconfig.json
+E:\code\code\_tmp_scripts\enumdump\bin\Release\net9.0\enumdump.dll
+E:\code\code\_tmp_scripts\enumdump\bin\Release\net9.0\enumdump.pdb
+E:\code\code\_tmp_scripts\enumdump\obj\Release\net9.0\enumdump.GeneratedMSBuildEditorConfig.editorconfig
+E:\code\code\_tmp_scripts\enumdump\obj\Release\net9.0\enumdump.AssemblyInfoInputs.cache
+E:\code\code\_tmp_scripts\enumdump\obj\Release\net9.0\enumdump.AssemblyInfo.cs
+E:\code\code\_tmp_scripts\enumdump\obj\Release\net9.0\enumdump.csproj.CoreCompileInputs.cache
+E:\code\code\_tmp_scripts\enumdump\obj\Release\net9.0\enumdump.dll
+E:\code\code\_tmp_scripts\enumdump\obj\Release\net9.0\refint\enumdump.dll
+E:\code\code\_tmp_scripts\enumdump\obj\Release\net9.0\enumdump.pdb
+E:\code\code\_tmp_scripts\enumdump\obj\Release\net9.0\enumdump.genruntimeconfig.cache
+E:\code\code\_tmp_scripts\enumdump\obj\Release\net9.0\ref\enumdump.dll

@@ -1,65 +1,102 @@
 <Project Sdk="Microsoft.NET.Sdk">
- 
+  
   <PropertyGroup>
     <TargetFramework>net48</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>annotations</Nullable>
-    <EnableComHosting>true</EnableComHosting>
-    <ComVisible>true</ComVisible>
-    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <EnableComHosting>false</EnableComHosting>
+    <ComVisible>false</ComVisible>
+    <!-- 版本类特性由 Properties/AssemblyInfo.cs 统一声明（Debug 用 1.0.0.* 支持热重载 identity 递增） -->
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <LangVersion>10.0</LangVersion>
     <PlatformTarget>x64</PlatformTarget>
     <OutputType>Library</OutputType>
     <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>cad_plugin</RootNamespace>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+    <!-- Newtonsoft / SQLite 等依赖须与 cad_plugin.dll 同目录（槽目录），否则 Load(byte[]) 宿主解析不到 -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
- 
+
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
     <Optimize>False</Optimize>
+    <!-- AssemblyVersion 1.0.0.* 需要非确定性生成 Revision -->
+    <Deterministic>false</Deterministic>
+    <!-- Debug 输出到 staging，避免覆盖 core 槽内被 AutoCAD 锁定的 DLL；PostBuild 自动部署 slot 并触发热重载 -->
+    <OutputPath>bin\hotreload_staging\</OutputPath>
+    <SwHotReloadAfterBuild>true</SwHotReloadAfterBuild>
   </PropertyGroup>
- 
+
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
     <Optimize>False</Optimize>
+    <OutputPath>bin\Release\net48\core\</OutputPath>
   </PropertyGroup>
- 
-    <ItemGroup>
-      <Reference Include="accoremgd">
-        <HintPath>..\reference\accoremgd.dll</HintPath>
-        <Private>True</Private>
-        <CopyLocal>True</CopyLocal>
-      </Reference>
-      <Reference Include="Acdbmgd">
-        <HintPath>..\reference\acdbmgd.dll</HintPath>
-        <Private>True</Private>
-        <CopyLocal>True</CopyLocal>
-      </Reference>
-      <Reference Include="Acmgd">
-        <HintPath>..\reference\acmgd.dll</HintPath>
-        <Private>True</Private>
-        <CopyLocal>True</CopyLocal>
-      </Reference>
-      <Reference Include="Autodesk.AutoCAD.Interop">
-        <HintPath>..\reference\Autodesk.AutoCAD.Interop.dll</HintPath>
-      </Reference>
-      <Reference Include="Autodesk.AutoCAD.Interop.Common">
-        <HintPath>..\reference\Autodesk.AutoCAD.Interop.Common.dll</HintPath>
-      </Reference>
-    </ItemGroup>
 
-    <ItemGroup>
-      <PackageReference Include="System.Net.Http" Version="4.3.4" />
-      <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
-      <PackageReference Include="System.Data.SQLite" Version="1.0.118" />
-    </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\cad_contracts\cad_contracts.csproj" />
+  </ItemGroup>
 
-    <ItemGroup>
-      <None Include="dwgmaping">
-        <Link>dwgmaping</Link>
-        <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-      </None>
-      <None Include="type4_deduction_table.json">
-        <Link>type4_deduction_table.json</Link>
-        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      </None>
-    </ItemGroup>
- 
+  <ItemGroup>
+    <Reference Include="accoremgd">
+      <HintPath>..\reference\accoremgd.dll</HintPath>
+      <Private>True</Private>
+      <CopyLocal>True</CopyLocal>
+    </Reference>
+    <Reference Include="Acdbmgd">
+      <HintPath>..\reference\acdbmgd.dll</HintPath>
+      <Private>True</Private>
+      <CopyLocal>True</CopyLocal>
+    </Reference>
+    <Reference Include="Acmgd">
+      <HintPath>..\reference\acmgd.dll</HintPath>
+      <Private>True</Private>
+      <CopyLocal>True</CopyLocal>
+    </Reference>
+    <Reference Include="Autodesk.AutoCAD.Interop">
+      <HintPath>..\reference\Autodesk.AutoCAD.Interop.dll</HintPath>
+    </Reference>
+    <Reference Include="Autodesk.AutoCAD.Interop.Common">
+      <HintPath>..\reference\Autodesk.AutoCAD.Interop.Common.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Net.Http" Version="4.3.4" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="System.Data.SQLite" Version="1.0.118" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="dwgmaping">
+      <Link>dwgmaping</Link>
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </None>
+    <None Include="type4_deduction_table.json">
+      <Link>type4_deduction_table.json</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <!-- NuGet 将 SQLite.Interop.dll 放到 x64/；Load(byte[]) 宿主须在槽目录根 -->
+  <Target Name="CopySQLiteInteropToOutputRoot" AfterTargets="CopySQLiteInteropFiles">
+    <Copy SourceFiles="$(OutDir)x64\SQLite.Interop.dll"
+          DestinationFiles="$(OutDir)SQLite.Interop.dll"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(OutDir)x64\SQLite.Interop.dll')" />
+  </Target>
+
+  <!-- dotnet build Debug 成功后：部署 core slot + reload_plugin（AutoCAD 未开时仅写 reload.request，不失败构建） -->
+  <Target Name="CadHotReloadAfterBuild" AfterTargets="Build"
+          Condition="'$(Configuration)' == 'Debug' and '$(SwHotReloadAfterBuild)' == 'true'">
+    <PropertyGroup>
+      <_DeployScript>$(MSBuildProjectDirectory)\..\..\.vscode\scripts\deploy-cad-core-slot.ps1</_DeployScript>
+      <_HotReloadSourceDir>$([System.String]::Copy('$(TargetDir)').TrimEnd('\'))</_HotReloadSourceDir>
+    </PropertyGroup>
+    <Message Importance="high" Text="[cad_plugin] Hot reload: deploy slot from $(_HotReloadSourceDir)" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(_DeployScript)&quot; -PluginSourceDir &quot;$(_HotReloadSourceDir)&quot;"
+          IgnoreExitCode="true" />
+  </Target>
+
 </Project>

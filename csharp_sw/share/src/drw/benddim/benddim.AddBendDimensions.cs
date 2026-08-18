@@ -105,6 +105,8 @@ namespace tools
                 ResetBendDimNonParallelEdgeMidpointDebug();
                 // 清空面棱中点调试探针
                 ResetBendDimFaceEdgeMidpointDebug();
+                _bendDimAngleAnchorDebugPoints = new List<(double[] model, string tag)>();
+                _bendDimAngleLeaderDebugEntries = new List<BendDimAngleLeaderDebugEntry>();
                 _placedMeasureValueBuckets = new HashSet<int>();
                 _interNodeAttemptedMeasures = new List<(double distM, double areaAMm2, double areaBMm2)>();
                 _bendDimLeaderPlacementMarks = new List<BendDimLeaderPlacementMark>();
@@ -297,6 +299,10 @@ namespace tools
                 if (BendDimDebugDrawNonParallelEdgeMidpoints && swModel != null && debugView != null)
                     // 刷新非平行边中点调试标记到视图
                     BendDimFlushNonParallelEdgeMidpointMarkers(swApp, swModel, debugView);
+
+                if (BendDimDebugDrawAngleAnchorPoints && swModel != null && debugView != null)
+                    // 刷新非90° 角度锚点十字标记到视图（A板棱中点/B折边弧中点/C内弧中点）
+                    BendDimFlushAngleAnchorDebugMarkers(swApp, swModel, debugView);
 
                 if (swModel != null)
                     // 再次退出草图，避免影响后续用户操作

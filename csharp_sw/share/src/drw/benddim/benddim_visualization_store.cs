@@ -47,7 +47,8 @@ namespace tools
             {
                 "benddim_first_first_debug_",
                 "benddim_first_secondary_debug_",
-                "benddim_inter_node_debug_"
+                "benddim_inter_node_debug_",
+                "benddim_angle_leader_debug_"
             })
             {
                 var stems = Directory.GetFiles(artifactDirectory, prefix + "*.*")
@@ -63,6 +64,8 @@ namespace tools
                         kind = "first_first_" + stem.Substring("benddim_first_first_debug_".Length);
                     else if (stem.StartsWith("benddim_first_secondary_debug_", StringComparison.OrdinalIgnoreCase))
                         kind = "first_secondary_" + stem.Substring("benddim_first_secondary_debug_".Length);
+                    else if (stem.StartsWith("benddim_angle_leader_debug_", StringComparison.OrdinalIgnoreCase))
+                        kind = "angle_leader_" + stem.Substring("benddim_angle_leader_debug_".Length);
                     else
                         kind = "inter_node_" + stem.Substring("benddim_inter_node_debug_".Length);
                     descriptors.Add((kind, stem + ".svg", stem + ".png"));

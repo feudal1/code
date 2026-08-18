@@ -475,6 +475,33 @@ namespace SolidWorksAddinStudy.Services
         }
 
         /// <summary>
+        /// 清除零件出图状态：删除最新快照 JSON 与当前装配体的持久化项目（快照 / 已出图 / 标记），并清空绑定装配体。
+        /// 清空绑定后「复制工程图到剪贴板」（copyfile）不再把 DWG 额外复制到订单（装配体）文件夹
+        /// （见 function.TryMirrorExportedDrawingDwgsToBoundAssembly：「无出图状态装配体绑定，跳过装配体侧复制」）。
+        /// </summary>
+        /// <returns>被清除的装配体完整路径（可能为空）。</returns>
+        public static string ClearDrawingStatus()
+        {
+            // 当前展示的装配体：最新快照 JSON 优先，其次绑定装配体
+            string assemblyPath = "";
+            if (PartDrawingStatusPublisher.TryReadLatestParts(out string jsonAsm, out _, out _)
+                && !string.IsNullOrWhiteSpace(jsonAsm))
+            {
+                assemblyPath = jsonAsm.Trim();
+            }
+
+            if (string.IsNullOrEmpty(assemblyPath))
+            {
+                assemblyPath = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? "";
+            }
+
+            PartStatusProjectStore.ClearProject(assemblyPath);
+            PartDrawingStatusPublisher.ClearLatest();
+            WorkProjectContext.ClearBoundAssembly();
+            return assemblyPath;
+        }
+
+        /// <summary>
         /// 与菜单「装配体批量检查展开」(asm2check) 同源：经 asm2do 打开 BOM 中各零件并执行
         /// <see cref="checkk_factor.RunWithStats"/>（按 body 板厚；使用钣金默认时校验该 body 的 SheetMetal 默认系数），
         /// 将 K 因子错误摘要写入 PartStatusInfo.CheckError（按零件路径匹配多行 BOM）。

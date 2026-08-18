@@ -1507,6 +1507,12 @@ static int ProcessBendNode(
                 }
 
                 swModel.ClearSelection2(true);
+                // 记录锚点供一二级可视化叠画（弧草图点 ↔ 目标面拾取点）
+                if (TryModelPointToSheetXY(swApp, view, arcModelM, out var arcSheetX, out var arcSheetY) &&
+                    TryModelPointToSheetXY(swApp, view, onTarget, out var faceSheetX, out var faceSheetY))
+                {
+                    AttachLastBendDimLeaderAnchors(arcSheetX, arcSheetY, faceSheetX, faceSheetY);
+                }
                 return true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

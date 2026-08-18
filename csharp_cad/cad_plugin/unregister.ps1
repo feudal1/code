@@ -1,4 +1,5 @@
 # unregister.ps1 - CAD Plugin Unregistration Tool
+# 删除注册表 Applications\mycad 项（无论指向 cad_loader.dll 还是旧 cad_plugin.dll）
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -12,17 +13,17 @@ if (-not $isAdmin) {
 }
 
 $scriptDir = $PSScriptRoot
-$dllPath = Join-Path $scriptDir "bin\Debug\net48\cad_plugin.dll"
+$dllPath = Join-Path $scriptDir "bin\Debug\net48\cad_loader.dll"
 
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host "CAD Plugin Unregistration Tool" -ForegroundColor Cyan
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host ""
-Write-Host "DLL Path: $dllPath" -ForegroundColor White
+Write-Host "Loader DLL Path: $dllPath" -ForegroundColor White
 Write-Host ""
 
 if (-not (Test-Path $dllPath)) {
-    Write-Host "[WARNING] DLL file not found: $dllPath" -ForegroundColor Yellow
+    Write-Host "[WARNING] Loader DLL not found: $dllPath" -ForegroundColor Yellow
     Write-Host "Continuing with registry cleanup anyway..." -ForegroundColor Yellow
     Write-Host ""
 }
@@ -88,4 +89,3 @@ Write-Host "Please restart AutoCAD for changes to take effect" -ForegroundColor 
 Write-Host ""
 
 Read-Host "Press Enter to exit"
-

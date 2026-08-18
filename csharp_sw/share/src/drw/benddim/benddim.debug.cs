@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -1025,6 +1026,322 @@ namespace tools
             catch (Exception ex)
             {
                 Console.WriteLine($"[benddim Ray调试点] 建点过程异常: {ex.Message}");
+            }
+            finally
+            {
+                ExitDrawingSketchIfActive(swModel);
+            }
+        }
+
+        /// <summary>
+        /// 非90° 一级面间角度标注放置诊断：收集 A板棱中点/B折边弧中点/C内弧中点 三点、
+        /// 外接圆圆心与实际放置点，控制台打印坐标并登记条目（SVG 由
+        /// <see cref="BendDimSaveAngleLeaderDebugSvgs"/> 在可视化阶段写出并入库，供 TS 页面展示）。
+        /// </summary>
+        static void BendDimDumpAngleLeaderDebug(
+            ISldWorks swApp,
+            View view,
+            BendNode node,
+            double[] modelA,
+            double[] modelB,
+            double leaderSheetX,
+            double leaderSheetY,
+            string leaderMode)
+        {
+            try
+            {
+                if (node?.BendFeature == null || modelA == null || modelB == null)
+                    return;
+
+                double[]? arcModel = null;
+                if (node.InnerCylinderFace != null)
+                    TryGetInnerBendArcMidpointModel(node.InnerCylinderFace, out arcModel);
+                if (arcModel == null ||
+                    !TryModelPointToSheetXY(swApp, view, modelA, out var ax, out var ay) ||
+                    !TryModelPointToSheetXY(swApp, view, modelB, out var bx, out var by) ||
+                    !TryModelPointToSheetXY(swApp, view, arcModel, out var cx, out var cy))
+                    return;
+
+                double axM = ax * 1000.0, ayM = ay * 1000.0;
+                double bxM = bx * 1000.0, byM = by * 1000.0;
+                double cxM = cx * 1000.0, cyM = cy * 1000.0;
+                double d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+                bool degenerate = Math.Abs(d) < 1e-12;
+                double oxM = double.NaN, oyM = double.NaN;
+                if (!degenerate)
+                {
+                    double a2 = ax * ax + ay * ay;
+                    double b2 = bx * bx + by * by;
+                    double c2 = cx * cx + cy * cy;
+                    oxM = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d * 1000.0;
+                    oyM = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d * 1000.0;
+                }
+
+                double sepMm = Distance2D(axM, ayM, bxM, byM);
+                double reachMm = double.IsNaN(oxM)
+                    ? double.NaN
+                    : Distance2D(oxM, oyM, (axM + bxM) * 0.5, (ayM + byM) * 0.5);
+                double lxM = leaderSheetX * 1000.0;
+                double lyM = leaderSheetY * 1000.0;
+                double expectedDeg = double.IsNaN(node.BendAngleDeg)
+                    ? 0
+                    : ResolveInnerInnerDisplayAngleDeg(node.BendAngleDeg);
+                string nodeName = node.BendFeature.Name ?? "?";
+                Console.WriteLine(
+                    $"[benddim 角度放置调试] {nodeName} · 期望{expectedDeg:F1}° · " +
+                    $"A板棱中点({axM:F1},{ayM:F1}) · B折边弧中点({bxM:F1},{byM:F1}) · C内弧中点({cxM:F1},{cyM:F1}) mm · " +
+                    (degenerate
+                        ? "三点共线(退化)"
+                        : $"外接圆圆心({oxM:F1},{oyM:F1}) · 距锚点中点{reachMm:F1}mm(锚距{sepMm:F1}mm)") +
+                    $" · 实际放置({lxM:F1},{lyM:F1})距中点{Distance2D(lxM, lyM, (axM + bxM) * 0.5, (ayM + byM) * 0.5):F1}mm · 放置模式={leaderMode}");
+
+                _bendDimAngleLeaderDebugEntries ??= new List<BendDimAngleLeaderDebugEntry>();
+                _bendDimAngleLeaderDebugEntries.Add(new BendDimAngleLeaderDebugEntry
+                {
+                    NodeName = nodeName,
+                    ExpectedDeg = expectedDeg,
+                    Ax = axM,
+                    Ay = ayM,
+                    Bx = bxM,
+                    By = byM,
+                    Cx = cxM,
+                    Cy = cyM,
+                    Ox = oxM,
+                    Oy = oyM,
+                    Degenerate = degenerate,
+                    SepMm = sepMm,
+                    ReachMm = reachMm,
+                    Lx = lxM,
+                    Ly = lyM,
+                    LeaderMode = leaderMode
+                });
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                BendDimLogVerbose($"[benddim 角度放置调试] 记录失败: {ex.Message}");
+            }
+        }
+
+        /// <summary>可视化阶段：把角度放置诊断条目写成 SVG（零件可见轮廓线 + A/B/C 三点 + 外接圆圆心 + 实际放置点），供入库后在 TS 页面查看。</summary>
+        static void BendDimSaveAngleLeaderDebugSvgs(ISldWorks? swApp, View? view)
+        {
+            try
+            {
+                if (_bendDimAngleLeaderDebugEntries == null || _bendDimAngleLeaderDebugEntries.Count == 0)
+                    return;
+
+                // 零件可见直线段（图纸坐标，米）→ mm；弧/圆边不在此列，由 C 点标注弧位置
+                var partSegs = new List<(double x0, double y0, double x1, double y1)>();
+                if (swApp != null && view != null)
+                {
+                    foreach (var seg in CollectBendFsVisibleStraightSegmentsSheet2D(swApp, view))
+                    {
+                        if (double.IsNaN(seg.X0) || double.IsNaN(seg.Y0) ||
+                            double.IsNaN(seg.X1) || double.IsNaN(seg.Y1))
+                            continue;
+                        partSegs.Add((seg.X0 * 1000.0, seg.Y0 * 1000.0, seg.X1 * 1000.0, seg.Y1 * 1000.0));
+                    }
+                }
+
+                string dir = GetBendDimSourceDirectory();
+                Directory.CreateDirectory(dir);
+                foreach (var e in _bendDimAngleLeaderDebugEntries)
+                {
+                    var pts = new List<(double x, double y, string label, string color)>
+                    {
+                        (e.Ax, e.Ay, "A 板棱中点", "#d33"),
+                        (e.Bx, e.By, "B 折边弧中点", "#36c"),
+                        (e.Cx, e.Cy, "C 内弧中点", "#2a7"),
+                        (e.Lx, e.Ly, $"L 实际放置({e.LeaderMode})", "#e80")
+                    };
+
+                    double minX = pts.Min(p => p.x), maxX = pts.Max(p => p.x);
+                    double minY = pts.Min(p => p.y), maxY = pts.Max(p => p.y);
+                    if (partSegs.Count > 0)
+                    {
+                        minX = Math.Min(minX, partSegs.Min(s => Math.Min(s.x0, s.x1)));
+                        maxX = Math.Max(maxX, partSegs.Max(s => Math.Max(s.x0, s.x1)));
+                        minY = Math.Min(minY, partSegs.Min(s => Math.Min(s.y0, s.y1)));
+                        maxY = Math.Max(maxY, partSegs.Max(s => Math.Max(s.y0, s.y1)));
+                    }
+                    double pad = Math.Max(30.0, Math.Max(maxX - minX, maxY - minY) * 0.1);
+                    minX -= pad; minY -= pad; maxX += pad; maxY += pad;
+                    double w = maxX - minX, h = maxY - minY;
+                    double scale = Math.Min(1400.0 / w, 900.0 / h);
+                    double W = w * scale, H = h * scale;
+                    double Tx(double x) => (x - minX) * scale;
+                    double Ty(double y) => H - (y - minY) * scale;
+
+                    var sb = new StringBuilder();
+                    sb.AppendLine($"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{W:F0}\" height=\"{H:F0}\" viewBox=\"0 0 {W:F0} {H:F0}\">");
+                    sb.AppendLine("<rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>");
+                    sb.AppendLine(
+                        $"<text x=\"10\" y=\"22\" font-family=\"Microsoft YaHei UI, sans-serif\" font-size=\"15\" fill=\"#111\">" +
+                        $"benddim 角度放置调试 · {SecurityElementEscape(e.NodeName)} · 期望{e.ExpectedDeg:F1}° · 图纸mm" +
+                        (partSegs.Count > 0 ? $" · 零件轮廓{partSegs.Count}段" : "") + "</text>");
+                    // 零件可见轮廓线（置于最底层）
+                    foreach (var s in partSegs)
+                    {
+                        sb.AppendLine(
+                            $"<line x1=\"{Tx(s.x0)}\" y1=\"{Ty(s.y0)}\" x2=\"{Tx(s.x1)}\" y2=\"{Ty(s.y1)}\" " +
+                            "stroke=\"#777\" stroke-width=\"1.2\"/>");
+                    }
+                    sb.AppendLine(
+                        $"<polygon points=\"{Tx(e.Ax)},{Ty(e.Ay)} {Tx(e.Bx)},{Ty(e.By)} {Tx(e.Cx)},{Ty(e.Cy)}\" " +
+                        "fill=\"none\" stroke=\"#999\" stroke-width=\"1.5\"/>");
+                    if (!double.IsNaN(e.Ox) && !double.IsNaN(e.Oy))
+                    {
+                        // 三点外接圆弧：直接看三点共圆的弯曲方向（圆心可能很远，圆只显示经过三点的弧段）
+                        double rMm = Distance2D(e.Ox, e.Oy, e.Ax, e.Ay);
+                        if (rMm > 1e-6)
+                        {
+                            sb.AppendLine(
+                                $"<circle cx=\"{Tx(e.Ox)}\" cy=\"{Ty(e.Oy)}\" r=\"{rMm * scale:F1}\" " +
+                                "fill=\"none\" stroke=\"#93c\" stroke-width=\"1.2\" stroke-dasharray=\"6 4\"/>");
+                        }
+
+                        // 圆心方向指示：固定短线 + 距离标签（不把远圆心纳入包围盒）
+                        double mx = (e.Ax + e.Bx + e.Cx) / 3.0;
+                        double my = (e.Ay + e.By + e.Cy) / 3.0;
+                        double dx = e.Ox - mx;
+                        double dy = e.Oy - my;
+                        double dl = Math.Sqrt(dx * dx + dy * dy);
+                        if (dl > 15.0)
+                        {
+                            double arm = Math.Min(50.0, dl * 0.6);
+                            double ex = mx + dx / dl * arm;
+                            double ey = my + dy / dl * arm;
+                            sb.AppendLine(
+                                $"<line x1=\"{Tx(mx)}\" y1=\"{Ty(my)}\" x2=\"{Tx(ex)}\" y2=\"{Ty(ey)}\" " +
+                                "stroke=\"#93c\" stroke-width=\"1\" stroke-dasharray=\"3 3\"/>");
+                            sb.AppendLine(
+                                $"<text x=\"{Tx(ex) + 6}\" y=\"{Ty(ey) - 6}\" font-family=\"Microsoft YaHei UI, sans-serif\" font-size=\"12\" fill=\"#93c\">" +
+                                $"O 方向 {dl:F0}mm</text>");
+                        }
+                    }
+                    foreach (var p in pts)
+                    {
+                        sb.AppendLine($"<circle cx=\"{Tx(p.x)}\" cy=\"{Ty(p.y)}\" r=\"6\" fill=\"{p.color}\"/>");
+                        sb.AppendLine(
+                            $"<text x=\"{Tx(p.x) + 9}\" y=\"{Ty(p.y) - 8}\" font-family=\"Microsoft YaHei UI, sans-serif\" font-size=\"14\" fill=\"{p.color}\">" +
+                            $"{SecurityElementEscape(p.label)} ({p.x:F1},{p.y:F1})</text>");
+                    }
+                    sb.AppendLine("</svg>");
+
+                    string safe = Regex.Replace(e.NodeName, "[^0-9A-Za-z\u4e00-\u9fa5]+", "_");
+                    string path = Path.Combine(dir, $"benddim_angle_leader_debug_{safe}.svg");
+                    File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+                    Console.WriteLine($"[benddim 角度放置调试] SVG: {path}");
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                BendDimLogVerbose($"[benddim 角度放置调试] 导出失败: {ex.Message}");
+            }
+        }
+
+        static string SecurityElementEscape(string text) =>
+            string.IsNullOrEmpty(text) ? "" : System.Security.SecurityElement.Escape(text);
+
+        /// <summary>在视图草图绘制非90° 角度锚点十字标记（A板棱中点/B折边弧中点/C内弧中点，每点 5 个点）。</summary>
+        static void BendDimFlushAngleAnchorDebugMarkers(ISldWorks swApp, ModelDoc2 swModel, View view)
+        {
+            if (_bendDimAngleAnchorDebugPoints == null || _bendDimAngleAnchorDebugPoints.Count == 0)
+                return;
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+                return;
+
+            var drawingDoc = (DrawingDoc)swModel;
+            ExitDrawingSketchIfActive(swModel);
+            swModel.ClearSelection2(true);
+
+            int created = 0;
+            try
+            {
+                drawingDoc.ActivateView(view.Name);
+                var viewSketch = (Sketch)view.GetSketch();
+                if (viewSketch == null)
+                {
+                    Console.WriteLine("[benddim 角度锚点调试] view.GetSketch() 为空，无法建点");
+                    return;
+                }
+
+                bool prevAddToDb = false;
+                bool prevDisplay = true;
+                try
+                {
+                    prevAddToDb = swModel.SketchManager.AddToDB;
+                    prevDisplay = swModel.SketchManager.DisplayWhenAdded;
+                }
+                catch
+                {
+                    // ignored
+                }
+
+                try
+                {
+                    swModel.SketchManager.AddToDB = true;
+                    swModel.SketchManager.DisplayWhenAdded = true;
+                }
+                catch
+                {
+                    // ignored
+                }
+
+                const double arm = 0.0006; // 十字臂长（米）
+                foreach (var (model, tag) in _bendDimAngleAnchorDebugPoints)
+                {
+                    if (!TryModelPointToDrawingViewSketchLocal(
+                            swApp, view, swModel, model, out var sk, out var tfFail))
+                    {
+                        Console.WriteLine($"[benddim 角度锚点调试] {tag} 草图坐标变换失败: {tfFail ?? "?"}");
+                        continue;
+                    }
+
+                    foreach (var (ox, oy) in new[]
+                    {
+                        (0.0, 0.0), (arm, 0.0), (-arm, 0.0), (0.0, arm), (0.0, -arm)
+                    })
+                    {
+                        try
+                        {
+                            if (swModel.SketchManager.CreatePoint(sk[0] + ox, sk[1] + oy, sk[2]) != null)
+                                created++;
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"[benddim 角度锚点调试] {tag} CreatePoint 异常: {ex.Message}");
+                        }
+                    }
+                }
+
+                try
+                {
+                    swModel.SketchManager.AddToDB = prevAddToDb;
+                    swModel.SketchManager.DisplayWhenAdded = prevDisplay;
+                }
+                catch
+                {
+                    // ignored
+                }
+
+                try
+                {
+                    swModel.SketchManager.InsertSketch(false);
+                }
+                catch
+                {
+                    // ignored
+                }
+
+                swModel.ClearSelection2(true);
+                Console.WriteLine(
+                    $"[benddim 角度锚点调试] 已在视图「{view.Name}」草图创建 {created} 个十字点" +
+                    "（A板棱中点/B折边弧中点/C内弧中点，每锚点5个；删除视图草图即可清除）");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[benddim 角度锚点调试] 建点过程异常: {ex.Message}");
             }
             finally
             {

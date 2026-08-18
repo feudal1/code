@@ -59,6 +59,8 @@ namespace tools
             (logTag.StartsWith("节点间", StringComparison.Ordinal) ||
              logTag.StartsWith("边—边回退·平行面点—点", StringComparison.Ordinal));
         public const bool BendDimDebugDrawSelectByRayPoints = false;
+        /// <summary>非90° 角度锚点十字标记是否画到工程图视图（默认 false；点可视化改由 benddim_angle_leader_debug_*.svg 在 TS 页面展示）。</summary>
+        public const bool BendDimDebugDrawAngleAnchorPoints = false;
         /// <summary>每次标注结束导出 SelectByRay 探针叠图到 bend_graph / 探针表（写 core slot；lightweightAutomation 仍跳过）。</summary>
         public const bool BendDimExportSelectByRayVisualization = true;
         /// <summary>棱在视图投影为线时优先 ModelToView 投影中点选点；否则 Select4 可见边。</summary>
@@ -193,12 +195,12 @@ namespace tools
         const double CrossArcTypicalStepSecondaryAreaHiMm2 = 6000;
         /// <summary>外二级末端封盖小面（相对面积阈值，非零件尺寸）。</summary>
         const double CrossArcCompactEndCapSecondaryAreaMaxMm2 = 150;
-        /// <summary>内弧—二级：末端面面积须明显小于同节点最大二级面（传播链拓扑）。</summary>
-        const double InnerArcTerminalSecondaryMaxAreaRatio = 0.05;
         const double InnerArcToSecondaryPreferredAreaLoMm2 = 1500;
 
         const double InnerArcToSecondaryPreferredAreaHiMm2 = 4000;
         const double InnerInnerMinEdgeLengthM = 0.001;
+        /// <summary>内一级面间角度：非直线棱（端部圆弧）图纸投影为直线轮廓的最大弦偏离（米）。</summary>
+        const double InnerInnerArcProjectionMaxDevM = 0.0005;
         static double _crossBendStepMinDistM = CrossBendStepMinDistMDefault;
         static double _crossBendTargetThicknessM = 0.0018;
         const double InnerSecondaryNearestStepSlackM = 0.003;
@@ -206,6 +208,23 @@ namespace tools
 
         static HashSet<int>? _placedMeasureValueBuckets;
         static List<(double distM, double areaAMm2, double areaBMm2)>? _interNodeAttemptedMeasures;
+        /// <summary>非90° 一级面间角度锚点调试：A板棱中点/B折边弧中点/C内弧中点（模型坐标）。</summary>
+        static List<(double[] model, string tag)>? _bendDimAngleAnchorDebugPoints;
+
+        sealed class BendDimAngleLeaderDebugEntry
+        {
+            public string NodeName = "";
+            public double ExpectedDeg;
+            public double Ax, Ay, Bx, By, Cx, Cy;
+            public double Ox = double.NaN, Oy = double.NaN;
+            public bool Degenerate;
+            public double SepMm, ReachMm;
+            public double Lx, Ly;
+            public string LeaderMode = "";
+        }
+
+        /// <summary>非90° 角度放置诊断条目（标注阶段收集，可视化阶段写 SVG 并入库供 TS 展示）。</summary>
+        static List<BendDimAngleLeaderDebugEntry>? _bendDimAngleLeaderDebugEntries;
         /// <summary>本轮标注实际调用 AddDimension2 的图纸放置点（米），供节点间 1:1 可视化叠画。</summary>
         static List<BendDimLeaderPlacementMark>? _bendDimLeaderPlacementMarks;
 
@@ -217,6 +236,8 @@ namespace tools
             public double AnchorAY = double.NaN;
             public double AnchorBX = double.NaN;
             public double AnchorBY = double.NaN;
+            /// <summary>尺寸实测值（mm；角度尺寸为角度值）。</summary>
+            public double MeasureMm = double.NaN;
             public string Label = "";
             public bool Kept;
             public bool UsedForVisualization;

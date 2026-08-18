@@ -70,7 +70,11 @@ result = call_sw_api('ai_list_dimension_equation_links')
 ```
 
 #### apply_fixed_beam_equations
-应用固定梁方程式（自动计算离边、中心距、孔数）。
+应用固定梁尺寸值（自动计算离边、中心距、孔数）。
+
+**规则（2026-08 起）**：只按尺寸名（总长、离边、孔数、中心距）写入；四个尺寸缺任意一个
+→ **不执行任何尺寸值修改**，直接报错（`needsDimensionMapping: true`，前端打开 AI 尺寸映射），
+不再回退到全局变量方程式。
 
 ```python
 result = call_sw_api('apply_fixed_beam_equations',

@@ -32,6 +32,7 @@ namespace SolidWorksAddinStudy
         private readonly TextBox nameFilterBox;
         private readonly Button refreshButton;
         private readonly Button reloadButton;
+        private readonly Button clearButton;
         private readonly ListView listView;
         private readonly Label statusLabel;
 
@@ -185,6 +186,16 @@ namespace SolidWorksAddinStudy
             };
             reloadButton.Click += (_, __) => LoadFromCache(showStatus: true);
 
+            clearButton = new Button
+            {
+                Text = "清除出图状态",
+                Width = 104,
+                Height = 28,
+                Dock = DockStyle.Right,
+                Margin = new Padding(0, 0, 6, 0),
+            };
+            clearButton.Click += (_, __) => ClearDrawingStatus();
+
             statusLabel = new Label
             {
                 Dock = DockStyle.Fill,
@@ -195,6 +206,7 @@ namespace SolidWorksAddinStudy
 
             buttonPanel.Controls.Add(refreshButton);
             buttonPanel.Controls.Add(reloadButton);
+            buttonPanel.Controls.Add(clearButton);
             buttonPanel.Controls.Add(statusLabel);
 
             listView = new ListView
@@ -737,6 +749,7 @@ namespace SolidWorksAddinStudy
             busy = value;
             refreshButton.Enabled = !value;
             reloadButton.Enabled = !value;
+            clearButton.Enabled = !value;
             // 仅刷新模型时锁表；选中/标记禁用整表会打断高亮，像点错行
             listView.Enabled = !(lockList && value);
         }
@@ -786,6 +799,57 @@ namespace SolidWorksAddinStudy
             catch (Exception ex)
             {
                 statusLabel.Text = "刷新异常：" + ex.Message;
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        /// <summary>
+        /// 清除出图状态：删除最新快照 JSON 与当前装配体持久化项目（快照/已出图/标记），并解除装配体绑定。
+        /// 解绑后「复制工程图到剪贴板」（copyfile）不再把 DWG 额外复制到订单（装配体）文件夹。
+        /// </summary>
+        private void ClearDrawingStatus()
+        {
+            if (busy)
+            {
+                return;
+            }
+
+            string current = assemblyPath;
+            if (string.IsNullOrEmpty(current))
+            {
+                PartDrawingStatusPublisher.TryReadLatestParts(out current, out _, out _);
+            }
+
+            string name = string.IsNullOrWhiteSpace(current) ? "" : Path.GetFileName(current.Trim());
+            string confirmText = string.IsNullOrEmpty(name)
+                ? "确定清除当前出图状态？\n将清空零件列表并解除装配体绑定；之后复制工程图不再额外复制到订单文件夹。"
+                : $"确定清除装配体「{name}」的出图状态？\n将清空零件列表与已标记、解除装配体绑定；之后复制工程图不再额外复制到订单文件夹。";
+            if (MessageBox.Show(
+                    this,
+                    confirmText,
+                    "清除出图状态",
+                    MessageBoxButtons.OKCancel,
+                    MessageBoxIcon.Warning)
+                != DialogResult.OK)
+            {
+                return;
+            }
+
+            SetBusy(true);
+            try
+            {
+                string cleared = PartDrawingStatusService.ClearDrawingStatus();
+                LoadFromCache(showStatus: true);
+                statusLabel.Text = string.IsNullOrWhiteSpace(cleared)
+                    ? "已清除出图状态；复制工程图不再额外复制到订单文件夹"
+                    : $"已清除出图状态（{Path.GetFileName(cleared.Trim())}）；复制工程图不再额外复制到订单文件夹";
+            }
+            catch (Exception ex)
+            {
+                statusLabel.Text = "清除出图状态异常：" + ex.Message;
             }
             finally
             {

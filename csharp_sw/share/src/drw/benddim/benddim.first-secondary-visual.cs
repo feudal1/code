@@ -97,8 +97,7 @@ namespace tools
             var pairs = CollectFirstSecondaryVisualPairs(
                 nodes, graphEdges, interNodeReservations, swApp, view);
             List<BendInterNodeVisualPair>? interPairs = null;
-            if (swApp != null && view != null &&
-                interNodeReservations != null && interNodeReservations.Count > 0)
+            if (swApp != null && view != null)
             {
                 interPairs = CollectInterNodeVisualPairs(
                     nodes, graphEdges, interNodeReservations, swApp, view);
@@ -143,6 +142,16 @@ namespace tools
 
             try
             {
+                // 非90° 角度放置诊断 SVG（零件轮廓 + A/B/C 三点 + 外接圆圆心 + 实际放置点），随制品入库供 TS 页面查看
+                BendDimSaveAngleLeaderDebugSvgs(swApp, view);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Console.WriteLine($"[benddim 角度放置调试] 导出异常: {ex.Message}");
+            }
+
+            try
+            {
                 string artifactDir = GetBendDimSourceDirectory();
                 string partPath = partModel?.GetPathName()?.Trim() ?? "";
                 string drwPath = drawingModel?.GetPathName()?.Trim() ?? "";
@@ -165,6 +174,7 @@ namespace tools
         {
             var pairs = new List<BendInterNodeVisualPair>();
             var seenEdgeCtx = new HashSet<string>();
+            var pairedEdgeCtxs = new HashSet<string>();
 
             foreach (var edge in graphEdges)
             {
@@ -180,6 +190,7 @@ namespace tools
                     .ToList();
                 if (resOnA.Count == 0 || resOnB.Count == 0)
                     continue;
+                pairedEdgeCtxs.Add(edgeCtx);
 
                 var pickA = resOnA[0];
                 var pickB = resOnB[0];
@@ -224,6 +235,88 @@ namespace tools
                 }
 
                 pairs.Add(pair);
+            }
+
+            // 双侧非约90° 图边：内弧草图双点成功但该路径不登记 reservation，
+            // 从本轮实际放置标记（Label 含「节点间·内弧草图双点」）补齐节点间可视化。
+            var dualPointSeen = new HashSet<string>();
+            foreach (var edge in graphEdges)
+            {
+                string edgeCtx = FormatGraphEdgeContext(nodes, edge);
+                if (pairedEdgeCtxs.Contains(edgeCtx) || !dualPointSeen.Add(edgeCtx))
+                    continue;
+
+                try
+                {
+                    var na = nodes[edge.NodeA];
+                var nb = nodes[edge.NodeB];
+                if (na == null || nb == null || na.InnerCylinderFace == null || nb.InnerCylinderFace == null)
+                    continue;
+                if (BendNodeIsAbout90Degrees(na) || BendNodeIsAbout90Degrees(nb))
+                    continue;
+                if (!TryGetInnerBendArcMidpointModel(na.InnerCylinderFace, out var ma) || ma == null ||
+                    !TryGetInnerBendArcMidpointModel(nb.InnerCylinderFace, out var mb) || mb == null)
+                    continue;
+                if (!TryModelPointToSheetXY(swApp, view, ma, out var ax, out var ay) ||
+                    !TryModelPointToSheetXY(swApp, view, mb, out var bx, out var by))
+                    continue;
+
+                double midX = (ax + bx) * 0.5;
+                double midY = (ay + by) * 0.5;
+                double leaderX = double.NaN;
+                double leaderY = double.NaN;
+                double measureMm = double.NaN;
+                if (_bendDimLeaderPlacementMarks != null)
+                {
+                    double best = 0.08;
+                    for (int i = _bendDimLeaderPlacementMarks.Count - 1; i >= 0; i--)
+                    {
+                        var mark = _bendDimLeaderPlacementMarks[i];
+                        if (!mark.Kept || mark.UsedForVisualization ||
+                            mark.Label.IndexOf("内弧草图双点", StringComparison.Ordinal) < 0 ||
+                            double.IsNaN(mark.SheetX) || double.IsNaN(mark.SheetY))
+                            continue;
+                        double d = Distance2D(mark.SheetX, mark.SheetY, midX, midY);
+                        if (d >= best)
+                            continue;
+                        best = d;
+                        leaderX = mark.SheetX;
+                        leaderY = mark.SheetY;
+                        measureMm = mark.MeasureMm;
+                        mark.UsedForVisualization = true;
+                    }
+                }
+
+                // 仅当该边确实放置了内弧草图双点尺寸时才画，避免把失败边画成已标注
+                if (double.IsNaN(leaderX) || double.IsNaN(leaderY))
+                    continue;
+
+                var dualPair = new BendInterNodeVisualPair
+                {
+                    EdgeCtx = edgeCtx,
+                    NodeA = edge.NodeA,
+                    NodeB = edge.NodeB,
+                    // 显示实测模型值（图纸距离受视图比例缩放，如 1:5 时 84mm 实为 420mm）
+                    DistMm = !double.IsNaN(measureMm)
+                        ? measureMm
+                        : Distance2D(ax, ay, bx, by) * 1000.0,
+                    FaceAAreaMm2 = GetFaceAreaMm2(na.InnerCylinderFace),
+                    FaceBAreaMm2 = GetFaceAreaMm2(nb.InnerCylinderFace),
+                    FaceANormalLabel = FormatFaceVisualDetailLabel(na, na.InnerCylinderFace),
+                    FaceBNormalLabel = FormatFaceVisualDetailLabel(nb, nb.InnerCylinderFace),
+                    SheetAx = ax,
+                    SheetAy = ay,
+                    SheetBx = bx,
+                    SheetBy = by,
+                    LeaderSheetX = leaderX,
+                    LeaderSheetY = leaderY
+                };
+                pairs.Add(dualPair);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    BendDimLogVerbose($"[benddim 可视化] 节点间内弧草图双点收集失败 {edgeCtx}: {ex.Message}");
+                }
             }
 
             return pairs;
@@ -433,6 +526,14 @@ namespace tools
             double c2 = cx * cx + cy * cy;
             leaderX = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
             leaderY = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+            // 三点近共线（板棱中点×折边弧中点×内弧中点）时外接圆圆心会飞出图纸，
+            // 距锚点中点超过 2.5×锚距视为退化，回退常规放置点
+            double sep = Distance2D(ax, ay, bx, by);
+            if (sep < 1e-9)
+                return false;
+            double reach = Distance2D(leaderX, leaderY, (ax + bx) * 0.5, (ay + by) * 0.5);
+            if (reach > Math.Max(0.05, sep * 2.5))
+                return false;
             return true;
         }
 
@@ -473,6 +574,13 @@ namespace tools
             double c2 = arcX * arcX + arcY * arcY;
             leaderX = (a2 * (sheetBy - arcY) + b2 * (arcY - sheetAy) + c2 * (sheetAy - sheetBy)) / d;
             leaderY = (a2 * (arcX - sheetBx) + b2 * (sheetAx - arcX) + c2 * (sheetBx - sheetAx)) / d;
+            // 与 TryComputeNon90AngularInnerLeaderFromModelPoints 一致：近共线退化时回退
+            double sep = Distance2D(sheetAx, sheetAy, sheetBx, sheetBy);
+            if (sep < 1e-9)
+                return false;
+            double reach = Distance2D(leaderX, leaderY, (sheetAx + sheetBx) * 0.5, (sheetAy + sheetBy) * 0.5);
+            if (reach > Math.Max(0.05, sep * 2.5))
+                return false;
             return true;
         }
 

@@ -3504,15 +3504,41 @@ namespace tools
             }
         }
 
-        /// <summary>递归解析装配树中全部轻化子装配体为完全解析，确保后续 <c>GetComponents(true)</c> 能递归进入所有层级。</summary>
-        private static void ResolveAllLightweightComponents(AssemblyDoc asmDoc)
+        /// <summary>
+        /// 导出任何 BOM 之前监测装配树轻量化状态：递归检查全部零件与子装配体，
+        /// 只要存在轻化组件就统一还原为完全解析（轻化 → 还原），
+        /// 避免轻化零件 <c>GetModelDoc2</c>/自定义属性读取为 null 导致 BOM 缺行。
+        /// 返回本次还原的轻化组件数量（无轻化组件返回 0）。
+        /// </summary>
+        public static int RestoreLightweightComponentsBeforeBomExport(ModelDoc2? swModel)
+        {
+            if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return 0;
+            }
+
+            int restoredCount = RestoreLightweightComponentsRecursive((AssemblyDoc)swModel, 0);
+            if (restoredCount > 0)
+            {
+                Console.WriteLine($"轻量化监测：检测到 {restoredCount} 个轻化组件，已全部还原为完全解析。");
+            }
+            else
+            {
+                Console.WriteLine("轻量化监测：装配树中未检测到轻化组件，无需还原。");
+            }
+
+            return restoredCount;
+        }
+
+        /// <summary>递归还原装配树中全部轻化组件（零件与子装配体）为完全解析，返回累计还原数量。</summary>
+        private static int RestoreLightweightComponentsRecursive(AssemblyDoc asmDoc, int restoredCount)
         {
             try
             {
                 object[]? children = asmDoc.GetComponents(false) as object[];
                 if (children == null)
                 {
-                    return;
+                    return restoredCount;
                 }
 
                 foreach (object childObj in children)
@@ -3528,29 +3554,34 @@ namespace tools
                         if (sup == (int)swComponentSuppressionState_e.swComponentLightweight)
                         {
                             childComp.SetSuppression2((int)swComponentSuppressionState_e.swComponentFullyResolved);
+                            restoredCount++;
+                            Console.WriteLine($"轻量化监测：组件 {childComp.Name2} 由轻化还原为完全解析。");
+                            sup = (int)swComponentSuppressionState_e.swComponentFullyResolved;
                         }
 
-                        // 如果是子装配体，递归解析其内部轻化组件
+                        // 如果是子装配体，递归检查其内部轻化组件（轻化/完全解析时子文档可读取）
                         if (sup == (int)swComponentSuppressionState_e.swComponentLightweight
                             || sup == (int)swComponentSuppressionState_e.swComponentFullyResolved)
                         {
                             ModelDoc2? childDoc = childComp.GetModelDoc2() as ModelDoc2;
                             if (childDoc != null && childDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
                             {
-                                ResolveAllLightweightComponents((AssemblyDoc)childDoc);
+                                restoredCount = RestoreLightweightComponentsRecursive((AssemblyDoc)childDoc, restoredCount);
                             }
                         }
                     }
                     catch (Exception ex)
                     {
-                        Debug.WriteLine($"ResolveAllLightweightComponents: 组件 {childComp.Name2} 解析失败: {ex.Message}");
+                        Debug.WriteLine($"RestoreLightweightComponentsRecursive: 组件 {childComp.Name2} 还原失败: {ex.Message}");
                     }
                 }
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"ResolveAllLightweightComponents: {ex.Message}");
+                Debug.WriteLine($"RestoreLightweightComponentsRecursive: {ex.Message}");
             }
+
+            return restoredCount;
         }
 
         private static readonly object _bomCacheLock = new object();
@@ -4488,6 +4519,10 @@ namespace tools
                     Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件下料/钣金件工程图/钣金件报价/钣金件/管件/机加件/外购件/装配体/装配体层级表/喷漆单位零件BOM/零件");
                     return -1;
                 }
+
+                // 导出任何 BOM 前先监测装配树轻量化状态：存在轻化组件（零件/子装配体）时先还原为完全解析，
+                // 否则轻化零件的 GetModelDoc2/自定义属性读取常为 null，BOM 表会缺行。
+                RestoreLightweightComponentsBeforeBomExport(swModel);
 
                 // 装配体层级表：读取 SolidWorks 缩进 BOM 表筛选喷漆件；不递归装配树。
                 if (isHierarchicalAssemblyBom)

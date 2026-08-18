@@ -155,6 +155,7 @@ namespace tools
                 AnchorAY = anchorAY,
                 AnchorBX = anchorBX,
                 AnchorBY = anchorBY,
+                MeasureMm = measureMm,
                 Label = string.IsNullOrEmpty(brief) ? label : $"{label}:{brief}",
                 Kept = kept,
             });
