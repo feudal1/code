@@ -4932,13 +4932,27 @@ namespace tools
                                 // 优化：直接从字典中查找组件，而不是遍历所有组件
                                 if (!TryFindComponentForBomPartName(partname, componentMap, out Component2? foundComponent))
                                 {
-                                    Console.WriteLine($"警告：未找到组件 '{partname}'，跳过该行。");
+                                    // 镜像行解析失败：读镜像零件特征里的来源名 → 改实例名 → 重新匹配
+                                    bool mirrorRenamed = false;
                                     if (IsMirrorBomRowName(partname))
                                     {
-                                        WarnMirrorComponentNotFound(swApp, partname, warnedMirrorNames);
+                                        mirrorRenamed = TryRenameMirrorComponentToMatchRow(
+                                            swApp,
+                                            partname,
+                                            componentMap,
+                                            out foundComponent);
                                     }
-                                    deletedRowIndices.Add(i);
-                                    continue;
+
+                                    if (!mirrorRenamed)
+                                    {
+                                        Console.WriteLine($"警告：未找到组件 '{partname}'，跳过该行。");
+                                        if (IsMirrorBomRowName(partname))
+                                        {
+                                            WarnMirrorComponentNotFound(swApp, partname, warnedMirrorNames);
+                                        }
+                                        deletedRowIndices.Add(i);
+                                        continue;
+                                    }
                                 }
 
                                 targetComponent = foundComponent;
@@ -8902,6 +8916,241 @@ namespace tools
             }
         }
 
+        /// <summary>
+        /// 在镜像零件文档的特征树中查找「显示来源零件」的特征：特征名去掉「镜向/镜像」前缀与「^上下文」后
+        /// 与 <paramref name="expectedBase"/> 相同即视为该镜像的来源零件基名。
+        /// </summary>
+        private static string TryGetMirrorSourceStemFromDoc(ModelDoc2? doc, string expectedBase)
+        {
+            if (doc == null || string.IsNullOrWhiteSpace(expectedBase))
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                Feature? feat = doc.FirstFeature() as Feature;
+                while (feat != null)
+                {
+                    string featName = feat.Name ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(featName))
+                    {
+                        string stripped = StripMirrorDecorationFromName(featName);
+                        if (string.Equals(stripped, expectedBase, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return stripped;
+                        }
+                    }
+
+                    feat = feat.GetNextFeature() as Feature;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"TryGetMirrorSourceStemFromDoc: {ex.Message}");
+            }
+
+            return string.Empty;
+        }
+
+        /// <summary>
+        /// 镜像行所有匹配都失败时：扫描装配树中各组件文档的镜像特征，找到来源名与行基名一致的镜像组件，
+        /// 将其实例改名为「镜向+来源名」（与 BOM 行名一致），重新注册组件映射后返回该组件。
+        /// </summary>
+        private static bool TryRenameMirrorComponentToMatchRow(
+            SldWorks swApp,
+            string rowName,
+            Dictionary<string, Component2> componentMap,
+            out Component2? component)
+        {
+            component = null;
+            if (swApp == null || string.IsNullOrWhiteSpace(rowName) || componentMap == null)
+            {
+                return false;
+            }
+
+            string rowBase = StripMirrorDecorationFromName(rowName);
+            if (string.IsNullOrEmpty(rowBase))
+            {
+                return false;
+            }
+
+            // 1) 找到来源名与行基名一致的镜像组件
+            Component2? mirrorComponent = null;
+            string mirrorSourceStem = string.Empty;
+            var seen = new HashSet<Component2>();
+            foreach (KeyValuePair<string, Component2> kv in componentMap)
+            {
+                Component2? comp = kv.Value;
+                if (comp == null || !seen.Add(comp))
+                {
+                    continue;
+                }
+
+                TryResolveLightweightComponentForBomFilter(comp);
+                ModelDoc2? doc = comp.GetModelDoc2() as ModelDoc2;
+                if (doc == null || doc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                {
+                    continue;
+                }
+
+                string sourceStem = TryGetMirrorSourceStemFromDoc(doc, rowBase);
+                if (string.IsNullOrEmpty(sourceStem))
+                {
+                    continue;
+                }
+
+                mirrorComponent = comp;
+                mirrorSourceStem = sourceStem;
+                break;
+            }
+
+            if (mirrorComponent == null || string.IsNullOrEmpty(mirrorSourceStem))
+            {
+                return false;
+            }
+
+            // 2) 目标实例名 = 「镜向」+ 来源基名（与 BOM 行名一致）
+            string newName = "镜向" + mirrorSourceStem;
+            if (string.Equals(newName, rowName, StringComparison.OrdinalIgnoreCase))
+            {
+                // 名字已经一致仍解析失败（如轻量化未刷新），直接按组件返回
+                component = mirrorComponent;
+                return true;
+            }
+
+            if (!TryRenameComponentInstance(swApp, mirrorComponent, newName, out string renameErr))
+            {
+                Debug.WriteLine($"TryRenameMirrorComponentToMatchRow: {renameErr}");
+                return false;
+            }
+
+            // 3) 以新实例名重新注册映射，并返回组件
+            RegisterComponentForBomMap(componentMap, mirrorComponent, null);
+            Console.WriteLine($"镜像组件已按来源零件改名: '{rowName}' → '{newName}'");
+            component = componentMap.TryGetValue(newName, out Component2? renamed) && renamed != null
+                ? renamed
+                : mirrorComponent;
+            return true;
+        }
+
+        /// <summary>重命名组件实例：在组件直接所属装配体中选中组件，临时关闭 swExtRefUpdateCompNames 后设置 Name2。</summary>
+        private static bool TryRenameComponentInstance(
+            SldWorks swApp,
+            Component2 component,
+            string newName,
+            out string errorInfo)
+        {
+            errorInfo = string.Empty;
+            if (swApp == null || component == null || string.IsNullOrWhiteSpace(newName))
+            {
+                errorInfo = "参数为空";
+                return false;
+            }
+
+            ModelDoc2? activeBefore = swApp.ActiveDoc as ModelDoc2;
+            try
+            {
+                ModelDoc2? owningAssembly = null;
+                try
+                {
+                    Component2? parent = component.GetParent();
+                    owningAssembly = parent?.GetModelDoc2() as ModelDoc2;
+                }
+                catch
+                {
+                    owningAssembly = null;
+                }
+
+                owningAssembly ??= activeBefore;
+                if (owningAssembly == null || owningAssembly.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    errorInfo = "无法定位镜像组件所属装配体";
+                    return false;
+                }
+
+                int activateErrors = 0;
+                string title = owningAssembly.GetTitle() ?? string.Empty;
+                if (title.Length > 0)
+                {
+                    swApp.ActivateDoc3(
+                        title,
+                        true,
+                        (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                        ref activateErrors);
+                }
+
+                bool previousUpdateComponentNames = swApp.GetUserPreferenceToggle(
+                    (int)swUserPreferenceToggle_e.swExtRefUpdateCompNames);
+                try
+                {
+                    if (previousUpdateComponentNames)
+                    {
+                        swApp.SetUserPreferenceToggle(
+                            (int)swUserPreferenceToggle_e.swExtRefUpdateCompNames,
+                            false);
+                    }
+
+                    owningAssembly.ClearSelection2(true);
+                    if (!component.Select4(false, null, false))
+                    {
+                        errorInfo = "无法选中镜像组件";
+                        return false;
+                    }
+
+                    component.Name2 = newName;
+                    string applied = component.Name2?.Trim() ?? string.Empty;
+                    if (applied.IndexOf(newName, StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        errorInfo = $"改名后读取为「{applied}」，与目标「{newName}」不符";
+                        return false;
+                    }
+
+                    return true;
+                }
+                finally
+                {
+                    if (previousUpdateComponentNames)
+                    {
+                        swApp.SetUserPreferenceToggle(
+                            (int)swUserPreferenceToggle_e.swExtRefUpdateCompNames,
+                            true);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                errorInfo = ex.Message;
+                return false;
+            }
+            finally
+            {
+                RestoreActiveDocument(swApp, activeBefore);
+            }
+        }
+
+        private static void RestoreActiveDocument(SldWorks swApp, ModelDoc2? activeBefore)
+        {
+            if (activeBefore == null || swApp == null)
+            {
+                return;
+            }
+
+            try
+            {
+                int restoreErr = 0;
+                swApp.ActivateDoc3(
+                    activeBefore.GetTitle() ?? "",
+                    true,
+                    (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                    ref restoreErr);
+            }
+            catch (Exception exRestore)
+            {
+                Debug.WriteLine($"恢复活动文档失败: {exRestore.Message}");
+            }
+        }
+
         private static bool ShouldSkipBomComponentBecauseMainAssembly(string partPath, string mainAssemblyFullPath)
         {
             if (string.IsNullOrWhiteSpace(mainAssemblyFullPath))
@@ -9693,18 +9942,22 @@ namespace tools
 
                 if (isAsm)
                 {
-                    if (IsWholeMachineAssemblyComponent(component))
+                    // 整机分组：已标「整机」，或文件名带数量魔术串（(总共下N台per)，无需整机标注）。
+                    if (IsWholeMachineAssemblyComponent(component)
+                        || HasWholeMachineNameMagic(partPath))
                     {
                         string wholeMachineName = ResolveWholeMachineGroupName(bomRow.PartName, partPath, out _);
+                        int effectiveSetCount = rowQty;
                         if (!string.IsNullOrWhiteSpace(wholeMachineName))
                         {
                             wholeMachineStack.Add((bomRow.IndentLevel, wholeMachineName));
                             int machineSetCount = CountAssemblyInstancesInParent(asmModel as AssemblyDoc, partPath);
-                            wholeMachineSetCountByName[wholeMachineName] = Math.Max(machineSetCount, 1);
+                            effectiveSetCount = Math.Max(machineSetCount, 1);
+                            wholeMachineSetCountByName[wholeMachineName] = effectiveSetCount;
                         }
 
-                        // 整机套数进入祖先连乘栈；子件不再另乘 wholeMachineSetCount，避免与栈重复。
-                        assemblyQtyStack.Add((bomRow.IndentLevel, rowQty));
+                        // 整机套数进入祖先连乘栈：子件数量 × 整机套数（含名称魔术倍数与同名零件）。
+                        assemblyQtyStack.Add((bomRow.IndentLevel, effectiveSetCount));
                         continue;
                     }
 

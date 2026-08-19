@@ -43,6 +43,7 @@ internal static class CadCommandBridge
         new() { Id = 1006, Name = "read_selected_geometry", LocalizedName = "read_selected_geometry", Tooltip = "读取当前选中的直线/圆弧和尺寸标注" },
         new() { Id = 1007, Name = "reload_plugin", LocalizedName = "CAD_HOTRELOAD", Tooltip = "热重载业务核心到当前 active 槽" },
         new() { Id = 1008, Name = "get_plugin_host_info", LocalizedName = "CAD_CORE_INFO", Tooltip = "查看 loader 与业务核心信息" },
+        new() { Id = 1009, Name = "obb_annotate", LocalizedName = "OBB_ANNOTATE", Tooltip = "为选中对象绘制最小面积 OBB 包围框并标注长宽（绿色，obb 图层；尺寸复制到剪贴板）" },
     };
 
     private sealed class GeometryReadRequest
@@ -171,15 +172,57 @@ internal static class CadCommandBridge
         if (string.Equals(action, "list_commands", StringComparison.OrdinalIgnoreCase))
         {
             var list = new JArray();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (BridgeCommandDef c in Commands)
             {
-                list.Add(new JObject
+                if (seen.Add(c.Name))
                 {
-                    ["id"] = c.Id,
-                    ["name"] = c.Name,
-                    ["localizedName"] = c.LocalizedName,
-                    ["tooltip"] = c.Tooltip,
-                });
+                    list.Add(new JObject
+                    {
+                        ["id"] = c.Id,
+                        ["name"] = c.Name,
+                        ["localizedName"] = c.LocalizedName,
+                        ["tooltip"] = c.Tooltip,
+                    });
+                }
+            }
+
+            // 合并核心动态扩展的桥命令（核心热重载新增命令无需重启 AutoCAD）。
+            // 核心的 list_commands 分支只构造静态 JSON、不访问 CAD 对象，可安全在桥线程调用。
+            ICadPluginCore? core = CadCoreHostController.Instance.Core;
+            if (core != null)
+            {
+                try
+                {
+                    string coreJson = core.ExecuteBridgeAction("list_commands", "{}");
+                    if (!string.IsNullOrWhiteSpace(coreJson))
+                    {
+                        JObject coreResult = JObject.Parse(coreJson);
+                        if (coreResult["commands"] is JArray coreCommands)
+                        {
+                            foreach (JToken item in coreCommands)
+                            {
+                                string name = item["name"]?.ToString() ?? "";
+                                if (string.IsNullOrEmpty(name) || !seen.Add(name))
+                                {
+                                    continue;
+                                }
+
+                                list.Add(new JObject
+                                {
+                                    ["id"] = item["id"]?.Value<int>() ?? (list.Count + 1000),
+                                    ["name"] = name,
+                                    ["localizedName"] = item["localizedName"]?.ToString() ?? name,
+                                    ["tooltip"] = item["tooltip"]?.ToString() ?? "",
+                                });
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // 核心查询失败时仅返回壳内置列表
+                }
             }
 
             return new JObject
@@ -247,11 +290,10 @@ internal static class CadCommandBridge
             bool keepOpen = request["keepOpen"]?.Type == JTokenType.Boolean
                 && (bool)request["keepOpen"]!;
 
-            string coreAction = MapCommandToCoreAction(commandName);
-            if (coreAction == null)
-            {
-                return Fail($"未找到命令: {commandName}");
-            }
+            // 优先查壳内置映射；未映射的命令名原样转发核心，由核心热重载扩展
+            // （如 obb_annotate），新增桥命令无需重启 AutoCAD。
+            string coreAction = MapCommandToCoreAction(commandName)
+                ?? commandName.Trim().ToLowerInvariant();
 
             var args = new JObject
             {
@@ -263,7 +305,9 @@ internal static class CadCommandBridge
             return RunOnCadMainThread(() => ForwardToCore(coreAction, args));
         }
 
-        return Fail($"未知 action: {action}");
+        // 未识别的 action 原样转发核心：核心热重载新增的桥动作（如 obb_annotate）
+        // 无需在壳里登记即可直接调用（{ "action": "obb_annotate" }）。
+        return RunOnCadMainThread(() => ForwardToCore(action, new JObject()));
     }
 
     private static string? MapCommandToCoreAction(string commandName)

@@ -17,6 +17,10 @@ CAD 插件（AutoCAD .NET）安装 / 热重载速览
                       每次 Debug 编译生成 bin\hotreload_staging\，
                       由 deploy-cad-core-slot.ps1 部署到 bin\Debug\net48\core\<slotId>\
                       并写 reload.request → 壳自动热重载，无需重启 AutoCAD
+- 桥命令热重载:    壳对未映射的 execute_command / action 一律原样转发核心，
+                      list_commands 合并核心动态命令表（核心的 list_commands 分支）。
+                      因此新增/修改桥命令只需改核心 + 热重载，无需重启 AutoCAD；
+                      唯一例外是修改壳本身的转发逻辑后需重启一次 AutoCAD。
 - 版本机制: Debug 用 AssemblyVersion("1.0.0.*")（非确定性构建），
   每次编译 Revision 不同，避免 AppDomain 按 identity 复用旧程序集
 
@@ -32,13 +36,13 @@ VS Code 任务:
   cad-plugin: bridge reload_plugin （手动触发 reload）
   cad-plugin: launch AutoCAD
 命令:
-  HELLO / mergedwg / COPYFILE / ADD_CNC_TEXT / READ_SELECTED_GEOMETRY / WL_*
+  HELLO / mergedwg / COPYFILE / ADD_CNC_TEXT / READ_SELECTED_GEOMETRY / WL_* / OBB_ANNOTATE
   CAD_HOTRELOAD     手动热重载
   CAD_CORE_INFO     查看核心版本/槽路径
   CAD_BRIDGE_STATUS 查看命令桥状态
 HTTP 桥（协议对齐 SW/CAXA）: http://127.0.0.1:8792/
   ping / list_commands / execute_command / open_dwg / read_selected_geometry
-  reload_plugin / get_plugin_host_info
+  reload_plugin / get_plugin_host_info / obb_annotate
 
 日志（「插件日志」页可见）
 --------------------------

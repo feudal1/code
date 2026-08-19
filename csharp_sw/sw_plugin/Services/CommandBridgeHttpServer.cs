@@ -53,7 +53,9 @@ namespace SolidWorksAddinStudy
         /// </summary>
         private static bool ShouldSuppressAiChatWindowLog(string commandName)
         {
-            return string.Equals(commandName, "open_part_folder_menu", StringComparison.OrdinalIgnoreCase);
+            return string.Equals(commandName, "open_part_folder_menu", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(commandName, "opendwg", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(commandName, "sw_cmd_1006", StringComparison.OrdinalIgnoreCase);
         }
 
         private readonly TcpListener _listener;
@@ -231,6 +233,12 @@ namespace SolidWorksAddinStudy
                     if (string.IsNullOrEmpty(name))
                     {
                         WriteRawJson(stream, 400, "{\"error\":\"需要 name 或 methodName\"}");
+                        return;
+                    }
+
+                    if (ShouldSuppressAiChatWindowLog(name))
+                    {
+                        WriteRawJson(stream, 200, "{\"ok\":true,\"queued\":0,\"suppressed\":true}");
                         return;
                     }
 

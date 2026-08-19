@@ -91,6 +91,9 @@ public sealed class PluginCore : ICadPluginCore
             case "WL_EVAL_CURRENT":
                 EvaluateCurrentRecommendations();
                 break;
+            case "OBB_ANNOTATE":
+                ObbAnnotateCommand();
+                break;
             default:
                 ActiveEditor?.WriteMessage($"\n未知命令: {commandName}\n");
                 break;
@@ -110,6 +113,26 @@ public sealed class PluginCore : ICadPluginCore
             {
                 ActiveEditor?.WriteMessage("\nHello from CAD Plugin (HTTP bridge)!\n");
                 return Ok("HELLO 已执行");
+            }
+
+            if (key.Equals("list_commands", StringComparison.Ordinal))
+            {
+                // 核心热重载扩展的桥命令列表（壳 list_commands 会合并展示）。
+                // 仅构造静态 JSON、不访问 CAD 对象，可在桥线程安全调用。
+                return new JObject
+                {
+                    ["success"] = true,
+                    ["commands"] = new JArray
+                    {
+                        new JObject
+                        {
+                            ["id"] = 1009,
+                            ["name"] = "obb_annotate",
+                            ["localizedName"] = "OBB_ANNOTATE",
+                            ["tooltip"] = "为选中对象绘制最小面积 OBB 包围框并标注长宽（绿色，obb 图层；尺寸复制到剪贴板）",
+                        },
+                    },
+                }.ToString(Formatting.None);
             }
 
             if (key.Equals("mergedwg", StringComparison.Ordinal))
@@ -189,6 +212,11 @@ public sealed class PluginCore : ICadPluginCore
             if (key.Equals("read_selected_geometry_complete", StringComparison.Ordinal))
             {
                 return BuildReadSelectedGeometryResult();
+            }
+
+            if (key.Equals("obb_annotate", StringComparison.Ordinal))
+            {
+                return ExecuteObbAnnotateBridge();
             }
 
             return Fail($"未找到桥动作: {action}");
@@ -462,6 +490,45 @@ public sealed class PluginCore : ICadPluginCore
         catch (System.Exception ex)
         {
             ed?.WriteMessage($"\n添加CNC文字失败：{ex.Message}\n");
+        }
+    }
+
+    private void ObbAnnotateCommand()
+    {
+        var ed = ActiveEditor;
+        try
+        {
+            var result = obb_annotation.Run(interactive: true);
+            ed?.WriteMessage($"\n{result.Message}\n");
+        }
+        catch (System.Exception ex)
+        {
+            ed?.WriteMessage($"\nOBB标注失败: {ex.Message}\n");
+        }
+    }
+
+    private static string ExecuteObbAnnotateBridge()
+    {
+        try
+        {
+            var result = obb_annotation.Run(interactive: false);
+            return new JObject
+            {
+                ["success"] = result.Success,
+                ["message"] = result.Message ?? (result.Success ? "OBB 标注已绘制" : "OBB 标注失败"),
+                ["width"] = result.Width,
+                ["height"] = result.Height,
+                ["area"] = result.Area,
+                ["angle"] = result.Angle,
+                ["dimensions"] = result.Dimensions ?? "",
+                ["corners"] = result.Corners == null
+                    ? new JArray()
+                    : new JArray(result.Corners.Select(c => new JArray(c.X, c.Y))),
+            }.ToString(Formatting.None);
+        }
+        catch (Exception ex)
+        {
+            return Fail($"OBB 标注异常: {ex.Message}");
         }
     }
 

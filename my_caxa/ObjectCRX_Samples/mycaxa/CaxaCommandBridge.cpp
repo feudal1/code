@@ -455,6 +455,16 @@ struct BridgeExecuteCtx
 
 static BridgeExecuteCtx g_executeCtx = {};
 static std::wstring g_pendingOpenFilePath;
+static CDraft::ErrorStatus g_pendingOpenDocResult = CDraft::eInvalidInput;
+
+// 同步打开回调：仅应在应用上下文中执行（executeInApplicationContext 包装用）
+static void BridgeAppCtxOpenDwgFn(void* /*pData*/)
+{
+	CRxApDocManager* dm = crxDocManagerPtr();
+	g_pendingOpenDocResult = (dm && !g_pendingOpenFilePath.empty())
+		? dm->appContextOpenDocument(g_pendingOpenFilePath.c_str())
+		: CDraft::eInvalidInput;
+}
 
 static const TCHAR* BridgeApiCrxCommandName(const BridgeApiDef* api)
 {
@@ -1051,6 +1061,42 @@ void CmdPluginInfo()
 	MyCaxaCmdMsg(_T("\nCAXA_PLUGIN_INFO:{\"name\":\"mycaxa\",\"version\":\"1.0.0.1\",\"build\":\"%hs %hs\"}"), __DATE__, __TIME__);
 }
 
+// ---------- open_dwg：同步打开 + 文档验证 ----------
+
+static std::wstring BridgeBasenameLower(const CxCHAR* name)
+{
+	std::wstring n(name ? name : L"");
+	size_t pos = n.find_last_of(L"\\/");
+	std::wstring base = (pos == std::wstring::npos) ? n : n.substr(pos + 1);
+	for (size_t i = 0; i < base.size(); ++i)
+	{
+		if (base[i] >= L'A' && base[i] <= L'Z')
+			base[i] = base[i] - L'A' + L'a';
+	}
+	return base;
+}
+
+static CRxApDocument* BridgeFindDocByBaseName(CRxApDocManager* dm, const std::wstring& baseLower)
+{
+	if (!dm)
+		return NULL;
+	CRxApDocumentIterator* it = dm->newAcApDocumentIterator();
+	if (!it)
+		return NULL;
+	CRxApDocument* found = NULL;
+	for (; !it->done(); it->step())
+	{
+		CRxApDocument* d = it->document();
+		if (d && BridgeBasenameLower(d->fileName()) == baseLower)
+		{
+			found = d;
+			break;
+		}
+	}
+	delete it;
+	return found;
+}
+
 void CmdOpenDwg()
 {
 	if (g_pendingOpenFilePath.empty())
@@ -1059,9 +1105,10 @@ void CmdOpenDwg()
 		return;
 	}
 
-	if (GetFileAttributesW(g_pendingOpenFilePath.c_str()) == INVALID_FILE_ATTRIBUTES)
+	const std::wstring target = g_pendingOpenFilePath;
+	if (GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES)
 	{
-		MyCaxaCmdMsg(_T("\n文件不存在：%s"), g_pendingOpenFilePath.c_str());
+		MyCaxaCmdMsg(_T("\n文件不存在：%s"), target.c_str());
 		return;
 	}
 
@@ -1072,28 +1119,55 @@ void CmdOpenDwg()
 		return;
 	}
 
-	CRxApDocument* doc = dm->mdiActiveDocument();
-	std::wstring openCmd = _T("_.OPEN \"") + g_pendingOpenFilePath + _T("\" ");
-	CDraft::ErrorStatus es;
-	if (doc)
+	const std::wstring targetBase = BridgeBasenameLower(target.c_str());
+
+	// 目标文档已在打开列表 → 直接激活并算成功（幂等）
+	if (BridgeFindDocByBaseName(dm, targetBase) != NULL)
 	{
-		es = dm->sendStringToExecute(doc, openCmd.c_str(), true, false, true);
+		HWND hwnd = crxMainWnd();
+		if (hwnd)
+		{
+			ShowWindow(hwnd, SW_RESTORE);
+			SetForegroundWindow(hwnd);
+		}
+		MyCaxaCmdMsg(_T("\n已打开：%s"), target.c_str());
+		return;
+	}
+
+	// 同步打开：appContextOpenDocument 阻塞到打开流程完成，返回后文档应已存在，
+	// 避免 sendStringToExecute 异步入队导致"桥返回成功但文件并未打开"。
+	CDraft::ErrorStatus es = CDraft::eInvalidInput;
+	if (dm->isApplicationContext())
+	{
+		es = dm->appContextOpenDocument(target.c_str());
 	}
 	else
 	{
-		TCHAR filePathBuf[2048] = {};
-		if (_tcscpy_s(filePathBuf, _countof(filePathBuf), g_pendingOpenFilePath.c_str()) != 0)
-		{
-			MyCaxaCmdMsg(_T("\n文件路径过长：%s"), g_pendingOpenFilePath.c_str());
-			return;
-		}
-		const int ret = crxedCommand(RTSTR, _T("_.OPEN"), RTSTR, filePathBuf, RTNONE);
-		es = (ret == RTNORM) ? CDraft::eOk : CDraft::eInvalidInput;
+		g_pendingOpenFilePath = target;
+		g_pendingOpenDocResult = CDraft::eInvalidInput;
+		dm->executeInApplicationContext(BridgeAppCtxOpenDwgFn, NULL);
+		es = g_pendingOpenDocResult;
 	}
 
 	if (es != CDraft::eOk)
 	{
-		MyCaxaCmdMsg(_T("\n打开失败：%s (错误码 %d)"), g_pendingOpenFilePath.c_str(), (int)es);
+		MyCaxaCmdMsg(_T("\n打开失败：%s (错误码 %d)"), target.c_str(), (int)es);
+		return;
+	}
+
+	// 验证：轮询最多 5 秒，确认文档真的出现在打开列表里
+	CRxApDocument* opened = NULL;
+	for (int i = 0; i < 20; ++i)
+	{
+		opened = BridgeFindDocByBaseName(dm, targetBase);
+		if (opened)
+			break;
+		Sleep(250);
+	}
+
+	if (!opened)
+	{
+		MyCaxaCmdMsg(_T("\n打开失败（超时未检测到文档）：%s"), target.c_str());
 		return;
 	}
 
@@ -1104,21 +1178,26 @@ void CmdOpenDwg()
 		SetForegroundWindow(hwnd);
 	}
 
-	MyCaxaCmdMsg(_T("\n已发送打开命令：%s"), g_pendingOpenFilePath.c_str());
+	MyCaxaCmdMsg(_T("\n已打开：%s"), target.c_str());
 }
 
 static DWORD WINAPI DelayedBridgeStartThread(LPVOID)
 {
+	if (g_stopping)
+		return 0;
 	Sleep(800);
+	if (g_stopping)
+		return 0;
 	ScheduleBridgeStatusOnMainThread();
 	Sleep(2500);
-	if (!g_running)
+	if (!g_running && !g_stopping)
 		ScheduleBridgeStatusOnMainThread();
 	return 0;
 }
 
 void ScheduleCaxaCommandBridgeStart()
 {
+	g_stopping = false;
 	EnsureMainWindowHook();
 	StartCaxaCommandBridge();
 	if (g_scheduleThread)
@@ -1222,7 +1301,22 @@ static void StartCaxaCommandBridge()
 
 void StopCaxaCommandBridge()
 {
+	// 与 ShutdownCaxaCommandBridge 同序：先置 g_stopping 并等延迟线程完全退出，
+	// 再卸主窗口 hook / 关 socket。否则 CRXUNLOAD 后延迟线程仍会在已卸载模块里执行
+	// （含 EnsureMainWindowHook 把 WNDPROC 重新挂回本模块），造成 0xc0000005 闪退
+	// （事件日志表现为“出错模块 mycaxa.crx_unloaded”）。
+	if (g_stopping)
+		return;
+	g_stopping = true;
 	g_running = false;
+
+	if (g_scheduleThread)
+	{
+		WaitForSingleObject(g_scheduleThread, 4000);
+		CloseHandle(g_scheduleThread);
+		g_scheduleThread = NULL;
+	}
+
 	UninstallMainWindowHook();
 	if (g_listenSocket != INVALID_SOCKET)
 	{
@@ -1234,12 +1328,6 @@ void StopCaxaCommandBridge()
 		WaitForSingleObject(g_acceptThread, 3000);
 		CloseHandle(g_acceptThread);
 		g_acceptThread = NULL;
-	}
-	if (g_scheduleThread)
-	{
-		WaitForSingleObject(g_scheduleThread, 1000);
-		CloseHandle(g_scheduleThread);
-		g_scheduleThread = NULL;
 	}
 	g_listenPort = 0;
 	if (g_wsaStarted)

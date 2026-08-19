@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Text;
 using System.Windows.Forms;
 using cad_tools;
+using Microsoft.Win32;
 using Newtonsoft.Json.Linq;
 using SolidWorks.Interop.sldworks;
 
@@ -92,11 +93,10 @@ namespace tools
                 }
                 else
                 {
-                    psi = new ProcessStartInfo
-                    {
-                        FileName = dwgFileName,
-                        UseShellExecute = true
-                    };
+                    ShowOpenFailure(
+                        $"未找到 AutoCAD 可执行文件，无法用 CAD 打开。\n" +
+                        "请设置环境变量 CAD_EXE（如 D:\\cad\\AutoCAD 2023\\acad.exe）或确认 AutoCAD 已安装。");
+                    return;
                 }
                 var p = Process.Start(psi);
                 Console.WriteLine($"opendwg: 已启动 AutoCAD 进程 Id={p?.Id ?? 0}，File={psi.FileName}，Args={psi.Arguments}");
@@ -141,11 +141,13 @@ namespace tools
                 }
                 else
                 {
-                    psi = new ProcessStartInfo
-                    {
-                        FileName = dwgFileName,
-                        UseShellExecute = true
-                    };
+                    // 不能回退到 shell 关联打开：.dwg 的系统默认很可能是 AutoCAD，
+                    // 那样会"选了 CAXA 却用 CAD 打开"。解析不到就明确报错。
+                    ShowOpenFailure(
+                        $"未找到 CAXA 可执行文件，无法用 CAXA 打开。\n" +
+                        "请设置环境变量 CAXA_EXE（如 D:\\caxa2015\\bin64\\CDRAFT_M.exe）或确认 CAXA 已安装。\n" +
+                        $"命令桥错误：{bridgeError}");
+                    return;
                 }
                 var p = Process.Start(psi);
                 Console.WriteLine($"opendwg: 已启动 CAXA 进程 Id={p?.Id ?? 0}，File={psi.FileName}，Args={psi.Arguments}");
@@ -206,9 +208,22 @@ namespace tools
         private static string? ResolveCaxaExe()
         {
             string? fromEnv = System.Environment.GetEnvironmentVariable("CAXA_EXE");
+            if (!string.IsNullOrWhiteSpace(fromEnv) && File.Exists(fromEnv.Trim()))
+            {
+                return Path.GetFullPath(fromEnv.Trim());
+            }
+
+            // 注册表反查最可靠：CAXA 安装/修复关联时必然写入 shell\open\command，
+            // 无论装在哪个盘哪个目录都能找到（本机即 D:\caxa2015\bin64\CDRAFT_M.exe）。
+            string? fromRegistry = ResolveCaxaExeFromRegistry();
+            if (fromRegistry != null)
+            {
+                Console.WriteLine($"opendwg: 从注册表关联解析到 CAXA：{fromRegistry}");
+                return fromRegistry;
+            }
+
             string[] candidates =
             {
-                fromEnv ?? string.Empty,
                 @"D:\my_programs\2015\bin64\CDRAFT_M.exe",
                 @"C:\Program Files (x86)\CAXA\bin\Eb.exe",
                 @"C:\Program Files\CAXA\bin\Eb.exe",
@@ -259,6 +274,98 @@ namespace tools
             catch { }
 
             return null;
+        }
+
+        /// <summary>
+        /// 从注册表关联反查 CAXA 主程序：先按 .dwg/.exb/.cxp 的默认 ProgID 找
+        /// shell\open\command，再直查常见 CAXA ProgID。HKCR 是 HKLM+HKCU 合并视图，
+        /// 用户级覆盖也会被考虑，与资源管理器双击行为一致。
+        /// </summary>
+        private static string? ResolveCaxaExeFromRegistry()
+        {
+            foreach (string ext in new[] { ".dwg", ".exb", ".cxp" })
+            {
+                try
+                {
+                    using RegistryKey? extKey = Registry.ClassesRoot.OpenSubKey(ext);
+                    string? progId = extKey?.GetValue(null) as string;
+                    if (string.IsNullOrWhiteSpace(progId))
+                    {
+                        continue;
+                    }
+
+                    string? exe = ParseCaxaExeFromProgId(progId);
+                    if (exe != null)
+                    {
+                        return exe;
+                    }
+                }
+                catch { }
+            }
+
+            foreach (string progId in new[] { "CaxaDraft.Document", "CAXA.EXE" })
+            {
+                string? exe = ParseCaxaExeFromProgId(progId);
+                if (exe != null)
+                {
+                    return exe;
+                }
+            }
+
+            return null;
+        }
+
+        private static string? ParseCaxaExeFromProgId(string progId)
+        {
+            try
+            {
+                using RegistryKey? cmdKey = Registry.ClassesRoot.OpenSubKey(progId + "\\shell\\open\\command");
+                string? command = cmdKey?.GetValue(null) as string;
+                if (string.IsNullOrWhiteSpace(command))
+                {
+                    return null;
+                }
+
+                string? exe = ParseExecutableFromCommandLine(command);
+                if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
+                {
+                    return null;
+                }
+
+                // 只接受 CAXA 系列主程序，防止解析到 AutoCAD 的 AcLauncher 之类
+                string name = Path.GetFileName(exe);
+                if (name.Equals("CDRAFT_M.exe", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("Eb.exe", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("CAXA.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Path.GetFullPath(exe);
+                }
+            }
+            catch { }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 从 shell\open\command 命令串中提取可执行文件路径，兼容
+        /// "D:\...\CDRAFT_M.exe" "%1" 与 D:\...\CDRAFT_M.exe %1 两种写法。
+        /// </summary>
+        private static string? ParseExecutableFromCommandLine(string commandLine)
+        {
+            string s = (commandLine ?? string.Empty).Trim();
+            if (s.Length == 0)
+            {
+                return null;
+            }
+
+            if (s[0] == '"')
+            {
+                int end = s.IndexOf('"', 1);
+                return end < 0 ? null : s.Substring(1, end - 1);
+            }
+
+            int space = s.IndexOf(' ');
+            return space < 0 ? s : s.Substring(0, space);
         }
 
         private static string? ResolveCadExe()

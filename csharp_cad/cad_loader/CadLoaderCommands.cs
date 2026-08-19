@@ -68,6 +68,9 @@ public static class CadLoaderCommands
     [CommandMethod("WL_EVAL_CURRENT")]
     public static void WlEvalCurrentCommand() => ForwardInteractive("WL_EVAL_CURRENT");
 
+    [CommandMethod("OBB_ANNOTATE", CommandFlags.Modal | CommandFlags.UsePickSet)]
+    public static void ObbAnnotateCommand() => ForwardInteractive("OBB_ANNOTATE");
+
     [CommandMethod("READ_SELECTED_GEOMETRY", CommandFlags.Modal | CommandFlags.UsePickSet)]
     public static void ReadSelectedGeometryCommand()
     {
