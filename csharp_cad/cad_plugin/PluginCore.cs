@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
@@ -731,6 +732,9 @@ public sealed class PluginCore : ICadPluginCore
         public double Radius { get; init; }
         public Point3d Start { get; init; }
         public Point3d End { get; init; }
+        public Point3d Center { get; init; }
+        public double StartAngle { get; init; }
+        public double EndAngle { get; init; }
         public JObject Json { get; init; } = new();
     }
 
@@ -743,6 +747,14 @@ public sealed class PluginCore : ICadPluginCore
         public double UpperLimit { get; init; }
         public double LowerLimit { get; init; }
         public string ToleranceText { get; init; } = "";
+        public string StyleName { get; init; } = "";
+        public string DimTolFlags { get; init; } = "";
+        public string ComTolFlags { get; init; } = "";
+        public string TextOverride { get; init; } = "";
+        public string EntityType { get; init; } = "";
+        public List<Point3d> DefPoints { get; init; } = new();
+        public Point3d? DimLinePoint { get; init; }
+        public double? DimRotation { get; init; }
         public List<string> GeometryIds { get; } = new();
     }
 
@@ -841,6 +853,9 @@ public sealed class PluginCore : ICadPluginCore
                             Radius = arc.Radius,
                             Start = arc.StartPoint,
                             End = arc.EndPoint,
+                            Center = arc.Center,
+                            StartAngle = arc.StartAngle,
+                            EndAngle = arc.EndAngle,
                             Json = new JObject
                             {
                                 ["id"] = handle,
@@ -850,6 +865,28 @@ public sealed class PluginCore : ICadPluginCore
                                 ["center"] = new JArray(arc.Center.X, arc.Center.Y, arc.Center.Z),
                                 ["startAngle"] = arc.StartAngle,
                                 ["endAngle"] = arc.EndAngle,
+                            },
+                        });
+                    }
+                    else if (entity is Circle circle)
+                    {
+                        // 整圆：此前被静默丢弃，导致"直线↔圆象限点距离标注"无法配对
+                        double circumference = 2.0 * Math.PI * circle.Radius;
+                        geometries.Add(new GeometryRecord
+                        {
+                            Type = "circle",
+                            Length = circumference,
+                            Radius = circle.Radius,
+                            Start = circle.Center,
+                            End = circle.Center,
+                            Center = circle.Center,
+                            Json = new JObject
+                            {
+                                ["id"] = handle,
+                                ["type"] = "circle",
+                                ["length"] = circumference,
+                                ["radius"] = circle.Radius,
+                                ["center"] = new JArray(circle.Center.X, circle.Center.Y, circle.Center.Z),
                             },
                         });
                     }
@@ -880,7 +917,8 @@ public sealed class PluginCore : ICadPluginCore
         foreach (AnnotationRecord annotation in annotations)
         {
             annotation.GeometryIds.AddRange(AssociateGeometryForAnnotation(
-                annotation.Measurement, geometries, assocTol, chainTol, bridgeTol, maxCoord));
+                annotation.Measurement, geometries, assocTol, chainTol, bridgeTol, maxCoord,
+                annotation.DefPoints, annotation.DimRotation));
         }
 
         // items 为每个线条补上关联标注（一个标注可对应多个线条；单关联时保留旧字段 annotation）
@@ -931,6 +969,15 @@ public sealed class PluginCore : ICadPluginCore
                 ["toleranceLower"] = annotation.LowerLimit,
                 ["toleranceText"] = annotation.ToleranceText,
                 ["geometryIds"] = new JArray(annotation.GeometryIds),
+                // 诊断字段：定位"没读到公差"时显示样式/覆盖与 COM 有效值
+                ["dimStyle"] = annotation.StyleName,
+                ["dimTolFlags"] = annotation.DimTolFlags,
+                ["dimComFlags"] = annotation.ComTolFlags,
+                ["dimTextOverride"] = annotation.TextOverride,
+                ["dimEntityType"] = annotation.EntityType,
+                ["dimDefPoints"] = new JArray(annotation.DefPoints.Select(p => new JArray(p.X, p.Y, p.Z))),
+                ["dimLinePoint"] = annotation.DimLinePoint is Point3d dlp ? new JArray(dlp.X, dlp.Y, dlp.Z) : null,
+                ["dimRotation"] = annotation.DimRotation,
             });
         }
 
@@ -962,11 +1009,24 @@ public sealed class PluginCore : ICadPluginCore
             ["skipped"] = new JArray(skipped),
         };
         string output = "GEOMETRY_JSON:" + payload.ToString(Formatting.None);
+        // 调试：把最近一次读取的完整载荷落盘，便于离线分析配对/可视化问题
+        try
+        {
+            string dumpPath = Path.Combine(Path.GetTempPath(), "mycad-last-geometry.json");
+            File.WriteAllText(dumpPath, payload.ToString(Formatting.Indented));
+        }
+        catch
+        {
+            // 落盘失败不影响主流程
+        }
         string skipNote = skipped.Count > 0 ? $"，跳过 {skipped.Count} 个无法读取的图元" : "";
+        int toleranceCount = annotations.Count(
+            a => a.HasTolerance || a.ToleranceText.Length > 0);
+        string tolNote = toleranceCount > 0 ? $"；其中 {toleranceCount} 个尺寸带公差" : "";
         return new JObject
         {
             ["success"] = true,
-            ["message"] = $"已读取 {geometries.Count} 个几何、{annotations.Count} 个尺寸标注（来源：{source}{skipNote}）",
+            ["message"] = $"已读取 {geometries.Count} 个几何、{annotations.Count} 个尺寸标注（来源：{source}{skipNote}{tolNote}）",
             ["output"] = output,
         }.ToString(Formatting.None);
     }
@@ -1022,7 +1082,7 @@ public sealed class PluginCore : ICadPluginCore
     /// <summary>
     /// 读取尺寸记录。部分尺寸实体（如关联标注）在求值完成前访问 Measurement
     /// 可能抛出 eNotOpenForWrite —— 升级为写模式重试一次，读取后降级。
-    /// 同时读取公差（尺寸所用标注样式的 DIMTOL/DIMTP/DIMTM；覆盖文字中直接写出的 ±/± 偏差也会解析）。
+    /// 同时读取公差（样式 DIMTOL/DIMLIM/DIMTP/DIMTM + 单尺寸覆盖 + 覆盖文字解析）。
     /// </summary>
     private static void ReadDimensionRecord(
         Transaction tr,
@@ -1033,14 +1093,16 @@ public sealed class PluginCore : ICadPluginCore
     {
         double measurement;
         string text;
-        bool hasTolerance = false;
-        double upperLimit = 0.0;
-        double lowerLimit = 0.0;
+        var tol = new DimensionToleranceInfo();
+        var defPoints = new List<Point3d>();
+        Point3d? dimLinePoint = null;
+        double? dimRotation = null;
         try
         {
             measurement = dimension.Measurement;
             text = dimension.DimensionText?.Trim() ?? string.Empty;
-            ReadDimensionTolerance(tr, dimension, out hasTolerance, out upperLimit, out lowerLimit);
+            ReadDimensionTolerance(tr, dimension, tol);
+            ExtractDimensionDefPoints(dimension, defPoints, out dimLinePoint, out dimRotation);
         }
         catch (Autodesk.AutoCAD.Runtime.Exception ex)
             when (ex.ErrorStatus == Autodesk.AutoCAD.Runtime.ErrorStatus.NotOpenForWrite)
@@ -1050,7 +1112,8 @@ public sealed class PluginCore : ICadPluginCore
                 dimension.UpgradeOpen();
                 measurement = dimension.Measurement;
                 text = dimension.DimensionText?.Trim() ?? string.Empty;
-                ReadDimensionTolerance(tr, dimension, out hasTolerance, out upperLimit, out lowerLimit);
+                ReadDimensionTolerance(tr, dimension, tol);
+                ExtractDimensionDefPoints(dimension, defPoints, out dimLinePoint, out dimRotation);
                 dimension.DowngradeOpen();
             }
             catch (Exception ex2)
@@ -1060,7 +1123,7 @@ public sealed class PluginCore : ICadPluginCore
             }
         }
 
-        string toleranceText = FormatToleranceText(hasTolerance, upperLimit, lowerLimit, text);
+        string toleranceText = FormatToleranceText(tol.HasTolerance, tol.UpperLimit, tol.LowerLimit, text);
         annotations.Add(new AnnotationRecord
         {
             Id = handle,
@@ -1068,53 +1131,216 @@ public sealed class PluginCore : ICadPluginCore
             Text = string.IsNullOrEmpty(text)
                 ? measurement.ToString("0.######", CultureInfo.InvariantCulture)
                 : text,
-            HasTolerance = hasTolerance || toleranceText.Length > 0,
-            UpperLimit = upperLimit,
-            LowerLimit = lowerLimit,
+            HasTolerance = tol.HasTolerance || toleranceText.Length > 0,
+            UpperLimit = tol.UpperLimit,
+            LowerLimit = tol.LowerLimit,
             ToleranceText = toleranceText,
+            StyleName = tol.StyleName,
+            DimTolFlags = tol.StyleFlags,
+            ComTolFlags = tol.ComFlags,
+            TextOverride = text,
+            EntityType = dimension.GetType().Name,
+            DefPoints = defPoints,
+            DimLinePoint = dimLinePoint,
+            DimRotation = dimRotation,
         });
     }
 
     /// <summary>
-    /// 读取尺寸公差：所引用的 acdbmgd 版本没有 DimensionTolerance API，
-    /// 从尺寸所用标注样式的 DIMTOL（是否显示公差）/ DIMTP（上偏差）/ DIMTM（下偏差，按惯例存负数）读取。
+    /// 提取尺寸定义点（AutoCAD 捕捉点）用于精确配对与可视化：
+    /// 对齐/线性尺寸取两条尺寸界线原点（XLine1/XLine2）与尺寸线位置点（DimLinePoint）；
+    /// 直径标注取直径线两端（ChordPoint/FarChordPoint，都在圆上）与尺寸线位置点；
+    /// 半径标注取圆心与弧上点（Center/ChordPoint）。
+    /// 圆象限点捕捉的那一端恰好落在圆上，直线↔圆象限点距离标注由此可配对；
+    /// DimLinePoint 供前端把尺寸线画在 AutoCAD 实际位置。
+    /// 关联标注的定义点访问可能抛 eNotOpenForWrite，由调用方升级写模式重试；
+    /// 其余异常在此吞掉（定义点仅为配对/可视化增强，失败不影响主流程）。
+    /// </summary>
+    private static void ExtractDimensionDefPoints(
+        Dimension dimension,
+        List<Point3d> points,
+        out Point3d? dimLinePoint,
+        out double? rotation)
+    {
+        dimLinePoint = null;
+        rotation = null;
+        try
+        {
+            switch (dimension)
+            {
+                case AlignedDimension aligned:
+                    points.Add(aligned.XLine1Point);
+                    points.Add(aligned.XLine2Point);
+                    dimLinePoint = aligned.DimLinePoint;
+                    break;
+                case RotatedDimension linear:
+                    points.Add(linear.XLine1Point);
+                    points.Add(linear.XLine2Point);
+                    dimLinePoint = linear.DimLinePoint;
+                    rotation = linear.Rotation;
+                    break;
+                case DiametricDimension diametric:
+                    points.Add(diametric.ChordPoint);
+                    points.Add(diametric.FarChordPoint);
+                    break;
+                case RadialDimension radial:
+                    points.Add(radial.Center);
+                    points.Add(radial.ChordPoint);
+                    break;
+            }
+        }
+        catch (Autodesk.AutoCAD.Runtime.Exception ex)
+            when (ex.ErrorStatus == Autodesk.AutoCAD.Runtime.ErrorStatus.NotOpenForWrite)
+        {
+            throw;
+        }
+        catch
+        {
+            // 其他异常忽略：定义点仅用于配对/可视化增强
+        }
+    }
+
+    /// <summary>尺寸公差读取结果 + 诊断字段（样式名 / 样式标志 / COM 标志）。</summary>
+    private sealed class DimensionToleranceInfo
+    {
+        public bool HasTolerance;
+        public double UpperLimit;
+        public double LowerLimit;
+        public string StyleName = "";
+        public string StyleFlags = "";
+        public string ComFlags = "";
+    }
+
+    /// <summary>
+    /// 读取尺寸公差（有效值）：
+    ///  ① 优先 COM（dimension.AcadObject 的 ToleranceDisplay / ToleranceUpperLimit /
+    ///     ToleranceLowerLimit），与属性面板一致，天然包含"单尺寸覆盖标注样式"产生的
+    ///     匿名样式覆盖（ToleranceDisplay 为 acTolSymmetrical=1 / Deviation=2 / Limits=3）；
+    ///  ② 回退：实体引用样式的 DIMTOL / DIMLIM / DIMTP / DIMTM。单尺寸覆盖时实体直接引用
+    ///     匿名样式，同样能读到覆盖值；DIMLIM（极限标注）此前未识别，一并纳入。
     /// </summary>
     private static void ReadDimensionTolerance(
         Transaction tr,
         Dimension dimension,
-        out bool hasTolerance,
-        out double upperLimit,
-        out double lowerLimit)
+        DimensionToleranceInfo info)
     {
-        hasTolerance = false;
-        upperLimit = 0.0;
-        lowerLimit = 0.0;
+        bool styleTol = false;
+        bool styleLim = false;
+        double styleTp = 0.0;
+        double styleTm = 0.0;
         try
         {
-            if (!dimension.DimensionStyle.IsValid)
+            if (dimension.DimensionStyle.IsValid)
             {
-                return;
+                var style = tr.GetObject(dimension.DimensionStyle, OpenMode.ForRead) as DimStyleTableRecord;
+                if (style != null)
+                {
+                    info.StyleName = style.Name ?? "";
+                    styleTol = style.Dimtol;
+                    styleLim = style.Dimlim;
+                    styleTp = style.Dimtp;
+                    styleTm = style.Dimtm;
+                    info.StyleFlags =
+                        $"tol={(styleTol ? 1 : 0)} lim={(styleLim ? 1 : 0)} "
+                        + $"tp={styleTp.ToString("0.####", CultureInfo.InvariantCulture)} "
+                        + $"tm={styleTm.ToString("0.####", CultureInfo.InvariantCulture)}";
+                }
             }
-
-            var style = tr.GetObject(dimension.DimensionStyle, OpenMode.ForRead) as DimStyleTableRecord;
-            if (style == null)
-            {
-                return;
-            }
-
-            hasTolerance = style.Dimtol;
-            upperLimit = style.Dimtp;
-            lowerLimit = style.Dimtm;
         }
         catch
         {
-            // 样式读取失败时视为无公差，不中断尺寸读取
+            // 样式读取失败时仅丢失样式途径，不中断尺寸读取
+        }
+
+        int comDisplay = 0;
+        double comUpper = 0.0;
+        double comLower = 0.0;
+        if (TryReadComTolerance(dimension, out comDisplay, out comUpper, out comLower))
+        {
+            info.ComFlags =
+                $"display={comDisplay} "
+                + $"upper={comUpper.ToString("0.####", CultureInfo.InvariantCulture)} "
+                + $"lower={comLower.ToString("0.####", CultureInfo.InvariantCulture)}";
+        }
+        else
+        {
+            info.ComFlags = "unavailable";
+        }
+
+        // acTolNone=0 / Symmetrical=1 / Deviation=2 / Limits=3 / Basic=4
+        bool comHas = comDisplay is 1 or 2 or 3;
+        bool styleHas = styleTol || styleLim;
+        info.HasTolerance = comHas || styleHas;
+        if (comHas)
+        {
+            info.UpperLimit = comUpper;
+            info.LowerLimit = comLower;
+        }
+        else if (styleHas)
+        {
+            info.UpperLimit = styleTp;
+            info.LowerLimit = styleTm;
+        }
+
+        // 规范化：上偏差 ≥ 下偏差（兼容 COM / DIMTP-DIMTM 正负约定差异），与显示文本一致
+        if (info.HasTolerance && info.LowerLimit > info.UpperLimit)
+        {
+            (info.UpperLimit, info.LowerLimit) = (info.LowerLimit, info.UpperLimit);
+        }
+    }
+
+    /// <summary>经 COM 读取尺寸有效公差（含单尺寸覆盖）；失败返回 false。</summary>
+    private static bool TryReadComTolerance(
+        Dimension dimension,
+        out int display,
+        out double upper,
+        out double lower)
+    {
+        display = 0;
+        upper = 0.0;
+        lower = 0.0;
+        try
+        {
+            object? com = dimension.AcadObject;
+            if (com == null)
+            {
+                return false;
+            }
+
+            Type t = com.GetType();
+            object? d = t.InvokeMember(
+                "ToleranceDisplay",
+                BindingFlags.GetProperty | BindingFlags.Instance | BindingFlags.Public,
+                null, com, null);
+            if (d == null)
+            {
+                return false;
+            }
+
+            object? u = t.InvokeMember(
+                "ToleranceUpperLimit",
+                BindingFlags.GetProperty | BindingFlags.Instance | BindingFlags.Public,
+                null, com, null);
+            object? l = t.InvokeMember(
+                "ToleranceLowerLimit",
+                BindingFlags.GetProperty | BindingFlags.Instance | BindingFlags.Public,
+                null, com, null);
+            display = Convert.ToInt32(d, CultureInfo.InvariantCulture);
+            upper = u != null ? Convert.ToDouble(u, CultureInfo.InvariantCulture) : 0.0;
+            lower = l != null ? Convert.ToDouble(l, CultureInfo.InvariantCulture) : 0.0;
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
     /// <summary>
-    /// 生成公差显示文本：优先用样式公差（对称 → ±x，否则 +上/-下），
-    /// 无样式公差时尝试从覆盖文字里解析（如 "100±0.05"、"100+0.1^-0.2"、"100+0.1/-0.2"）。
+    /// 生成公差显示文本：优先用有效公差值（对称 → ±x，否则 +上/-下）。
+    /// 上/下偏差对按"较大者在上、较小者在下"规范化，兼容 COM 与 DIMTP/DIMTM 的
+    /// 正负约定差异（实测 COM 可能返回 upper=-0.03、lower=+0.05，等价于 +0.05/-0.03）。
+    /// 无有效公差时尝试从覆盖文字里解析（如 "100±0.05"、"100+0.1^-0.2"、"100+0.1/-0.2"）。
     /// </summary>
     private static string FormatToleranceText(
         bool hasTolerance,
@@ -1124,13 +1350,20 @@ public sealed class PluginCore : ICadPluginCore
     {
         if (hasTolerance)
         {
-            if (Math.Abs(upperLimit + lowerLimit) <= 1e-12 && Math.Abs(upperLimit) > 1e-15)
+            double up = upperLimit;
+            double down = lowerLimit;
+            if (down > up)
             {
-                return "±" + FormatToleranceValue(Math.Abs(upperLimit));
+                (up, down) = (down, up);
             }
 
-            return FormatToleranceValue(upperLimit, true)
-                + "/-" + FormatToleranceValue(Math.Abs(lowerLimit));
+            if (Math.Abs(up + down) <= 1e-12 && Math.Abs(up) > 1e-15)
+            {
+                return "±" + FormatToleranceValue(Math.Abs(up));
+            }
+
+            return FormatToleranceValue(up, true)
+                + "/" + FormatToleranceValue(down, true);
         }
 
         return TryExtractToleranceFromText(dimensionText, out string extracted)
@@ -1149,7 +1382,8 @@ public sealed class PluginCore : ICadPluginCore
         return value < 0 ? "-" + body : "+" + body;
     }
 
-    /// <summary>从尺寸文字覆盖里解析公差写法：±x、+上/-下、+上^-下、+/-x。</summary>
+    /// <summary>从尺寸文字覆盖里解析公差写法：±x、+上/-下、+上^-下、+/-x、
+    /// AutoCAD 控制码 %%p（±）、MTEXT 堆叠 {\S+0.1^-0.05;} / {\S+0.1/-0.05;}（可被 {\H…;} 包裹）。</summary>
     private static bool TryExtractToleranceFromText(string text, out string toleranceText)
     {
         toleranceText = string.Empty;
@@ -1158,7 +1392,25 @@ public sealed class PluginCore : ICadPluginCore
             return false;
         }
 
-        Match match = Regex.Match(text, @"[±＋]([0-9]+(?:\.[0-9]+)?)");
+        string normalized = text.Replace("%%p", "±").Replace("%%P", "±");
+
+        // MTEXT 堆叠：{\S+0.1^-0.05;}（AutoCAD 多行文字堆叠的公差写法）
+        Match stacked = Regex.Match(normalized, @"\{\\S([^;{}]*)\}");
+        if (stacked.Success)
+        {
+            string body = stacked.Groups[1].Value.Trim();
+            Match parts = Regex.Match(
+                body,
+                @"^\s*([+\-＋－]?[0-9]+(?:\.[0-9]+)?)\s*(?:\^|/)\s*([+\-＋－]?[0-9]+(?:\.[0-9]+)?)\s*$");
+            if (parts.Success)
+            {
+                toleranceText = NormalizeSign(parts.Groups[1].Value)
+                    + "/" + NormalizeSign(parts.Groups[2].Value);
+                return true;
+            }
+        }
+
+        Match match = Regex.Match(normalized, @"[±＋]([0-9]+(?:\.[0-9]+)?)");
         if (match.Success)
         {
             toleranceText = "±" + match.Groups[1].Value;
@@ -1166,7 +1418,7 @@ public sealed class PluginCore : ICadPluginCore
         }
 
         match = Regex.Match(
-            text,
+            normalized,
             @"([+\-＋－][0-9]+(?:\.[0-9]+)?)(?:\^|/)([+\-＋－][0-9]+(?:\.[0-9]+)?)");
         if (match.Success)
         {
@@ -1175,7 +1427,7 @@ public sealed class PluginCore : ICadPluginCore
             return true;
         }
 
-        match = Regex.Match(text, @"[+\-＋－]/[+\-＋－]?[0-9]+(?:\.[0-9]+)?");
+        match = Regex.Match(normalized, @"[+\-＋－]/[+\-＋－]?[0-9]+(?:\.[0-9]+)?");
         if (match.Success)
         {
             toleranceText = match.Value;
@@ -1238,11 +1490,16 @@ public sealed class PluginCore : ICadPluginCore
             }
         }
 
-        // WL 颜色细化：初始色 = 类型（line/arc），每轮按自身+邻接色多重集重新着色
+        // WL 颜色细化：初始色 = 类型（line/arc/circle），每轮按自身+邻接色多重集重新着色
         var colors = new string[n];
         for (int i = 0; i < n; i++)
         {
-            colors[i] = geometries[i].Type == "arc" ? "A" : "L";
+            colors[i] = geometries[i].Type switch
+            {
+                "arc" => "A",
+                "circle" => "C",
+                _ => "L",
+            };
         }
 
         for (int iter = 0; iter < 3; iter++)
@@ -1317,6 +1574,13 @@ public sealed class PluginCore : ICadPluginCore
         double maxCoord = 1.0;
         foreach (GeometryRecord g in geometries)
         {
+            if (g.Type == "circle")
+            {
+                // 整圆：计入中心 ± 半径（Start/End 均为中心）
+                maxCoord = Math.Max(maxCoord, Math.Max(Math.Abs(g.Start.X), Math.Abs(g.Start.Y)) + g.Radius);
+                continue;
+            }
+
             maxCoord = Math.Max(maxCoord, Math.Max(Math.Abs(g.Start.X), Math.Abs(g.Start.Y)));
             maxCoord = Math.Max(maxCoord, Math.Max(Math.Abs(g.End.X), Math.Abs(g.End.Y)));
         }
@@ -1347,7 +1611,8 @@ public sealed class PluginCore : ICadPluginCore
 
     /// <summary>
     /// 计算一个标注对应的线条（0..n 个）：
-    ///  ① 单线条/圆弧：长度、半径、直径、弧长
+    ///  ⑧ 定义点优先：尺寸界线原点（捕捉点）两端都落在图元上时直接采用
+    ///  ① 单线条/圆弧/圆：长度、半径、直径、弧长
     ///  ② 链：端点路径的总长 / 首尾外形跨度 ≈ 测量值（允许跨过 ≤ bridgeTol 的间隙）
     ///  ③ 平行双线：两平行线段间距 ≈ 测量值（宽度/厚度标注）
     ///  ④ 平行边组：两侧各由多条共线线段组成的边，组间距 ≈ 测量值
@@ -1361,12 +1626,81 @@ public sealed class PluginCore : ICadPluginCore
         double tol,
         double chainTol,
         double bridgeTol,
-        double maxCoord)
+        double maxCoord,
+        IReadOnlyList<Point3d> defPoints,
+        double? dimRotation)
     {
         int n = geometries.Count;
         if (n == 0)
         {
             return new List<string>();
+        }
+
+        // ⑧ 定义点优先匹配：尺寸界线原点（AutoCAD 捕捉点）定位图元——
+        //   阶段 1：求每个定义点的候选图元集合（原始距离，同距只偏好圆）；
+        //          若某个图元出现在所有点的候选集中（长度/直径标注两端都在同一图元）→ 直接采用；
+        //   阶段 2：逐点带方向偏好（拐角共享点选择与测量方向垂直的线），取去重集合
+        //          （不同图元各含一端，如"直线↔圆象限点距离标注"）。
+        if (defPoints.Count >= 2)
+        {
+            double ptTol = Math.Max(0.05, tol * 2.0);
+            var candidateSets = new List<HashSet<int>>();
+            bool anyEmpty = false;
+            foreach (Point3d p in defPoints)
+            {
+                var set = new HashSet<int>();
+                for (int i = 0; i < n; i++)
+                {
+                    if (GeometryPointDistance(p, geometries[i]) <= ptTol)
+                    {
+                        set.Add(i);
+                    }
+                }
+
+                if (set.Count == 0)
+                {
+                    anyEmpty = true;
+                }
+
+                candidateSets.Add(set);
+            }
+
+            if (!anyEmpty)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    bool all = true;
+                    foreach (HashSet<int> set in candidateSets)
+                    {
+                        if (!set.Contains(i))
+                        {
+                            all = false;
+                            break;
+                        }
+                    }
+
+                    if (all)
+                    {
+                        return new List<string> { geometries[i].Json["id"]?.ToString() ?? "" };
+                    }
+                }
+            }
+
+            var matched = new List<string>();
+            var seen = new HashSet<int>();
+            foreach (Point3d p in defPoints)
+            {
+                int idx = FindGeometryAtPoint(p, geometries, ptTol, dimRotation);
+                if (idx >= 0 && seen.Add(idx))
+                {
+                    matched.Add(geometries[idx].Json["id"]?.ToString() ?? "");
+                }
+            }
+
+            if (matched.Count >= 2)
+            {
+                return matched;
+            }
         }
 
         int bestCount = int.MaxValue;
@@ -1384,7 +1718,7 @@ public sealed class PluginCore : ICadPluginCore
             }
         }
 
-        // ① 单线条 / 圆弧
+        // ① 单线条 / 圆弧 / 圆（圆按半径、直径、周长匹配）
         for (int i = 0; i < n; i++)
         {
             GeometryRecord g = geometries[i];
@@ -1394,7 +1728,7 @@ public sealed class PluginCore : ICadPluginCore
                 Consider(1, delta, new List<int> { i });
             }
 
-            if (g.Type == "arc" && g.Radius > 0)
+            if ((g.Type == "arc" || g.Type == "circle") && g.Radius > 0)
             {
                 double dRad = Math.Abs(measurement - g.Radius);
                 if (dRad <= tol)
@@ -1437,6 +1771,45 @@ public sealed class PluginCore : ICadPluginCore
                         {
                             Consider(2, delta, new List<int> { i, j });
                         }
+                    }
+                }
+            }
+        }
+
+        // ⑦ 直线↔圆弧/圆最近距离（"直线到圆象限点/最近点距离标注"的兜底；
+        // 尺寸定义点配对失败时也能命中）
+        if (n <= 200)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (geometries[i].Type != "line")
+                {
+                    continue;
+                }
+
+                for (int j = 0; j < n; j++)
+                {
+                    if (i == j)
+                    {
+                        continue;
+                    }
+
+                    GeometryRecord c = geometries[j];
+                    if (c.Type != "arc" && c.Type != "circle")
+                    {
+                        continue;
+                    }
+
+                    double? dist = LineToArcDistance(geometries[i], c);
+                    if (!dist.HasValue)
+                    {
+                        continue;
+                    }
+
+                    double delta = Math.Abs(dist.Value - measurement);
+                    if (delta <= tol)
+                    {
+                        Consider(2, delta, new List<int> { i, j });
                     }
                 }
             }
@@ -1618,6 +1991,207 @@ public sealed class PluginCore : ICadPluginCore
         }
 
         return handles;
+    }
+
+    /// <summary>
+    /// 点 p 到图元 g 的距离（用于定义点配对候选判断）：
+    /// 直线 → 点到线段距离；圆弧 → 点在弧身上则圆心距差、否则取距端点距离；
+    /// 整圆 → |圆心距 - 半径|；其他类型 → 无穷大。
+    /// </summary>
+    private static double GeometryPointDistance(Point3d p, GeometryRecord g)
+    {
+        if (g.Type == "circle")
+        {
+            return Math.Abs(Distance3(p, g.Center) - g.Radius);
+        }
+
+        if (g.Type == "arc")
+        {
+            double dr = Math.Abs(Distance3(p, g.Center) - g.Radius);
+            if (IsAngleOnArc(p, g))
+            {
+                return dr; // 象限点/弧身捕捉
+            }
+
+            return Math.Min(Distance3(p, g.Start), Distance3(p, g.End)); // 端点捕捉
+        }
+
+        if (g.Type == "line")
+        {
+            return DistancePointToSegment(p, g.Start, g.End);
+        }
+
+        return double.MaxValue;
+    }
+
+    /// <summary>
+    /// 找到包含给定点的图元（用于尺寸定义点配对，同距时偏好圆，
+    /// 其次优先"与测量方向垂直"的线段——拐角共享点选择测量相关的边，
+    /// 如水平距离标注取竖墙、垂直距离标注取横线）。
+    /// 返回索引，无匹配返回 -1。
+    /// </summary>
+    private static int FindGeometryAtPoint(
+        Point3d p,
+        List<GeometryRecord> geometries,
+        double ptTol,
+        double? dimRotation)
+    {
+        int best = -1;
+        double bestD = ptTol;
+        for (int i = 0; i < geometries.Count; i++)
+        {
+            GeometryRecord g = geometries[i];
+            double d = GeometryPointDistance(p, g);
+            if (d > bestD)
+            {
+                continue;
+            }
+
+            if (d < bestD - 1e-12)
+            {
+                bestD = d;
+                best = i;
+            }
+            else if (Math.Abs(d - bestD) <= 1e-12)
+            {
+                if (g.Type == "circle" && (best < 0 || geometries[best].Type != "circle"))
+                {
+                    // 同距优先圆
+                    best = i;
+                }
+                else if (g.Type == "line" && best >= 0 && geometries[best].Type == "line"
+                    && dimRotation.HasValue)
+                {
+                    // 同距线段：优先与测量方向垂直者（|dot| 更小）
+                    double ux = Math.Cos(dimRotation.Value);
+                    double uy = Math.Sin(dimRotation.Value);
+                    double curDot = Math.Abs(DirectionDot(geometries[best], ux, uy));
+                    double newDot = Math.Abs(DirectionDot(g, ux, uy));
+                    if (newDot < curDot)
+                    {
+                        best = i;
+                    }
+                }
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>线段单位方向与给定方向的点积。</summary>
+    private static double DirectionDot(GeometryRecord line, double ux, double uy)
+    {
+        double dx = line.End.X - line.Start.X;
+        double dy = line.End.Y - line.Start.Y;
+        double len = Math.Sqrt(dx * dx + dy * dy);
+        if (len <= 1e-12)
+        {
+            return 1.0;
+        }
+
+        return (dx / len) * ux + (dy / len) * uy;
+    }
+
+    /// <summary>点是否落在圆弧的圆心角范围内（近似整圆时恒真）。</summary>
+    private static bool IsAngleOnArc(Point3d p, GeometryRecord g)
+    {
+        double sweep = g.EndAngle - g.StartAngle;
+        while (sweep < 0.0)
+        {
+            sweep += Math.PI * 2.0;
+        }
+
+        if (sweep >= Math.PI * 2.0 - 1e-9)
+        {
+            return true;
+        }
+
+        double ang = Math.Atan2(p.Y - g.Center.Y, p.X - g.Center.X);
+        double rel = ang - g.StartAngle;
+        while (rel < 0.0)
+        {
+            rel += Math.PI * 2.0;
+        }
+
+        return rel <= sweep + 1e-6;
+    }
+
+    private static double DistancePointToSegment(Point3d p, Point3d a, Point3d b)
+    {
+        double abx = b.X - a.X;
+        double aby = b.Y - a.Y;
+        double abz = b.Z - a.Z;
+        double len2 = abx * abx + aby * aby + abz * abz;
+        if (len2 <= 1e-18)
+        {
+            return Distance3(p, a);
+        }
+
+        double t = ((p.X - a.X) * abx + (p.Y - a.Y) * aby + (p.Z - a.Z) * abz) / len2;
+        t = Math.Max(0.0, Math.Min(1.0, t));
+        double qx = a.X + t * abx;
+        double qy = a.Y + t * aby;
+        double qz = a.Z + t * abz;
+        double dx = p.X - qx;
+        double dy = p.Y - qy;
+        double dz = p.Z - qz;
+        return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    /// <summary>
+    /// 直线到圆弧/整圆的最近距离（"直线↔圆象限点距离标注"的几何量）：
+    /// 垂足在圆弧角范围内 → max(0, 圆心到线段距离 - 半径)；否则最近点在弧端点。
+    /// </summary>
+    private static double? LineToArcDistance(GeometryRecord line, GeometryRecord arc)
+    {
+        double dCenter = DistancePointToSegment(arc.Center, line.Start, line.End);
+        double dCircle = Math.Max(0.0, dCenter - arc.Radius);
+        if (arc.Type == "circle")
+        {
+            return dCircle;
+        }
+
+        // 过圆心向直线作垂线，垂足在圆上对应的角
+        double abx = line.End.X - line.Start.X;
+        double aby = line.End.Y - line.Start.Y;
+        double len2 = abx * abx + aby * aby;
+        if (len2 <= 1e-18)
+        {
+            return dCircle;
+        }
+
+        double t = ((arc.Center.X - line.Start.X) * abx + (arc.Center.Y - line.Start.Y) * aby) / len2;
+        if (t < 0.0 || t > 1.0)
+        {
+            // 垂足不在线段上：最近点取弧端点
+            return Math.Min(
+                DistancePointToSegment(arc.Start, line.Start, line.End),
+                DistancePointToSegment(arc.End, line.Start, line.End));
+        }
+
+        double footX = line.Start.X + t * abx;
+        double footY = line.Start.Y + t * aby;
+        double ang = Math.Atan2(footY - arc.Center.Y, footX - arc.Center.X);
+        double sweep = arc.EndAngle - arc.StartAngle;
+        while (sweep < 0.0)
+        {
+            sweep += Math.PI * 2.0;
+        }
+
+        double rel = ang - arc.StartAngle;
+        while (rel < 0.0)
+        {
+            rel += Math.PI * 2.0;
+        }
+
+        if (sweep >= Math.PI * 2.0 - 1e-9 || rel <= sweep + 1e-6)
+        {
+            return dCircle;
+        }
+
+        return Math.Min(
+            DistancePointToSegment(arc.Start, line.Start, line.End),
+            DistancePointToSegment(arc.End, line.Start, line.End));
     }
 
     private static Point3d ClosestEndpoint(GeometryRecord g, Point3d p)

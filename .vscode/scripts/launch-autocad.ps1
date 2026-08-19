@@ -6,6 +6,8 @@ $ErrorActionPreference = 'Stop'
 
 $candidates = @(
     $AutoCADExe,
+    "D:\cad\AutoCAD 2023\acad.exe",
+    "${env:ProgramFiles}\Autodesk\AutoCAD 2023\acad.exe",
     "${env:ProgramFiles}\Autodesk\AutoCAD 2022\acad.exe",
     "D:\autocad\autocad\AutoCAD 2022\acad.exe"
 ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique

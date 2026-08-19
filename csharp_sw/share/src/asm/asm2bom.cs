@@ -11004,6 +11004,45 @@ namespace tools
         private const double PartBomInterferenceVolumeThresholdMm3 = 200.0;
 
         /// <summary>
+        /// 格式化单个干涉结果：体积 + 参与干涉的组件（零件/装配体）名称，便于定位是哪些零件发生干涉。
+        /// IInterference.Components 返回参与干涉的 Component2 数组，用 Name2 取实例名。
+        /// </summary>
+        private static string FormatInterferenceWithComponentNames(IInterference interference, double volumeMm3)
+        {
+            var componentNames = new List<string>();
+            try
+            {
+                object[]? components = interference.Components as object[];
+                if (components != null)
+                {
+                    foreach (object compObj in components)
+                    {
+                        if (compObj is Component2 component)
+                        {
+                            string? name = component.Name2;
+                            if (!string.IsNullOrWhiteSpace(name))
+                            {
+                                // Name2 形如「零件名-1@装配名」；保留实例名以便在特征树中定位。
+                                componentNames.Add(name);
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[零件 BOM] 读取干涉组件名称失败：{ex.Message}");
+            }
+
+            if (componentNames.Count > 0)
+            {
+                return $"{volumeMm3:0.###} mm³（{componentNames.Count} 个组件：{string.Join("、", componentNames)}）";
+            }
+
+            return $"{volumeMm3:0.###} mm³（{interference.GetComponentCount()} 个组件）";
+        }
+
+        /// <summary>
         /// 在导出零件 BOM 前执行一次 SolidWorks 干涉检查，并提示干涉体积超过阈值的结果。
         /// SolidWorks API 的 IInterference.Volume 单位为 m³，这里转换为 mm³ 后再比较。
         /// </summary>
@@ -11051,7 +11090,7 @@ namespace tools
                     double volumeMm3 = interference.Volume * 1_000_000_000.0;
                     if (volumeMm3 > PartBomInterferenceVolumeThresholdMm3)
                     {
-                        oversizedInterferences.Add($"{volumeMm3:0.###} mm³（{interference.GetComponentCount()} 个组件）");
+                        oversizedInterferences.Add(FormatInterferenceWithComponentNames(interference, volumeMm3));
                     }
                 }
 

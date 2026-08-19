@@ -36,7 +36,10 @@ VS Code 任务:
   cad-plugin: bridge reload_plugin （手动触发 reload）
   cad-plugin: launch AutoCAD
 命令:
-  HELLO / mergedwg / COPYFILE / ADD_CNC_TEXT / READ_SELECTED_GEOMETRY / WL_* / OBB_ANNOTATE
+  HELLO(1001) / mergedwg(1002) / COPYFILE(1003) / ADD_CNC_TEXT / READ_SELECTED_GEOMETRY(1006) /
+  WL_* / OBB_ANNOTATE(1009)
+  编号前缀命令（按编号好找）: 1001_HELLO / 1002_mergedwg / 1003_COPYFILE /
+  1006_READ_SELECTED_GEOMETRY / 1007_CAD_HOTRELOAD / 1008_CAD_CORE_INFO / 1009_OBB_ANNOTATE
   CAD_HOTRELOAD     手动热重载
   CAD_CORE_INFO     查看核心版本/槽路径
   CAD_BRIDGE_STATUS 查看命令桥状态

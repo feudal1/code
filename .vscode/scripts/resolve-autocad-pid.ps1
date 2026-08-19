@@ -19,6 +19,9 @@ if (-not (Test-Path -LiteralPath $SettingsPath)) {
 }
 
 $content = Get-Content -LiteralPath $SettingsPath -Raw -Encoding UTF8
+if ([string]::IsNullOrEmpty($content)) {
+    $content = '{}'
+}
 if ($content -match '"autocad\.debugProcessId"\s*:') {
     $content = [regex]::Replace(
         $content,
