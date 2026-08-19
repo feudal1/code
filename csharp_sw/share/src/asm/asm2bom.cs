@@ -1980,15 +1980,15 @@ namespace tools
         public const string AssemblyUnitAssemblyTypeValue = "装配体";
 
         /// <summary>
-        /// 整机名称魔术串：<c>(总共下N台per)</c>（半角/全角括号均可）。
+        /// 整机名称魔术串：<c>(总共下N台per)</c>（半角/全角括号均可、括号可有可无；兼容省略「下」的旧写法）。
         /// 去掉后用于整机/同名匹配；N 为数量倍数。
         /// </summary>
         private static readonly Regex WholeMachineNameMagicQuantityRegex = new Regex(
-            @"[\(（]\s*总共下\s*(\d+)\s*台\s*per\s*[\)）]",
+            @"(?:[\(（]\s*)?总共\s*下?\s*(\d+)\s*台\s*per\s*(?:[\)）])?",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
         /// <summary>
-        /// 解析整机名中的 <c>(总共下N台per)</c>：成功时 <paramref name="multiplier"/> = N（≥1），
+        /// 解析整机名中的 <c>(总共下N台per)</c> / <c>(总共N台per)</c>：成功时 <paramref name="multiplier"/> = N（≥1），
         /// <paramref name="nameWithoutMagic"/> 为去掉该串后的名称。
         /// </summary>
         public static bool TryParseWholeMachineNameMagicQuantity(
@@ -2021,11 +2021,32 @@ namespace tools
             return true;
         }
 
-        /// <summary>去掉整机名中的 <c>(总共下N台per)</c>，无则原样返回。</summary>
+        /// <summary>去掉整机名中的 <c>(总共下N台per)</c>（兼容省略「下」），无则原样返回。</summary>
         public static string StripWholeMachineNameMagicQuantity(string? name)
         {
             TryParseWholeMachineNameMagicQuantity(name, out _, out string clean);
             return clean;
+        }
+
+        /// <summary>
+        /// 名称/文件名是否含数量魔术串（倍数 &gt; 1 才算）。
+        /// 数量放大不要求标注「装配体类型=整机」：文件名带 <c>(总共下N台per)</c> 即可生效。
+        /// </summary>
+        private static bool HasWholeMachineNameMagic(string? nameOrPath)
+        {
+            if (string.IsNullOrWhiteSpace(nameOrPath))
+            {
+                return false;
+            }
+
+            string name = nameOrPath.Trim();
+            if (name.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)
+                || name.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+            {
+                name = Path.GetFileNameWithoutExtension(name) ?? name;
+            }
+
+            return TryParseWholeMachineNameMagicQuantity(name, out int magic, out _) && magic > 1;
         }
 
         /// <summary>文件路径 stem（无扩展名）去掉魔术串后的匹配名。</summary>
@@ -2041,7 +2062,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 整机组显示名：去掉 <c>(总共下N台per)</c> 后用于分段/同名匹配；
+        /// 整机组显示名：去掉 <c>(总共下N台per)</c>（兼容省略「下」）后用于分段/同名匹配；
         /// <paramref name="nameMagicMultiplier"/> 取 BOM 名与文件名中的较大倍数（无则为 1）。
         /// </summary>
         private static string ResolveWholeMachineGroupName(
@@ -3755,6 +3776,61 @@ namespace tools
                 return true;
             }
 
+            // 镜像行：去「镜向/镜像」前缀或「^上下文」后按基名匹配（镜像实例名 ≠ 原始件名时也能解析到原始组件）
+            string mirrorStripped = StripMirrorDecorationFromName(bomPartName);
+            if (!string.IsNullOrEmpty(mirrorStripped)
+                && !string.Equals(mirrorStripped, bomPartName, StringComparison.OrdinalIgnoreCase)
+                && componentMap.TryGetValue(mirrorStripped, out component))
+            {
+                Console.WriteLine($"BOM 组件匹配: '{bomPartName}' → '{mirrorStripped}'（镜像行基名）");
+                return true;
+            }
+
+            // 双向去装饰匹配：组件键（Name2 常为「基名^镜向上下文」）也去掉装饰后与行基名比对。
+            // 相当于「查镜像的参考零件」：行名是「镜向<基名>」、键是「<基名>^镜向1」时，二者去装饰后唯一对应。
+            string strippedInput = StripMirrorDecorationFromName(bomPartName);
+            if (!string.IsNullOrEmpty(strippedInput)
+                && !string.Equals(strippedInput, bomPartName, StringComparison.OrdinalIgnoreCase))
+            {
+                Component2? decoratedUnique = null;
+                string decoratedMatchedKey = string.Empty;
+                int decoratedCount = 0;
+                foreach (KeyValuePair<string, Component2> kv in componentMap)
+                {
+                    if (kv.Value == null)
+                    {
+                        continue;
+                    }
+
+                    // 只匹配带镜像装饰的键（该行本身是镜像行，避免误配到同名原始件）
+                    if (!IsMirrorBomRowName(kv.Key))
+                    {
+                        continue;
+                    }
+
+                    string keyStripped = StripMirrorDecorationFromName(kv.Key);
+                    if (!string.Equals(keyStripped, strippedInput, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    decoratedUnique = kv.Value;
+                    decoratedMatchedKey = kv.Key;
+                    decoratedCount++;
+                    if (decoratedCount > 1)
+                    {
+                        break;
+                    }
+                }
+
+                if (decoratedCount == 1 && decoratedUnique != null)
+                {
+                    component = decoratedUnique;
+                    Console.WriteLine($"BOM 组件匹配: '{bomPartName}' → '{decoratedMatchedKey}'（镜像键去装饰唯一匹配）");
+                    return true;
+                }
+            }
+
             if (!TryExtractBomCatalogSuffix(bomPartName, out string catalogSuffix))
             {
                 return false;
@@ -4776,6 +4852,8 @@ namespace tools
                 int currentRowCount = count;
                 var categoryCache = new Dictionary<string, BomPartCategoryResolution>(StringComparer.OrdinalIgnoreCase);
                 var deletedRowIndices = new List<int>();
+                // 镜像组件解析失败弹窗去重（同一名称只提示一次）
+                var warnedMirrorNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 // 正向遍历BOM表行
                 int processedPartCount = 0;
                 int asmfactor = 1;
@@ -4855,6 +4933,10 @@ namespace tools
                                 if (!TryFindComponentForBomPartName(partname, componentMap, out Component2? foundComponent))
                                 {
                                     Console.WriteLine($"警告：未找到组件 '{partname}'，跳过该行。");
+                                    if (IsMirrorBomRowName(partname))
+                                    {
+                                        WarnMirrorComponentNotFound(swApp, partname, warnedMirrorNames);
+                                    }
                                     deletedRowIndices.Add(i);
                                     continue;
                                 }
@@ -5458,7 +5540,8 @@ namespace tools
                             swApp,
                             swModel,
                             fullPath,
-                            bomPartsForExport.Values);
+                            bomPartsForExport.Values,
+                            warnedMirrorNames);
                         SyncTubePartCountsFromWholeMachineRows(
                             scaledTubeWholeMachineRows,
                             partCountDict,
@@ -5644,7 +5727,8 @@ namespace tools
                                 swApp,
                                 swModel,
                                 fullPath,
-                                bomPartsForExport.Values);
+                                bomPartsForExport.Values,
+                                warnedMirrorNames);
 
                         if (tubeRows.Count > 0)
                         {
@@ -7385,8 +7469,8 @@ namespace tools
         }
 
         /// <summary>
-        /// 已标「整机」的 .sldasm 套数放大：同 stem 名的未压缩 .sldprt 视为等价整机套数；
-        /// 名称含 <c>(总共下N台per)</c> 时再乘 N。
+        /// 已标「整机」或文件名带数量魔术串的 .sldasm 套数放大：同 stem 名的未压缩 .sldprt 视为等价套数；
+        /// 名称含 <c>(总共下N台per)</c>（兼容省略「下」）时再乘 N（不要求标注整机）。
         /// Key = 去魔术串后的整机显示名（与 BOM 整机组名一致）。
         /// </summary>
         private sealed class WholeMachineProxySetScale
@@ -7430,8 +7514,8 @@ namespace tools
         }
 
         /// <summary>
-        /// 扫描全树：已标整机的 .sldasm 实例数 + 同名 .sldprt 实例数（同名零件视为额外套数）；
-        /// 名称含 <c>(总共下N台per)</c> 时装配体套数按 N 加权。匹配前去掉魔术串。
+        /// 扫描全树：已标整机或文件名带数量魔术串的 .sldasm 实例数 + 同名 .sldprt 实例数（同名零件视为额外套数）；
+        /// 名称含 <c>(总共下N台per)</c>（兼容省略「下」）时装配体套数按 N 加权（不要求标注整机）。匹配前去掉魔术串。
         /// </summary>
         private static Dictionary<string, WholeMachineProxySetScale> BuildWholeMachineProxySetScaleByStem(
             AssemblyDoc parentAssembly,
@@ -7484,6 +7568,12 @@ namespace tools
                 }
 
                 TryParseWholeMachineNameMagicQuantity(rawStem, out int magic, out string cleanStem);
+                if (magic > 1)
+                {
+                    Console.WriteLine(
+                        $"[整机套数] 文件名识别到数量魔术串：「{rawStem}」→ 倍数 {magic}（清名「{cleanStem}」）");
+                }
+
                 if (string.IsNullOrEmpty(cleanStem))
                 {
                     cleanStem = rawStem;
@@ -7515,8 +7605,10 @@ namespace tools
             {
                 string cleanStem = kv.Key;
                 string asmPath = kv.Value;
+                // 数量放大不要求标注整机：文件名带数量魔术串即可参与；已标整机的继续按原逻辑参与（含同名零件套数）。
                 if (!IsWholeMachineAssemblyByPath(swApp, asmPath)
-                    && !IsWholeMachineAssemblyComponentPathFallback(parentAssembly, asmPath))
+                    && !IsWholeMachineAssemblyComponentPathFallback(parentAssembly, asmPath)
+                    && !HasWholeMachineNameMagic(asmPath))
                 {
                     continue;
                 }
@@ -7533,10 +7625,11 @@ namespace tools
                 int maxMagic = 1;
                 foreach (KeyValuePair<string, (int Count, int Magic)> pathKv in byPath)
                 {
-                    // 仅累计已标整机的路径（同 cleanStem 下可能混有未标整机 asm）
+                    // 仅累计已标整机 / 文件名带数量魔术串的路径（同 cleanStem 下可能混有普通 asm）
                     string path = pathKv.Key;
                     if (!IsWholeMachineAssemblyByPath(swApp, path)
-                        && !IsWholeMachineAssemblyComponentPathFallback(parentAssembly, path))
+                        && !IsWholeMachineAssemblyComponentPathFallback(parentAssembly, path)
+                        && !HasWholeMachineNameMagic(path))
                     {
                         continue;
                     }
@@ -7894,13 +7987,25 @@ namespace tools
                         for (int i = 1; i < rowCount; i++)
                         {
                             string partName = swTableAnnotation.get_Text(i, cols.PartName)?.Trim() ?? "";
-                            if (string.IsNullOrEmpty(partName)
-                                || !totalsByName.TryGetValue(partName, out int qty))
+                            if (string.IsNullOrEmpty(partName))
                             {
                                 continue;
                             }
 
-                            swTableAnnotation.set_Text(i, cols.Qty, qty.ToString());
+                            if (totalsByName.TryGetValue(partName, out int qty))
+                            {
+                                swTableAnnotation.set_Text(i, cols.Qty, qty.ToString());
+                                continue;
+                            }
+
+                            // 镜像行名差异（镜向/镜像前缀、^上下文）时按去装饰后的基名匹配
+                            string baseName = StripMirrorDecorationFromName(partName);
+                            if (!string.IsNullOrEmpty(baseName)
+                                && !string.Equals(baseName, partName, StringComparison.OrdinalIgnoreCase)
+                                && totalsByName.TryGetValue(baseName, out qty))
+                            {
+                                swTableAnnotation.set_Text(i, cols.Qty, qty.ToString());
+                            }
                         }
                     }
                 }
@@ -8120,9 +8225,24 @@ namespace tools
                         componentMap,
                         assemblyByName,
                         out Component2? component)
-                    || component == null
-                    || !TryResolveBomComponentDiskPath(component, out string partPath)
-                    || ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
+                    || component == null)
+                {
+                    continue;
+                }
+
+                // 虚拟/镜像组件无磁盘路径时按「镜向/镜像」前缀或「^上下文」反查原始组件路径
+                bool resolvedPath = TryResolveBomComponentDiskPath(component, out string partPath);
+                if (!resolvedPath)
+                {
+                    if (TryResolveMirrorOriginalComponent(bomRow.PartName, componentMap, out _, out string mirrorOriginalPath)
+                        && !string.IsNullOrWhiteSpace(mirrorOriginalPath))
+                    {
+                        partPath = mirrorOriginalPath;
+                        resolvedPath = true;
+                    }
+                }
+
+                if (!resolvedPath || ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
                 {
                     continue;
                 }
@@ -8134,7 +8254,8 @@ namespace tools
                     continue;
                 }
 
-                if (isAsm && IsWholeMachineAssemblyComponent(component))
+                // 分组标题：已标整机，或文件名带数量魔术串（无需整机标注）
+                if (isAsm && (IsWholeMachineAssemblyComponent(component) || HasWholeMachineNameMagic(partPath)))
                 {
                     string groupName = ResolveWholeMachineGroupName(bomRow.PartName, partPath, out _);
                     if (!string.IsNullOrWhiteSpace(groupName))
@@ -8652,6 +8773,135 @@ namespace tools
             return !string.IsNullOrEmpty(partPath);
         }
 
+        /// <summary>
+        /// 按「镜向/镜像」前缀或「^上下文」从 BOM 行名反查原始组件。
+        /// 虚拟镜像组件（无磁盘路径）用原始组件的路径做分类与整机数量放大，保证镜像方管也参与。
+        /// </summary>
+        private static bool TryResolveMirrorOriginalComponent(
+            string rowName,
+            Dictionary<string, Component2> componentMap,
+            out Component2 originalComponent,
+            out string originalPath)
+        {
+            originalComponent = null;
+            originalPath = string.Empty;
+            if (string.IsNullOrWhiteSpace(rowName) || componentMap == null)
+            {
+                return false;
+            }
+
+            string name = rowName.Trim();
+            string[] mirrorPrefixes = { "镜向", "镜像" };
+            foreach (string prefix in mirrorPrefixes)
+            {
+                if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                    && name.Length > prefix.Length)
+                {
+                    name = name.Substring(prefix.Length).TrimStart();
+                    break;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return false;
+            }
+
+            int caretIndex = name.IndexOf('^');
+            if (caretIndex > 0)
+            {
+                name = name.Substring(0, caretIndex);
+            }
+
+            if (string.IsNullOrWhiteSpace(name)
+                || !componentMap.TryGetValue(name, out Component2? comp)
+                || comp == null)
+            {
+                return false;
+            }
+
+            originalComponent = comp;
+            TryResolveBomComponentDiskPath(comp, out originalPath);
+            return true;
+        }
+
+        /// <summary>去掉「镜向/镜像」前缀与「^上下文」后的基名（镜像行名匹配用）。</summary>
+        private static string StripMirrorDecorationFromName(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return string.Empty;
+            }
+
+            string result = name.Trim();
+            string[] mirrorPrefixes = { "镜向", "镜像" };
+            foreach (string prefix in mirrorPrefixes)
+            {
+                if (result.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                    && result.Length > prefix.Length)
+                {
+                    result = result.Substring(prefix.Length).TrimStart();
+                    break;
+                }
+            }
+
+            int caretIndex = result.IndexOf('^');
+            if (caretIndex > 0)
+            {
+                result = result.Substring(0, caretIndex);
+            }
+
+            return result.Trim();
+        }
+
+        /// <summary>BOM 行名是否为镜像行（「镜向/镜像」前缀或「^上下文」）。</summary>
+        private static bool IsMirrorBomRowName(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return false;
+            }
+
+            string trimmed = name.Trim();
+            return trimmed.StartsWith("镜向", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("镜像", StringComparison.OrdinalIgnoreCase)
+                || trimmed.IndexOf('^') > 0;
+        }
+
+        /// <summary>
+        /// 镜像组件解析不到时弹窗提示：可能镜像引用的原始零件名称已修改或已从装配体删除。
+        /// 同一名称只弹一次，避免批量导出时刷屏。
+        /// </summary>
+        private static void WarnMirrorComponentNotFound(
+            SldWorks swApp,
+            string mirrorRowName,
+            ISet<string>? warnedNames)
+        {
+            if (swApp == null || string.IsNullOrWhiteSpace(mirrorRowName))
+            {
+                return;
+            }
+
+            if (warnedNames != null
+                && !warnedNames.Add(mirrorRowName.Trim()))
+            {
+                return;
+            }
+
+            string message =
+                $"未找到镜像组件「{mirrorRowName}」，该行已跳过。\r\n\r\n"
+                + "可能原因：镜像引用的原始零件名称已修改，或原始零件已从装配体中删除。\r\n"
+                + "请检查该镜像的引用关系（重新镜像或修正名称）后，再重新导出 BOM。";
+            try
+            {
+                swApp.SendMsgToUser(message);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"WarnMirrorComponentNotFound: {ex.Message}");
+            }
+        }
+
         private static bool ShouldSkipBomComponentBecauseMainAssembly(string partPath, string mainAssemblyFullPath)
         {
             if (string.IsNullOrWhiteSpace(mainAssemblyFullPath))
@@ -9048,7 +9298,7 @@ namespace tools
             }
 
             string? groupForThisNode = currentWholeMachineGroup;
-            if (isAsm && IsWholeMachineAssemblyComponent(component))
+            if (isAsm && (IsWholeMachineAssemblyComponent(component) || HasWholeMachineNameMagic(partPath)))
             {
                 string wholeMachineName = NormalizeComponentLeafNameForBomMatch(component.Name2);
                 if (!string.IsNullOrWhiteSpace(wholeMachineName))
@@ -9650,8 +9900,9 @@ namespace tools
 
                 if (isAsm)
                 {
-                    // 整机装配体作为分组标题；其余子装配体仅在标注为喷漆/外购/焊接/装配体独立单元时才作为主 BOM 表独立一行，否则子件继续被处理为独立行。
-                    if (IsWholeMachineAssemblyComponent(component))
+                    // 整机装配体作为分组标题（已标整机，或文件名带数量魔术串）；其余子装配体仅在标注为喷漆/外购/焊接/装配体独立单元时才作为主 BOM 表独立一行，否则子件继续被处理为独立行。
+                    if (IsWholeMachineAssemblyComponent(component)
+                        || HasWholeMachineNameMagic(partPath))
                     {
                         string wholeMachineName = ResolveWholeMachineGroupName(bomRow.PartName, partPath, out _);
                         if (!string.IsNullOrWhiteSpace(wholeMachineName))
@@ -18684,7 +18935,8 @@ namespace tools
             SldWorks swApp,
             ModelDoc2 assemblyModel,
             string mainAssemblyFullPath,
-            IEnumerable<BomPartExportInfo> bomParts)
+            IEnumerable<BomPartExportInfo> bomParts,
+            ISet<string>? warnedMirrorNames = null)
         {
             var result = new List<TubeWholeMachineRow>();
             if (swApp == null
@@ -18747,10 +18999,34 @@ namespace tools
                         componentMap,
                         assemblyByName,
                         out Component2? component)
-                    || component == null
-                    || !TryResolveBomComponentDiskPath(component, out string partPath)
-                    || ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
+                    || component == null)
                 {
+                    if (IsMirrorBomRowName(bomRow.PartName))
+                    {
+                        WarnMirrorComponentNotFound(swApp, bomRow.PartName, warnedMirrorNames);
+                    }
+                    continue;
+                }
+
+                // 虚拟/镜像组件可能无磁盘路径：按「镜向/镜像」前缀或「^上下文」反查原始组件路径，保证镜像方管也参与整机数量放大。
+                Component2? mirrorOriginal = null;
+                bool resolvedPath = TryResolveBomComponentDiskPath(component, out string partPath);
+                if (!resolvedPath)
+                {
+                    if (TryResolveMirrorOriginalComponent(bomRow.PartName, componentMap, out mirrorOriginal, out string mirrorOriginalPath)
+                        && !string.IsNullOrWhiteSpace(mirrorOriginalPath))
+                    {
+                        partPath = mirrorOriginalPath;
+                        resolvedPath = true;
+                    }
+                }
+
+                if (!resolvedPath || ShouldSkipBomComponentBecauseMainAssembly(partPath, mainAssemblyFullPath))
+                {
+                    if (IsMirrorBomRowName(bomRow.PartName))
+                    {
+                        WarnMirrorComponentNotFound(swApp, bomRow.PartName, warnedMirrorNames);
+                    }
                     continue;
                 }
 
@@ -18763,12 +19039,20 @@ namespace tools
 
                 if (isAsm)
                 {
-                    if (IsWholeMachineAssemblyComponent(component))
+                    // 分组标题：已标整机，或文件名带数量魔术串（无需整机标注）
+                    bool magicAsm = HasWholeMachineNameMagic(partPath);
+                    if (IsWholeMachineAssemblyComponent(component)
+                        || magicAsm)
                     {
                         string groupName = ResolveWholeMachineGroupName(bomRow.PartName, partPath, out _);
                         if (!string.IsNullOrWhiteSpace(groupName))
                         {
                             wholeMachineStack.Add((bomRow.IndentLevel, groupName));
+                            if (magicAsm)
+                            {
+                                Console.WriteLine(
+                                    $"[方管整机] 数量魔术串子装配体成为分组：「{groupName}」（{Path.GetFileName(partPath)}）");
+                            }
                         }
                     }
 
@@ -18786,8 +19070,18 @@ namespace tools
                 }
                 else
                 {
-                    TryResolveLightweightComponentForBomFilter(component);
-                    ModelDoc2? partDoc = component.GetModelDoc2() as ModelDoc2;
+                    Component2 categoryComp = component;
+                    TryResolveLightweightComponentForBomFilter(categoryComp);
+                    ModelDoc2? partDoc = categoryComp.GetModelDoc2() as ModelDoc2;
+                    if ((partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                        && mirrorOriginal != null)
+                    {
+                        // 镜像组件文档不可用时退回原始组件判类别
+                        categoryComp = mirrorOriginal;
+                        TryResolveLightweightComponentForBomFilter(categoryComp);
+                        partDoc = categoryComp.GetModelDoc2() as ModelDoc2;
+                    }
+
                     if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
                     {
                         continue;
@@ -18795,7 +19089,7 @@ namespace tools
 
                     categoryResolution = ComputeBomStylePartCategory(
                         partDoc,
-                        component,
+                        categoryComp,
                         allowMaterialPropertyWrite: false,
                         bomRow.PartName);
                     categoryCache[pathKey] = categoryResolution;
@@ -18826,8 +19120,14 @@ namespace tools
                 {
                     quantity = 1;
                 }
-                string partName = string.IsNullOrWhiteSpace(cachedInfo?.PartName)
-                    ? bomRow.PartName.Trim()
+                // 镜像行（镜向/镜像前缀或「^上下文」）必须保留自己的行名，否则数量写回会算到原始件名下。
+                string rowName = bomRow.PartName?.Trim() ?? string.Empty;
+                bool isMirrorRow = !string.IsNullOrEmpty(rowName)
+                    && (rowName.StartsWith("镜向", StringComparison.OrdinalIgnoreCase)
+                        || rowName.StartsWith("镜像", StringComparison.OrdinalIgnoreCase)
+                        || rowName.IndexOf('^') > 0);
+                string partName = (isMirrorRow || string.IsNullOrWhiteSpace(cachedInfo?.PartName))
+                    ? rowName
                     : cachedInfo!.PartName.Trim();
                 string group = wholeMachineStack.Count > 0
                     ? wholeMachineStack[wholeMachineStack.Count - 1].Name
@@ -18922,7 +19222,8 @@ namespace tools
                 }
                 else
                 {
-                    if (IsWholeMachineAssemblyComponent(component))
+                    if (IsWholeMachineAssemblyComponent(component)
+                        || HasWholeMachineNameMagic(partPath))
                     {
                         cachedWholeMachineName = ResolveWholeMachineGroupName(
                             NormalizeComponentLeafNameForBomMatch(component.Name2),
@@ -19206,6 +19507,8 @@ namespace tools
 
                     var dataExcelRows1Based = new List<int>();
                     int firstDataRow0 = -1;
+                    int wallParsedCount = 0;
+                    int wallDefaultCount = 0;
                     for (int r = headerRow0 + 1; r <= sheet.LastRowNum; r++)
                     {
                         IRow? row = sheet.GetRow(r);
@@ -19256,9 +19559,23 @@ namespace tools
                             continue;
                         }
 
+                        // 壁厚优先按名称解析（如 40x40x4.75 方管 → 4.75；40x60x2 → 2；20x20x1 → 1），
+                        // 取不到回退默认壁厚。规格尺寸列通常是外包络（40×40×6000），不含壁厚。
+                        double? parsedWallMm = TryParseTubeWallThicknessMm(partName, dimText);
+                        double wallMm = parsedWallMm ?? TubeQuoteDefaultWallThicknessMm;
+                        if (parsedWallMm.HasValue)
+                        {
+                            wallParsedCount++;
+                            Console.WriteLine($"[方管报价] 壁厚(名称解析): {partName} → {wallMm:0.##}mm");
+                        }
+                        else
+                        {
+                            wallDefaultCount++;
+                        }
+
                         double lengthM = Math.Round(lengthMm / 1000.0, 2, MidpointRounding.AwayFromZero);
                         double kgPerM = Math.Round(
-                            ComputeRectTubeWeightKgPerMeter(widthMm, heightMm, TubeQuoteDefaultWallThicknessMm),
+                            ComputeRectTubeWeightKgPerMeter(widthMm, heightMm, wallMm),
                             2,
                             MidpointRounding.AwayFromZero);
 
@@ -19328,7 +19645,7 @@ namespace tools
 
                     wb.Close();
                     Console.WriteLine(
-                        $"方管 BOM 报价列已追加：{dataExcelRows1Based.Count} 行，壁厚默认 {TubeQuoteDefaultWallThicknessMm:0.#}mm，单价 {TubeQuoteDefaultWeightUnitPrice} 元/kg。");
+                        $"方管 BOM 报价列已追加：{dataExcelRows1Based.Count} 行，壁厚按名称解析 {wallParsedCount} 行、默认 {TubeQuoteDefaultWallThicknessMm:0.#}mm {wallDefaultCount} 行，单价 {TubeQuoteDefaultWeightUnitPrice} 元/kg。");
                     return true;
                 }
                 catch (IOException) when (attempt < maxAttempts)
@@ -19514,6 +19831,47 @@ namespace tools
             double areaMm2 = widthMm * heightMm - (widthMm - 2 * t) * (heightMm - 2 * t);
             const double coldFormCornerFactor = 1.01;
             return areaMm2 * TubeQuoteSteelDensityGPerCm3 / 1000.0 * coldFormCornerFactor;
+        }
+
+        /// <summary>
+        /// 方管报价：从零件名称（优先）或规格文本中解析壁厚（mm）。
+        /// 壁厚规则：被 x/X/× 分隔的数字中 &lt; 10 的值，按出现顺序取最后一个。
+        /// 例：40x40x4.75 → 4.75；40x60x2 → 2；20x20x1 → 1；40x80x3.0x6000 → 3.0；
+        /// 镜向40x60x588方管4 → 无（40/60/588 均 ≥10，属截面+长度）→ null。
+        /// 取不到返回 null，由调用方回退 <see cref="TubeQuoteDefaultWallThicknessMm"/>。
+        /// </summary>
+        private static double? TryParseTubeWallThicknessMm(string? partName, string? dimensionText)
+        {
+            double? fromName = PickLastXSeparatedNumberBelow10(partName);
+            if (fromName.HasValue)
+            {
+                return fromName.Value;
+            }
+
+            return PickLastXSeparatedNumberBelow10(dimensionText);
+        }
+
+        /// <summary>在被 x/X/× 分隔的数字序列中，取最后一个小于 10 的数（作为方管壁厚）。</summary>
+        private static double? PickLastXSeparatedNumberBelow10(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return null;
+            }
+
+            double? found = null;
+            foreach (Match run in Regex.Matches(text, @"\d+(?:\.\d+)?(?:\s*[xX×]\s*\d+(?:\.\d+)?)+"))
+            {
+                foreach (Match num in Regex.Matches(run.Value, @"\d+(?:\.\d+)?"))
+                {
+                    if (double.TryParse(num.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) && v < 10.0)
+                    {
+                        found = v;
+                    }
+                }
+            }
+
+            return found;
         }
 
         private static bool TryAppendTubeWholeMachineSheet(

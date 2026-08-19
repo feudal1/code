@@ -2234,7 +2234,7 @@ namespace SolidWorksAddinStudy
           return true;
       }
 
-      [SolidWorksAddinStudy.Command(2034, "增加装配体数量", "弹窗输入数量 n，并将当前选中子装配体实例名称追加为「(总共n台per)」", "append_assembly_quantity", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2034, "增加装配体数量", "弹窗输入数量 n，将选中子装配体磁盘文件重命名为「原名(总共下n台per).sldasm」并同步引用（BOM 整机套数按 n 放大）", "append_assembly_quantity", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string AppendAssemblyQuantityFromContextMenu()
       {
           if (swApp == null)
@@ -2289,7 +2289,9 @@ namespace SolidWorksAddinStudy
           }
 
           string subAssemblyPath = selectedComponent.GetPathName()?.Trim() ?? string.Empty;
-          if (string.IsNullOrWhiteSpace(subAssemblyPath) || !File.Exists(subAssemblyPath))
+          if (string.IsNullOrWhiteSpace(subAssemblyPath)
+              || !subAssemblyPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)
+              || !File.Exists(subAssemblyPath))
           {
               const string message = "选中的子装配体尚未保存到磁盘";
               swApp.SendMsgToUser(message);
@@ -2303,92 +2305,91 @@ namespace SolidWorksAddinStudy
 
           try
           {
-              string currentName = selectedComponent.Name2?.Trim() ?? string.Empty;
-              if (string.IsNullOrWhiteSpace(currentName))
+              int n = Math.Max(1, quantity);
+              string directory = Path.GetDirectoryName(subAssemblyPath) ?? string.Empty;
+              string oldStem = Path.GetFileNameWithoutExtension(subAssemblyPath) ?? string.Empty;
+              if (string.IsNullOrWhiteSpace(oldStem))
               {
-                  currentName = Path.GetFileNameWithoutExtension(subAssemblyPath);
+                  const string message = "无法解析子装配体文件名";
+                  swApp.SendMsgToUser(message);
+                  return message;
               }
 
-              int lastSlashIndex = currentName.LastIndexOf('/');
-              if (lastSlashIndex >= 0 && lastSlashIndex < currentName.Length - 1)
+              string baseStem = StripAssemblyQuantityMagicSuffix(oldStem);
+              if (string.IsNullOrWhiteSpace(baseStem))
               {
-                  currentName = currentName.Substring(lastSlashIndex + 1);
+                  baseStem = oldStem;
               }
 
-              currentName = Regex.Replace(currentName, @"\^.*$", string.Empty).TrimEnd();
-              string baseName = Regex.Replace(
-                  currentName,
-                  @"\(总共\d+台per\)(?=-\d+$)",
-                  string.Empty).TrimEnd();
-              baseName = Regex.Replace(baseName, @"\(总共\d+台per\)$", string.Empty).TrimEnd();
-              baseName = Regex.Replace(baseName, @"-\d+$", string.Empty).TrimEnd();
-
-              string newName = $"{baseName}(总共{Math.Max(1, quantity)}台per)";
-              activeAssembly.ClearSelection2(true);
-              bool selectedForRename = false;
-              string selectId = selectedComponent.GetSelectByIDString()?.Trim() ?? string.Empty;
-              if (!string.IsNullOrWhiteSpace(selectId))
+              string newStem = $"{baseStem}(总共下{n}台per)";
+              if (string.Equals(newStem, oldStem, StringComparison.OrdinalIgnoreCase))
               {
-                  selectedForRename = activeAssembly.Extension.SelectByID2(
-                      selectId, "COMPONENT", 0, 0, 0, false, 0, null, 0);
+                  string unchanged = $"子装配体名称已是「{oldStem}」，无需修改";
+                  swApp.SendMsgToUser(unchanged);
+                  return unchanged;
               }
 
-              if (!selectedForRename)
+              string newAsmPath = Path.Combine(directory, newStem + ".sldasm");
+              if (File.Exists(newAsmPath))
               {
-                  selectedForRename = selectedComponent.Select4(false, null, false);
-              }
-              if (!selectedForRename)
-              {
-                  selectedForRename = selectedComponent.Select2(false, 0);
-              }
-
-              if (!selectedForRename)
-              {
-                  const string selectMessage = "无法重新选中子装配体，名称未修改";
-                  swApp.SendMsgToUser(selectMessage);
-                  return selectMessage;
+                  string conflict = $"目标文件名已存在：{newStem}.sldasm";
+                  swApp.SendMsgToUser(conflict);
+                  return conflict;
               }
 
-              bool previousUpdateComponentNames = swApp.GetUserPreferenceToggle(
-                  (int)swUserPreferenceToggle_e.swExtRefUpdateCompNames);
-              try
+              // RenameDocument 只改内存名，必须带 SaveReferenced 保存后磁盘文件名才会真正改掉；
+              // 重命名需在子装配体「直接所属」装配体上选中该组件后调用。
+              ModelDoc2 owningAssembly = TryGetOwningAssemblyDoc(selectedComponent, activeAssembly);
+              if (owningAssembly == null)
               {
-                  if (previousUpdateComponentNames)
+                  const string message = "无法定位子装配体直接所属装配体";
+                  swApp.SendMsgToUser(message);
+                  return message;
+              }
+
+              if (!TryRenameComponentFileInOwningAssembly(
+                      swApp,
+                      owningAssembly,
+                      selectedComponent,
+                      newStem,
+                      out string renameErrorInfo))
+              {
+                  string fail = $"重命名子装配体文件失败：{renameErrorInfo}";
+                  swApp.SendMsgToUser(fail);
+                  return fail;
+              }
+
+              if (!TrySaveAssemblyWithRenamedReferences(owningAssembly, out string saveInfo))
+              {
+                  string saveFail = $"名称已修改为「{newStem}」，但保存装配体失败（{saveInfo}）";
+                  swApp.SendMsgToUser(saveFail);
+                  return saveFail;
+              }
+
+              // 同名工程图（原名.slddrw）一并改名，保证出图状态按同名匹配仍能对上；
+              // 若工程图已在 SW 中打开，则由 RenameDocument/SaveReferenced 自动更新其引用，磁盘文件跳过改名。
+              bool drawingRenamed = false;
+              string oldDrwPath = Path.Combine(directory, oldStem + ".slddrw");
+              string newDrwPath = Path.Combine(directory, newStem + ".slddrw");
+              if (File.Exists(oldDrwPath)
+                  && !File.Exists(newDrwPath)
+                  && !IsDrawingOpenInSw(oldDrwPath))
+              {
+                  try
                   {
-                      swApp.SetUserPreferenceToggle(
-                          (int)swUserPreferenceToggle_e.swExtRefUpdateCompNames,
-                          false);
+                      File.Move(oldDrwPath, newDrwPath);
+                      drawingRenamed = true;
                   }
-
-                  selectedComponent.Name2 = newName;
-              }
-              finally
-              {
-                  if (previousUpdateComponentNames)
+                  catch (Exception ex)
                   {
-                      swApp.SetUserPreferenceToggle(
-                          (int)swUserPreferenceToggle_e.swExtRefUpdateCompNames,
-                          true);
+                      Debug.WriteLine($"增加装配体数量：工程图改名失败 {oldDrwPath} -> {newDrwPath}：{ex.Message}");
                   }
               }
 
-              string appliedName = selectedComponent.Name2?.Trim() ?? string.Empty;
-              Debug.WriteLine($"组件重命名：短名={newName}，读取全名={appliedName}");
-
-              int saveErrors = 0;
-              int saveWarnings = 0;
-              bool saveStatus = activeAssembly.Save3(
-                  (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
-                  ref saveErrors,
-                  ref saveWarnings);
-              if (!saveStatus || saveErrors != 0)
-              {
-                  string saveMessage = $"名称已修改为「{newName}」，但保存装配体失败（错误码 {saveErrors}）";
-                  swApp.SendMsgToUser(saveMessage);
-                  return saveMessage;
-              }
-
-              string result = $"已将选中子装配体名称修改为：{newName}";
+              bool diskOk = File.Exists(newAsmPath);
+              string result = diskOk
+                  ? $"已将子装配体文件重命名为：{newStem}.sldasm（BOM 数量按 {n} 台放大）" + (drawingRenamed ? "；同名工程图已一并改名" : string.Empty)
+                  : $"已重命名子装配体（内存名「{newStem}」），但磁盘文件名尚未落盘，请保存装配体后确认：{newStem}.sldasm";
               Debug.WriteLine(result);
               swApp.SendMsgToUser(result);
               return result;
@@ -2399,6 +2400,200 @@ namespace SolidWorksAddinStudy
               Debug.WriteLine(message);
               swApp.SendMsgToUser(message);
               return message;
+          }
+      }
+
+      /// <summary>去掉名称末尾的数量魔术串 <c>(总共下N台per)</c> / <c>(总共N台per)</c>（半角/全角括号均可、括号可有可无）。</summary>
+      private static readonly Regex AssemblyQuantityMagicSuffixRegex = new Regex(
+          @"(?:[\(（]\s*)?总共\s*下?\s*\d+\s*台\s*per\s*(?:[\)）])?\s*$",
+          RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+      private static string StripAssemblyQuantityMagicSuffix(string name)
+      {
+          if (string.IsNullOrWhiteSpace(name))
+          {
+              return string.Empty;
+          }
+
+          return AssemblyQuantityMagicSuffixRegex.Replace(name.Trim(), string.Empty).Trim();
+      }
+
+      /// <summary>组件直接所属装配体文档（RenameDocument / SaveReferenced 的目标；无父级则回退活动装配体）。</summary>
+      private static ModelDoc2 TryGetOwningAssemblyDoc(Component2 component, ModelDoc2 fallback)
+      {
+          if (component == null)
+          {
+              return fallback;
+          }
+
+          try
+          {
+              Component2 parent = component.GetParent();
+              if (parent != null)
+              {
+                  ModelDoc2 parentDoc = parent.GetModelDoc2() as ModelDoc2;
+                  if (parentDoc != null)
+                  {
+                      return parentDoc;
+                  }
+              }
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"TryGetOwningAssemblyDoc: {ex.Message}");
+          }
+
+          return fallback;
+      }
+
+      /// <summary>
+      /// 在组件直接所属装配体中重命名组件引用的磁盘文件（内存态）。
+      /// RenameDocument 会同步更新当前会话中所有打开文档的引用；落盘需随后调用 <see cref="TrySaveAssemblyWithRenamedReferences"/>。
+      /// </summary>
+      private static bool TryRenameComponentFileInOwningAssembly(
+          SldWorks swApp,
+          ModelDoc2 owningAssembly,
+          Component2 component,
+          string renameTarget,
+          out string errorInfo)
+      {
+          errorInfo = string.Empty;
+          if (swApp == null || owningAssembly == null || component == null || string.IsNullOrWhiteSpace(renameTarget))
+          {
+              errorInfo = "参数为空";
+              return false;
+          }
+
+          ModelDoc2 activeBefore = swApp.ActiveDoc as ModelDoc2;
+          int activateErrors = 0;
+          try
+          {
+              string title = owningAssembly.GetTitle() ?? string.Empty;
+              if (title.Length > 0)
+              {
+                  swApp.ActivateDoc3(
+                      title,
+                      true,
+                      (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                      ref activateErrors);
+              }
+
+              owningAssembly.ClearSelection2(true);
+              if (!component.Select4(false, null, false))
+              {
+                  errorInfo = "无法选中组件（可能在轻化/压缩状态）";
+                  return false;
+              }
+
+              ModelDocExtension modelExt = owningAssembly.Extension;
+              if (modelExt == null)
+              {
+                  errorInfo = "装配体 Extension 为空";
+                  return false;
+              }
+
+              int renameError = modelExt.RenameDocument(renameTarget);
+              if (renameError == (int)swRenameDocumentError_e.swRenameDocumentError_None)
+              {
+                  return true;
+              }
+
+              string currentName = component.Name2?.Trim() ?? string.Empty;
+              errorInfo = $"RenameDocument 返回错误码 {renameError}（目标「{renameTarget}」，当前「{currentName}」）";
+              return false;
+          }
+          catch (Exception ex)
+          {
+              errorInfo = ex.Message;
+              return false;
+          }
+          finally
+          {
+              RestoreActiveDocument(swApp, activeBefore);
+          }
+      }
+
+      /// <summary>RenameDocument 后必须带 <see cref="swSaveAsOptions_e.swSaveAsOptions_SaveReferenced"/> 保存装配体，磁盘文件名才会真正改掉。</summary>
+      private static bool TrySaveAssemblyWithRenamedReferences(ModelDoc2 assemblyDoc, out string errorInfo)
+      {
+          errorInfo = string.Empty;
+          if (assemblyDoc == null || assemblyDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+          {
+              errorInfo = "目标文档不是装配体";
+              return false;
+          }
+
+          try
+          {
+              int errors = 0;
+              int warnings = 0;
+              int opts = (int)swSaveAsOptions_e.swSaveAsOptions_Silent
+                  | (int)swSaveAsOptions_e.swSaveAsOptions_SaveReferenced
+                  | (int)swSaveAsOptions_e.swSaveAsOptions_AvoidRebuildOnSave;
+              bool ok = assemblyDoc.Save3(opts, ref errors, ref warnings);
+
+              // 若仍报「需要保存引用」，再显式带 SaveReferenced 重试一次（兼容部分版本先 Silent 失败的情况）
+              if (!ok
+                  || (errors & (int)swFileSaveError_e.swFileSaveRequiresSavingReferences) != 0)
+              {
+                  errors = 0;
+                  warnings = 0;
+                  opts = (int)swSaveAsOptions_e.swSaveAsOptions_Silent
+                      | (int)swSaveAsOptions_e.swSaveAsOptions_SaveReferenced;
+                  ok = assemblyDoc.Save3(opts, ref errors, ref warnings);
+              }
+
+              if (ok && (errors & (int)swFileSaveError_e.swFileSaveRequiresSavingReferences) == 0)
+              {
+                  return true;
+              }
+
+              errorInfo = $"Save3(SaveReferenced) errors={errors}, warnings={warnings}";
+              return false;
+          }
+          catch (Exception ex)
+          {
+              errorInfo = ex.Message;
+              return false;
+          }
+      }
+
+      private static void RestoreActiveDocument(SldWorks swApp, ModelDoc2 activeBefore)
+      {
+          if (activeBefore == null || swApp == null)
+          {
+              return;
+          }
+
+          try
+          {
+              int restoreErr = 0;
+              swApp.ActivateDoc3(
+                  activeBefore.GetTitle() ?? "",
+                  true,
+                  (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                  ref restoreErr);
+          }
+          catch (Exception exRestore)
+          {
+              Debug.WriteLine($"恢复活动文档失败: {exRestore.Message}");
+          }
+      }
+
+      private bool IsDrawingOpenInSw(string drwPath)
+      {
+          if (swApp == null || string.IsNullOrWhiteSpace(drwPath))
+          {
+              return false;
+          }
+
+          try
+          {
+              return swApp.GetOpenDocumentByName(drwPath) is ModelDoc2;
+          }
+          catch
+          {
+              return false;
           }
       }
 
