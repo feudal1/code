@@ -34,10 +34,26 @@ namespace SolidWorksAddinStudy
                 return;
             }
 
+            string name = displayName.Trim();
+
+            // 纯本地 UI 动作不写入 AI 对话窗口日志（避免污染对话上下文）
+            if (ShouldSuppressAiChatWindowLog(name))
+            {
+                return;
+            }
+
             lock (ToolbarQueueLock)
             {
-                ToolbarQueue.Add(displayName.Trim());
+                ToolbarQueue.Add(name);
             }
+        }
+
+        /// <summary>
+        /// 不显示到 AI 对话窗口的命令（[SolidWorks 插件] … 行）：纯本地 UI 动作，对 AI 无上下文价值。
+        /// </summary>
+        private static bool ShouldSuppressAiChatWindowLog(string commandName)
+        {
+            return string.Equals(commandName, "open_part_folder_menu", StringComparison.OrdinalIgnoreCase);
         }
 
         private readonly TcpListener _listener;

@@ -8471,7 +8471,14 @@ namespace tools
                 materialName = part.GetMaterialPropertyName2("Default", out materialDataName) ?? string.Empty;
             }
 
-            if (IsStainlessMaterial(materialName) || IsStainlessMaterial(materialDataName))
+            // 材质名优先；材质数据名（如自定义库名 Custom SUS201 Materials）仅在材质名为空时兜底，
+            // 避免自定义材质库文件名含 "SUS" 把 45 号钢等碳钢误判为不锈钢。
+            if (IsStainlessMaterial(materialName))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(materialName) && IsStainlessMaterial(materialDataName))
             {
                 return true;
             }
@@ -17731,20 +17738,20 @@ namespace tools
                 materialName = part.GetMaterialPropertyName2("Default", out materialDataName) ?? string.Empty;
             }
 
-            if (Is430Material(materialName)
-                || Is430Material(materialDataName))
+            // 材质名优先；材质数据名（自定义库名可能含 SUS）仅在材质名为空时兜底，避免误判不锈钢。
+            string materialText = string.IsNullOrWhiteSpace(materialName) ? materialDataName : materialName;
+
+            if (Is430Material(materialText))
             {
                 return "430不锈钢 ";
             }
 
-            if (Is304Material(materialName)
-                || Is304Material(materialDataName))
+            if (Is304Material(materialText))
             {
                 return "304不锈钢 ";
             }
 
-            if (IsStainlessMaterial(materialName)
-                || IsStainlessMaterial(materialDataName))
+            if (IsStainlessMaterial(materialText))
             {
                 return "SUS201 ";
             }
