@@ -393,7 +393,15 @@ using SolidWorksAddinStudy.Services;
     /// 引用模型未保存时返回 null，沿用工程图文件所在目录。
     /// </summary>
     /// <param name="noScopedAssembly">出图状态流程下未解析到装配体时为 true，供 UI 提示用户。</param>
-    private static string? ResolveDrawingDwgOutputRootDirectoryOverride(ModelDoc2 drawingModel, out bool noScopedAssembly)
+    /// <param name="askBeforeAssemblyCopy">
+    /// 为 true 时（单张 drw2dwg / 打开工程图），若「所属装配体」解析会令 DWG 落到母装配体文件夹，
+    /// 先弹窗询问是否复制到母装配体文件夹；选「保留在零件旁」则改为用零件目录。
+    /// 批量流程（asm_all_drw2dwg / part_drawing_bulk_drw2dwg 等）不传此参数，不弹窗。
+    /// </param>
+    private static string? ResolveDrawingDwgOutputRootDirectoryOverride(
+        ModelDoc2 drawingModel,
+        out bool noScopedAssembly,
+        bool askBeforeAssemblyCopy = false)
     {
         noScopedAssembly = false;
         string drawingPath = drawingModel?.GetPathName()?.Trim() ?? string.Empty;
@@ -450,6 +458,33 @@ using SolidWorksAddinStudy.Services;
         if (PartAssemblyMembershipResolver.TryResolveAssemblyDirectoryForDrawing(drawingModel, out string? membershipAssemblyDir)
             && !string.IsNullOrEmpty(membershipAssemblyDir))
         {
+            if (askBeforeAssemblyCopy)
+            {
+                bool copyToAssembly = BridgeAutomationContext.AskUserTwoButtonChoice(
+                    GetSwApp(),
+                    "该零件属于母装配体，DWG 将输出到母装配体文件夹。\n\n是否复制到母装配体文件夹？\n\n[是] 复制到母装配体文件夹（按所属装配体归集）\n[否] 保留在零件旁（不归集）",
+                    "复制到母装配体",
+                    "保留在零件旁",
+                    defaultWhenSuppressed: true);
+                if (!copyToAssembly)
+                {
+                    Console.WriteLine("[DWG输出根] 用户选择保留在零件旁，不使用母装配体目录");
+                    Debug.WriteLine("ResolveDrawingDwgOutputRoot: 用户选择保留在零件旁");
+                    if (!string.IsNullOrEmpty(refPartDir))
+                    {
+                        return refPartDir;
+                    }
+
+                    string? drawingDir = Path.GetDirectoryName(drawingPath);
+                    if (!string.IsNullOrEmpty(drawingDir))
+                    {
+                        return drawingDir;
+                    }
+
+                    return null;
+                }
+            }
+
             Debug.WriteLine($"ResolveDrawingDwgOutputRoot: 使用所属装配体目录 {membershipAssemblyDir}");
             Console.WriteLine($"[DWG输出根] 使用所属装配体目录: {membershipAssemblyDir}");
             return membershipAssemblyDir;
@@ -617,7 +652,7 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
         
-            string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out bool noScopedAssembly);
+            string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out bool noScopedAssembly, askBeforeAssemblyCopy: true);
 
             var drawingDoc = (DrawingDoc)swModel;
             object[]? sheetNames = drawingDoc.GetSheetNames() as object[];
@@ -815,7 +850,7 @@ using SolidWorksAddinStudy.Services;
             }
            
             // opendwg 内会先 drw2dwg 再选择 CAD/CAXA 打开
-            string? dwgRootForOpen = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out _);
+            string? dwgRootForOpen = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out _, askBeforeAssemblyCopy: true);
             tools.opendwg.run(swModel, swApp, dwgRootForOpen);
             UpdatePartDrawnStatusFromDrawing(swModel, dwgRootForOpen);
         }
@@ -3703,7 +3738,8 @@ using SolidWorksAddinStudy.Services;
     /// </summary>
     private static string? TryMirrorExportedDrawingDwgsToBoundAssembly(
         string? exportOutputRootOverride,
-        out IReadOnlyList<string> mirroredPaths)
+        out IReadOnlyList<string> mirroredPaths,
+        bool askBeforeCopy = false)
     {
         mirroredPaths = Array.Empty<string>();
         // 散件：导出根或源 DWG 在散件树下时，不额外复制到母装配体
@@ -3739,6 +3775,22 @@ using SolidWorksAddinStudy.Services;
         if (sources.Count == 0)
         {
             return assemblyDir;
+        }
+
+        if (askBeforeCopy)
+        {
+            bool copyToAssembly = BridgeAutomationContext.AskUserTwoButtonChoice(
+                GetSwApp(),
+                $"是否复制 DWG 到母装配体文件夹？\n\n出图状态绑定装配体：{assemblyDir}\n\n[是] 复制到母装配体文件夹（{DwgOutputPaths.ResolveOutputRoot(assemblyDir)} 下对应子目录）\n[否] 保留在零件旁（不复制到母装配体）",
+                "复制到母装配体",
+                "保留在零件旁",
+                defaultWhenSuppressed: true);
+            if (!copyToAssembly)
+            {
+                Console.WriteLine($"[copyfile] 用户选择保留在零件旁，不复制到出图状态装配体: {assemblyDir}");
+                Debug.WriteLine("[copyfile] 用户选择保留在零件旁，跳过装配体侧复制");
+                return null;
+            }
         }
 
         var copied = new List<string>();
@@ -3868,7 +3920,7 @@ using SolidWorksAddinStudy.Services;
                 Debug.WriteLine($"copyfile: 检测到DRW文件 {filePath}");
                 try
                 {
-                    string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out _);
+                    string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out _, askBeforeAssemblyCopy: true);
                     Debug.WriteLine($"copyfile: dwgRootOverride={dwgRootOverride ?? "(null)"}");
                     Console.WriteLine($"[copyfile] DWG输出根覆盖: {dwgRootOverride ?? "(无)"}");
 
@@ -3920,7 +3972,8 @@ using SolidWorksAddinStudy.Services;
                     {
                         string? assemblyStatusRoot = TryMirrorExportedDrawingDwgsToBoundAssembly(
                             dwgRootOverride,
-                            out IReadOnlyList<string> mirroredAssemblyPaths);
+                            out IReadOnlyList<string> mirroredAssemblyPaths,
+                            askBeforeCopy: true);
                         UpdatePartDrawnStatusFromDrawing(swModel, assemblyStatusRoot ?? dwgRootOverride);
                         if (!TryCopyFilePathsToClipboard(dwgPathsToCopy, out string? clipboardError))
                         {

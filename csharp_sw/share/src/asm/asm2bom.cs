@@ -16095,8 +16095,9 @@ namespace tools
             string documentPath,
             string pngOutPath)
         {
-            // 1) 库缓存（全白视为无效）→ 2) Shell GetJPGThumbnail（thumbcache；全白则失败）→ 3) SaveBMP 兜底
-            // 多实体指定 EntityName 时：SaveBMP 优先（需孤立实体），Shell 作兜底。
+            // 1) 库缓存（全白视为无效）→ 2) Shell GetJPGThumbnail（thumbcache；全白则失败）→ 3) SaveBMP 兜底。
+            // 即使指定了 EntityName 也先尝试系统缩略图：绝大多数下料行可直接复用系统图，
+            // 只有系统图缺失/无效时才打开模型并孤立实体生成，避免导出时逐行 SaveBMP。
             string partName = info?.PartName?.Trim() ?? Path.GetFileNameWithoutExtension(documentPath);
             if (TryWriteThumbnailPngFromDatabase(partName, documentPath, pngOutPath))
             {
@@ -16106,29 +16107,6 @@ namespace tools
                 }
 
                 TryDeleteFileQuiet(pngOutPath);
-            }
-
-            bool preferSaveBmpForEntity = !string.IsNullOrWhiteSpace(info?.EntityName);
-            if (preferSaveBmpForEntity)
-            {
-                if (TryExportBomThumbnailViaSaveBmp(
-                        swApp,
-                        info,
-                        documentPath,
-                        pngOutPath,
-                        leaveAlreadyOpenDocumentVisible: false))
-                {
-                    TryUpsertBomThumbnailFromPngFile(partName, documentPath, pngOutPath, "SaveBMP");
-                    return true;
-                }
-
-                if (TryExportBomThumbnailViaJpgThumbnail(documentPath, pngOutPath))
-                {
-                    TryUpsertBomThumbnailFromPngFile(partName, documentPath, pngOutPath, "GetJPGThumbnail");
-                    return true;
-                }
-
-                return false;
             }
 
             if (TryExportBomThumbnailViaJpgThumbnail(documentPath, pngOutPath))
