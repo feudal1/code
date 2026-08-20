@@ -305,9 +305,11 @@ internal static class CadCommandBridge
             return RunOnCadMainThread(() => ForwardToCore(coreAction, args));
         }
 
-        // 未识别的 action 原样转发核心：核心热重载新增的桥动作（如 obb_annotate）
-        // 无需在壳里登记即可直接调用（{ "action": "obb_annotate" }）。
-        return RunOnCadMainThread(() => ForwardToCore(action, new JObject()));
+        // 未识别的 action 原样转发核心：核心热重载新增的桥动作（如 obb_annotate /
+        // apply_pattern_annotations）无需在壳里登记即可直接调用，且携带请求参数（除 action 外）。
+        var forwardedArgs = new JObject(request);
+        forwardedArgs.Remove("action");
+        return RunOnCadMainThread(() => ForwardToCore(action, forwardedArgs));
     }
 
     private static string? MapCommandToCoreAction(string commandName)

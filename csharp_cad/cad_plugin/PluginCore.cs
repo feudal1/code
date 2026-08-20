@@ -220,6 +220,12 @@ public sealed class PluginCore : ICadPluginCore
                 return ExecuteObbAnnotateBridge();
             }
 
+            if (key.Equals("apply_pattern_annotations", StringComparison.Ordinal))
+            {
+                JObject args = ParseArgs(argsJson);
+                return ExecuteApplyPatternAnnotations(args);
+            }
+
             return Fail($"未找到桥动作: {action}");
         }
         catch (Exception ex)
@@ -741,17 +747,21 @@ public sealed class PluginCore : ICadPluginCore
     private sealed class AnnotationRecord
     {
         public string Id { get; init; } = "";
-        public string Text { get; init; } = "";
+        public string Text { get; set; } = "";
         public double Measurement { get; init; }
-        public bool HasTolerance { get; init; }
-        public double UpperLimit { get; init; }
-        public double LowerLimit { get; init; }
-        public string ToleranceText { get; init; } = "";
+        public bool HasTolerance { get; set; }
+        public double UpperLimit { get; set; }
+        public double LowerLimit { get; set; }
+        public string ToleranceText { get; set; } = "";
         public string StyleName { get; init; } = "";
         public string DimTolFlags { get; init; } = "";
         public string ComTolFlags { get; init; } = "";
         public string TextOverride { get; init; } = "";
         public string EntityType { get; init; } = "";
+        /// <summary>尺寸类型（几何推导专用）：length/radius/diameter/distance/span/angle/sum；空=来自图纸标注。</summary>
+        public string Kind { get; init; } = "";
+        /// <summary>推导组是否折叠了图纸已有标注（继承其文字/公差）——对应图面真实存在的尺寸，应用时不应重复创建。</summary>
+        public bool InheritedFromDimension { get; set; }
         public List<Point3d> DefPoints { get; init; } = new();
         public Point3d? DimLinePoint { get; init; }
         public double? DimRotation { get; init; }
@@ -921,6 +931,55 @@ public sealed class PluginCore : ICadPluginCore
                 annotation.DefPoints, annotation.DimRotation));
         }
 
+        // 靠"自己的图像"：仅从选中几何自身推导候选尺寸（不依赖已有尺寸对象）。
+        // 已有标注（若存在且几何/测量匹配）折叠其自定义文字与公差到对应推导组——
+        // 识别靠几何，但"公差是要标注的"，从已有标注继承可省去手工重填；
+        // 图纸没有标注时（如本次：4 个几何、0 个标注）推导组即完整候选集。
+        var derivedAnnotations = DeriveAnnotationsFromGeometry(geometries, maxCoord, assocTol);
+        int derivedCount = 0;
+        if (derivedAnnotations.Count > 0)
+        {
+            foreach (AnnotationRecord derived in derivedAnnotations)
+            {
+                AnnotationRecord? folded = null;
+                foreach (AnnotationRecord existing in annotations)
+                {
+                    if (existing.GeometryIds.Count != derived.GeometryIds.Count
+                        || Math.Abs(existing.Measurement - derived.Measurement) > assocTol)
+                    {
+                        continue;
+                    }
+
+                    if (existing.GeometryIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                        .SequenceEqual(derived.GeometryIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)))
+                    {
+                        folded = existing;
+                        break;
+                    }
+                }
+
+                if (folded != null)
+                {
+                    // 继承已有标注的自定义文字与公差（识别不依赖它，但标注内容保留）。
+                    // 标记"图面已有真实尺寸"：前端"应用识别图案"时不重复创建。
+                    derived.InheritedFromDimension = true;
+                    if (!string.IsNullOrEmpty(folded.Text))
+                    {
+                        derived.Text = folded.Text;
+                    }
+
+                    derived.HasTolerance = folded.HasTolerance;
+                    derived.UpperLimit = folded.UpperLimit;
+                    derived.LowerLimit = folded.LowerLimit;
+                    derived.ToleranceText = folded.ToleranceText;
+                    annotations.Remove(folded);
+                }
+
+                annotations.Add(derived);
+                derivedCount++;
+            }
+        }
+
         // items 为每个线条补上关联标注（一个标注可对应多个线条；单关联时保留旧字段 annotation）
         var items = new JArray();
         foreach (GeometryRecord geometry in geometries)
@@ -957,8 +1016,91 @@ public sealed class PluginCore : ICadPluginCore
         }
 
         var annotationsJson = new JArray();
+        double specPtTol = Math.Max(0.05, assocTol * 2.0);
         foreach (AnnotationRecord annotation in annotations)
         {
+            // 相对锚点描述：每个定义点相对于所属图元的位置（与图纸坐标无关，供"应用"重算）
+            var anchorSpecs = new JArray();
+            foreach (Point3d dp in annotation.DefPoints)
+            {
+                int idx = FindGeometryAtPoint(dp, geometries, specPtTol, annotation.DimRotation);
+                if (idx < 0)
+                {
+                    // 半径标注的圆心端：圆心不在圆弧"身上"，按圆心命中（仅圆/圆弧）
+                    idx = FindCenterAtPoint(dp, geometries, specPtTol);
+                }
+
+                if (idx < 0)
+                {
+                    continue;
+                }
+
+                GeometryRecord g = geometries[idx];
+                string nodeId = g.Json["id"]?.ToString() ?? "";
+                if (g.Type == "line")
+                {
+                    anchorSpecs.Add(new JObject
+                    {
+                        ["nodeId"] = nodeId,
+                        ["kind"] = "line",
+                        ["param"] = ProjectParamOnSegment(dp, g.Start, g.End),
+                    });
+                }
+                else if (g.Type == "arc" || g.Type == "circle")
+                {
+                    if (Distance3(dp, g.Center) <= specPtTol)
+                    {
+                        // 圆心端：应用时取当前图元圆心
+                        anchorSpecs.Add(new JObject
+                        {
+                            ["nodeId"] = nodeId,
+                            ["kind"] = "center",
+                            ["param"] = 0,
+                        });
+                    }
+                    else
+                    {
+                        double ang = Math.Atan2(dp.Y - g.Center.Y, dp.X - g.Center.X);
+                        anchorSpecs.Add(new JObject
+                        {
+                            ["nodeId"] = nodeId,
+                            ["kind"] = "arc",
+                            ["param"] = ang,
+                        });
+                    }
+                }
+            }
+
+            // 尺寸线位置点相对测量段的编码（沿向/法向，按段长归一）
+            JObject? dimLineSpec = null;
+            if (annotation.DimLinePoint is Point3d dlp && annotation.DefPoints.Count >= 2)
+            {
+                Point3d p0 = annotation.DefPoints[0];
+                Point3d p1 = annotation.DefPoints[1];
+                double dx = p1.X - p0.X;
+                double dy = p1.Y - p0.Y;
+                double len = Math.Sqrt(dx * dx + dy * dy);
+                if (len > 1e-9)
+                {
+                    double ux = dx / len;
+                    double uy = dy / len;
+                    double nx = -uy;
+                    double ny = ux;
+                    double along = ((dlp.X - p0.X) * ux + (dlp.Y - p0.Y) * uy) / len;
+                    double normal = ((dlp.X - p0.X) * nx + (dlp.Y - p0.Y) * ny) / len;
+                    dimLineSpec = new JObject { ["along"] = along, ["normal"] = normal };
+                }
+            }
+
+            // 旋转角相对测量段方向（应用时按当前段方向重算，随图纸旋转自适应）
+            double? rotationDelta = null;
+            if (annotation.DimRotation is double rot && annotation.DefPoints.Count >= 2)
+            {
+                Point3d p0 = annotation.DefPoints[0];
+                Point3d p1 = annotation.DefPoints[1];
+                rotationDelta = rot - Math.Atan2(p1.Y - p0.Y, p1.X - p0.X);
+            }
+
             annotationsJson.Add(new JObject
             {
                 ["id"] = annotation.Id,
@@ -975,23 +1117,39 @@ public sealed class PluginCore : ICadPluginCore
                 ["dimComFlags"] = annotation.ComTolFlags,
                 ["dimTextOverride"] = annotation.TextOverride,
                 ["dimEntityType"] = annotation.EntityType,
+                // 几何推导类型（length/radius/diameter/distance/span/angle/sum）；空=图纸原有标注。
+                // 折叠了已有标注的推导组按"本次尺寸"处理（图面已有真实尺寸，应用时跳过创建）
+                ["kind"] = annotation.Kind,
+                ["source"] = annotation.Kind.Length > 0 && !annotation.InheritedFromDimension ? "derived" : "dimension",
                 ["dimDefPoints"] = new JArray(annotation.DefPoints.Select(p => new JArray(p.X, p.Y, p.Z))),
-                ["dimLinePoint"] = annotation.DimLinePoint is Point3d dlp ? new JArray(dlp.X, dlp.Y, dlp.Z) : null,
+                ["dimLinePoint"] = annotation.DimLinePoint is Point3d dlp2 ? new JArray(dlp2.X, dlp2.Y, dlp2.Z) : null,
                 ["dimRotation"] = annotation.DimRotation,
+                // 相对锚点（与坐标无关）
+                ["anchorSpecs"] = anchorSpecs,
+                ["dimLineSpec"] = dimLineSpec,
+                ["rotationDelta"] = rotationDelta,
             });
         }
 
-        var patternNodesJson = new JArray();
-        foreach (PatternNodeInfo node in topology.Nodes)
+        var patternNodesJson = BuildPatternNodesJson(topology);
+
+        // 有标注子图：只取"真实标注"（图纸原有标注 + 继承了标注的推导组）引用的线条/圆弧，
+        // 在子图自身拓扑上重算签名——没标的图元不进图案（记录只保留真实标注，推导候选不记录）。
+        PatternTopologyResult? annotatedTopology = null;
+        var annotatedIds = new HashSet<string>(
+            annotations
+                .Where(a => a.Kind.Length == 0 || a.InheritedFromDimension)
+                .SelectMany(a => a.GeometryIds),
+            StringComparer.OrdinalIgnoreCase);
+        if (annotatedIds.Count > 0)
         {
-            patternNodesJson.Add(new JObject
+            var subGeometries = geometries
+                .Where(g => annotatedIds.Contains(g.Json["id"]?.ToString() ?? ""))
+                .ToList();
+            if (subGeometries.Count > 0 && subGeometries.Count < geometries.Count)
             {
-                ["id"] = node.Id,
-                ["type"] = node.Type,
-                ["length"] = node.Length,
-                ["degree"] = node.Degree,
-                ["wlColor"] = node.WlColor,
-            });
+                annotatedTopology = BuildPatternTopology(subGeometries);
+            }
         }
 
         var payload = new JObject
@@ -1002,6 +1160,8 @@ public sealed class PluginCore : ICadPluginCore
             {
                 ["signature"] = topology.Signature,
                 ["nodes"] = patternNodesJson,
+                ["annotatedSignature"] = annotatedTopology?.Signature,
+                ["annotatedNodes"] = annotatedTopology != null ? BuildPatternNodesJson(annotatedTopology) : null,
             },
             ["count"] = geometries.Count,
             ["annotationCount"] = annotations.Count,
@@ -1023,12 +1183,242 @@ public sealed class PluginCore : ICadPluginCore
         int toleranceCount = annotations.Count(
             a => a.HasTolerance || a.ToleranceText.Length > 0);
         string tolNote = toleranceCount > 0 ? $"；其中 {toleranceCount} 个尺寸带公差" : "";
+        string derivedNote = derivedCount > 0 ? $"；其中 {derivedCount} 个由几何推导" : "";
         return new JObject
         {
             ["success"] = true,
-            ["message"] = $"已读取 {geometries.Count} 个几何、{annotations.Count} 个尺寸标注（来源：{source}{skipNote}{tolNote}）",
+            ["message"] = $"已读取 {geometries.Count} 个几何、{annotations.Count} 个尺寸标注（来源：{source}{derivedNote}{skipNote}{tolNote}）",
             ["output"] = output,
         }.ToString(Formatting.None);
+    }
+
+    /// <summary>
+    /// 应用识别图案：在当前图纸按前端给定的锚点（已从记录变换到当前坐标系）创建尺寸标注，
+    /// 还原标注文字与公差。锚点来自记录的定义点（尺寸界线原点/捕捉点）。
+    /// 请求：{ groups: [ { text, measurement, hasTolerance, toleranceUpper, toleranceLower,
+    ///   entityType, defPoints: [[x,y,z],[x,y,z]], dimLinePoint, dimRotation } ] }
+    /// </summary>
+    private static string ExecuteApplyPatternAnnotations(JObject args)
+    {
+        Document? doc = Application.DocumentManager?.MdiActiveDocument;
+        if (doc == null)
+        {
+            return Fail("AutoCAD 没有活动图纸");
+        }
+
+        Database db = doc.Database;
+        var groups = args["groups"] as JArray;
+        if (groups == null)
+        {
+            // 兼容经 execute_command 的 documentPath 携带请求体（避免 loader 重建/重启 AutoCAD）
+            string? docPath = args["documentPath"]?.ToString();
+            if (!string.IsNullOrWhiteSpace(docPath))
+            {
+                try
+                {
+                    JObject parsed = JObject.Parse(docPath);
+                    groups = parsed["groups"] as JArray;
+                }
+                catch
+                {
+                    groups = null;
+                }
+            }
+        }
+
+        if (groups == null || groups.Count == 0)
+        {
+            return Fail("没有可应用的标注组");
+        }
+
+        var created = new List<string>();
+        var failed = new List<string>();
+        using (Transaction tr = db.TransactionManager.StartTransaction())
+        {
+            BlockTable? bt = tr.GetObject(db.BlockTableId, OpenMode.ForRead) as BlockTable;
+            BlockTableRecord? ms = bt != null
+                ? tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite) as BlockTableRecord
+                : null;
+            if (ms == null)
+            {
+                return Fail("无法打开模型空间");
+            }
+
+            foreach (JObject g in groups.OfType<JObject>())
+            {
+                try
+                {
+                    string text = g["text"]?.ToString() ?? "";
+                    bool hasTolerance = g["hasTolerance"]?.Type == JTokenType.Boolean
+                        && (bool)g["hasTolerance"]!;
+                    double upper = Num(g, "toleranceUpper");
+                    double lower = Num(g, "toleranceLower");
+                    string entityType = g["entityType"]?.ToString() ?? "";
+                    double? rotation = g["dimRotation"]?.Type is JTokenType.Float or JTokenType.Integer
+                        ? g["dimRotation"]!.Value<double>()
+                        : (double?)null;
+                    List<Point3d> defPoints = ReadPointArray(g["defPoints"] as JArray);
+                    if (defPoints.Count < 2)
+                    {
+                        failed.Add($"{text}(缺少定义点)");
+                        continue;
+                    }
+
+                    Point3d? dimLinePoint = ReadPoint(g["dimLinePoint"] as JArray);
+                    Point3d fallbackDlp = new Point3d(
+                        (defPoints[0].X + defPoints[1].X) / 2.0,
+                        (defPoints[0].Y + defPoints[1].Y) / 2.0,
+                        0.0);
+
+                    Dimension dim;
+                    switch (entityType)
+                    {
+                        case "RotatedDimension" when rotation.HasValue:
+                        {
+                            var ld = new RotatedDimension();
+                            ld.XLine1Point = defPoints[0];
+                            ld.XLine2Point = defPoints[1];
+                            ld.Rotation = rotation.Value;
+                            ld.DimLinePoint = dimLinePoint ?? fallbackDlp;
+                            dim = ld;
+                            break;
+                        }
+                        case "DiametricDimension":
+                        {
+                            var dd = new DiametricDimension();
+                            // 圆心由两端点中点确定（直径线两端即弦点）
+                            dd.ChordPoint = defPoints[0];
+                            dd.FarChordPoint = defPoints[1];
+                            dim = dd;
+                            break;
+                        }
+                        case "RadialDimension":
+                        {
+                            var rd = new RadialDimension();
+                            rd.Center = defPoints[0];
+                            rd.ChordPoint = defPoints[1];
+                            dim = rd;
+                            break;
+                        }
+                        case "AngularDimension" when defPoints.Count >= 3:
+                        {
+                            // 定义点：[顶点, 射线1上一点, 射线2上一点]；尺寸线点=弧点。
+                            // 本 acdbmgd 版本的角度标注类为 Point3AngularDimension（3 点角度）。
+                            var ad = new Point3AngularDimension();
+                            ad.CenterPoint = defPoints[0];
+                            ad.XLine1Point = defPoints[1];
+                            ad.XLine2Point = defPoints[2];
+                            ad.ArcPoint = dimLinePoint ?? new Point3d(
+                                (defPoints[1].X + defPoints[2].X) / 2.0,
+                                (defPoints[1].Y + defPoints[2].Y) / 2.0,
+                                0.0);
+                            dim = ad;
+                            break;
+                        }
+                        default: // AlignedDimension / 未知类型
+                        {
+                            var ad = new AlignedDimension();
+                            ad.XLine1Point = defPoints[0];
+                            ad.XLine2Point = defPoints[1];
+                            ad.DimLinePoint = dimLinePoint ?? fallbackDlp;
+                            dim = ad;
+                            break;
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(text))
+                    {
+                        dim.DimensionText = text;
+                    }
+
+                    ms.AppendEntity(dim);
+                    tr.AddNewlyCreatedDBObject(dim, true);
+                    if (hasTolerance && (Math.Abs(upper) > 1e-15 || Math.Abs(lower) > 1e-15))
+                    {
+                        ApplyToleranceViaCom(dim, upper, lower);
+                    }
+
+                    created.Add(dim.ObjectId.Handle.ToString().ToUpperInvariant());
+                }
+                catch (Exception ex)
+                {
+                    failed.Add($"{g["text"]?.ToString() ?? "?"}({ex.Message})");
+                }
+            }
+
+            tr.Commit();
+        }
+
+        string failNote = failed.Count > 0 ? $"，失败 {failed.Count}: {string.Join("; ", failed)}" : "";
+        return Ok($"已在 CAD 创建 {created.Count} 个标注{failNote}");
+    }
+
+    /// <summary>经 COM 为尺寸应用公差（自动生成匿名样式覆盖，与属性面板一致）。</summary>
+    private static void ApplyToleranceViaCom(Dimension dimension, double upper, double lower)
+    {
+        try
+        {
+            object? com = dimension.AcadObject;
+            if (com == null)
+            {
+                return;
+            }
+
+            Type t = com.GetType();
+            // acTolSymmetrical=1（±x，upper=-lower）/ acTolDeviation=2（+上/-下）
+            int display = Math.Abs(upper + lower) <= 1e-12 && Math.Abs(upper) > 1e-15 ? 1 : 2;
+            t.InvokeMember("ToleranceDisplay", BindingFlags.SetProperty, null, com, new object[] { display });
+            t.InvokeMember("ToleranceUpperLimit", BindingFlags.SetProperty, null, com, new object[] { upper });
+            t.InvokeMember("ToleranceLowerLimit", BindingFlags.SetProperty, null, com, new object[] { lower });
+        }
+        catch
+        {
+            // 公差应用失败不影响标注创建
+        }
+    }
+
+    private static double Num(JObject o, string key)
+    {
+        JToken? v = o[key];
+        if (v?.Type is JTokenType.Float or JTokenType.Integer)
+        {
+            return v.Value<double>();
+        }
+
+        return 0.0;
+    }
+
+    private static List<Point3d> ReadPointArray(JArray? arr)
+    {
+        var list = new List<Point3d>();
+        if (arr == null)
+        {
+            return list;
+        }
+
+        foreach (JToken item in arr)
+        {
+            Point3d? p = ReadPoint(item as JArray);
+            if (p.HasValue)
+            {
+                list.Add(p.Value);
+            }
+        }
+
+        return list;
+    }
+
+    private static Point3d? ReadPoint(JArray? arr)
+    {
+        if (arr == null || arr.Count < 2)
+        {
+            return null;
+        }
+
+        double x = arr[0]?.Type is JTokenType.Float or JTokenType.Integer ? arr[0]!.Value<double>() : 0.0;
+        double y = arr[1]?.Type is JTokenType.Float or JTokenType.Integer ? arr[1]!.Value<double>() : 0.0;
+        double z = arr.Count > 2 && arr[2]?.Type is JTokenType.Float or JTokenType.Integer ? arr[2]!.Value<double>() : 0.0;
+        return new Point3d(x, y, z);
     }
 
     private static PromptSelectionResult? SafeSelect(Func<PromptSelectionResult> action)
@@ -1459,6 +1849,24 @@ public sealed class PluginCore : ICadPluginCore
         public double Eps { get; init; }
         public List<PatternNodeInfo> Nodes { get; } = new();
         public List<HashSet<int>> Adjacency { get; } = new();
+    }
+
+    private static JArray BuildPatternNodesJson(PatternTopologyResult topology)
+    {
+        var arr = new JArray();
+        foreach (PatternNodeInfo node in topology.Nodes)
+        {
+            arr.Add(new JObject
+            {
+                ["id"] = node.Id,
+                ["type"] = node.Type,
+                ["length"] = node.Length,
+                ["degree"] = node.Degree,
+                ["wlColor"] = node.WlColor,
+            });
+        }
+
+        return arr;
     }
 
     /// <summary>
@@ -1994,6 +2402,489 @@ public sealed class PluginCore : ICadPluginCore
     }
 
     /// <summary>
+    /// 靠"自己的图像"：仅从选中几何自身推导候选尺寸（不读取已有尺寸对象）。
+    /// 规则：
+    ///   单线 → 长度（length）；圆弧 → 半径（radius）；整圆 → 直径（diameter）；
+    ///   平行双线 → 间距（distance）；共线组 → 跨度（span）；
+    ///   端点相连的线段对 → 夹角（angle，15°..165°）；
+    ///   折线链（转向 &lt; 90° 的端点连通链，仅取两端都无法再延伸的最大链）→ 总长（sum）。
+    /// 每个推导组带 Kind，应用时由前端按当前几何重算数值（记录只存拓扑+文字+公差）。
+    /// </summary>
+    private static List<AnnotationRecord> DeriveAnnotationsFromGeometry(
+        List<GeometryRecord> geometries,
+        double maxCoord,
+        double tol)
+    {
+        var derived = new List<AnnotationRecord>();
+        int n = geometries.Count;
+        if (n == 0)
+        {
+            return derived;
+        }
+
+        double eps = ComputeEndpointTolerance(geometries);
+
+        void Add(
+            string kind,
+            double measurement,
+            IReadOnlyList<int> indices,
+            List<Point3d> defPoints,
+            Point3d? dimLinePoint,
+            double? dimRotation)
+        {
+            if (indices.Count == 0 || defPoints.Count < 2)
+            {
+                return;
+            }
+
+            var ids = indices.Select(i => geometries[i].Json["id"]?.ToString() ?? "").ToList();
+            string text = kind switch
+            {
+                "radius" => "R" + FormatDerived(measurement),
+                "diameter" => "φ" + FormatDerived(measurement),
+                "angle" => FormatDerived(measurement) + "°",
+                _ => FormatDerived(measurement),
+            };
+            var record = new AnnotationRecord
+            {
+                Id = "derived:" + kind + ":" + string.Join("+", ids),
+                Text = text,
+                Measurement = measurement,
+                Kind = kind,
+                EntityType = kind switch
+                {
+                    "radius" => "RadialDimension",
+                    "diameter" => "DiametricDimension",
+                    "angle" => "AngularDimension",
+                    _ => "AlignedDimension",
+                },
+                DefPoints = defPoints,
+                DimLinePoint = dimLinePoint,
+                DimRotation = dimRotation,
+            };
+            record.GeometryIds.AddRange(ids);
+            derived.Add(record);
+        }
+
+        // ① 单线长度
+        for (int i = 0; i < n; i++)
+        {
+            GeometryRecord g = geometries[i];
+            if (g.Type != "line" || g.Length < 1e-9)
+            {
+                continue;
+            }
+
+            double len = g.Length;
+            double dx = g.End.X - g.Start.X;
+            double dy = g.End.Y - g.Start.Y;
+            double ang = Math.Atan2(dy, dx);
+            // 尺寸线偏移侧：逆时针法线，偏移取长度的 25%（有界，前端显示会再拉回）
+            double off = Math.Max(2.0, len * 0.25);
+            double nx = -dy / len;
+            double ny = dx / len;
+            var dlp = new Point3d(
+                (g.Start.X + g.End.X) / 2.0 + nx * off,
+                (g.Start.Y + g.End.Y) / 2.0 + ny * off,
+                0.0);
+            Add("length", len, new[] { i }, new List<Point3d> { g.Start, g.End }, dlp, ang);
+        }
+
+        // ② 圆弧半径 / 整圆直径
+        for (int i = 0; i < n; i++)
+        {
+            GeometryRecord g = geometries[i];
+            if (g.Radius <= 1e-9)
+            {
+                continue;
+            }
+
+            if (g.Type == "arc")
+            {
+                double sweep = g.EndAngle - g.StartAngle;
+                while (sweep < 0.0)
+                {
+                    sweep += Math.PI * 2.0;
+                }
+
+                double mid = g.StartAngle + sweep / 2.0;
+                var onArc = new Point3d(
+                    g.Center.X + g.Radius * Math.Cos(mid),
+                    g.Center.Y + g.Radius * Math.Sin(mid),
+                    0.0);
+                // 尺寸线点：半径线延伸出圆弧一小段（穿过圆弧的半径标注）
+                var dlp = new Point3d(
+                    g.Center.X + g.Radius * 1.35 * Math.Cos(mid),
+                    g.Center.Y + g.Radius * 1.35 * Math.Sin(mid),
+                    0.0);
+                Add("radius", g.Radius, new[] { i }, new List<Point3d> { g.Center, onArc }, dlp, null);
+            }
+            else if (g.Type == "circle")
+            {
+                var p0 = new Point3d(g.Center.X + g.Radius, g.Center.Y, 0.0);
+                var p1 = new Point3d(g.Center.X - g.Radius, g.Center.Y, 0.0);
+                Add("diameter", 2.0 * g.Radius, new[] { i }, new List<Point3d> { p0, p1 }, g.Center, null);
+            }
+        }
+
+        // ③ 平行双线间距
+        if (n <= 400)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (geometries[i].Type != "line")
+                {
+                    continue;
+                }
+
+                for (int j = i + 1; j < n; j++)
+                {
+                    if (geometries[j].Type != "line")
+                    {
+                        continue;
+                    }
+
+                    GeometryRecord a = geometries[i];
+                    GeometryRecord b = geometries[j];
+                    double? dist = ParallelLineDistance(a, b, Math.Max(a.Length, b.Length));
+                    if (!dist.HasValue || dist.Value < 1e-9)
+                    {
+                        continue;
+                    }
+
+                    var ma = new Point3d((a.Start.X + a.End.X) / 2.0, (a.Start.Y + a.End.Y) / 2.0, 0.0);
+                    var mb = new Point3d((b.Start.X + b.End.X) / 2.0, (b.Start.Y + b.End.Y) / 2.0, 0.0);
+                    // 定义点：两线中点在对方线段上的垂足（尺寸界线原点落在两条线上）
+                    Point3d pa = ProjectPointOnSegment(ma, b.Start, b.End);
+                    Point3d pb = ProjectPointOnSegment(mb, a.Start, a.End);
+                    var dlp = new Point3d((pa.X + pb.X) / 2.0, (pa.Y + pb.Y) / 2.0, 0.0);
+                    double ang = Math.Atan2(a.End.Y - a.Start.Y, a.End.X - a.Start.X);
+                    Add("distance", dist.Value, new[] { i, j }, new List<Point3d> { pb, pa }, dlp, ang);
+                }
+            }
+        }
+
+        // ④ 共线组跨度（同一支撑线上多段线段整体长度）
+        List<CollinearGroup> collinearGroups = BuildCollinearGroups(geometries, maxCoord);
+        foreach (CollinearGroup group in collinearGroups)
+        {
+            if (group.Indices.Count < 2)
+            {
+                continue;
+            }
+
+            double span = group.MaxT - group.MinT;
+            if (span <= 1e-9)
+            {
+                continue;
+            }
+
+            double ux = group.Ux;
+            double uy = group.Uy;
+            double off = group.Offset;
+            // 支撑线上 (t, offset) 反解 WCS：x = t*ux - off*uy；y = t*uy + off*ux
+            var p0 = new Point3d(group.MinT * ux - off * uy, group.MinT * uy + off * ux, 0.0);
+            var p1 = new Point3d(group.MaxT * ux - off * uy, group.MaxT * uy + off * ux, 0.0);
+            var dlp = new Point3d((p0.X + p1.X) / 2.0, (p0.Y + p1.Y) / 2.0, 0.0);
+            Add("span", span, group.Indices, new List<Point3d> { p0, p1 }, dlp, Math.Atan2(uy, ux));
+        }
+
+        // ⑤ 端点相连线段对夹角（15°..165°）
+        if (n <= 400)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (geometries[i].Type != "line")
+                {
+                    continue;
+                }
+
+                for (int j = i + 1; j < n; j++)
+                {
+                    if (geometries[j].Type != "line")
+                    {
+                        continue;
+                    }
+
+                    Point3d? shared = FindSharedEndpoint(geometries[i], geometries[j], eps);
+                    if (!shared.HasValue)
+                    {
+                        continue;
+                    }
+
+                    Point3d pi = OtherEndpoint(geometries[i], shared.Value);
+                    Point3d pj = OtherEndpoint(geometries[j], shared.Value);
+                    double d1x = pi.X - shared.Value.X;
+                    double d1y = pi.Y - shared.Value.Y;
+                    double d2x = pj.X - shared.Value.X;
+                    double d2y = pj.Y - shared.Value.Y;
+                    double l1 = Math.Sqrt(d1x * d1x + d1y * d1y);
+                    double l2 = Math.Sqrt(d2x * d2x + d2y * d2y);
+                    if (l1 < 1e-9 || l2 < 1e-9)
+                    {
+                        continue;
+                    }
+
+                    double cos = (d1x * d2x + d1y * d2y) / (l1 * l2);
+                    cos = Math.Max(-1.0, Math.Min(1.0, cos));
+                    double deg = Math.Acos(cos) * 180.0 / Math.PI;
+                    if (deg < 15.0 || deg > 165.0)
+                    {
+                        continue;
+                    }
+
+                    // 定义点：顶点 + 两条射线上距顶点 0.5 处的点；尺寸线点取角平分方向
+                    var ray1 = new Point3d(shared.Value.X + d1x * 0.5, shared.Value.Y + d1y * 0.5, 0.0);
+                    var ray2 = new Point3d(shared.Value.X + d2x * 0.5, shared.Value.Y + d2y * 0.5, 0.0);
+                    double midAng = (Math.Atan2(d1y, d1x) + Math.Atan2(d2y, d2x)) / 2.0;
+                    var dlp = new Point3d(
+                        shared.Value.X + 0.5 * Math.Cos(midAng),
+                        shared.Value.Y + 0.5 * Math.Sin(midAng),
+                        0.0);
+                    Add("angle", deg, new[] { i, j }, new List<Point3d> { shared.Value, ray1, ray2 }, dlp, null);
+                }
+            }
+        }
+
+        // ⑥ 折线链总长（转向 < 90° 的端点连通链；至少 2 段、确有弯折、两端都无法延伸的最大链）
+        if (n <= 200)
+        {
+            var seenChains = new HashSet<string>();
+            for (int start = 0; start < n; start++)
+            {
+                GeometryRecord s0 = geometries[start];
+                if (s0.Type != "line")
+                {
+                    continue;
+                }
+
+                foreach (Point3d firstTip in GetEndpoints(s0))
+                {
+                    var chain = new List<int> { start };
+                    Point3d tail = OtherEndpoint(s0, firstTip);
+                    double maxTurn = 0.0;
+                    int guard = 0;
+                    while (chain.Count < 6 && guard++ < 64)
+                    {
+                        GeometryRecord last = geometries[chain[chain.Count - 1]];
+                        if (!TryLineDirection(last, out double lux, out double luy))
+                        {
+                            break;
+                        }
+
+                        int bestNext = -1;
+                        double bestDev = double.MaxValue;
+                        for (int k = 0; k < n; k++)
+                        {
+                            if (chain.Contains(k) || geometries[k].Type != "line")
+                            {
+                                continue;
+                            }
+
+                            GeometryRecord cand = geometries[k];
+                            if (Distance3(cand.Start, tail) > eps && Distance3(cand.End, tail) > eps)
+                            {
+                                continue;
+                            }
+
+                            if (!TryLineDirection(cand, out double cux, out double cuy))
+                            {
+                                continue;
+                            }
+
+                            double dot = Math.Abs(lux * cux + luy * cuy);
+                            dot = Math.Max(-1.0, Math.Min(1.0, dot));
+                            double dev = Math.Acos(dot) * 180.0 / Math.PI;
+                            if (dev < bestDev)
+                            {
+                                bestDev = dev;
+                                bestNext = k;
+                            }
+                        }
+
+                        if (bestNext < 0 || bestDev >= 90.0)
+                        {
+                            break;
+                        }
+
+                        maxTurn = Math.Max(maxTurn, bestDev);
+                        chain.Add(bestNext);
+                        tail = OtherEndpoint(geometries[bestNext], tail);
+                    }
+
+                    if (chain.Count < 2 || maxTurn < 5.0)
+                    {
+                        // 至少 2 段且确有弯折（纯共线链由"跨度"覆盖，避免重复）
+                        continue;
+                    }
+
+                    // 最大性：链两端都无法再延伸才保留
+                    GeometryRecord first = geometries[chain[0]];
+                    GeometryRecord lastLine = geometries[chain[chain.Count - 1]];
+                    if (ChainExtendableAt(firstTip, first, geometries, chain, eps)
+                        || ChainExtendableAt(tail, lastLine, geometries, chain, eps))
+                    {
+                        continue;
+                    }
+
+                    var key = string.Join("+", chain.OrderBy(x => x));
+                    if (!seenChains.Add(key))
+                    {
+                        continue;
+                    }
+
+                    double sum = chain.Sum(idx => geometries[idx].Length);
+                    double cdx = tail.X - firstTip.X;
+                    double cdy = tail.Y - firstTip.Y;
+                    double clen = Math.Sqrt(cdx * cdx + cdy * cdy);
+                    double cAng = clen > 1e-12 ? Math.Atan2(cdy, cdx) : Math.Atan2(firstTip.Y - tail.Y, firstTip.X - tail.X);
+                    double cOff = Math.Max(2.0, clen * 0.25);
+                    double cnx = clen > 1e-12 ? -cdy / clen : 1.0;
+                    double cny = clen > 1e-12 ? cdx / clen : 0.0;
+                    var cdlp = new Point3d(
+                        (firstTip.X + tail.X) / 2.0 + cnx * cOff,
+                        (firstTip.Y + tail.Y) / 2.0 + cny * cOff,
+                        0.0);
+                    Add("sum", sum, chain, new List<Point3d> { firstTip, tail }, cdlp, cAng);
+                }
+            }
+        }
+
+        return derived;
+    }
+
+    /// <summary>链的指定自由端是否还能接上一条转向 &lt; 90° 的线段（用于"最大链"判定）。</summary>
+    private static bool ChainExtendableAt(
+        Point3d freeEnd,
+        GeometryRecord line,
+        List<GeometryRecord> geometries,
+        List<int> chain,
+        double eps)
+    {
+        if (!TryLineDirection(line, out double lux, out double luy))
+        {
+            return false;
+        }
+
+        for (int k = 0; k < geometries.Count; k++)
+        {
+            if (chain.Contains(k) || geometries[k].Type != "line")
+            {
+                continue;
+            }
+
+            GeometryRecord cand = geometries[k];
+            if (Distance3(cand.Start, freeEnd) > eps && Distance3(cand.End, freeEnd) > eps)
+            {
+                continue;
+            }
+
+            if (!TryLineDirection(cand, out double cux, out double cuy))
+            {
+                continue;
+            }
+
+            double dot = Math.Abs(lux * cux + luy * cuy);
+            dot = Math.Max(-1.0, Math.Min(1.0, dot));
+            if (Math.Acos(dot) * 180.0 / Math.PI < 90.0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>线段单位方向；长度为零返回 false。</summary>
+    private static bool TryLineDirection(GeometryRecord g, out double ux, out double uy)
+    {
+        double dx = g.End.X - g.Start.X;
+        double dy = g.End.Y - g.Start.Y;
+        double len = Math.Sqrt(dx * dx + dy * dy);
+        if (len <= 1e-12)
+        {
+            ux = 1.0;
+            uy = 0.0;
+            return false;
+        }
+
+        ux = dx / len;
+        uy = dy / len;
+        return true;
+    }
+
+    /// <summary>两条线段是否共享端点（容差 eps），返回共享点。</summary>
+    private static Point3d? FindSharedEndpoint(GeometryRecord a, GeometryRecord b, double eps)
+    {
+        Point3d[] ea = GetEndpoints(a);
+        Point3d[] eb = GetEndpoints(b);
+        foreach (Point3d pa in ea)
+        {
+            foreach (Point3d pb in eb)
+            {
+                if (Distance3(pa, pb) <= eps)
+                {
+                    return pa;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>点在线段上的最近点（垂足，越界则取端点）。</summary>
+    private static Point3d ProjectPointOnSegment(Point3d p, Point3d a, Point3d b)
+    {
+        double abx = b.X - a.X;
+        double aby = b.Y - a.Y;
+        double abz = b.Z - a.Z;
+        double len2 = abx * abx + aby * aby + abz * abz;
+        if (len2 <= 1e-18)
+        {
+            return a;
+        }
+
+        double t = ((p.X - a.X) * abx + (p.Y - a.Y) * aby + (p.Z - a.Z) * abz) / len2;
+        t = Math.Max(0.0, Math.Min(1.0, t));
+        return new Point3d(a.X + t * abx, a.Y + t * aby, a.Z + t * abz);
+    }
+
+    /// <summary>找到距离给定点最近的圆/圆弧圆心（半径标注的圆心端定位；同距偏好圆）。</summary>
+    private static int FindCenterAtPoint(Point3d p, List<GeometryRecord> geometries, double ptTol)
+    {
+        int best = -1;
+        double bestD = ptTol;
+        for (int i = 0; i < geometries.Count; i++)
+        {
+            GeometryRecord g = geometries[i];
+            if (g.Type != "arc" && g.Type != "circle")
+            {
+                continue;
+            }
+
+            double d = Distance3(p, g.Center);
+            if (d < bestD - 1e-12)
+            {
+                bestD = d;
+                best = i;
+            }
+            else if (Math.Abs(d - bestD) <= 1e-12
+                && g.Type == "circle" && (best < 0 || geometries[best].Type != "circle"))
+            {
+                best = i;
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>尺寸数值显示格式：最多 3 位小数，去尾零。</summary>
+    private static string FormatDerived(double value)
+    {
+        return value.ToString("0.###", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
     /// 点 p 到图元 g 的距离（用于定义点配对候选判断）：
     /// 直线 → 点到线段距离；圆弧 → 点在弧身上则圆心距差、否则取距端点距离；
     /// 整圆 → |圆心距 - 半径|；其他类型 → 无穷大。
@@ -2136,6 +3027,22 @@ public sealed class PluginCore : ICadPluginCore
         double dy = p.Y - qy;
         double dz = p.Z - qz;
         return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    /// <summary>点在线段上的投影参数 t（0..1），用于"锚点相对图元"描述。</summary>
+    private static double ProjectParamOnSegment(Point3d p, Point3d a, Point3d b)
+    {
+        double abx = b.X - a.X;
+        double aby = b.Y - a.Y;
+        double abz = b.Z - a.Z;
+        double len2 = abx * abx + aby * aby + abz * abz;
+        if (len2 <= 1e-18)
+        {
+            return 0.0;
+        }
+
+        double t = ((p.X - a.X) * abx + (p.Y - a.Y) * aby + (p.Z - a.Z) * abz) / len2;
+        return Math.Max(0.0, Math.Min(1.0, t));
     }
 
     /// <summary>
