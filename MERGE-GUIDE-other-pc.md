@@ -2,7 +2,19 @@
 
 > 生成时间：2026-08-20
 > 适用对象：本地仍处于"14 个 modified + 4 个 untracked 未提交"状态的那台电脑。
-> 核心结论：**远端（origin/master @ 36e6f37）已包含这些本地改动的合并成品**（8-19~20 已做过 3-way 合并并推送），大概率**不需要任何手工合并**。本指南只做核对与清理。
+> 核心结论：**远端（origin/master @ b2ec303）已包含这些本地改动的合并成品**（8-19~20 已做过 3-way 合并并推送），**不需要任何手工合并**。本指南只做核对与清理。
+
+## 补充验证（2026-08-20 第二轮，主机器已完成）
+
+那台电脑对 5 个文件做的"本地独有内容"diff（PluginCore.cs 49 行 / readme 1 行 / asm2bom.cs 1 行 / CadCommandBridge.cs 3 行），主机器已逐项对照远端版本确认：**全部是 8-19 合并前的旧实现残留，远端均有等价且更新的实现，无需合并**。证据：
+
+- PluginCore.cs 公差读取（本地独有 49 行）→ 远端 `ReadDimensionTolerance`@L1612 为 **COM 优先 + 样式回退**（旧版只有样式回退），`FormatToleranceText`@L1735、WL 颜色细化@L1901、`chainTol`/`bridgeTol`@L925-930、`BuildPatternNodesJson`@L1134、读取消息@L1190 全部存在
+- readme 命令列表行 → 远端 L39-42 为带编号括号 + 编号前缀清单的更新版
+- asm2bom.cs 干涉格式化行 → 远端 L11090 已改用 `FormatInterferenceWithComponentNames`（列组件名），旧行被取代
+- CadLoaderCommands.cs → 远端 142 行 > 本地 103 行，纯超集
+- CadCommandBridge.cs → 远端是最终版
+
+**注意：那台电脑本地的旧版文件（尤其 PluginCore.cs 1885 行）不得覆盖远端版本（3366 行）。**
 
 ## 第 0 步：前提验证（3 条命令，确认远端已含你的本地独有内容）
 
