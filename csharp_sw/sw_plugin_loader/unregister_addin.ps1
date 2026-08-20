@@ -23,9 +23,31 @@ if ($env:SW_ADDIN_REG_ELEVATED -ne '1') {
 }
 
 try {
-    $scriptDir = $PSScriptRoot
-    $dllPath = Join-Path $scriptDir 'sw_plugin_loader.dll'
-    if (-not (Test-Path $dllPath)) { throw "DLL not found: $dllPath" }
+    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+    # Mirror register_addin.ps1: resolve the real loader DLL from the csproj
+    # <OutputPath>. Search Debug, then Release, so unregister works regardless
+    # of which configuration the user last built.
+    $loaderProj = Join-Path $scriptDir 'sw_plugin_loader.csproj'
+    $outDirs = @()
+    if (Test-Path $loaderProj) {
+        [xml]$csproj = Get-Content $loaderProj
+        $outDirs = @($csproj.Project.PropertyGroup |
+            Where-Object { $_.OutputPath } |
+            ForEach-Object {
+                try { (Resolve-Path (Join-Path $scriptDir $_.OutputPath.TrimEnd('\').TrimEnd('/'))).Path }
+                catch { $null }
+            } |
+            Where-Object { $_ })
+    }
+    if ($outDirs.Count -eq 0) {
+        $outDirs = @((Resolve-Path (Join-Path $scriptDir '..\sw_plugin\bin\Debug\net48')).Path)
+    }
+    $dllPath = $outDirs |
+        ForEach-Object { Join-Path $_ 'sw_plugin_loader.dll' } |
+        Where-Object { Test-Path $_ } |
+        Select-Object -First 1
+    if (-not $dllPath) { throw "DLL not found in any build output: $($outDirs -join '; ')" }
 
     $regasm64 = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\RegAsm.exe'
     $regasm = if (Test-Path $regasm64) { $regasm64 } else { Join-Path $env:windir 'Microsoft.NET\Framework\v4.0.30319\RegAsm.exe' }
