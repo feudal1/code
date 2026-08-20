@@ -1,6 +1,0 @@
-﻿text1: 1400动力前后支撑h750
-text2: 动力1000x750前后支撑
-normalized1: 动力前后支撑
-normalized2: 动力前后支撑
-dimension: 768
-score: 1.0000

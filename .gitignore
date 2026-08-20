@@ -14,8 +14,9 @@ distribution/
 my_typescript/dist/
 my_typescript/dist-electron/
 my_typescript/dist-web/
-_tmp_scripts/**/bin/
-_tmp_scripts/**/obj/
+
+# Throwaway debug scripts / probe outputs / parity test data (not source)
+_tmp_scripts/
 
 # Runtime logs (written by watcher / tunnel processes, not source)
 my_typescript/bom-tunnel-watcher.log
