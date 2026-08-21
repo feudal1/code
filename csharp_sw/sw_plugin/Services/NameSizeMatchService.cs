@@ -3,6 +3,7 @@ using SolidWorks.Interop.swconst;
 using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
+using SolidWorksAddinStudy.AiBridge;
 
 namespace SolidWorksAddinStudy
 {
@@ -22,6 +23,173 @@ namespace SolidWorksAddinStudy
             public int MismatchCount { get; }
             public int ReplacedCount { get; }
             public int ReplaceFailCount { get; }
+        }
+
+        internal readonly struct WeldedSquareTubeLengthResult
+        {
+            public WeldedSquareTubeLengthResult(int matched, int changed, int skipped)
+            {
+                Matched = matched;
+                Changed = changed;
+                Skipped = skipped;
+            }
+
+            public int Matched { get; }
+            public int Changed { get; }
+            public int Skipped { get; }
+        }
+
+        /// <summary>
+        /// 对名称包含“焊接方管”的零件，将名为“焊接方管长”的尺寸改为宽度 + 74 mm。
+        /// 宽度优先从组件名称读取，组件名称没有数字时使用所属装配体名称。
+        /// </summary>
+        public static WeldedSquareTubeLengthResult ApplyWeldedSquareTubeLengthRule(ModelDoc2 rootAssemblyModel)
+        {
+            int matched = 0;
+            int changed = 0;
+            int skipped = 0;
+            var visitedAssemblies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            ProcessWeldedSquareTubeAssembly(
+                rootAssemblyModel,
+                rootAssemblyModel?.GetTitle() ?? string.Empty,
+                ref matched,
+                ref changed,
+                ref skipped,
+                visitedAssemblies);
+
+            return new WeldedSquareTubeLengthResult(matched, changed, skipped);
+        }
+
+        private static void ProcessWeldedSquareTubeAssembly(
+            ModelDoc2 assemblyModel,
+            string widthSourceName,
+            ref int matched,
+            ref int changed,
+            ref int skipped,
+            HashSet<string> visitedAssemblies)
+        {
+            if (assemblyModel == null || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                return;
+
+            string asmKey = assemblyModel.GetPathName();
+            if (string.IsNullOrWhiteSpace(asmKey))
+                asmKey = assemblyModel.GetTitle();
+            if (!visitedAssemblies.Add(asmKey))
+                return;
+
+            AssemblyDoc assembly = (AssemblyDoc)assemblyModel;
+            object[] components = (object[])assembly.GetComponents(true);
+            if (components == null)
+                return;
+
+            foreach (object componentObject in components)
+            {
+                Component2 component = (Component2)componentObject;
+                ModelDoc2 componentModel = null;
+                try { componentModel = (ModelDoc2)component.GetModelDoc2(); }
+                catch { /* unresolved component */ }
+
+                if (componentModel != null && componentModel.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    ProcessWeldedSquareTubeAssembly(
+                        componentModel,
+                        componentModel.GetTitle(),
+                        ref matched,
+                        ref changed,
+                        ref skipped,
+                        visitedAssemblies);
+                    continue;
+                }
+
+                string componentName = component.Name2 ?? string.Empty;
+                string modelName = componentModel?.GetTitle() ?? string.Empty;
+                string searchableName = $"{componentName} {modelName}";
+                if (searchableName.IndexOf("焊接方管", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+
+                matched++;
+                if (!TryExtractFirstNumber(searchableName, out double width) &&
+                    !TryExtractFirstNumber(widthSourceName, out width))
+                {
+                    skipped++;
+                    Console.WriteLine($"[焊接方管跳过] {searchableName} -> 未识别宽度");
+                    continue;
+                }
+
+                if (componentModel == null || !TryFindDimensionFullName(componentModel, "焊接方管长", out string dimensionFullName))
+                {
+                    skipped++;
+                    Console.WriteLine($"[焊接方管跳过] {searchableName} -> 未找到尺寸“焊接方管长”");
+                    continue;
+                }
+
+                double targetLength = width + 74.0;
+                var setResult = AiEquationService.SetDimensionValue(componentModel, dimensionFullName, targetLength, true);
+                if (setResult.ok)
+                {
+                    changed++;
+                    Console.WriteLine($"[焊接方管已修改] {searchableName} | {dimensionFullName} -> {targetLength:0.###} mm");
+                }
+                else
+                {
+                    skipped++;
+                    Console.WriteLine($"[焊接方管修改失败] {searchableName} | {setResult.message}");
+                }
+            }
+        }
+
+        private static bool TryFindDimensionFullName(ModelDoc2 model, string dimensionName, out string fullName)
+        {
+            fullName = string.Empty;
+            Feature feature = model.FirstFeature() as Feature;
+            while (feature != null)
+            {
+                if (TryFindDimensionInFeature(feature, dimensionName, out fullName))
+                    return true;
+                feature = feature.GetNextFeature() as Feature;
+            }
+            return false;
+        }
+
+        private static bool TryFindDimensionInFeature(Feature feature, string dimensionName, out string fullName)
+        {
+            fullName = string.Empty;
+            object displayDimensionObject = feature.GetFirstDisplayDimension();
+            while (displayDimensionObject != null)
+            {
+                DisplayDimension displayDimension = displayDimensionObject as DisplayDimension;
+                Dimension dimension = displayDimension?.GetDimension() as Dimension;
+                if (dimension != null && string.Equals(dimension.Name?.Trim(), dimensionName, StringComparison.OrdinalIgnoreCase))
+                {
+                    fullName = dimension.FullName?.Trim() ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(fullName))
+                        return true;
+                }
+
+                if (displayDimension == null)
+                    break;
+                displayDimensionObject = feature.GetNextDisplayDimension(displayDimension);
+            }
+
+            Feature subFeature = feature.GetFirstSubFeature() as Feature;
+            while (subFeature != null)
+            {
+                if (TryFindDimensionInFeature(subFeature, dimensionName, out fullName))
+                    return true;
+                subFeature = subFeature.GetNextSubFeature() as Feature;
+            }
+            return false;
+        }
+
+        private static bool TryExtractFirstNumber(string text, out double value)
+        {
+            value = 0;
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            Match match = Regex.Match(text, @"(?<!\d)(\d+(?:\.\d+)?)");
+            return match.Success && double.TryParse(match.Groups[1].Value, out value) && value > 0;
         }
 
         public static NameSizeMatchResult Run(ModelDoc2 rootAssemblyModel)

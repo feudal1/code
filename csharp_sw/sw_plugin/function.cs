@@ -4312,8 +4312,10 @@ using SolidWorksAddinStudy.Services;
             Console.WriteLine("=== 名称尺寸匹配/替换开始 ===");
             var result = NameSizeMatchService.Run(swModel);
             Console.WriteLine($"=== 完成: 识别 {result.ParsedCount} 个, 不匹配 {result.MismatchCount} 个, 已替换 {result.ReplacedCount} 个, 替换失败 {result.ReplaceFailCount} 个 ===");
+            var tubeResult = NameSizeMatchService.ApplyWeldedSquareTubeLengthRule(swModel);
+            Console.WriteLine($"=== 焊接方管长规则: 匹配 {tubeResult.Matched} 个, 已修改 {tubeResult.Changed} 个, 跳过 {tubeResult.Skipped} 个 ===");
             swModel.EditRebuild3();
-            swApp.SendMsgToUser($"名称尺寸匹配完成：识别{result.ParsedCount}，不匹配{result.MismatchCount}，已替换{result.ReplacedCount}，失败{result.ReplaceFailCount}");
+            swApp.SendMsgToUser($"名称尺寸匹配完成：识别{result.ParsedCount}，不匹配{result.MismatchCount}，已替换{result.ReplacedCount}，失败{result.ReplaceFailCount}；焊接方管长：匹配{tubeResult.Matched}，修改{tubeResult.Changed}，跳过{tubeResult.Skipped}");
         }
         catch (OperationCanceledException)
         {
