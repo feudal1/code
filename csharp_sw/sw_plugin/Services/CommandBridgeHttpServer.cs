@@ -55,7 +55,8 @@ namespace SolidWorksAddinStudy
         {
             return string.Equals(commandName, "open_part_folder_menu", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(commandName, "opendwg", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(commandName, "sw_cmd_1006", StringComparison.OrdinalIgnoreCase);
+                || string.Equals(commandName, "sw_cmd_1006", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(commandName, "new_drw_menu", StringComparison.OrdinalIgnoreCase);
         }
 
         private readonly TcpListener _listener;
