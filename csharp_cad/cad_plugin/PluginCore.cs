@@ -8,6 +8,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.Colors;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.EditorInput;
 using Autodesk.AutoCAD.Geometry;
@@ -873,6 +874,8 @@ public sealed class PluginCore : ICadPluginCore
                                 ["length"] = length,
                                 ["radius"] = arc.Radius,
                                 ["center"] = new JArray(arc.Center.X, arc.Center.Y, arc.Center.Z),
+                                ["start"] = new JArray(arc.StartPoint.X, arc.StartPoint.Y, arc.StartPoint.Z),
+                                ["end"] = new JArray(arc.EndPoint.X, arc.EndPoint.Y, arc.EndPoint.Z),
                                 ["startAngle"] = arc.StartAngle,
                                 ["endAngle"] = arc.EndAngle,
                             },
@@ -1233,6 +1236,9 @@ public sealed class PluginCore : ICadPluginCore
 
         var created = new List<string>();
         var failed = new List<string>();
+        // HTTP/Idle 桥是在 AutoCAD 命令上下文之外执行的；写模型空间前必须显式锁定当前文档，
+        // 否则 Transaction 在 AppendEntity 时会抛 eLockViolation。
+        using DocumentLock documentLock = doc.LockDocument();
         using (Transaction tr = db.TransactionManager.StartTransaction())
         {
             BlockTable? bt = tr.GetObject(db.BlockTableId, OpenMode.ForRead) as BlockTable;
@@ -1265,6 +1271,10 @@ public sealed class PluginCore : ICadPluginCore
                     }
 
                     Point3d? dimLinePoint = ReadPoint(g["dimLinePoint"] as JArray);
+                    CadLog.Trace($"[PatternApply] 请求组 text={text}, measurement={Num(g, "measurement"):0.###}, entityType={entityType}, " +
+                        $"defPoints={FormatPointList(defPoints)}, dimLinePoint={(dimLinePoint?.ToString() ?? "<null>")}, " +
+                        $"rotation={(rotation?.ToString("0.######", CultureInfo.InvariantCulture) ?? "<null>")}, " +
+                        $"tolerance={(hasTolerance ? $"upper={upper:0.######}, lower={lower:0.######}" : "<none>")}");
                     Point3d fallbackDlp = new Point3d(
                         (defPoints[0].X + defPoints[1].X) / 2.0,
                         (defPoints[0].Y + defPoints[1].Y) / 2.0,
@@ -1326,10 +1336,9 @@ public sealed class PluginCore : ICadPluginCore
                         }
                     }
 
-                    if (!string.IsNullOrEmpty(text))
-                    {
-                        dim.DimensionText = text;
-                    }
+                    // 不设置 DimensionText：让 AutoCAD 根据真实定义点计算并显示尺寸值，
+                    // 避免文字覆盖导致测量值与几何不一致，也避免屏蔽公差显示。
+                    dim.Color = Color.FromColorIndex(ColorMethod.ByAci, 3); // ACI 3 = 绿色
 
                     ms.AppendEntity(dim);
                     tr.AddNewlyCreatedDBObject(dim, true);
@@ -1338,11 +1347,15 @@ public sealed class PluginCore : ICadPluginCore
                         ApplyToleranceViaCom(dim, upper, lower);
                     }
 
-                    created.Add(dim.ObjectId.Handle.ToString().ToUpperInvariant());
+                    string createdHandle = dim.ObjectId.Handle.ToString().ToUpperInvariant();
+                    created.Add(createdHandle);
+                    CadLog.Trace($"[PatternApply] 创建成功 handle={createdHandle}, actualMeasurement={dim.Measurement:0.######}");
                 }
                 catch (Exception ex)
                 {
-                    failed.Add($"{g["text"]?.ToString() ?? "?"}({ex.Message})");
+                    string failedText = g["text"]?.ToString() ?? "?";
+                    failed.Add($"{failedText}({ex.Message})");
+                    CadLog.Trace($"[PatternApply] 创建失败 text={failedText}, exception={ex}");
                 }
             }
 
@@ -1358,6 +1371,22 @@ public sealed class PluginCore : ICadPluginCore
     {
         try
         {
+            // 先写入 AcDbDimension 原生属性，确保图形数据库和重生成后仍保留公差。
+            dimension.Dimtol = true;
+            dimension.Dimtp = upper;
+            dimension.Dimtm = lower;
+            // 公差尾零抑制：0.100 → 0.1，0.000 → 0。
+            dimension.Dimtzin |= 8;
+            dimension.RecomputeDimensionBlock(true);
+            CadLog.Trace($"[PatternApply] 原生公差已写入 handle={dimension.ObjectId.Handle}, upper={upper:0.######}, lower={lower:0.######}");
+        }
+        catch (Exception ex)
+        {
+            CadLog.Trace($"[PatternApply] 原生公差写入失败 handle={dimension.ObjectId.Handle}: {ex.Message}");
+        }
+
+        try
+        {
             object? com = dimension.AcadObject;
             if (com == null)
             {
@@ -1370,11 +1399,19 @@ public sealed class PluginCore : ICadPluginCore
             t.InvokeMember("ToleranceDisplay", BindingFlags.SetProperty, null, com, new object[] { display });
             t.InvokeMember("ToleranceUpperLimit", BindingFlags.SetProperty, null, com, new object[] { upper });
             t.InvokeMember("ToleranceLowerLimit", BindingFlags.SetProperty, null, com, new object[] { lower });
+            CadLog.Trace($"[PatternApply] COM 公差已写入 handle={dimension.ObjectId.Handle}");
         }
-        catch
+        catch (Exception ex)
         {
-            // 公差应用失败不影响标注创建
+            CadLog.Trace($"[PatternApply] COM 公差写入失败 handle={dimension.ObjectId.Handle}: {ex.Message}");
         }
+    }
+
+    private static string FormatPointList(IReadOnlyList<Point3d> points)
+    {
+        if (points.Count == 0) return "<empty>";
+        return string.Join("; ", points.Select(p =>
+            $"({p.X.ToString("0.######", CultureInfo.InvariantCulture)},{p.Y.ToString("0.######", CultureInfo.InvariantCulture)},{p.Z.ToString("0.######", CultureInfo.InvariantCulture)})"));
     }
 
     private static double Num(JObject o, string key)

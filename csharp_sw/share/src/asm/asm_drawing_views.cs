@@ -62,6 +62,68 @@ namespace tools
             return null;
         }
 
+        /// <summary>装配体工程图三视图中的主视图（前视）。</summary>
+        public static View? CreateAssemblyFrontView(DrawingDoc drawingDoc, string modelPath, double x, double y)
+        {
+            return CreateStandardView(
+                drawingDoc,
+                modelPath,
+                x,
+                y,
+                "装配体主视图",
+                "*前视",
+                "*Front");
+        }
+
+        /// <summary>装配体工程图三视图中的俯视图。</summary>
+        public static View? CreateAssemblyTopView(DrawingDoc drawingDoc, string modelPath, double x, double y)
+        {
+            return CreateStandardView(
+                drawingDoc,
+                modelPath,
+                x,
+                y,
+                "装配体俯视图",
+                "*上视",
+                "*Top");
+        }
+
+        /// <summary>装配体工程图三视图中的右视图。</summary>
+        public static View? CreateAssemblyRightView(DrawingDoc drawingDoc, string modelPath, double x, double y)
+        {
+            return CreateStandardView(
+                drawingDoc,
+                modelPath,
+                x,
+                y,
+                "装配体右视图",
+                "*右视",
+                "*Right");
+        }
+
+        private static View? CreateStandardView(
+            DrawingDoc drawingDoc,
+            string modelPath,
+            double x,
+            double y,
+            string label,
+            params string[] viewNames)
+        {
+            foreach (string viewName in viewNames)
+            {
+                View? view = drawingDoc.CreateDrawViewFromModelView3(modelPath, viewName, x, y, 0);
+                if (view != null)
+                {
+                    ApplyTangentEdgesVisible(view);
+                    Console.WriteLine($"已创建{label}（{viewName}）模型={Path.GetFileName(modelPath)}");
+                    return view;
+                }
+            }
+
+            Console.WriteLine($"警告：{label}创建失败，模型={Path.GetFileName(modelPath)}");
+            return null;
+        }
+
         /// <summary>新建视图后显示切边（相切边），避免继承模板/模型视图的「隐藏」默认。</summary>
         private static void ApplyTangentEdgesVisible(View view)
         {

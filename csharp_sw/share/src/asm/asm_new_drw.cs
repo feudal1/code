@@ -9,18 +9,19 @@ using View = SolidWorks.Interop.sldworks.View;
 namespace tools
 {
     /// <summary>
-    /// 装配体工程图（1008）：*等轴侧 主视图 + 缩进 BOM + 自动球标。
+    /// 装配体工程图（1008）：三视图 + 自定义零件表 + 自动球标。
     /// 默认对当前装配体出图；在装配体中选中子装配体时对该子装配体出图。
     /// 与焊接图（1054）不同：1054 为总装配体主视图 + 各一级子装配体子视图。
     /// </summary>
     public class Asm_new_drw
     {
         // A4 横向约 297×210 mm；视图中心坐标（米），偏右避开左侧 BOM
-        private const double MainViewX = 0.23;
-        private const double MainViewY = 0.18;
-        // BottomLeft 锚点；图纸坐标（米），不随视图比例倍数变化
-        private const double BomAnchorX = 0.0505;
-        private const double BomAnchorY = 0.045;
+        private const double MainViewX = 0.155;
+        private const double MainViewY = 0.135;
+        private const double TopViewX = 0.155;
+        private const double TopViewY = 0.060;
+        private const double RightViewX = 0.255;
+        private const double RightViewY = 0.135;
 
         static public void run(SldWorks swApp, ModelDoc2 swModel, string? belongingAssemblyPathOverride = null)
         {
@@ -86,7 +87,7 @@ namespace tools
 
                 drawingDoc.GenerateViewPaletteViews(asmPath);
 
-                View? mainView = asm_drawing_views.CreateAssemblyMainView(
+                View? mainView = asm_drawing_views.CreateAssemblyFrontView(
                     drawingDoc, asmPath, MainViewX, MainViewY);
                 if (mainView == null)
                 {
@@ -95,41 +96,24 @@ namespace tools
                 }
 
                 asm_drawing_views.ApplyDocumentScaleMultiplier(mainView);
+                View? topView = asm_drawing_views.CreateAssemblyTopView(
+                    drawingDoc, asmPath, TopViewX, TopViewY);
+                View? rightView = asm_drawing_views.CreateAssemblyRightView(
+                    drawingDoc, asmPath, RightViewX, RightViewY);
+                if (topView != null)
+                {
+                    asm_drawing_views.ApplyDocumentScaleMultiplier(topView);
+                }
+                if (rightView != null)
+                {
+                    asm_drawing_views.ApplyDocumentScaleMultiplier(rightView);
+                }
                 drawingDoc.ActivateView(mainView.Name);
                 swModel.ClearSelection2(true);
                 swModel.EditRebuild3();
 
-                string configuration = target.Configuration;
-                string? bomTemplatePath = asm2bom.ResolveBomTableTemplatePath();
-                if (string.IsNullOrEmpty(bomTemplatePath))
-                {
-                    Console.WriteLine("警告：未在插件输出目录找到 bom-standard.sldbomtbt，跳过 BOM 表插入");
-                }
-                else
-                {
-                    BomTableAnnotation bomTable = mainView.InsertBomTable4(
-                        false,
-                        BomAnchorX,
-                        BomAnchorY,
-                        (int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_BottomLeft,
-                        (int)swBomType_e.swBomType_Indented,
-                        configuration,
-                        bomTemplatePath,
-                        false,
-                        1,
-                        false);
-
-                    if (bomTable == null)
-                    {
-                        Console.WriteLine("警告：BOM 表插入失败");
-                    }
-                    else
-                    {
-                        var bomTbl = (TableAnnotation)bomTable;
-                        asm2bom.TryDeleteBomDescriptionColumn(bomTbl, swModel);
-                        asm_auto_balloon.TryAutoBalloonFileName(drawingDoc, swModel, mainView);
-                    }
-                }
+                assembly_drawing_parts_table.Apply(swModel, (AssemblyDoc)asmDoc);
+                asm_auto_balloon.TryAutoBalloonFileName(drawingDoc, swModel, mainView);
 
                 swModel.Extension.SetUserPreferenceToggle(
                     (int)swUserPreferenceToggle_e.swDetailingAutoInsertCenterMarksForHoles, 0, false);
