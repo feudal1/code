@@ -35,6 +35,7 @@ public static class CadLog
         }
 
         string stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+        PluginLogDatabase.Append("CAD", "CAD 日志", $"[{stamp}] {message}");
         AppendLine(SharedLogFilePath, $"[{stamp}] [CAD] {message}");
         AppendLine(BridgeLogFilePath, $"[{stamp}] {message}");
     }

@@ -153,8 +153,11 @@ using SolidWorksAddinStudy.Services;
             var cmdAttrForRun = cmdAttr;
             bool success = false;
             string message = "ok";
+            string methodLogName = cmdAttrForRun?.LocalizedName ?? cmdAttrForRun?.Name ?? method.Name;
             try
             {
+                PluginRuntimeLog.BeginEntry("SolidWorks", methodLogName);
+                Console.WriteLine($"[插件方法开始] {methodLogName} ({method.Name})");
                 if (cmdAttrForRun != null && cmdAttrForRun.ShowOutputWindow)
                 {
                     ShowOutputWindow();
@@ -179,9 +182,11 @@ using SolidWorksAddinStudy.Services;
             finally
             {
                 WriteCommandActionLog(cmdAttrForRun, method.Name, success, message);
+                Console.WriteLine($"[插件方法结束] {methodLogName} · {(success ? "成功" : "失败")} · {message}");
+                PluginRuntimeLog.EndEntry(success);
                 if (success)
                 {
-                    string label = cmdAttrForRun?.LocalizedName ?? cmdAttrForRun?.Name ?? method.Name;
+                    string label = methodLogName;
                     SwToolbarEnqueueClient.TryEnqueue(label);
                 }
             }

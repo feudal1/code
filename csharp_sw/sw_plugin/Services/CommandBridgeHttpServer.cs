@@ -179,6 +179,13 @@ namespace SolidWorksAddinStudy
                     return;
                 }
 
+                if (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(pTrim, "/api/sw-plugin-logs", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteRawJson(stream, 200, PluginLogDatabase.ReadJson());
+                    return;
+                }
+
                 if (string.Equals(method, "DELETE", StringComparison.OrdinalIgnoreCase)
                     && string.Equals(pTrim, "/api/sw-plugin-log", StringComparison.OrdinalIgnoreCase))
                 {
@@ -192,6 +199,15 @@ namespace SolidWorksAddinStudy
                         WritePlainTextUtf8(stream, "ok");
                     }
 
+                    return;
+                }
+
+                if (string.Equals(method, "DELETE", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(pTrim, "/api/sw-plugin-logs", StringComparison.OrdinalIgnoreCase))
+                {
+                    string err = PluginLogDatabase.Clear();
+                    if (!string.IsNullOrEmpty(err)) WriteText(stream, 500, err, "text/plain");
+                    else WritePlainTextUtf8(stream, "ok");
                     return;
                 }
 

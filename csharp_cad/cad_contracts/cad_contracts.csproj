@@ -12,4 +12,8 @@
     <!-- 纯接口工程，不引用任何 AutoCAD 程序集：loader 与 core 通过它解耦 -->
   </PropertyGroup>
 
+  <ItemGroup>
+    <PackageReference Include="System.Data.SQLite" Version="1.0.118" />
+  </ItemGroup>
+
 </Project>

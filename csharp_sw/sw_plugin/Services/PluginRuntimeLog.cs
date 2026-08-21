@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace SolidWorksAddinStudy.Services
 {
@@ -13,6 +14,30 @@ namespace SolidWorksAddinStudy.Services
         private static readonly object AttachLock = new object();
         private static StableConsoleMirror? mirror;
         private static bool readyAnnounced;
+        private static readonly AsyncLocal<EntryCapture?> ActiveEntry = new AsyncLocal<EntryCapture?>();
+
+        public static void BeginEntry(string plugin, string title)
+        {
+            ActiveEntry.Value = new EntryCapture(plugin, title);
+        }
+
+        public static void EndEntry(bool success)
+        {
+            EntryCapture? entry = ActiveEntry.Value;
+            ActiveEntry.Value = null;
+            if (entry == null) return;
+            string content = entry.Content.ToString().TrimEnd();
+            if (content.Length > 0)
+            {
+                PluginLogDatabase.Append(entry.Plugin, entry.Title, content, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            }
+        }
+
+        private static void CaptureLine(string? value)
+        {
+            if (value == null) return;
+            ActiveEntry.Value?.Content.AppendLine(value);
+        }
 
         public static string LogFilePath =>
             Path.Combine(
@@ -223,6 +248,7 @@ namespace SolidWorksAddinStudy.Services
 
                 lock (attachLock)
                 {
+                    CaptureLine(value);
                     WriteToFile(() => file.WriteLine(value));
                 }
             }
@@ -292,6 +318,19 @@ namespace SolidWorksAddinStudy.Services
 
                 // 不调用 base.Dispose：避免 TextWriter 标记为已释放后 Console.Out 仍指向本实例时每次写入都抛异常
             }
+        }
+
+        private sealed class EntryCapture
+        {
+            public EntryCapture(string plugin, string title)
+            {
+                Plugin = plugin;
+                Title = title;
+            }
+
+            public string Plugin { get; }
+            public string Title { get; }
+            public StringBuilder Content { get; } = new StringBuilder();
         }
     }
 }
