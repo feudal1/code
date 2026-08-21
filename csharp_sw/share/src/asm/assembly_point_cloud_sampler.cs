@@ -80,7 +80,7 @@ namespace tools
             // 但对于不相关零件，仅采样包围盒角点（8 点灰色），不做全量面采样。
             ResolveLightweightSubAssemblies(asmDoc);
 
-            var allComponents = new List<Component2>();
+            var allComponents = new List<ComponentTraversal>();
             CollectAllPartComponents(asmDoc, allComponents);
 
             _coordDebugPrintedComponents.Clear();
@@ -90,8 +90,10 @@ namespace tools
             int relevantFull = 0;
             int irrelevantBBox = 0;
 
-            foreach (Component2 comp in allComponents)
+            foreach (ComponentTraversal traversal in allComponents)
             {
+                Component2 comp = traversal.Component;
+                IReadOnlyList<Component2> transformChain = traversal.TransformChain;
                 if (comp.IsSuppressed()) continue;
 
                 string compPath = SafeComponentPath(comp);
@@ -122,11 +124,11 @@ namespace tools
                     ModelDoc2? partDoc = SafeGetModelDoc(comp);
                     if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
                         continue;
-                    cloud = SampleComponentPointCloud(partDoc, comp, mathUtil);
+                    cloud = SampleComponentPointCloud(partDoc, comp, transformChain, mathUtil);
                 }
                 else
                 {
-                    cloud = SampleComponentBoundingBox(comp, mathUtil);
+                    cloud = SampleComponentBoundingBox(comp, transformChain, mathUtil);
                 }
 
                 if (cloud.Points.Count == 0) continue;
@@ -221,7 +223,22 @@ namespace tools
         /// <summary>
         /// 递归收集所有零件组件（子装配体已通过 ResolveLightweightSubAssemblies 解析）。
         /// </summary>
-        private static void CollectAllPartComponents(AssemblyDoc asmDoc, List<Component2> result)
+        private sealed class ComponentTraversal
+        {
+            public Component2 Component { get; }
+            public IReadOnlyList<Component2> TransformChain { get; }
+
+            public ComponentTraversal(Component2 component, IReadOnlyList<Component2> transformChain)
+            {
+                Component = component;
+                TransformChain = transformChain;
+            }
+        }
+
+        private static void CollectAllPartComponents(
+            AssemblyDoc asmDoc,
+            List<ComponentTraversal> result,
+            IReadOnlyList<Component2>? parentTransformChain = null)
         {
             try
             {
@@ -232,12 +249,14 @@ namespace tools
                     if (obj is not Component2 comp) continue;
                     try
                     {
+                        var transformChain = new List<Component2>(parentTransformChain ?? Array.Empty<Component2>());
+                        transformChain.Add(comp);
                         ModelDoc2? md = comp.GetModelDoc2() as ModelDoc2;
                         if (md == null) continue;
                         if (md.GetType() == (int)swDocumentTypes_e.swDocPART)
-                            result.Add(comp);
+                            result.Add(new ComponentTraversal(comp, transformChain));
                         else if (md.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
-                            CollectAllPartComponents((AssemblyDoc)md, result);
+                            CollectAllPartComponents((AssemblyDoc)md, result, transformChain);
                     }
                     catch { /* ignore */ }
                 }
@@ -376,6 +395,7 @@ namespace tools
         private static AssemblyComponentPointCloud SampleComponentPointCloud(
             ModelDoc2 partDoc,
             Component2 comp,
+            IReadOnlyList<Component2> transformChain,
             MathUtility? mathUtil)
         {
             var cloud = new AssemblyComponentPointCloud
@@ -419,7 +439,7 @@ namespace tools
                         continue;
                     }
 
-                    points.AddRange(SampleFacePointCloud(face, comp, mathUtil));
+                    points.AddRange(SampleFacePointCloud(face, comp, transformChain, mathUtil));
                     if (points.Count >= MaxPointsPerComponent)
                     {
                         points = points.Take(MaxPointsPerComponent).ToList();
@@ -441,10 +461,13 @@ namespace tools
         }
 
         /// <summary>
-        /// 不相关零件：零件本地包围盒 8 角点 × Transform2 → 装配系灰点；PartBBox 用零件本地系。
-        /// 无法取得 PartDoc 时回退 Component2.GetBox（已是父装配 AABB，不再二次变换；不填 PartBBox）。
+        /// 不相关零件：零件本地包围盒 8 角点沿组件变换链转换到根装配系；PartBBox 用零件本地系。
+        /// 无法取得 PartDoc 时回退 Component2.GetBox（当前父装配 AABB），再应用上级变换；不填 PartBBox。
         /// </summary>
-        private static AssemblyComponentPointCloud SampleComponentBoundingBox(Component2 comp, MathUtility? mathUtil)
+        private static AssemblyComponentPointCloud SampleComponentBoundingBox(
+            Component2 comp,
+            IReadOnlyList<Component2> transformChain,
+            MathUtility? mathUtil)
         {
             var cloud = new AssemblyComponentPointCloud
             {
@@ -459,25 +482,21 @@ namespace tools
                     && TryGetPartLocalBoxMeters(modelDoc, comp, out double[] partBox))
                 {
                     ApplyPartLocalBBoxMm(cloud, partBox);
-                    List<double[]> asmPoints = TransformBoxCornersToAssemblyMm(partBox, comp, mathUtil);
+                    List<double[]> asmPoints = TransformBoxCornersToAssemblyMm(partBox, transformChain, mathUtil);
                     cloud.Points = asmPoints;
                     ApplyAssemblyBBoxFromAsmPointsMm(cloud, asmPoints);
                     return cloud;
                 }
 
-                // 回退：GetBox 已是父装配轴对齐框（米），角点直接当装配系点，勿再乘 Transform2
+                // 回退：GetBox 是当前组件父装配轴对齐框（米），只需应用上级装配体变换。
                 object boxObj = comp.GetBox(false, false);
                 if (boxObj is double[] asmBox && asmBox.Length >= 6)
                 {
                     var asmPoints = new List<double[]>(8);
                     foreach (double[] c in MakeBoxCornersMeters(asmBox))
                     {
-                        asmPoints.Add(new[]
-                        {
-                            Math.Round(c[0] * 1000, 2),
-                            Math.Round(c[1] * 1000, 2),
-                            Math.Round(c[2] * 1000, 2)
-                        });
+                        double[]? pt = TransformParentPointToRoot(c[0], c[1], c[2], transformChain, mathUtil);
+                        if (pt != null) asmPoints.Add(pt);
                     }
                     cloud.Points = asmPoints;
                     ApplyAssemblyBBoxFromAsmPointsMm(cloud, asmPoints);
@@ -589,13 +608,13 @@ namespace tools
 
         private static List<double[]> TransformBoxCornersToAssemblyMm(
             double[] partBoxMeters,
-            Component2 comp,
+            IReadOnlyList<Component2> transformChain,
             MathUtility? mathUtil)
         {
             var asmPoints = new List<double[]>(8);
             foreach (double[] c in MakeBoxCornersMeters(partBoxMeters))
             {
-                double[]? pt = TransformPartPointToAssembly(c[0], c[1], c[2], comp, mathUtil);
+                double[]? pt = TransformPartPointToAssembly(c[0], c[1], c[2], transformChain, mathUtil);
                 if (pt != null)
                 {
                     asmPoints.Add(pt);
@@ -607,6 +626,7 @@ namespace tools
         private static List<double[]> SampleFacePointCloud(
             Face2 face,
             Component2 comp,
+            IReadOnlyList<Component2> transformChain,
             MathUtility? mathUtil)
         {
             var points = new List<double[]>();
@@ -637,7 +657,7 @@ namespace tools
                             continue;
                         }
 
-                        double[]? asmPt = TransformPartPointToAssembly(eval[0], eval[1], eval[2], comp, mathUtil);
+                        double[]? asmPt = TransformPartPointToAssembly(eval[0], eval[1], eval[2], transformChain, mathUtil);
                         if (asmPt != null)
                         {
                             points.Add(asmPt);
@@ -724,7 +744,7 @@ namespace tools
             double x,
             double y,
             double z,
-            Component2? comp,
+            IReadOnlyList<Component2>? transformChain,
             MathUtility? mathUtil)
         {
             if (mathUtil == null)
@@ -741,17 +761,24 @@ namespace tools
                     return null;
                 }
 
-                MathTransform? xform = null;
-                if (comp != null)
+                MathTransform? lastXform = null;
+                if (transformChain != null)
                 {
-                    xform = comp.Transform2 as MathTransform;
-                    if (xform != null)
+                    // Transform2 is relative to the component's immediate parent.
+                    // A part point starts in the leaf component, so apply the chain
+                    // from the part upward to the top-level assembly.
+                    for (int i = transformChain.Count - 1; i >= 0; i--)
                     {
+                        Component2 chainComponent = transformChain[i];
+                        MathTransform? xform = chainComponent.Transform2 as MathTransform;
+                        if (xform == null)
+                        {
+                            Debug.WriteLine($"[TransformPartPointToAssembly] Transform2 is null for component {chainComponent.Name2}");
+                            continue;
+                        }
+
                         mp = mp.MultiplyTransform(xform) as MathPoint;
-                    }
-                    else
-                    {
-                        Debug.WriteLine($"[TransformPartPointToAssembly] Transform2 is null for component {comp.Name2}");
+                        lastXform = xform;
                     }
                 }
 
@@ -761,11 +788,12 @@ namespace tools
                     return null;
                 }
 
+                Component2? comp = transformChain?.Count > 0 ? transformChain[transformChain.Count - 1] : null;
                 string compKey = $"{comp?.Name2?.Trim() ?? "?"}|{comp?.GetPathName()?.Trim() ?? "?"}";
                 if (!_coordDebugPrintedComponents.Contains(compKey))
                 {
                     _coordDebugPrintedComponents.Add(compKey);
-                    double[]? xformData = xform?.ArrayData as double[];
+                    double[]? xformData = lastXform?.ArrayData as double[];
                     string xformStr;
                     if (xformData == null || xformData.Length < 16)
                     {
@@ -775,7 +803,8 @@ namespace tools
                     {
                         xformStr = $"{xformData[0]:F2},{xformData[1]:F2},{xformData[2]:F2},{xformData[3]:F2},{xformData[4]:F2},{xformData[5]:F2},{xformData[6]:F2},{xformData[7]:F2},{xformData[8]:F2}|T=[{xformData[9]*1000:F2},{xformData[10]*1000:F2},{xformData[11]*1000:F2}] mm|{xformData[12]:F2},{xformData[13]:F2},{xformData[14]:F2},{xformData[15]:F2}";
                     }
-                    Console.WriteLine($"[PointCloudCoord] Transform for {compKey}: input=[{x * 1000:F2},{y * 1000:F2},{z * 1000:F2}] mm, output=[{data[0] * 1000:F2},{data[1] * 1000:F2},{data[2] * 1000:F2}] mm, matrix=[{xformStr}]");
+                    int depth = transformChain?.Count ?? 0;
+                    Console.WriteLine($"[PointCloudCoord] Transform for {compKey}: depth={depth}, input=[{x * 1000:F2},{y * 1000:F2},{z * 1000:F2}] mm, output=[{data[0] * 1000:F2},{data[1] * 1000:F2},{data[2] * 1000:F2}] mm, lastMatrix=[{xformStr}]");
                 }
 
                 return new[] { Math.Round(data[0] * 1000, 2), Math.Round(data[1] * 1000, 2), Math.Round(data[2] * 1000, 2) };
@@ -785,6 +814,26 @@ namespace tools
                 Debug.WriteLine($"[TransformPartPointToAssembly] Exception: {ex.Message}");
                 return new[] { Math.Round(x * 1000, 2), Math.Round(y * 1000, 2), Math.Round(z * 1000, 2) };
             }
+        }
+
+        private static double[]? TransformParentPointToRoot(
+            double x,
+            double y,
+            double z,
+            IReadOnlyList<Component2> transformChain,
+            MathUtility? mathUtil)
+        {
+            if (transformChain.Count <= 1)
+            {
+                return new[] { Math.Round(x * 1000, 2), Math.Round(y * 1000, 2), Math.Round(z * 1000, 2) };
+            }
+
+            return TransformPartPointToAssembly(
+                x,
+                y,
+                z,
+                transformChain.Take(transformChain.Count - 1).ToList(),
+                mathUtil);
         }
     }
 }
