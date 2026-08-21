@@ -917,9 +917,28 @@ public sealed class PluginCore : ICadPluginCore
             tr.Commit();
         }
 
+        CadLog.Trace($"[ReadGeometry] source={source}, selectedCount={selection.Value.Count}, " +
+            $"geometryCount={geometries.Count}, rawDimensionCount={annotations.Count}, skippedCount={skipped.Count}");
+        foreach (GeometryRecord geometry in geometries)
+        {
+            string handle = geometry.Json["id"]?.ToString() ?? "?";
+            CadLog.Trace($"[ReadGeometry] geometry handle={handle}, type={geometry.Type}, length={geometry.Length:0.######}, " +
+                $"radius={geometry.Radius:0.######}, start={geometry.Start}, end={geometry.End}, center={geometry.Center}");
+        }
+        foreach (AnnotationRecord annotation in annotations)
+        {
+            CadLog.Trace($"[ReadGeometry] rawDimension id={annotation.Id}, entityType={annotation.EntityType}, " +
+                $"text={annotation.Text}, measurement={annotation.Measurement:0.######}, " +
+                $"defPoints={FormatPointList(annotation.DefPoints)}, dimLinePoint={(annotation.DimLinePoint?.ToString() ?? "<null>")}, " +
+                $"rotation={(annotation.DimRotation?.ToString("0.######", CultureInfo.InvariantCulture) ?? "<null>")}, " +
+                $"tolerance={(annotation.HasTolerance ? $"upper={annotation.UpperLimit:0.######},lower={annotation.LowerLimit:0.######},text={annotation.ToleranceText}" : "<none>")}");
+        }
+
         // 拓扑化记录：选中线条/圆弧构成连接图，用 WL 颜色细化计算结构签名
         // （与尺度、旋转、平移无关）；拓扑相同的图形得到相同签名。
         PatternTopologyResult topology = BuildPatternTopology(geometries);
+        CadLog.Trace($"[ReadGeometry] topology signature={topology.Signature}, eps={topology.Eps:0.######}, nodes=" +
+            string.Join("; ", topology.Nodes.Select(n => $"{n.Id}:{n.Type}:len={n.Length:0.######}:degree={n.Degree}:wl={n.WlColor}")));
 
         // 标注 ↔ 线条关联（以标注为主：一个标注可对应一个或多个线条）
         // 容差按图纸坐标量级自适应，避免大图幅下固定绝对容差导致关联失败
@@ -932,6 +951,8 @@ public sealed class PluginCore : ICadPluginCore
             annotation.GeometryIds.AddRange(AssociateGeometryForAnnotation(
                 annotation.Measurement, geometries, assocTol, chainTol, bridgeTol, maxCoord,
                 annotation.DefPoints, annotation.DimRotation));
+            CadLog.Trace($"[ReadGeometry] association dimension={annotation.Id} text={annotation.Text} -> " +
+                $"[{string.Join(",", annotation.GeometryIds)}]");
         }
 
         // 靠"自己的图像"：仅从选中几何自身推导候选尺寸（不依赖已有尺寸对象）。
@@ -942,6 +963,8 @@ public sealed class PluginCore : ICadPluginCore
         int derivedCount = 0;
         if (derivedAnnotations.Count > 0)
         {
+            CadLog.Trace($"[ReadGeometry] derived candidates count={derivedAnnotations.Count}: " +
+                string.Join("; ", derivedAnnotations.Select(a => $"{a.Kind}:{a.Measurement:0.######}->[{string.Join(",", a.GeometryIds)}]")));
             foreach (AnnotationRecord derived in derivedAnnotations)
             {
                 AnnotationRecord? folded = null;
