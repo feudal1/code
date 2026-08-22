@@ -80,7 +80,7 @@ namespace tools
             // 但对于不相关零件，仅采样包围盒角点（8 点灰色），不做全量面采样。
             ResolveLightweightSubAssemblies(asmDoc);
 
-            var allComponents = new List<Component2>();
+            var allComponents = new List<ComponentTraversal>();
             CollectAllPartComponents(asmDoc, allComponents);
 
             _coordDebugPrintedComponents.Clear();
@@ -90,8 +90,10 @@ namespace tools
             int relevantFull = 0;
             int irrelevantBBox = 0;
 
-            foreach (Component2 comp in allComponents)
+            foreach (ComponentTraversal traversal in allComponents)
             {
+                Component2 comp = traversal.Component;
+                IReadOnlyList<Component2> transformChain = traversal.TransformChain;
                 if (comp.IsSuppressed()) continue;
 
                 string compPath = SafeComponentPath(comp);
@@ -122,11 +124,11 @@ namespace tools
                     ModelDoc2? partDoc = SafeGetModelDoc(comp);
                     if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
                         continue;
-                    cloud = SampleComponentPointCloud(partDoc, comp, mathUtil);
+                    cloud = SampleComponentPointCloud(partDoc, comp, transformChain, mathUtil);
                 }
                 else
                 {
-                    cloud = SampleComponentBoundingBox(comp, mathUtil);
+                    cloud = SampleComponentBoundingBox(comp, transformChain, mathUtil);
                 }
 
                 if (cloud.Points.Count == 0) continue;
@@ -219,17 +221,30 @@ namespace tools
         }
 
         /// <summary>
-        /// 从根装配体获取所有层级的零件组件。
-        /// <c>GetComponents(false)</c> 返回根装配体上下文中的扁平组件对象；
-        /// 不能递归调用子 AssemblyDoc.GetComponents，否则嵌套零件会丢失根装配体变换。
+        /// 从根装配体获取所有层级的零件组件，并保留每个零件到根装配体的变换链。
+        /// 每层使用自身 AssemblyDoc 的 GetComponents(true)，避免子装配体零件被误当成
+        /// 上一级装配体坐标；最终由 Transform2 链逐级变换到最上级装配体。
         /// </summary>
+        private sealed class ComponentTraversal
+        {
+            public Component2 Component { get; }
+            public IReadOnlyList<Component2> TransformChain { get; }
+
+            public ComponentTraversal(Component2 component, IReadOnlyList<Component2> transformChain)
+            {
+                Component = component;
+                TransformChain = transformChain;
+            }
+        }
+
         private static void CollectAllPartComponents(
             AssemblyDoc asmDoc,
-            List<Component2> result)
+            List<ComponentTraversal> result,
+            IReadOnlyList<Component2>? parentTransformChain = null)
         {
             try
             {
-                object[]? raw = asmDoc.GetComponents(false) as object[];
+                object[]? raw = asmDoc.GetComponents(true) as object[];
                 if (raw == null) return;
                 foreach (object obj in raw)
                 {
@@ -238,8 +253,12 @@ namespace tools
                     {
                         ModelDoc2? md = comp.GetModelDoc2() as ModelDoc2;
                         if (md == null) continue;
+                        var transformChain = new List<Component2>(parentTransformChain ?? Array.Empty<Component2>());
+                        transformChain.Add(comp);
                         if (md.GetType() == (int)swDocumentTypes_e.swDocPART)
-                            result.Add(comp);
+                            result.Add(new ComponentTraversal(comp, transformChain));
+                        else if (md.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                            CollectAllPartComponents((AssemblyDoc)md, result, transformChain);
                     }
                     catch { /* ignore */ }
                 }
@@ -378,6 +397,7 @@ namespace tools
         private static AssemblyComponentPointCloud SampleComponentPointCloud(
             ModelDoc2 partDoc,
             Component2 comp,
+            IReadOnlyList<Component2> transformChain,
             MathUtility? mathUtil)
         {
             var cloud = new AssemblyComponentPointCloud
@@ -421,7 +441,7 @@ namespace tools
                         continue;
                     }
 
-                    points.AddRange(SampleFacePointCloud(face, comp, mathUtil));
+                    points.AddRange(SampleFacePointCloud(face, comp, transformChain, mathUtil));
                     if (points.Count >= MaxPointsPerComponent)
                     {
                         points = points.Take(MaxPointsPerComponent).ToList();
@@ -448,6 +468,7 @@ namespace tools
         /// </summary>
         private static AssemblyComponentPointCloud SampleComponentBoundingBox(
             Component2 comp,
+            IReadOnlyList<Component2> transformChain,
             MathUtility? mathUtil)
         {
             var cloud = new AssemblyComponentPointCloud
@@ -463,7 +484,7 @@ namespace tools
                     && TryGetPartLocalBoxMeters(modelDoc, comp, out double[] partBox))
                 {
                     ApplyPartLocalBBoxMm(cloud, partBox);
-                    List<double[]> asmPoints = TransformBoxCornersToAssemblyMm(partBox, comp, mathUtil);
+                    List<double[]> asmPoints = TransformBoxCornersToAssemblyMm(partBox, transformChain, mathUtil);
                     cloud.Points = asmPoints;
                     ApplyAssemblyBBoxFromAsmPointsMm(cloud, asmPoints);
                     return cloud;
@@ -476,7 +497,7 @@ namespace tools
                     var asmPoints = new List<double[]>(8);
                     foreach (double[] c in MakeBoxCornersMeters(asmBox))
                     {
-                        double[]? pt = TransformParentPointToRoot(c[0], c[1], c[2], comp, mathUtil);
+                        double[]? pt = TransformParentPointToRoot(c[0], c[1], c[2], transformChain, mathUtil);
                         if (pt != null) asmPoints.Add(pt);
                     }
                     cloud.Points = asmPoints;
@@ -589,13 +610,13 @@ namespace tools
 
         private static List<double[]> TransformBoxCornersToAssemblyMm(
             double[] partBoxMeters,
-            Component2 comp,
+            IReadOnlyList<Component2> transformChain,
             MathUtility? mathUtil)
         {
             var asmPoints = new List<double[]>(8);
             foreach (double[] c in MakeBoxCornersMeters(partBoxMeters))
             {
-                double[]? pt = TransformPartPointToAssembly(c[0], c[1], c[2], comp, mathUtil);
+                double[]? pt = TransformPartPointToAssembly(c[0], c[1], c[2], transformChain, mathUtil);
                 if (pt != null)
                 {
                     asmPoints.Add(pt);
@@ -607,6 +628,7 @@ namespace tools
         private static List<double[]> SampleFacePointCloud(
             Face2 face,
             Component2 comp,
+            IReadOnlyList<Component2> transformChain,
             MathUtility? mathUtil)
         {
             var points = new List<double[]>();
@@ -637,7 +659,7 @@ namespace tools
                             continue;
                         }
 
-                        double[]? asmPt = TransformPartPointToAssembly(eval[0], eval[1], eval[2], comp, mathUtil);
+                        double[]? asmPt = TransformPartPointToAssembly(eval[0], eval[1], eval[2], transformChain, mathUtil);
                         if (asmPt != null)
                         {
                             points.Add(asmPt);
@@ -724,7 +746,7 @@ namespace tools
             double x,
             double y,
             double z,
-            Component2? comp,
+            IReadOnlyList<Component2>? transformChain,
             MathUtility? mathUtil)
         {
             if (mathUtil == null)
@@ -741,18 +763,18 @@ namespace tools
                     return null;
                 }
 
-                MathTransform? xform = null;
-                if (comp != null)
+                MathTransform? lastXform = null;
+                if (transformChain != null)
                 {
-                    // GetTotalTransform is explicitly the component-to-root transform.
-                    // Transform2 is not sufficient for nested components because its
-                    // coordinate context depends on the component's parent assembly.
-                    xform = comp.GetTotalTransform(false) as MathTransform;
-                    if (xform != null)
+                    // Transform2 is relative to the immediate parent. Apply the
+                    // leaf-to-root chain so nested parts land in the top assembly.
+                    for (int i = transformChain.Count - 1; i >= 0; i--)
                     {
+                        MathTransform? xform = transformChain[i].Transform2 as MathTransform;
+                        if (xform == null) continue;
                         mp = mp.MultiplyTransform(xform) as MathPoint;
+                        lastXform = xform;
                     }
-                    else Debug.WriteLine($"[TransformPartPointToAssembly] GetTotalTransform is null for component {comp.Name2}");
                 }
 
                 double[] data = (double[])mp.ArrayData;
@@ -761,11 +783,12 @@ namespace tools
                     return null;
                 }
 
+                Component2? comp = transformChain?.Count > 0 ? transformChain[transformChain.Count - 1] : null;
                 string compKey = $"{comp?.Name2?.Trim() ?? "?"}|{comp?.GetPathName()?.Trim() ?? "?"}";
                 if (!_coordDebugPrintedComponents.Contains(compKey))
                 {
                     _coordDebugPrintedComponents.Add(compKey);
-                    double[]? xformData = xform?.ArrayData as double[];
+                    double[]? xformData = lastXform?.ArrayData as double[];
                     string xformStr;
                     if (xformData == null || xformData.Length < 16)
                     {
@@ -791,20 +814,15 @@ namespace tools
             double x,
             double y,
             double z,
-            Component2 comp,
+            IReadOnlyList<Component2> transformChain,
             MathUtility? mathUtil)
         {
-            Component2? parent = null;
-            try
-            {
-                parent = comp.GetParent() as Component2;
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[TransformParentPointToRoot] GetParent failed: {ex.Message}");
-            }
-
-            return TransformPartPointToAssembly(x, y, z, parent, mathUtil);
+            // GetBox is expressed in the leaf's immediate-parent coordinates;
+            // skip the leaf and transform the box through its ancestor chain.
+            var parentChain = transformChain.Count > 1
+                ? transformChain.Take(transformChain.Count - 1).ToList()
+                : Array.Empty<Component2>();
+            return TransformPartPointToAssembly(x, y, z, parentChain, mathUtil);
         }
     }
 }
