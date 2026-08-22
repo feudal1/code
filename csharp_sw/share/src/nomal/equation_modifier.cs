@@ -28,21 +28,19 @@ namespace tools
     }
 
     /// <summary>
-    /// 方程式管理器：支持单零件或多零件统一窗口；列表项带零件前缀以区分重名变量。
+    /// 尺寸修改器：支持单零件或多零件统一窗口；只操作 DisplayDimension，不读取或写入任何方程式。
     /// </summary>
     public class EquationModifier
     {
         private sealed class EquationListRow
         {
             public ModelDoc2 Part = null!;
-            public int EquationIndex = -1; // 仅用于方程式
             public string PartDisplayLabel = "";
             public DisplayDimension? DisplayDim;
             public Dimension? Dim;
             public string DimensionFullName = "";
             public string FeatureName = "";
             public int DimensionType;
-            public bool IsDimension => Dim != null;
         }
 
         /// <summary>判断文档是否为零件或装配体（方程式可编辑的文档类型）。</summary>
@@ -72,15 +70,15 @@ namespace tools
         /// <summary>
         /// 单零件入口（兼容旧调用）。
         /// </summary>
-        public static string ModifyEquations(SldWorks swApp, ModelDoc2 swModel)
+        public static string ModifyDimensions(SldWorks swApp, ModelDoc2 swModel)
         {
-            return ModifyEquationsForParts(swApp, new List<ModelDoc2> { swModel });
+            return ModifyDimensionsForParts(swApp, new List<ModelDoc2> { swModel });
         }
 
         /// <summary>
-        /// 多零件：一个窗口列出所有方程式，每项带 [零件标签] 前缀。
+        /// 多零件：一个窗口列出所有可编辑尺寸，每项带 [零件标签] 前缀。
         /// </summary>
-        public static string ModifyEquationsForParts(SldWorks swApp, IList<ModelDoc2> parts)
+        public static string ModifyDimensionsForParts(SldWorks swApp, IList<ModelDoc2> parts)
         {
             if (swApp == null || parts == null || parts.Count == 0)
             {
@@ -121,8 +119,8 @@ namespace tools
             {
                 if (visibleParts.Count == 0)
                 {
-                    swApp.SendMsgToUser("所选文档均不可见，无法修改尺寸或方程式");
-                    return "所选文档均不可见，无法修改尺寸或方程式";
+                    swApp.SendMsgToUser("所选文档均不可见，无法修改尺寸");
+                    return "所选文档均不可见，无法修改尺寸";
                 }
 
                 if (invisiblePartNames.Count > 0)
@@ -138,7 +136,7 @@ namespace tools
                 }
 
                 var applied = new[] { false };
-                if (!ShowUnifiedEquationDialog(swApp, rows, applied))
+                if (!ShowUnifiedDimensionDialog(swApp, rows, applied))
                 {
                     return "用户取消了操作";
                 }
@@ -294,42 +292,23 @@ namespace tools
             }
         }
 
-        private static string FormatListLine(EquationListRow row)
+        private static string FormatDimensionListLine(EquationListRow row)
         {
             string docLabel = GetDocTypeLabel(row.Part);
-            if (row.IsDimension)
-            {
-                double mm = ReadDimensionValueMm(row.Dim!, row.DimensionType);
-                string typeStr = DimensionTypeToString(row.DimensionType);
-                return $"[{docLabel}: {row.PartDisplayLabel}] [{row.FeatureName}] [{typeStr}] {row.DimensionFullName} = {mm}";
-            }
-            else
-            {
-                var mgr = (EquationMgr)row.Part.GetEquationMgr();
-                string equation = mgr.get_Equation(row.EquationIndex);
-                bool isGlobalVar = mgr.get_GlobalVariable(row.EquationIndex);
-                string typeStr = isGlobalVar ? "[全局变量]" : "[尺寸方程]";
-                return $"[{docLabel}: {row.PartDisplayLabel}]  #{row.EquationIndex + 1} {typeStr} {equation}";
-            }
+            double mm = ReadDimensionValueMm(row.Dim!, row.DimensionType);
+            string typeStr = DimensionTypeToString(row.DimensionType);
+            return $"[{docLabel}: {row.PartDisplayLabel}] [{row.FeatureName}] [{typeStr}] {row.DimensionFullName} = {mm}";
         }
 
         private static string GetValueForEditing(EquationListRow row)
         {
-            if (row.IsDimension)
-            {
-                double mm = ReadDimensionValueMm(row.Dim!, row.DimensionType);
-                if (row.DimensionType == 13)
-                    return mm.ToString("G", CultureInfo.InvariantCulture);
-                return mm.ToString("F4", CultureInfo.InvariantCulture).TrimEnd('0').TrimEnd('.');
-            }
-            else
-            {
-                var mgr = (EquationMgr)row.Part.GetEquationMgr();
-                return ExtractEquationValue(mgr.get_Equation(row.EquationIndex));
-            }
+            double mm = ReadDimensionValueMm(row.Dim!, row.DimensionType);
+            if (row.DimensionType == 13)
+                return mm.ToString("G", CultureInfo.InvariantCulture);
+            return mm.ToString("F4", CultureInfo.InvariantCulture).TrimEnd('0').TrimEnd('.');
         }
 
-        private static bool ShowUnifiedEquationDialog(SldWorks swApp, List<EquationListRow> rows, bool[] appliedFlag)
+        private static bool ShowUnifiedDimensionDialog(SldWorks swApp, List<EquationListRow> rows, bool[] appliedFlag)
         {
             using (var form = new Form())
             {
@@ -360,7 +339,7 @@ namespace tools
 
                 var titleLabel = new Label
                 {
-                    Text = "此处列出所有可修改的尺寸/方程式。同名变量请认准 [零件/装配体: …] 标签；可多次「应用」，满意后点「完成」关闭。",
+                    Text = "此处列出当前文档的全部可修改尺寸；可多次「应用」，满意后点「完成」关闭。",
                     Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold, GraphicsUnit.Point),
                     AutoSize = true
                 };
@@ -376,7 +355,7 @@ namespace tools
 
                 for (int i = 0; i < rows.Count; i++)
                 {
-                    listBox.Items.Add(FormatListLine(rows[i]));
+                    listBox.Items.Add(FormatDimensionListLine(rows[i]));
                 }
 
                 mainPanel.Controls.Add(listBox, 0, 1);
@@ -450,7 +429,7 @@ namespace tools
                         return;
                     }
 
-                    listBox.Items[index] = FormatListLine(rows[index]);
+                    listBox.Items[index] = FormatDimensionListLine(rows[index]);
                 }
 
                 void SyncTextFromSelection()
@@ -504,7 +483,7 @@ namespace tools
                 {
                     if (listBox.SelectedIndex < 0)
                     {
-                        swApp.SendMsgToUser("请先选择一条尺寸或方程式");
+                        swApp.SendMsgToUser("请先选择一条尺寸");
                         return;
                     }
 
@@ -519,11 +498,11 @@ namespace tools
                     string originalValue = GetValueForEditing(row);
                     string calculatedValue = EvaluateExpression(newValue);
                     bool unchanged = IsEquationValueEquivalent(originalValue, calculatedValue);
-                    string targetName = row.IsDimension ? row.DimensionFullName : $"第 {row.EquationIndex + 1} 条";
+                    string targetName = row.DimensionFullName;
 
                     if (!unchanged)
                     {
-                        if (!TryApplyRowValue(row, newValue, calculatedValue, swApp))
+                        if (!TryApplyDimensionRowValue(row, calculatedValue, swApp))
                         {
                             return;
                         }
@@ -552,7 +531,7 @@ namespace tools
                 {
                     if (listBox.SelectedIndex < 0)
                     {
-                        swApp.SendMsgToUser("请先选择一条尺寸或方程式");
+                        swApp.SendMsgToUser("请先选择一条尺寸");
                         return;
                     }
 
@@ -565,14 +544,14 @@ namespace tools
 
                     var row = rows[listBox.SelectedIndex];
                     string calculatedValue = EvaluateExpression(newValue);
-                    if (!TryApplyRowValue(row, newValue, calculatedValue, swApp))
+                    if (!TryApplyDimensionRowValue(row, calculatedValue, swApp))
                     {
                         return;
                     }
 
                     RefreshListLine(listBox.SelectedIndex);
                     appliedFlag[0] = true;
-                    string targetName = row.IsDimension ? row.DimensionFullName : $"第 {row.EquationIndex + 1} 条";
+                    string targetName = row.DimensionFullName;
                     statusLabel.Text = $"已应用：{DateTime.Now:HH:mm:ss}  [{row.PartDisplayLabel}]  {targetName}";
                 }
 
@@ -600,15 +579,15 @@ namespace tools
                 };
 
                 bool accepted = form.ShowDialog() == DialogResult.OK;
-                RebuildDistinctEquationPartsAndAssembly(swApp, rows);
+                RebuildDistinctDimensionPartsAndAssembly(swApp, rows);
                 return accepted;
             }
         }
 
         /// <summary>
-        /// 关闭方程式窗口后：对涉及零件及其直接上级装配体各重建一次。
+        /// 关闭尺寸窗口后：对涉及零件及其直接上级装配体各重建一次。
         /// </summary>
-        private static void RebuildDistinctEquationPartsAndAssembly(SldWorks swApp, List<EquationListRow> rows)
+        private static void RebuildDistinctDimensionPartsAndAssembly(SldWorks swApp, List<EquationListRow> rows)
         {
             if (swApp == null || rows == null || rows.Count == 0)
             {
@@ -619,7 +598,7 @@ namespace tools
         }
 
         /// <summary>
-        /// 方程式写入后、重命名前：重建零件，并重建其直接所属装配体（上一级即可）。
+        /// 尺寸写入后、重命名前：重建零件，并重建其直接所属装配体（上一级即可）。
         /// </summary>
         private static void TryRebuildPartAndDirectParentAssembly(SldWorks swApp, ModelDoc2 part)
         {
@@ -809,17 +788,9 @@ namespace tools
             }
         }
 
-        private static bool TryApplyRowValue(EquationListRow row, string newValue, string calculatedValue, SldWorks swApp)
+        private static bool TryApplyDimensionRowValue(EquationListRow row, string calculatedValue, SldWorks swApp)
         {
-            if (row.IsDimension)
-            {
-                return TryApplyDimensionValue(row, calculatedValue, swApp);
-            }
-            else
-            {
-                var mgr = (EquationMgr)row.Part.GetEquationMgr();
-                return TryApplyEquationRhs(mgr, row.Part, row.EquationIndex, newValue, swApp, row.PartDisplayLabel);
-            }
+            return TryApplyDimensionValue(row, calculatedValue, swApp);
         }
 
         private static bool TryApplyDimensionValue(EquationListRow row, string calculatedValue, SldWorks swApp)

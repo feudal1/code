@@ -514,10 +514,22 @@ namespace SolidWorksAddinStudy
 
               string partname = Path.GetFileNameWithoutExtension(fullPath);
               string? currentDirectory = Path.GetDirectoryName(fullPath);
+              if (string.IsNullOrWhiteSpace(currentDirectory))
+              {
+                  throw new InvalidOperationException("无法获取零件所在目录");
+              }
+
+              string outputPath = one2step.ShouldUsePipeStepOutputFolder(fullPath)
+                  ? one2step.GetExpectedStepOutputPath(fullPath)
+                      ?? throw new InvalidOperationException("无法获取方管 STEP 输出路径")
+                  : Path.Combine(currentDirectory, "step", $"{partname}.STEP");
+              string? outputDirectory = Path.GetDirectoryName(outputPath);
               
-              string outputPath = Path.Combine(currentDirectory, "step", $"{partname}.STEP");
-              string outputDirectory = Path.GetDirectoryName(outputPath);
-              
+              if (string.IsNullOrWhiteSpace(outputDirectory))
+              {
+                  throw new InvalidOperationException("无法获取 STEP 输出目录");
+              }
+
               if (!Directory.Exists(outputDirectory))
               {
                   Directory.CreateDirectory(outputDirectory);
@@ -3124,7 +3136,7 @@ namespace SolidWorksAddinStudy
               }
 
               Debug.WriteLine($"目标零件数: {parts.Count}");
-              return EquationModifier.ModifyEquationsForParts(swApp, parts);
+              return EquationModifier.ModifyDimensionsForParts(swApp, parts);
           }
           catch (Exception ex)
           {
