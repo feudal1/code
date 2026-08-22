@@ -1165,7 +1165,13 @@ namespace tools
                     return Array.Empty<double>();
                 }
 
-                MathTransform? xform = comp.Transform2 as MathTransform;
+                // Transform2 only describes the immediate parent context.  Use the
+                // complete component-to-root transform for nested assemblies.
+                MathTransform? xform = comp.GetTotalTransform(false) as MathTransform;
+                if (xform == null)
+                {
+                    xform = comp.Transform2 as MathTransform;
+                }
                 if (xform != null)
                 {
                     mp = mp.MultiplyTransform(xform) as MathPoint;
@@ -1206,7 +1212,13 @@ namespace tools
                     return unit;
                 }
 
-                MathTransform? xform = comp.Transform2 as MathTransform;
+                // Transform2 only describes the immediate parent context.  Use the
+                // complete component-to-root transform for nested assemblies.
+                MathTransform? xform = comp.GetTotalTransform(false) as MathTransform;
+                if (xform == null)
+                {
+                    xform = comp.Transform2 as MathTransform;
+                }
                 if (xform != null)
                 {
                     mv = mv.MultiplyTransform(xform) as MathVector;

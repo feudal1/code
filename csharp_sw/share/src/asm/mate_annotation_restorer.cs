@@ -2745,7 +2745,16 @@ namespace tools
 
                 if (comp != null)
                 {
-                    MathTransform? xform = comp.Transform2 as MathTransform;
+                    // Transform2 is relative to the component's immediate parent.
+                    // Point-cloud matching is performed in the active/root assembly
+                    // context, so nested components must include the full hierarchy.
+                    MathTransform? xform = comp.GetTotalTransform(false) as MathTransform;
+                    if (xform == null)
+                    {
+                        // Keep compatibility with older SolidWorks/API states where
+                        // GetTotalTransform may temporarily return null.
+                        xform = comp.Transform2 as MathTransform;
+                    }
                     if (xform != null)
                     {
                         mp = mp.MultiplyTransform(xform) as MathPoint;
