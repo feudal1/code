@@ -211,6 +211,12 @@ public sealed class PluginCore : ICadPluginCore
                 }
             }
 
+            if (key.Equals("convert_dwg_version", StringComparison.Ordinal))
+            {
+                JObject args = ParseArgs(argsJson);
+                return ExecuteConvertDwgVersion(args);
+            }
+
             if (key.Equals("read_selected_geometry_complete", StringComparison.Ordinal))
             {
                 return BuildReadSelectedGeometryResult();
@@ -3379,6 +3385,77 @@ public sealed class PluginCore : ICadPluginCore
                 ["activeDocumentPath"] = path,
             }.ToString(Formatting.None)
             : Fail($"打开失败: {path}");
+    }
+
+    /// <summary>读取源 DWG 并另存为指定旧版本，不改写当前打开图纸。</summary>
+    private static string ExecuteConvertDwgVersion(JObject args)
+    {
+        string sourceRaw = Str(args, "documentPath");
+        if (string.IsNullOrWhiteSpace(sourceRaw)) sourceRaw = Str(args, "sourcePath");
+        if (string.IsNullOrWhiteSpace(sourceRaw)) return Fail("convert_dwg_version 需要 documentPath/sourcePath");
+
+        string sourcePath;
+        try { sourcePath = Path.GetFullPath(sourceRaw.Trim()); }
+        catch (Exception ex) { return Fail($"源文件路径无效: {ex.Message}"); }
+        if (!File.Exists(sourcePath)) return Fail($"源文件不存在: {sourcePath}");
+        if (!sourcePath.EndsWith(".dwg", StringComparison.OrdinalIgnoreCase)) return Fail("convert_dwg_version 仅支持 .dwg");
+
+        string versionText = Str(args, "targetVersion");
+        if (string.IsNullOrWhiteSpace(versionText)) versionText = "2018";
+        if (!TryParseDwgVersion(versionText, out DwgVersion targetVersion, out string normalizedVersion))
+        {
+            return Fail("不支持的目标版本。可选：2000、2004、2007、2010、2013、2018、2021、2024");
+        }
+
+        string outputRaw = Str(args, "outputPath");
+        string outputPath;
+        try
+        {
+            outputPath = string.IsNullOrWhiteSpace(outputRaw)
+                ? Path.Combine(Path.GetDirectoryName(sourcePath) ?? "", $"{Path.GetFileNameWithoutExtension(sourcePath)}_R{normalizedVersion}.dwg")
+                : Path.GetFullPath(outputRaw.Trim());
+        }
+        catch (Exception ex) { return Fail($"输出路径无效: {ex.Message}"); }
+        if (!outputPath.EndsWith(".dwg", StringComparison.OrdinalIgnoreCase)) outputPath += ".dwg";
+        if (string.Equals(sourcePath, outputPath, StringComparison.OrdinalIgnoreCase)) return Fail("为避免覆盖源图，输出路径必须与源文件不同");
+
+        try
+        {
+            string? outputDir = Path.GetDirectoryName(outputPath);
+            if (!string.IsNullOrWhiteSpace(outputDir)) Directory.CreateDirectory(outputDir);
+            if (File.Exists(outputPath)) return Fail($"输出文件已存在，为避免覆盖: {outputPath}");
+            using Database database = new Database(false, true);
+            database.ReadDwgFile(sourcePath, FileShare.Read, true, "");
+            database.SaveAs(outputPath, targetVersion);
+            return new JObject
+            {
+                ["success"] = true,
+                ["message"] = $"DWG 已转换为 {normalizedVersion} 版: {outputPath}",
+                ["sourcePath"] = sourcePath,
+                ["outputPath"] = outputPath,
+                ["targetVersion"] = normalizedVersion,
+            }.ToString(Formatting.None);
+        }
+        catch (Exception ex) { return Fail($"DWG 转换失败: {ex.Message}"); }
+    }
+
+    private static bool TryParseDwgVersion(string raw, out DwgVersion version, out string normalized)
+    {
+        string key = raw.Trim().ToUpperInvariant().Replace("AUTOCAD", "").Replace("ACAD", "");
+        key = key.Replace("年", "").Replace("版", "").Replace("R", "").Trim();
+        switch (key)
+        {
+            case "2000": version = DwgVersion.AC1015; normalized = "2000"; return true;
+            case "2004": version = DwgVersion.AC1018; normalized = "2004"; return true;
+            case "2007": version = DwgVersion.AC1021; normalized = "2007"; return true;
+            case "2010": version = DwgVersion.AC1024; normalized = "2010"; return true;
+            case "2013": version = DwgVersion.AC1027; normalized = "2013"; return true;
+            case "2018": version = DwgVersion.AC1032; normalized = "2018"; return true;
+            case "2021": version = DwgVersion.AC1036; normalized = "2021"; return true;
+            // AutoCAD 2021–2024 使用同一 DWG 格式（AC1036）。
+            case "2024": version = DwgVersion.AC1036; normalized = "2024"; return true;
+            default: version = DwgVersion.Current; normalized = ""; return false;
+        }
     }
 
     private static JObject ParseArgs(string argsJson)

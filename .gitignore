@@ -14,6 +14,7 @@ distribution/
 my_typescript/dist/
 my_typescript/dist-electron/
 my_typescript/dist-web/
+my_typescript/.local/deepseek-config.json
 
 # Throwaway debug scripts / probe outputs / parity test data (not source)
 _tmp_scripts/

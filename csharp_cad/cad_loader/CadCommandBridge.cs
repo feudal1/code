@@ -40,6 +40,7 @@ internal static class CadCommandBridge
         new() { Id = 1003, Name = "copyfile", LocalizedName = "COPYFILE", Tooltip = "保存当前图并复制文件到剪贴板" },
         new() { Id = 1004, Name = "open_dwg", LocalizedName = "open_dwg", Tooltip = "打开指定 DWG 图纸" },
         new() { Id = 1005, Name = "close_dwg", LocalizedName = "close_dwg", Tooltip = "关闭指定路径的 DWG（若已打开）；无 documentPath 则关闭活动文档" },
+        new() { Id = 1010, Name = "convert_dwg_version", LocalizedName = "convert_dwg_version", Tooltip = "将 DWG 另存为指定低版本；参数 documentPath、targetVersion、outputPath" },
         new() { Id = 1006, Name = "read_selected_geometry", LocalizedName = "read_selected_geometry", Tooltip = "读取当前选中的直线/圆弧和尺寸标注" },
         new() { Id = 1007, Name = "reload_plugin", LocalizedName = "CAD_HOTRELOAD", Tooltip = "热重载业务核心到当前 active 槽" },
         new() { Id = 1008, Name = "get_plugin_host_info", LocalizedName = "CAD_CORE_INFO", Tooltip = "查看 loader 与业务核心信息" },
@@ -327,6 +328,8 @@ internal static class CadCommandBridge
                 return "open_dwg";
             case "close_dwg":
                 return "close_dwg";
+            case "convert_dwg_version":
+                return "convert_dwg_version";
             default:
                 return null;
         }

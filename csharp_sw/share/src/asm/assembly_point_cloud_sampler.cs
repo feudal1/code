@@ -219,7 +219,9 @@ namespace tools
         }
 
         /// <summary>
-        /// 递归收集所有零件组件（子装配体已通过 ResolveLightweightSubAssemblies 解析）。
+        /// 从根装配体获取所有层级的零件组件。
+        /// <c>GetComponents(false)</c> 返回根装配体上下文中的扁平组件对象；
+        /// 不能递归调用子 AssemblyDoc.GetComponents，否则嵌套零件会丢失根装配体变换。
         /// </summary>
         private static void CollectAllPartComponents(
             AssemblyDoc asmDoc,
@@ -227,7 +229,7 @@ namespace tools
         {
             try
             {
-                object[]? raw = asmDoc.GetComponents(true) as object[];
+                object[]? raw = asmDoc.GetComponents(false) as object[];
                 if (raw == null) return;
                 foreach (object obj in raw)
                 {
@@ -238,8 +240,6 @@ namespace tools
                         if (md == null) continue;
                         if (md.GetType() == (int)swDocumentTypes_e.swDocPART)
                             result.Add(comp);
-                        else if (md.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
-                            CollectAllPartComponents((AssemblyDoc)md, result);
                     }
                     catch { /* ignore */ }
                 }
