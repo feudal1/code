@@ -14,8 +14,12 @@ $processId = $running.Id
 Write-Host "AutoCAD PID: $processId"
 
 if (-not (Test-Path -LiteralPath $SettingsPath)) {
-    Write-Error "Settings file not found: $SettingsPath"
-    exit 1
+    $examplePath = Join-Path (Split-Path -Parent $SettingsPath) 'settings.example.json'
+    if (Test-Path -LiteralPath $examplePath) {
+        Copy-Item -LiteralPath $examplePath -Destination $SettingsPath
+    } else {
+        Set-Content -LiteralPath $SettingsPath -Value "{}" -Encoding UTF8
+    }
 }
 
 $content = Get-Content -LiteralPath $SettingsPath -Raw -Encoding UTF8

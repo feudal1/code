@@ -1,5 +1,10 @@
 # Visual Studio
 .vs/
+
+# Workspace debug PIDs (rewritten by resolve-solidworks-pid / resolve-autocad-pid).
+# Template: .vscode/settings.example.json
+.vscode/settings.json
+
 *.vsidx
 *.suo
 *.ipch
