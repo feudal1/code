@@ -33,11 +33,6 @@ namespace tools
     {
         private const int FaceGridSize = 3;
         private const int MaxPointsPerComponent = 480;
-        /// <summary>不相关零件仅采样包围盒角点（8 点），显示为灰色。</summary>
-        private const int BBoxMaxPoints = 8;
-
-        /// <summary>记录已经打印过坐标系调试信息的组件，避免日志刷屏。</summary>
-        private static readonly HashSet<string> _coordDebugPrintedComponents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public static List<AssemblyComponentPointCloud> SampleActiveAssembly(
             SldWorks swApp,
@@ -75,104 +70,119 @@ namespace tools
 
             AssemblyDoc asmDoc = (AssemblyDoc)assemblyDoc;
             MathUtility? mathUtil = swApp.GetMathUtility() as MathUtility;
+            var totalSw = Stopwatch.StartNew();
+            long topologyMs = 0;
+            long faceMs = 0;
+            long bboxMs = 0;
+            string slowestName = "";
+            long slowestMs = 0;
 
-            // 仍须解析轻化子装配体以便 GetComponents(true) 能递归进入其内部。
-            // 但对于不相关零件，仅采样包围盒角点（8 点灰色），不做全量面采样。
-            ResolveLightweightSubAssemblies(asmDoc);
-
-            var allComponents = new List<ComponentTraversal>();
-            CollectAllPartComponents(asmDoc, allComponents);
-
-            _coordDebugPrintedComponents.Clear();
-            Console.WriteLine($"[PointCloudCoord] SampleActiveAssembly: assemblyPath={assemblyDoc.GetPathName()}, mathUtil={(mathUtil == null ? "null" : "ok")}, totalComponents={allComponents.Count}");
-
-            int totalParts = allComponents.Count;
-            int relevantFull = 0;
-            int irrelevantBBox = 0;
-
-            foreach (ComponentTraversal traversal in allComponents)
+            bool prevCmdInProgress = false;
+            try
             {
-                Component2 comp = traversal.Component;
-                IReadOnlyList<Component2> transformChain = traversal.TransformChain;
-                if (comp.IsSuppressed()) continue;
-
-                string compPath = SafeComponentPath(comp);
-                string compName = comp.Name2?.Trim() ?? "";
-
-                bool mateMatched = IsComponentAnnotated(compPath, compName, pathSet, nameSet);
-                bool topologyRegistered = false;
-                string functionalType = "";
-                if (!string.IsNullOrEmpty(compPath))
-                {
-                    topologyRegistered = MateAnnotationTopologyPart.TryGetFunctionallyRegisteredPartInfo(
-                        compPath, out RegisteredTopologyPartInfo topoInfo);
-                    if (topologyRegistered)
-                        functionalType = topoInfo.FunctionalComponentType?.Trim() ?? "";
-                }
-
-                // 仅标注匹配或已绑定功能构件类型的零件做全量面采样；其余用包围盒（快速）
-                bool isRelevant = mateMatched || !string.IsNullOrEmpty(functionalType);
-                Console.WriteLine($"[PointCloudCoord] component={compName}, path={compPath}, mateMatched={mateMatched}, topologyRegistered={topologyRegistered}, functionalType={functionalType}, isRelevant={isRelevant}");
-
-                // 相关零件需解析轻化做面采样；不相关零件也尽量解析以便取零件本地包围盒
-                TryResolveLightweightComponent(comp);
-
-                // 相关零件：全量面采样；不相关零件：零件本地包围盒 8 角点变换到装配系
-                AssemblyComponentPointCloud cloud;
-                if (isRelevant)
-                {
-                    ModelDoc2? partDoc = SafeGetModelDoc(comp);
-                    if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
-                        continue;
-                    cloud = SampleComponentPointCloud(partDoc, comp, transformChain, mathUtil);
-                }
-                else
-                {
-                    cloud = SampleComponentBoundingBox(comp, transformChain, mathUtil);
-                }
-
-                if (cloud.Points.Count == 0) continue;
-
-                if (isRelevant) relevantFull++; else irrelevantBBox++;
-
-                cloud.ComponentName = compName;
-                cloud.ComponentPath = compPath;
-                cloud.IsAnnotated = mateMatched;
-                cloud.TopologyRegistered = topologyRegistered;
-                cloud.FunctionalComponentType = functionalType;
-                result.Add(cloud);
+                prevCmdInProgress = swApp.CommandInProgress;
+                swApp.CommandInProgress = true;
             }
+            catch { /* 旧版 API */ }
 
-            if (result.Count > 0)
+            try
             {
-                double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
-                double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
-                foreach (var c in result)
+                // 沿 GetChildren 遇轻化子装配再解析即可，不必先 GetComponents(true) 全树展开。
+                var collectSw = Stopwatch.StartNew();
+                var allComponents = new List<ComponentTraversal>();
+                CollectAllPartComponents(asmDoc, allComponents);
+                collectSw.Stop();
+
+                int totalParts = allComponents.Count;
+                int relevantFull = 0;
+                int irrelevantBBox = 0;
+
+                foreach (ComponentTraversal traversal in allComponents)
                 {
-                    if (c.Points == null) continue;
-                    foreach (var pt in c.Points)
+                    var oneSw = Stopwatch.StartNew();
+                    Component2 comp = traversal.Component;
+                    IReadOnlyList<Component2> transformChain = traversal.TransformChain;
+                    if (IsFullySuppressed(comp)) continue;
+
+                    string compPath = SafeComponentPath(comp);
+                    string compName = comp.Name2?.Trim() ?? "";
+
+                    bool mateMatched = IsComponentAnnotated(compPath, compName, pathSet, nameSet);
+                    bool topologyRegistered = false;
+                    string functionalType = "";
+                    if (!string.IsNullOrEmpty(compPath))
                     {
-                        if (pt == null || pt.Length < 3) continue;
-                        minX = Math.Min(minX, pt[0]); minY = Math.Min(minY, pt[1]); minZ = Math.Min(minZ, pt[2]);
-                        maxX = Math.Max(maxX, pt[0]); maxY = Math.Max(maxY, pt[1]); maxZ = Math.Max(maxZ, pt[2]);
+                        var topoSw = Stopwatch.StartNew();
+                        topologyRegistered = MateAnnotationTopologyPart.TryGetFunctionallyRegisteredPartInfo(
+                            compPath, out RegisteredTopologyPartInfo topoInfo);
+                        topologyMs += topoSw.ElapsedMilliseconds;
+                        if (topologyRegistered)
+                            functionalType = topoInfo.FunctionalComponentType?.Trim() ?? "";
+                    }
+
+                    bool isRelevant = mateMatched || !string.IsNullOrEmpty(functionalType);
+                    TryResolveLightweightComponent(comp);
+
+                    MathTransform? cachedXform = GetComponentTotalTransform(transformChain);
+
+                    AssemblyComponentPointCloud cloud;
+                    if (isRelevant)
+                    {
+                        ModelDoc2? partDoc = SafeGetModelDoc(comp);
+                        if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                            continue;
+                        var faceSw = Stopwatch.StartNew();
+                        cloud = SampleComponentPointCloud(partDoc, cachedXform, mathUtil);
+                        faceMs += faceSw.ElapsedMilliseconds;
+                    }
+                    else
+                    {
+                        var boxSw = Stopwatch.StartNew();
+                        cloud = SampleComponentBoundingBox(comp, transformChain, cachedXform, mathUtil);
+                        bboxMs += boxSw.ElapsedMilliseconds;
+                    }
+
+                    if (cloud.Points.Count == 0) continue;
+
+                    if (isRelevant) relevantFull++; else irrelevantBBox++;
+
+                    cloud.ComponentName = compName;
+                    cloud.ComponentPath = compPath;
+                    cloud.IsAnnotated = mateMatched;
+                    cloud.TopologyRegistered = topologyRegistered;
+                    cloud.FunctionalComponentType = functionalType;
+                    result.Add(cloud);
+
+                    oneSw.Stop();
+                    if (oneSw.ElapsedMilliseconds > slowestMs)
+                    {
+                        slowestMs = oneSw.ElapsedMilliseconds;
+                        slowestName = compName;
                     }
                 }
-                // 整体点云范围不再打印到日志
-            }
 
-            if (result.Count == 0)
-            {
-                errorMessage = totalParts == 0
-                    ? "装配体无组件"
-                    : $"未能采样到任何零件点云（共 {totalParts} 零件）";
-            }
-            else
-            {
-                Debug.WriteLine($"[PointCloudSampler] 采样 {result.Count} 零件（全量面={relevantFull}，包围盒={irrelevantBBox}），共 {totalParts} 零件");
-            }
+                totalSw.Stop();
+                LastTimingText =
+                    $"收集{collectSw.ElapsedMilliseconds}ms 拓扑库{topologyMs}ms 面采样{faceMs}ms({relevantFull}件) 包围盒{bboxMs}ms({irrelevantBBox}件) 合计{totalSw.ElapsedMilliseconds}ms" +
+                    (string.IsNullOrEmpty(slowestName) ? "" : $" 最慢{slowestMs}ms={slowestName}");
+                Console.WriteLine($"[PointCloudSampler] {LastTimingText}；输出 {result.Count}/{totalParts} 零件");
 
-            return result;
+                if (result.Count == 0)
+                {
+                    errorMessage = totalParts == 0
+                        ? "装配体无组件"
+                        : $"未能采样到任何零件点云（共 {totalParts} 零件）";
+                }
+
+                return result;
+            }
+            finally
+            {
+                try { swApp.CommandInProgress = prevCmdInProgress; } catch { /* ignore */ }
+            }
         }
+
+        public static string LastTimingText { get; private set; } = "";
 
         /// <summary>
         /// 仅解析轻化子装配体（.sldasm），使 GetComponents(true) 能递归进入其内部。
@@ -221,9 +231,11 @@ namespace tools
         }
 
         /// <summary>
-        /// 从根装配体获取所有层级的零件组件，并保留每个零件到根装配体的变换链。
-        /// 每层使用自身 AssemblyDoc 的 GetComponents(true)，避免子装配体零件被误当成
-        /// 上一级装配体坐标；最终由 Transform2 链逐级变换到最上级装配体。
+        /// 从根装配顶层实例沿 <c>GetChildren</c> 往下走，始终用装配树里的 Component2
+        ///（可用 GetTotalTransform 变到根坐标）。
+        /// 不要对子装配体文档再 GetComponents：那是子装配自己的实例，会和根树重复，
+        /// 而且变换停在子装配原点，点云叠出鬼影。
+        /// 根上 GetComponents(true) 进不了未完全展开的轻化子装配，只靠它会只剩顶层零件。
         /// </summary>
         private sealed class ComponentTraversal
         {
@@ -239,34 +251,148 @@ namespace tools
 
         private static void CollectAllPartComponents(
             AssemblyDoc asmDoc,
-            List<ComponentTraversal> result,
-            IReadOnlyList<Component2>? parentTransformChain = null)
+            List<ComponentTraversal> result)
         {
             try
             {
-                object[]? raw = asmDoc.GetComponents(true) as object[];
-                if (raw == null) return;
-                foreach (object obj in raw)
+                object[]? top = asmDoc.GetComponents(false) as object[];
+                if (top == null) return;
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (object obj in top)
                 {
-                    if (obj is not Component2 comp) continue;
-                    try
-                    {
-                        ModelDoc2? md = comp.GetModelDoc2() as ModelDoc2;
-                        if (md == null) continue;
-                        var transformChain = new List<Component2>(parentTransformChain ?? Array.Empty<Component2>());
-                        transformChain.Add(comp);
-                        if (md.GetType() == (int)swDocumentTypes_e.swDocPART)
-                            result.Add(new ComponentTraversal(comp, transformChain));
-                        else if (md.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
-                            CollectAllPartComponents((AssemblyDoc)md, result, transformChain);
-                    }
-                    catch { /* ignore */ }
+                    if (obj is Component2 comp)
+                        CollectPartComponentRecursive(comp, result, seen, 0);
                 }
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"CollectAllPartComponents: {ex.Message}");
             }
+        }
+
+        private static void CollectPartComponentRecursive(
+            Component2 comp,
+            List<ComponentTraversal> result,
+            HashSet<string> seen,
+            int depth)
+        {
+            if (comp == null || depth > 64) return;
+            try
+            {
+                if (IsFullySuppressed(comp)) return;
+
+                TryResolveLightweightComponent(comp);
+
+                if (IsAssemblyInstance(comp))
+                {
+                    object[]? children = null;
+                    try
+                    {
+                        children = comp.GetChildren() as object[];
+                    }
+                    catch
+                    {
+                        children = null;
+                    }
+
+                    if (children == null || children.Length == 0)
+                    {
+                        TryResolveLightweightComponent(comp);
+                        try
+                        {
+                            children = comp.GetChildren() as object[];
+                        }
+                        catch
+                        {
+                            children = null;
+                        }
+                    }
+
+                    if (children == null) return;
+                    foreach (object childObj in children)
+                    {
+                        if (childObj is Component2 child)
+                            CollectPartComponentRecursive(child, result, seen, depth + 1);
+                    }
+                    return;
+                }
+
+                string key = comp.Name2?.Trim() ?? "";
+                if (string.IsNullOrEmpty(key))
+                    key = $"{SafeComponentPath(comp)}\0{seen.Count}";
+                if (!seen.Add(key)) return;
+
+                result.Add(new ComponentTraversal(comp, BuildRootTransformChain(comp)));
+            }
+            catch
+            {
+                /* ignore one bad component */
+            }
+        }
+
+        private static bool IsAssemblyInstance(Component2 comp)
+        {
+            string path = SafeComponentPath(comp);
+            if (IsSubAssemblyPath(path)) return true;
+            try
+            {
+                ModelDoc2? md = comp.GetModelDoc2() as ModelDoc2;
+                if (md != null)
+                    return md.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY;
+            }
+            catch
+            {
+                /* path already checked */
+            }
+            return false;
+        }
+
+        private static bool IsFullySuppressed(Component2 comp)
+        {
+            try
+            {
+                int state = comp.GetSuppression();
+                if (state == (int)swComponentSuppressionState_e.swComponentLightweight
+                    || state == (int)swComponentSuppressionState_e.swComponentFullyResolved)
+                {
+                    return false;
+                }
+            }
+            catch
+            {
+                /* fall through */
+            }
+
+            try
+            {
+                return comp.IsSuppressed();
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>叶零件 → 根装配：GetParent 链，根侧在前、零件在后。</summary>
+        private static List<Component2> BuildRootTransformChain(Component2 leaf)
+        {
+            var stack = new List<Component2>();
+            Component2? cur = leaf;
+            int guard = 0;
+            while (cur != null && guard++ < 64)
+            {
+                stack.Add(cur);
+                try
+                {
+                    cur = cur.GetParent() as Component2;
+                }
+                catch
+                {
+                    break;
+                }
+            }
+            stack.Reverse();
+            return stack;
         }
 
         /// <summary>
@@ -396,15 +522,10 @@ namespace tools
 
         private static AssemblyComponentPointCloud SampleComponentPointCloud(
             ModelDoc2 partDoc,
-            Component2 comp,
-            IReadOnlyList<Component2> transformChain,
+            MathTransform? cachedXform,
             MathUtility? mathUtil)
         {
-            var cloud = new AssemblyComponentPointCloud
-            {
-                ComponentName = comp.Name2?.Trim() ?? "",
-                ComponentPath = SafeComponentPath(comp)
-            };
+            var cloud = new AssemblyComponentPointCloud();
             PartDoc part = (PartDoc)partDoc;
             object[]? bodies = part.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
             if (bodies == null)
@@ -412,92 +533,87 @@ namespace tools
                 return cloud;
             }
 
-            try
-            {
-                Console.WriteLine($"[PointCloudCoord] Full sample for {comp.Name2}: bodies={bodies.Length}");
-            }
-            catch { }
-
-            var points = new List<double[]>();
+            var localPoints = new List<double[]>();
             bool reachedMax = false;
             foreach (object bodyObj in bodies)
             {
                 if (reachedMax) break;
-                if (bodyObj is not Body2 body)
-                {
-                    continue;
-                }
-
+                if (bodyObj is not Body2 body) continue;
                 object[]? faces = body.GetFaces() as object[];
-                if (faces == null)
-                {
-                    continue;
-                }
-
+                if (faces == null) continue;
                 foreach (object fObj in faces)
                 {
-                    if (fObj is not Face2 face)
+                    if (fObj is not Face2 face) continue;
+                    SampleFaceLocalPoints(face, localPoints, MaxPointsPerComponent);
+                    if (localPoints.Count >= MaxPointsPerComponent)
                     {
-                        continue;
-                    }
-
-                    points.AddRange(SampleFacePointCloud(face, comp, transformChain, mathUtil));
-                    if (points.Count >= MaxPointsPerComponent)
-                    {
-                        points = points.Take(MaxPointsPerComponent).ToList();
+                        if (localPoints.Count > MaxPointsPerComponent)
+                            localPoints.RemoveRange(MaxPointsPerComponent, localPoints.Count - MaxPointsPerComponent);
                         reachedMax = true;
                         break;
                     }
                 }
             }
 
-            cloud.Points = points;
-
-            // 零件坐标系包围盒：PartDoc 实体并集 / GetPartBox（零件本地系，米→毫米）
-            TryFillPartLocalBBox(cloud, partDoc, comp);
-
-            // 装配体坐标系包围盒：已变换到装配系的点云 AABB
-            ApplyAssemblyBBoxFromAsmPointsMm(cloud, points);
-
+            ApplyPartLocalBBoxFromLocalMeters(cloud, localPoints);
+            var asmPoints = new List<double[]>(localPoints.Count);
+            foreach (double[] p in localPoints)
+            {
+                double[]? asm = TransformLocalMetersToAssemblyMm(p[0], p[1], p[2], cachedXform, mathUtil);
+                if (asm != null) asmPoints.Add(asm);
+            }
+            cloud.Points = asmPoints;
+            ApplyAssemblyBBoxFromAsmPointsMm(cloud, asmPoints);
             return cloud;
         }
 
         /// <summary>
-        /// 不相关零件：零件本地包围盒 8 角点沿组件变换链转换到根装配系；PartBBox 用零件本地系。
-        /// 无法取得 PartDoc 时回退 Component2.GetBox（当前父装配 AABB），再应用上级变换；不填 PartBBox。
+        /// 不相关零件：零件本地包围盒 8 角点 × 叶组件 GetTotalTransform，与面采样同一套根装配坐标。
+        /// 不要用 Component2.GetBox 再乘父变换——GetBox 是父装配 AABB，嵌套件会停在子装配坐标系里。
         /// </summary>
         private static AssemblyComponentPointCloud SampleComponentBoundingBox(
             Component2 comp,
             IReadOnlyList<Component2> transformChain,
+            MathTransform? cachedXform,
             MathUtility? mathUtil)
         {
-            var cloud = new AssemblyComponentPointCloud
-            {
-                ComponentName = comp.Name2?.Trim() ?? "",
-                ComponentPath = SafeComponentPath(comp)
-            };
+            var cloud = new AssemblyComponentPointCloud();
             try
             {
                 ModelDoc2? modelDoc = SafeGetModelDoc(comp);
                 if (modelDoc != null
                     && modelDoc.GetType() == (int)swDocumentTypes_e.swDocPART
-                    && TryGetPartLocalBoxMeters(modelDoc, comp, out double[] partBox))
+                    && PartDimensionHelper.TryGetPartLocalBoxMeters((PartDoc)modelDoc, out double[] partBox))
                 {
                     ApplyPartLocalBBoxMm(cloud, partBox);
-                    List<double[]> asmPoints = TransformBoxCornersToAssemblyMm(partBox, transformChain, mathUtil);
+                    var asmPoints = new List<double[]>(8);
+                    foreach (double[] c in MakeBoxCornersMeters(partBox))
+                    {
+                        double[]? pt = TransformLocalMetersToAssemblyMm(c[0], c[1], c[2], cachedXform, mathUtil);
+                        if (pt != null) asmPoints.Add(pt);
+                    }
                     cloud.Points = asmPoints;
                     ApplyAssemblyBBoxFromAsmPointsMm(cloud, asmPoints);
                     return cloud;
                 }
 
-                // 回退：GetBox 是当前组件父装配轴对齐框（米），只需应用上级装配体变换。
+                // 无 PartDoc 时：根装配树取出的 GetBox 按活动装配（根）AABB 使用，不再乘父变换。
                 object boxObj = comp.GetBox(false, false);
-                if (boxObj is double[] asmBox && asmBox.Length >= 6)
+                if (boxObj is double[] rootBox && rootBox.Length >= 6)
                 {
-                    var asmPoints = new List<double[]>(8);
-                    foreach (double[] c in MakeBoxCornersMeters(asmBox))
+                    MathTransform? parentXform = null;
+                    if (transformChain != null && transformChain.Count > 1)
                     {
-                        double[]? pt = TransformParentPointToRoot(c[0], c[1], c[2], transformChain, mathUtil);
+                        try
+                        {
+                            parentXform = transformChain[transformChain.Count - 2].GetTotalTransform(false) as MathTransform;
+                        }
+                        catch { parentXform = null; }
+                    }
+                    var asmPoints = new List<double[]>(8);
+                    foreach (double[] c in MakeBoxCornersMeters(rootBox))
+                    {
+                        double[]? pt = TransformLocalMetersToAssemblyMm(c[0], c[1], c[2], parentXform, mathUtil);
                         if (pt != null) asmPoints.Add(pt);
                     }
                     cloud.Points = asmPoints;
@@ -511,52 +627,19 @@ namespace tools
             return cloud;
         }
 
-        private static void TryFillPartLocalBBox(
-            AssemblyComponentPointCloud cloud,
-            ModelDoc2 partDoc,
-            Component2 comp)
+        private static void ApplyPartLocalBBoxFromLocalMeters(AssemblyComponentPointCloud cloud, List<double[]> localMeters)
         {
-            if (!TryGetPartLocalBoxMeters(partDoc, comp, out double[] box))
+            if (localMeters == null || localMeters.Count == 0) return;
+            double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+            double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+            foreach (double[] p in localMeters)
             {
-                return;
+                if (p == null || p.Length < 3) continue;
+                minX = Math.Min(minX, p[0]); minY = Math.Min(minY, p[1]); minZ = Math.Min(minZ, p[2]);
+                maxX = Math.Max(maxX, p[0]); maxY = Math.Max(maxY, p[1]); maxZ = Math.Max(maxZ, p[2]);
             }
-
-            ApplyPartLocalBBoxMm(cloud, box);
-        }
-
-        private static bool TryGetPartLocalBoxMeters(ModelDoc2 modelDoc, Component2? comp, out double[] box6)
-        {
-            box6 = Array.Empty<double>();
-            if (modelDoc is not PartDoc partDoc)
-            {
-                return false;
-            }
-
-            TryActivateComponentConfiguration(modelDoc, comp);
-            return PartDimensionHelper.TryGetPartLocalBoxMeters(partDoc, out box6);
-        }
-
-        private static void TryActivateComponentConfiguration(ModelDoc2? doc, Component2? comp)
-        {
-            if (doc == null || comp == null)
-            {
-                return;
-            }
-
-            string cfg = comp.ReferencedConfiguration?.Trim() ?? "";
-            if (string.IsNullOrEmpty(cfg))
-            {
-                return;
-            }
-
-            try
-            {
-                doc.ShowConfiguration2(cfg);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"AssemblyPointCloudSampler.ShowConfiguration2: {ex.Message}");
-            }
+            if (minX == double.MaxValue) return;
+            ApplyPartLocalBBoxMm(cloud, new[] { minX, minY, minZ, maxX, maxY, maxZ });
         }
 
         private static void ApplyPartLocalBBoxMm(AssemblyComponentPointCloud cloud, double[] boxMeters)
@@ -608,71 +691,32 @@ namespace tools
             };
         }
 
-        private static List<double[]> TransformBoxCornersToAssemblyMm(
-            double[] partBoxMeters,
-            IReadOnlyList<Component2> transformChain,
-            MathUtility? mathUtil)
+        private static void SampleFaceLocalPoints(Face2 face, List<double[]> localMeters, int maxPoints)
         {
-            var asmPoints = new List<double[]>(8);
-            foreach (double[] c in MakeBoxCornersMeters(partBoxMeters))
-            {
-                double[]? pt = TransformPartPointToAssembly(c[0], c[1], c[2], transformChain, mathUtil);
-                if (pt != null)
-                {
-                    asmPoints.Add(pt);
-                }
-            }
-            return asmPoints;
-        }
-
-        private static List<double[]> SampleFacePointCloud(
-            Face2 face,
-            Component2 comp,
-            IReadOnlyList<Component2> transformChain,
-            MathUtility? mathUtil)
-        {
-            var points = new List<double[]>();
             try
             {
                 double[] uv = (double[])face.GetUVBounds();
-                if (uv == null || uv.Length < 4)
-                {
-                    return points;
-                }
-
+                if (uv == null || uv.Length < 4) return;
                 Surface surf = (Surface)face.GetSurface();
-                if (surf == null)
-                {
-                    return points;
-                }
-
+                if (surf == null) return;
                 int grid = Math.Max(2, FaceGridSize);
                 for (int iu = 0; iu < grid; iu++)
                 {
                     double u = grid == 1 ? uv[0] : uv[0] + (uv[1] - uv[0]) * iu / (grid - 1);
                     for (int iv = 0; iv < grid; iv++)
                     {
+                        if (localMeters.Count >= maxPoints) return;
                         double v = grid == 1 ? uv[2] : uv[2] + (uv[3] - uv[2]) * iv / (grid - 1);
                         double[] eval = (double[])surf.Evaluate(u, v, 0, 0);
-                        if (eval == null || eval.Length < 3)
-                        {
-                            continue;
-                        }
-
-                        double[]? asmPt = TransformPartPointToAssembly(eval[0], eval[1], eval[2], transformChain, mathUtil);
-                        if (asmPt != null)
-                        {
-                            points.Add(asmPt);
-                        }
+                        if (eval == null || eval.Length < 3) continue;
+                        localMeters.Add(new[] { eval[0], eval[1], eval[2] });
                     }
                 }
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"AssemblyPointCloudSampler.SampleFacePointCloud: {ex.Message}");
+                Debug.WriteLine($"AssemblyPointCloudSampler.SampleFaceLocalPoints: {ex.Message}");
             }
-
-            return points;
         }
 
         private static void TryResolveLightweightComponent(Component2? component)
@@ -729,100 +773,57 @@ namespace tools
         {
             try
             {
-                if (comp.IsLoaded())
-                {
-                    return comp.GetModelDoc2() as ModelDoc2;
-                }
+                return comp.GetModelDoc2() as ModelDoc2;
             }
             catch
             {
-                // ignore
+                return null;
             }
-
-            return null;
         }
 
-        private static double[]? TransformPartPointToAssembly(
+        private static MathTransform? GetComponentTotalTransform(IReadOnlyList<Component2>? chain)
+        {
+            if (chain == null || chain.Count == 0) return null;
+            Component2 leaf = chain[chain.Count - 1];
+            try
+            {
+                return leaf.GetTotalTransform(false) as MathTransform;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static double[]? TransformLocalMetersToAssemblyMm(
             double x,
             double y,
             double z,
-            IReadOnlyList<Component2>? transformChain,
+            MathTransform? cachedXform,
             MathUtility? mathUtil)
         {
             if (mathUtil == null)
             {
-                Debug.WriteLine($"[TransformPartPointToAssembly] mathUtil is null, returning raw coordinates");
                 return new[] { Math.Round(x * 1000, 2), Math.Round(y * 1000, 2), Math.Round(z * 1000, 2) };
             }
 
             try
             {
                 MathPoint? mp = mathUtil.CreatePoint(new[] { x, y, z }) as MathPoint;
-                if (mp == null)
+                if (mp == null) return null;
+                if (cachedXform != null)
                 {
-                    return null;
+                    mp = mp.MultiplyTransform(cachedXform) as MathPoint;
+                    if (mp == null) return null;
                 }
-
-                MathTransform? lastXform = null;
-                if (transformChain != null)
-                {
-                    // Transform2 is relative to the immediate parent. Apply the
-                    // leaf-to-root chain so nested parts land in the top assembly.
-                    for (int i = transformChain.Count - 1; i >= 0; i--)
-                    {
-                        MathTransform? xform = transformChain[i].Transform2 as MathTransform;
-                        if (xform == null) continue;
-                        mp = mp.MultiplyTransform(xform) as MathPoint;
-                        lastXform = xform;
-                    }
-                }
-
                 double[] data = (double[])mp.ArrayData;
-                if (data == null || data.Length < 3)
-                {
-                    return null;
-                }
-
-                Component2? comp = transformChain?.Count > 0 ? transformChain[transformChain.Count - 1] : null;
-                string compKey = $"{comp?.Name2?.Trim() ?? "?"}|{comp?.GetPathName()?.Trim() ?? "?"}";
-                if (!_coordDebugPrintedComponents.Contains(compKey))
-                {
-                    _coordDebugPrintedComponents.Add(compKey);
-                    double[]? xformData = lastXform?.ArrayData as double[];
-                    string xformStr;
-                    if (xformData == null || xformData.Length < 16)
-                    {
-                        xformStr = "N/A";
-                    }
-                    else
-                    {
-                        xformStr = $"{xformData[0]:F2},{xformData[1]:F2},{xformData[2]:F2},{xformData[3]:F2},{xformData[4]:F2},{xformData[5]:F2},{xformData[6]:F2},{xformData[7]:F2},{xformData[8]:F2}|T=[{xformData[9]*1000:F2},{xformData[10]*1000:F2},{xformData[11]*1000:F2}] mm|{xformData[12]:F2},{xformData[13]:F2},{xformData[14]:F2},{xformData[15]:F2}";
-                    }
-                    Console.WriteLine($"[PointCloudCoord] Transform for {compKey}: input=[{x * 1000:F2},{y * 1000:F2},{z * 1000:F2}] mm, output=[{data[0] * 1000:F2},{data[1] * 1000:F2},{data[2] * 1000:F2}] mm, totalMatrix=[{xformStr}]");
-                }
-
+                if (data == null || data.Length < 3) return null;
                 return new[] { Math.Round(data[0] * 1000, 2), Math.Round(data[1] * 1000, 2), Math.Round(data[2] * 1000, 2) };
             }
-            catch (Exception ex)
+            catch
             {
-                Debug.WriteLine($"[TransformPartPointToAssembly] Exception: {ex.Message}");
                 return new[] { Math.Round(x * 1000, 2), Math.Round(y * 1000, 2), Math.Round(z * 1000, 2) };
             }
-        }
-
-        private static double[]? TransformParentPointToRoot(
-            double x,
-            double y,
-            double z,
-            IReadOnlyList<Component2> transformChain,
-            MathUtility? mathUtil)
-        {
-            // GetBox is expressed in the leaf's immediate-parent coordinates;
-            // skip the leaf and transform the box through its ancestor chain.
-            var parentChain = transformChain.Count > 1
-                ? transformChain.Take(transformChain.Count - 1).ToList()
-                : Array.Empty<Component2>();
-            return TransformPartPointToAssembly(x, y, z, parentChain, mathUtil);
         }
     }
 }

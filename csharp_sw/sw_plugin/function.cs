@@ -1044,20 +1044,24 @@ using SolidWorksAddinStudy.Services;
 
             if (!string.IsNullOrWhiteSpace(restoreError) && restoreSummary.Attempted == 0)
             {
-                swApp.SendMsgToUser(restoreError);
+                BridgeAutomationContext.NotifyUser(swApp, restoreError);
                 return;
             }
 
-            swApp.SendMsgToUser(text);
+            // 成功不弹 SW 模态框（配合模板页由 TS 气泡提示）。失败仍提示。
+            if (restoreSummary.Failed > 0)
+            {
+                BridgeAutomationContext.NotifyUser(swApp, text);
+            }
         }
         catch (OperationCanceledException)
         {
-            swApp?.SendMsgToUser("命令已中止");
+            BridgeAutomationContext.NotifyUser(swApp, "命令已中止");
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"重建配合失败：{ex.Message}");
-            swApp?.SendMsgToUser($"重建配合失败：{ex.Message}");
+            BridgeAutomationContext.NotifyUser(swApp, $"重建配合失败：{ex.Message}");
         }
     }
 

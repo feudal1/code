@@ -765,6 +765,8 @@ public sealed class PluginCore : ICadPluginCore
         public string ComTolFlags { get; init; } = "";
         public string TextOverride { get; init; } = "";
         public string EntityType { get; init; } = "";
+        /// <summary>原生尺寸的真实测量语义；按原标注类型保存，禁止回忆时凭几何猜测。</summary>
+        public string MeasurementKind { get; init; } = "";
         /// <summary>尺寸类型（几何推导专用）：length/radius/diameter/distance/span/angle/sum；空=来自图纸标注。</summary>
         public string Kind { get; init; } = "";
         /// <summary>推导组是否折叠了图纸已有标注（继承其文字/公差）——对应图面真实存在的尺寸，应用时不应重复创建。</summary>
@@ -1093,6 +1095,7 @@ public sealed class PluginCore : ICadPluginCore
                     else
                     {
                         double ang = Math.Atan2(dp.Y - g.Center.Y, dp.X - g.Center.X);
+                        // 绝对 WCS 方位角：前端应用时须叠加图案转角，否则旋转 90° 后仍钉在原象限（如右侧）。
                         anchorSpecs.Add(new JObject
                         {
                             ["nodeId"] = nodeId,
@@ -1149,6 +1152,7 @@ public sealed class PluginCore : ICadPluginCore
                 ["dimComFlags"] = annotation.ComTolFlags,
                 ["dimTextOverride"] = annotation.TextOverride,
                 ["dimEntityType"] = annotation.EntityType,
+                ["measurementKind"] = annotation.MeasurementKind,
                 // 几何推导类型（length/radius/diameter/distance/span/angle/sum）；空=图纸原有标注。
                 // 折叠了已有标注的推导组按"本次尺寸"处理（图面已有真实尺寸，应用时跳过创建）
                 ["kind"] = annotation.Kind,
@@ -1194,6 +1198,8 @@ public sealed class PluginCore : ICadPluginCore
                 ["nodes"] = patternNodesJson,
                 ["annotatedSignature"] = annotatedTopology?.Signature,
                 ["annotatedNodes"] = annotatedTopology != null ? BuildPatternNodesJson(annotatedTopology) : null,
+                ["edges"] = BuildPatternEdgesJson(topology),
+                ["annotatedEdges"] = annotatedTopology != null ? BuildPatternEdgesJson(annotatedTopology) : null,
             },
             ["count"] = geometries.Count,
             ["annotationCount"] = annotations.Count,
@@ -1596,6 +1602,13 @@ public sealed class PluginCore : ICadPluginCore
             ComTolFlags = tol.ComFlags,
             TextOverride = text,
             EntityType = dimension.GetType().Name,
+            MeasurementKind = dimension.GetType().Name switch
+            {
+                "ArcDimension" => "arcLength",
+                "DiametricDimension" => "diameter",
+                "RadialDimension" => "radius",
+                _ => "",
+            },
             DefPoints = defPoints,
             DimLinePoint = dimLinePoint,
             DimRotation = dimRotation,
@@ -1902,11 +1915,21 @@ public sealed class PluginCore : ICadPluginCore
 
     private sealed class PatternNodeInfo
     {
+        public int SourceIndex { get; init; }
         public string Id { get; init; } = "";
         public string Type { get; init; } = "";
         public double Length { get; init; }
         public int Degree { get; init; }
         public string WlColor { get; init; } = "";
+    }
+
+    private sealed class PatternEdgeInfo
+    {
+        public int A { get; init; }
+        public int B { get; init; }
+        public int AEnd { get; init; } = -1;
+        public int BEnd { get; init; } = -1;
+        public string Relation { get; init; } = "coincident";
     }
 
     private sealed class PatternTopologyResult
@@ -1915,6 +1938,7 @@ public sealed class PluginCore : ICadPluginCore
         public double Eps { get; init; }
         public List<PatternNodeInfo> Nodes { get; } = new();
         public List<HashSet<int>> Adjacency { get; } = new();
+        public List<PatternEdgeInfo> Edges { get; } = new();
     }
 
     private static JArray BuildPatternNodesJson(PatternTopologyResult topology)
@@ -1932,6 +1956,25 @@ public sealed class PluginCore : ICadPluginCore
             });
         }
 
+        return arr;
+    }
+
+    private static JArray BuildPatternEdgesJson(PatternTopologyResult topology)
+    {
+        var arr = new JArray();
+        foreach (PatternEdgeInfo edge in topology.Edges)
+        {
+            PatternNodeInfo a = topology.Nodes.First(node => node.SourceIndex == edge.A);
+            PatternNodeInfo b = topology.Nodes.First(node => node.SourceIndex == edge.B);
+            arr.Add(new JObject
+            {
+                ["a"] = a.Id,
+                ["b"] = b.Id,
+                ["aEnd"] = edge.AEnd,
+                ["bEnd"] = edge.BEnd,
+                ["relation"] = edge.Relation,
+            });
+        }
         return arr;
     }
 
@@ -1956,10 +1999,18 @@ public sealed class PluginCore : ICadPluginCore
         {
             for (int j = i + 1; j < n; j++)
             {
-                if (EndpointsTouch(geometries[i], geometries[j], result.Eps))
+                bool touches = EndpointsTouch(geometries[i], geometries[j], result.Eps);
+                string? relation = touches ? "coincident" : GeometryRelation(geometries[i], geometries[j], result.Eps);
+                if (relation != null)
                 {
-                    result.Adjacency[i].Add(j);
-                    result.Adjacency[j].Add(i);
+                    if (touches)
+                    {
+                        result.Adjacency[i].Add(j);
+                        result.Adjacency[j].Add(i);
+                    }
+                    int aEnd = touches ? EndpointIndexAtConnection(geometries[i], geometries[j], result.Eps) : -1;
+                    int bEnd = touches ? EndpointIndexAtConnection(geometries[j], geometries[i], result.Eps) : -1;
+                    result.Edges.Add(new PatternEdgeInfo { A = i, B = j, AEnd = aEnd, BEnd = bEnd, Relation = relation });
                 }
             }
         }
@@ -1999,6 +2050,7 @@ public sealed class PluginCore : ICadPluginCore
         {
             result.Nodes.Add(new PatternNodeInfo
             {
+                SourceIndex = i,
                 Id = geometries[i].Json["id"]?.ToString() ?? "",
                 Type = geometries[i].Type,
                 Length = geometries[i].Length,
@@ -2031,7 +2083,8 @@ public sealed class PluginCore : ICadPluginCore
             return a.Length.CompareTo(b.Length);
         });
 
-        // 结构签名 = 节点多重集（类型+WL颜色+度），不含长度 → 相同拓扑即同签名
+        // 结构签名 = 节点多重集 + 连接边多重集（含连接端点角色）。
+        // 坐标、长度和绝对方向均不进入签名，因此整体旋转不会改变签名。
         var encodings = new List<string>(result.Nodes.Count);
         foreach (PatternNodeInfo node in result.Nodes)
         {
@@ -2039,8 +2092,36 @@ public sealed class PluginCore : ICadPluginCore
         }
 
         encodings.Sort(StringComparer.Ordinal);
-        result.Signature = "n" + n + "|" + string.Join("|", encodings);
+        var edgeEncodings = new List<string>(result.Edges.Count);
+        foreach (PatternEdgeInfo edge in result.Edges)
+        {
+            PatternNodeInfo a = result.Nodes.First(node => node.SourceIndex == edge.A);
+            PatternNodeInfo b = result.Nodes.First(node => node.SourceIndex == edge.B);
+            string left = $"{a.Type.Substring(0, 1)}{a.WlColor}:{a.Degree}:{edge.AEnd}";
+            string right = $"{b.Type.Substring(0, 1)}{b.WlColor}:{b.Degree}:{edge.BEnd}";
+            edgeEncodings.Add(string.CompareOrdinal(left, right) <= 0
+                ? $"{edge.Relation}:{left}>{right}"
+                : $"{edge.Relation}:{right}>{left}");
+        }
+        edgeEncodings.Sort(StringComparer.Ordinal);
+        result.Signature = "n" + n + "|" + string.Join("|", encodings)
+            + "|e" + result.Edges.Count + (edgeEncodings.Count > 0 ? "|" + string.Join("|", edgeEncodings) : "");
         return result;
+    }
+
+    private static int EndpointIndexAtConnection(GeometryRecord a, GeometryRecord b, double eps)
+    {
+        double start = GeometryPointDistance(a.Start, b);
+        double end = GeometryPointDistance(a.End, b);
+        return start <= end && start <= eps ? 0 : 1;
+    }
+
+    private static string? GeometryRelation(GeometryRecord a, GeometryRecord b, double eps)
+    {
+        if (a.Type != "line" || b.Type != "line") return null;
+        double? distance = ParallelLineDistance(a, b, Math.Max(a.Length, b.Length));
+        if (!distance.HasValue) return null;
+        return distance.Value <= eps ? "collinear" : "parallel";
     }
 
     private static double ComputeMaxCoordinate(List<GeometryRecord> geometries)
@@ -2545,10 +2626,12 @@ public sealed class PluginCore : ICadPluginCore
             double dx = g.End.X - g.Start.X;
             double dy = g.End.Y - g.Start.Y;
             double ang = Math.Atan2(dy, dx);
-            // 尺寸线偏移侧：逆时针法线，偏移取长度的 25%（有界，前端显示会再拉回）
+            // 尺寸线偏移侧：取顺时针法线（线段的对向侧），偏移取长度的 25%
+            // （有界，前端显示会再拉回）。这样斜线由左下指向右上时，
+            // 长度标注落在右下侧，而不是跑到左上侧。
             double off = Math.Max(2.0, len * 0.25);
-            double nx = -dy / len;
-            double ny = dx / len;
+            double nx = dy / len;
+            double ny = -dx / len;
             var dlp = new Point3d(
                 (g.Start.X + g.End.X) / 2.0 + nx * off,
                 (g.Start.Y + g.End.Y) / 2.0 + ny * off,
@@ -3404,7 +3487,7 @@ public sealed class PluginCore : ICadPluginCore
         if (string.IsNullOrWhiteSpace(versionText)) versionText = "2018";
         if (!TryParseDwgVersion(versionText, out DwgVersion targetVersion, out string normalizedVersion))
         {
-            return Fail("不支持的目标版本。可选：2000、2004、2007、2010、2013、2018、2021、2024");
+            return Fail("当前 AutoCAD API 不支持该目标版本。可选：2000、2007、2010、2013、2018、2021");
         }
 
         string outputRaw = Str(args, "outputPath");
@@ -3446,14 +3529,12 @@ public sealed class PluginCore : ICadPluginCore
         switch (key)
         {
             case "2000": version = DwgVersion.AC1015; normalized = "2000"; return true;
-            case "2004": version = DwgVersion.AC1018; normalized = "2004"; return true;
             case "2007": version = DwgVersion.AC1021; normalized = "2007"; return true;
             case "2010": version = DwgVersion.AC1024; normalized = "2010"; return true;
             case "2013": version = DwgVersion.AC1027; normalized = "2013"; return true;
             case "2018": version = DwgVersion.AC1032; normalized = "2018"; return true;
-            case "2021": version = DwgVersion.AC1036; normalized = "2021"; return true;
-            // AutoCAD 2021–2024 使用同一 DWG 格式（AC1036）。
-            case "2024": version = DwgVersion.AC1036; normalized = "2024"; return true;
+            // AutoCAD 2018–2023 使用 AC1032；当前引用的 AutoCAD API 不含 AC1036。
+            case "2021": version = DwgVersion.AC1032; normalized = "2021"; return true;
             default: version = DwgVersion.Current; normalized = ""; return false;
         }
     }

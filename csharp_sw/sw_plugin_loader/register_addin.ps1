@@ -71,25 +71,23 @@ try {
     Write-Host '===================================' -ForegroundColor Cyan
     Write-Host "DLL: $dllPath"
 
+    if (-not (Test-Path $loaderProj)) {
+        Write-Host "[FAIL] Loader project not found: $loaderProj" -ForegroundColor Red
+        exit 1
+    }
+
+    # Do not rely on DLL existence: an old loader DLL may still be present.
+    # Rebuild before every registration so the registry always receives the
+    # loader built from the current source.
+    Write-Host '[INFO] Building sw_plugin_loader before registration...' -ForegroundColor Yellow
+    dotnet build $loaderProj -c Debug 2>&1 | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] sw_plugin_loader build failed (exit=$LASTEXITCODE). Close SolidWorks and retry." -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
     if (-not (Test-Path $dllPath)) {
-        # Automated flow: when user clicks UI "register plugin", they likely haven't built the loader yet.
-        # Build it automatically before registering.
-        if (Test-Path $loaderProj) {
-            Write-Host '[INFO] sw_plugin_loader.dll not found, building sw_plugin_loader first...' -ForegroundColor Yellow
-            dotnet build $loaderProj -c Debug 2>&1 | Out-Host
-            if ($LASTEXITCODE -ne 0) {
-                Write-Host "[FAIL] sw_plugin_loader build failed (exit=$LASTEXITCODE)" -ForegroundColor Red
-                exit $LASTEXITCODE
-            }
-            if (-not (Test-Path $dllPath)) {
-                Write-Host "[FAIL] sw_plugin_loader.dll still missing after build. Check output dir: $outDir" -ForegroundColor Red
-                exit 1
-            }
-            Write-Host '[OK] sw_plugin_loader.dll generated' -ForegroundColor Green
-        } else {
-            Write-Host "[FAIL] sw_plugin_loader.dll not found. Build sw_plugin_loader project first." -ForegroundColor Red
-            exit 1
-        }
+        Write-Host "[FAIL] sw_plugin_loader.dll missing after build. Check output dir: $outDir" -ForegroundColor Red
+        exit 1
     }
 
     $legacyDll = Join-Path $scriptDir 'core\sw_plugin.dll'

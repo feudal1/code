@@ -24,8 +24,16 @@ public static class PluginLogDatabase
                 using var c = new SQLiteConnection(ConnectionString);
                 c.Open();
                 EnsureSchema(c);
-                using var cmd = new SQLiteCommand("INSERT INTO plugin_logs(timestamp_ms,plugin,title,content) VALUES(@t,@p,@n,@c);", c);
-                cmd.Parameters.AddWithValue("@t", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                long timestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                DateTime local = DateTimeOffset.FromUnixTimeMilliseconds(timestampMs).ToLocalTime().DateTime;
+                using var cmd = new SQLiteCommand(@"
+INSERT INTO plugin_logs(timestamp_ms, year, month, day, local_date, plugin, title, content)
+VALUES(@t, @y, @m, @d, @ld, @p, @n, @c);", c);
+                cmd.Parameters.AddWithValue("@t", timestampMs);
+                cmd.Parameters.AddWithValue("@y", local.Year);
+                cmd.Parameters.AddWithValue("@m", local.Month);
+                cmd.Parameters.AddWithValue("@d", local.Day);
+                cmd.Parameters.AddWithValue("@ld", local.ToString("yyyy-MM-dd"));
                 cmd.Parameters.AddWithValue("@p", plugin ?? "CAD");
                 cmd.Parameters.AddWithValue("@n", title ?? "CAD 日志");
                 cmd.Parameters.AddWithValue("@c", content);
@@ -37,10 +45,56 @@ public static class PluginLogDatabase
 
     private static void EnsureSchema(SQLiteConnection c)
     {
-        using var cmd = new SQLiteCommand(@"CREATE TABLE IF NOT EXISTS plugin_logs(
+        using (var cmd = new SQLiteCommand(@"CREATE TABLE IF NOT EXISTS plugin_logs(
 id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp_ms INTEGER NOT NULL,
+year INTEGER NOT NULL DEFAULT 0, month INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0,
+local_date TEXT NOT NULL DEFAULT '',
 plugin TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_plugin_logs_time ON plugin_logs(timestamp_ms DESC);", c);
-        cmd.ExecuteNonQuery();
+CREATE INDEX IF NOT EXISTS idx_plugin_logs_time ON plugin_logs(timestamp_ms DESC);", c))
+        {
+            cmd.ExecuteNonQuery();
+        }
+
+        EnsureColumn(c, "year", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(c, "month", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(c, "day", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(c, "local_date", "TEXT NOT NULL DEFAULT ''");
+
+        using (var dateIndex = new SQLiteCommand(
+            "CREATE INDEX IF NOT EXISTS idx_plugin_logs_local_date ON plugin_logs(local_date DESC);", c))
+        {
+            dateIndex.ExecuteNonQuery();
+        }
+
+        using var backfill = new SQLiteCommand(@"
+UPDATE plugin_logs
+SET
+  year = CAST(strftime('%Y', timestamp_ms / 1000.0, 'unixepoch', 'localtime') AS INTEGER),
+  month = CAST(strftime('%m', timestamp_ms / 1000.0, 'unixepoch', 'localtime') AS INTEGER),
+  day = CAST(strftime('%d', timestamp_ms / 1000.0, 'unixepoch', 'localtime') AS INTEGER),
+  local_date = strftime('%Y-%m-%d', timestamp_ms / 1000.0, 'unixepoch', 'localtime')
+WHERE local_date IS NULL OR TRIM(local_date) = '' OR year IS NULL OR year = 0;", c);
+        backfill.ExecuteNonQuery();
+    }
+
+    private static void EnsureColumn(SQLiteConnection c, string name, string typeSql)
+    {
+        bool exists = false;
+        using (var info = new SQLiteCommand("PRAGMA table_info(plugin_logs);", c))
+        using (var reader = info.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                if (string.Equals(reader.GetString(1), name, StringComparison.OrdinalIgnoreCase))
+                {
+                    exists = true;
+                    break;
+                }
+            }
+        }
+
+        if (exists) return;
+        using var alter = new SQLiteCommand($"ALTER TABLE plugin_logs ADD COLUMN {name} {typeSql};", c);
+        alter.ExecuteNonQuery();
     }
 }

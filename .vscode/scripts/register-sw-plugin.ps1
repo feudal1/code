@@ -28,11 +28,26 @@ if ($env:DSH_SW_REG_ELEVATED -ne '1' -and -not (Test-Admin)) {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$dllPath = Join-Path $repoRoot 'csharp_sw\sw_plugin_loader\sw_plugin_loader.dll'
+$loaderProj = Join-Path $repoRoot 'csharp_sw\sw_plugin_loader\sw_plugin_loader.csproj'
+$dllPath = Join-Path $repoRoot 'csharp_sw\sw_plugin\bin\Debug\net48\sw_plugin_loader.dll'
+
+if (-not (Test-Path -LiteralPath $loaderProj)) {
+    Write-Host "[FAIL] 未找到 Loader 项目: $loaderProj" -ForegroundColor Red
+    exit 1
+}
+
+# Always rebuild the loader before registration.  A stale DLL can exist and
+# silently pass an existence-only check, which leaves the registry pointing at
+# an old loader after the loader source has changed.
+Write-Host '正在重新编译 Loader...' -ForegroundColor Cyan
+dotnet build $loaderProj -c Debug 2>&1 | Out-Host
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[FAIL] Loader 编译失败（exit $LASTEXITCODE）。请关闭 SolidWorks 后重试。" -ForegroundColor Red
+    exit $LASTEXITCODE
+}
 
 if (-not (Test-Path -LiteralPath $dllPath)) {
-    Write-Host "[FAIL] 未找到 Loader DLL: $dllPath" -ForegroundColor Red
-    Write-Host '请先编译 sw_plugin_loader 项目。' -ForegroundColor Yellow
+    Write-Host "[FAIL] 编译后仍未找到 Loader DLL: $dllPath" -ForegroundColor Red
     exit 1
 }
 

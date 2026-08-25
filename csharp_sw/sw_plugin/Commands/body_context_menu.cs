@@ -4040,7 +4040,7 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("modify_part_stock");
       }
 
-      [SolidWorksAddinStudy.Command(2030, "修改零件库存数量", "修改当前选中零件的库存数量（写入公网 part_inventory 表，按 partName+partType 联合主键，零件/装配体右键都可用）", "modify_part_stock", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2035, "修改零件库存数量", "修改当前选中零件的库存数量（写入公网 part_inventory 表，按 partName+partType 联合主键，零件/装配体右键都可用）", "modify_part_stock", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
       private string ModifyPartStockFromContextMenu()
       {
           try

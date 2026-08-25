@@ -36,7 +36,7 @@ namespace SolidWorksAddinStudy
 
             string name = displayName.Trim();
 
-            // 纯本地 UI 动作不写入 AI 对话窗口日志（避免污染对话上下文）
+            // 纯本地 UI / 详细过程日志不写入 AI 对话窗口（避免污染对话上下文）
             if (ShouldSuppressAiChatWindowLog(name))
             {
                 return;
@@ -48,15 +48,28 @@ namespace SolidWorksAddinStudy
             }
         }
 
+        private static readonly HashSet<string> AiChatWindowSuppressedCommands = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "open_part_folder_menu",
+            "opendwg",
+            "sw_cmd_1006",
+            "new_drw_menu",
+            "register_mate_annotation",
+            "register_mate_annotations",
+            "register_all_mate_annotations",
+            "标注配合",
+            "sw_cmd_1059",
+            "query_plugin_logs",
+            "list_plugin_logs",
+        };
+
         /// <summary>
-        /// 不显示到 AI 对话窗口的命令（[SolidWorks 插件] … 行）：纯本地 UI 动作，对 AI 无上下文价值。
+        /// 不显示到 AI 对话窗口的命令（[SolidWorks 插件] … 行）：纯本地 UI 动作，或过程日志已写入 plugin_logs.db。
         /// </summary>
         private static bool ShouldSuppressAiChatWindowLog(string commandName)
         {
-            return string.Equals(commandName, "open_part_folder_menu", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(commandName, "opendwg", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(commandName, "sw_cmd_1006", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(commandName, "new_drw_menu", StringComparison.OrdinalIgnoreCase);
+            string baseName = commandName.Split('|')[0].Trim();
+            return AiChatWindowSuppressedCommands.Contains(baseName);
         }
 
         private readonly TcpListener _listener;

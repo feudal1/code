@@ -87,6 +87,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("templateId")]
         public string TemplateId { get; set; } = "";
 
+        /// <summary><c>sample_assembly_mate_point_cloud_preview</c>：true 时不返回点坐标，只返回各零件点数/包围盒（给 Agent 检查用）。</summary>
+        [JsonProperty("summaryOnly")]
+        public bool SummaryOnly { get; set; }
+
         /// <summary>配合模板显示名（新建/重命名）。</summary>
         [JsonProperty("templateName")]
         public string TemplateName { get; set; } = "";
@@ -315,6 +319,14 @@ namespace SolidWorksAddinStudy
         /// <summary><c>scan/list_drawing_tolerances</c>：公差库 SQLite 路径。</summary>
         [JsonProperty("drawingToleranceDbPath", NullValueHandling = NullValueHandling.Ignore)]
         public string? DrawingToleranceDbPath { get; set; }
+
+        /// <summary><c>query_plugin_logs</c>：插件日志库记录（%AppData%\SolidWorksAddinStudy\plugin_logs.db）。</summary>
+        [JsonProperty("pluginLogRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgePluginLogRow>? PluginLogRows { get; set; }
+
+        /// <summary><c>query_plugin_logs</c>：插件日志 SQLite 路径。</summary>
+        [JsonProperty("pluginLogDbPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PluginLogDbPath { get; set; }
 
         /// <summary><c>list_assembly_part_file_paths</c>：装配体 BOM 各零件的 SLDPRT/SLDASM 与同级 SLDDRW 磁盘路径。</summary>
         [JsonProperty("assemblyPartFileRows", NullValueHandling = NullValueHandling.Ignore)]
@@ -866,6 +878,42 @@ namespace SolidWorksAddinStudy
         public string UpdatedAt { get; set; } = "";
     }
 
+    internal sealed class BridgePluginLogRow
+    {
+        [JsonProperty("id")]
+        public long Id { get; set; }
+
+        [JsonProperty("timestamp")]
+        public long Timestamp { get; set; }
+
+        [JsonProperty("year")]
+        public int Year { get; set; }
+
+        [JsonProperty("month")]
+        public int Month { get; set; }
+
+        [JsonProperty("day")]
+        public int Day { get; set; }
+
+        [JsonProperty("localDate")]
+        public string LocalDate { get; set; } = "";
+
+        [JsonProperty("plugin")]
+        public string Plugin { get; set; } = "";
+
+        [JsonProperty("title")]
+        public string Title { get; set; } = "";
+
+        [JsonProperty("content", NullValueHandling = NullValueHandling.Ignore)]
+        public string? Content { get; set; }
+
+        [JsonProperty("contentLength")]
+        public int ContentLength { get; set; }
+
+        [JsonProperty("truncated", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? Truncated { get; set; }
+    }
+
     internal sealed class BridgeAssemblyPartFileRow
     {
         [JsonProperty("partName")]
@@ -978,6 +1026,9 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("points")]
         public List<double[]> Points { get; set; } = new List<double[]>();
+
+        [JsonProperty("pointCount")]
+        public int PointCount { get; set; }
 
         [JsonProperty("isAnnotated")]
         public bool IsAnnotated { get; set; }
@@ -1945,6 +1996,12 @@ namespace SolidWorksAddinStudy
                 return ListDrawingTolerancesBridge(request);
             }
 
+            if (string.Equals(rawAction, "query_plugin_logs", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rawAction, "list_plugin_logs", StringComparison.OrdinalIgnoreCase))
+            {
+                return QueryPluginLogsBridge(request);
+            }
+
             if (string.Equals(rawAction, "ping", StringComparison.OrdinalIgnoreCase))
             {
                 return BridgeResponse.Ok("pong");
@@ -2256,6 +2313,90 @@ namespace SolidWorksAddinStudy
                 Source = r.Source ?? string.Empty,
                 UpdatedAt = r.UpdatedAt ?? string.Empty,
             };
+        }
+
+        private const int PluginLogContentMaxChars = 16384;
+
+        /// <summary>
+        /// 查询 %AppData%\SolidWorksAddinStudy\plugin_logs.db（不访问 SolidWorks）。
+        /// keyword/search 模糊匹配 plugin/title/content；recordId 取单条全文；summaryOnly 只返回标题与长度。
+        /// </summary>
+        private static BridgeResponse QueryPluginLogsBridge(BridgeRequest? request)
+        {
+            string search = CoalesceArg(
+                request?.Search,
+                request?.Query,
+                request?.Keyword);
+            int limit = request?.Limit ?? 30;
+            bool summaryOnly = request?.SummaryOnly ?? false;
+            long? recordId = request?.RecordId;
+            if (recordId.HasValue && recordId.Value > 0)
+            {
+                summaryOnly = false;
+                limit = Math.Max(limit, 1);
+                search = "";
+            }
+
+            try
+            {
+                List<PluginLogDatabase.PluginLogRecord> records =
+                    PluginLogDatabase.Query(limit, search, recordId);
+                var rows = new List<BridgePluginLogRow>(records.Count);
+                foreach (PluginLogDatabase.PluginLogRecord r in records)
+                {
+                    string content = r.Content ?? string.Empty;
+                    bool truncated = false;
+                    string? payload = null;
+                    if (!summaryOnly)
+                    {
+                        if (content.Length > PluginLogContentMaxChars)
+                        {
+                            payload = content.Substring(0, PluginLogContentMaxChars)
+                                + $"\n…(已截断，原文 {content.Length} 字符；传 recordId={r.Id} 可再查)";
+                            truncated = true;
+                        }
+                        else
+                        {
+                            payload = content;
+                        }
+                    }
+
+                    rows.Add(new BridgePluginLogRow
+                    {
+                        Id = r.Id,
+                        Timestamp = r.TimestampMs,
+                        Year = r.Year,
+                        Month = r.Month,
+                        Day = r.Day,
+                        LocalDate = r.LocalDate ?? string.Empty,
+                        Plugin = r.Plugin ?? string.Empty,
+                        Title = r.Title ?? string.Empty,
+                        Content = payload,
+                        ContentLength = content.Length,
+                        Truncated = truncated ? true : null,
+                    });
+                }
+
+                string msg = rows.Count > 0
+                    ? $"共 {rows.Count} 条插件日志"
+                    : "暂无插件日志";
+                if (!string.IsNullOrEmpty(search))
+                {
+                    msg += $"（keyword={search}）";
+                }
+
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = msg,
+                    PluginLogRows = rows,
+                    PluginLogDbPath = PluginLogDatabase.DatabasePath
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"读取插件日志失败: {ex.Message}");
+            }
         }
 
         /// <summary>
@@ -2733,63 +2874,73 @@ namespace SolidWorksAddinStudy
         /// </summary>
         private BridgeResponse RegisterMateAnnotationsBridge(BridgeRequest request)
         {
-            SldWorks? swApp = GetSwApp();
-            if (swApp == null)
+            PluginRuntimeLog.BeginEntry("SolidWorks", "register_mate_annotation");
+            bool ok = false;
+            try
             {
-                return BridgeResponse.Fail("SolidWorks 未连接");
-            }
-
-            string asmHint = (
-                request?.AssemblyPath
-                ?? request?.BoundAssemblyPath
-                ?? string.Empty).Trim();
-            if (!string.IsNullOrEmpty(asmHint) && File.Exists(asmHint))
-            {
-                BridgeResponse openResp = OpenDocumentBridgeCore(asmHint);
-                if (!openResp.Success)
+                SldWorks? swApp = GetSwApp();
+                if (swApp == null)
                 {
-                    return openResp;
+                    return BridgeResponse.Fail("SolidWorks 未连接");
                 }
-            }
 
-            if (swApp.ActiveDoc is not ModelDoc2 model
-                || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-            {
-                return BridgeResponse.Fail("请先打开已保存的装配体");
-            }
+                string asmHint = (
+                    request?.AssemblyPath
+                    ?? request?.BoundAssemblyPath
+                    ?? string.Empty).Trim();
+                if (!string.IsNullOrEmpty(asmHint) && File.Exists(asmHint))
+                {
+                    BridgeResponse openResp = OpenDocumentBridgeCore(asmHint);
+                    if (!openResp.Success)
+                    {
+                        return openResp;
+                    }
+                }
 
-            string? templateId = request?.TemplateId?.Trim();
-            if (!string.IsNullOrWhiteSpace(templateId))
-            {
-                MateAnnotationPublisher.TrySelectTemplate(templateId, out _);
-            }
-            else
-            {
-                templateId = MateAnnotationPublisher.GetSelectedTemplateId();
-            }
+                if (swApp.ActiveDoc is not ModelDoc2 model
+                    || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    return BridgeResponse.Fail("请先打开已保存的装配体");
+                }
 
-            AssemblyMateAnnotationSnapshot? snapshot = MateAnnotationRecorder.RegisterSelectedMates(
-                swApp,
-                model,
-                out string? errorMessage);
-            if (snapshot == null)
-            {
-                return BridgeResponse.Fail(errorMessage ?? "标注配合失败");
-            }
+                string? templateId = request?.TemplateId?.Trim();
+                if (!string.IsNullOrWhiteSpace(templateId))
+                {
+                    MateAnnotationPublisher.TrySelectTemplate(templateId, out _);
+                }
+                else
+                {
+                    templateId = MateAnnotationPublisher.GetSelectedTemplateId();
+                }
 
-            string writtenId = MateAnnotationPublisher.MergeAndWrite(snapshot, templateId);
-            if (!MateAnnotationPublisher.TryReadById(writtenId, out AssemblyMateAnnotationSnapshot stored)
-                && !MateAnnotationPublisher.TryReadSelected(out stored))
-            {
-                stored = snapshot;
-                stored.TemplateId = writtenId;
-            }
+                AssemblyMateAnnotationSnapshot? snapshot = MateAnnotationRecorder.RegisterSelectedMates(
+                    swApp,
+                    model,
+                    out string? errorMessage);
+                if (snapshot == null)
+                {
+                    return BridgeResponse.Fail(errorMessage ?? "标注配合失败");
+                }
 
-            BridgeResponse response = BuildMateAnnotationBridgeResponse(stored);
-            response.Message = MateAnnotationRecorder.FormatSummary(stored).Replace("\r\n", "；").Replace("\n", "；");
-            response.SelectedTemplateId = writtenId;
-            response.TemplateId = writtenId;
-            return response;
+                string writtenId = MateAnnotationPublisher.MergeAndWrite(snapshot, templateId);
+                if (!MateAnnotationPublisher.TryReadById(writtenId, out AssemblyMateAnnotationSnapshot stored)
+                    && !MateAnnotationPublisher.TryReadSelected(out stored))
+                {
+                    stored = snapshot;
+                    stored.TemplateId = writtenId;
+                }
+
+                BridgeResponse response = BuildMateAnnotationBridgeResponse(stored);
+                response.Message = MateAnnotationRecorder.FormatSummary(stored).Replace("\r\n", "；").Replace("\n", "；");
+                response.SelectedTemplateId = writtenId;
+                response.TemplateId = writtenId;
+                ok = true;
+                return response;
+            }
+            finally
+            {
+                PluginRuntimeLog.EndEntry(ok);
+            }
         }
 
         /// <summary>
@@ -3673,6 +3824,7 @@ namespace SolidWorksAddinStudy
             }
 
             string asmPath = doc.GetPathName()?.Trim() ?? string.Empty;
+            var prepSw = Stopwatch.StartNew();
             AssemblyMateAnnotationSnapshot snapshot = new AssemblyMateAnnotationSnapshot();
             string? templateId = request?.TemplateId?.Trim();
             if (!string.IsNullOrWhiteSpace(templateId))
@@ -3693,40 +3845,26 @@ namespace SolidWorksAddinStudy
 
             AssemblyPointCloudSampler.CollectAnnotatedComponentKeys(
                 snapshot,
-                out HashSet<string> templatePaths,
-                out HashSet<string> templateNames);
-
-            MateAnnotationRestorer.CollectMateTemplateMatchedComponentKeys(
-                app,
-                doc,
-                snapshot,
                 out HashSet<string> mateMatchedPaths,
                 out HashSet<string> mateMatchedNames);
-
-            foreach (string p in templatePaths)
-            {
-                mateMatchedPaths.Add(p);
-            }
-
-            foreach (string n in templateNames)
-            {
-                mateMatchedNames.Add(n);
-            }
+            prepSw.Stop();
+            // 预览高亮用模板路径/名称即可。CollectMateTemplateMatchedComponentKeys 会按恢复配合
+            // 再解析每个实体（建图/采面），和后面的点云预览重复，大装配体可占一两分钟。
 
             // Debug: 收集匹配集合信息
             var allDebugLines = new List<string>
             {
-                $"[Match] 标注模板零件数: {templatePaths.Count}, 标注模板名称数: {templateNames.Count}",
-                $"[Match] 配合匹配路径数: {mateMatchedPaths.Count}, 配合匹配名称数: {mateMatchedNames.Count}"
+                $"[Match] 标注模板零件数: {mateMatchedPaths.Count}, 标注模板名称数: {mateMatchedNames.Count}",
+                $"[Timing] 读模板/拓扑 {prepSw.ElapsedMilliseconds}ms"
             };
-            if (templatePaths.Count <= 10)
+            if (mateMatchedPaths.Count <= 10)
             {
-                foreach (var p in templatePaths)
+                foreach (var p in mateMatchedPaths)
                     allDebugLines.Add($"[Match] 模板路径: {p}");
             }
-            if (templateNames.Count <= 10)
+            if (mateMatchedNames.Count <= 10)
             {
-                foreach (var n in templateNames)
+                foreach (var n in mateMatchedNames)
                     allDebugLines.Add($"[Match] 模板名称: {n}");
             }
 
@@ -3770,25 +3908,37 @@ namespace SolidWorksAddinStudy
             }
 
             List<BridgeAssemblyComponentPointCloudRow> rows = clouds
-                .Select(c => new BridgeAssemblyComponentPointCloudRow
+                .Select(c =>
                 {
-                    ComponentName = c.ComponentName ?? "",
-                    ComponentPath = c.ComponentPath ?? "",
-                    Points = c.Points ?? new List<double[]>(),
-                    IsAnnotated = c.IsAnnotated,
-                    TopologyRegistered = c.TopologyRegistered,
-                    PartCategoryType = c.FunctionalComponentType ?? "",
-                    PartBBoxMin = c.PartBBoxMin?.ToList(),
-                    PartBBoxMax = c.PartBBoxMax?.ToList(),
-                    AssemblyBBoxMin = c.AssemblyBBoxMin?.ToList(),
-                    AssemblyBBoxMax = c.AssemblyBBoxMax?.ToList()
+                    List<double[]> pts = c.Points ?? new List<double[]>();
+                    return new BridgeAssemblyComponentPointCloudRow
+                    {
+                        ComponentName = c.ComponentName ?? "",
+                        ComponentPath = c.ComponentPath ?? "",
+                        Points = request?.SummaryOnly == true ? new List<double[]>() : pts,
+                        PointCount = pts.Count,
+                        IsAnnotated = c.IsAnnotated,
+                        TopologyRegistered = c.TopologyRegistered,
+                        PartCategoryType = c.FunctionalComponentType ?? "",
+                        PartBBoxMin = c.PartBBoxMin?.ToList(),
+                        PartBBoxMax = c.PartBBoxMax?.ToList(),
+                        AssemblyBBoxMin = c.AssemblyBBoxMin?.ToList(),
+                        AssemblyBBoxMax = c.AssemblyBBoxMax?.ToList()
+                    };
                 })
                 .ToList();
+
+            int fullFace = rows.Count(r => r.PointCount > 8);
+            int bboxOnly = rows.Count - fullFace;
+            int nested = rows.Count(r => (r.ComponentName ?? "").IndexOf('/') >= 0);
+            string cloudSummary =
+                $"采样 {rows.Count} 零件（全量面={fullFace}，包围盒={bboxOnly}，嵌套={nested}），共 {rows.Sum(r => r.PointCount)} 点" +
+                $"；耗时 准备{prepSw.ElapsedMilliseconds}ms {AssemblyPointCloudSampler.LastTimingText}";
 
             return new BridgeResponse
             {
                 Success = true,
-                Message = "ok",
+                Message = cloudSummary,
                 AssemblyPath = asmPath,
                 AssemblyComponentPointClouds = rows
             };
@@ -7540,6 +7690,11 @@ namespace SolidWorksAddinStudy
                     }
 
                     string cmdLine = request.CommandName.Trim();
+                    if (string.Equals(cmdLine, "restore_mate_annotations", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return RestoreMateAnnotationsBridge(request);
+                    }
+
                     if (IsDwgExportStatusBridgeCommandName(cmdLine))
                     {
                         PartDrawingStatusPublisher.ConsumePendingDwgExportPartNameHints();
@@ -7740,6 +7895,9 @@ namespace SolidWorksAddinStudy
                     return RunOnMainThread(() => ScanDrawingTolerancesBridge(request));
                 case "list_drawing_tolerances":
                     return ListDrawingTolerancesBridge(request);
+                case "query_plugin_logs":
+                case "list_plugin_logs":
+                    return QueryPluginLogsBridge(request);
                 case "create_empty_assembly":
                     return RunOnMainThread(() => CreateEmptyAssemblyBridge(request));
                 case "insert_assembly_component":
@@ -8112,6 +8270,12 @@ namespace SolidWorksAddinStudy
                 return ListDrawingTolerancesBridge(request);
             }
 
+            if (string.Equals(actionName, "query_plugin_logs", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(actionName, "list_plugin_logs", StringComparison.OrdinalIgnoreCase))
+            {
+                return QueryPluginLogsBridge(request);
+            }
+
             if (string.Equals(actionName, "list_tools", StringComparison.OrdinalIgnoreCase))
             {
                 return new BridgeResponse
@@ -8330,6 +8494,11 @@ namespace SolidWorksAddinStudy
                 },
                 new BridgeActionInfo
                 {
+                    Name = "query_plugin_logs",
+                    Description = "查询插件日志库 plugin_logs.db（标注配合等过程日志不进 AI 对话窗口，用本动作查）。keyword/search 匹配 plugin/title/content；recordId 取单条；summaryOnly=true 只返回标题；limit 默认 30。别名 list_plugin_logs"
+                },
+                new BridgeActionInfo
+                {
                     Name = "create_empty_assembly",
                     Description = "新建空装配体并保存（参数: documentPath 保存完整路径）"
                 },
@@ -8357,6 +8526,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "list_assembly_mates",
                     Description = "列出当前装配体特征树中的配合（响应 assemblyMateRows：名称/类型/抑制/错误码）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "sample_assembly_mate_point_cloud_preview",
+                    Description = "采样当前装配体各零件点云（响应 assemblyComponentPointClouds；summaryOnly=true 只返回点数/包围盒不传坐标）"
                 },
                 new BridgeActionInfo
                 {
@@ -9047,6 +9221,19 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "query_plugin_logs",
+                    Description = "查询插件日志库 plugin_logs.db（register_mate_annotation 等过程日志不进对话窗口，用本工具查）。keyword 匹配标题/正文，如 register_mate_annotation",
+                    InputSchema = McpObjectSchema(
+                        "无参数返回最近日志摘要；keyword 搜标题/正文；recordId 取单条全文",
+                        ("keyword", "string", "模糊匹配 plugin/title/content，如 register_mate_annotation"),
+                        ("search", "string", "与 keyword 同义"),
+                        ("recordId", "integer", "按 id 取单条"),
+                        ("limit", "integer", "返回条数上限，默认 30"),
+                        ("summaryOnly", "boolean", "true 时不返回 content，只返回标题与长度"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "create_empty_assembly",
                     Description = "新建空装配体并保存到指定路径",
                     InputSchema = McpObjectSchema(
@@ -9187,6 +9374,15 @@ namespace SolidWorksAddinStudy
                 && name.StartsWith("sw_cmd_", StringComparison.OrdinalIgnoreCase)
                 && int.TryParse(name.Substring("sw_cmd_".Length), out int cmdId))
             {
+                if (_commandRegistry.TryGetValue(cmdId, out MethodInfo? restoreCmdMethod))
+                {
+                    string? restoreLocalized = restoreCmdMethod.GetCustomAttribute<CommandAttribute>()?.LocalizedName;
+                    if (string.Equals(restoreLocalized, "restore_mate_annotations", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return WithSwChatToolLog(name, RestoreMateAnnotationsBridge(request));
+                    }
+                }
+
                 if (IsDwgExportStatusBridgeCommandId(cmdId))
                 {
                     PartDrawingStatusPublisher.ConsumePendingDwgExportPartNameHints();
@@ -9622,6 +9818,47 @@ namespace SolidWorksAddinStudy
                     return WithSwChatToolLog(name, RunOnMainThread(() => ScanDrawingTolerancesBridge(request)));
                 case "list_drawing_tolerances":
                     return WithSwChatToolLog(name, ListDrawingTolerancesBridge(request));
+                case "query_plugin_logs":
+                case "list_plugin_logs":
+                {
+                    string kw = CoalesceArg(
+                        request.Keyword,
+                        request.Search,
+                        request.Query,
+                        args?["keyword"]?.ToString(),
+                        args?["search"]?.ToString(),
+                        args?["query"]?.ToString());
+                    int? limit = request.Limit;
+                    if (!limit.HasValue && args?["limit"] != null
+                        && int.TryParse(args["limit"]!.ToString(), out int parsedLimit))
+                    {
+                        limit = parsedLimit;
+                    }
+
+                    long? recordId = request.RecordId;
+                    if (!recordId.HasValue && args?["recordId"] != null
+                        && long.TryParse(args["recordId"]!.ToString(), out long parsedId))
+                    {
+                        recordId = parsedId;
+                    }
+
+                    bool summaryOnly = request.SummaryOnly;
+                    if (!summaryOnly && args?["summaryOnly"] != null
+                        && bool.TryParse(args["summaryOnly"]!.ToString(), out bool parsedSummary))
+                    {
+                        summaryOnly = parsedSummary;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        Keyword = kw,
+                        Search = kw,
+                        Limit = limit,
+                        RecordId = recordId,
+                        SummaryOnly = summaryOnly
+                    };
+                    return QueryPluginLogsBridge(sub);
+                }
                 case "create_empty_assembly":
                 {
                     string docPath = (
