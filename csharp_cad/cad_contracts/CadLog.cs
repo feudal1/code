@@ -2,6 +2,7 @@ namespace CadContracts;
 
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 /// <summary>
@@ -27,7 +28,7 @@ public static class CadLog
         Path.Combine(Path.GetTempPath(), "mycad-bridge.log");
 
     /// <summary>写一行 CAD 日志（共享日志带 [CAD] 标记，专属日志带时间戳）。</summary>
-    public static void Trace(string message)
+    public static void Trace(string message, [CallerFilePath] string callerFilePath = "")
     {
         if (string.IsNullOrEmpty(message))
         {
@@ -35,7 +36,17 @@ public static class CadLog
         }
 
         string stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-        PluginLogDatabase.Append("CAD", "CAD 日志", $"[{stamp}] {message}");
+        string callerFolder = "";
+        try
+        {
+            callerFolder = Path.GetDirectoryName(callerFilePath ?? "") ?? "";
+        }
+        catch
+        {
+            callerFolder = "";
+        }
+
+        PluginLogDatabase.Append("CAD", "CAD 日志", $"[{stamp}] {message}", callerFolder);
         AppendLine(SharedLogFilePath, $"[{stamp}] [CAD] {message}");
         AppendLine(BridgeLogFilePath, $"[{stamp}] {message}");
     }
@@ -43,14 +54,35 @@ public static class CadLog
     /// <summary>格式化后写一行。</summary>
     public static void Trace(string format, params object[] args)
     {
+        string message;
         try
         {
-            Trace(string.Format(format, args));
+            message = string.Format(format, args);
         }
         catch (FormatException)
         {
-            Trace(format);
+            message = format;
         }
+
+        string callerFolder = "";
+        try
+        {
+            callerFolder = Path.GetDirectoryName(new System.Diagnostics.StackFrame(1, true).GetFileName() ?? "") ?? "";
+        }
+        catch
+        {
+            callerFolder = "";
+        }
+
+        if (string.IsNullOrEmpty(message))
+        {
+            return;
+        }
+
+        string stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+        PluginLogDatabase.Append("CAD", "CAD 日志", $"[{stamp}] {message}", callerFolder);
+        AppendLine(SharedLogFilePath, $"[{stamp}] [CAD] {message}");
+        AppendLine(BridgeLogFilePath, $"[{stamp}] {message}");
     }
 
     private static void AppendLine(string path, string line)

@@ -13,7 +13,7 @@ public static class PluginLogDatabase
         "SolidWorksAddinStudy", "plugin_logs.db");
     private static string ConnectionString => $"Data Source={DbPath};Version=3;busy_timeout=3000;";
 
-    public static void Append(string plugin, string title, string content)
+    public static void Append(string plugin, string title, string content, string? callerFolder = null)
     {
         if (string.IsNullOrWhiteSpace(content)) return;
         try
@@ -27,8 +27,8 @@ public static class PluginLogDatabase
                 long timestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 DateTime local = DateTimeOffset.FromUnixTimeMilliseconds(timestampMs).ToLocalTime().DateTime;
                 using var cmd = new SQLiteCommand(@"
-INSERT INTO plugin_logs(timestamp_ms, year, month, day, local_date, plugin, title, content)
-VALUES(@t, @y, @m, @d, @ld, @p, @n, @c);", c);
+INSERT INTO plugin_logs(timestamp_ms, year, month, day, local_date, plugin, title, content, caller_folder)
+VALUES(@t, @y, @m, @d, @ld, @p, @n, @c, @cf);", c);
                 cmd.Parameters.AddWithValue("@t", timestampMs);
                 cmd.Parameters.AddWithValue("@y", local.Year);
                 cmd.Parameters.AddWithValue("@m", local.Month);
@@ -37,6 +37,7 @@ VALUES(@t, @y, @m, @d, @ld, @p, @n, @c);", c);
                 cmd.Parameters.AddWithValue("@p", plugin ?? "CAD");
                 cmd.Parameters.AddWithValue("@n", title ?? "CAD 日志");
                 cmd.Parameters.AddWithValue("@c", content);
+                cmd.Parameters.AddWithValue("@cf", callerFolder ?? "");
                 cmd.ExecuteNonQuery();
             }
         }
@@ -49,7 +50,8 @@ VALUES(@t, @y, @m, @d, @ld, @p, @n, @c);", c);
 id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp_ms INTEGER NOT NULL,
 year INTEGER NOT NULL DEFAULT 0, month INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0,
 local_date TEXT NOT NULL DEFAULT '',
-plugin TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL);
+plugin TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL,
+caller_folder TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_plugin_logs_time ON plugin_logs(timestamp_ms DESC);", c))
         {
             cmd.ExecuteNonQuery();
@@ -59,6 +61,7 @@ CREATE INDEX IF NOT EXISTS idx_plugin_logs_time ON plugin_logs(timestamp_ms DESC
         EnsureColumn(c, "month", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(c, "day", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(c, "local_date", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(c, "caller_folder", "TEXT NOT NULL DEFAULT ''");
 
         using (var dateIndex = new SQLiteCommand(
             "CREATE INDEX IF NOT EXISTS idx_plugin_logs_local_date ON plugin_logs(local_date DESC);", c))

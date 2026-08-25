@@ -141,6 +141,7 @@ LIMIT @limit;", connection);
                         plugin = r.Plugin,
                         title = r.Title,
                         content = r.Content,
+                        callerFolder = r.CallerFolder,
                     });
                 }
                 return JsonConvert.SerializeObject(rows);
@@ -181,7 +182,8 @@ CREATE TABLE IF NOT EXISTS plugin_logs(
   local_date TEXT NOT NULL DEFAULT '',
   plugin TEXT NOT NULL,
   title TEXT NOT NULL,
-  content TEXT NOT NULL
+  content TEXT NOT NULL,
+  caller_folder TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_plugin_logs_time ON plugin_logs(timestamp_ms DESC);", connection))
             {
@@ -192,6 +194,7 @@ CREATE INDEX IF NOT EXISTS idx_plugin_logs_time ON plugin_logs(timestamp_ms DESC
             EnsureColumn(connection, "month", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(connection, "day", "INTEGER NOT NULL DEFAULT 0");
             EnsureColumn(connection, "local_date", "TEXT NOT NULL DEFAULT ''");
+            EnsureColumn(connection, "caller_folder", "TEXT NOT NULL DEFAULT ''");
 
             using (var dateIndex = new SQLiteCommand(
                 "CREATE INDEX IF NOT EXISTS idx_plugin_logs_local_date ON plugin_logs(local_date DESC);",
@@ -244,6 +247,19 @@ WHERE local_date IS NULL OR TRIM(local_date) = '' OR year IS NULL OR year = 0;",
         {
             if (reader.IsDBNull(ordinal)) return 0;
             return Convert.ToInt32(reader.GetValue(ordinal));
+        }
+
+        internal static string FolderFromCallerFile(string? callerFilePath)
+        {
+            if (string.IsNullOrWhiteSpace(callerFilePath)) return "";
+            try
+            {
+                return Path.GetDirectoryName(callerFilePath.Trim()) ?? "";
+            }
+            catch
+            {
+                return "";
+            }
         }
     }
 }

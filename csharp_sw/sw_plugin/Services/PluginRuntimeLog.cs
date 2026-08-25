@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 
@@ -16,9 +17,9 @@ namespace SolidWorksAddinStudy.Services
         private static bool readyAnnounced;
         private static readonly AsyncLocal<EntryCapture?> ActiveEntry = new AsyncLocal<EntryCapture?>();
 
-        public static void BeginEntry(string plugin, string title)
+        public static void BeginEntry(string plugin, string title, [CallerFilePath] string callerFilePath = "")
         {
-            ActiveEntry.Value = new EntryCapture(plugin, title);
+            ActiveEntry.Value = new EntryCapture(plugin, title, PluginLogDatabase.FolderFromCallerFile(callerFilePath));
         }
 
         public static void EndEntry(bool success)
@@ -29,7 +30,12 @@ namespace SolidWorksAddinStudy.Services
             string content = entry.Content.ToString().TrimEnd();
             if (content.Length > 0)
             {
-                PluginLogDatabase.Append(entry.Plugin, entry.Title, content, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                PluginLogDatabase.Append(
+                    entry.Plugin,
+                    entry.Title,
+                    content,
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    entry.CallerFolder);
             }
         }
 
@@ -322,14 +328,16 @@ namespace SolidWorksAddinStudy.Services
 
         private sealed class EntryCapture
         {
-            public EntryCapture(string plugin, string title)
+            public EntryCapture(string plugin, string title, string callerFolder)
             {
                 Plugin = plugin;
                 Title = title;
+                CallerFolder = callerFolder ?? "";
             }
 
             public string Plugin { get; }
             public string Title { get; }
+            public string CallerFolder { get; }
             public StringBuilder Content { get; } = new StringBuilder();
         }
     }

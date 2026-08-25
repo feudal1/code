@@ -904,6 +904,9 @@ namespace SolidWorksAddinStudy
         [JsonProperty("title")]
         public string Title { get; set; } = "";
 
+        [JsonProperty("callerFolder", NullValueHandling = NullValueHandling.Ignore)]
+        public string CallerFolder { get; set; } = "";
+
         [JsonProperty("content", NullValueHandling = NullValueHandling.Ignore)]
         public string? Content { get; set; }
 
@@ -2319,7 +2322,7 @@ namespace SolidWorksAddinStudy
 
         /// <summary>
         /// 查询 %AppData%\SolidWorksAddinStudy\plugin_logs.db（不访问 SolidWorks）。
-        /// keyword/search 模糊匹配 plugin/title/content；recordId 取单条全文；summaryOnly 只返回标题与长度。
+        /// keyword/search 模糊匹配行字段（plugin/title/callerFolder/local_date），不搜正文；recordId 取单条全文；summaryOnly 只返回标题与长度。
         /// </summary>
         private static BridgeResponse QueryPluginLogsBridge(BridgeRequest? request)
         {
@@ -2371,6 +2374,7 @@ namespace SolidWorksAddinStudy
                         LocalDate = r.LocalDate ?? string.Empty,
                         Plugin = r.Plugin ?? string.Empty,
                         Title = r.Title ?? string.Empty,
+                        CallerFolder = r.CallerFolder ?? string.Empty,
                         Content = payload,
                         ContentLength = content.Length,
                         Truncated = truncated ? true : null,
@@ -8495,7 +8499,7 @@ namespace SolidWorksAddinStudy
                 new BridgeActionInfo
                 {
                     Name = "query_plugin_logs",
-                    Description = "查询插件日志库 plugin_logs.db（标注配合等过程日志不进 AI 对话窗口，用本动作查）。keyword/search 匹配 plugin/title/content；recordId 取单条；summaryOnly=true 只返回标题；limit 默认 30。别名 list_plugin_logs"
+                    Description = "查询插件日志库 plugin_logs.db（标注配合等过程日志不进 AI 对话窗口，用本动作查）。keyword/search 匹配行字段 plugin/title/callerFolder/日期，不搜正文；recordId 取单条；summaryOnly=true 只返回标题；limit 默认 30。别名 list_plugin_logs"
                 },
                 new BridgeActionInfo
                 {
@@ -9222,10 +9226,10 @@ namespace SolidWorksAddinStudy
                 new BridgeMcpToolInfo
                 {
                     Name = "query_plugin_logs",
-                    Description = "查询插件日志库 plugin_logs.db（register_mate_annotation 等过程日志不进对话窗口，用本工具查）。keyword 匹配标题/正文，如 register_mate_annotation",
+                    Description = "查询插件日志库 plugin_logs.db（register_mate_annotation 等过程日志不进对话窗口，用本工具查）。keyword 匹配行字段（标题/插件/调用文件夹），不搜正文",
                     InputSchema = McpObjectSchema(
-                        "无参数返回最近日志摘要；keyword 搜标题/正文；recordId 取单条全文",
-                        ("keyword", "string", "模糊匹配 plugin/title/content，如 register_mate_annotation"),
+                        "无参数返回最近日志摘要；keyword 搜行字段；recordId 取单条全文",
+                        ("keyword", "string", "模糊匹配 plugin/title/callerFolder/日期，如 register_mate_annotation"),
                         ("search", "string", "与 keyword 同义"),
                         ("recordId", "integer", "按 id 取单条"),
                         ("limit", "integer", "返回条数上限，默认 30"),
