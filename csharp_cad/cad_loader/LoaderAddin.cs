@@ -16,6 +16,7 @@ public sealed class LoaderAddin : IExtensionApplication
     {
         try
         {
+            CadLog.TryGetActiveDocumentPath = TryGetActiveDocumentPath;
             CadHostPaths.EnsureCoreRoot();
             CadCoreHostController.Instance.StartReloadWatcher();
 
@@ -44,6 +45,18 @@ public sealed class LoaderAddin : IExtensionApplication
         {
             CadLog.Trace($"[CadLoader] Initialize 异常: {ex}");
             System.Diagnostics.Debug.WriteLine($"[CadLoader] Initialize 异常: {ex}");
+        }
+    }
+
+    private static string? TryGetActiveDocumentPath()
+    {
+        try
+        {
+            return Application.DocumentManager?.MdiActiveDocument?.Name;
+        }
+        catch
+        {
+            return null;
         }
     }
 

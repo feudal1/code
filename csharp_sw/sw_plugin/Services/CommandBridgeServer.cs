@@ -164,6 +164,14 @@ namespace SolidWorksAddinStudy
         [JsonProperty("destinationPath")]
         public string DestinationPath { get; set; } = "";
 
+        /// <summary><c>pack_model</c>：为 true 时把装配体目录下「钣金」「方管」文件夹复制进打包子文件夹。</summary>
+        [JsonProperty("copySheetAndTubeFolders")]
+        public bool? CopySheetAndTubeFolders { get; set; }
+
+        /// <summary><c>pack_model</c>：为 true 时把打包子文件夹压缩成同名 zip（与打包文件夹并列）。</summary>
+        [JsonProperty("compressToZip")]
+        public bool? CompressToZip { get; set; }
+
         /// <summary><c>open_document</c>：待打开的 .sldprt / .sldasm / .slddrw 完整路径（与 partPath、componentPath、argument 同义）。</summary>
         [JsonProperty("documentPath")]
         public string DocumentPath { get; set; } = "";
@@ -272,6 +280,26 @@ namespace SolidWorksAddinStudy
         /// <summary><c>ai_link_dimension_to_equation</c>：尺寸全名（如 D1@Sketch1）。</summary>
         [JsonProperty("dimensionFullName")]
         public string DimensionFullName { get; set; } = "";
+
+        /// <summary><c>label_part_face</c>：构图时的面节点 Id。</summary>
+        [JsonProperty("faceIndex")]
+        public int? FaceIndex { get; set; }
+
+        /// <summary><c>label_part_face</c>：面名称（如 轴承孔面）。</summary>
+        [JsonProperty("faceLabel")]
+        public string FaceLabel { get; set; } = "";
+
+        /// <summary><c>set_part_face_category_tolerance</c>：上偏差（mm，有符号，通常为正）。</summary>
+        [JsonProperty("upperDev")]
+        public double? UpperDev { get; set; }
+
+        /// <summary><c>set_part_face_category_tolerance</c>：下偏差（mm，有符号，通常为负）。</summary>
+        [JsonProperty("lowerDev")]
+        public double? LowerDev { get; set; }
+
+        /// <summary>兼容旧客户端：若未传 upperDev/lowerDev，则从该文本解析（如 ±0.05、+0.1/-0.05）。</summary>
+        [JsonProperty("toleranceText")]
+        public string ToleranceText { get; set; } = "";
     }
 
     internal sealed class BridgeResponse
@@ -424,6 +452,18 @@ namespace SolidWorksAddinStudy
         [JsonProperty("packAndGoFileCount", NullValueHandling = NullValueHandling.Ignore)]
         public int? PackAndGoFileCount { get; set; }
 
+        /// <summary><c>pack_model</c>：已复制进打包目录的同级输出文件夹名（钣金/方管）。</summary>
+        [JsonProperty("copiedOutputFolders", NullValueHandling = NullValueHandling.Ignore)]
+        public List<string>? CopiedOutputFolders { get; set; }
+
+        /// <summary><c>pack_model</c>：装配体同级缺失、已跳过复制的输出文件夹名。</summary>
+        [JsonProperty("missingOutputFolders", NullValueHandling = NullValueHandling.Ignore)]
+        public List<string>? MissingOutputFolders { get; set; }
+
+        /// <summary><c>pack_model</c>：打包后生成的 zip 完整路径。</summary>
+        [JsonProperty("zipPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ZipPath { get; set; }
+
         /// <summary>已注册配合行（<c>read_mate_annotations_latest</c>）。</summary>
         [JsonProperty("registeredMateRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeRegisteredMateRow>? RegisteredMateRows { get; set; }
@@ -466,6 +506,22 @@ namespace SolidWorksAddinStudy
         /// <summary>装配体各零件点云（<c>sample_assembly_mate_point_cloud_preview</c>）。</summary>
         [JsonProperty("assemblyComponentPointClouds", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeAssemblyComponentPointCloudRow>? AssemblyComponentPointClouds { get; set; }
+
+        /// <summary>当前零件各面点云（<c>sample_part_face_point_cloud</c>）。</summary>
+        [JsonProperty("partFaceCloudRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgePartFaceCloudRow>? PartFaceCloudRows { get; set; }
+
+        /// <summary>面名称补全词表（<c>sample_part_face_point_cloud</c> / <c>list_part_face_label_catalog</c>）。</summary>
+        [JsonProperty("partFaceLabelVocabulary", NullValueHandling = NullValueHandling.Ignore)]
+        public List<string>? PartFaceLabelVocabulary { get; set; }
+
+        /// <summary>面名称类别及公差（<c>list_part_face_label_catalog</c>）。</summary>
+        [JsonProperty("partFaceCategoryRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgePartFaceCategoryRow>? PartFaceCategoryRows { get; set; }
+
+        /// <summary>已标注面名称的零件（下拉）。</summary>
+        [JsonProperty("partFaceLabeledParts", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgePartFaceLabeledPartRow>? PartFaceLabeledParts { get; set; }
 
         /// <summary>装配体各零件面语义（<c>list_assembly_face_semantics</c>）。</summary>
         [JsonProperty("assemblyFaceComponents", NullValueHandling = NullValueHandling.Ignore)]
@@ -1053,6 +1109,93 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("assemblyBBoxMax", NullValueHandling = NullValueHandling.Ignore)]
         public List<double>? AssemblyBBoxMax { get; set; }
+    }
+
+    internal sealed class BridgePartFaceCloudRow
+    {
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("partPath")]
+        public string PartPath { get; set; } = "";
+
+        [JsonProperty("bodyName")]
+        public string BodyName { get; set; } = "";
+
+        [JsonProperty("bodyFullName")]
+        public string BodyFullName { get; set; } = "";
+
+        [JsonProperty("faceIndex")]
+        public int FaceIndex { get; set; }
+
+        [JsonProperty("faceType")]
+        public string FaceType { get; set; } = "";
+
+        [JsonProperty("areaMm2")]
+        public double AreaMm2 { get; set; }
+
+        [JsonProperty("points")]
+        public List<double[]> Points { get; set; } = new List<double[]>();
+
+        [JsonProperty("pointCount")]
+        public int PointCount { get; set; }
+
+        [JsonProperty("loops", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgePartFaceLoopRow>? Loops { get; set; }
+
+        [JsonProperty("meshVertices", NullValueHandling = NullValueHandling.Ignore)]
+        public List<double[]>? MeshVertices { get; set; }
+
+        [JsonProperty("meshIndices", NullValueHandling = NullValueHandling.Ignore)]
+        public List<int>? MeshIndices { get; set; }
+
+        [JsonProperty("faceLabel")]
+        public string FaceLabel { get; set; } = "";
+
+        [JsonProperty("predictedFaceLabel", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PredictedFaceLabel { get; set; }
+
+        [JsonProperty("predictedSimilarity", NullValueHandling = NullValueHandling.Ignore)]
+        public double? PredictedSimilarity { get; set; }
+
+        [JsonProperty("predictedFromPartName", NullValueHandling = NullValueHandling.Ignore)]
+        public string? PredictedFromPartName { get; set; }
+    }
+
+    internal sealed class BridgePartFaceLoopRow
+    {
+        [JsonProperty("isOuter")]
+        public bool IsOuter { get; set; } = true;
+
+        [JsonProperty("points")]
+        public List<double[]> Points { get; set; } = new List<double[]>();
+    }
+
+    internal sealed class BridgePartFaceLabeledPartRow
+    {
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("filePath")]
+        public string FilePath { get; set; } = "";
+
+        [JsonProperty("labeledCount")]
+        public int LabeledCount { get; set; }
+    }
+
+    internal sealed class BridgePartFaceCategoryRow
+    {
+        [JsonProperty("name")]
+        public string Name { get; set; } = "";
+
+        [JsonProperty("toleranceUpper")]
+        public double? ToleranceUpper { get; set; }
+
+        [JsonProperty("toleranceLower")]
+        public double? ToleranceLower { get; set; }
+
+        [JsonProperty("toleranceText")]
+        public string ToleranceText { get; set; } = "";
     }
 
     internal sealed class BridgeAssemblyFaceSemanticRow
@@ -1820,6 +1963,11 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => PackAssemblyBridge(request));
             }
 
+            if (string.Equals(rawAction, "pack_model", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => PackModelBridge(request));
+            }
+
             if (string.Equals(rawAction, "read_mate_annotations_latest", StringComparison.OrdinalIgnoreCase))
             {
                 return ReadMateAnnotationsLatestBridge(request);
@@ -1868,6 +2016,41 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "lookup_part_topology", StringComparison.OrdinalIgnoreCase))
             {
                 return LookupPartTopologyBridge(request);
+            }
+
+            if (string.Equals(rawAction, "sample_part_face_point_cloud", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => SamplePartFacePointCloudBridge(request));
+            }
+
+            if (string.Equals(rawAction, "label_part_face", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => LabelPartFaceBridge(request));
+            }
+
+            if (string.Equals(rawAction, "clear_part_face_label", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ClearPartFaceLabelBridge(request));
+            }
+
+            if (string.Equals(rawAction, "list_part_face_label_catalog", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListPartFaceLabelCatalogBridge();
+            }
+
+            if (string.Equals(rawAction, "add_part_face_label_category", StringComparison.OrdinalIgnoreCase))
+            {
+                return AddPartFaceLabelCategoryBridge(request);
+            }
+
+            if (string.Equals(rawAction, "delete_part_face_label_category", StringComparison.OrdinalIgnoreCase))
+            {
+                return DeletePartFaceLabelCategoryBridge(request);
+            }
+
+            if (string.Equals(rawAction, "set_part_face_category_tolerance", StringComparison.OrdinalIgnoreCase))
+            {
+                return SetPartFaceCategoryToleranceBridge(request);
             }
 
             if (string.Equals(rawAction, "register_part_to_topology", StringComparison.OrdinalIgnoreCase))
@@ -3440,6 +3623,327 @@ namespace SolidWorksAddinStudy
                         TopologyRegistered = true
                     }
                 }
+            };
+        }
+
+        private BridgeResponse SamplePartFacePointCloudBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string documentPath = ResolvePartDocumentPathFromRequest(request);
+            if (!PartFaceAnnotationService.TrySampleCurrentPart(
+                    app,
+                    documentPath,
+                    out PartFaceSampleResult sampled,
+                    out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "采样零件面点云失败");
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message =
+                    $"{sampled.PartName}：{sampled.Faces.Count} 个面，已标注 {sampled.LabeledCount}，拓扑召回 {sampled.PredictedCount}",
+                ResolvedPartPath = sampled.PartPath,
+                ResolvedPartName = sampled.PartName,
+                PartFaceCloudRows = sampled.Faces.Select(ToBridgePartFaceCloudRow).ToList(),
+                PartFaceLabelVocabulary = sampled.LabelVocabulary,
+                PartFaceCategoryRows = ToBridgePartFaceCategoryRows(sampled.CategoryRows),
+                PartFaceLabeledParts = ToBridgePartFaceLabeledParts(sampled.LabeledParts)
+            };
+        }
+
+        private BridgeResponse LabelPartFaceBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            if (request == null || !request.FaceIndex.HasValue)
+            {
+                return BridgeResponse.Fail("faceIndex 不能为空");
+            }
+
+            string faceLabel = (request.FaceLabel ?? request.Argument ?? string.Empty).Trim();
+            string documentPath = ResolvePartDocumentPathFromRequest(request);
+            string bodyName = (request.BodyName ?? string.Empty).Trim();
+            if (!PartFaceAnnotationService.TryLabelFace(
+                    app,
+                    documentPath,
+                    bodyName,
+                    request.FaceIndex.Value,
+                    faceLabel,
+                    out PartFaceCloudRow? labeled,
+                    out string? error)
+                || labeled == null)
+            {
+                return BridgeResponse.Fail(error ?? "标注面失败");
+            }
+
+            if (!PartFaceAnnotationService.TryGetLabelCatalog(out PartFaceLabelCatalog afterLabel, out _))
+            {
+                afterLabel = new PartFaceLabelCatalog();
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已标注 {labeled.BodyName} 面 {labeled.FaceIndex} 为「{labeled.FaceLabel}」",
+                ResolvedPartPath = labeled.PartPath,
+                ResolvedPartName = labeled.PartName,
+                PartFaceCloudRows = new List<BridgePartFaceCloudRow> { ToBridgePartFaceCloudRow(labeled) },
+                PartFaceLabelVocabulary = afterLabel.Categories,
+                PartFaceCategoryRows = ToBridgePartFaceCategoryRows(afterLabel.CategoryRows),
+                PartFaceLabeledParts = ToBridgePartFaceLabeledParts(afterLabel.LabeledParts)
+            };
+        }
+
+        private BridgeResponse ClearPartFaceLabelBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            if (request == null || !request.FaceIndex.HasValue)
+            {
+                return BridgeResponse.Fail("faceIndex 不能为空");
+            }
+
+            string documentPath = ResolvePartDocumentPathFromRequest(request);
+            string bodyName = (request.BodyName ?? string.Empty).Trim();
+            if (!PartFaceAnnotationService.TryClearFaceLabel(
+                    app,
+                    documentPath,
+                    bodyName,
+                    request.FaceIndex.Value,
+                    out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "清除面标注失败");
+            }
+
+            if (!PartFaceAnnotationService.TryGetLabelCatalog(out PartFaceLabelCatalog afterClear, out _))
+            {
+                afterClear = new PartFaceLabelCatalog();
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已清除面 {request.FaceIndex.Value} 的名称标注",
+                PartFaceLabelVocabulary = afterClear.Categories,
+                PartFaceCategoryRows = ToBridgePartFaceCategoryRows(afterClear.CategoryRows),
+                PartFaceLabeledParts = ToBridgePartFaceLabeledParts(afterClear.LabeledParts)
+            };
+        }
+
+        private static BridgeResponse ListPartFaceLabelCatalogBridge()
+        {
+            if (!PartFaceAnnotationService.TryGetLabelCatalog(out PartFaceLabelCatalog catalog, out string? error))
+            {
+                return BridgeResponse.Fail(error ?? "读取面名称类别失败");
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"{catalog.Categories.Count} 个面名称类别，{catalog.LabeledParts.Count} 个已标注零件",
+                PartFaceLabelVocabulary = catalog.Categories,
+                PartFaceCategoryRows = ToBridgePartFaceCategoryRows(catalog.CategoryRows),
+                PartFaceLabeledParts = ToBridgePartFaceLabeledParts(catalog.LabeledParts)
+            };
+        }
+
+        private static BridgeResponse SetPartFaceCategoryToleranceBridge(BridgeRequest? request)
+        {
+            string name = (request?.FaceLabel ?? request?.Argument ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return BridgeResponse.Fail("faceLabel 不能为空");
+            }
+
+            if (!TryResolveFaceCategoryTolerance(request, out double? upper, out double? lower, out string? parseError))
+            {
+                return BridgeResponse.Fail(parseError ?? "公差无法解析");
+            }
+
+            if (!PartFaceAnnotationService.TrySetFaceNameCategoryTolerance(
+                    name,
+                    upper,
+                    lower,
+                    out PartFaceLabelCatalog catalog,
+                    out string? error))
+            {
+                return new BridgeResponse
+                {
+                    Success = false,
+                    Message = error ?? "设置类别公差失败",
+                    PartFaceLabelVocabulary = catalog.Categories,
+                    PartFaceCategoryRows = ToBridgePartFaceCategoryRows(catalog.CategoryRows),
+                    PartFaceLabeledParts = ToBridgePartFaceLabeledParts(catalog.LabeledParts)
+                };
+            }
+
+            string shown = FaceCategoryTolerance.HasLimits(upper, lower)
+                ? FaceCategoryTolerance.Format(upper, lower)
+                : "（无）";
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已设置「{name}」公差为 {shown}",
+                PartFaceLabelVocabulary = catalog.Categories,
+                PartFaceCategoryRows = ToBridgePartFaceCategoryRows(catalog.CategoryRows),
+                PartFaceLabeledParts = ToBridgePartFaceLabeledParts(catalog.LabeledParts)
+            };
+        }
+
+        static bool TryResolveFaceCategoryTolerance(
+            BridgeRequest? request,
+            out double? upper,
+            out double? lower,
+            out string? errorMessage)
+        {
+            upper = request?.UpperDev;
+            lower = request?.LowerDev;
+            errorMessage = null;
+            if (upper.HasValue || lower.HasValue)
+            {
+                return true;
+            }
+
+            string text = (request?.ToleranceText ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return true;
+            }
+
+            if (FaceCategoryTolerance.TryParse(text, out upper, out lower))
+            {
+                return true;
+            }
+
+            errorMessage = "公差请填上偏差、下偏差（mm），例如 +0.05 与 -0.05";
+            return false;
+        }
+
+        private static BridgeResponse AddPartFaceLabelCategoryBridge(BridgeRequest? request)
+        {
+            string name = (request?.FaceLabel ?? request?.Argument ?? string.Empty).Trim();
+            if (!PartFaceAnnotationService.TryAddFaceNameCategory(name, out PartFaceLabelCatalog catalog, out string? error))
+            {
+                return new BridgeResponse
+                {
+                    Success = false,
+                    Message = error ?? "增加面名称类别失败",
+                    PartFaceLabelVocabulary = catalog.Categories,
+                    PartFaceCategoryRows = ToBridgePartFaceCategoryRows(catalog.CategoryRows),
+                    PartFaceLabeledParts = ToBridgePartFaceLabeledParts(catalog.LabeledParts)
+                };
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = $"已增加面名称类别「{name}」",
+                PartFaceLabelVocabulary = catalog.Categories,
+                PartFaceCategoryRows = ToBridgePartFaceCategoryRows(catalog.CategoryRows),
+                PartFaceLabeledParts = ToBridgePartFaceLabeledParts(catalog.LabeledParts)
+            };
+        }
+
+        private static BridgeResponse DeletePartFaceLabelCategoryBridge(BridgeRequest? request)
+        {
+            string name = (request?.FaceLabel ?? request?.Argument ?? string.Empty).Trim();
+            if (!PartFaceAnnotationService.TryDeleteFaceNameCategory(
+                    name,
+                    out PartFaceLabelCatalog catalog,
+                    out int deleted,
+                    out string? error))
+            {
+                return new BridgeResponse
+                {
+                    Success = false,
+                    Message = error ?? "删除面名称类别失败",
+                    PartFaceLabelVocabulary = catalog.Categories,
+                    PartFaceCategoryRows = ToBridgePartFaceCategoryRows(catalog.CategoryRows),
+                    PartFaceLabeledParts = ToBridgePartFaceLabeledParts(catalog.LabeledParts)
+                };
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = deleted > 0
+                    ? $"已删除类别「{name}」，并清除 {deleted} 条面标注"
+                    : $"已删除类别「{name}」",
+                PartFaceLabelVocabulary = catalog.Categories,
+                PartFaceCategoryRows = ToBridgePartFaceCategoryRows(catalog.CategoryRows),
+                PartFaceLabeledParts = ToBridgePartFaceLabeledParts(catalog.LabeledParts)
+            };
+        }
+
+        private static List<BridgePartFaceCategoryRow> ToBridgePartFaceCategoryRows(
+            IEnumerable<TopologyFaceNameCategoryRow>? rows)
+        {
+            return (rows ?? Array.Empty<TopologyFaceNameCategoryRow>())
+                .Select(r => new BridgePartFaceCategoryRow
+                {
+                    Name = r.Name ?? "",
+                    ToleranceUpper = r.ToleranceUpper,
+                    ToleranceLower = r.ToleranceLower,
+                    ToleranceText = r.ToleranceText ?? ""
+                })
+                .ToList();
+        }
+
+        private static List<BridgePartFaceLabeledPartRow> ToBridgePartFaceLabeledParts(
+            IEnumerable<TopologyFaceLabeledPartSummary>? rows)
+        {
+            return (rows ?? Array.Empty<TopologyFaceLabeledPartSummary>())
+                .Select(p => new BridgePartFaceLabeledPartRow
+                {
+                    PartName = p.PartName ?? "",
+                    FilePath = p.FilePath ?? "",
+                    LabeledCount = p.LabeledCount
+                })
+                .ToList();
+        }
+
+        private static BridgePartFaceCloudRow ToBridgePartFaceCloudRow(PartFaceCloudRow row)
+        {
+            return new BridgePartFaceCloudRow
+            {
+                PartName = row.PartName ?? "",
+                PartPath = row.PartPath ?? "",
+                BodyName = row.BodyName ?? "",
+                BodyFullName = row.BodyFullName ?? "",
+                FaceIndex = row.FaceIndex,
+                FaceType = row.FaceType ?? "",
+                AreaMm2 = row.AreaMm2,
+                Points = row.Points ?? new List<double[]>(),
+                PointCount = row.Points?.Count ?? 0,
+                Loops = (row.Loops ?? new List<PartFaceLoopRow>())
+                    .Where(l => l.Points != null && l.Points.Count >= 2)
+                    .Select(l => new BridgePartFaceLoopRow
+                    {
+                        IsOuter = l.IsOuter,
+                        Points = l.Points
+                    })
+                    .ToList(),
+                MeshVertices = row.MeshVertices != null && row.MeshVertices.Count > 0 ? row.MeshVertices : null,
+                MeshIndices = row.MeshIndices != null && row.MeshIndices.Count >= 3 ? row.MeshIndices : null,
+                FaceLabel = row.FaceLabel ?? "",
+                PredictedFaceLabel = string.IsNullOrWhiteSpace(row.PredictedFaceLabel) ? null : row.PredictedFaceLabel,
+                PredictedSimilarity = row.PredictedSimilarity > 0 ? row.PredictedSimilarity : null,
+                PredictedFromPartName = string.IsNullOrWhiteSpace(row.PredictedFromPartName) ? null : row.PredictedFromPartName
             };
         }
 
@@ -6684,6 +7188,98 @@ namespace SolidWorksAddinStudy
             };
         }
 
+        /// <summary>
+        /// 在当前装配体所在目录创建同名子文件夹，单一文件夹模式 Pack and Go；
+        /// 可选复制同级「钣金」「方管」目录。缺其中一个目录仍打包成功。
+        /// </summary>
+        private BridgeResponse PackModelBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                PluginRuntimeLog.BeginEntry("SolidWorks", "打包模型");
+                try
+                {
+                    PluginRuntimeLog.WriteLine("[pack_model] 失败：SolidWorks 未连接");
+                }
+                finally
+                {
+                    PluginRuntimeLog.EndEntry(false);
+                }
+
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            if (assemblyModel == null)
+            {
+                PluginRuntimeLog.BeginEntry("SolidWorks", "打包模型", asmHint);
+                try
+                {
+                    PluginRuntimeLog.WriteLine("[pack_model] 无法解析装配体：" + resolveErr);
+                }
+                finally
+                {
+                    PluginRuntimeLog.EndEntry(false);
+                }
+
+                return BridgeResponse.Fail(resolveErr);
+            }
+
+            AssemblyPackAndGoService.PackModelOperationResult result =
+                AssemblyPackAndGoService.ExecutePackModel(
+                    app,
+                    assemblyModel,
+                    request?.CopySheetAndTubeFolders == true,
+                    request?.CompressToZip == true);
+
+            if (!result.Success)
+            {
+                BridgeAutomationContext.NotifyUser(app, "打包模型失败：" + result.Message);
+                return BridgeResponse.Fail(result.Message);
+            }
+
+            string missingNotice = AssemblyPackAndGoService.FormatMissingFoldersNotice(result.MissingFolders);
+            if (!string.IsNullOrEmpty(missingNotice))
+            {
+                BridgeAutomationContext.NotifyUser(app, missingNotice);
+            }
+            else if (result.CopyErrors.Count > 0)
+            {
+                BridgeAutomationContext.NotifyUser(
+                    app,
+                    "模型已打包。复制钣金/方管时出错：" + string.Join("；", result.CopyErrors));
+            }
+
+            if (!string.IsNullOrWhiteSpace(result.ZipError))
+            {
+                BridgeAutomationContext.NotifyUser(app, "模型已打包，但压缩 zip 失败：" + result.ZipError);
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = result.Message,
+                AssemblyPath = result.AssemblyPath,
+                PackAndGoDestinationPath = result.DestinationFolder,
+                PackAndGoFileCount = result.FileCount,
+                CopiedOutputFolders = result.CopiedFolders.Count > 0
+                    ? new List<string>(result.CopiedFolders)
+                    : null,
+                MissingOutputFolders = result.MissingFolders.Count > 0
+                    ? new List<string>(result.MissingFolders)
+                    : null,
+                ZipPath = string.IsNullOrWhiteSpace(result.ZipPath) ? null : result.ZipPath
+            };
+        }
+
         /// <summary>当前 SolidWorks 活动文档若为已保存装配体，返回其完整路径（响应 assemblyPath）。</summary>
         private BridgeResponse GetActiveAssemblyPathBridge()
         {
@@ -7818,6 +8414,20 @@ namespace SolidWorksAddinStudy
                     return ListMateTemplatePartTopologyBridge(request);
                 case "lookup_part_topology":
                     return LookupPartTopologyBridge(request);
+                case "sample_part_face_point_cloud":
+                    return RunOnMainThread(() => SamplePartFacePointCloudBridge(request));
+                case "label_part_face":
+                    return RunOnMainThread(() => LabelPartFaceBridge(request));
+                case "clear_part_face_label":
+                    return RunOnMainThread(() => ClearPartFaceLabelBridge(request));
+                case "list_part_face_label_catalog":
+                    return ListPartFaceLabelCatalogBridge();
+                case "add_part_face_label_category":
+                    return AddPartFaceLabelCategoryBridge(request);
+                case "delete_part_face_label_category":
+                    return DeletePartFaceLabelCategoryBridge(request);
+                case "set_part_face_category_tolerance":
+                    return SetPartFaceCategoryToleranceBridge(request);
                 case "register_part_to_topology":
                     return RunOnMainThread(() => RegisterPartToTopologyBridge(request));
                 case "bind_part_category":
@@ -7908,6 +8518,8 @@ namespace SolidWorksAddinStudy
                     return InsertAssemblyComponentBridge(request);
                 case "pack_assembly":
                     return RunOnMainThread(() => PackAssemblyBridge(request));
+                case "pack_model":
+                    return RunOnMainThread(() => PackModelBridge(request));
                 case "edit_assembly_component":
                     return EditAssemblyComponentBridge(request);
                 case "list_tools":
@@ -8104,6 +8716,41 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyFaceSemanticsBridge(request));
             }
 
+            if (string.Equals(actionName, "sample_part_face_point_cloud", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => SamplePartFacePointCloudBridge(request));
+            }
+
+            if (string.Equals(actionName, "label_part_face", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => LabelPartFaceBridge(request));
+            }
+
+            if (string.Equals(actionName, "clear_part_face_label", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ClearPartFaceLabelBridge(request));
+            }
+
+            if (string.Equals(actionName, "list_part_face_label_catalog", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListPartFaceLabelCatalogBridge();
+            }
+
+            if (string.Equals(actionName, "add_part_face_label_category", StringComparison.OrdinalIgnoreCase))
+            {
+                return AddPartFaceLabelCategoryBridge(request);
+            }
+
+            if (string.Equals(actionName, "delete_part_face_label_category", StringComparison.OrdinalIgnoreCase))
+            {
+                return DeletePartFaceLabelCategoryBridge(request);
+            }
+
+            if (string.Equals(actionName, "set_part_face_category_tolerance", StringComparison.OrdinalIgnoreCase))
+            {
+                return SetPartFaceCategoryToleranceBridge(request);
+            }
+
             if (string.Equals(actionName, "create_empty_assembly", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => CreateEmptyAssemblyBridge(request));
@@ -8117,6 +8764,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "pack_assembly", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => PackAssemblyBridge(request));
+            }
+
+            if (string.Equals(actionName, "pack_model", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => PackModelBridge(request));
             }
 
             if (string.Equals(actionName, "read_mate_annotations_latest", StringComparison.OrdinalIgnoreCase))
@@ -8468,6 +9120,41 @@ namespace SolidWorksAddinStudy
                 },
                 new BridgeActionInfo
                 {
+                    Name = "sample_part_face_point_cloud",
+                    Description = "采样当前零件（或装配体选中零件）各面三角网格与边环，并匹配已标注面拓扑；响应 partFaceCloudRows（meshVertices/meshIndices/loops）。可选 documentPath"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "label_part_face",
+                    Description = "把选中面名称写入 topology_labels.db（faceIndex + faceLabel 如 轴承孔面；可选 bodyName、documentPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "clear_part_face_label",
+                    Description = "清除指定面的名称标注（faceIndex；可选 bodyName、documentPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "list_part_face_label_catalog",
+                    Description = "列出面名称类别（默认含轴承孔面/普通孔面/配合面/轴承轴面/外攻牙面/内攻牙面及各类公差）和已标注零件；响应 partFaceLabelVocabulary、partFaceCategoryRows、partFaceLabeledParts"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "add_part_face_label_category",
+                    Description = "增加面名称类别（faceLabel，如 安装面）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "delete_part_face_label_category",
+                    Description = "删除面名称类别并清除所有该名称的面标注（faceLabel）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "set_part_face_category_tolerance",
+                    Description = "为面名称类别设置上下偏差（faceLabel + upperDev/lowerDev，单位 mm；两边空则清除）。new_drw_cnc 标注该类面时写入工程图尺寸上下公差"
+                },
+                new BridgeActionInfo
+                {
                     Name = "select_part_drawing_row",
                     Description = "在装配体中选中 BOM 行对应零件（参数: partName；可选 assemblyPath）"
                 },
@@ -8515,6 +9202,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "pack_assembly",
                     Description = "Pack and Go 打包当前装配体（包括工程图、展平到最少文件夹；参数: destinationPath；可选 assemblyPath）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "pack_model",
+                    Description = "在当前装配体目录下创建同名子文件夹，单一文件夹模式 Pack and Go；copySheetAndTubeFolders=true 时复制同级钣金/方管；compressToZip=true 时再压成同名 zip（缺目录仍打包并提示；过程写入插件日志）"
                 },
                 new BridgeActionInfo
                 {
@@ -9164,6 +9856,75 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "sample_part_face_point_cloud",
+                    Description = "采样当前零件或装配体选中零件的各面三角网格与边环，并按 WL 拓扑召回已标注面名称",
+                    InputSchema = McpObjectSchema(
+                        "无路径时用当前零件，或装配体中选中的零件",
+                        ("documentPath", "string", "零件 .sldprt 完整路径（可选）"),
+                        ("partPath", "string", "同 documentPath"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "label_part_face",
+                    Description = "将面名称写入拓扑库 face_user_labels（下次同类拓扑可召回）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.faceIndex、faceLabel 必填",
+                        ("faceIndex", "number", "构图面节点 Id"),
+                        ("faceLabel", "string", "面名称，如 轴承孔面"),
+                        ("bodyName", "string", "实体名（多实体时建议传）"),
+                        ("documentPath", "string", "零件路径，缺省当前零件"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "clear_part_face_label",
+                    Description = "清除指定面的名称标注",
+                    InputSchema = McpObjectSchema(
+                        "arguments.faceIndex 必填",
+                        ("faceIndex", "number", "构图面节点 Id"),
+                        ("bodyName", "string", "实体名（可选）"),
+                        ("documentPath", "string", "零件路径（可选）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "list_part_face_label_catalog",
+                    Description = "列出面名称类别和已标注过面的零件",
+                    InputSchema = McpObjectSchema("无参数")
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "add_part_face_label_category",
+                    Description = "增加面名称类别",
+                    InputSchema = McpObjectSchema(
+                        "arguments.faceLabel 必填",
+                        ("faceLabel", "string", "新类别名，如 安装面"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "delete_part_face_label_category",
+                    Description = "删除面名称类别，并删除所有使用该名称的面标注",
+                    InputSchema = McpObjectSchema(
+                        "arguments.faceLabel 必填",
+                        ("faceLabel", "string", "要删除的类别名"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "set_part_face_category_tolerance",
+                    Description = "为面名称类别设置上下偏差（new_drw_cnc 标注该类面时写入工程图尺寸上下公差）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.faceLabel 必填；upperDev/lowerDev 为 mm 有符号偏差，均空则清除",
+                        ("faceLabel", "string", "面名称类别，如 轴承孔面"),
+                        ("upperDev", "number", "上偏差 mm，如 0.05"),
+                        ("lowerDev", "number", "下偏差 mm，如 -0.05"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "select_part_drawing_row",
                     Description = "在已打开装配体中选中与 BOM 名称匹配的零件实例（Electron 零件出图表联动）",
                     InputSchema = McpObjectSchema(
@@ -9267,6 +10028,17 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "pack_model",
+                    Description = "在当前装配体所在目录创建同名子文件夹，单一文件夹模式 Pack and Go；可选复制同级钣金/方管；compressToZip 时再压成同名 zip（缺其中一个目录仍打包并提示；过程写入插件日志）",
+                    InputSchema = McpObjectSchema(
+                        "无必填；copySheetAndTubeFolders、compressToZip 可选",
+                        ("assemblyPath", "string", "已打开装配体完整路径（缺省为当前活动装配体）"),
+                        ("copySheetAndTubeFolders", "boolean", "true 时把装配体目录下钣金、方管文件夹复制进打包子文件夹"),
+                        ("compressToZip", "boolean", "true 时把打包子文件夹压缩成同名 zip，与打包文件夹并列"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "ai_read_all_feature_dimensions",
                     Description = "【AiBridge】读取当前活动零件/装配体所有特征的所有尺寸（遍历特征树+子特征，收集 DisplayDimension）",
                     InputSchema = McpObjectSchema(
@@ -9335,7 +10107,7 @@ namespace SolidWorksAddinStudy
             return tools;
         }
 
-        /// <summary>call_tool 成功时记入本机 drain 队列，供 Electron 对话区显示 <c>[SolidWorks 插件] …</c>（与工具栏一致）。</summary>
+        /// <summary>call_tool 成功时记入本机 drain 队列（仅刷新/批量出图等前端侧效；不再写入 AI 对话）。</summary>
         private static BridgeResponse WithSwChatToolLog(string toolName, BridgeResponse response)
         {
             if (response != null && response.Success)
@@ -9748,6 +10520,114 @@ namespace SolidWorksAddinStudy
                     };
                     return WithSwChatToolLog(name, ListAssemblyFaceSemanticsBridge(sub));
                 }
+                case "sample_part_face_point_cloud":
+                {
+                    string doc = (
+                        request.DocumentPath
+                        ?? request.PartPath
+                        ?? args?["documentPath"]?.ToString()
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { DocumentPath = doc, PartPath = doc };
+                    return WithSwChatToolLog(name, SamplePartFacePointCloudBridge(sub));
+                }
+                case "label_part_face":
+                {
+                    string doc = (
+                        request.DocumentPath
+                        ?? request.PartPath
+                        ?? args?["documentPath"]?.ToString()
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string bodyName = (
+                        request.BodyName
+                        ?? args?["bodyName"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string faceLabel = (
+                        request.FaceLabel
+                        ?? args?["faceLabel"]?.ToString()
+                        ?? args?["label"]?.ToString()
+                        ?? string.Empty).Trim();
+                    int? faceIndex = request.FaceIndex ?? TryGetInt(args?["faceIndex"]);
+                    var sub = new BridgeRequest
+                    {
+                        DocumentPath = doc,
+                        PartPath = doc,
+                        BodyName = bodyName,
+                        FaceLabel = faceLabel,
+                        FaceIndex = faceIndex
+                    };
+                    return WithSwChatToolLog(name, LabelPartFaceBridge(sub));
+                }
+                case "clear_part_face_label":
+                {
+                    string doc = (
+                        request.DocumentPath
+                        ?? request.PartPath
+                        ?? args?["documentPath"]?.ToString()
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string bodyName = (
+                        request.BodyName
+                        ?? args?["bodyName"]?.ToString()
+                        ?? string.Empty).Trim();
+                    int? faceIndex = request.FaceIndex ?? TryGetInt(args?["faceIndex"]);
+                    var sub = new BridgeRequest
+                    {
+                        DocumentPath = doc,
+                        PartPath = doc,
+                        BodyName = bodyName,
+                        FaceIndex = faceIndex
+                    };
+                    return WithSwChatToolLog(name, ClearPartFaceLabelBridge(sub));
+                }
+                case "list_part_face_label_catalog":
+                    return WithSwChatToolLog(name, ListPartFaceLabelCatalogBridge());
+                case "add_part_face_label_category":
+                {
+                    string faceLabel = (
+                        request.FaceLabel
+                        ?? args?["faceLabel"]?.ToString()
+                        ?? args?["label"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { FaceLabel = faceLabel };
+                    return WithSwChatToolLog(name, AddPartFaceLabelCategoryBridge(sub));
+                }
+                case "delete_part_face_label_category":
+                {
+                    string faceLabel = (
+                        request.FaceLabel
+                        ?? args?["faceLabel"]?.ToString()
+                        ?? args?["label"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { FaceLabel = faceLabel };
+                    return WithSwChatToolLog(name, DeletePartFaceLabelCategoryBridge(sub));
+                }
+                case "set_part_face_category_tolerance":
+                {
+                    string faceLabel = (
+                        request.FaceLabel
+                        ?? args?["faceLabel"]?.ToString()
+                        ?? args?["label"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string tol = (
+                        request.ToleranceText
+                        ?? args?["toleranceText"]?.ToString()
+                        ?? args?["tolerance"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest
+                    {
+                        FaceLabel = faceLabel,
+                        UpperDev = request.UpperDev
+                            ?? TryGetDouble(args?["upperDev"])
+                            ?? TryGetDouble(args?["toleranceUpper"]),
+                        LowerDev = request.LowerDev
+                            ?? TryGetDouble(args?["lowerDev"])
+                            ?? TryGetDouble(args?["toleranceLower"]),
+                        ToleranceText = tol
+                    };
+                    return WithSwChatToolLog(name, SetPartFaceCategoryToleranceBridge(sub));
+                }
                 case "select_part_drawing_row":
                 {
                     string pn = (
@@ -9905,6 +10785,54 @@ namespace SolidWorksAddinStudy
                         ?? string.Empty).Trim();
                     var sub = new BridgeRequest { DestinationPath = dp, AssemblyPath = ap };
                     return WithSwChatToolLog(name, PackAssemblyBridge(sub));
+                }
+                case "pack_model":
+                {
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    bool? copyFolders = request.CopySheetAndTubeFolders;
+                    if (!copyFolders.HasValue && args != null)
+                    {
+                        JToken? copyTok = args["copySheetAndTubeFolders"];
+                        if (copyTok != null && copyTok.Type != JTokenType.Null)
+                        {
+                            if (copyTok.Type == JTokenType.Boolean)
+                            {
+                                copyFolders = copyTok.Value<bool>();
+                            }
+                            else if (bool.TryParse(copyTok.ToString(), out bool parsed))
+                            {
+                                copyFolders = parsed;
+                            }
+                        }
+                    }
+
+                    bool? compressToZip = request.CompressToZip;
+                    if (!compressToZip.HasValue && args != null)
+                    {
+                        JToken? zipTok = args["compressToZip"];
+                        if (zipTok != null && zipTok.Type != JTokenType.Null)
+                        {
+                            if (zipTok.Type == JTokenType.Boolean)
+                            {
+                                compressToZip = zipTok.Value<bool>();
+                            }
+                            else if (bool.TryParse(zipTok.ToString(), out bool parsedZip))
+                            {
+                                compressToZip = parsedZip;
+                            }
+                        }
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        AssemblyPath = ap,
+                        CopySheetAndTubeFolders = copyFolders,
+                        CompressToZip = compressToZip
+                    };
+                    return WithSwChatToolLog(name, PackModelBridge(sub));
                 }
                 case "query_current_part_category_type":
                     return WithSwChatToolLog(name, QueryCurrentPartCategoryTypeBridge());

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -33,6 +34,7 @@ namespace SolidWorksAddinStudy
         private readonly Button refreshButton;
         private readonly Button reloadButton;
         private readonly Button clearButton;
+        private readonly Button packModelButton;
         private readonly ListView listView;
         private readonly Label statusLabel;
 
@@ -196,6 +198,16 @@ namespace SolidWorksAddinStudy
             };
             clearButton.Click += (_, __) => ClearDrawingStatus();
 
+            packModelButton = new Button
+            {
+                Text = "打包模型",
+                Width = 84,
+                Height = 28,
+                Dock = DockStyle.Right,
+                Margin = new Padding(0, 0, 6, 0),
+            };
+            packModelButton.Click += (_, __) => PackModel();
+
             statusLabel = new Label
             {
                 Dock = DockStyle.Fill,
@@ -207,6 +219,7 @@ namespace SolidWorksAddinStudy
             buttonPanel.Controls.Add(refreshButton);
             buttonPanel.Controls.Add(reloadButton);
             buttonPanel.Controls.Add(clearButton);
+            buttonPanel.Controls.Add(packModelButton);
             buttonPanel.Controls.Add(statusLabel);
 
             listView = new ListView
@@ -750,6 +763,7 @@ namespace SolidWorksAddinStudy
             refreshButton.Enabled = !value;
             reloadButton.Enabled = !value;
             clearButton.Enabled = !value;
+            packModelButton.Enabled = !value;
             // 仅刷新模型时锁表；选中/标记禁用整表会打断高亮，像点错行
             listView.Enabled = !(lockList && value);
         }
@@ -799,6 +813,156 @@ namespace SolidWorksAddinStudy
             catch (Exception ex)
             {
                 statusLabel.Text = "刷新异常：" + ex.Message;
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        /// <summary>
+        /// 在当前装配体目录下创建同名子文件夹，单一文件夹模式 Pack and Go；
+        /// 弹窗询问是否同时复制「钣金」「方管」文件夹。
+        /// </summary>
+        private void PackModel()
+        {
+            if (busy)
+            {
+                return;
+            }
+
+            SldWorks? app = AddinStudy.GetSwApp();
+            if (app == null)
+            {
+                statusLabel.Text = "插件未连接";
+                return;
+            }
+
+            ModelDoc2? model = app.IActiveDoc2;
+            if (model == null || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                statusLabel.Text = "请先打开已保存的装配体";
+                MessageBox.Show(this, "请先打开并保存装配体后再打包。", "打包模型", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            string asmPath = model.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(asmPath) || !File.Exists(asmPath))
+            {
+                statusLabel.Text = "请先保存装配体后再打包";
+                MessageBox.Show(this, "请先保存装配体后再打包。", "打包模型", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            DialogResult copyChoice = MessageBox.Show(
+                this,
+                "是否把装配体文件夹内的「钣金」和「方管」目录一起复制到打包子文件夹？\n\n是 = 打包并复制\n否 = 仅打包模型\n取消 = 不打包",
+                "打包模型",
+                MessageBoxButtons.YesNoCancel,
+                MessageBoxIcon.Question);
+            if (copyChoice == DialogResult.Cancel)
+            {
+                return;
+            }
+
+            bool copyFolders = copyChoice == DialogResult.Yes;
+            DialogResult zipChoice = MessageBox.Show(
+                this,
+                "打包后是否压缩成 zip？\n\n是 = 在装配体目录生成同名 zip（与打包文件夹并列）\n否 = 只保留打包文件夹",
+                "打包模型",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+            bool compressToZip = zipChoice == DialogResult.Yes;
+            SetBusy(true, lockList: true);
+            statusLabel.Text = copyFolders
+                ? (compressToZip ? "正在打包模型、复制钣金/方管并压缩 zip…" : "正在打包模型并复制钣金/方管…")
+                : (compressToZip ? "正在打包模型并压缩 zip…" : "正在打包模型…");
+            try
+            {
+                AssemblyPackAndGoService.PackModelOperationResult result =
+                    AssemblyPackAndGoService.ExecutePackModel(app, model, copyFolders, compressToZip);
+                if (!result.Success)
+                {
+                    statusLabel.Text = "打包失败：" + result.Message;
+                    MessageBox.Show(
+                        this,
+                        "打包模型失败：" + result.Message + "\n详情已写入插件日志。",
+                        "打包模型",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                    return;
+                }
+
+                string destDisplay = result.DestinationFolder.TrimEnd(
+                    Path.DirectorySeparatorChar,
+                    Path.AltDirectorySeparatorChar);
+                string msg = result.Message.Replace("；", "\n");
+                string missingNotice = AssemblyPackAndGoService.FormatMissingFoldersNotice(result.MissingFolders);
+                if (!string.IsNullOrEmpty(missingNotice))
+                {
+                    msg += "\n" + missingNotice;
+                }
+                else if (result.CopyErrors.Count > 0)
+                {
+                    msg += "\n复制出错：" + string.Join("；", result.CopyErrors);
+                }
+
+                if (!string.IsNullOrWhiteSpace(result.ZipPath))
+                {
+                    msg += "\n已压缩：" + result.ZipPath;
+                }
+                else if (!string.IsNullOrWhiteSpace(result.ZipError))
+                {
+                    msg += "\n压缩 zip 失败：" + result.ZipError;
+                }
+
+                statusLabel.Text = msg.Replace('\n', ' ');
+                try
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "explorer.exe",
+                        Arguments = !string.IsNullOrWhiteSpace(result.ZipPath)
+                            ? "/select,\"" + result.ZipPath + "\""
+                            : "\"" + destDisplay + "\"",
+                        UseShellExecute = true
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine("打开打包文件夹失败: " + ex.Message);
+                }
+
+                MessageBox.Show(
+                    this,
+                    msg,
+                    "打包模型",
+                    MessageBoxButtons.OK,
+                    string.IsNullOrEmpty(missingNotice)
+                    && result.CopyErrors.Count == 0
+                    && string.IsNullOrWhiteSpace(result.ZipError)
+                        ? MessageBoxIcon.Information
+                        : MessageBoxIcon.Warning);
+            }
+            catch (Exception ex)
+            {
+                PluginRuntimeLog.BeginEntry("SolidWorks", "打包模型", asmPath);
+                try
+                {
+                    PluginRuntimeLog.WriteLine("[pack_model] 窗体异常：" + ex);
+                }
+                finally
+                {
+                    PluginRuntimeLog.EndEntry(false);
+                }
+
+                statusLabel.Text = "打包异常：" + ex.Message;
+                MessageBox.Show(
+                    this,
+                    "打包模型失败：" + ex.Message + "\n详情已写入插件日志。",
+                    "打包模型",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
             }
             finally
             {

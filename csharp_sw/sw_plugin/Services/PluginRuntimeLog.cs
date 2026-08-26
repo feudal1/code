@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 
@@ -16,33 +15,69 @@ namespace SolidWorksAddinStudy.Services
         private static StableConsoleMirror? mirror;
         private static bool readyAnnounced;
         private static readonly AsyncLocal<EntryCapture?> ActiveEntry = new AsyncLocal<EntryCapture?>();
+        [ThreadStatic]
+        private static EntryCapture? threadEntry;
+        [ThreadStatic]
+        private static bool suppressMirrorCapture;
 
-        public static void BeginEntry(string plugin, string title, [CallerFilePath] string callerFilePath = "")
+        public static void BeginEntry(string plugin, string title, string? documentPath = null)
         {
-            ActiveEntry.Value = new EntryCapture(plugin, title, PluginLogDatabase.FolderFromCallerFile(callerFilePath));
+            EnsureConsoleMirroring();
+            string folder = PluginLogDatabase.FolderFromDocumentPath(documentPath);
+            if (string.IsNullOrEmpty(folder))
+            {
+                folder = ResolveActiveDocumentFolder();
+            }
+
+            var capture = new EntryCapture(plugin, title, folder);
+            ActiveEntry.Value = capture;
+            threadEntry = capture;
         }
 
         public static void EndEntry(bool success)
         {
-            EntryCapture? entry = ActiveEntry.Value;
+            EntryCapture? entry = ActiveEntry.Value ?? threadEntry;
             ActiveEntry.Value = null;
+            threadEntry = null;
             if (entry == null) return;
             string content = entry.Content.ToString().TrimEnd();
-            if (content.Length > 0)
+            if (content.Length == 0)
             {
-                PluginLogDatabase.Append(
-                    entry.Plugin,
-                    entry.Title,
-                    content,
-                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                    entry.CallerFolder);
+                content = success ? "(无过程输出)" : "(失败且无过程输出)";
+            }
+
+            string folder = ResolveActiveDocumentFolder();
+            if (string.IsNullOrEmpty(folder))
+            {
+                folder = entry.CallerFolder;
+            }
+
+            PluginLogDatabase.Append(
+                entry.Plugin,
+                entry.Title,
+                content,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                folder);
+        }
+
+        /// <summary>当前活动零件/装配体/工程图的所在文件夹；未保存或无活动文档则为空。</summary>
+        private static string ResolveActiveDocumentFolder()
+        {
+            try
+            {
+                SolidWorks.Interop.sldworks.ModelDoc2? doc = AddinStudy.GetSwApp()?.IActiveDoc2;
+                return PluginLogDatabase.FolderFromDocumentPath(doc?.GetPathName());
+            }
+            catch
+            {
+                return "";
             }
         }
 
         private static void CaptureLine(string? value)
         {
-            if (value == null) return;
-            ActiveEntry.Value?.Content.AppendLine(value);
+            if (suppressMirrorCapture || value == null) return;
+            (ActiveEntry.Value ?? threadEntry)?.Content.AppendLine(value);
         }
 
         public static string LogFilePath =>
@@ -98,7 +133,18 @@ namespace SolidWorksAddinStudy.Services
         public static void WriteLine(string message)
         {
             EnsureConsoleMirroring();
-            Console.WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}");
+            string line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}";
+            CaptureLine(line);
+            suppressMirrorCapture = true;
+            try
+            {
+                Console.WriteLine(line);
+            }
+            finally
+            {
+                suppressMirrorCapture = false;
+            }
+
             Debug.WriteLine(message);
         }
 
@@ -337,7 +383,7 @@ namespace SolidWorksAddinStudy.Services
 
             public string Plugin { get; }
             public string Title { get; }
-            public string CallerFolder { get; }
+            public string CallerFolder { get; set; }
             public StringBuilder Content { get; } = new StringBuilder();
         }
     }

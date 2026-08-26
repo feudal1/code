@@ -11,6 +11,37 @@ namespace tools
         public const string FunctionalComponentLabelKey = "功能构件";
         /// <summary>历史字段，读取时按值分流到基础型材或功能构件。</summary>
         public const string LegacyPartCategoryLabelKey = "零件类别";
+        /// <summary>零件面上的功能名称（如 轴承孔面）。</summary>
+        public const string FaceNameLabelKey = "面名称";
+
+        public static readonly string[] DefaultFaceNameCategories =
+        {
+            "轴承孔面",
+            "普通孔面",
+            "配合面",
+            "轴承轴面",
+            "外攻牙面",
+            "内攻牙面"
+        };
+
+        public const string ExternalTapFaceName = "外攻牙面";
+        public const string InternalTapFaceName = "内攻牙面";
+
+        public static bool IsExternalTapFaceLabel(string? value)
+        {
+            return !string.IsNullOrWhiteSpace(value)
+                && value.IndexOf("外攻牙", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static bool IsInternalTapFaceLabel(string? value)
+        {
+            return !string.IsNullOrWhiteSpace(value)
+                && value.IndexOf("内攻牙", StringComparison.OrdinalIgnoreCase) >= 0
+                && !IsExternalTapFaceLabel(value);
+        }
+
+        public static bool IsTapFaceLabel(string? value)
+            => IsExternalTapFaceLabel(value) || IsInternalTapFaceLabel(value);
 
         public static readonly string[] StandardBaseProfiles = { "方管", "钣金件", "机加件", "其他", "外购件" };
 

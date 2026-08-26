@@ -36,8 +36,8 @@ namespace SolidWorksAddinStudy
 
             string name = displayName.Trim();
 
-            // 纯本地 UI / 详细过程日志不写入 AI 对话窗口（避免污染对话上下文）
-            if (ShouldSuppressAiChatWindowLog(name))
+            // 不再写入 AI 对话；仅保留前端出图进度弹窗所需的少数名称。
+            if (!ShouldEnqueueForFrontendSideEffect(name))
             {
                 return;
             }
@@ -48,28 +48,21 @@ namespace SolidWorksAddinStudy
             }
         }
 
-        private static readonly HashSet<string> AiChatWindowSuppressedCommands = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        /// <summary>
+        /// 仍入 drain 队列的名称：前端用来打开出图进度弹窗，不写入 AI 对话。
+        /// </summary>
+        private static readonly HashSet<string> FrontendSideEffectCommands = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "open_part_folder_menu",
-            "opendwg",
-            "sw_cmd_1006",
-            "new_drw_menu",
-            "register_mate_annotation",
-            "register_mate_annotations",
-            "register_all_mate_annotations",
-            "标注配合",
-            "sw_cmd_1059",
-            "query_plugin_logs",
-            "list_plugin_logs",
+            "refresh_model_and_workflow",
+            "refresh_part_drawing_status",
+            "asm2newdrw",
+            "part_drawing_bulk_drw2dwg",
         };
 
-        /// <summary>
-        /// 不显示到 AI 对话窗口的命令（[SolidWorks 插件] … 行）：纯本地 UI 动作，或过程日志已写入 plugin_logs.db。
-        /// </summary>
-        private static bool ShouldSuppressAiChatWindowLog(string commandName)
+        private static bool ShouldEnqueueForFrontendSideEffect(string commandName)
         {
             string baseName = commandName.Split('|')[0].Trim();
-            return AiChatWindowSuppressedCommands.Contains(baseName);
+            return FrontendSideEffectCommands.Contains(baseName);
         }
 
         private readonly TcpListener _listener;
@@ -266,7 +259,7 @@ namespace SolidWorksAddinStudy
                         return;
                     }
 
-                    if (ShouldSuppressAiChatWindowLog(name))
+                    if (!ShouldEnqueueForFrontendSideEffect(name))
                     {
                         WriteRawJson(stream, 200, "{\"ok\":true,\"queued\":0,\"suppressed\":true}");
                         return;

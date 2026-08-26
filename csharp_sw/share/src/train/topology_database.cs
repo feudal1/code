@@ -66,6 +66,36 @@ namespace tools
         public string BaseProfileType { get; set; } = "";
     }
 
+    /// <summary>已标注过面名称的零件（下拉列表）。</summary>
+    public class TopologyFaceLabeledPartSummary
+    {
+        public string PartName { get; set; } = "";
+        public string FilePath { get; set; } = "";
+        public int LabeledCount { get; set; }
+    }
+
+    /// <summary>拓扑库中一条面标注（零件路径 + 面索引 + 名称）。</summary>
+    public class TopologyFaceLabelRow
+    {
+        public int FaceId { get; set; }
+        public int FaceIndex { get; set; }
+        public string BodyName { get; set; } = "";
+        public string PartName { get; set; } = "";
+        public string FilePath { get; set; } = "";
+        public string LabelCategory { get; set; } = "";
+        public string LabelValue { get; set; } = "";
+        public double Confidence { get; set; } = 1.0;
+    }
+
+    /// <summary>面名称类别及其默认公差（供 CNC 出图标注）。</summary>
+    public class TopologyFaceNameCategoryRow
+    {
+        public string Name { get; set; } = "";
+        public string ToleranceText { get; set; } = "";
+        public double? ToleranceUpper { get; set; }
+        public double? ToleranceLower { get; set; }
+    }
+
     /// <summary>
     /// 零件拓扑图数据库 - 使用 SQLite 存储 WL 图核结果
     /// </summary>
@@ -83,6 +113,7 @@ namespace tools
         private const string RemoteFaceWlResultsTable = "topology__face_wl_results";
         private const string RemoteUserLabelsTable = "topology__user_labels";
         private const string RemoteFaceUserLabelsTable = "topology__face_user_labels";
+        private const string RemoteFaceNameCategoriesTable = "topology__face_name_categories";
         private const string RemoteAssembliesTable = "topology__assemblies";
         private const string RemoteAssemblyPartsTable = "topology__assembly_parts";
         private const string RemoteAssemblyWlFacesTable = "topology__assembly_wl_faces";
@@ -205,6 +236,41 @@ namespace tools
                     created_at TEXT,
                     UNIQUE(face_id, label_category(255))
                 );");
+            _remote.ExecDdl($@"
+                CREATE TABLE IF NOT EXISTS {RemoteFaceNameCategoriesTable} (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    sort_order INT NOT NULL DEFAULT 0,
+                    tolerance_text TEXT NOT NULL DEFAULT '',
+                    tolerance_upper DOUBLE NULL,
+                    tolerance_lower DOUBLE NULL,
+                    created_at TEXT,
+                    UNIQUE(name(255))
+                );");
+            try
+            {
+                _remote.ExecDdl($"ALTER TABLE {RemoteFaceNameCategoriesTable} ADD COLUMN tolerance_text TEXT NOT NULL DEFAULT ''");
+            }
+            catch
+            {
+                // 列已存在
+            }
+            try
+            {
+                _remote.ExecDdl($"ALTER TABLE {RemoteFaceNameCategoriesTable} ADD COLUMN tolerance_upper DOUBLE NULL");
+            }
+            catch
+            {
+                // 列已存在
+            }
+            try
+            {
+                _remote.ExecDdl($"ALTER TABLE {RemoteFaceNameCategoriesTable} ADD COLUMN tolerance_lower DOUBLE NULL");
+            }
+            catch
+            {
+                // 列已存在
+            }
             _remote.ExecDdl($@"
                 CREATE TABLE IF NOT EXISTS {RemoteAssembliesTable} (
                     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -415,6 +481,18 @@ namespace tools
                     command.CommandText = createFaceLabelsTable;
                     command.ExecuteNonQuery();
 
+                    command.CommandText = @"
+                        CREATE TABLE IF NOT EXISTS face_name_categories (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            name TEXT NOT NULL UNIQUE,
+                            sort_order INTEGER NOT NULL DEFAULT 0,
+                            tolerance_text TEXT NOT NULL DEFAULT '',
+                            tolerance_upper REAL,
+                            tolerance_lower REAL,
+                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                        );";
+                    command.ExecuteNonQuery();
+
                     command.CommandText = createAssembliesTable;
                     command.ExecuteNonQuery();
 
@@ -488,6 +566,8 @@ namespace tools
                 }
 
                 EnsurePartsThumbnailColumn(connection);
+                EnsureFaceNameCategoriesTable(connection);
+                EnsureFaceNameCategoriesToleranceColumn(connection);
             }
         }
 
@@ -508,6 +588,119 @@ namespace tools
             {
                 alter.ExecuteNonQuery();
                 Console.WriteLine("✓ parts 表已添加 thumbnail_png 列");
+            }
+        }
+
+        private static void EnsureFaceNameCategoriesToleranceColumn(SQLiteConnection connection)
+        {
+            EnsureSqliteColumn(connection, "face_name_categories", "tolerance_text", "TEXT NOT NULL DEFAULT ''");
+            EnsureSqliteColumn(connection, "face_name_categories", "tolerance_upper", "REAL");
+            EnsureSqliteColumn(connection, "face_name_categories", "tolerance_lower", "REAL");
+        }
+
+        private static void EnsureSqliteColumn(SQLiteConnection connection, string table, string column, string sqlType)
+        {
+            using (var cmd = new SQLiteCommand(
+                $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = @name",
+                connection))
+            {
+                cmd.Parameters.AddWithValue("@name", column);
+                if (Convert.ToInt32(cmd.ExecuteScalar()) > 0)
+                {
+                    return;
+                }
+            }
+
+            using (var alter = new SQLiteCommand(
+                $"ALTER TABLE {table} ADD COLUMN {column} {sqlType}",
+                connection))
+            {
+                alter.ExecuteNonQuery();
+            }
+        }
+
+        private static void EnsureFaceNameCategoriesTable(SQLiteConnection connection)
+        {
+            using (var create = new SQLiteCommand(@"
+                CREATE TABLE IF NOT EXISTS face_name_categories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    tolerance_text TEXT NOT NULL DEFAULT '',
+                    tolerance_upper REAL,
+                    tolerance_lower REAL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );", connection))
+            {
+                create.ExecuteNonQuery();
+            }
+
+            using (var countCmd = new SQLiteCommand("SELECT COUNT(*) FROM face_name_categories", connection))
+            {
+                if (Convert.ToInt32(countCmd.ExecuteScalar()) > 0)
+                {
+                    EnsureFaceNameCategoriesToleranceColumn(connection);
+                    EnsureMissingDefaultFaceNameCategories(connection);
+                    return;
+                }
+            }
+
+            using (var insert = new SQLiteCommand(@"
+                INSERT INTO face_name_categories (name, sort_order)
+                VALUES (@name, @sort)", connection))
+            {
+                var nameParam = insert.Parameters.Add("@name", System.Data.DbType.String);
+                var sortParam = insert.Parameters.Add("@sort", System.Data.DbType.Int32);
+                for (int i = 0; i < TopologyPartTaxonomy.DefaultFaceNameCategories.Length; i++)
+                {
+                    nameParam.Value = TopologyPartTaxonomy.DefaultFaceNameCategories[i];
+                    sortParam.Value = i;
+                    insert.ExecuteNonQuery();
+                }
+            }
+
+            EnsureFaceNameCategoriesToleranceColumn(connection);
+        }
+
+        private static void EnsureMissingDefaultFaceNameCategories(SQLiteConnection connection)
+        {
+            var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var cmd = new SQLiteCommand("SELECT name FROM face_name_categories", connection))
+            using (var reader = cmd.ExecuteReader())
+            {
+                while (reader.Read())
+                {
+                    string name = reader.IsDBNull(0) ? "" : reader.GetString(0).Trim();
+                    if (!string.IsNullOrWhiteSpace(name))
+                    {
+                        existing.Add(name);
+                    }
+                }
+            }
+
+            int sort = 0;
+            using (var maxCmd = new SQLiteCommand("SELECT IFNULL(MAX(sort_order), -1) + 1 FROM face_name_categories", connection))
+            {
+                sort = Convert.ToInt32(maxCmd.ExecuteScalar());
+            }
+
+            using (var insert = new SQLiteCommand(
+                "INSERT INTO face_name_categories (name, sort_order) VALUES (@name, @sort)",
+                connection))
+            {
+                var nameParam = insert.Parameters.Add("@name", System.Data.DbType.String);
+                var sortParam = insert.Parameters.Add("@sort", System.Data.DbType.Int32);
+                foreach (string def in TopologyPartTaxonomy.DefaultFaceNameCategories)
+                {
+                    if (existing.Contains(def))
+                    {
+                        continue;
+                    }
+
+                    nameParam.Value = def;
+                    sortParam.Value = sort++;
+                    insert.ExecuteNonQuery();
+                }
             }
         }
 
@@ -1059,6 +1252,905 @@ namespace tools
 
                 Console.WriteLine($"✓ 已标注：{category} = {value} (置信度：{confidence})");
             }
+        }
+
+        /// <summary>删除指定面的某类标注。</summary>
+        public void DeleteFaceLabel(int faceId, string category)
+        {
+            if (string.IsNullOrWhiteSpace(category))
+            {
+                return;
+            }
+
+            if (_useRemote)
+            {
+                if (_remote == null)
+                {
+                    return;
+                }
+
+                JArray? rows = _remote.SelectWhere(RemoteFaceUserLabelsTable, "face_id", faceId.ToString(), 100);
+                if (rows == null)
+                {
+                    return;
+                }
+
+                foreach (JToken token in rows)
+                {
+                    if (token is not JObject o)
+                    {
+                        continue;
+                    }
+
+                    string cat = o["label_category"]?.Value<string>() ?? "";
+                    if (!string.Equals(cat, category, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    long id = o["id"]?.Value<long>() ?? 0;
+                    if (id > 0)
+                    {
+                        _remote.DeleteWhere(RemoteFaceUserLabelsTable, "id", id.ToString(), 1);
+                    }
+                }
+
+                return;
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string deleteSql = "DELETE FROM face_user_labels WHERE face_id = @face_id AND label_category = @category";
+                using (var cmd = new SQLiteCommand(deleteSql, connection))
+                {
+                    cmd.Parameters.AddWithValue("@face_id", faceId);
+                    cmd.Parameters.AddWithValue("@category", category);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+        }
+
+        /// <summary>列出某零件已保存的面标注（按路径优先，其次零件名）。</summary>
+        public List<TopologyFaceLabelRow> ListFaceLabelsForPart(string partName, string filePath)
+        {
+            var result = new List<TopologyFaceLabelRow>();
+            string name = Path.GetFileNameWithoutExtension(partName ?? "") ?? "";
+            string path = filePath?.Trim() ?? "";
+
+            if (_useRemote)
+            {
+                return ListFaceLabelsForPartRemote(name, path);
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string query = @"
+                    SELECT f.id, f.face_index, b.body_name, p.part_name, p.file_path,
+                           ful.label_category, ful.label_value, ful.confidence
+                    FROM parts p
+                    INNER JOIN bodies b ON b.part_id = p.id
+                    INNER JOIN faces f ON f.body_id = b.id
+                    INNER JOIN face_user_labels ful ON ful.face_id = f.id
+                    WHERE (@file_path != '' AND LOWER(p.file_path) = LOWER(@file_path))
+                       OR (@part_name != '' AND p.part_name = @part_name)
+                    ORDER BY b.body_name, f.face_index, ful.label_category";
+
+                using (var cmd = new SQLiteCommand(query, connection))
+                {
+                    cmd.Parameters.AddWithValue("@file_path", path);
+                    cmd.Parameters.AddWithValue("@part_name", name);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            result.Add(new TopologyFaceLabelRow
+                            {
+                                FaceId = reader.GetInt32(0),
+                                FaceIndex = reader.GetInt32(1),
+                                BodyName = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                                PartName = reader.IsDBNull(3) ? "" : reader.GetString(3),
+                                FilePath = reader.IsDBNull(4) ? "" : reader.GetString(4),
+                                LabelCategory = reader.IsDBNull(5) ? "" : reader.GetString(5),
+                                LabelValue = reader.IsDBNull(6) ? "" : reader.GetString(6),
+                                Confidence = reader.IsDBNull(7) ? 1.0 : reader.GetDouble(7)
+                            });
+                        }
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        private List<TopologyFaceLabelRow> ListFaceLabelsForPartRemote(string partName, string filePath)
+        {
+            var result = new List<TopologyFaceLabelRow>();
+            if (_remote == null)
+            {
+                return result;
+            }
+
+            JArray? parts = _remote.SelectAll(RemotePartsTable, new[] { "id", "part_name", "file_path" });
+            JArray? bodies = _remote.SelectAll(RemoteBodiesTable, new[] { "id", "body_name", "part_id" });
+            JArray? faces = _remote.SelectAll(RemoteFacesTable, new[] { "id", "face_index", "body_id" });
+            JArray? labels = _remote.SelectAll(RemoteFaceUserLabelsTable, new[] { "face_id", "label_category", "label_value", "confidence" });
+            if (parts == null || bodies == null || faces == null || labels == null)
+            {
+                return result;
+            }
+
+            var partIds = new HashSet<int>();
+            var partMap = new Dictionary<int, (string Name, string Path)>();
+            foreach (JToken token in parts)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                int id = o["id"]?.Value<int>() ?? 0;
+                string name = o["part_name"]?.Value<string>() ?? "";
+                string path = o["file_path"]?.Value<string>() ?? "";
+                bool pathHit = !string.IsNullOrWhiteSpace(filePath)
+                    && string.Equals(path, filePath, StringComparison.OrdinalIgnoreCase);
+                bool nameHit = !string.IsNullOrWhiteSpace(partName)
+                    && string.Equals(name, partName, StringComparison.OrdinalIgnoreCase);
+                if (!pathHit && !nameHit)
+                {
+                    continue;
+                }
+
+                partIds.Add(id);
+                partMap[id] = (name, path);
+            }
+
+            var bodyMap = new Dictionary<int, (int PartId, string BodyName)>();
+            foreach (JToken token in bodies)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                int partId = o["part_id"]?.Value<int>() ?? 0;
+                if (!partIds.Contains(partId))
+                {
+                    continue;
+                }
+
+                int bodyId = o["id"]?.Value<int>() ?? 0;
+                bodyMap[bodyId] = (partId, o["body_name"]?.Value<string>() ?? "");
+            }
+
+            var faceMap = new Dictionary<int, (int BodyId, int FaceIndex)>();
+            foreach (JToken token in faces)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                if (!bodyMap.ContainsKey(bodyId))
+                {
+                    continue;
+                }
+
+                int faceId = o["id"]?.Value<int>() ?? 0;
+                faceMap[faceId] = (bodyId, o["face_index"]?.Value<int>() ?? -1);
+            }
+
+            foreach (JToken token in labels)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                int faceId = o["face_id"]?.Value<int>() ?? 0;
+                if (!faceMap.TryGetValue(faceId, out var faceInfo))
+                {
+                    continue;
+                }
+
+                if (!bodyMap.TryGetValue(faceInfo.BodyId, out var bodyInfo))
+                {
+                    continue;
+                }
+
+                if (!partMap.TryGetValue(bodyInfo.PartId, out var partInfo))
+                {
+                    continue;
+                }
+
+                result.Add(new TopologyFaceLabelRow
+                {
+                    FaceId = faceId,
+                    FaceIndex = faceInfo.FaceIndex,
+                    BodyName = bodyInfo.BodyName,
+                    PartName = partInfo.Name,
+                    FilePath = partInfo.Path,
+                    LabelCategory = o["label_category"]?.Value<string>() ?? "",
+                    LabelValue = o["label_value"]?.Value<string>() ?? "",
+                    Confidence = o["confidence"]?.Value<double>() ?? 1.0
+                });
+            }
+
+            return result
+                .OrderBy(r => r.BodyName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(r => r.FaceIndex)
+                .ToList();
+        }
+
+        /// <summary>已用过的面名称（供标注页补全）。</summary>
+        public List<string> ListDistinctFaceLabelValues(string? category = null)
+        {
+            string cat = string.IsNullOrWhiteSpace(category)
+                ? TopologyPartTaxonomy.FaceNameLabelKey
+                : category.Trim();
+            var values = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (_useRemote)
+            {
+                if (_remote == null)
+                {
+                    return new List<string>();
+                }
+
+                JArray? rows = _remote.SelectAll(RemoteFaceUserLabelsTable, new[] { "label_category", "label_value" });
+                if (rows != null)
+                {
+                    foreach (JToken token in rows)
+                    {
+                        if (token is not JObject o)
+                        {
+                            continue;
+                        }
+
+                        string rowCat = o["label_category"]?.Value<string>() ?? "";
+                        if (!string.Equals(rowCat, cat, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        string value = o["label_value"]?.Value<string>()?.Trim() ?? "";
+                        if (!string.IsNullOrWhiteSpace(value))
+                        {
+                            values.Add(value);
+                        }
+                    }
+                }
+
+                return values.OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList();
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                string query = @"
+                    SELECT DISTINCT label_value FROM face_user_labels
+                    WHERE label_category = @category AND TRIM(label_value) != ''
+                    ORDER BY label_value";
+                using (var cmd = new SQLiteCommand(query, connection))
+                {
+                    cmd.Parameters.AddWithValue("@category", cat);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            string value = reader.IsDBNull(0) ? "" : reader.GetString(0).Trim();
+                            if (!string.IsNullOrWhiteSpace(value))
+                            {
+                                values.Add(value);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return values.OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        /// <summary>面名称类别（空表时写入默认 4 种）。</summary>
+        public List<string> ListFaceNameCategories()
+        {
+            return ListFaceNameCategoryRows().Select(r => r.Name).ToList();
+        }
+
+        /// <summary>面名称类别及每类公差文本。</summary>
+        public List<TopologyFaceNameCategoryRow> ListFaceNameCategoryRows()
+        {
+            if (_useRemote)
+            {
+                return ListFaceNameCategoryRowsRemote();
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                EnsureFaceNameCategoriesTable(connection);
+                var rows = new List<TopologyFaceNameCategoryRow>();
+                using (var cmd = new SQLiteCommand(
+                    @"SELECT name, IFNULL(tolerance_text, ''), tolerance_upper, tolerance_lower
+                      FROM face_name_categories ORDER BY sort_order, name COLLATE NOCASE",
+                    connection))
+                using (var reader = cmd.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        string name = reader.IsDBNull(0) ? "" : reader.GetString(0).Trim();
+                        if (string.IsNullOrWhiteSpace(name))
+                        {
+                            continue;
+                        }
+
+                        rows.Add(ReadCategoryRow(
+                            name,
+                            reader.IsDBNull(1) ? "" : reader.GetString(1),
+                            reader.IsDBNull(2) ? (double?)null : reader.GetDouble(2),
+                            reader.IsDBNull(3) ? (double?)null : reader.GetDouble(3)));
+                    }
+                }
+
+                return rows;
+            }
+        }
+
+        private List<string> ListFaceNameCategoriesRemote()
+        {
+            return ListFaceNameCategoryRowsRemote().Select(r => r.Name).ToList();
+        }
+
+        private List<TopologyFaceNameCategoryRow> ListFaceNameCategoryRowsRemote()
+        {
+            var result = new List<TopologyFaceNameCategoryRow>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (_remote != null)
+            {
+                JArray? rows = null;
+                try
+                {
+                    rows = _remote.SelectAll(
+                        RemoteFaceNameCategoriesTable,
+                        new[] { "name", "sort_order", "tolerance_text", "tolerance_upper", "tolerance_lower" });
+                }
+                catch
+                {
+                    rows = _remote.SelectAll(RemoteFaceNameCategoriesTable, new[] { "name", "sort_order" });
+                }
+
+                if (rows != null)
+                {
+                    foreach (JToken token in rows.OrderBy(t => t["sort_order"]?.Value<int>() ?? 0))
+                    {
+                        if (token is not JObject o)
+                        {
+                            continue;
+                        }
+
+                        string name = o["name"]?.Value<string>()?.Trim() ?? "";
+                        if (string.IsNullOrWhiteSpace(name) || !seen.Add(name))
+                        {
+                            continue;
+                        }
+
+                        result.Add(ReadCategoryRow(
+                            name,
+                            o["tolerance_text"]?.Value<string>(),
+                            o["tolerance_upper"]?.Value<double?>(),
+                            o["tolerance_lower"]?.Value<double?>()));
+                    }
+                }
+            }
+
+            if (result.Count == 0)
+            {
+                foreach (string def in TopologyPartTaxonomy.DefaultFaceNameCategories)
+                {
+                    result.Add(new TopologyFaceNameCategoryRow { Name = def, ToleranceText = "" });
+                    TryAddFaceNameCategoryRemote(def, result.Count - 1);
+                }
+            }
+            else
+            {
+                foreach (string def in TopologyPartTaxonomy.DefaultFaceNameCategories)
+                {
+                    if (!seen.Add(def))
+                    {
+                        continue;
+                    }
+
+                    result.Add(new TopologyFaceNameCategoryRow { Name = def, ToleranceText = "" });
+                    TryAddFaceNameCategoryRemote(def, result.Count - 1);
+                }
+            }
+
+            return result;
+        }
+
+        public bool TryAddFaceNameCategory(string name, out string? errorMessage)
+        {
+            errorMessage = null;
+            string value = (name ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                errorMessage = "类别名称不能为空";
+                return false;
+            }
+
+            if (_useRemote)
+            {
+                List<string> existing = ListFaceNameCategoriesRemote();
+                if (existing.Any(n => string.Equals(n, value, StringComparison.OrdinalIgnoreCase)))
+                {
+                    errorMessage = $"类别「{value}」已存在";
+                    return false;
+                }
+
+                TryAddFaceNameCategoryRemote(value, existing.Count);
+                return true;
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                EnsureFaceNameCategoriesTable(connection);
+                using (var exists = new SQLiteCommand(
+                    "SELECT COUNT(*) FROM face_name_categories WHERE name = @name COLLATE NOCASE",
+                    connection))
+                {
+                    exists.Parameters.AddWithValue("@name", value);
+                    if (Convert.ToInt32(exists.ExecuteScalar()) > 0)
+                    {
+                        errorMessage = $"类别「{value}」已存在";
+                        return false;
+                    }
+                }
+
+                int sort = 0;
+                using (var maxCmd = new SQLiteCommand("SELECT IFNULL(MAX(sort_order), -1) + 1 FROM face_name_categories", connection))
+                {
+                    sort = Convert.ToInt32(maxCmd.ExecuteScalar());
+                }
+
+                using (var insert = new SQLiteCommand(
+                    "INSERT INTO face_name_categories (name, sort_order) VALUES (@name, @sort)",
+                    connection))
+                {
+                    insert.Parameters.AddWithValue("@name", value);
+                    insert.Parameters.AddWithValue("@sort", sort);
+                    insert.ExecuteNonQuery();
+                }
+            }
+
+            return true;
+        }
+
+        private void TryAddFaceNameCategoryRemote(string name, int sortOrder)
+        {
+            if (_remote == null || string.IsNullOrWhiteSpace(name))
+            {
+                return;
+            }
+
+            _remote.InsertBatch(
+                RemoteFaceNameCategoriesTable,
+                new List<string> { "name", "sort_order", "tolerance_text", "created_at" },
+                new List<Dictionary<string, object?>>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["name"] = name,
+                        ["sort_order"] = sortOrder,
+                        ["tolerance_text"] = "",
+                        ["created_at"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                    }
+                });
+        }
+
+        static TopologyFaceNameCategoryRow ReadCategoryRow(
+            string name,
+            string? toleranceText,
+            double? upper,
+            double? lower)
+        {
+            if (!FaceCategoryTolerance.HasLimits(upper, lower))
+            {
+                FaceCategoryTolerance.TryParse(toleranceText, out upper, out lower);
+            }
+
+            return new TopologyFaceNameCategoryRow
+            {
+                Name = name,
+                ToleranceUpper = upper,
+                ToleranceLower = lower,
+                ToleranceText = FaceCategoryTolerance.Format(upper, lower)
+            };
+        }
+
+        /// <summary>为面名称类别设置上下偏差（mm；均为 null 表示清除）。</summary>
+        public bool TrySetFaceNameCategoryTolerance(
+            string name,
+            double? upperMm,
+            double? lowerMm,
+            out string? errorMessage)
+        {
+            errorMessage = null;
+            string value = (name ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                errorMessage = "类别名称不能为空";
+                return false;
+            }
+
+            if (!FaceCategoryTolerance.HasLimits(upperMm, lowerMm))
+            {
+                upperMm = null;
+                lowerMm = null;
+            }
+
+            string tol = FaceCategoryTolerance.Format(upperMm, lowerMm);
+            object upperDb = upperMm.HasValue ? upperMm.Value : (object)DBNull.Value;
+            object lowerDb = lowerMm.HasValue ? lowerMm.Value : (object)DBNull.Value;
+            if (_useRemote)
+            {
+                if (_remote == null)
+                {
+                    errorMessage = "远程拓扑库未连接";
+                    return false;
+                }
+
+                JArray? rows = _remote.SelectAll(RemoteFaceNameCategoriesTable, new[] { "id", "name" });
+                int updated = 0;
+                if (rows != null)
+                {
+                    foreach (JToken token in rows)
+                    {
+                        if (token is not JObject o)
+                        {
+                            continue;
+                        }
+
+                        string rowName = o["name"]?.Value<string>()?.Trim() ?? "";
+                        if (!string.Equals(rowName, value, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        long id = o["id"]?.Value<long>() ?? 0;
+                        if (id <= 0)
+                        {
+                            continue;
+                        }
+
+                        updated += _remote.UpdateWhere(
+                            RemoteFaceNameCategoriesTable,
+                            new Dictionary<string, object?>
+                            {
+                                ["tolerance_text"] = tol,
+                                ["tolerance_upper"] = upperMm,
+                                ["tolerance_lower"] = lowerMm
+                            },
+                            "id",
+                            id.ToString());
+                    }
+                }
+
+                if (updated <= 0)
+                {
+                    errorMessage = $"类别「{value}」不存在";
+                    return false;
+                }
+
+                return true;
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                EnsureFaceNameCategoriesTable(connection);
+                using (var cmd = new SQLiteCommand(
+                    @"UPDATE face_name_categories
+                      SET tolerance_text = @tol, tolerance_upper = @upper, tolerance_lower = @lower
+                      WHERE name = @name COLLATE NOCASE",
+                    connection))
+                {
+                    cmd.Parameters.AddWithValue("@tol", tol);
+                    cmd.Parameters.AddWithValue("@upper", upperDb);
+                    cmd.Parameters.AddWithValue("@lower", lowerDb);
+                    cmd.Parameters.AddWithValue("@name", value);
+                    int n = cmd.ExecuteNonQuery();
+                    if (n <= 0)
+                    {
+                        errorMessage = $"类别「{value}」不存在";
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>删除面名称类别，并删除所有使用该名称的面标注。</summary>
+        public bool TryDeleteFaceNameCategory(string name, out int deletedLabelCount, out string? errorMessage)
+        {
+            deletedLabelCount = 0;
+            errorMessage = null;
+            string value = (name ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                errorMessage = "类别名称不能为空";
+                return false;
+            }
+
+            deletedLabelCount = DeleteFaceLabelsByValue(TopologyPartTaxonomy.FaceNameLabelKey, value);
+
+            if (_useRemote)
+            {
+                if (_remote != null)
+                {
+                    JArray? rows = _remote.SelectAll(RemoteFaceNameCategoriesTable, new[] { "id", "name" });
+                    if (rows != null)
+                    {
+                        foreach (JToken token in rows)
+                        {
+                            if (token is not JObject o)
+                            {
+                                continue;
+                            }
+
+                            string rowName = o["name"]?.Value<string>()?.Trim() ?? "";
+                            if (!string.Equals(rowName, value, StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+
+                            long id = o["id"]?.Value<long>() ?? 0;
+                            if (id > 0)
+                            {
+                                _remote.DeleteWhere(RemoteFaceNameCategoriesTable, "id", id.ToString(), 1);
+                            }
+                        }
+                    }
+                }
+
+                return true;
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                EnsureFaceNameCategoriesTable(connection);
+                using (var del = new SQLiteCommand(
+                    "DELETE FROM face_name_categories WHERE name = @name COLLATE NOCASE",
+                    connection))
+                {
+                    del.Parameters.AddWithValue("@name", value);
+                    del.ExecuteNonQuery();
+                }
+            }
+
+            return true;
+        }
+
+        public int DeleteFaceLabelsByValue(string category, string value)
+        {
+            string cat = (category ?? "").Trim();
+            string label = (value ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(cat) || string.IsNullOrWhiteSpace(label))
+            {
+                return 0;
+            }
+
+            if (_useRemote)
+            {
+                int n = 0;
+                if (_remote == null)
+                {
+                    return 0;
+                }
+
+                JArray? rows = _remote.SelectAll(RemoteFaceUserLabelsTable, new[] { "id", "label_category", "label_value" });
+                if (rows == null)
+                {
+                    return 0;
+                }
+
+                foreach (JToken token in rows)
+                {
+                    if (token is not JObject o)
+                    {
+                        continue;
+                    }
+
+                    string rowCat = o["label_category"]?.Value<string>() ?? "";
+                    string rowVal = o["label_value"]?.Value<string>()?.Trim() ?? "";
+                    if (!string.Equals(rowCat, cat, StringComparison.OrdinalIgnoreCase)
+                        || !string.Equals(rowVal, label, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    long id = o["id"]?.Value<long>() ?? 0;
+                    if (id > 0)
+                    {
+                        _remote.DeleteWhere(RemoteFaceUserLabelsTable, "id", id.ToString(), 1);
+                        n++;
+                    }
+                }
+
+                return n;
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                using (var cmd = new SQLiteCommand(@"
+                    DELETE FROM face_user_labels
+                    WHERE label_category = @category
+                      AND LOWER(TRIM(label_value)) = LOWER(@value)", connection))
+                {
+                    cmd.Parameters.AddWithValue("@category", cat);
+                    cmd.Parameters.AddWithValue("@value", label);
+                    return cmd.ExecuteNonQuery();
+                }
+            }
+        }
+
+        /// <summary>有「面名称」标注的零件（供标注页下拉）。</summary>
+        public List<TopologyFaceLabeledPartSummary> ListPartsWithFaceNameLabels()
+        {
+            string cat = TopologyPartTaxonomy.FaceNameLabelKey;
+            var result = new List<TopologyFaceLabeledPartSummary>();
+            if (_useRemote)
+            {
+                return ListPartsWithFaceNameLabelsRemote(cat);
+            }
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                using (var cmd = new SQLiteCommand(@"
+                    SELECT p.part_name, p.file_path, COUNT(*) AS labeled_count
+                    FROM face_user_labels ful
+                    INNER JOIN faces f ON f.id = ful.face_id
+                    INNER JOIN bodies b ON b.id = f.body_id
+                    INNER JOIN parts p ON p.id = b.part_id
+                    WHERE ful.label_category = @category AND TRIM(ful.label_value) != ''
+                    GROUP BY p.id, p.part_name, p.file_path
+                    ORDER BY p.part_name COLLATE NOCASE", connection))
+                {
+                    cmd.Parameters.AddWithValue("@category", cat);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            result.Add(new TopologyFaceLabeledPartSummary
+                            {
+                                PartName = reader.IsDBNull(0) ? "" : reader.GetString(0),
+                                FilePath = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                                LabeledCount = reader.IsDBNull(2) ? 0 : reader.GetInt32(2)
+                            });
+                        }
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        private List<TopologyFaceLabeledPartSummary> ListPartsWithFaceNameLabelsRemote(string category)
+        {
+            var result = new List<TopologyFaceLabeledPartSummary>();
+            if (_remote == null)
+            {
+                return result;
+            }
+
+            JArray? parts = _remote.SelectAll(RemotePartsTable, new[] { "id", "part_name", "file_path" });
+            JArray? bodies = _remote.SelectAll(RemoteBodiesTable, new[] { "id", "body_name", "part_id" });
+            JArray? faces = _remote.SelectAll(RemoteFacesTable, new[] { "id", "face_index", "body_id" });
+            JArray? labels = _remote.SelectAll(RemoteFaceUserLabelsTable, new[] { "face_id", "label_category", "label_value" });
+            if (parts == null || bodies == null || faces == null || labels == null)
+            {
+                return result;
+            }
+
+            var partMap = new Dictionary<int, (string Name, string Path)>();
+            foreach (JToken token in parts)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                int id = o["id"]?.Value<int>() ?? 0;
+                if (id <= 0)
+                {
+                    continue;
+                }
+
+                partMap[id] = (o["part_name"]?.Value<string>() ?? "", o["file_path"]?.Value<string>() ?? "");
+            }
+
+            var bodyToPart = new Dictionary<int, int>();
+            foreach (JToken token in bodies)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                int bodyId = o["id"]?.Value<int>() ?? 0;
+                int partId = o["part_id"]?.Value<int>() ?? 0;
+                if (bodyId > 0 && partMap.ContainsKey(partId))
+                {
+                    bodyToPart[bodyId] = partId;
+                }
+            }
+
+            var faceToPart = new Dictionary<int, int>();
+            foreach (JToken token in faces)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                int faceId = o["id"]?.Value<int>() ?? 0;
+                int bodyId = o["body_id"]?.Value<int>() ?? 0;
+                if (faceId > 0 && bodyToPart.TryGetValue(bodyId, out int partId))
+                {
+                    faceToPart[faceId] = partId;
+                }
+            }
+
+            var counts = new Dictionary<int, int>();
+            foreach (JToken token in labels)
+            {
+                if (token is not JObject o)
+                {
+                    continue;
+                }
+
+                string rowCat = o["label_category"]?.Value<string>() ?? "";
+                string rowVal = o["label_value"]?.Value<string>()?.Trim() ?? "";
+                if (!string.Equals(rowCat, category, StringComparison.OrdinalIgnoreCase)
+                    || string.IsNullOrWhiteSpace(rowVal))
+                {
+                    continue;
+                }
+
+                int faceId = o["face_id"]?.Value<int>() ?? 0;
+                if (!faceToPart.TryGetValue(faceId, out int partId))
+                {
+                    continue;
+                }
+
+                counts.TryGetValue(partId, out int n);
+                counts[partId] = n + 1;
+            }
+
+            foreach (KeyValuePair<int, int> kv in counts)
+            {
+                if (!partMap.TryGetValue(kv.Key, out var info))
+                {
+                    continue;
+                }
+
+                result.Add(new TopologyFaceLabeledPartSummary
+                {
+                    PartName = info.Name,
+                    FilePath = info.Path,
+                    LabeledCount = kv.Value
+                });
+            }
+
+            return result
+                .OrderBy(p => p.PartName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
 
         /// <summary>

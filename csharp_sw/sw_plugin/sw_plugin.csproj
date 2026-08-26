@@ -48,6 +48,8 @@
       <HintPath>..\reference\solidworkstools.dll</HintPath>
     </Reference>
     <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
     <Reference Include="Autodesk.AutoCAD.Interop">
       <HintPath>..\..\csharp_cad\reference\Autodesk.AutoCAD.Interop.dll</HintPath>
     </Reference>

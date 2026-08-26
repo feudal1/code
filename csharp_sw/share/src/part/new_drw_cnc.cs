@@ -182,6 +182,11 @@ namespace tools
               }
 
               InsertBottomLeftPropertyNote(swModel, drawingDoc);
+              if (docType == (int)swDocumentTypes_e.swDocPART)
+              {
+                  CncLabeledFaceDimension.Annotate(swApp, partdoc, swModel, drawingDoc, view1, view2, view3);
+              }
+
               swModel.EditRebuild3();
               swModel.SaveAs3(drwpath, 0, 0);
   Console.WriteLine($"成功，已创建工程图{drwpath}");

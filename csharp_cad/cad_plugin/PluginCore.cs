@@ -44,6 +44,16 @@ public sealed class PluginCore : ICadPluginCore
     {
         _coreDirectory = coreDirectory ?? string.Empty;
         Current = this;
+        try
+        {
+            // 热重载时 loader 可能仍钉着旧版 cad_contracts；属性不存在则跳过。
+            typeof(CadLog).GetProperty("TryGetActiveDocumentPath")
+                ?.SetValue(null, (Func<string?>)TryGetActiveDocumentPath);
+        }
+        catch
+        {
+            // ignore
+        }
         CadLog.Trace($"核心已初始化: cad_plugin v{Version} @ {_coreDirectory}");
         try
         {
@@ -61,6 +71,18 @@ public sealed class PluginCore : ICadPluginCore
         if (Current == this)
         {
             Current = null;
+        }
+    }
+
+    private static string? TryGetActiveDocumentPath()
+    {
+        try
+        {
+            return Application.DocumentManager?.MdiActiveDocument?.Name;
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -748,6 +770,8 @@ public sealed class PluginCore : ICadPluginCore
         public Point3d Center { get; init; }
         public double StartAngle { get; init; }
         public double EndAngle { get; init; }
+        /// <summary>continuous / dashed / center。攻牙剖视虚线与中心线必须与实线区分。</summary>
+        public string LineStyle { get; init; } = "continuous";
         public JObject Json { get; init; } = new();
     }
 
@@ -767,7 +791,7 @@ public sealed class PluginCore : ICadPluginCore
         public string EntityType { get; init; } = "";
         /// <summary>原生尺寸的真实测量语义；按原标注类型保存，禁止回忆时凭几何猜测。</summary>
         public string MeasurementKind { get; init; } = "";
-        /// <summary>尺寸类型（几何推导专用）：length/radius/diameter/distance/span/angle/sum；空=来自图纸标注。</summary>
+        /// <summary>尺寸类型（几何推导专用）：length/radius/diameter/distance/span/angle/sum/thread/threadDepth；空=来自图纸标注。</summary>
         public string Kind { get; init; } = "";
         /// <summary>推导组是否折叠了图纸已有标注（继承其文字/公差）——对应图面真实存在的尺寸，应用时不应重复创建。</summary>
         public bool InheritedFromDimension { get; set; }
@@ -834,86 +858,30 @@ public sealed class PluginCore : ICadPluginCore
 
                 try
                 {
+                    string lineStyle = ResolveLineStyle(tr, entity);
                     if (entity is Line line)
                     {
-                        Point3d start = line.StartPoint;
-                        Point3d end = line.EndPoint;
-                        double length = start.DistanceTo(end);
-                        geometries.Add(new GeometryRecord
-                        {
-                            Type = "line",
-                            Length = length,
-                            Radius = 0,
-                            Start = start,
-                            End = end,
-                            Json = new JObject
-                            {
-                                ["id"] = handle,
-                                ["type"] = "line",
-                                ["length"] = length,
-                                ["start"] = new JArray(start.X, start.Y, start.Z),
-                                ["end"] = new JArray(end.X, end.Y, end.Z),
-                            },
-                        });
+                        AddLineGeometry(geometries, handle, line.StartPoint, line.EndPoint, lineStyle);
                     }
                     else if (entity is Arc arc)
                     {
-                        double sweep = arc.EndAngle - arc.StartAngle;
-                        while (sweep < 0.0)
-                        {
-                            sweep += Math.PI * 2.0;
-                        }
-
-                        double length = Math.Abs(sweep) * arc.Radius;
-                        geometries.Add(new GeometryRecord
-                        {
-                            Type = "arc",
-                            Length = length,
-                            Radius = arc.Radius,
-                            Start = arc.StartPoint,
-                            End = arc.EndPoint,
-                            Center = arc.Center,
-                            StartAngle = arc.StartAngle,
-                            EndAngle = arc.EndAngle,
-                            Json = new JObject
-                            {
-                                ["id"] = handle,
-                                ["type"] = "arc",
-                                ["length"] = length,
-                                ["radius"] = arc.Radius,
-                                ["center"] = new JArray(arc.Center.X, arc.Center.Y, arc.Center.Z),
-                                ["start"] = new JArray(arc.StartPoint.X, arc.StartPoint.Y, arc.StartPoint.Z),
-                                ["end"] = new JArray(arc.EndPoint.X, arc.EndPoint.Y, arc.EndPoint.Z),
-                                ["startAngle"] = arc.StartAngle,
-                                ["endAngle"] = arc.EndAngle,
-                            },
-                        });
+                        AddArcGeometry(geometries, handle, arc, lineStyle);
                     }
                     else if (entity is Circle circle)
                     {
-                        // 整圆：此前被静默丢弃，导致"直线↔圆象限点距离标注"无法配对
-                        double circumference = 2.0 * Math.PI * circle.Radius;
-                        geometries.Add(new GeometryRecord
-                        {
-                            Type = "circle",
-                            Length = circumference,
-                            Radius = circle.Radius,
-                            Start = circle.Center,
-                            End = circle.Center,
-                            Center = circle.Center,
-                            Json = new JObject
-                            {
-                                ["id"] = handle,
-                                ["type"] = "circle",
-                                ["length"] = circumference,
-                                ["radius"] = circle.Radius,
-                                ["center"] = new JArray(circle.Center.X, circle.Center.Y, circle.Center.Z),
-                            },
-                        });
+                        AddCircleGeometry(geometries, handle, circle, lineStyle);
+                    }
+                    else if (entity is Polyline polyline)
+                    {
+                        AddPolylineGeometry(geometries, handle, polyline, lineStyle);
                     }
                     else if (entity is Dimension dimension)
                     {
                         ReadDimensionRecord(tr, dimension, handle, annotations, skipped);
+                    }
+                    else
+                    {
+                        skipped.Add($"#{handle} 暂不支持: {entity.GetType().Name}");
                     }
                 }
                 catch (Exception ex)
@@ -930,7 +898,7 @@ public sealed class PluginCore : ICadPluginCore
         foreach (GeometryRecord geometry in geometries)
         {
             string handle = geometry.Json["id"]?.ToString() ?? "?";
-            CadLog.Trace($"[ReadGeometry] geometry handle={handle}, type={geometry.Type}, length={geometry.Length:0.######}, " +
+            CadLog.Trace($"[ReadGeometry] geometry handle={handle}, type={geometry.Type}, lineStyle={geometry.LineStyle}, length={geometry.Length:0.######}, " +
                 $"radius={geometry.Radius:0.######}, start={geometry.Start}, end={geometry.End}, center={geometry.Center}");
         }
         foreach (AnnotationRecord annotation in annotations)
@@ -944,9 +912,11 @@ public sealed class PluginCore : ICadPluginCore
 
         // 拓扑化记录：选中线条/圆弧构成连接图，用 WL 颜色细化计算结构签名
         // （与尺度、旋转、平移无关）；拓扑相同的图形得到相同签名。
-        PatternTopologyResult topology = BuildPatternTopology(geometries);
-        CadLog.Trace($"[ReadGeometry] topology signature={topology.Signature}, eps={topology.Eps:0.######}, nodes=" +
-            string.Join("; ", topology.Nodes.Select(n => $"{n.Id}:{n.Type}:len={n.Length:0.######}:degree={n.Degree}:wl={n.WlColor}")));
+        // 中心线 / 图框边不进签名；攻牙剖视只取螺纹虚线+底孔+钻尖核心。
+        List<GeometryRecord> topologyGeometries = SelectTopologyGeometries(geometries);
+        PatternTopologyResult topology = BuildPatternTopology(topologyGeometries);
+        CadLog.Trace($"[ReadGeometry] topology signature={topology.Signature}, eps={topology.Eps:0.######}, topologyNodes={topologyGeometries.Count}/{geometries.Count}, nodes=" +
+            string.Join("; ", topology.Nodes.Select(n => $"{n.Id}:{n.Type}:{n.LineStyle}:len={n.Length:0.######}:degree={n.Degree}:wl={n.WlColor}")));
 
         // 标注 ↔ 线条关联（以标注为主：一个标注可对应一个或多个线条）
         // 容差按图纸坐标量级自适应，避免大图幅下固定绝对容差导致关联失败
@@ -967,7 +937,7 @@ public sealed class PluginCore : ICadPluginCore
         // 已有标注（若存在且几何/测量匹配）折叠其自定义文字与公差到对应推导组——
         // 识别靠几何，但"公差是要标注的"，从已有标注继承可省去手工重填；
         // 图纸没有标注时（如本次：4 个几何、0 个标注）推导组即完整候选集。
-        var derivedAnnotations = DeriveAnnotationsFromGeometry(geometries, maxCoord, assocTol);
+        var derivedAnnotations = DeriveAnnotationsFromGeometry(topologyGeometries, maxCoord, assocTol);
         int derivedCount = 0;
         if (derivedAnnotations.Count > 0)
         {
@@ -978,14 +948,7 @@ public sealed class PluginCore : ICadPluginCore
                 AnnotationRecord? folded = null;
                 foreach (AnnotationRecord existing in annotations)
                 {
-                    if (existing.GeometryIds.Count != derived.GeometryIds.Count
-                        || Math.Abs(existing.Measurement - derived.Measurement) > assocTol)
-                    {
-                        continue;
-                    }
-
-                    if (existing.GeometryIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
-                        .SequenceEqual(derived.GeometryIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)))
+                    if (ShouldFoldDerivedAnnotation(existing, derived, assocTol))
                     {
                         folded = existing;
                         break;
@@ -1153,7 +1116,7 @@ public sealed class PluginCore : ICadPluginCore
                 ["dimTextOverride"] = annotation.TextOverride,
                 ["dimEntityType"] = annotation.EntityType,
                 ["measurementKind"] = annotation.MeasurementKind,
-                // 几何推导类型（length/radius/diameter/distance/span/angle/sum）；空=图纸原有标注。
+                // 几何推导类型（length/radius/diameter/distance/span/angle/sum/thread/threadDepth）；空=图纸原有标注。
                 // 折叠了已有标注的推导组按"本次尺寸"处理（图面已有真实尺寸，应用时跳过创建）
                 ["kind"] = annotation.Kind,
                 ["source"] = annotation.Kind.Length > 0 && !annotation.InheritedFromDimension ? "derived" : "dimension",
@@ -1174,14 +1137,14 @@ public sealed class PluginCore : ICadPluginCore
         PatternTopologyResult? annotatedTopology = null;
         var annotatedIds = new HashSet<string>(
             annotations
-                .Where(a => a.Kind.Length == 0 || a.InheritedFromDimension)
+                .Where(a => a.Kind.Length == 0 || a.InheritedFromDimension || IsTapHoleKind(a.Kind))
                 .SelectMany(a => a.GeometryIds),
             StringComparer.OrdinalIgnoreCase);
         if (annotatedIds.Count > 0)
         {
-            var subGeometries = geometries
+            var subGeometries = SelectTopologyGeometries(geometries
                 .Where(g => annotatedIds.Contains(g.Json["id"]?.ToString() ?? ""))
-                .ToList();
+                .ToList());
             if (subGeometries.Count > 0 && subGeometries.Count < geometries.Count)
             {
                 annotatedTopology = BuildPatternTopology(subGeometries);
@@ -1202,6 +1165,8 @@ public sealed class PluginCore : ICadPluginCore
                 ["annotatedEdges"] = annotatedTopology != null ? BuildPatternEdgesJson(annotatedTopology) : null,
             },
             ["count"] = geometries.Count,
+            ["topologyCount"] = topologyGeometries.Count,
+            ["ignoredCount"] = Math.Max(0, geometries.Count - topologyGeometries.Count),
             ["annotationCount"] = annotations.Count,
             ["selectionSource"] = source,
             ["skipped"] = new JArray(skipped),
@@ -1218,6 +1183,8 @@ public sealed class PluginCore : ICadPluginCore
             // 落盘失败不影响主流程
         }
         string skipNote = skipped.Count > 0 ? $"，跳过 {skipped.Count} 个无法读取的图元" : "";
+        int ignoredCount = Math.Max(0, geometries.Count - topologyGeometries.Count);
+        string dropNote = ignoredCount > 0 ? $"，拓扑已剔除 {ignoredCount} 条多余线段" : "";
         int toleranceCount = annotations.Count(
             a => a.HasTolerance || a.ToleranceText.Length > 0);
         string tolNote = toleranceCount > 0 ? $"；其中 {toleranceCount} 个尺寸带公差" : "";
@@ -1225,7 +1192,7 @@ public sealed class PluginCore : ICadPluginCore
         return new JObject
         {
             ["success"] = true,
-            ["message"] = $"已读取 {geometries.Count} 个几何、{annotations.Count} 个尺寸标注（来源：{source}{derivedNote}{skipNote}{tolNote}）",
+            ["message"] = $"已读取 {geometries.Count} 个几何、{annotations.Count} 个尺寸标注（来源：{source}{derivedNote}{dropNote}{skipNote}{tolNote}）",
             ["output"] = output,
         }.ToString(Formatting.None);
     }
@@ -1371,8 +1338,13 @@ public sealed class PluginCore : ICadPluginCore
                         }
                     }
 
-                    // 不设置 DimensionText：让 AutoCAD 根据真实定义点计算并显示尺寸值，
-                    // 避免文字覆盖导致测量值与几何不一致，也避免屏蔽公差显示。
+                    // 普通尺寸不覆盖文字，让 AutoCAD 按定义点显示测量值。
+                    // 攻牙规格（M12 / 2-M8×1.25）必须写回文字覆盖，否则会变成光秃的 12。
+                    if (LooksLikeThreadCallout(text))
+                    {
+                        dim.DimensionText = text;
+                    }
+
                     dim.Color = Color.FromColorIndex(ColorMethod.ByAci, 3); // ACI 3 = 绿色
 
                     ms.AppendEntity(dim);
@@ -1539,6 +1511,921 @@ public sealed class PluginCore : ICadPluginCore
             error = ex.Message;
             return null;
         }
+    }
+
+    private static bool LooksLikeThreadCallout(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        return Regex.IsMatch(text.Trim(), @"^\s*\d*\s*-?\s*M\d", RegexOptions.IgnoreCase);
+    }
+
+    private static bool IsTapHoleKind(string kind)
+    {
+        return string.Equals(kind, "thread", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(kind, "threadDepth", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool SameGeometryIds(AnnotationRecord a, AnnotationRecord b)
+    {
+        if (a.GeometryIds.Count != b.GeometryIds.Count)
+        {
+            return false;
+        }
+
+        return a.GeometryIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+            .SequenceEqual(b.GeometryIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+    }
+
+    private static bool ShouldFoldDerivedAnnotation(AnnotationRecord existing, AnnotationRecord derived, double assocTol)
+    {
+        if (Math.Abs(existing.Measurement - derived.Measurement) > Math.Max(assocTol, 0.05))
+        {
+            return false;
+        }
+
+        if (SameGeometryIds(existing, derived))
+        {
+            return true;
+        }
+
+        if (IsTapHoleKind(derived.Kind) && LooksLikeThreadCallout(existing.Text))
+        {
+            return true;
+        }
+
+        if (string.Equals(derived.Kind, "threadDepth", StringComparison.OrdinalIgnoreCase)
+            && existing.GeometryIds.Any(id => derived.GeometryIds.Contains(id, StringComparer.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string ResolveLineStyle(Transaction tr, Entity entity)
+    {
+        string name = entity.Linetype ?? "";
+        if (string.IsNullOrWhiteSpace(name)
+            || name.Equals("ByLayer", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ByBlock", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (tr.GetObject(entity.LayerId, OpenMode.ForRead) is LayerTableRecord layer
+                    && tr.GetObject(layer.LinetypeObjectId, OpenMode.ForRead) is LinetypeTableRecord lt)
+                {
+                    name = lt.Name ?? "";
+                }
+            }
+            catch
+            {
+                // 图层线型解析失败时按 Continuous 处理
+            }
+        }
+
+        string upper = (name ?? "").ToUpperInvariant();
+        short colorIndex = 7;
+        try
+        {
+            Color color = entity.Color;
+            if (color.ColorMethod == ColorMethod.ByLayer
+                && tr.GetObject(entity.LayerId, OpenMode.ForRead) is LayerTableRecord layer)
+            {
+                colorIndex = layer.Color.ColorIndex;
+            }
+            else
+            {
+                colorIndex = color.ColorIndex;
+            }
+        }
+        catch
+        {
+            // ignore
+        }
+
+        bool centerName = upper.Contains("CENTER") || upper.Contains("DASHDOT")
+            || upper.Contains("ISO04") || upper.Contains("ISO08");
+        // 中心线常见：CENTER 线型，或红色点划线。不要把红色虚线螺纹当成中心线。
+        if (centerName || (colorIndex == 1 && (upper.Contains("CENTER") || upper.Contains("DASHDOT"))))
+        {
+            return "center";
+        }
+
+        if (upper.Contains("DASH") || upper.Contains("HIDDEN") || upper.Contains("PHANTOM")
+            || upper.Contains("DIVIDE") || upper.Contains("ISO02") || upper.Contains("ISO03")
+            || upper.Contains("ISO05") || upper.Contains("ISO07"))
+        {
+            return "dashed";
+        }
+
+        return "continuous";
+    }
+
+    private static JObject LineJson(string id, double length, Point3d start, Point3d end, string lineStyle)
+    {
+        return new JObject
+        {
+            ["id"] = id,
+            ["type"] = "line",
+            ["length"] = length,
+            ["lineStyle"] = lineStyle,
+            ["start"] = new JArray(start.X, start.Y, start.Z),
+            ["end"] = new JArray(end.X, end.Y, end.Z),
+        };
+    }
+
+    private static void AddLineGeometry(
+        List<GeometryRecord> geometries,
+        string id,
+        Point3d start,
+        Point3d end,
+        string lineStyle)
+    {
+        double length = start.DistanceTo(end);
+        if (length < 1e-9)
+        {
+            return;
+        }
+
+        geometries.Add(new GeometryRecord
+        {
+            Type = "line",
+            Length = length,
+            Radius = 0,
+            Start = start,
+            End = end,
+            LineStyle = lineStyle,
+            Json = LineJson(id, length, start, end, lineStyle),
+        });
+    }
+
+    private static void AddArcGeometry(List<GeometryRecord> geometries, string id, Arc arc, string lineStyle)
+    {
+        double sweep = arc.EndAngle - arc.StartAngle;
+        while (sweep < 0.0)
+        {
+            sweep += Math.PI * 2.0;
+        }
+
+        double length = Math.Abs(sweep) * arc.Radius;
+        geometries.Add(new GeometryRecord
+        {
+            Type = "arc",
+            Length = length,
+            Radius = arc.Radius,
+            Start = arc.StartPoint,
+            End = arc.EndPoint,
+            Center = arc.Center,
+            StartAngle = arc.StartAngle,
+            EndAngle = arc.EndAngle,
+            LineStyle = lineStyle,
+            Json = new JObject
+            {
+                ["id"] = id,
+                ["type"] = "arc",
+                ["length"] = length,
+                ["lineStyle"] = lineStyle,
+                ["radius"] = arc.Radius,
+                ["center"] = new JArray(arc.Center.X, arc.Center.Y, arc.Center.Z),
+                ["start"] = new JArray(arc.StartPoint.X, arc.StartPoint.Y, arc.StartPoint.Z),
+                ["end"] = new JArray(arc.EndPoint.X, arc.EndPoint.Y, arc.EndPoint.Z),
+                ["startAngle"] = arc.StartAngle,
+                ["endAngle"] = arc.EndAngle,
+            },
+        });
+    }
+
+    private static void AddCircleGeometry(List<GeometryRecord> geometries, string id, Circle circle, string lineStyle)
+    {
+        double circumference = 2.0 * Math.PI * circle.Radius;
+        geometries.Add(new GeometryRecord
+        {
+            Type = "circle",
+            Length = circumference,
+            Radius = circle.Radius,
+            Start = circle.Center,
+            End = circle.Center,
+            Center = circle.Center,
+            LineStyle = lineStyle,
+            Json = new JObject
+            {
+                ["id"] = id,
+                ["type"] = "circle",
+                ["length"] = circumference,
+                ["lineStyle"] = lineStyle,
+                ["radius"] = circle.Radius,
+                ["center"] = new JArray(circle.Center.X, circle.Center.Y, circle.Center.Z),
+            },
+        });
+    }
+
+    private static void AddPolylineGeometry(
+        List<GeometryRecord> geometries,
+        string handle,
+        Polyline polyline,
+        string lineStyle)
+    {
+        int n = polyline.NumberOfVertices;
+        if (n < 2)
+        {
+            return;
+        }
+
+        int segs = polyline.Closed ? n : n - 1;
+        for (int i = 0; i < segs; i++)
+        {
+            Point3d p0 = polyline.GetPoint3dAt(i);
+            Point3d p1 = polyline.GetPoint3dAt((i + 1) % n);
+            double bulge = polyline.GetBulgeAt(i);
+            string id = segs == 1 ? handle : handle + ":" + i.ToString(CultureInfo.InvariantCulture);
+            if (Math.Abs(bulge) < 1e-9)
+            {
+                AddLineGeometry(geometries, id, p0, p1, lineStyle);
+                continue;
+            }
+
+            // bulge = tan(sweep/4)；正值逆时针
+            double sweep = 4.0 * Math.Atan(bulge);
+            double chord = p0.DistanceTo(p1);
+            if (chord < 1e-9 || Math.Abs(sweep) < 1e-9)
+            {
+                AddLineGeometry(geometries, id, p0, p1, lineStyle);
+                continue;
+            }
+
+            double radius = Math.Abs(chord / (2.0 * Math.Sin(sweep / 2.0)));
+            double mx = (p0.X + p1.X) / 2.0;
+            double my = (p0.Y + p1.Y) / 2.0;
+            double dx = (p1.X - p0.X) / chord;
+            double dy = (p1.Y - p0.Y) / chord;
+            double nx = -dy;
+            double ny = dx;
+            double offset = Math.Cos(sweep / 2.0) * radius * Math.Sign(sweep);
+            var center = new Point3d(mx - nx * offset, my - ny * offset, p0.Z);
+            double startAng = Math.Atan2(p0.Y - center.Y, p0.X - center.X);
+            double endAng = Math.Atan2(p1.Y - center.Y, p1.X - center.X);
+            double length = Math.Abs(sweep) * radius;
+            geometries.Add(new GeometryRecord
+            {
+                Type = "arc",
+                Length = length,
+                Radius = radius,
+                Start = p0,
+                End = p1,
+                Center = center,
+                StartAngle = startAng,
+                EndAngle = endAng,
+                LineStyle = lineStyle,
+                Json = new JObject
+                {
+                    ["id"] = id,
+                    ["type"] = "arc",
+                    ["length"] = length,
+                    ["lineStyle"] = lineStyle,
+                    ["radius"] = radius,
+                    ["center"] = new JArray(center.X, center.Y, center.Z),
+                    ["start"] = new JArray(p0.X, p0.Y, p0.Z),
+                    ["end"] = new JArray(p1.X, p1.Y, p1.Z),
+                    ["startAngle"] = startAng,
+                    ["endAngle"] = endAng,
+                },
+            });
+        }
+    }
+
+    /// <summary>
+    /// 拓扑只用结构图元：丢掉中心线/孤立长线；攻牙剖视只保留螺纹+底孔+钻尖。
+    /// </summary>
+    private static List<GeometryRecord> SelectTopologyGeometries(List<GeometryRecord> geometries)
+    {
+        var kept = DropExtraLines(geometries, out List<string> dropped);
+        if (dropped.Count > 0)
+        {
+            CadLog.Trace($"[ReadGeometry] dropped extra lines: {string.Join(",", dropped)}");
+        }
+
+        if (kept.Count == 0)
+        {
+            return geometries;
+        }
+
+        double eps = ComputeEndpointTolerance(kept);
+        List<int>? core = FindTapHoleCoreIndices(kept, eps);
+        if (core != null && core.Count >= 4)
+        {
+            CadLog.Trace($"[ReadGeometry] tap-hole core kept {core.Count}/{kept.Count}: [" +
+                string.Join(",", core.Select(i => kept[i].Json["id"])) + "]");
+            return core.Select(i => kept[i]).ToList();
+        }
+
+        return kept;
+    }
+
+    /// <summary>
+    /// 丢掉不参与主体结构的线段：中心线、端点不挨着别人的孤立线、长度远超中位数的图框/中心线。
+    /// </summary>
+    private static List<GeometryRecord> DropExtraLines(List<GeometryRecord> geometries, out List<string> dropped)
+    {
+        dropped = new List<string>();
+        if (geometries.Count <= 1)
+        {
+            return geometries.ToList();
+        }
+
+        double eps = ComputeEndpointTolerance(geometries);
+        int n = geometries.Count;
+        var coincidentDeg = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            for (int j = i + 1; j < n; j++)
+            {
+                if (!EndpointsTouch(geometries[i], geometries[j], eps))
+                {
+                    continue;
+                }
+
+                coincidentDeg[i]++;
+                coincidentDeg[j]++;
+            }
+        }
+
+        var lineLengths = geometries.Where(g => g.Type == "line" && g.Length > 1e-9)
+            .Select(g => g.Length).OrderBy(x => x).ToList();
+        double median = lineLengths.Count == 0
+            ? 0
+            : lineLengths[lineLengths.Count / 2];
+        bool hasCluster = coincidentDeg.Any(d => d >= 1);
+
+        var kept = new List<GeometryRecord>();
+        for (int i = 0; i < n; i++)
+        {
+            GeometryRecord g = geometries[i];
+            string id = g.Json["id"]?.ToString() ?? "?";
+            bool isolated = hasCluster && coincidentDeg[i] == 0;
+            bool longOutlier = g.Type == "line" && median > 1e-9 && g.Length > median * 4.0 && coincidentDeg[i] <= 1;
+            if (g.LineStyle == "center" || isolated || longOutlier)
+            {
+                dropped.Add($"{id}({g.LineStyle},deg={coincidentDeg[i]},len={g.Length:0.##})");
+                continue;
+            }
+
+            kept.Add(g);
+        }
+
+        return kept.Count > 0 ? kept : geometries.ToList();
+    }
+
+    /// <summary>
+    /// 攻牙剖视核心：钻尖 V（约 118°）+ 两条底孔壁 + 外侧两条螺纹虚线 + 两端封口横线。
+    /// 钻尖端点常同时连着底孔壁和封口横线，必须成对找平行墙，不能各取最近一条。
+    /// </summary>
+    private static List<int>? FindTapHoleCoreIndices(List<GeometryRecord> geometries, double eps)
+    {
+        int n = geometries.Count;
+        var vees = new List<(int A, int B, Point3d Apex)>();
+        for (int i = 0; i < n; i++)
+        {
+            if (geometries[i].Type != "line" || geometries[i].LineStyle == "center")
+            {
+                continue;
+            }
+
+            for (int j = i + 1; j < n; j++)
+            {
+                if (geometries[j].Type != "line" || geometries[j].LineStyle == "center")
+                {
+                    continue;
+                }
+
+                Point3d? shared = FindSharedEndpoint(geometries[i], geometries[j], eps);
+                if (!shared.HasValue)
+                {
+                    continue;
+                }
+
+                Point3d pi = OtherEndpoint(geometries[i], shared.Value);
+                Point3d pj = OtherEndpoint(geometries[j], shared.Value);
+                double d1x = pi.X - shared.Value.X;
+                double d1y = pi.Y - shared.Value.Y;
+                double d2x = pj.X - shared.Value.X;
+                double d2y = pj.Y - shared.Value.Y;
+                double l1 = Math.Sqrt(d1x * d1x + d1y * d1y);
+                double l2 = Math.Sqrt(d2x * d2x + d2y * d2y);
+                if (l1 < 1e-9 || l2 < 1e-9)
+                {
+                    continue;
+                }
+
+                double cos = (d1x * d2x + d1y * d2y) / (l1 * l2);
+                cos = Math.Max(-1.0, Math.Min(1.0, cos));
+                double deg = Math.Acos(cos) * 180.0 / Math.PI;
+                if (deg < 100.0 || deg > 140.0)
+                {
+                    continue;
+                }
+
+                vees.Add((i, j, shared.Value));
+            }
+        }
+
+        if (vees.Count == 0)
+        {
+            return null;
+        }
+
+        foreach ((int va, int vb, Point3d apex) in vees)
+        {
+            Point3d endA = OtherEndpoint(geometries[va], apex);
+            Point3d endB = OtherEndpoint(geometries[vb], apex);
+            var candA = LinesAtPoint(endA, geometries, eps, va, vb);
+            var candB = LinesAtPoint(endB, geometries, eps, va, vb);
+            int solidA = -1;
+            int solidB = -1;
+            double bestWallLen = -1;
+            foreach (int a in candA)
+            {
+                foreach (int b in candB)
+                {
+                    if (a == b || geometries[a].Type != "line" || geometries[b].Type != "line")
+                    {
+                        continue;
+                    }
+
+                    double? gap = ParallelLineDistance(
+                        geometries[a], geometries[b],
+                        Math.Max(geometries[a].Length, geometries[b].Length));
+                    if (!gap.HasValue || gap.Value < 1e-6)
+                    {
+                        continue;
+                    }
+
+                    double wallLen = geometries[a].Length + geometries[b].Length;
+                    if (wallLen > bestWallLen)
+                    {
+                        bestWallLen = wallLen;
+                        solidA = a;
+                        solidB = b;
+                    }
+                }
+            }
+
+            if (solidA < 0 || solidB < 0)
+            {
+                continue;
+            }
+
+            double wallMax = Math.Max(geometries[solidA].Length, geometries[solidB].Length);
+            var core = new HashSet<int> { va, vb, solidA, solidB };
+            var threadCands = new List<int>();
+            for (int k = 0; k < n; k++)
+            {
+                if (core.Contains(k) || geometries[k].Type != "line" || geometries[k].LineStyle == "center")
+                {
+                    continue;
+                }
+
+                if (geometries[k].Length > wallMax * 1.2)
+                {
+                    continue;
+                }
+
+                bool parallelWall = ParallelLineDistance(
+                    geometries[k], geometries[solidA], Math.Max(geometries[k].Length, geometries[solidA].Length)).HasValue
+                    || ParallelLineDistance(
+                        geometries[k], geometries[solidB], Math.Max(geometries[k].Length, geometries[solidB].Length)).HasValue;
+                if (!parallelWall)
+                {
+                    continue;
+                }
+
+                threadCands.Add(k);
+            }
+
+            threadCands.Sort((a, b) => geometries[b].Length.CompareTo(geometries[a].Length));
+            int d0 = -1;
+            int d1 = -1;
+            for (int t = 0; t < threadCands.Count; t++)
+            {
+                for (int u = t + 1; u < threadCands.Count; u++)
+                {
+                    int ia = threadCands[t];
+                    int ib = threadCands[u];
+                    if (Math.Abs(geometries[ia].Length - geometries[ib].Length) > Math.Max(0.2, geometries[ia].Length * 0.08))
+                    {
+                        continue;
+                    }
+
+                    double? gap = ParallelLineDistance(
+                        geometries[ia], geometries[ib],
+                        Math.Max(geometries[ia].Length, geometries[ib].Length));
+                    if (!gap.HasValue || gap.Value < 1e-6)
+                    {
+                        continue;
+                    }
+
+                    d0 = ia;
+                    d1 = ib;
+                    break;
+                }
+
+                if (d0 >= 0)
+                {
+                    break;
+                }
+            }
+
+            if (d0 >= 0 && d1 >= 0)
+            {
+                core.Add(d0);
+                core.Add(d1);
+            }
+            else
+            {
+                foreach (int d in threadCands)
+                {
+                    core.Add(d);
+                }
+            }
+
+            for (int k = 0; k < n; k++)
+            {
+                if (core.Contains(k) || geometries[k].Type != "line" || geometries[k].LineStyle == "center")
+                {
+                    continue;
+                }
+
+                bool parallelWall = ParallelLineDistance(
+                    geometries[k], geometries[solidA], Math.Max(geometries[k].Length, geometries[solidA].Length)).HasValue;
+                if (parallelWall)
+                {
+                    continue;
+                }
+
+                int hits = core.Count(c => EndpointsTouch(geometries[k], geometries[c], eps));
+                bool touchesVee = EndpointsTouch(geometries[k], geometries[va], eps)
+                    || EndpointsTouch(geometries[k], geometries[vb], eps);
+                // 两端封口：底孔封口常连 V+两墙（hits>=2）；螺纹开口横线往往只接到一条虚线
+                // （另一条没选上），必须 hits>=1 且与墙垂直才收进来。
+                bool perpWall = LinesArePerpendicular(geometries[k], geometries[solidA]);
+                if (hits >= 2 || (hits >= 1 && perpWall && !touchesVee))
+                {
+                    core.Add(k);
+                }
+            }
+
+            return core.ToList();
+        }
+
+        return null;
+    }
+
+    private static List<int> LinesAtPoint(Point3d p, List<GeometryRecord> geometries, double eps, params int[] except)
+    {
+        var skip = new HashSet<int>(except);
+        var found = new List<int>();
+        for (int i = 0; i < geometries.Count; i++)
+        {
+            if (skip.Contains(i) || geometries[i].Type != "line")
+            {
+                continue;
+            }
+
+            if (GeometryPointDistance(p, geometries[i]) <= eps)
+            {
+                found.Add(i);
+            }
+        }
+
+        return found;
+    }
+
+    private delegate void DerivedAdd(
+        string kind,
+        double measurement,
+        IReadOnlyList<int> indices,
+        List<Point3d> defPoints,
+        Point3d? dimLinePoint,
+        double? dimRotation,
+        string? textOverride);
+
+    private static void DeriveTapHoleAnnotations(
+        List<GeometryRecord> geometries,
+        List<int> core,
+        DerivedAdd add)
+    {
+        double eps = ComputeEndpointTolerance(core.Select(i => geometries[i]).ToList());
+        int va = -1;
+        int vb = -1;
+        Point3d apex = default;
+        foreach (int i in core)
+        {
+            if (geometries[i].Type != "line")
+            {
+                continue;
+            }
+
+            foreach (int j in core)
+            {
+                if (j <= i || geometries[j].Type != "line")
+                {
+                    continue;
+                }
+
+                Point3d? shared = FindSharedEndpoint(geometries[i], geometries[j], eps);
+                if (!shared.HasValue)
+                {
+                    continue;
+                }
+
+                Point3d pi = OtherEndpoint(geometries[i], shared.Value);
+                Point3d pj = OtherEndpoint(geometries[j], shared.Value);
+                double l1 = geometries[i].Length;
+                double l2 = geometries[j].Length;
+                if (l1 < 1e-9 || l2 < 1e-9)
+                {
+                    continue;
+                }
+
+                double d1x = pi.X - shared.Value.X;
+                double d1y = pi.Y - shared.Value.Y;
+                double d2x = pj.X - shared.Value.X;
+                double d2y = pj.Y - shared.Value.Y;
+                double cos = (d1x * d2x + d1y * d2y) / (l1 * l2);
+                cos = Math.Max(-1.0, Math.Min(1.0, cos));
+                double deg = Math.Acos(cos) * 180.0 / Math.PI;
+                if (deg < 100.0 || deg > 140.0)
+                {
+                    continue;
+                }
+
+                va = i;
+                vb = j;
+                apex = shared.Value;
+                break;
+            }
+
+            if (va >= 0)
+            {
+                break;
+            }
+        }
+
+        bool TouchesVee(int idx)
+        {
+            if (va < 0)
+            {
+                return false;
+            }
+
+            return FindSharedEndpoint(geometries[idx], geometries[va], eps).HasValue
+                || FindSharedEndpoint(geometries[idx], geometries[vb], eps).HasValue;
+        }
+
+        var wallPairs = new List<(int A, int B, double Dist, double Len)>();
+        var threadPairs = new List<(int A, int B, double Dist, double Len)>();
+        for (int pi = 0; pi < core.Count; pi++)
+        {
+            for (int pj = pi + 1; pj < core.Count; pj++)
+            {
+                int ia = core[pi];
+                int ib = core[pj];
+                if (geometries[ia].Type != "line" || geometries[ib].Type != "line")
+                {
+                    continue;
+                }
+
+                if (ia == va || ia == vb || ib == va || ib == vb)
+                {
+                    continue;
+                }
+
+                if (Math.Abs(geometries[ia].Length - geometries[ib].Length) > Math.Max(0.2, geometries[ia].Length * 0.08))
+                {
+                    continue;
+                }
+
+                double? dist = ParallelLineDistance(
+                    geometries[ia], geometries[ib],
+                    Math.Max(geometries[ia].Length, geometries[ib].Length));
+                if (!dist.HasValue || dist.Value < 1e-6)
+                {
+                    continue;
+                }
+
+                bool touches = TouchesVee(ia) || TouchesVee(ib);
+                if (touches)
+                {
+                    wallPairs.Add((ia, ib, dist.Value, geometries[ia].Length));
+                }
+                else
+                {
+                    threadPairs.Add((ia, ib, dist.Value, geometries[ia].Length));
+                }
+            }
+        }
+
+        (int A, int B, double Dist, double Len)? wallPair = wallPairs
+            .OrderByDescending(p => p.Len)
+            .Select(p => ((int A, int B, double Dist, double Len)?)p)
+            .FirstOrDefault();
+        (int A, int B, double Dist, double Len)? threadPair = threadPairs
+            .OrderByDescending(p => p.Dist)
+            .Select(p => ((int A, int B, double Dist, double Len)?)p)
+            .FirstOrDefault();
+
+        var threadLines = new List<int>();
+        if (threadPair.HasValue)
+        {
+            threadLines.Add(threadPair.Value.A);
+            threadLines.Add(threadPair.Value.B);
+        }
+        else if (wallPair.HasValue)
+        {
+            int wa = wallPair.Value.A;
+            foreach (int idx in core)
+            {
+                if (idx == va || idx == vb || idx == wa || idx == wallPair.Value.B)
+                {
+                    continue;
+                }
+
+                if (geometries[idx].Type != "line" || TouchesVee(idx))
+                {
+                    continue;
+                }
+
+                double? gap = ParallelLineDistance(
+                    geometries[idx], geometries[wa],
+                    Math.Max(geometries[idx].Length, geometries[wa].Length));
+                if (gap.HasValue)
+                {
+                    threadLines.Add(idx);
+                }
+            }
+        }
+
+        int? openBar = null;
+        if (wallPair.HasValue)
+        {
+            double bestBar = -1;
+            foreach (int idx in core)
+            {
+                if (idx == va || idx == vb || geometries[idx].Type != "line" || TouchesVee(idx))
+                {
+                    continue;
+                }
+
+                if (!LinesArePerpendicular(geometries[idx], geometries[wallPair.Value.A]))
+                {
+                    continue;
+                }
+
+                if (geometries[idx].Length > bestBar)
+                {
+                    bestBar = geometries[idx].Length;
+                    openBar = idx;
+                }
+            }
+        }
+
+        double major;
+        double depth;
+        var majorIds = new List<int>();
+        var majorPts = new List<Point3d>();
+        int depthId;
+        if (threadPair.HasValue)
+        {
+            major = threadPair.Value.Dist;
+            depth = threadPair.Value.Len;
+            majorIds.Add(threadPair.Value.A);
+            majorIds.Add(threadPair.Value.B);
+            GeometryRecord ta = geometries[threadPair.Value.A];
+            GeometryRecord tb = geometries[threadPair.Value.B];
+            majorPts.Add(FartherEndpoint(ta, apex));
+            majorPts.Add(FartherEndpoint(tb, apex));
+            depthId = threadPair.Value.A;
+        }
+        else if (openBar.HasValue && threadLines.Count > 0)
+        {
+            GeometryRecord bar = geometries[openBar.Value];
+            major = bar.Length;
+            depth = threadLines.Max(i => geometries[i].Length);
+            depthId = threadLines.OrderByDescending(i => geometries[i].Length).First();
+            majorIds.Add(openBar.Value);
+            majorPts.Add(bar.Start);
+            majorPts.Add(bar.End);
+        }
+        else if (wallPair.HasValue && threadLines.Count > 0)
+        {
+            int wa = wallPair.Value.A;
+            int wb = wallPair.Value.B;
+            int th = threadLines.OrderByDescending(i => geometries[i].Length).First();
+            double? dA = ParallelLineDistance(geometries[th], geometries[wa], geometries[th].Length);
+            double? dB = ParallelLineDistance(geometries[th], geometries[wb], geometries[th].Length);
+            if (!dA.HasValue || !dB.HasValue)
+            {
+                CadLog.Trace("[ReadGeometry] tap-hole: cannot infer major from single thread offset");
+                return;
+            }
+
+            double offset = Math.Min(dA.Value, dB.Value);
+            major = wallPair.Value.Dist + 2.0 * offset;
+            depth = geometries[th].Length;
+            depthId = th;
+            GeometryRecord thread = geometries[th];
+            Point3d far = FartherEndpoint(thread, apex);
+            Point3d projA = ProjectPointOnSegment(far, geometries[wa].Start, geometries[wa].End);
+            Point3d projB = ProjectPointOnSegment(far, geometries[wb].Start, geometries[wb].End);
+            var mid = new Point3d((projA.X + projB.X) / 2.0, (projA.Y + projB.Y) / 2.0, 0.0);
+            var other = new Point3d(2.0 * mid.X - far.X, 2.0 * mid.Y - far.Y, 0.0);
+            majorIds.Add(th);
+            majorPts.Add(far);
+            majorPts.Add(other);
+        }
+        else
+        {
+            CadLog.Trace("[ReadGeometry] tap-hole: missing thread dashes (will not label tap-drill walls as thread) " +
+                $"walls={wallPairs.Count} threadPairs={threadPairs.Count} threadLines={threadLines.Count} openBar={(openBar.HasValue ? geometries[openBar.Value].Json["id"] : "none")}");
+            return;
+        }
+
+        CadLog.Trace($"[ReadGeometry] tap-hole chosen major={major:0.###} depth={depth:0.###} " +
+            $"ids=[{string.Join(",", majorIds.Select(i => geometries[i].Json["id"]))}] " +
+            $"depthId={geometries[depthId].Json["id"]} openBar={(openBar.HasValue ? geometries[openBar.Value].Json["id"] : "none")} " +
+            $"threadPair={(threadPair.HasValue ? "yes" : "no")} wallPair={(wallPair.HasValue ? "yes" : "no")}");
+
+        var majorMid = new Point3d((majorPts[0].X + majorPts[1].X) / 2.0, (majorPts[0].Y + majorPts[1].Y) / 2.0, 0.0);
+        double push = Math.Max(2.5, major * 0.35);
+        double ox = 0.0;
+        double oy = 0.0;
+        if (va >= 0)
+        {
+            double vx = majorMid.X - apex.X;
+            double vy = majorMid.Y - apex.Y;
+            double vl = Math.Sqrt(vx * vx + vy * vy);
+            if (vl > 1e-9)
+            {
+                ox = vx / vl * push;
+                oy = vy / vl * push;
+            }
+        }
+        else
+        {
+            double mx = majorPts[1].X - majorPts[0].X;
+            double my = majorPts[1].Y - majorPts[0].Y;
+            double ml = Math.Sqrt(mx * mx + my * my);
+            if (ml > 1e-9)
+            {
+                ox = -my / ml * push;
+                oy = mx / ml * push;
+            }
+        }
+
+        var dlp = new Point3d(majorMid.X + ox, majorMid.Y + oy, 0.0);
+        double ang = Math.Atan2(majorPts[1].Y - majorPts[0].Y, majorPts[1].X - majorPts[0].X);
+        add("thread", major, majorIds, majorPts, dlp, ang, FormatThreadMajorText(major));
+
+        GeometryRecord depthLine = geometries[depthId];
+        double len = depthLine.Length;
+        double ldx = depthLine.End.X - depthLine.Start.X;
+        double ldy = depthLine.End.Y - depthLine.Start.Y;
+        double lang = Math.Atan2(ldy, ldx);
+        double off = Math.Max(2.0, len * 0.25);
+        var depthDlp = new Point3d(
+            (depthLine.Start.X + depthLine.End.X) / 2.0 + (ldy / len) * off,
+            (depthLine.Start.Y + depthLine.End.Y) / 2.0 + (-ldx / len) * off,
+            0.0);
+        add("threadDepth", len, new[] { depthId }, new List<Point3d> { depthLine.Start, depthLine.End }, depthDlp, lang, FormatDerived(len));
+    }
+
+    private static string FormatThreadMajorText(double diameter)
+    {
+        double rounded = Math.Round(diameter);
+        if (rounded >= 1.0 && rounded <= 64.0 && Math.Abs(diameter - rounded) <= 0.15)
+        {
+            return "M" + rounded.ToString("0", CultureInfo.InvariantCulture);
+        }
+
+        return FormatDerived(diameter);
+    }
+
+    private static bool LinesArePerpendicular(GeometryRecord a, GeometryRecord b)
+    {
+        if (!TryLineDirection(a, out double ax, out double ay) || !TryLineDirection(b, out double bx, out double by))
+        {
+            return false;
+        }
+
+        return Math.Abs(ax * bx + ay * by) < 0.15;
+    }
+
+    private static Point3d FartherEndpoint(GeometryRecord g, Point3d from)
+    {
+        return Distance3(g.Start, from) >= Distance3(g.End, from) ? g.Start : g.End;
     }
 
     /// <summary>
@@ -1921,6 +2808,7 @@ public sealed class PluginCore : ICadPluginCore
         public double Length { get; init; }
         public int Degree { get; init; }
         public string WlColor { get; init; } = "";
+        public string LineStyle { get; init; } = "continuous";
     }
 
     private sealed class PatternEdgeInfo
@@ -1953,6 +2841,7 @@ public sealed class PluginCore : ICadPluginCore
                 ["length"] = node.Length,
                 ["degree"] = node.Degree,
                 ["wlColor"] = node.WlColor,
+                ["lineStyle"] = node.LineStyle,
             });
         }
 
@@ -2023,7 +2912,12 @@ public sealed class PluginCore : ICadPluginCore
             {
                 "arc" => "A",
                 "circle" => "C",
-                _ => "L",
+                _ => geometries[i].LineStyle switch
+                {
+                    "dashed" => "D",
+                    "center" => "K",
+                    _ => "L",
+                },
             };
         }
 
@@ -2056,6 +2950,7 @@ public sealed class PluginCore : ICadPluginCore
                 Length = geometries[i].Length,
                 Degree = result.Adjacency[i].Count,
                 WlColor = colors[i],
+                LineStyle = geometries[i].LineStyle,
             });
         }
 
@@ -2571,13 +3466,22 @@ public sealed class PluginCore : ICadPluginCore
 
         double eps = ComputeEndpointTolerance(geometries);
 
+        List<int>? tapCore = FindTapHoleCoreIndices(geometries, eps);
+        if (tapCore != null && tapCore.Count >= 4)
+        {
+            CadLog.Trace($"[ReadGeometry] tap-hole core indices=[{string.Join(",", tapCore.Select(i => geometries[i].Json["id"]))}]");
+            DeriveTapHoleAnnotations(geometries, tapCore, Add);
+            return derived;
+        }
+
         void Add(
             string kind,
             double measurement,
             IReadOnlyList<int> indices,
             List<Point3d> defPoints,
             Point3d? dimLinePoint,
-            double? dimRotation)
+            double? dimRotation,
+            string? textOverride = null)
         {
             if (indices.Count == 0 || defPoints.Count < 2)
             {
@@ -2585,13 +3489,16 @@ public sealed class PluginCore : ICadPluginCore
             }
 
             var ids = indices.Select(i => geometries[i].Json["id"]?.ToString() ?? "").ToList();
-            string text = kind switch
-            {
-                "radius" => "R" + FormatDerived(measurement),
-                "diameter" => "φ" + FormatDerived(measurement),
-                "angle" => FormatDerived(measurement) + "°",
-                _ => FormatDerived(measurement),
-            };
+            string text = !string.IsNullOrEmpty(textOverride)
+                ? textOverride!
+                : kind switch
+                {
+                    "radius" => "R" + FormatDerived(measurement),
+                    "diameter" => "φ" + FormatDerived(measurement),
+                    "thread" => FormatThreadMajorText(measurement),
+                    "angle" => FormatDerived(measurement) + "°",
+                    _ => FormatDerived(measurement),
+                };
             var record = new AnnotationRecord
             {
                 Id = "derived:" + kind + ":" + string.Join("+", ids),
@@ -2617,7 +3524,7 @@ public sealed class PluginCore : ICadPluginCore
         for (int i = 0; i < n; i++)
         {
             GeometryRecord g = geometries[i];
-            if (g.Type != "line" || g.Length < 1e-9)
+            if (g.Type != "line" || g.Length < 1e-9 || g.LineStyle == "center")
             {
                 continue;
             }
@@ -2676,25 +3583,70 @@ public sealed class PluginCore : ICadPluginCore
             }
         }
 
-        // ③ 平行双线间距
+        // ③ 平行双线间距：同一方向族里只取相邻对（攻牙剖视有多条平行线，全对会炸出一堆间距）
         if (n <= 400)
         {
+            var lineIdx = new List<int>();
             for (int i = 0; i < n; i++)
             {
-                if (geometries[i].Type != "line")
+                if (geometries[i].Type == "line" && geometries[i].LineStyle != "center")
+                {
+                    lineIdx.Add(i);
+                }
+            }
+
+            var usedPair = new HashSet<string>(StringComparer.Ordinal);
+            foreach (int i in lineIdx)
+            {
+                if (!TryLineDirection(geometries[i], out double ux, out double uy))
                 {
                     continue;
                 }
 
-                for (int j = i + 1; j < n; j++)
+                var family = new List<(int Index, double Offset)>();
+                foreach (int j in lineIdx)
                 {
-                    if (geometries[j].Type != "line")
+                    if (!TryLineDirection(geometries[j], out double vx, out double vy))
                     {
                         continue;
                     }
 
-                    GeometryRecord a = geometries[i];
-                    GeometryRecord b = geometries[j];
+                    if (Math.Abs(ux * vx + uy * vy) < 0.999)
+                    {
+                        continue;
+                    }
+
+                    double? dist = ParallelLineDistance(
+                        geometries[i], geometries[j],
+                        Math.Max(geometries[i].Length, geometries[j].Length));
+                    if (!dist.HasValue && i != j)
+                    {
+                        continue;
+                    }
+
+                    double offset = (geometries[j].Start.X - geometries[i].Start.X) * (-uy)
+                        + (geometries[j].Start.Y - geometries[i].Start.Y) * ux;
+                    family.Add((j, offset));
+                }
+
+                family.Sort((a, b) => a.Offset.CompareTo(b.Offset));
+                for (int k = 0; k + 1 < family.Count; k++)
+                {
+                    int ia = family[k].Index;
+                    int ib = family[k + 1].Index;
+                    if (ia == ib)
+                    {
+                        continue;
+                    }
+
+                    string key = ia < ib ? ia + "+" + ib : ib + "+" + ia;
+                    if (!usedPair.Add(key))
+                    {
+                        continue;
+                    }
+
+                    GeometryRecord a = geometries[ia];
+                    GeometryRecord b = geometries[ib];
                     double? dist = ParallelLineDistance(a, b, Math.Max(a.Length, b.Length));
                     if (!dist.HasValue || dist.Value < 1e-9)
                     {
@@ -2703,12 +3655,11 @@ public sealed class PluginCore : ICadPluginCore
 
                     var ma = new Point3d((a.Start.X + a.End.X) / 2.0, (a.Start.Y + a.End.Y) / 2.0, 0.0);
                     var mb = new Point3d((b.Start.X + b.End.X) / 2.0, (b.Start.Y + b.End.Y) / 2.0, 0.0);
-                    // 定义点：两线中点在对方线段上的垂足（尺寸界线原点落在两条线上）
                     Point3d pa = ProjectPointOnSegment(ma, b.Start, b.End);
                     Point3d pb = ProjectPointOnSegment(mb, a.Start, a.End);
                     var dlp = new Point3d((pa.X + pb.X) / 2.0, (pa.Y + pb.Y) / 2.0, 0.0);
                     double ang = Math.Atan2(a.End.Y - a.Start.Y, a.End.X - a.Start.X);
-                    Add("distance", dist.Value, new[] { i, j }, new List<Point3d> { pb, pa }, dlp, ang);
+                    Add("distance", dist.Value, new[] { ia, ib }, new List<Point3d> { pb, pa }, dlp, ang);
                 }
             }
         }
@@ -2743,14 +3694,14 @@ public sealed class PluginCore : ICadPluginCore
         {
             for (int i = 0; i < n; i++)
             {
-                if (geometries[i].Type != "line")
+                if (geometries[i].Type != "line" || geometries[i].LineStyle == "center")
                 {
                     continue;
                 }
 
                 for (int j = i + 1; j < n; j++)
                 {
-                    if (geometries[j].Type != "line")
+                    if (geometries[j].Type != "line" || geometries[j].LineStyle == "center")
                     {
                         continue;
                     }

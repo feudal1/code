@@ -63,6 +63,19 @@ CREATE INDEX IF NOT EXISTS idx_plugin_logs_time ON plugin_logs(timestamp_ms DESC
         EnsureColumn(c, "local_date", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(c, "caller_folder", "TEXT NOT NULL DEFAULT ''");
 
+        using (var scrub = new SQLiteCommand(@"
+UPDATE plugin_logs
+SET caller_folder = ''
+WHERE caller_folder LIKE '%\sw_plugin\%'
+   OR caller_folder LIKE '%/sw_plugin/%'
+   OR caller_folder LIKE '%\cad_plugin\%'
+   OR caller_folder LIKE '%/cad_plugin/%'
+   OR caller_folder LIKE '%\cad_loader\%'
+   OR caller_folder LIKE '%\cad_contracts\%';", c))
+        {
+            scrub.ExecuteNonQuery();
+        }
+
         using (var dateIndex = new SQLiteCommand(
             "CREATE INDEX IF NOT EXISTS idx_plugin_logs_local_date ON plugin_logs(local_date DESC);", c))
         {
@@ -99,5 +112,21 @@ WHERE local_date IS NULL OR TRIM(local_date) = '' OR year IS NULL OR year = 0;",
         if (exists) return;
         using var alter = new SQLiteCommand($"ALTER TABLE plugin_logs ADD COLUMN {name} {typeSql};", c);
         alter.ExecuteNonQuery();
+    }
+
+    internal static string FolderFromDocumentPath(string? documentPath)
+    {
+        if (string.IsNullOrWhiteSpace(documentPath)) return "";
+        try
+        {
+            string path = documentPath.Trim();
+            if (!Path.IsPathRooted(path)) return "";
+            if (Directory.Exists(path)) return path;
+            return Path.GetDirectoryName(path) ?? "";
+        }
+        catch
+        {
+            return "";
+        }
     }
 }

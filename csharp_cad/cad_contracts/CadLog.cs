@@ -2,7 +2,6 @@ namespace CadContracts;
 
 using System;
 using System.IO;
-using System.Runtime.CompilerServices;
 using System.Text;
 
 /// <summary>
@@ -16,6 +15,9 @@ public static class CadLog
 {
     private static readonly object Sync = new object();
 
+    /// <summary>由 CAD 宿主注入：返回当前图纸完整路径；未保存则空。</summary>
+    public static Func<string?>? TryGetActiveDocumentPath { get; set; }
+
     /// <summary>共享插件日志路径（SW / CAXA / CAD 共用）。</summary>
     public static string SharedLogFilePath =>
         Path.Combine(
@@ -28,7 +30,7 @@ public static class CadLog
         Path.Combine(Path.GetTempPath(), "mycad-bridge.log");
 
     /// <summary>写一行 CAD 日志（共享日志带 [CAD] 标记，专属日志带时间戳）。</summary>
-    public static void Trace(string message, [CallerFilePath] string callerFilePath = "")
+    public static void Trace(string message)
     {
         if (string.IsNullOrEmpty(message))
         {
@@ -36,17 +38,7 @@ public static class CadLog
         }
 
         string stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-        string callerFolder = "";
-        try
-        {
-            callerFolder = Path.GetDirectoryName(callerFilePath ?? "") ?? "";
-        }
-        catch
-        {
-            callerFolder = "";
-        }
-
-        PluginLogDatabase.Append("CAD", "CAD 日志", $"[{stamp}] {message}", callerFolder);
+        PluginLogDatabase.Append("CAD", "CAD 日志", $"[{stamp}] {message}", ResolvePartFolder());
         AppendLine(SharedLogFilePath, $"[{stamp}] [CAD] {message}");
         AppendLine(BridgeLogFilePath, $"[{stamp}] {message}");
     }
@@ -54,35 +46,26 @@ public static class CadLog
     /// <summary>格式化后写一行。</summary>
     public static void Trace(string format, params object[] args)
     {
-        string message;
         try
         {
-            message = string.Format(format, args);
+            Trace(string.Format(format, args));
         }
         catch (FormatException)
         {
-            message = format;
+            Trace(format);
         }
+    }
 
-        string callerFolder = "";
+    private static string ResolvePartFolder()
+    {
         try
         {
-            callerFolder = Path.GetDirectoryName(new System.Diagnostics.StackFrame(1, true).GetFileName() ?? "") ?? "";
+            return PluginLogDatabase.FolderFromDocumentPath(TryGetActiveDocumentPath?.Invoke());
         }
         catch
         {
-            callerFolder = "";
+            return "";
         }
-
-        if (string.IsNullOrEmpty(message))
-        {
-            return;
-        }
-
-        string stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-        PluginLogDatabase.Append("CAD", "CAD 日志", $"[{stamp}] {message}", callerFolder);
-        AppendLine(SharedLogFilePath, $"[{stamp}] [CAD] {message}");
-        AppendLine(BridgeLogFilePath, $"[{stamp}] {message}");
     }
 
     private static void AppendLine(string path, string line)

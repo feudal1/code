@@ -3596,6 +3596,16 @@ namespace SolidWorksAddinStudy
                 UnregisterDrawingContextMenu("工程图@复制DWG文件到剪贴板", "copyfile");
                 UnregisterDrawingContextMenu("复制DWG文件到剪贴板", "copyfile");
                 UnregisterDrawingContextMenu("工程图@复制工程图到剪贴板", "copyfile");
+                UnregisterContextMenuForCommonSelections(
+                    "导出@打包模型",
+                    "pack_model_menu",
+                    new[] { (int)swDocumentTypes_e.swDocASSEMBLY },
+                    showOnBlankSelection: true);
+                UnregisterContextMenuForCommonSelections(
+                    "打包模型",
+                    "pack_model_menu",
+                    new[] { (int)swDocumentTypes_e.swDocASSEMBLY },
+                    showOnBlankSelection: true);
             }
             catch (Exception ex)
             {
