@@ -2161,15 +2161,34 @@ namespace tools
                 StringComparison.OrdinalIgnoreCase);
         }
 
-        private static bool IsWholeMachineAssemblyComponent(Component2? component)
+        private static bool IsWholeMachineAssemblyComponent(
+            Component2? component,
+            SldWorks? swApp = null,
+            string? filePath = null)
         {
-            if (component == null)
+            if (component != null)
             {
-                return false;
+                TryResolveLightweightComponentForBomFilter(component);
+                if (component.GetModelDoc2() is ModelDoc2 doc && IsWholeMachineAssembly(doc))
+                {
+                    return true;
+                }
+
+                if (string.IsNullOrWhiteSpace(filePath))
+                {
+                    try
+                    {
+                        filePath = component.GetPathName();
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+                }
             }
 
-            TryResolveLightweightComponentForBomFilter(component);
-            return component.GetModelDoc2() is ModelDoc2 doc && IsWholeMachineAssembly(doc);
+            return !string.IsNullOrWhiteSpace(filePath)
+                && IsWholeMachineAssemblyByPath(swApp, filePath);
         }
 
         /// <summary>
@@ -7229,6 +7248,243 @@ namespace tools
             }
         }
 
+        /// <summary>最近一次写入流程库的整机分段种数（备料计算同步用）。</summary>
+        public static int LastPaintUnitWorkflowMachineCount { get; private set; }
+
+        /// <summary>
+        /// 把当前装配体已标注整机的零件 BOM 写入 <c>bom_workflow.db</c>，不导出 Excel。
+        /// 供备料计算在「标注为整机」后直接对照，不必再跑 1063。
+        /// </summary>
+        public static bool TrySyncPaintUnitPartBomToWorkflowDb(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            out string message)
+        {
+            message = string.Empty;
+            LastPaintUnitWorkflowMachineCount = 0;
+            if (swApp == null)
+            {
+                message = "SolidWorks 未初始化";
+                return false;
+            }
+
+            if (swModel == null)
+            {
+                message = "请先打开一个装配体";
+                return false;
+            }
+
+            try
+            {
+                int rc = run(
+                    swApp,
+                    swModel,
+                    "喷漆单位零件BOM",
+                    exportExcel: false,
+                    taskPaneCollectionMode: true,
+                    embedThumbnailsInExcel: false).GetAwaiter().GetResult();
+                if (rc != 0)
+                {
+                    message = "未能从当前装配体收集整机零件（请确认已打开并保存装配体）";
+                    return false;
+                }
+
+                int n = LastPaintUnitWorkflowMachineCount;
+                message = n > 0
+                    ? $"已同步 {n} 种整机到备料计算（未导出 Excel）"
+                    : "当前装配体没有「标注为整机」的分段；未标注的零件不会进入备料计算";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                message = $"同步整机 BOM 失败：{ex.Message}";
+                Console.WriteLine(message);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 标注为整机后：把该文档自己的零件 BOM 写入备料计算库（不导出 Excel、不必再点重新计算）。
+        /// 子装配体按该文件为根收集；零件则写入一行整机。
+        /// </summary>
+        public static bool TrySyncMarkedWholeMachineToWorkflowDb(
+            SldWorks swApp,
+            string filePath,
+            out string message)
+        {
+            message = string.Empty;
+            if (swApp == null)
+            {
+                message = "SolidWorks 未初始化";
+                return false;
+            }
+
+            string path = (filePath ?? "").Trim();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                message = "整机文档路径无效";
+                return false;
+            }
+
+            if (path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+            {
+                return TryRecordMarkedPartAsWholeMachine(path, out message);
+            }
+
+            if (!path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                message = "仅支持 .sldasm / .sldprt";
+                return false;
+            }
+
+            // 总装窗口里右键标子装配体：按当前活动装配体收集，新整机作为分段写入。
+            if (swApp.ActiveDoc is ModelDoc2 activeHost)
+            {
+                string hostPath = (activeHost.GetPathName() ?? "").Trim();
+                if (hostPath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)
+                    && File.Exists(hostPath))
+                {
+                    Console.WriteLine($"[整机标注] 按当前活动装配体同步备料计算: {hostPath}（标注目标 {path}）");
+                    return TrySyncPaintUnitPartBomToWorkflowDb(swApp, activeHost, out message);
+                }
+            }
+
+            ModelDoc2? activeBefore = swApp.ActiveDoc as ModelDoc2;
+            bool openedHere = false;
+            ModelDoc2? model = TryGetAlreadyOpenModelByPath(swApp, path);
+            if (model == null)
+            {
+                try
+                {
+                    int errors = 0;
+                    int warnings = 0;
+                    model = swApp.OpenDoc6(
+                        path,
+                        (int)swDocumentTypes_e.swDocASSEMBLY,
+                        (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
+                        string.Empty,
+                        ref errors,
+                        ref warnings) as ModelDoc2;
+                    openedHere = model != null;
+                }
+                catch (Exception ex)
+                {
+                    message = $"打开整机装配体失败：{ex.Message}";
+                    return false;
+                }
+            }
+
+            if (model == null)
+            {
+                message = "无法打开整机装配体";
+                return false;
+            }
+
+            try
+            {
+                return TrySyncPaintUnitPartBomToWorkflowDb(swApp, model, out message);
+            }
+            finally
+            {
+                if (openedHere)
+                {
+                    try
+                    {
+                        swApp.CloseDoc(model.GetTitle());
+                    }
+                    catch (Exception closeEx)
+                    {
+                        Debug.WriteLine($"关闭临时整机文档失败：{closeEx.Message}");
+                    }
+
+                    if (activeBefore != null)
+                    {
+                        try
+                        {
+                            swApp.ActivateDoc3(
+                                activeBefore.GetTitle(),
+                                true,
+                                (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
+                                0);
+                        }
+                        catch
+                        {
+                            // ignore
+                        }
+                    }
+                }
+            }
+        }
+
+        private static bool TryRecordMarkedPartAsWholeMachine(string partPath, out string message)
+        {
+            message = string.Empty;
+            try
+            {
+                string displayName = Path.GetFileNameWithoutExtension(partPath) ?? "";
+                if (string.IsNullOrWhiteSpace(displayName))
+                {
+                    message = "零件名称为空";
+                    return false;
+                }
+
+                string dir = Path.GetDirectoryName(partPath) ?? "";
+                string excelPath = Path.Combine(dir, "钣金", displayName + "_零件BOM.xlsx");
+                var items = new List<BomWorkflowItemRecord>
+                {
+                    new BomWorkflowItemRecord
+                    {
+                        RowIndex = 0,
+                        PartName = displayName,
+                        Quantity = 1,
+                        SectionName = displayName,
+                        PartPath = partPath,
+                        CategoryGroup = "",
+                    },
+                };
+                new BomWorkflowDatabase().UpsertExportWithItems(
+                    partPath,
+                    "喷漆单位零件BOM",
+                    excelPath,
+                    displayName,
+                    items);
+                LastPaintUnitWorkflowMachineCount = 1;
+                message = $"已把零件整机「{displayName}」写入备料计算";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                message = $"写入零件整机失败：{ex.Message}";
+                return false;
+            }
+        }
+
+        private static int CountPaintUnitWorkflowMachines(IReadOnlyList<PaintUnitPartBomRow>? partRows)
+        {
+            if (partRows == null || partRows.Count == 0)
+            {
+                return 0;
+            }
+
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (PaintUnitPartBomRow row in partRows)
+            {
+                string group = (row.WholeMachineGroup ?? "").Trim();
+                if (string.IsNullOrEmpty(group)
+                    || string.Equals(group, "其它", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(group, "全部", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(group, "目录", StringComparison.OrdinalIgnoreCase)
+                    || Regex.IsMatch(group, @"^零件\s*BOM$", RegexOptions.IgnoreCase))
+                {
+                    continue;
+                }
+
+                names.Add(group);
+            }
+
+            return names.Count;
+        }
+
         private static void TryRecordBomWorkflowPaintUnitExport(
             string assemblyPath,
             string excelPath,
@@ -9943,7 +10199,7 @@ namespace tools
                 if (isAsm)
                 {
                     // 整机分组：已标「整机」，或文件名带数量魔术串（(总共下N台per)，无需整机标注）。
-                    if (IsWholeMachineAssemblyComponent(component)
+                    if (IsWholeMachineAssemblyComponent(component, swApp, partPath)
                         || HasWholeMachineNameMagic(partPath))
                     {
                         string wholeMachineName = ResolveWholeMachineGroupName(bomRow.PartName, partPath, out _);
@@ -10099,6 +10355,18 @@ namespace tools
             var assemblyQtyStack = new List<(int Indent, int Qty)>();
             int skipChildrenAtIndent = -1;
 
+            // 根装配体自身标了「整机」时，整份零件 BOM 归入该整机分段（备料计算只认 section_name）。
+            if (IsWholeMachineAssembly(asmModel) || HasWholeMachineNameMagic(fullPath))
+            {
+                string rootMachineName = ResolveWholeMachineGroupName(assemblyDisplayName, fullPath, out _);
+                if (!string.IsNullOrWhiteSpace(rootMachineName))
+                {
+                    wholeMachineStack.Add((-1, rootMachineName, fullPath));
+                    wholeMachineGroupToAssemblyPath[rootMachineName] = fullPath;
+                    Console.WriteLine($"[零件整机] 根装配体已标整机，分段名={rootMachineName}");
+                }
+            }
+
             foreach (HierarchicalBomTableRow bomRow in bomRows)
             {
                 while (wholeMachineStack.Count > 0
@@ -10154,7 +10422,7 @@ namespace tools
                 if (isAsm)
                 {
                     // 整机装配体作为分组标题（已标整机，或文件名带数量魔术串）；其余子装配体仅在标注为喷漆/外购/焊接/装配体独立单元时才作为主 BOM 表独立一行，否则子件继续被处理为独立行。
-                    if (IsWholeMachineAssemblyComponent(component)
+                    if (IsWholeMachineAssemblyComponent(component, swApp, partPath)
                         || HasWholeMachineNameMagic(partPath))
                     {
                         string wholeMachineName = ResolveWholeMachineGroupName(bomRow.PartName, partPath, out _);
@@ -11154,7 +11422,10 @@ namespace tools
             {
                 string msg = "未找到可导出的零件 BOM 项（装配体下无有效零件；喷漆装配体不展开子件）。";
                 Console.WriteLine(msg);
-                swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                if (!taskPaneCollectionMode)
+                {
+                    swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                }
                 return -1;
             }
 
@@ -11177,7 +11448,10 @@ namespace tools
             {
                 string msg = "喷漆单位未能解析为零件 BOM 行，无法导出。";
                 Console.WriteLine(msg);
-                swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                if (!taskPaneCollectionMode)
+                {
+                    swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                }
                 return -1;
             }
 
@@ -11249,19 +11523,22 @@ namespace tools
             {
                 string msg = "喷漆单位未能解析为零件 BOM 行，无法导出。";
                 Console.WriteLine(msg);
-                swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                if (!taskPaneCollectionMode)
+                {
+                    swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                }
                 return -1;
             }
 
             string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
             string outputRootName = "钣金";
             string bomExcelDir = Path.Combine(assemblyDirectory, outputRootName);
-            Directory.CreateDirectory(bomExcelDir);
             string excelpath = Path.Combine(bomExcelDir, asmBase + "_零件BOM.xlsx");
             bool bomExcelWriteOk = true;
 
             if (exportExcel)
             {
+                Directory.CreateDirectory(bomExcelDir);
                 string? thumbDirForExcel = taskPaneCollectionMode
                     ? null
                     : (embedThumbnailsInExcel
@@ -11304,10 +11581,17 @@ namespace tools
                 _lastTaskPaneCollection = null;
             }
 
+            bool recordWorkflow = partRows.Count > 0
+                && (!exportExcel || (bomExcelWriteOk && File.Exists(excelpath)));
+            if (recordWorkflow)
+            {
+                LastPaintUnitWorkflowMachineCount = CountPaintUnitWorkflowMachines(partRows);
+                TryRecordBomWorkflowPaintUnitExport(fullPath, excelpath, containerName, partRows, sections);
+            }
+
             if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
             {
                 BomExportHistoryPublisher.RecordExport(fullPath, "喷漆单位零件BOM", excelpath);
-                TryRecordBomWorkflowPaintUnitExport(fullPath, excelpath, containerName, partRows, sections);
                 // 写入装配体 BOM 列表源库（含缩略图），否则未「刷新模型」过的装配体在 TS 页不可见
                 try
                 {

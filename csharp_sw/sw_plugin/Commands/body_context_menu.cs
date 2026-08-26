@@ -2043,7 +2043,7 @@ namespace SolidWorksAddinStudy
           return MarkPartCategoryWithValue("外购件");
       }
 
-      [SolidWorksAddinStudy.Command(2024, "标注为整机", "将当前选中的零件/子装配体标注为整机（写入文档属性「装配体类型」；导出零件 BOM 时按整机分段）", "mark_whole_machine_assembly", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2024, "标注为整机", "将当前选中的零件/子装配体标注为整机（写入文档属性「装配体类型」，并直接写入备料计算）", "mark_whole_machine_assembly", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string MarkWholeMachineAssemblyFromContextMenu()
       {
           if (swApp == null)
@@ -2066,6 +2066,17 @@ namespace SolidWorksAddinStudy
 
           string kind = asmPath.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase) ? "零件" : "装配体";
           string result = $"已标注整机: {displayName}（{kind}文档属性）";
+          if (asm2bom.TrySyncMarkedWholeMachineToWorkflowDb(swApp, asmPath, out string syncMsg)
+              && !string.IsNullOrWhiteSpace(syncMsg))
+          {
+              result = $"{result}；{syncMsg}";
+          }
+          else if (!string.IsNullOrWhiteSpace(syncMsg))
+          {
+              result = $"{result}；备料计算未写入：{syncMsg}";
+          }
+
+          Console.WriteLine("[整机标注] " + result);
           Debug.WriteLine(result);
           swApp.SendMsgToUser(result);
           return result;

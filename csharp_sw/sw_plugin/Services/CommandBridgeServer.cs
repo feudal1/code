@@ -1921,6 +1921,11 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
             }
 
+            if (string.Equals(rawAction, "sync_whole_machine_part_bom", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => SyncWholeMachinePartBomBridge(request));
+            }
+
             if (string.Equals(rawAction, "mark_painted_part", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => MarkPaintedPartBridge(request));
@@ -2649,6 +2654,41 @@ namespace SolidWorksAddinStudy
                 Message = msg,
                 AssemblyPath = assemblyPath,
                 AssemblyPartFileRows = bridgeRows
+            };
+        }
+
+        private BridgeResponse SyncWholeMachinePartBomBridge(BridgeRequest request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? request?.DocumentPath
+                ?? string.Empty).Trim();
+            ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            if (assemblyModel == null)
+            {
+                return BridgeResponse.Fail(resolveErr);
+            }
+
+            if (!asm2bom.TrySyncPaintUnitPartBomToWorkflowDb(app, assemblyModel, out string syncMsg))
+            {
+                return BridgeResponse.Fail(string.IsNullOrWhiteSpace(syncMsg) ? "同步整机 BOM 失败" : syncMsg);
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = syncMsg,
+                AssemblyPath = assemblyModel.GetPathName()
             };
         }
 
@@ -8696,6 +8736,11 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
             }
 
+            if (string.Equals(actionName, "sync_whole_machine_part_bom", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => SyncWholeMachinePartBomBridge(request));
+            }
+
             if (string.Equals(actionName, "mark_painted_part", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => MarkPaintedPartBridge(request));
@@ -9092,6 +9137,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "list_assembly_part_file_paths",
                     Description = "从已打开装配体 BOM 列出各零件 SLDPRT/SLDASM 与同级 SLDDRW 完整路径（可选 assemblyPath、keyword 过滤零件名）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "sync_whole_machine_part_bom",
+                    Description = "从当前已打开装配体收集已标注整机的零件 BOM，写入备料计算库（不导出 Excel；可选 assemblyPath）"
                 },
                 new BridgeActionInfo
                 {
@@ -9807,6 +9857,15 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "sync_whole_machine_part_bom",
+                    Description = "从当前装配体收集已标注整机的零件 BOM 写入备料计算库（不导出 Excel）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.assemblyPath 可选",
+                        ("assemblyPath", "string", "已保存且已在 SW 中打开的装配体完整路径"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "mark_painted_part",
                     Description = "标注单个零件或子装配体为喷漆件（向量库 + paint_color；不弹窗、不改 SW 文档属性）",
                     InputSchema = McpObjectSchema(
@@ -10372,6 +10431,16 @@ namespace SolidWorksAddinStudy
                         Query = kw
                     };
                     return WithSwChatToolLog(name, ListAssemblyPartFilePathsBridge(sub));
+                }
+                case "sync_whole_machine_part_bom":
+                {
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? args?["documentPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { AssemblyPath = ap };
+                    return WithSwChatToolLog(name, SyncWholeMachinePartBomBridge(sub));
                 }
                 case "mark_painted_part":
                 {
