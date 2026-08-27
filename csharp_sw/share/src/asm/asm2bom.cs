@@ -11273,7 +11273,7 @@ namespace tools
 
         /// <summary>
         /// 格式化单个干涉结果：体积 + 参与干涉的组件（零件/装配体）名称，便于定位是哪些零件发生干涉。
-        /// IInterference.Components 返回参与干涉的 Component2 数组，用 Name2 取实例名。
+        /// IInterference.Components 返回参与干涉的 Component2 数组；显示时去除装配体层级和实例号，只保留零件名称。
         /// </summary>
         private static string FormatInterferenceWithComponentNames(IInterference interference, double volumeMm3)
         {
@@ -11287,10 +11287,9 @@ namespace tools
                     {
                         if (compObj is Component2 component)
                         {
-                            string? name = component.Name2;
+                            string name = NormalizeComponentLeafNameForBomMatch(component.Name2);
                             if (!string.IsNullOrWhiteSpace(name))
                             {
-                                // Name2 形如「零件名-1@装配名」；保留实例名以便在特征树中定位。
                                 componentNames.Add(name);
                             }
                         }
