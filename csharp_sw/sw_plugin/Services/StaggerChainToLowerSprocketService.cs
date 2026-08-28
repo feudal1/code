@@ -218,6 +218,43 @@ namespace SolidWorksAddinStudy.Services
                 }
             }
 
+            var previewEnts =
+                new List<(string MateName, int MateType, Component2 Comp, object Reference, int RefType)>();
+            foreach (MateSnap mate in mates)
+            {
+                foreach ((Component2 comp, object reference, int refType, _) in mate.Entities)
+                {
+                    object use = reference;
+                    bool isRoller = string.Equals(NameKey(comp), NameKey(roller), StringComparison.OrdinalIgnoreCase);
+                    if (isRoller && mate.MateType == (int)swMateType_e.swMateCOINCIDENT)
+                    {
+                        use = rollerCoincidentEnt;
+                    }
+                    else if (isRoller
+                        && remapRollerEntity.TryGetValue(reference, out object? mappedPreview)
+                        && mappedPreview != null)
+                    {
+                        use = mappedPreview;
+                    }
+
+                    previewEnts.Add((mate.Name, mate.MateType, comp, use, refType));
+                }
+            }
+
+            try
+            {
+                VisualizeMateFacesService.TryVisualizeEntities(
+                    swApp,
+                    assemblyModel,
+                    result.ComponentName,
+                    "stagger_target",
+                    previewEnts);
+            }
+            catch
+            {
+                // 预览失败不阻断配合
+            }
+
             var namesToDelete = mates.Select(m => m.Name).Where(n => n.Length > 0).ToList();
             foreach (string name in namesToDelete)
             {
@@ -567,6 +604,48 @@ namespace SolidWorksAddinStudy.Services
             {
                 return false;
             }
+        }
+
+        private static Face2? FindSprocketPlaneFace(
+            Component2 roller,
+            double[] originM,
+            double[] axis,
+            double tTargetMm,
+            MathUtility? mathUtil)
+        {
+            Face2? best = null;
+            double bestDt = double.MaxValue;
+            double bestArea = -1;
+            foreach (Face2 f in CollectFaces(roller))
+            {
+                if (!TryFacePointNormal(f, roller, mathUtil, out double[] p, out double[] n))
+                {
+                    continue;
+                }
+
+                if (Math.Abs(Dot(n, axis)) < 0.9)
+                {
+                    continue;
+                }
+
+                double dt = Math.Abs(Axial(p, originM, axis) - tTargetMm);
+                if (dt > 5.0)
+                {
+                    continue;
+                }
+
+                double area = 0;
+                try { area = f.GetArea(); } catch { area = 0; }
+
+                if (dt < bestDt - 0.4 || (Math.Abs(dt - bestDt) <= 0.4 && area > bestArea))
+                {
+                    bestDt = dt;
+                    bestArea = area;
+                    best = f;
+                }
+            }
+
+            return best;
         }
 
         private static bool TryFindLowerTwinVertex(
@@ -929,6 +1008,51 @@ namespace SolidWorksAddinStudy.Services
             catch
             {
                 // ignore
+            }
+
+            if (list.Count == 0)
+            {
+                try
+                {
+                    object[]? children = roller.GetChildren() as object[];
+                    if (children != null)
+                    {
+                        foreach (object c in children)
+                        {
+                            if (c is not Component2 child)
+                            {
+                                continue;
+                            }
+
+                            object[]? childBodies = null;
+                            try
+                            {
+                                childBodies = child.GetBodies3((int)swBodyType_e.swSolidBody, out _) as object[];
+                            }
+                            catch
+                            {
+                                childBodies = null;
+                            }
+
+                            if (childBodies == null)
+                            {
+                                continue;
+                            }
+
+                            foreach (object b in childBodies)
+                            {
+                                if (b is Body2 body)
+                                {
+                                    list.Add(body);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
             }
 
             if (list.Count > 0)

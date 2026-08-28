@@ -164,7 +164,7 @@ namespace SolidWorksAddinStudy
         [JsonProperty("material")]
         public string Material { get; set; } = "";
 
-        /// <summary><c>pack_assembly</c>：Pack and Go 目标文件夹完整路径。</summary>
+        /// <summary><c>pack_assembly</c>：Pack and Go 目标文件夹完整路径；<c>capture_active_view</c>：可选 PNG 输出路径（缺省 E:\my_data\sw_screenshots\active_view.png）。</summary>
         [JsonProperty("destinationPath")]
         public string DestinationPath { get; set; } = "";
 
@@ -467,6 +467,22 @@ namespace SolidWorksAddinStudy
         /// <summary><c>pack_model</c>：打包后生成的 zip 完整路径。</summary>
         [JsonProperty("zipPath", NullValueHandling = NullValueHandling.Ignore)]
         public string? ZipPath { get; set; }
+
+        /// <summary><c>capture_active_view</c>：当前图形窗口 PNG 完整路径（不改视角）。</summary>
+        [JsonProperty("screenshotPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ScreenshotPath { get; set; }
+
+        /// <summary><c>visualize_mate_faces</c>：配合实体点云 + 着色信息。</summary>
+        [JsonProperty("mateFaceVisualRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeMateFaceVisualRow>? MateFaceVisualRows { get; set; }
+
+        /// <summary>本次写入的配合面历史 id（<c>E:\my_data\mate_face_visuals</c>）。</summary>
+        [JsonProperty("mateFaceVisualHistoryId", NullValueHandling = NullValueHandling.Ignore)]
+        public string? MateFaceVisualHistoryId { get; set; }
+
+        /// <summary><c>list_mate_face_visuals</c>：配合面核对历史摘要（不含点云）。</summary>
+        [JsonProperty("mateFaceVisualHistoryRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeMateFaceVisualHistoryRow>? MateFaceVisualHistoryRows { get; set; }
 
         /// <summary>已注册配合行（<c>read_mate_annotations_latest</c>）。</summary>
         [JsonProperty("registeredMateRows", NullValueHandling = NullValueHandling.Ignore)]
@@ -1711,6 +1727,63 @@ namespace SolidWorksAddinStudy
         public string EntityType { get; set; } = "";
     }
 
+    internal sealed class BridgeMateFaceVisualRow
+    {
+        [JsonProperty("mateName")]
+        public string MateName { get; set; } = "";
+
+        [JsonProperty("mateType")]
+        public string MateType { get; set; } = "";
+
+        [JsonProperty("componentName")]
+        public string ComponentName { get; set; } = "";
+
+        [JsonProperty("componentPath")]
+        public string ComponentPath { get; set; } = "";
+
+        [JsonProperty("entityType")]
+        public string EntityType { get; set; } = "";
+
+        [JsonProperty("colorHex")]
+        public string ColorHex { get; set; } = "";
+
+        [JsonProperty("colored")]
+        public bool Colored { get; set; }
+
+        [JsonProperty("pointCount")]
+        public int PointCount { get; set; }
+
+        [JsonProperty("points")]
+        public List<double[]> Points { get; set; } = new List<double[]>();
+    }
+
+    internal sealed class BridgeMateFaceVisualHistoryRow
+    {
+        [JsonProperty("id")]
+        public string Id { get; set; } = "";
+
+        [JsonProperty("createdAt")]
+        public string CreatedAt { get; set; } = "";
+
+        [JsonProperty("source")]
+        public string Source { get; set; } = "";
+
+        [JsonProperty("keyword")]
+        public string Keyword { get; set; } = "";
+
+        [JsonProperty("assemblyPath")]
+        public string AssemblyPath { get; set; } = "";
+
+        [JsonProperty("previewPng")]
+        public string PreviewPng { get; set; } = "";
+
+        [JsonProperty("entityCount")]
+        public int EntityCount { get; set; }
+
+        [JsonProperty("summary")]
+        public string Summary { get; set; } = "";
+    }
+
     internal sealed class BridgeAssemblyMateRow
     {
         [JsonProperty("mateName")]
@@ -2027,6 +2100,27 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "stagger_chain_to_lower_sprocket", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => StaggerChainToLowerSprocketBridge(request));
+            }
+
+            if (string.Equals(rawAction, "capture_active_view", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rawAction, "screenshot_active_view", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => CaptureActiveViewBridge(request));
+            }
+
+            if (string.Equals(rawAction, "visualize_mate_faces", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => VisualizeMateFacesBridge(request));
+            }
+
+            if (string.Equals(rawAction, "list_mate_face_visuals", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListMateFaceVisualsBridge(request);
+            }
+
+            if (string.Equals(rawAction, "read_mate_face_visual", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadMateFaceVisualBridge(request);
             }
 
             if (string.Equals(rawAction, "pack_assembly", StringComparison.OrdinalIgnoreCase))
@@ -3336,6 +3430,12 @@ namespace SolidWorksAddinStudy
                 }
 
                 response.AssemblyPath = asmPath;
+                string restoreKw = (request?.Keyword ?? request?.PartName ?? string.Empty).Trim();
+                if (response.Success && restoreKw.Length > 0)
+                {
+                    AttachMateFaceVisual(response, swApp, model, restoreKw, "restore_mate");
+                }
+
                 return response;
             }
             finally
@@ -7350,7 +7450,7 @@ namespace SolidWorksAddinStudy
                 return BridgeResponse.Fail(copy.Message);
             }
 
-            return new BridgeResponse
+            var resp = new BridgeResponse
             {
                 Success = true,
                 Message = copy.Message,
@@ -7358,6 +7458,8 @@ namespace SolidWorksAddinStudy
                 InsertedComponentName = copy.InsertedComponentName,
                 InsertedComponentPath = copy.AdjacentComponentName
             };
+            AttachMateFaceVisual(resp, app, assemblyModel, copy.InsertedComponentName, "copy_mated");
+            return resp;
         }
 
         private BridgeResponse StaggerChainToLowerSprocketBridge(BridgeRequest request)
@@ -7395,13 +7497,198 @@ namespace SolidWorksAddinStudy
                 return BridgeResponse.Fail(stagger.Message);
             }
 
-            return new BridgeResponse
+            var resp = new BridgeResponse
             {
                 Success = true,
                 Message = stagger.Message,
                 AssemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty,
                 InsertedComponentName = stagger.ComponentName
             };
+            AttachMateFaceVisual(resp, app, assemblyModel, stagger.ComponentName, "stagger_after");
+            return resp;
+        }
+
+        private BridgeResponse CaptureActiveViewBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string dest = (
+                request?.DestinationPath
+                ?? request?.Argument
+                ?? string.Empty).Trim();
+            CaptureActiveViewService.Result shot = CaptureActiveViewService.TryCapture(app, dest);
+            if (!shot.Success)
+            {
+                return BridgeResponse.Fail(shot.Message);
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = shot.Message,
+                AssemblyPath = shot.DocumentPath,
+                ScreenshotPath = shot.ScreenshotPath
+            };
+        }
+
+        private BridgeResponse VisualizeMateFacesBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            if (app.ActiveDoc is not ModelDoc2 model
+                || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("请先打开装配体");
+            }
+
+            string keyword = (
+                request?.Keyword
+                ?? request?.PartName
+                ?? request?.Search
+                ?? request?.Query
+                ?? string.Empty).Trim();
+
+            VisualizeMateFacesService.Result vis =
+                VisualizeMateFacesService.TryVisualize(app, model, keyword, "visualize_mate_faces");
+            if (!vis.Success)
+            {
+                return BridgeResponse.Fail(vis.Message);
+            }
+
+            var resp = new BridgeResponse
+            {
+                Success = true,
+                Message = vis.Message,
+                AssemblyPath = vis.DocumentPath
+            };
+            FillMateFaceVisual(resp, vis);
+            return resp;
+        }
+
+        private static void FillMateFaceVisual(BridgeResponse resp, VisualizeMateFacesService.Result vis)
+        {
+            if (resp == null || vis == null || !vis.Success)
+            {
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(vis.PreviewPng))
+            {
+                resp.ScreenshotPath = vis.PreviewPng;
+            }
+
+            if (!string.IsNullOrWhiteSpace(vis.HistoryId))
+            {
+                resp.MateFaceVisualHistoryId = vis.HistoryId;
+            }
+
+            resp.MateFaceVisualRows = vis.Rows.Select(r => new BridgeMateFaceVisualRow
+            {
+                MateName = r.MateName,
+                MateType = r.MateType,
+                ComponentName = r.ComponentName,
+                ComponentPath = r.ComponentPath,
+                EntityType = r.EntityType,
+                ColorHex = r.ColorHex,
+                Colored = false,
+                PointCount = r.PointCount,
+                Points = r.Points ?? new List<double[]>()
+            }).ToList();
+            resp.AssemblyComponentPointClouds = vis.BackgroundClouds.Select(c => new BridgeAssemblyComponentPointCloudRow
+            {
+                ComponentName = c.ComponentName,
+                ComponentPath = c.ComponentPath,
+                Points = c.Points ?? new List<double[]>(),
+                PointCount = c.Points?.Count ?? 0,
+                IsAnnotated = false
+            }).ToList();
+        }
+
+        private static void AttachMateFaceVisual(
+            BridgeResponse resp,
+            SldWorks app,
+            ModelDoc2 model,
+            string keyword,
+            string source)
+        {
+            if (resp == null || app == null || model == null || string.IsNullOrWhiteSpace(keyword))
+            {
+                return;
+            }
+
+            try
+            {
+                VisualizeMateFacesService.Result vis =
+                    VisualizeMateFacesService.TryVisualize(app, model, keyword, source);
+                if (!vis.Success)
+                {
+                    return;
+                }
+
+                FillMateFaceVisual(resp, vis);
+                if (!string.IsNullOrWhiteSpace(vis.HistoryId))
+                {
+                    resp.Message = (resp.Message ?? "").TrimEnd('。', '；')
+                        + "；已存配合面历史 " + vis.HistoryId;
+                }
+            }
+            catch
+            {
+                // 历史失败不阻断配合
+            }
+        }
+
+        private static BridgeResponse ListMateFaceVisualsBridge(BridgeRequest? request)
+        {
+            string kw = (request?.Keyword ?? request?.Search ?? request?.Query ?? string.Empty).Trim();
+            int limit = request?.Limit ?? 40;
+            List<MateFaceVisualHistoryStore.Record> rows = MateFaceVisualHistoryStore.List(kw, limit);
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = rows.Count == 0 ? "还没有配合面历史" : $"配合面历史 {rows.Count} 条",
+                MateFaceVisualHistoryRows = rows.Select(r => new BridgeMateFaceVisualHistoryRow
+                {
+                    Id = r.Id,
+                    CreatedAt = r.CreatedAt,
+                    Source = r.Source,
+                    Keyword = r.Keyword,
+                    AssemblyPath = r.AssemblyPath,
+                    PreviewPng = r.PreviewPng,
+                    EntityCount = r.EntityCount,
+                    Summary = r.Summary
+                }).ToList()
+            };
+        }
+
+        private static BridgeResponse ReadMateFaceVisualBridge(BridgeRequest? request)
+        {
+            string id = (
+                request?.Argument
+                ?? request?.Keyword
+                ?? request?.Query
+                ?? string.Empty).Trim();
+            if (!MateFaceVisualHistoryStore.TryLoad(id, out VisualizeMateFacesService.Result vis, out _))
+            {
+                return BridgeResponse.Fail(vis.Message);
+            }
+
+            var resp = new BridgeResponse
+            {
+                Success = true,
+                Message = vis.Message,
+                AssemblyPath = vis.DocumentPath
+            };
+            FillMateFaceVisual(resp, vis);
+            return resp;
         }
 
         private BridgeResponse PackAssemblyBridge(BridgeRequest? request)
@@ -8787,6 +9074,15 @@ namespace SolidWorksAddinStudy
                     return RunOnMainThread(() => CopyMatedComponentAdjacentBridge(request));
                 case "stagger_chain_to_lower_sprocket":
                     return RunOnMainThread(() => StaggerChainToLowerSprocketBridge(request));
+                case "capture_active_view":
+                case "screenshot_active_view":
+                    return RunOnMainThread(() => CaptureActiveViewBridge(request));
+                case "visualize_mate_faces":
+                    return RunOnMainThread(() => VisualizeMateFacesBridge(request));
+                case "list_mate_face_visuals":
+                    return ListMateFaceVisualsBridge(request);
+                case "read_mate_face_visual":
+                    return ReadMateFaceVisualBridge(request);
                 case "pack_assembly":
                     return RunOnMainThread(() => PackAssemblyBridge(request));
                 case "pack_model":
@@ -9050,6 +9346,27 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "stagger_chain_to_lower_sprocket", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => StaggerChainToLowerSprocketBridge(request));
+            }
+
+            if (string.Equals(actionName, "capture_active_view", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(actionName, "screenshot_active_view", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => CaptureActiveViewBridge(request));
+            }
+
+            if (string.Equals(actionName, "visualize_mate_faces", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => VisualizeMateFacesBridge(request));
+            }
+
+            if (string.Equals(actionName, "list_mate_face_visuals", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListMateFaceVisualsBridge(request);
+            }
+
+            if (string.Equals(actionName, "read_mate_face_visual", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReadMateFaceVisualBridge(request);
             }
 
             if (string.Equals(actionName, "pack_assembly", StringComparison.OrdinalIgnoreCase))
@@ -9503,6 +9820,26 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "stagger_chain_to_lower_sprocket",
                     Description = "把短链条从双塔上层链轮改到底层（替换重合顶点后重建配合；keyword 默认最近插入的 11齿26节）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "capture_active_view",
+                    Description = "截取当前图形窗口 PNG（不改视角；可选 destinationPath；响应 screenshotPath；别名 screenshot_active_view）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "visualize_mate_faces",
+                    Description = "采样配合实体点云并写入历史 PNG（不改 SW 颜色；keyword 过滤；响应 mateFaceVisualRows / screenshotPath）。加配合前应先看面。"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "list_mate_face_visuals",
+                    Description = "列出配合面核对历史（E:\\my_data\\mate_face_visuals；可选 keyword；响应 mateFaceVisualHistoryRows）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "read_mate_face_visual",
+                    Description = "按 id 读取一条配合面历史点云（参数 argument 或 keyword 为历史 id）"
                 },
                 new BridgeActionInfo
                 {
@@ -10365,6 +10702,43 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "capture_active_view",
+                    Description = "截取当前图形窗口 PNG（不改视角），供 Agent 查看装配现状",
+                    InputSchema = McpObjectSchema(
+                        "无必填；destinationPath 可选 PNG 路径",
+                        ("destinationPath", "string", "输出 PNG 完整路径或文件夹（缺省 E:\\my_data\\sw_screenshots\\active_view.png）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "visualize_mate_faces",
+                    Description = "采样配合实体点云并写入历史 PNG（不改 SW 颜色）。加配合前先看面是否正确。",
+                    InputSchema = McpObjectSchema(
+                        "keyword 过滤配合零件名",
+                        ("keyword", "string", "零件名关键字，如 11齿26节-22；空则全部配合"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "list_mate_face_visuals",
+                    Description = "列出配合面核对历史（点云 PNG 摘要）",
+                    InputSchema = McpObjectSchema(
+                        "可选 keyword 过滤",
+                        ("keyword", "string", "零件名或来源关键字"),
+                        ("limit", "integer", "条数，默认 40"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "read_mate_face_visual",
+                    Description = "按历史 id 读取配合面点云",
+                    InputSchema = McpObjectSchema(
+                        "argument 或 keyword 为历史 id",
+                        ("argument", "string", "历史 id，如 20260828120000000"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "pack_assembly",
                     Description = "Pack and Go 打包装配体（包括工程图、展平到最少文件夹）",
                     InputSchema = McpObjectSchema(
@@ -11189,6 +11563,61 @@ namespace SolidWorksAddinStudy
                         ?? string.Empty).Trim();
                     var sub = new BridgeRequest { Keyword = kw, AssemblyPath = ap };
                     return WithSwChatToolLog(name, RunOnMainThread(() => StaggerChainToLowerSprocketBridge(sub)));
+                }
+                case "capture_active_view":
+                case "screenshot_active_view":
+                {
+                    string dp = (
+                        request.DestinationPath
+                        ?? args?["destinationPath"]?.ToString()
+                        ?? args?["path"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { DestinationPath = dp };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => CaptureActiveViewBridge(sub)));
+                }
+                case "visualize_mate_faces":
+                {
+                    string kw = CoalesceArg(
+                        request.Keyword,
+                        request.PartName,
+                        request.Search,
+                        request.Query,
+                        args?["keyword"]?.ToString(),
+                        args?["partName"]?.ToString());
+                    string dp = (
+                        request.DestinationPath
+                        ?? args?["destinationPath"]?.ToString()
+                        ?? args?["path"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { Keyword = kw, DestinationPath = dp };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => VisualizeMateFacesBridge(sub)));
+                }
+                case "list_mate_face_visuals":
+                {
+                    string kw = CoalesceArg(
+                        request.Keyword,
+                        request.Search,
+                        request.Query,
+                        args?["keyword"]?.ToString());
+                    var sub = new BridgeRequest { Keyword = kw, Limit = request.Limit };
+                    if (args?["limit"] != null && int.TryParse(args["limit"]!.ToString(), out int lim))
+                    {
+                        sub.Limit = lim;
+                    }
+
+                    return WithSwChatToolLog(name, ListMateFaceVisualsBridge(sub));
+                }
+                case "read_mate_face_visual":
+                {
+                    string id = CoalesceArg(
+                        request.Argument,
+                        request.Keyword,
+                        request.Query,
+                        args?["argument"]?.ToString(),
+                        args?["id"]?.ToString(),
+                        args?["keyword"]?.ToString());
+                    var sub = new BridgeRequest { Argument = id, Keyword = id };
+                    return WithSwChatToolLog(name, ReadMateFaceVisualBridge(sub));
                 }
                 case "pack_assembly":
                 {
