@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Windows.Forms;
+using SolidWorksAddinStudy.Services;
 
 namespace SolidWorksAddinStudy
 {
@@ -18,6 +21,7 @@ namespace SolidWorksAddinStudy
         private readonly Button refreshButton;
         private readonly Label statusLabel;
         private readonly Label hintLabel;
+        private readonly Label versionLabel;
 
         private List<CommandRow> allRows = new List<CommandRow>();
 
@@ -43,6 +47,15 @@ namespace SolidWorksAddinStudy
                 Text = "输入关键字筛选，双击或点「执行」运行",
                 TextAlign = ContentAlignment.MiddleLeft,
                 Padding = new Padding(0, 0, 0, 4),
+            };
+
+            versionLabel = new Label
+            {
+                Dock = DockStyle.Top,
+                Height = 24,
+                TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = SystemColors.GrayText,
+                AutoEllipsis = true,
             };
 
             var filterPanel = new Panel
@@ -124,6 +137,7 @@ namespace SolidWorksAddinStudy
             Controls.Add(buttonPanel);
             Controls.Add(filterPanel);
             Controls.Add(hintLabel);
+            Controls.Add(versionLabel);
 
             // Placeholder-like cue via GotFocus/LostFocus
             filterBox.GotFocus += (_, __) =>
@@ -146,6 +160,7 @@ namespace SolidWorksAddinStudy
 
         public void ReloadCommands()
         {
+            UpdateVersionInfo();
             allRows = AddinStudy.GetCommandBarCommandRows()
                 .Select(x => new CommandRow
                 {
@@ -159,6 +174,26 @@ namespace SolidWorksAddinStudy
 
             ApplyFilter();
             statusLabel.Text = $"共 {allRows.Count} 条命令";
+        }
+
+        /// <summary>显示当前加载插件的版本与 DLL 最后写入时间，兼容 Loader 热重载 slot。</summary>
+        private void UpdateVersionInfo()
+        {
+            Assembly assembly = typeof(AddinStudy).Assembly;
+            string version = PluginHotReload.FormatInformationalVersion(assembly);
+            string assemblyPath = assembly.Location;
+
+            if (PluginHotReload.TryGetCoreSlot(assembly, out string slotDirectory))
+            {
+                string slotAssemblyPath = Path.Combine(slotDirectory, "sw_plugin.dll");
+                if (File.Exists(slotAssemblyPath))
+                {
+                    assemblyPath = slotAssemblyPath;
+                }
+            }
+
+            string updatedAt = PluginHotReload.FormatBuildStamp(assemblyPath);
+            versionLabel.Text = $"插件版本：{version}  ·  更新日期：{updatedAt}";
         }
 
         private void EnsureFilterCue()

@@ -6,6 +6,12 @@ param(
     [switch]$SkipReload
 )
 
+$userDotnet = Join-Path $env:USERPROFILE '.dotnet'
+if ((Test-Path -LiteralPath (Join-Path $userDotnet 'dotnet.exe') -PathType Leaf) -and
+    ($env:Path -notlike "$userDotnet;*")) {
+    $env:Path = "$userDotnet;$env:Path"
+}
+
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
