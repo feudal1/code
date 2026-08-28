@@ -6,13 +6,8 @@ param(
     [switch]$SkipReload
 )
 
-$userDotnet = Join-Path $env:USERPROFILE '.dotnet'
-if ((Test-Path -LiteralPath (Join-Path $userDotnet 'dotnet.exe') -PathType Leaf) -and
-    ($env:Path -notlike "$userDotnet;*")) {
-    $env:Path = "$userDotnet;$env:Path"
-}
-
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'use-dotnet-sdk.ps1')
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $loaderProj = Join-Path $repoRoot 'csharp_sw\sw_plugin_loader\sw_plugin_loader.csproj'

@@ -4,22 +4,64 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$candidates = @(
-    $SolidWorksExe,
-    "${env:ProgramFiles}\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe",
-    "D:\sw\SOLIDWORKS\SLDWORKS.exe"
-) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+function Resolve-SolidWorksExe {
+    param([string]$Preferred)
 
-$swExe = $null
-foreach ($candidate in $candidates) {
-    if (Test-Path -LiteralPath $candidate) {
-        $swExe = $candidate
-        break
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    function Add-Candidate([string]$value) {
+        $v = ([string]$value).Trim().Trim('"')
+        if (-not $v) { return }
+        if ($v -notmatch '(?i)SLDWORKS\.exe$') {
+            $v = Join-Path $v 'SLDWORKS.exe'
+        }
+        if (-not $candidates.Contains($v)) { $candidates.Add($v) }
     }
+
+    Add-Candidate $Preferred
+    Add-Candidate $env:SOLIDWORKS_EXE
+    Add-Candidate "${env:ProgramFiles}\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe"
+    Add-Candidate "${env:ProgramFiles(x86)}\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe"
+    Add-Candidate 'D:\sw\SOLIDWORKS\SLDWORKS.exe'
+    Add-Candidate 'D:\Solidwork2023\SOLIDWORKS\SLDWORKS.exe'
+    Add-Candidate 'D:\SOLIDWORKS\SLDWORKS.exe'
+
+    foreach ($appKey in @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\SLDWORKS.exe',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\SLDWORKS.exe'
+        )) {
+        if (Test-Path -LiteralPath $appKey) {
+            $item = Get-ItemProperty -LiteralPath $appKey -ErrorAction SilentlyContinue
+            Add-Candidate ([string]$item.'(default)')
+            Add-Candidate ([string]$item.Path)
+        }
+    }
+
+    $uninstallRoots = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+    )
+    foreach ($root in $uninstallRoots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object {
+            $d = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+            $name = [string]$d.DisplayName
+            if ($name -notmatch '(?i)^SOLIDWORKS \d{4}') { return }
+            if ($name -match '(?i)eDrawings|File Utilities|Inspection|Visualize|Electrical|Composer|Plastics|Flow Simulation|CAM |PCB |Resources') { return }
+            Add-Candidate ([string]$d.InstallLocation)
+            Add-Candidate (Join-Path ([string]$d.InstallLocation) 'SOLIDWORKS')
+        }
+    }
+
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    return $null
 }
 
+$swExe = Resolve-SolidWorksExe -Preferred $SolidWorksExe
+
 if (-not $swExe) {
-    Write-Error "SLDWORKS.exe not found. Set solidworks.exePath in .vscode/settings.json or SOLIDWORKS_EXE env var."
+    Write-Error "SLDWORKS.exe not found. Set SOLIDWORKS_EXE, or install path like D:\Solidwork2023\SOLIDWORKS\SLDWORKS.exe."
     exit 1
 }
 

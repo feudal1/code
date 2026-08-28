@@ -4,6 +4,7 @@
 # core-only build (keeps hot reload working) and warn that loader/contracts
 # changes require closing AutoCAD and re-running this task.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'use-dotnet-sdk.ps1')
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $sln = Join-Path $repoRoot 'csharp_cad\cad.sln'

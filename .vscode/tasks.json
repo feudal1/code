@@ -13,6 +13,12 @@
                 "/property:GenerateFullPaths=true",
                 "/consoleloggerparameters:NoSummary;ForceNoAlign"
             ],
+            "options": {
+                "env": {
+                    "DOTNET_ROOT": "${env:USERPROFILE}\\.dotnet",
+                    "PATH": "${env:USERPROFILE}\\.dotnet;${env:PATH}"
+                }
+            },
             "group": {
                 "kind": "build",
                 "isDefault": true
@@ -204,6 +210,12 @@
                 "/property:GenerateFullPaths=true",
                 "/consoleloggerparameters:NoSummary;ForceNoAlign"
             ],
+            "options": {
+                "env": {
+                    "DOTNET_ROOT": "${env:USERPROFILE}\\.dotnet",
+                    "PATH": "${env:USERPROFILE}\\.dotnet;${env:PATH}"
+                }
+            },
             "group": "build",
             "problemMatcher": "$msCompile",
             "presentation": {

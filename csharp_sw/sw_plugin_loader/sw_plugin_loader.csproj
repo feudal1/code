@@ -2,7 +2,8 @@
 
   <PropertyGroup>
     <TargetFramework>net48</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- net48 默认 ImplicitUsings 含 System.Net.Http，未引用该程序集时 CS0234 -->
+    <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>annotations</Nullable>
     <EnableComHosting>true</EnableComHosting>
     <ComVisible>true</ComVisible>
@@ -45,7 +46,7 @@
     </None>
   </ItemGroup>
 
-  <Target Name="BuildCoreBeforeLoader" BeforeTargets="Build">
+  <Target Name="BuildCoreBeforeLoader" BeforeTargets="Build" Condition="'$(SkipBuildCoreBeforeLoader)' != 'true'">
     <MSBuild Projects="..\sw_plugin\sw_plugin.csproj" Properties="Configuration=$(Configuration)" Targets="Build" />
   </Target>
 

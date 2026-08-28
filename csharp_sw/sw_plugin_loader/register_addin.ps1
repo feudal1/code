@@ -80,6 +80,8 @@ try {
     # Rebuild before every registration so the registry always receives the
     # loader built from the current source.
     Write-Host '[INFO] Building sw_plugin_loader before registration...' -ForegroundColor Yellow
+    $useDotnetSdk = Join-Path $scriptDir '..\..\.vscode\scripts\use-dotnet-sdk.ps1'
+    if (Test-Path -LiteralPath $useDotnetSdk) { . $useDotnetSdk }
     dotnet build $loaderProj -c Debug 2>&1 | Out-Host
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[FAIL] sw_plugin_loader build failed (exit=$LASTEXITCODE). Close SolidWorks and retry." -ForegroundColor Red
