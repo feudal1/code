@@ -1838,7 +1838,7 @@ namespace tools
         }
 
         /// <summary>按特征名删除装配体中的配合（用于指定 mateNames 强制重建）。</summary>
-        private static bool TryDeleteMateFeatureByName(ModelDoc2 assemblyDoc, string mateName)
+        public static bool TryDeleteMateFeatureByName(ModelDoc2 assemblyDoc, string mateName)
         {
             if (assemblyDoc == null || string.IsNullOrWhiteSpace(mateName))
             {

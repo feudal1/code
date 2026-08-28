@@ -91,6 +91,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("summaryOnly")]
         public bool SummaryOnly { get; set; }
 
+        /// <summary><c>list_assembly_mates</c>：true 时 assemblyMateRows 只含最近插入顶层零件相关配合。</summary>
+        [JsonProperty("latestInserted")]
+        public bool LatestInserted { get; set; }
+
         /// <summary>配合模板显示名（新建/重命名）。</summary>
         [JsonProperty("templateName")]
         public string TemplateName { get; set; } = "";
@@ -530,6 +534,10 @@ namespace SolidWorksAddinStudy
         /// <summary><c>list_assembly_mates</c>：当前装配体特征树中的配合。</summary>
         [JsonProperty("assemblyMateRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeAssemblyMateRow>? AssemblyMateRows { get; set; }
+
+        /// <summary><c>list_assembly_mates</c>：按组件 ID 最近插入的顶层零件及其相关配合。</summary>
+        [JsonProperty("latestInsertedMateGroups", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeLatestInsertedMateGroupRow>? LatestInsertedMateGroups { get; set; }
 
         /// <summary><c>list_assembly_face_semantics</c>：返回的面总数。</summary>
         [JsonProperty("assemblyFaceCount", NullValueHandling = NullValueHandling.Ignore)]
@@ -1691,6 +1699,18 @@ namespace SolidWorksAddinStudy
         public List<BridgeRegisteredMateEntityRow> Entities { get; set; } = new List<BridgeRegisteredMateEntityRow>();
     }
 
+    internal sealed class BridgeMateEntityBriefRow
+    {
+        [JsonProperty("componentName")]
+        public string ComponentName { get; set; } = "";
+
+        [JsonProperty("componentPath")]
+        public string ComponentPath { get; set; } = "";
+
+        [JsonProperty("entityType")]
+        public string EntityType { get; set; } = "";
+    }
+
     internal sealed class BridgeAssemblyMateRow
     {
         [JsonProperty("mateName")]
@@ -1705,11 +1725,47 @@ namespace SolidWorksAddinStudy
         [JsonProperty("suppressed")]
         public bool Suppressed { get; set; }
 
+        [JsonProperty("flipped")]
+        public bool Flipped { get; set; }
+
         [JsonProperty("errorCode")]
         public int ErrorCode { get; set; }
 
         [JsonProperty("isError")]
         public bool IsError { get; set; }
+
+        [JsonProperty("mateValue", NullValueHandling = NullValueHandling.Ignore)]
+        public double? MateValue { get; set; }
+
+        [JsonProperty("mateValueUnit", NullValueHandling = NullValueHandling.Ignore)]
+        public string? MateValueUnit { get; set; }
+
+        [JsonProperty("componentNames")]
+        public List<string> ComponentNames { get; set; } = new List<string>();
+
+        [JsonProperty("entities")]
+        public List<BridgeMateEntityBriefRow> Entities { get; set; } = new List<BridgeMateEntityBriefRow>();
+    }
+
+    internal sealed class BridgeLatestInsertedMateGroupRow
+    {
+        [JsonProperty("componentName")]
+        public string ComponentName { get; set; } = "";
+
+        [JsonProperty("componentPath")]
+        public string ComponentPath { get; set; } = "";
+
+        [JsonProperty("documentType")]
+        public string DocumentType { get; set; } = "";
+
+        [JsonProperty("componentId")]
+        public int ComponentId { get; set; }
+
+        [JsonProperty("componentsInScope")]
+        public int ComponentsInScope { get; set; }
+
+        [JsonProperty("mates")]
+        public List<BridgeAssemblyMateRow> Mates { get; set; } = new List<BridgeAssemblyMateRow>();
     }
 
     /// <summary>与 MCP tools/list 类似的元数据（供 TS / AI 发现能力）。</summary>
@@ -1961,6 +2017,16 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "insert_assembly_component", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => InsertAssemblyComponentBridge(request));
+            }
+
+            if (string.Equals(rawAction, "copy_mated_component_adjacent", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => CopyMatedComponentAdjacentBridge(request));
+            }
+
+            if (string.Equals(rawAction, "stagger_chain_to_lower_sprocket", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => StaggerChainToLowerSprocketBridge(request));
             }
 
             if (string.Equals(rawAction, "pack_assembly", StringComparison.OrdinalIgnoreCase))
@@ -3306,22 +3372,64 @@ namespace SolidWorksAddinStudy
             }
 
             string asmPath = model.GetPathName()?.Trim() ?? string.Empty;
-            List<AssemblyMateListItem> mates = MateAnnotationRestorer.ListAssemblyMates(model);
-            var rows = mates.Select(m => new BridgeAssemblyMateRow
-            {
-                MateName = m.Name,
-                MateType = m.MateType,
-                Alignment = m.Alignment,
-                Suppressed = m.Suppressed,
-                ErrorCode = m.ErrorCode,
-                IsError = m.IsError
-            }).ToList();
+            List<AssemblyMateDetail> allDetails = GetSelectedAssemblyInfo.ListAllMateDetails(model);
+            var rows = allDetails.Select(ToBridgeAssemblyMateRow).ToList();
 
-            int parallelCount = rows.Count(r =>
+            int takeLatest = request?.Limit is int lim && lim > 0 ? Math.Min(lim, 20) : 3;
+            AssemblyMateRecord? latest = GetSelectedAssemblyInfo.CollectLatestInserted(
+                model,
+                takeLatest,
+                out string? latestErr);
+            var latestGroups = new List<BridgeLatestInsertedMateGroupRow>();
+            if (latest?.Selections != null)
+            {
+                foreach (SelectionMateGroup group in latest.Selections)
+                {
+                    latestGroups.Add(new BridgeLatestInsertedMateGroupRow
+                    {
+                        ComponentName = group.SelectionName ?? "",
+                        ComponentPath = group.SelectionPath ?? "",
+                        DocumentType = group.DocumentType ?? "",
+                        ComponentId = group.ComponentId,
+                        ComponentsInScope = group.ComponentsInScope,
+                        Mates = (group.Mates ?? new List<AssemblyMateDetail>())
+                            .Select(ToBridgeAssemblyMateRow)
+                            .ToList()
+                    });
+                }
+            }
+
+            bool latestOnly = request?.LatestInserted == true;
+            List<BridgeAssemblyMateRow> responseRows = rows;
+            if (latestOnly)
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                responseRows = new List<BridgeAssemblyMateRow>();
+                foreach (BridgeLatestInsertedMateGroupRow group in latestGroups)
+                {
+                    foreach (BridgeAssemblyMateRow mate in group.Mates)
+                    {
+                        if (seen.Add(mate.MateName))
+                        {
+                            responseRows.Add(mate);
+                        }
+                    }
+                }
+            }
+
+            int parallelCount = responseRows.Count(r =>
                 r.MateType.IndexOf("PARALLEL", StringComparison.OrdinalIgnoreCase) >= 0
                 || r.MateName.IndexOf("平行", StringComparison.OrdinalIgnoreCase) >= 0);
 
-            string message = $"装配体配合 {rows.Count} 个（其中平行相关 {parallelCount} 个）";
+            string latestSummary = latestGroups.Count == 0
+                ? (string.IsNullOrWhiteSpace(latestErr) ? "未识别最近插入零件" : latestErr)
+                : string.Join("；", latestGroups.Select(g =>
+                    $"{g.ComponentName}（ID {g.ComponentId}，配合 {g.Mates.Count} 个）"));
+
+            string message = latestOnly
+                ? $"最近插入 {latestGroups.Count} 个顶层件相关配合 {responseRows.Count} 个：{latestSummary}"
+                : $"装配体配合 {rows.Count} 个（其中平行相关 {parallelCount} 个）；最近插入：{latestSummary}";
+
             List<string> selectNames = ResolveMateNamesFromRequest(request);
             if (selectNames.Count > 0)
             {
@@ -3355,7 +3463,33 @@ namespace SolidWorksAddinStudy
                 Success = true,
                 Message = message,
                 AssemblyPath = asmPath,
-                AssemblyMateRows = rows
+                AssemblyMateRows = responseRows,
+                LatestInsertedMateGroups = latestGroups
+            };
+        }
+
+        private static BridgeAssemblyMateRow ToBridgeAssemblyMateRow(AssemblyMateDetail d)
+        {
+            return new BridgeAssemblyMateRow
+            {
+                MateName = d.Name ?? "",
+                MateType = d.MateType ?? "",
+                Alignment = d.Alignment ?? "",
+                Suppressed = d.Suppressed,
+                Flipped = d.Flipped,
+                ErrorCode = d.ErrorCode,
+                IsError = d.ErrorCode != 0,
+                MateValue = d.MateValue,
+                MateValueUnit = string.IsNullOrWhiteSpace(d.MateValueUnit) ? null : d.MateValueUnit,
+                ComponentNames = d.RelatedComponents ?? new List<string>(),
+                Entities = (d.Entities ?? new List<MateEntityInfo>())
+                    .Select(e => new BridgeMateEntityBriefRow
+                    {
+                        ComponentName = e.ComponentName ?? "",
+                        ComponentPath = e.ComponentPath ?? "",
+                        EntityType = e.EntityType ?? ""
+                    })
+                    .ToList()
             };
         }
 
@@ -7177,6 +7311,99 @@ namespace SolidWorksAddinStudy
             };
         }
 
+        private BridgeResponse CopyMatedComponentAdjacentBridge(BridgeRequest request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            if (assemblyModel == null)
+            {
+                return BridgeResponse.Fail(resolveErr);
+            }
+
+            string keyword = (
+                request?.Keyword
+                ?? request?.PartName
+                ?? request?.Search
+                ?? request?.Query
+                ?? string.Empty).Trim();
+            if (keyword.Length == 0)
+            {
+                keyword = "11齿26节";
+            }
+
+            CopyMatedComponentAdjacentService.Result copy =
+                CopyMatedComponentAdjacentService.TryCopy(app, assemblyModel, keyword);
+            if (!copy.Success)
+            {
+                return BridgeResponse.Fail(copy.Message);
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = copy.Message,
+                AssemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty,
+                InsertedComponentName = copy.InsertedComponentName,
+                InsertedComponentPath = copy.AdjacentComponentName
+            };
+        }
+
+        private BridgeResponse StaggerChainToLowerSprocketBridge(BridgeRequest request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            ModelDoc2? assemblyModel = PartDrawingAssemblySelection.TryResolveOpenAssembly(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            if (assemblyModel == null)
+            {
+                return BridgeResponse.Fail(resolveErr);
+            }
+
+            string keyword = (
+                request?.Keyword
+                ?? request?.PartName
+                ?? request?.Search
+                ?? request?.Query
+                ?? string.Empty).Trim();
+
+            StaggerChainToLowerSprocketService.Result stagger =
+                StaggerChainToLowerSprocketService.TryStagger(app, assemblyModel, keyword);
+            if (!stagger.Success)
+            {
+                return BridgeResponse.Fail(stagger.Message);
+            }
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = stagger.Message,
+                AssemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty,
+                InsertedComponentName = stagger.ComponentName
+            };
+        }
+
         private BridgeResponse PackAssemblyBridge(BridgeRequest? request)
         {
             string destinationPath = (
@@ -8556,6 +8783,10 @@ namespace SolidWorksAddinStudy
                     return RunOnMainThread(() => CreateEmptyAssemblyBridge(request));
                 case "insert_assembly_component":
                     return InsertAssemblyComponentBridge(request);
+                case "copy_mated_component_adjacent":
+                    return RunOnMainThread(() => CopyMatedComponentAdjacentBridge(request));
+                case "stagger_chain_to_lower_sprocket":
+                    return RunOnMainThread(() => StaggerChainToLowerSprocketBridge(request));
                 case "pack_assembly":
                     return RunOnMainThread(() => PackAssemblyBridge(request));
                 case "pack_model":
@@ -8736,6 +8967,11 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
             }
 
+            if (string.Equals(actionName, "list_assembly_mates", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => ListAssemblyMatesBridge(request));
+            }
+
             if (string.Equals(actionName, "sync_whole_machine_part_bom", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => SyncWholeMachinePartBomBridge(request));
@@ -8804,6 +9040,16 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "insert_assembly_component", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => InsertAssemblyComponentBridge(request));
+            }
+
+            if (string.Equals(actionName, "copy_mated_component_adjacent", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => CopyMatedComponentAdjacentBridge(request));
+            }
+
+            if (string.Equals(actionName, "stagger_chain_to_lower_sprocket", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => StaggerChainToLowerSprocketBridge(request));
             }
 
             if (string.Equals(actionName, "pack_assembly", StringComparison.OrdinalIgnoreCase))
@@ -9250,6 +9496,16 @@ namespace SolidWorksAddinStudy
                 },
                 new BridgeActionInfo
                 {
+                    Name = "copy_mated_component_adjacent",
+                    Description = "按当前视图向右，把已配合零件（如短链条）复制到相邻同型号零件并重建同样配合（参数: keyword 如 11齿26节）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "stagger_chain_to_lower_sprocket",
+                    Description = "把短链条从双塔上层链轮改到底层（替换重合顶点后重建配合；keyword 默认最近插入的 11齿26节）"
+                },
+                new BridgeActionInfo
+                {
                     Name = "pack_assembly",
                     Description = "Pack and Go 打包当前装配体（包括工程图、展平到最少文件夹；参数: destinationPath；可选 assemblyPath）"
                 },
@@ -9271,7 +9527,7 @@ namespace SolidWorksAddinStudy
                 new BridgeActionInfo
                 {
                     Name = "list_assembly_mates",
-                    Description = "列出当前装配体特征树中的配合（响应 assemblyMateRows：名称/类型/抑制/错误码）"
+                    Description = "列出当前装配体特征树配合（assemblyMateRows 含零件名/实体；latestInsertedMateGroups 为按组件 ID 最近插入的顶层件及其配合；latestInserted=true 只返回后者；可选 limit、mateNames 选中高亮）"
                 },
                 new BridgeActionInfo
                 {
@@ -9857,6 +10113,18 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "list_assembly_mates",
+                    Description = "列出装配体配合；含零件名。latestInsertedMateGroups 为最近插入顶层件及其配合",
+                    InputSchema = McpObjectSchema(
+                        "无参数列出全部；latestInserted 只返回最近插入相关；limit 控制最近件数",
+                        ("assemblyPath", "string", "已保存且已在 SW 中打开的装配体完整路径"),
+                        ("latestInserted", "boolean", "true 时 assemblyMateRows 只含最近插入顶层件相关配合"),
+                        ("limit", "integer", "最近插入顶层件数，默认 3"),
+                        ("mateNames", "array", "要在特征树中选中高亮的配合名"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "sync_whole_machine_part_bom",
                     Description = "从当前装配体收集已标注整机的零件 BOM 写入备料计算库（不导出 Excel）",
                     InputSchema = McpObjectSchema(
@@ -10073,6 +10341,26 @@ namespace SolidWorksAddinStudy
                         "arguments.componentPath 必填；assemblyPath 可选",
                         ("componentPath", "string", "待插入零件或子装配体完整路径"),
                         ("assemblyPath", "string", "目标装配体完整路径（缺省为当前活动装配体）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "copy_mated_component_adjacent",
+                    Description = "按当前视图向右，把已配合零件复制到相邻同型号零件并重建同样配合",
+                    InputSchema = McpObjectSchema(
+                        "arguments.keyword 如 11齿26节；缺省也按 11齿26节",
+                        ("keyword", "string", "源零件名关键字，如 11齿26节"),
+                        ("assemblyPath", "string", "目标装配体完整路径（缺省当前活动装配体）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "stagger_chain_to_lower_sprocket",
+                    Description = "把短链条从双塔上层链轮改到底层并重建配合",
+                    InputSchema = McpObjectSchema(
+                        "keyword 默认最近插入的 11齿26节",
+                        ("keyword", "string", "链条零件名关键字，如 11齿26节-22"),
+                        ("assemblyPath", "string", "目标装配体完整路径（缺省当前活动装配体）"))
                 });
             tools.Add(
                 new BridgeMcpToolInfo
@@ -10431,6 +10719,36 @@ namespace SolidWorksAddinStudy
                         Query = kw
                     };
                     return WithSwChatToolLog(name, ListAssemblyPartFilePathsBridge(sub));
+                }
+                case "list_assembly_mates":
+                {
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    bool latestInserted = request.LatestInserted;
+                    if (!latestInserted && args?["latestInserted"] != null
+                        && bool.TryParse(args["latestInserted"]!.ToString(), out bool parsedLatest))
+                    {
+                        latestInserted = parsedLatest;
+                    }
+
+                    int? limit = request.Limit;
+                    if (!limit.HasValue && args?["limit"] != null
+                        && int.TryParse(args["limit"]!.ToString(), out int parsedLimit))
+                    {
+                        limit = parsedLimit;
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        AssemblyPath = ap,
+                        LatestInserted = latestInserted,
+                        Limit = limit,
+                        MateNames = request.MateNames,
+                        Arguments = args
+                    };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => ListAssemblyMatesBridge(sub)));
                 }
                 case "sync_whole_machine_part_bom":
                 {
@@ -10839,6 +11157,38 @@ namespace SolidWorksAddinStudy
                         ?? string.Empty).Trim();
                     var sub = new BridgeRequest { ComponentPath = cp, AssemblyPath = ap };
                     return WithSwChatToolLog(name, InsertAssemblyComponentBridge(sub));
+                }
+                case "copy_mated_component_adjacent":
+                {
+                    string kw = CoalesceArg(
+                        request.Keyword,
+                        request.PartName,
+                        request.Search,
+                        request.Query,
+                        args?["keyword"]?.ToString(),
+                        args?["partName"]?.ToString());
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { Keyword = kw, AssemblyPath = ap };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => CopyMatedComponentAdjacentBridge(sub)));
+                }
+                case "stagger_chain_to_lower_sprocket":
+                {
+                    string kw = CoalesceArg(
+                        request.Keyword,
+                        request.PartName,
+                        request.Search,
+                        request.Query,
+                        args?["keyword"]?.ToString(),
+                        args?["partName"]?.ToString());
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest { Keyword = kw, AssemblyPath = ap };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => StaggerChainToLowerSprocketBridge(sub)));
                 }
                 case "pack_assembly":
                 {

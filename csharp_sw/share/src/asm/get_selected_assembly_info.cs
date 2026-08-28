@@ -34,6 +34,7 @@ namespace tools
         public string SelectionName { get; set; } = "";
         public string SelectionPath { get; set; } = "";
         public string DocumentType { get; set; } = "";
+        public int ComponentId { get; set; }
         public int ComponentsInScope { get; set; }
         public List<AssemblyMateDetail> Mates { get; set; } = new List<AssemblyMateDetail>();
     }
@@ -50,7 +51,7 @@ namespace tools
     internal sealed class MateDetailInternal
     {
         public AssemblyMateDetail Detail { get; set; } = new AssemblyMateDetail();
-        public HashSet<int> ComponentIds { get; set; } = new HashSet<int>();
+        public HashSet<string> ComponentIds { get; set; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -63,18 +64,116 @@ namespace tools
             out string? errorMessage)
         {
             errorMessage = null;
+            if (!TryEnsureAssemblyDoc(activeDoc, out errorMessage))
+            {
+                return null;
+            }
+
+            if (!TryCollectSelectedComponents(activeDoc, out List<Component2> selectedRoots, out errorMessage))
+            {
+                return null;
+            }
+
+            return CollectForRoots(activeDoc, selectedRoots, out errorMessage);
+        }
+
+        /// <summary>按顶层组件 GetID 最大者视为最近插入，收集其（含子件）相关配合。</summary>
+        public static AssemblyMateRecord? CollectLatestInserted(
+            ModelDoc2 activeDoc,
+            int takeCount,
+            out string? errorMessage)
+        {
+            errorMessage = null;
+            if (!TryEnsureAssemblyDoc(activeDoc, out errorMessage))
+            {
+                return null;
+            }
+
+            int take = takeCount < 1 ? 1 : takeCount;
+            List<Component2> roots = GetLatestInsertedTopLevelComponents(activeDoc, take);
+            if (roots.Count == 0)
+            {
+                errorMessage = "装配体没有顶层零件";
+                return null;
+            }
+
+            return CollectForRoots(activeDoc, roots, out errorMessage);
+        }
+
+        public static List<AssemblyMateDetail> ListAllMateDetails(ModelDoc2 assemblyDoc)
+        {
+            if (assemblyDoc == null || assemblyDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return new List<AssemblyMateDetail>();
+            }
+
+            return CollectAllAssemblyMates(assemblyDoc).Select(m => m.Detail).ToList();
+        }
+
+        public static List<Component2> GetLatestInsertedTopLevelComponents(ModelDoc2 assemblyDoc, int takeCount)
+        {
+            var result = new List<Component2>();
+            if (assemblyDoc == null || takeCount < 1)
+            {
+                return result;
+            }
+
+            if (assemblyDoc is not AssemblyDoc asm)
+            {
+                return result;
+            }
+
+            object[]? raw = null;
+            try { raw = asm.GetComponents(true) as object[]; }
+            catch { raw = null; }
+
+            if (raw == null || raw.Length == 0)
+            {
+                return result;
+            }
+
+            var ranked = new List<(Component2 Comp, int Id)>();
+            foreach (object obj in raw)
+            {
+                if (obj is not Component2 comp)
+                {
+                    continue;
+                }
+
+                ranked.Add((comp, SafeComponentKey(comp)));
+            }
+
+            return ranked
+                .OrderByDescending(x => x.Id)
+                .Take(takeCount)
+                .Select(x => x.Comp)
+                .ToList();
+        }
+
+        private static bool TryEnsureAssemblyDoc(ModelDoc2 activeDoc, out string? errorMessage)
+        {
+            errorMessage = null;
             if (activeDoc == null)
             {
                 errorMessage = "没有打开的活动文档";
-                return null;
+                return false;
             }
 
             if (activeDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
             {
-                errorMessage = "本命令仅在装配体窗口中可用，请打开装配体并选中零件或子装配体";
-                return null;
+                errorMessage = "本命令仅在装配体窗口中可用，请打开装配体";
+                return false;
             }
 
+            return true;
+        }
+
+        private static AssemblyMateRecord? CollectForRoots(
+            ModelDoc2 activeDoc,
+            IReadOnlyList<Component2> selectedRoots,
+            out string? errorMessage)
+        {
+            errorMessage = null;
             string asmPath = activeDoc.GetPathName()?.Trim() ?? string.Empty;
             var record = new AssemblyMateRecord
             {
@@ -84,11 +183,6 @@ namespace tools
                 AssemblyPath = asmPath,
                 CollectedAt = DateTime.UtcNow
             };
-
-            if (!TryCollectSelectedComponents(activeDoc, out List<Component2> selectedRoots, out errorMessage))
-            {
-                return null;
-            }
 
             List<MateDetailInternal> allMates = CollectAllAssemblyMates(activeDoc);
             var globalSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -100,7 +194,7 @@ namespace tools
                     continue;
                 }
 
-                var scopeIds = new HashSet<int>();
+                var scopeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var scopeComponents = new List<Component2>();
                 ExpandComponentScope(root, scopeIds, scopeComponents);
 
@@ -135,6 +229,7 @@ namespace tools
                     SelectionName = root.Name2?.Trim() ?? "",
                     SelectionPath = path,
                     DocumentType = ResolveDocumentType(root, model, path),
+                    ComponentId = SafeComponentKey(root),
                     ComponentsInScope = scopeComponents.Count,
                     Mates = groupMates
                 });
@@ -142,7 +237,7 @@ namespace tools
 
             if (record.Selections.Count == 0)
             {
-                errorMessage = "未能解析任何选中组件的配合信息";
+                errorMessage = "未能解析任何组件的配合信息";
                 return null;
             }
 
@@ -247,7 +342,7 @@ namespace tools
                 Alignment = alignment
             };
 
-            var componentIds = new HashSet<int>();
+            var componentIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             TryReadMateValue(mate, detail);
             ReadMateEntities(mate, detail, componentIds);
 
@@ -292,7 +387,7 @@ namespace tools
         private static void ReadMateEntities(
             Mate2 mate,
             AssemblyMateDetail detail,
-            HashSet<int> componentIds)
+            HashSet<string> componentIds)
         {
             int count;
             try
@@ -333,7 +428,7 @@ namespace tools
 
                 if (comp != null)
                 {
-                    componentIds.Add(SafeComponentKey(comp));
+                    componentIds.Add(SafeComponentInstanceKey(comp));
                 }
 
                 string entityType = "";
@@ -385,7 +480,7 @@ namespace tools
                 return false;
             }
 
-            var seen = new HashSet<int>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 1; i <= count; i++)
             {
                 Component2? comp = selMgr.GetSelectedObjectsComponent3(i, -1) as Component2;
@@ -400,7 +495,7 @@ namespace tools
                     continue;
                 }
 
-                int key = SafeComponentKey(comp);
+                string key = SafeComponentInstanceKey(comp);
                 if (seen.Add(key))
                 {
                     components.Add(comp);
@@ -418,10 +513,10 @@ namespace tools
 
         private static void ExpandComponentScope(
             Component2 root,
-            HashSet<int> scopeIds,
+            HashSet<string> scopeIds,
             List<Component2> scopeComponents)
         {
-            if (!scopeIds.Add(SafeComponentKey(root)))
+            if (!scopeIds.Add(SafeComponentInstanceKey(root)))
             {
                 return;
             }
@@ -531,6 +626,29 @@ namespace tools
             }
 
             return null;
+        }
+
+        private static string SafeComponentInstanceKey(Component2 comp)
+        {
+            if (comp == null)
+            {
+                return "";
+            }
+
+            try
+            {
+                string name = comp.Name2?.Trim() ?? "";
+                if (!string.IsNullOrEmpty(name))
+                {
+                    return name;
+                }
+            }
+            catch
+            {
+                // fall through
+            }
+
+            return "id:" + SafeComponentKey(comp).ToString();
         }
 
         private static int SafeComponentKey(Component2 comp)
