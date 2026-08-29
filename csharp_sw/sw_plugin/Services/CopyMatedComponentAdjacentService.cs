@@ -23,7 +23,7 @@ namespace SolidWorksAddinStudy.Services
             public List<string> MateResults { get; set; } = new List<string>();
         }
 
-        private sealed class SourceMate
+        internal sealed class SourceMate
         {
             public string Name { get; set; } = "";
             public int MateType { get; set; }
@@ -32,48 +32,91 @@ namespace SolidWorksAddinStudy.Services
             public List<(Component2 Comp, object Reference)> Entities { get; set; } = new();
         }
 
-        public static Result TryCopy(
+        /// <summary>
+        /// 预览解析出的装配计划：核对拟安装面后凭 planId 确认执行。
+        /// </summary>
+        internal sealed class CopyPlan
+        {
+            public string PlanId { get; } = Guid.NewGuid().ToString("N");
+            public DateTime CreatedUtc { get; } = DateTime.UtcNow;
+            public string Keyword { get; set; } = "";
+            public string SourceKey { get; set; } = "";
+            public string SourceComponentName { get; set; } = "";
+            public string AdjacentComponentName { get; set; } = "";
+            public string OldNearComponentName { get; set; } = "";
+            public Component2 Source { get; set; } = null!;
+            public double[] InsertXyzM { get; set; } = new double[3];
+            public List<SourceMate> Mates { get; } = new();
+            /// <summary>滚筒侧重映射（oldFar→oldNear、oldNear→adjacent），执行阶段原样使用。</summary>
+            public Dictionary<string, Component2> Remap { get; } = new(StringComparer.OrdinalIgnoreCase);
+        }
+
+        public sealed class PreviewResult
+        {
+            public bool Success { get; set; }
+            public string Message { get; set; } = "";
+            public string PlanId { get; set; } = "";
+            public string SourceComponentName { get; set; } = "";
+            public string AdjacentComponentName { get; set; } = "";
+            public string OldNearComponentName { get; set; } = "";
+            public double[] InsertXyzMm { get; set; } = Array.Empty<double>();
+            public List<string> PlanLines { get; set; } = new();
+            public VisualizeMateFacesService.Result? Visualize { get; set; }
+            public string ScreenshotDataUrl { get; set; } = "";
+        }
+
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CopyPlan> Plans =
+            new(StringComparer.Ordinal);
+        private static readonly TimeSpan PlanTtl = TimeSpan.FromMinutes(15);
+
+        /// <summary>
+        /// 解析装配计划（只读装配，不插入、不改配合）。
+        /// </summary>
+        private static bool TryResolvePlan(
             SldWorks swApp,
             ModelDoc2 assemblyModel,
-            string keyword)
+            string keyword,
+            out CopyPlan plan,
+            out string message)
         {
-            var result = new Result();
+            plan = new CopyPlan();
+            message = "";
             if (swApp == null)
             {
-                result.Message = "SolidWorks 未连接";
-                return result;
+                message = "SolidWorks 未连接";
+                return false;
             }
 
             if (assemblyModel == null || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
             {
-                result.Message = "请先打开装配体";
-                return result;
+                message = "请先打开装配体";
+                return false;
             }
 
             string kw = (keyword ?? "").Trim();
             if (kw.Length == 0)
             {
-                result.Message = "keyword 不能为空（如 11齿26节）";
-                return result;
+                kw = "11齿26节";
             }
 
+            plan.Keyword = kw;
             var asmDoc = (AssemblyDoc)assemblyModel;
             MathUtility? mathUtil = swApp.GetMathUtility() as MathUtility;
             List<Component2> all = CollectComponents(asmDoc);
             Component2? source = FindLatestMatchingComponent(all, kw);
             if (source == null)
             {
-                result.Message = $"未找到名称包含「{kw}」的组件";
-                return result;
+                message = $"未找到名称包含「{kw}」的组件";
+                return false;
             }
 
-            result.SourceComponentName = source.Name2?.Trim() ?? "";
+            string sourceComponentName = source.Name2?.Trim() ?? "";
             string sourceKey = InstanceKey(source);
             List<SourceMate> mates = CollectMatesForComponent(assemblyModel, sourceKey);
             if (mates.Count == 0)
             {
-                result.Message = $"「{result.SourceComponentName}」没有任何配合，无法复制";
-                return result;
+                message = $"「{sourceComponentName}」没有任何配合，无法复制";
+                return false;
             }
 
             var counterparts = new List<Component2>();
@@ -97,23 +140,23 @@ namespace SolidWorksAddinStudy.Services
 
             if (counterparts.Count < 2)
             {
-                result.Message =
-                    $"「{result.SourceComponentName}」只配合了 {counterparts.Count} 个其它零件，需要至少 2 个才能找相邻位置";
-                return result;
+                message =
+                    $"「{sourceComponentName}」只配合了 {counterparts.Count} 个其它零件，需要至少 2 个才能找相邻位置";
+                return false;
             }
 
             if (!TryGetOrigin(counterparts[0], out double[] p0)
                 || !TryGetOrigin(counterparts[1], out double[] p1))
             {
-                result.Message = "无法读取已配合滚筒的装配坐标";
-                return result;
+                message = "无法读取已配合滚筒的装配坐标";
+                return false;
             }
 
             double pitch = Dist(p0, p1);
             if (pitch < 1e-6)
             {
-                result.Message = "两个已配合零件位置重合，无法推算间距";
-                return result;
+                message = "两个已配合零件位置重合，无法推算间距";
+                return false;
             }
 
             string rollerPath = PathOf(counterparts[0]);
@@ -158,44 +201,178 @@ namespace SolidWorksAddinStudy.Services
 
             if (candidates.Count == 0)
             {
-                result.Message =
+                message =
                     $"未在间距 {pitch * 1000:0.#} mm 处找到与「{ShortName(counterparts[0])}」同型号的相邻零件";
-                return result;
+                return false;
             }
 
             (Component2 adjacent, bool nearFirst, _) = candidates
                 .OrderByDescending(c => c.ViewX)
                 .First();
-            result.AdjacentComponentName = adjacent.Name2?.Trim() ?? "";
+            plan.AdjacentComponentName = adjacent.Name2?.Trim() ?? "";
 
             Component2 oldNear = nearFirst ? counterparts[0] : counterparts[1];
             Component2 oldFar = nearFirst ? counterparts[1] : counterparts[0];
-            var remap = new Dictionary<string, Component2>(StringComparer.OrdinalIgnoreCase)
-            {
-                [InstanceKey(oldFar)] = oldNear,
-                [InstanceKey(oldNear)] = adjacent
-            };
+            plan.Remap[InstanceKey(oldFar)] = oldNear;
+            plan.Remap[InstanceKey(oldNear)] = adjacent;
 
             if (!TryGetOrigin(oldNear, out double[] oldNearOrigin)
                 || !TryGetOrigin(adjacent, out double[] adjacentOrigin)
                 || !TryGetOrigin(source, out double[] sourceOrigin))
             {
-                result.Message = "无法计算插入坐标";
-                return result;
+                message = "无法计算插入坐标";
+                return false;
             }
 
-            double x = sourceOrigin[0] + (adjacentOrigin[0] - oldNearOrigin[0]);
-            double y = sourceOrigin[1] + (adjacentOrigin[1] - oldNearOrigin[1]);
-            double z = sourceOrigin[2] + (adjacentOrigin[2] - oldNearOrigin[2]);
+            plan.InsertXyzM = new[]
+            {
+                sourceOrigin[0] + (adjacentOrigin[0] - oldNearOrigin[0]),
+                sourceOrigin[1] + (adjacentOrigin[1] - oldNearOrigin[1]),
+                sourceOrigin[2] + (adjacentOrigin[2] - oldNearOrigin[2]),
+            };
 
             string partPath = PathOf(source);
+            if (string.IsNullOrWhiteSpace(partPath) || !File.Exists(partPath))
+            {
+                message = $"源零件文件不存在: {partPath}";
+                return false;
+            }
+
+            plan.Source = source;
+            plan.SourceKey = sourceKey;
+            plan.SourceComponentName = sourceComponentName;
+            plan.OldNearComponentName = oldNear.Name2?.Trim() ?? "";
+            plan.Mates.AddRange(mates);
+            return true;
+        }
+
+        /// <summary>
+        /// 预览装配计划：高亮并采样「拟安装面」（重建配合时 GetCorresponding 将选中的
+        /// 滚筒侧目标实体），缓存计划等待人工确认。不插入零件、不改任何配合。
+        /// </summary>
+        public static PreviewResult Preview(SldWorks swApp, ModelDoc2 assemblyModel, string keyword)
+        {
+            var preview = new PreviewResult();
+            if (!TryResolvePlan(swApp, assemblyModel, keyword, out CopyPlan? plan, out string message))
+            {
+                preview.Message = message;
+                return preview;
+            }
+
+            var ents = new List<(string MateName, int MateType, Component2 Comp, object Reference, int RefType)>();
+            preview.PlanLines.Add($"插入「{plan.SourceComponentName}」副本到「{plan.AdjacentComponentName}」");
+            foreach (SourceMate mate in plan.Mates)
+            {
+                foreach ((Component2 comp, object reference) in mate.Entities)
+                {
+                    string key = InstanceKey(comp);
+                    if (string.Equals(key, plan.SourceKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (!plan.Remap.TryGetValue(key, out Component2? dst) || dst == null)
+                    {
+                        continue;
+                    }
+
+                    object? mapped = null;
+                    try { mapped = dst.GetCorresponding(reference); } catch { mapped = null; }
+                    if (mapped == null)
+                    {
+                        continue;
+                    }
+
+                    ents.Add((mate.Name, mate.MateType, dst, mapped, RefTypeOf(reference)));
+                    preview.PlanLines.Add($"{MateTypeName(mate.MateType)} {mate.Name} → {ShortName(dst)}");
+                }
+            }
+
+            preview.PlanId = plan.PlanId;
+            preview.SourceComponentName = plan.SourceComponentName;
+            preview.AdjacentComponentName = plan.AdjacentComponentName;
+            preview.OldNearComponentName = plan.OldNearComponentName;
+            preview.InsertXyzMm = plan.InsertXyzM.Select(v => v * 1000d).ToArray();
+            Plans[plan.PlanId] = plan;
+            foreach (KeyValuePair<string, CopyPlan> stale in Plans)
+            {
+                if (DateTime.UtcNow - stale.Value.CreatedUtc > PlanTtl)
+                {
+                    Plans.TryRemove(stale.Key, out _);
+                }
+            }
+
+            try
+            {
+                preview.Visualize = VisualizeMateFacesService.TryVisualizeEntities(
+                    swApp,
+                    assemblyModel,
+                    plan.AdjacentComponentName,
+                    "copy_target",
+                    ents);
+            }
+            catch
+            {
+                preview.Visualize = null;
+            }
+
+            try
+            {
+                CaptureActiveViewService.Result cap = CaptureActiveViewService.TryCapture(
+                    swApp, CaptureActiveViewService.DefaultScreenshotPath());
+                if (cap.Success && File.Exists(cap.ScreenshotPath)
+                    && new FileInfo(cap.ScreenshotPath).Length <= 4 * 1024 * 1024)
+                {
+                    preview.ScreenshotDataUrl = "data:image/png;base64,"
+                        + Convert.ToBase64String(File.ReadAllBytes(cap.ScreenshotPath));
+                }
+            }
+            catch
+            {
+                // 截图失败不阻断确认流程
+            }
+
+            preview.Success = true;
+            preview.Message = $"已解析装配计划：插入到「{plan.AdjacentComponentName}」，"
+                + $"拟用面 {ents.Count} 个。请核对后确认执行。";
+            return preview;
+        }
+
+        /// <summary>
+        /// 按预览缓存的计划执行装配；planId 一次性消费，防止重复插入。
+        /// </summary>
+        public static Result ExecuteFromPlan(SldWorks swApp, ModelDoc2 assemblyModel, string planId)
+        {
+            if (string.IsNullOrWhiteSpace(planId) || !Plans.TryRemove(planId.Trim(), out CopyPlan? plan))
+            {
+                return new Result { Message = "没有待确认的装配计划，请先调用预览接口核对拟安装面" };
+            }
+
+            if (DateTime.UtcNow - plan.CreatedUtc > PlanTtl)
+            {
+                return new Result { Message = "装配计划已过期（超过 15 分钟），请重新预览确认" };
+            }
+
+            return ExecutePlan(assemblyModel, plan);
+        }
+
+        private static Result ExecutePlan(ModelDoc2 assemblyModel, CopyPlan plan)
+        {
+            var result = new Result
+            {
+                SourceComponentName = plan.SourceComponentName,
+                AdjacentComponentName = plan.AdjacentComponentName,
+            };
+            var asmDoc = (AssemblyDoc)assemblyModel;
+
+            string partPath = PathOf(plan.Source);
             if (string.IsNullOrWhiteSpace(partPath) || !File.Exists(partPath))
             {
                 result.Message = $"源零件文件不存在: {partPath}";
                 return result;
             }
 
-            Component2? inserted = InsertCopy(asmDoc, partPath, x, y, z);
+            Component2? inserted = InsertCopy(asmDoc, partPath, plan.InsertXyzM[0], plan.InsertXyzM[1], plan.InsertXyzM[2]);
             if (inserted == null)
             {
                 result.Message = "AddComponent5 插入链条失败";
@@ -203,10 +380,13 @@ namespace SolidWorksAddinStudy.Services
             }
 
             result.InsertedComponentName = inserted.Name2?.Trim() ?? "";
-            remap[sourceKey] = inserted;
+            var remap = new Dictionary<string, Component2>(plan.Remap, StringComparer.OrdinalIgnoreCase)
+            {
+                [plan.SourceKey] = inserted,
+            };
 
             int ok = 0;
-            foreach (SourceMate mate in mates)
+            foreach (SourceMate mate in plan.Mates)
             {
                 if (TryRecreateMate(assemblyModel, asmDoc, mate, remap, out string mateMsg))
                 {
@@ -251,10 +431,39 @@ namespace SolidWorksAddinStudy.Services
 
             result.Success = ok > 0;
             result.Message =
-                $"已插入 {result.InsertedComponentName}，相邻零件 {result.AdjacentComponentName}；配合成功 {ok}/{mates.Count}。"
+                $"已插入 {result.InsertedComponentName}，相邻零件 {result.AdjacentComponentName}；配合成功 {ok}/{plan.Mates.Count}。"
                 + string.Join("；", result.MateResults);
             return result;
         }
+
+        /// <summary>旧行为（解析后立即装配）。桥接已改为预览→确认两步，仅保留兼容。</summary>
+        public static Result TryCopy(SldWorks swApp, ModelDoc2 assemblyModel, string keyword)
+        {
+            if (!TryResolvePlan(swApp, assemblyModel, keyword, out CopyPlan? plan, out string message))
+            {
+                return new Result { Success = false, Message = message };
+            }
+
+            return ExecutePlan(assemblyModel, plan);
+        }
+
+        private static int RefTypeOf(object reference) => reference switch
+        {
+            Face2 => (int)swSelectType_e.swSelFACES,
+            Vertex => (int)swSelectType_e.swSelVERTICES,
+            Edge => (int)swSelectType_e.swSelEDGES,
+            _ => (int)swSelectType_e.swSelFACES,
+        };
+
+        private static string MateTypeName(int type) => type switch
+        {
+            (int)swMateType_e.swMateCOINCIDENT => "重合",
+            (int)swMateType_e.swMateCONCENTRIC => "同心",
+            (int)swMateType_e.swMateTANGENT => "相切",
+            (int)swMateType_e.swMateDISTANCE => "距离",
+            (int)swMateType_e.swMatePARALLEL => "平行",
+            _ => $"类型{type}",
+        };
 
         private static Component2? InsertCopy(AssemblyDoc asmDoc, string path, double x, double y, double z)
         {

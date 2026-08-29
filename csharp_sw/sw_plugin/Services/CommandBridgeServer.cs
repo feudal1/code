@@ -39,6 +39,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("keyword")]
         public string Keyword { get; set; } = "";
 
+        /// <summary><c>copy_mated_component_adjacent</c>：携带预览返回的装配计划 ID 表示确认执行。</summary>
+        [JsonProperty("copyPlanId", NullValueHandling = NullValueHandling.Ignore)]
+        public string? CopyPlanId { get; set; }
+
         [JsonProperty("equationVariable")]
         public string EquationVariable { get; set; } = "";
 
@@ -82,6 +86,10 @@ namespace SolidWorksAddinStudy
         /// <summary>删除配合标注（<c>delete_mate_annotations</c>）时要移除的配合名列表。</summary>
         [JsonProperty("mateNames")]
         public List<string> MateNames { get; set; } = new List<string>();
+
+        /// <summary><c>visualize_planned_mate_faces</c>：源组件短名 → 目标组件短名，把配合引用实体映射到目标实例（配合前拟用面预览）。</summary>
+        [JsonProperty("replacements", NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<string, string>? Replacements { get; set; }
 
         /// <summary>配合模板 id（选择/读取/标注/重建/删除）。</summary>
         [JsonProperty("templateId")]
@@ -448,6 +456,20 @@ namespace SolidWorksAddinStudy
         [JsonProperty("insertedComponentPath", NullValueHandling = NullValueHandling.Ignore)]
         public string? InsertedComponentPath { get; set; }
 
+        /// <summary><c>copy_mated_component_adjacent</c>：预览返回的装配计划 ID；
+        /// 携带本字段表示人工确认，按缓存计划执行装配（一次性）。</summary>
+        [JsonProperty("copyPlanId", NullValueHandling = NullValueHandling.Ignore)]
+        public string? CopyPlanId { get; set; }
+
+        /// <summary><c>copy_mated_component_adjacent</c>：预览阶段为 true，
+        /// 调用方必须核对拟安装面后携带 copyPlanId 再调一次。</summary>
+        [JsonProperty("needsConfirmation", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? NeedsConfirmation { get; set; }
+
+        /// <summary><c>copy_mated_component_adjacent</c>：装配计划逐行说明（插入位置、每个配合的拟用面）。</summary>
+        [JsonProperty("assemblyPlanLines", NullValueHandling = NullValueHandling.Ignore)]
+        public List<string>? AssemblyPlanLines { get; set; }
+
         /// <summary><c>pack_assembly</c>：实际写入的 Pack and Go 目标文件夹。</summary>
         [JsonProperty("packAndGoDestinationPath", NullValueHandling = NullValueHandling.Ignore)]
         public string? PackAndGoDestinationPath { get; set; }
@@ -472,13 +494,24 @@ namespace SolidWorksAddinStudy
         [JsonProperty("screenshotPath", NullValueHandling = NullValueHandling.Ignore)]
         public string? ScreenshotPath { get; set; }
 
+        /// <summary>小型原生预览图的 data URL，供 http 页面显示本地 SW 截图。</summary>
+        [JsonProperty("screenshotDataUrl", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ScreenshotDataUrl { get; set; }
+
         /// <summary><c>visualize_mate_faces</c>：配合实体点云 + 着色信息。</summary>
         [JsonProperty("mateFaceVisualRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeMateFaceVisualRow>? MateFaceVisualRows { get; set; }
 
+        [JsonProperty("mateFaceVisualPreviews", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeMateFacePreviewRow>? MateFaceVisualPreviews { get; set; }
+
         /// <summary>本次写入的配合面历史 id（<c>E:\my_data\mate_face_visuals</c>）。</summary>
         [JsonProperty("mateFaceVisualHistoryId", NullValueHandling = NullValueHandling.Ignore)]
         public string? MateFaceVisualHistoryId { get; set; }
+
+        /// <summary>按零件各一张预览 PNG（配合面核对按零件查看）。</summary>
+        [JsonProperty("mateFaceVisualPartPngs", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeMateFaceVisualPartPngRow>? MateFaceVisualPartPngs { get; set; }
 
         /// <summary><c>list_mate_face_visuals</c>：配合面核对历史摘要（不含点云）。</summary>
         [JsonProperty("mateFaceVisualHistoryRows", NullValueHandling = NullValueHandling.Ignore)]
@@ -1107,8 +1140,14 @@ namespace SolidWorksAddinStudy
         [JsonProperty("componentPath")]
         public string ComponentPath { get; set; } = "";
 
+        [JsonProperty("glbPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? GlbPath { get; set; }
+
         [JsonProperty("points")]
         public List<double[]> Points { get; set; } = new List<double[]>();
+
+        [JsonProperty("bodyPointGroups", NullValueHandling = NullValueHandling.Ignore)]
+        public List<List<double[]>>? BodyPointGroups { get; set; }
 
         [JsonProperty("pointCount")]
         public int PointCount { get; set; }
@@ -1133,6 +1172,12 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("assemblyBBoxMax", NullValueHandling = NullValueHandling.Ignore)]
         public List<double>? AssemblyBBoxMax { get; set; }
+
+        [JsonProperty("meshVertices", NullValueHandling = NullValueHandling.Ignore)]
+        public List<double[]>? MeshVertices { get; set; }
+
+        [JsonProperty("meshIndices", NullValueHandling = NullValueHandling.Ignore)]
+        public List<int>? MeshIndices { get; set; }
     }
 
     internal sealed class BridgePartFaceCloudRow
@@ -1755,6 +1800,33 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("points")]
         public List<double[]> Points { get; set; } = new List<double[]>();
+
+        [JsonProperty("meshVertices", NullValueHandling = NullValueHandling.Ignore)]
+        public List<double[]> MeshVertices { get; set; } = new List<double[]>();
+
+        [JsonProperty("meshIndices", NullValueHandling = NullValueHandling.Ignore)]
+        public List<int> MeshIndices { get; set; } = new List<int>();
+
+        [JsonProperty("loops", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeMateFaceLoopRow> Loops { get; set; } = new List<BridgeMateFaceLoopRow>();
+    }
+
+    internal sealed class BridgeMateFacePreviewRow
+    {
+        [JsonProperty("mateName")] public string MateName { get; set; } = "";
+        [JsonProperty("mateType")] public string MateType { get; set; } = "";
+        [JsonProperty("componentNames")] public List<string> ComponentNames { get; set; } = new List<string>();
+        [JsonProperty("highlightedComponent")] public string HighlightedComponent { get; set; } = "";
+        [JsonProperty("screenshotDataUrl")] public string ScreenshotDataUrl { get; set; } = "";
+    }
+
+    internal sealed class BridgeMateFaceLoopRow
+    {
+        [JsonProperty("isOuter")]
+        public bool IsOuter { get; set; } = true;
+
+        [JsonProperty("points")]
+        public List<double[]> Points { get; set; } = new List<double[]>();
     }
 
     internal sealed class BridgeMateFaceVisualHistoryRow
@@ -1782,6 +1854,21 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("summary")]
         public string Summary { get; set; } = "";
+
+        [JsonProperty("partPngs")]
+        public List<BridgeMateFaceVisualPartPngRow> PartPngs { get; set; } = new List<BridgeMateFaceVisualPartPngRow>();
+    }
+
+    internal sealed class BridgeMateFaceVisualPartPngRow
+    {
+        [JsonProperty("componentName")]
+        public string ComponentName { get; set; } = "";
+
+        [JsonProperty("previewPng")]
+        public string PreviewPng { get; set; } = "";
+
+        [JsonProperty("faceCount")]
+        public int FaceCount { get; set; }
     }
 
     internal sealed class BridgeAssemblyMateRow
@@ -2111,6 +2198,27 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "visualize_mate_faces", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => VisualizeMateFacesBridge(request));
+            }
+
+            if (string.Equals(rawAction, "visualize_planned_mate_faces", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => VisualizePlannedMateFacesBridge(request));
+            }
+
+            if (string.Equals(rawAction, "add_planned_mate", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => AddPlannedMateBridge(request));
+            }
+
+            if (string.Equals(rawAction, "delete_mate", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rawAction, "delete_mates", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => DeleteMateBridge(request));
+            }
+
+            if (string.Equals(rawAction, "capture_mate_face_views", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => CaptureMateFaceViewsBridge(request));
             }
 
             if (string.Equals(rawAction, "list_mate_face_visuals", StringComparison.OrdinalIgnoreCase))
@@ -7443,22 +7551,54 @@ namespace SolidWorksAddinStudy
                 keyword = "11齿26节";
             }
 
-            CopyMatedComponentAdjacentService.Result copy =
-                CopyMatedComponentAdjacentService.TryCopy(app, assemblyModel, keyword);
-            if (!copy.Success)
+            // 阶段二：携带 planId = 人工已核对拟安装面，按缓存计划一次性执行。
+            string? planId = request?.CopyPlanId?.Trim();
+            if (!string.IsNullOrEmpty(planId))
             {
-                return BridgeResponse.Fail(copy.Message);
+                CopyMatedComponentAdjacentService.Result copy =
+                    CopyMatedComponentAdjacentService.ExecuteFromPlan(app, assemblyModel, planId);
+                if (!copy.Success)
+                {
+                    return BridgeResponse.Fail(copy.Message);
+                }
+
+                var done = new BridgeResponse
+                {
+                    Success = true,
+                    Message = copy.Message,
+                    AssemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty,
+                    InsertedComponentName = copy.InsertedComponentName,
+                    InsertedComponentPath = copy.AdjacentComponentName
+                };
+                AttachMateFaceVisual(done, app, assemblyModel, copy.InsertedComponentName, "copy_mated");
+                return done;
+            }
+
+            // 阶段一：只解析并预览「拟安装面」，绝不插入/改配合；
+            // 调用方核对后携带 copyPlanId 重新调用本接口才真正装配。
+            CopyMatedComponentAdjacentService.PreviewResult preview =
+                CopyMatedComponentAdjacentService.Preview(app, assemblyModel, keyword);
+            if (!preview.Success)
+            {
+                return BridgeResponse.Fail(preview.Message);
             }
 
             var resp = new BridgeResponse
             {
                 Success = true,
-                Message = copy.Message,
+                Message = preview.Message,
                 AssemblyPath = assemblyModel.GetPathName()?.Trim() ?? string.Empty,
-                InsertedComponentName = copy.InsertedComponentName,
-                InsertedComponentPath = copy.AdjacentComponentName
+                CopyPlanId = preview.PlanId,
+                NeedsConfirmation = true,
+                AssemblyPlanLines = preview.PlanLines,
+                ScreenshotDataUrl = string.IsNullOrWhiteSpace(preview.ScreenshotDataUrl)
+                    ? null
+                    : preview.ScreenshotDataUrl
             };
-            AttachMateFaceVisual(resp, app, assemblyModel, copy.InsertedComponentName, "copy_mated");
+            if (preview.Visualize != null && preview.Visualize.Success)
+            {
+                FillMateFaceVisual(resp, preview.Visualize);
+            }
             return resp;
         }
 
@@ -7573,6 +7713,221 @@ namespace SolidWorksAddinStudy
             return resp;
         }
 
+        private static List<string> ResolvePlannedMateNames(BridgeRequest? request)
+        {
+            return ResolveMateNamesFromRequest(request);
+        }
+
+        private static Dictionary<string, string> ParsePlannedMateReplacements(BridgeRequest? request)
+        {
+            var replacements = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, string> kv in request?.Replacements
+                ?? Enumerable.Empty<KeyValuePair<string, string>>())
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                {
+                    replacements[kv.Key.Trim()] = kv.Value.Trim();
+                }
+            }
+            if (replacements.Count == 0 && request?.Arguments?["replacements"] is JObject obj)
+            {
+                foreach (KeyValuePair<string, JToken?> kv in obj)
+                {
+                    string? value = kv.Value?.ToString();
+                    if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(value))
+                    {
+                        replacements[kv.Key.Trim()] = value.Trim();
+                    }
+                }
+            }
+            return replacements;
+        }
+
+        private BridgeResponse VisualizePlannedMateFacesBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            if (app.ActiveDoc is not ModelDoc2 model
+                || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("请先打开装配体");
+            }
+
+            List<string> mateNames = ResolvePlannedMateNames(request);
+            var replacements = ParsePlannedMateReplacements(request);
+            if (mateNames.Count == 0)
+            {
+                return BridgeResponse.Fail("mateNames 不能为空：请指定要预览的配合名，如 重合158");
+            }
+            if (replacements.Count == 0)
+            {
+                return BridgeResponse.Fail("replacements 不能为空：请给源组件短名→目标组件短名映射，如 {\"11齿26节-21\":\"11齿26节-22\"}");
+            }
+
+            string keyword = (
+                request?.Keyword
+                ?? request?.PartName
+                ?? request?.Search
+                ?? request?.Query
+                ?? string.Empty).Trim();
+
+            VisualizeMateFacesService.PlannedMateVisualResult planned =
+                VisualizeMateFacesService.TryVisualizePlannedMates(app, model, mateNames, replacements, keyword);
+            if (!planned.Success || planned.Visual == null)
+            {
+                return BridgeResponse.Fail(planned.Message);
+            }
+
+            var resp = new BridgeResponse
+            {
+                Success = true,
+                Message = planned.Message,
+                AssemblyPath = planned.Visual.DocumentPath,
+                AssemblyPlanLines = planned.PlanLines
+            };
+            FillMateFaceVisual(resp, planned.Visual);
+            return resp;
+        }
+
+        private BridgeResponse AddPlannedMateBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            if (app.ActiveDoc is not ModelDoc2 model
+                || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("请先打开装配体");
+            }
+
+            List<string> mateNames = ResolvePlannedMateNames(request);
+            var replacements = ParsePlannedMateReplacements(request);
+            if (mateNames.Count == 0)
+            {
+                return BridgeResponse.Fail("mateNames 不能为空：请指定源配合名，如 重合158");
+            }
+            if (replacements.Count == 0)
+            {
+                return BridgeResponse.Fail("replacements 不能为空：请给源组件短名→目标组件短名映射，如 {\"11齿26节-21\":\"11齿26节-22\",\"滚筒08A-1-双塔-17\":\"滚筒08A-1-双塔-16@同向\"}");
+            }
+
+            AddPlannedMateService.Result added =
+                AddPlannedMateService.Add(app, model, mateNames, replacements);
+            if (!added.Success)
+            {
+                return BridgeResponse.Fail(added.Message);
+            }
+
+            var resp = new BridgeResponse
+            {
+                Success = true,
+                Message = added.Message,
+                AssemblyPath = model.GetPathName()?.Trim() ?? string.Empty,
+                AssemblyPlanLines = added.MateResults
+            };
+
+            string keyword = (
+                request?.Keyword
+                ?? request?.PartName
+                ?? request?.Search
+                ?? request?.Query
+                ?? string.Empty).Trim();
+            if (keyword.Length > 0)
+            {
+                // 与 copy_mated / stagger 一致：成功后自动采样一条配合面历史（source=add_planned_mate）。
+                AttachMateFaceVisual(resp, app, model, keyword, "add_planned_mate");
+            }
+            return resp;
+        }
+
+        private BridgeResponse DeleteMateBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            if (app.ActiveDoc is not ModelDoc2 model
+                || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("请先打开装配体");
+            }
+
+            List<string> mateNames = ResolveMateNamesFromRequest(request);
+            if (mateNames.Count == 0)
+            {
+                return BridgeResponse.Fail("mateNames 不能为空：请指定要删除的配合名，如 重合159");
+            }
+
+            var results = new List<string>();
+            int deleted = 0;
+            foreach (string name in mateNames)
+            {
+                bool ok = false;
+                try { ok = MateAnnotationRestorer.TryDeleteMateFeatureByName(model, name); }
+                catch { ok = false; }
+                results.Add(ok ? $"OK 已删除 {name}" : $"删除失败/未找到 {name}");
+                if (ok) deleted++;
+            }
+
+            if (deleted > 0)
+            {
+                try { model.EditRebuild3(); } catch { }
+                try
+                {
+                    int errors = 0;
+                    int warnings = 0;
+                    model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+                }
+                catch { }
+            }
+
+            return new BridgeResponse
+            {
+                Success = deleted > 0,
+                Message = $"已删除 {deleted}/{mateNames.Count} 条配合：{string.Join("；", results)}",
+                AssemblyPath = model.GetPathName()?.Trim() ?? string.Empty,
+                AssemblyPlanLines = results
+            };
+        }
+
+        private BridgeResponse CaptureMateFaceViewsBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null) return BridgeResponse.Fail("SolidWorks 未连接");
+            if (app.ActiveDoc is not ModelDoc2 model || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                return BridgeResponse.Fail("请先打开装配体");
+            string keyword = (request?.Keyword ?? request?.PartName ?? request?.Search ?? request?.Query ?? "").Trim();
+            VisualizeMateFacesService.Result views = VisualizeMateFacesService.CaptureMateViews(app, model, keyword);
+            if (!views.Success) return BridgeResponse.Fail(views.Message);
+            var response = new BridgeResponse { Success = true, Message = views.Message, AssemblyPath = views.DocumentPath };
+            FillMateFaceVisual(response, views);
+            return response;
+        }
+
+        private BridgeResponse ProbeMateMeshExportBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null) return BridgeResponse.Fail("SolidWorks 未连接");
+            if (app.ActiveDoc is not ModelDoc2 model || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                return BridgeResponse.Fail("请先打开装配体");
+            string keyword = (request?.Keyword ?? request?.PartName ?? request?.Search ?? request?.Query ?? "").Trim();
+            string message = VisualizeMateFacesService.ProbeFullComponentStl(app, model, keyword);
+            bool failed = message.IndexOf("失败", StringComparison.OrdinalIgnoreCase) >= 0
+                || message.IndexOf("异常", StringComparison.OrdinalIgnoreCase) >= 0;
+            return failed
+                ? BridgeResponse.Fail(message)
+                : new BridgeResponse { Success = true, Message = message, AssemblyPath = model.GetPathName() ?? "" };
+        }
+
         private static void FillMateFaceVisual(BridgeResponse resp, VisualizeMateFacesService.Result vis)
         {
             if (resp == null || vis == null || !vis.Success)
@@ -7583,11 +7938,29 @@ namespace SolidWorksAddinStudy
             if (!string.IsNullOrWhiteSpace(vis.PreviewPng))
             {
                 resp.ScreenshotPath = vis.PreviewPng;
+                try
+                {
+                    if (File.Exists(vis.PreviewPng) && new FileInfo(vis.PreviewPng).Length <= 4 * 1024 * 1024)
+                    {
+                        resp.ScreenshotDataUrl = "data:image/png;base64," + Convert.ToBase64String(File.ReadAllBytes(vis.PreviewPng));
+                    }
+                }
+                catch { /* 截图路径仍可供桌面端读取 */ }
             }
 
             if (!string.IsNullOrWhiteSpace(vis.HistoryId))
             {
                 resp.MateFaceVisualHistoryId = vis.HistoryId;
+            }
+
+            if (vis.PartPngs != null && vis.PartPngs.Count > 0)
+            {
+                resp.MateFaceVisualPartPngs = vis.PartPngs.Select(p => new BridgeMateFaceVisualPartPngRow
+                {
+                    ComponentName = p.ComponentName,
+                    PreviewPng = p.PreviewPng,
+                    FaceCount = p.FaceCount
+                }).ToList();
             }
 
             resp.MateFaceVisualRows = vis.Rows.Select(r => new BridgeMateFaceVisualRow
@@ -7600,16 +7973,52 @@ namespace SolidWorksAddinStudy
                 ColorHex = r.ColorHex,
                 Colored = false,
                 PointCount = r.PointCount,
-                Points = r.Points ?? new List<double[]>()
+                Points = r.Points ?? new List<double[]>(),
+                MeshVertices = r.MeshVertices ?? new List<double[]>(),
+                MeshIndices = r.MeshIndices ?? new List<int>(),
+                Loops = (r.Loops ?? new List<VisualizeMateFacesService.LoopRow>())
+                    .Select(l => new BridgeMateFaceLoopRow
+                    {
+                        IsOuter = l.IsOuter,
+                        Points = l.Points ?? new List<double[]>()
+                    }).ToList()
             }).ToList();
+            resp.MateFaceVisualPreviews = (vis.MatePreviews ?? new List<VisualizeMateFacesService.MatePreview>())
+                .Select(p => new BridgeMateFacePreviewRow
+                {
+                    MateName = p.MateName,
+                    MateType = p.MateType,
+                    ComponentNames = p.ComponentNames ?? new List<string>(),
+                    HighlightedComponent = p.HighlightedComponent,
+                    ScreenshotDataUrl = TryReadPngDataUrl(p.ScreenshotPath)
+                })
+                .Where(p => !string.IsNullOrEmpty(p.ScreenshotDataUrl))
+                .ToList();
             resp.AssemblyComponentPointClouds = vis.BackgroundClouds.Select(c => new BridgeAssemblyComponentPointCloudRow
             {
                 ComponentName = c.ComponentName,
                 ComponentPath = c.ComponentPath,
+                GlbPath = string.IsNullOrWhiteSpace(c.GlbPath) ? null : c.GlbPath,
                 Points = c.Points ?? new List<double[]>(),
+                BodyPointGroups = c.BodyPointGroups != null && c.BodyPointGroups.Count > 0
+                    ? c.BodyPointGroups
+                    : null,
                 PointCount = c.Points?.Count ?? 0,
-                IsAnnotated = false
+                IsAnnotated = false,
+                MeshVertices = c.MeshVertices != null && c.MeshVertices.Count > 0 ? c.MeshVertices : null,
+                MeshIndices = c.MeshIndices != null && c.MeshIndices.Count >= 3 ? c.MeshIndices : null
             }).ToList();
+        }
+
+        private static string TryReadPngDataUrl(string path)
+        {
+            try
+            {
+                return File.Exists(path) && new FileInfo(path).Length <= 4 * 1024 * 1024
+                    ? "data:image/png;base64," + Convert.ToBase64String(File.ReadAllBytes(path))
+                    : "";
+            }
+            catch { return ""; }
         }
 
         private static void AttachMateFaceVisual(
@@ -7664,7 +8073,14 @@ namespace SolidWorksAddinStudy
                     AssemblyPath = r.AssemblyPath,
                     PreviewPng = r.PreviewPng,
                     EntityCount = r.EntityCount,
-                    Summary = r.Summary
+                    Summary = r.Summary,
+                    PartPngs = (r.PartPngs ?? new List<MateFaceVisualHistoryStore.PartPng>())
+                        .Select(p => new BridgeMateFaceVisualPartPngRow
+                        {
+                            ComponentName = p.ComponentName,
+                            PreviewPng = p.PreviewPng,
+                            FaceCount = p.FaceCount
+                        }).ToList()
                 }).ToList()
             };
         }
@@ -9079,6 +9495,17 @@ namespace SolidWorksAddinStudy
                     return RunOnMainThread(() => CaptureActiveViewBridge(request));
                 case "visualize_mate_faces":
                     return RunOnMainThread(() => VisualizeMateFacesBridge(request));
+                case "visualize_planned_mate_faces":
+                    return RunOnMainThread(() => VisualizePlannedMateFacesBridge(request));
+                case "add_planned_mate":
+                    return RunOnMainThread(() => AddPlannedMateBridge(request));
+                case "delete_mate":
+                case "delete_mates":
+                    return RunOnMainThread(() => DeleteMateBridge(request));
+                case "capture_mate_face_views":
+                    return RunOnMainThread(() => CaptureMateFaceViewsBridge(request));
+                case "probe_mate_mesh_export":
+                    return RunOnMainThread(() => ProbeMateMeshExportBridge(request));
                 case "list_mate_face_visuals":
                     return ListMateFaceVisualsBridge(request);
                 case "read_mate_face_visual":
@@ -9357,6 +9784,22 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "visualize_mate_faces", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => VisualizeMateFacesBridge(request));
+            }
+
+            if (string.Equals(actionName, "visualize_planned_mate_faces", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => VisualizePlannedMateFacesBridge(request));
+            }
+
+            if (string.Equals(actionName, "add_planned_mate", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => AddPlannedMateBridge(request));
+            }
+
+            if (string.Equals(actionName, "delete_mate", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(actionName, "delete_mates", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => DeleteMateBridge(request));
             }
 
             if (string.Equals(actionName, "list_mate_face_visuals", StringComparison.OrdinalIgnoreCase))
@@ -9830,6 +10273,21 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "visualize_mate_faces",
                     Description = "采样配合实体点云并写入历史 PNG（不改 SW 颜色；keyword 过滤；响应 mateFaceVisualRows / screenshotPath）。加配合前应先看面。"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "visualize_planned_mate_faces",
+                    Description = "配合前拟用面预览：取 mateNames 指定的现有配合，按 replacements（源组件短名→目标组件短名）把引用实体映射到目标实例后采样 GLB+点云（不新增/修改配合；可选 keyword 作历史索引；响应 mateFaceVisualRows / assemblyPlanLines / mateFaceVisualHistoryId）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "add_planned_mate",
+                    Description = "按拟用面映射真正补配合：解析 mateNames+replacements 后 AddMate5（类型/对齐/反转沿用源配合），建完重建并保存装配体；可选 keyword 自动采样配合面历史（source=add_planned_mate）。先 visualize_planned_mate_faces 核对再用"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "delete_mate",
+                    Description = "按 mateNames 删除装配体特征树配合并重建保存（别名 delete_mates），用于撤销 add_planned_mate"
                 },
                 new BridgeActionInfo
                 {
@@ -10716,6 +11174,37 @@ namespace SolidWorksAddinStudy
                     InputSchema = McpObjectSchema(
                         "keyword 过滤配合零件名",
                         ("keyword", "string", "零件名关键字，如 11齿26节-22；空则全部配合"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "visualize_planned_mate_faces",
+                    Description = "配合前拟用面预览：把现有配合的引用实体映射到目标实例后采样（GLB+点云），不新增/修改配合",
+                    InputSchema = McpObjectSchema(
+                        "arguments.mateNames 必填（如 [\"重合158\"]）；arguments.replacements 必填（源组件短名→目标组件短名）；keyword 可选",
+                        ("mateNames", "array", "要预览的配合名列表，如 [\"重合158\"]"),
+                        ("replacements", "object", "源组件短名→目标组件短名，如 {\"11齿26节-21\":\"11齿26节-22\",\"滚筒08A-1-双塔-17\":\"滚筒08A-1-双塔-16@同向\"}"),
+                        ("keyword", "string", "历史索引关键字，如 11齿26节-22"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "add_planned_mate",
+                    Description = "按拟用面映射真正补配合（AddMate5 沿用源配合类型/对齐，建完重建保存）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.mateNames 与 replacements 必填；先 visualize_planned_mate_faces 核对再用",
+                        ("mateNames", "array", "源配合名列表，如 [\"重合158\"]"),
+                        ("replacements", "object", "源组件短名→目标组件短名（可带 @同向/@同向近 旗标）"),
+                        ("keyword", "string", "成功后自动采样配合面历史的索引关键字，如 11齿26节-22"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "delete_mate",
+                    Description = "按 mateNames 删除装配体配合并重建保存",
+                    InputSchema = McpObjectSchema(
+                        "arguments.mateNames 必填",
+                        ("mateNames", "array", "要删除的配合名列表，如 [\"重合159\"]"))
                 });
             tools.Add(
                 new BridgeMcpToolInfo

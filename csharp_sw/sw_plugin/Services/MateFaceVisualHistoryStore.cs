@@ -20,6 +20,13 @@ namespace SolidWorksAddinStudy.Services
 
         public static string Root => Path.Combine(DataPaths.Root, "mate_face_visuals");
 
+        public sealed class PartPng
+        {
+            public string ComponentName { get; set; } = "";
+            public string PreviewPng { get; set; } = "";
+            public int FaceCount { get; set; }
+        }
+
         public sealed class Record
         {
             public string Id { get; set; } = "";
@@ -31,6 +38,7 @@ namespace SolidWorksAddinStudy.Services
             public string JsonPath { get; set; } = "";
             public int EntityCount { get; set; }
             public string Summary { get; set; } = "";
+            public List<PartPng> PartPngs { get; set; } = new List<PartPng>();
         }
 
         private sealed class SnapshotFile
@@ -40,6 +48,8 @@ namespace SolidWorksAddinStudy.Services
                 new List<VisualizeMateFacesService.FaceRow>();
             public List<VisualizeMateFacesService.ComponentCloud> Backgrounds { get; set; } =
                 new List<VisualizeMateFacesService.ComponentCloud>();
+            public List<VisualizeMateFacesService.MatePreview> MatePreviews { get; set; } =
+                new List<VisualizeMateFacesService.MatePreview>();
         }
 
         public static Record? TrySave(VisualizeMateFacesService.Result result, string keyword, string source)
@@ -54,7 +64,22 @@ namespace SolidWorksAddinStudy.Services
                 Directory.CreateDirectory(Root);
                 string id = DateTime.Now.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
                 string jsonPath = Path.Combine(Root, id + ".json");
-                string pngPath = Path.Combine(Root, id + ".png");
+                bool hasNativePreview = !string.IsNullOrWhiteSpace(result.NativePreviewPng)
+                    && File.Exists(result.NativePreviewPng);
+                List<PartPng> partPngs = hasNativePreview
+                    ? result.Rows.Select(r => (r.ComponentName ?? "").Trim())
+                        .Where(n => n.Length > 0)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Select(n => new PartPng
+                        {
+                            ComponentName = n,
+                            PreviewPng = result.NativePreviewPng,
+                            FaceCount = result.Rows.Count(r => string.Equals(r.ComponentName, n, StringComparison.OrdinalIgnoreCase))
+                        }).ToList()
+                    : WritePartPngs(result, id, keyword ?? "");
+                string pngPath = hasNativePreview
+                    ? result.NativePreviewPng
+                    : (partPngs.Count > 0 ? partPngs[0].PreviewPng : Path.Combine(Root, id + ".png"));
                 var record = new Record
                 {
                     Id = id,
@@ -65,9 +90,9 @@ namespace SolidWorksAddinStudy.Services
                     PreviewPng = pngPath,
                     JsonPath = jsonPath,
                     EntityCount = result.Rows.Count,
-                    Summary = string.Join("；", result.Rows
-                        .Select(r => $"{r.MateName} {r.MateType} {r.ComponentName} {r.EntityType}".Trim())
-                        .Distinct()
+                    PartPngs = partPngs,
+                    Summary = string.Join("；", partPngs
+                        .Select(p => $"{p.ComponentName} {p.FaceCount}面")
                         .Take(8))
                 };
 
@@ -75,10 +100,10 @@ namespace SolidWorksAddinStudy.Services
                 {
                     Meta = record,
                     Rows = result.Rows,
-                    Backgrounds = result.BackgroundClouds ?? new List<VisualizeMateFacesService.ComponentCloud>()
+                    Backgrounds = result.BackgroundClouds ?? new List<VisualizeMateFacesService.ComponentCloud>(),
+                    MatePreviews = result.MatePreviews ?? new List<VisualizeMateFacesService.MatePreview>()
                 };
                 File.WriteAllText(jsonPath, JsonConvert.SerializeObject(snap, Formatting.Indented));
-                TryWritePreviewPng(result, pngPath);
 
                 List<Record> index = LoadIndex();
                 index.Insert(0, record);
@@ -151,8 +176,10 @@ namespace SolidWorksAddinStudy.Services
                 result.HistoryId = meta.Id;
                 result.PreviewPng = meta.PreviewPng ?? "";
                 result.Source = meta.Source ?? "";
+                result.PartPngs = meta.PartPngs ?? new List<PartPng>();
                 result.Rows = snap.Rows;
                 result.BackgroundClouds = snap.Backgrounds ?? new List<VisualizeMateFacesService.ComponentCloud>();
+                result.MatePreviews = snap.MatePreviews ?? new List<VisualizeMateFacesService.MatePreview>();
                 result.Message =
                     $"历史 {meta.CreatedAt} · {meta.Source} · {meta.Keyword} · {result.Rows.Count} 个实体";
                 return true;
@@ -242,6 +269,28 @@ namespace SolidWorksAddinStudy.Services
             {
                 TryDelete(rec.JsonPath);
                 TryDelete(rec.PreviewPng);
+                if (rec.PartPngs != null)
+                {
+                    foreach (PartPng part in rec.PartPngs)
+                    {
+                        TryDelete(part.PreviewPng);
+                    }
+                }
+
+                try
+                {
+                    if (!string.IsNullOrEmpty(rec.Id))
+                    {
+                        foreach (string extra in Directory.GetFiles(Root, rec.Id + "__*.png"))
+                        {
+                            TryDelete(extra);
+                        }
+                    }
+                }
+                catch
+                {
+                    // ignore
+                }
             }
         }
 
@@ -260,7 +309,70 @@ namespace SolidWorksAddinStudy.Services
             }
         }
 
-        private static void TryWritePreviewPng(VisualizeMateFacesService.Result result, string pngPath)
+        private static List<PartPng> WritePartPngs(
+            VisualizeMateFacesService.Result result,
+            string id,
+            string keyword)
+        {
+            var partPngs = new List<PartPng>();
+            var names = result.Rows
+                .Select(r => (r.ComponentName ?? "").Trim())
+                .Where(n => n.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            names.Sort((a, b) =>
+            {
+                int ah = keyword.Length > 0 && a.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0 ? 0 : 1;
+                int bh = keyword.Length > 0 && b.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0 ? 0 : 1;
+                if (ah != bh)
+                {
+                    return ah.CompareTo(bh);
+                }
+
+                return string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+            });
+
+            int index = 0;
+            foreach (string name in names)
+            {
+                List<VisualizeMateFacesService.FaceRow> rows = result.Rows
+                    .Where(r => string.Equals(r.ComponentName, name, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                VisualizeMateFacesService.ComponentCloud? bg =
+                    (result.BackgroundClouds ?? new List<VisualizeMateFacesService.ComponentCloud>())
+                    .FirstOrDefault(c => string.Equals(c.ComponentName, name, StringComparison.OrdinalIgnoreCase));
+                string pngPath = Path.Combine(Root, $"{id}__{index}_{SafeFileName(name)}.png");
+                WriteOnePartPng(name, rows, bg, pngPath);
+                partPngs.Add(new PartPng
+                {
+                    ComponentName = name,
+                    PreviewPng = pngPath,
+                    FaceCount = rows.Count
+                });
+                index++;
+            }
+
+            return partPngs;
+        }
+
+        private static string SafeFileName(string name)
+        {
+            char[] bad = Path.GetInvalidFileNameChars();
+            var chars = (name ?? "part").Select(c => bad.Contains(c) ? '_' : c).ToArray();
+            string s = new string(chars).Trim();
+            if (s.Length == 0)
+            {
+                return "part";
+            }
+
+            return s.Length > 40 ? s.Substring(0, 40) : s;
+        }
+
+        private static void WriteOnePartPng(
+            string partName,
+            List<VisualizeMateFacesService.FaceRow> rows,
+            VisualizeMateFacesService.ComponentCloud? background,
+            string pngPath)
         {
             const int width = 960;
             const int height = 640;
@@ -269,34 +381,58 @@ namespace SolidWorksAddinStudy.Services
 
             var faceProj = new List<(float Sx, float Sy, Color Color, int Size)>();
             var bgProj = new List<(float Sx, float Sy, Color Color, int Size)>();
-            foreach (VisualizeMateFacesService.ComponentCloud cloud in result.BackgroundClouds
-                         ?? new List<VisualizeMateFacesService.ComponentCloud>())
+            foreach (double[] p in background?.Points ?? new List<double[]>())
             {
-                foreach (double[] p in cloud.Points ?? new List<double[]>())
+                if (p == null || p.Length < 3)
                 {
-                    if (p == null || p.Length < 3)
-                    {
-                        continue;
-                    }
-
-                    Project(p[0], p[1], p[2], out float sx, out float sy);
-                    bgProj.Add((sx, sy, Color.FromArgb(180, 148, 163, 184), 2));
+                    continue;
                 }
+
+                Project(p[0], p[1], p[2], out float sx, out float sy);
+                bgProj.Add((sx, sy, Color.FromArgb(180, 148, 163, 184), 2));
             }
 
-            foreach (VisualizeMateFacesService.FaceRow row in result.Rows)
+            foreach (double[] p in background?.MeshVertices ?? new List<double[]>())
+            {
+                if (p == null || p.Length < 3)
+                {
+                    continue;
+                }
+
+                Project(p[0], p[1], p[2], out float sx, out float sy);
+                bgProj.Add((sx, sy, Color.FromArgb(160, 148, 163, 184), 2));
+            }
+
+            foreach (VisualizeMateFacesService.FaceRow row in rows)
             {
                 Color c = ParseHex(row.ColorHex);
                 int size = string.Equals(row.EntityType, "顶点", StringComparison.Ordinal) ? 9 : 5;
-                foreach (double[] p in row.Points ?? new List<double[]>())
+                foreach (double[] p in row.MeshVertices ?? new List<double[]>())
                 {
-                    if (p == null || p.Length < 3)
-                    {
-                        continue;
-                    }
-
+                    if (p == null || p.Length < 3) continue;
                     Project(p[0], p[1], p[2], out float sx, out float sy);
                     faceProj.Add((sx, sy, c, size));
+                }
+
+                foreach (VisualizeMateFacesService.LoopRow loop in row.Loops ?? new List<VisualizeMateFacesService.LoopRow>())
+                {
+                    foreach (double[] p in loop.Points ?? new List<double[]>())
+                    {
+                        if (p == null || p.Length < 3) continue;
+                        Project(p[0], p[1], p[2], out float sx, out float sy);
+                        faceProj.Add((sx, sy, c, size));
+                    }
+                }
+
+                if ((row.MeshVertices == null || row.MeshVertices.Count == 0)
+                    && (row.Loops == null || row.Loops.Count == 0))
+                {
+                    foreach (double[] p in row.Points ?? new List<double[]>())
+                    {
+                        if (p == null || p.Length < 3) continue;
+                        Project(p[0], p[1], p[2], out float sx, out float sy);
+                        faceProj.Add((sx, sy, c, size));
+                    }
                 }
             }
 
@@ -310,8 +446,9 @@ namespace SolidWorksAddinStudy.Services
                 return;
             }
 
-            List<(float Sx, float Sy, Color Color, int Size)> fitSrc =
-                faceProj.Count > 0 ? faceProj : bgProj;
+            var fitSrc = new List<(float Sx, float Sy, Color Color, int Size)>();
+            fitSrc.AddRange(faceProj);
+            fitSrc.AddRange(bgProj);
             float minX = fitSrc.Min(p => p.Sx);
             float minY = fitSrc.Min(p => p.Sy);
             float maxX = fitSrc.Max(p => p.Sx);
@@ -343,14 +480,134 @@ namespace SolidWorksAddinStudy.Services
                 g.FillEllipse(brush, px - p.Size / 2f, py - p.Size / 2f, p.Size, p.Size);
             }
 
-            foreach (var p in bgProj)
+            bool bgHasMesh = background?.MeshIndices != null && background.MeshIndices.Count >= 3;
+
+            float MapX(float sx) => ox + (sx - minX) * scale;
+            float MapY(float sy) => oy + (maxY - sy) * scale;
+
+            if (!bgHasMesh && background?.BodyPointGroups != null)
             {
-                DrawDot(p);
+                using var bodyPen = new Pen(Color.FromArgb(125, 71, 85, 105), 1.05f);
+                foreach (List<double[]> group in background.BodyPointGroups)
+                {
+                    var mapped = new List<PointF>();
+                    foreach (double[] p in group)
+                    {
+                        if (p == null || p.Length < 3) continue;
+                        Project(p[0], p[1], p[2], out float sx, out float sy);
+                        mapped.Add(new PointF(MapX(sx), MapY(sy)));
+                    }
+                    if (mapped.Count < 2) continue;
+                    float cx = mapped.Average(p => p.X);
+                    float cy = mapped.Average(p => p.Y);
+                    PointF[] ordered = mapped.OrderBy(p => Math.Atan2(p.Y - cy, p.X - cx)).ToArray();
+                    if (ordered.Length == 2) g.DrawLine(bodyPen, ordered[0], ordered[1]);
+                    else g.DrawPolygon(bodyPen, ordered);
+                }
+            }
+            if (!bgHasMesh)
+            {
+                foreach (var p in bgProj) DrawDot(p);
             }
 
-            foreach (var p in faceProj)
+            var tris = new List<(float Depth, PointF A, PointF B, PointF C, Color Color)>();
+            void AddMesh(
+                List<double[]> verts,
+                List<int> idx,
+                Color c)
             {
-                DrawDot(p);
+                if (verts.Count < 3 || idx.Count < 3)
+                {
+                    return;
+                }
+
+                for (int i = 0; i + 2 < idx.Count; i += 3)
+                {
+                    double[]? pa = idx[i] >= 0 && idx[i] < verts.Count ? verts[idx[i]] : null;
+                    double[]? pb = idx[i + 1] >= 0 && idx[i + 1] < verts.Count ? verts[idx[i + 1]] : null;
+                    double[]? pc = idx[i + 2] >= 0 && idx[i + 2] < verts.Count ? verts[idx[i + 2]] : null;
+                    if (pa == null || pb == null || pc == null || pa.Length < 3 || pb.Length < 3 || pc.Length < 3)
+                    {
+                        continue;
+                    }
+
+                    Project(pa[0], pa[1], pa[2], out float ax, out float ay);
+                    Project(pb[0], pb[1], pb[2], out float bx, out float by);
+                    Project(pc[0], pc[1], pc[2], out float cx, out float cy);
+                    tris.Add((
+                        (ay + by + cy) / 3f,
+                        new PointF(MapX(ax), MapY(ay)),
+                        new PointF(MapX(bx), MapY(by)),
+                        new PointF(MapX(cx), MapY(cy)),
+                        c));
+                }
+            }
+
+            if (bgHasMesh)
+            {
+                AddMesh(
+                    background!.MeshVertices ?? new List<double[]>(),
+                    background.MeshIndices ?? new List<int>(),
+                    Color.FromArgb(110, 148, 163, 184));
+            }
+
+            foreach (VisualizeMateFacesService.FaceRow row in rows)
+            {
+                AddMesh(
+                    row.MeshVertices ?? new List<double[]>(),
+                    row.MeshIndices ?? new List<int>(),
+                    ParseHex(row.ColorHex));
+            }
+
+            tris.Sort((a, b) => a.Depth.CompareTo(b.Depth));
+            foreach (var tri in tris)
+            {
+                using var brush = new SolidBrush(Color.FromArgb(175, tri.Color));
+                g.FillPolygon(brush, new[] { tri.A, tri.B, tri.C });
+            }
+
+            using (var edgePen = new Pen(Color.FromArgb(220, 15, 23, 42), 1.35f))
+            using (var holePen = new Pen(Color.FromArgb(180, 51, 65, 85), 1f))
+            {
+                edgePen.LineJoin = LineJoin.Round;
+                holePen.LineJoin = LineJoin.Round;
+                foreach (VisualizeMateFacesService.FaceRow row in rows)
+                {
+                    foreach (VisualizeMateFacesService.LoopRow loop in row.Loops ?? new List<VisualizeMateFacesService.LoopRow>())
+                    {
+                        List<double[]> pts = loop.Points ?? new List<double[]>();
+                        if (pts.Count < 2) continue;
+                        var mapped = new List<PointF>();
+                        foreach (double[] p in pts)
+                        {
+                            if (p == null || p.Length < 3) continue;
+                            Project(p[0], p[1], p[2], out float sx, out float sy);
+                            mapped.Add(new PointF(MapX(sx), MapY(sy)));
+                        }
+
+                        if (mapped.Count < 2) continue;
+                        g.DrawLines(loop.IsOuter ? edgePen : holePen, mapped.ToArray());
+                    }
+                }
+            }
+
+            foreach (VisualizeMateFacesService.FaceRow row in rows)
+            {
+                bool hasMesh = row.MeshIndices != null && row.MeshIndices.Count >= 3;
+                bool hasLoop = row.Loops != null && row.Loops.Any(l => l.Points != null && l.Points.Count >= 2);
+                if (hasMesh || hasLoop)
+                {
+                    continue;
+                }
+
+                Color c = ParseHex(row.ColorHex);
+                int size = string.Equals(row.EntityType, "顶点", StringComparison.Ordinal) ? 9 : 5;
+                foreach (double[] p in row.Points ?? new List<double[]>())
+                {
+                    if (p == null || p.Length < 3) continue;
+                    Project(p[0], p[1], p[2], out float sx, out float sy);
+                    DrawDot((sx, sy, c, size));
+                }
             }
 
             using var legendFont = new Font(FontFamily.GenericSansSerif, 9f, FontStyle.Regular, GraphicsUnit.Point);
@@ -358,7 +615,13 @@ namespace SolidWorksAddinStudy.Services
             using var textBrush = new SolidBrush(Color.FromArgb(60, 60, 70));
             float lx = width - legendW + 8;
             float ly = pad;
-            g.DrawString("配合面", titleFont, textBrush, lx, ly);
+            string title = partName;
+            if (title.Length > 22)
+            {
+                title = title.Substring(0, 21) + "…";
+            }
+
+            g.DrawString(title, titleFont, textBrush, lx, ly);
             ly += 22;
             using (var bg = new SolidBrush(Color.FromArgb(148, 163, 184)))
             {
@@ -367,11 +630,11 @@ namespace SolidWorksAddinStudy.Services
 
             g.DrawString("零件外形", legendFont, textBrush, lx + 16, ly);
             ly += 20;
-            foreach (VisualizeMateFacesService.FaceRow row in result.Rows.Take(12))
+            foreach (VisualizeMateFacesService.FaceRow row in rows.Take(12))
             {
                 using var sw = new SolidBrush(ParseHex(row.ColorHex));
                 g.FillRectangle(sw, lx, ly + 3, 10, 10);
-                string line = $"{row.MateName} {row.ComponentName} {row.EntityType}".Trim();
+                string line = $"{row.EntityType} {row.MateType} {row.MateName}".Trim();
                 if (line.Length > 28)
                 {
                     line = line.Substring(0, 27) + "…";
