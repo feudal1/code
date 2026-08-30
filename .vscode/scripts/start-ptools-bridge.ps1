@@ -1,13 +1,16 @@
-Set-StrictMode -Version Latest
+﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-function Test-TcpPortListening {
+function Test-PtoolsBridgeHealthy {
     param([int]$Port)
     try {
-        $client = New-Object System.Net.Sockets.TcpClient
-        $client.Connect("127.0.0.1", $Port)
-        $client.Close()
-        return $true
+        $response = Invoke-RestMethod `
+            -Uri "http://127.0.0.1:$Port/" `
+            -Method Post `
+            -ContentType "application/json" `
+            -Body '{"action":"ping"}' `
+            -TimeoutSec 3
+        return ($response.success -eq $true)
     } catch {
         return $false
     }
@@ -27,8 +30,8 @@ function Resolve-PtoolsPythonExe {
 }
 
 $port = 8790
-if (Test-TcpPortListening -Port $port) {
-    Write-Host "ptools 命令桥已在 127.0.0.1:$port 监听。"
+if (Test-PtoolsBridgeHealthy -Port $port) {
+    Write-Host "ptools 命令桥已在 127.0.0.1:$port 就绪。"
     exit 0
 }
 
@@ -41,18 +44,36 @@ if (-not (Test-Path -LiteralPath $myPython)) {
 
 $pythonExe = Resolve-PtoolsPythonExe -MyPythonDir $myPython
 if (-not $pythonExe) {
-    Write-Error "未找到 Python。请在 my_python 运行 .\setup_venv.ps1 创建 .venv。"
+    Write-Error "未找到 Python。请先安装 Python 3.10+ 并加入 PATH。"
     exit 1
 }
 
-try {
-    npx --yes kill-port $port 2>$null | Out-Null
-} catch {}
+$venvPy = Join-Path -Path $myPython -ChildPath ".venv\Scripts\python.exe"
+$needsSetup = -not (Test-Path -LiteralPath $venvPy)
+if (-not $needsSetup) {
+    & $venvPy -c "import typer" 2>$null
+    $needsSetup = $LASTEXITCODE -ne 0
+}
+if ($needsSetup) {
+    $setupScript = Join-Path -Path $myPython -ChildPath "setup_venv.ps1"
+    if (-not (Test-Path -LiteralPath $setupScript)) {
+        Write-Error "未找到虚拟环境安装脚本：$setupScript"
+        exit 1
+    }
+    Write-Host "正在创建或修复 Python 虚拟环境，并安装 ptools 依赖…"
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $setupScript
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $venvPy)) {
+        Write-Error "Python 虚拟环境或依赖安装失败，请查看上方安装日志。"
+        exit 1
+    }
+}
+$pythonExe = $venvPy
 
 Write-Host "后台启动 ptools 命令桥 → http://127.0.0.1:$port/ …"
-Start-Process `
-    -FilePath $pythonExe `
-    -ArgumentList @("-m", "ptools.command_bridge_server") `
-    -WorkingDirectory $myPython `
-    -WindowStyle Minimized `
-    | Out-Null
+$startInfo = @{
+    FilePath = $pythonExe
+    ArgumentList = @("-m", "ptools.command_bridge_server")
+    WorkingDirectory = $myPython
+    WindowStyle = "Minimized"
+}
+Start-Process @startInfo | Out-Null

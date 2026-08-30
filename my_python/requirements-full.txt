@@ -19,7 +19,8 @@ opencv-python>=4.8.0
 # ultralytics>=8.0.0
 # torch>=2.0.0
 
-# --- Blender FastAPI 插件侧 ---
+# --- Blender HTTP 插件侧（可选增强；标准库 fallback 无需安装）---
+# 仅需 FastAPI/Uvicorn 模式时安装到 Blender 2.93 自带 Python，勿装入项目 venv。
 fastapi>=0.110.0
 uvicorn[standard]>=0.27.0
 

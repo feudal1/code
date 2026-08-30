@@ -5820,7 +5820,7 @@ namespace tools
                             {
                                 string errMsg = $"方管整机分组汇总根数 {sectionTotal} ≠ 主BOM管件总根数 {mainBomTotalCount}，差异 {Math.Abs(sectionTotal - mainBomTotalCount)} 根！可能漏了管件。";
                                 Console.WriteLine($"[方管整机] ❌ {errMsg}");
-                                MessageBox.Show(errMsg, "方管整机数量校验失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                                ShowTopMostNoticeDialog("方管整机数量校验失败", errMsg, string.Empty);
                             }
                             else
                             {
@@ -5873,11 +5873,10 @@ namespace tools
                     string tip =
                         $"{bomLabel}：已修改 {tubeNameDimFixedParts.Count} 个零件名称（名称/规格最大数均 >{NameDimMaxDiffMinNumberMm:0} 且相差超过 ±{TubeNameDimMaxDiffToleranceMm:0} mm，已按规格尺寸校正）。\n\n{detail}";
                     Console.WriteLine(tip);
-                    MessageBox.Show(
-                        tip,
+                    ShowTopMostNoticeDialog(
                         filterPart ? "零件BOM名称已修改" : "方管BOM名称已修改",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
+                        $"{bomLabel}：已修改 {tubeNameDimFixedParts.Count} 个零件名称（名称/规格最大数均 >{NameDimMaxDiffMinNumberMm:0} 且相差超过 ±{TubeNameDimMaxDiffToleranceMm:0} mm，已按规格尺寸校正）。",
+                        detail);
                 }
 
                 // 只在需要时启动 Excel 文件
@@ -11376,12 +11375,11 @@ namespace tools
                     detail += $"\n…另有 {oversizedInterferences.Count - showCount} 个未列出";
                 }
 
-                MessageBox.Show(
-                    $"零件 BOM 导出前干涉检查发现 {oversizedInterferences.Count} 个干涉体积大于 "
-                    + $"{PartBomInterferenceVolumeThresholdMm3:0} mm³：\n\n{detail}",
+                ShowTopMostNoticeDialog(
                     "零件BOM干涉检查提示",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
+                    $"零件 BOM 导出前干涉检查发现 {oversizedInterferences.Count} 个干涉体积大于 "
+                    + $"{PartBomInterferenceVolumeThresholdMm3:0} mm³：",
+                    detail);
             }
             catch (Exception ex)
             {
@@ -11477,11 +11475,10 @@ namespace tools
                     string tip =
                         $"零件 BOM：已修改 {paintUnitNameDimFixedNotes.Count} 个零件名称（名称/规格最大数均 >{NameDimMaxDiffMinNumberMm:0} 且相差超过 ±{TubeNameDimMaxDiffToleranceMm:0} mm，已按规格尺寸校正）。\n\n{detail}";
                     Console.WriteLine(tip);
-                    MessageBox.Show(
-                        tip,
+                    ShowTopMostNoticeDialog(
                         "零件BOM名称已修改",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
+                        $"零件 BOM：已修改 {paintUnitNameDimFixedNotes.Count} 个零件名称（名称/规格最大数均 >{NameDimMaxDiffMinNumberMm:0} 且相差超过 ±{TubeNameDimMaxDiffToleranceMm:0} mm，已按规格尺寸校正）。",
+                        detail);
                 }
             }
 
@@ -17820,6 +17817,84 @@ namespace tools
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        /// <summary>
+        /// SW 前台时普通 MessageBox 常被压到 SolidWorks 后面，几乎没存在感。
+        /// 参照「修改名称」勾选窗：置顶 Form + Shown 后强制前台，只带一个「确定」按钮。
+        /// detail 为空时只显示 summary 一段文字。
+        /// </summary>
+        private static void ShowTopMostNoticeDialog(string caption, string summary, string detail)
+        {
+            try
+            {
+                bool hasDetail = !string.IsNullOrEmpty(detail);
+                using (var form = new Form())
+                {
+                    form.Text = caption;
+                    form.Width = 640;
+                    form.Height = 480;
+                    form.StartPosition = FormStartPosition.CenterScreen;
+                    form.MinimizeBox = false;
+                    form.MaximizeBox = true;
+                    // 任务栏可见，避免被 SolidWorks 挡住后误以为卡死
+                    form.ShowInTaskbar = true;
+                    form.Padding = new Padding(10);
+                    form.TopMost = true;
+                    form.Shown += (_, __) => ForceWinFormsDialogToFront(form);
+
+                    var tip = new Label
+                    {
+                        Dock = hasDetail ? DockStyle.Top : DockStyle.Fill,
+                        Height = 48,
+                        Text = summary,
+                    };
+
+                    var buttonPanel = new FlowLayoutPanel
+                    {
+                        Dock = DockStyle.Bottom,
+                        Height = 44,
+                        FlowDirection = FlowDirection.LeftToRight,
+                        WrapContents = false,
+                        Padding = new Padding(0, 8, 0, 0),
+                    };
+                    var okButton = new Button { Text = "确定", Width = 88, DialogResult = DialogResult.OK, AutoSize = false };
+                    buttonPanel.Controls.Add(okButton);
+
+                    if (hasDetail)
+                    {
+                        var detailBox = new TextBox
+                        {
+                            Dock = DockStyle.Fill,
+                            Multiline = true,
+                            ReadOnly = true,
+                            ScrollBars = ScrollBars.Vertical,
+                            Text = detail,
+                        };
+                        form.Controls.Add(detailBox);
+                        form.Controls.Add(buttonPanel);
+                        form.Controls.Add(tip);
+                    }
+                    else
+                    {
+                        form.Controls.Add(tip);
+                        form.Controls.Add(buttonPanel);
+                    }
+                    form.AcceptButton = okButton;
+                    form.CancelButton = okButton;
+
+                    form.ShowDialog();
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[{caption}] 置顶提示窗弹出失败，回退普通 MessageBox：{ex.Message}");
+                MessageBox.Show(
+                    $"{summary}\n\n{detail}",
+                    caption,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+        }
 
         private static void TrySetForegroundWindow(IntPtr hwnd)
         {

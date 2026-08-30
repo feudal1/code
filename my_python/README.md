@@ -205,8 +205,30 @@ cd E:\code\my_typescript
 **前提：**
 
 1. Blender 已启动
-2. Blender 内 HTTP API 插件在 **`http://127.0.0.1:3000`** 可用（`/exec` 接口）
+2. Blender 内 HTTP API 插件在 **`http://127.0.0.1:3000`** 可用（`/exec` 接口）。插件没有安装 FastAPI/Uvicorn 时会自动使用 Python 标准库服务，无需额外安装第三方包。
 3. 导入 PSK / PSKX 需安装 Blender 插件 **`io_scene_psk_psa`**
+
+**插件 ZIP：**
+
+源码更新后重新生成 Blender 可安装插件包：
+
+```powershell
+$PY -m ptools.main blender package-addon
+# 输出：my_python\ptools\blender_server.zip
+```
+
+然后在 Blender 中打开 Edit → Preferences → Add-ons → Install，选择这个 ZIP，启用 `Blender HTTP Server`。ZIP 内保留 `blender_server/` 顶层目录，适用于直接安装；重新生成后需要在 Blender 中重新安装或覆盖旧插件。
+
+**首次配置（可选）：**
+
+如果希望使用 FastAPI/Uvicorn 模式，可由项目命令自动寻找 Blender 2.93 自带 Python 并安装依赖（不会安装到项目虚拟环境）：
+
+```powershell
+$PY -m ptools.main blender install-deps
+# 也可设置实际路径：$env:BLENDER_PYTHON = 'D:\blender\2.93\2.93\python\bin\python.exe'
+```
+
+未安装这些依赖不影响 `/exec`，重启 Blender 后插件会切换到标准库 HTTP fallback。
 
 **常用流程：**
 
@@ -214,7 +236,16 @@ cd E:\code\my_typescript
 $PY -m ptools.main blender start          # 启动 Blender
 $PY -m ptools.main blender delete-all      # 清空场景
 $PY -m ptools.main blender import-psk     # 弹出文件框选择 .psk / .pskx
-$PY -m ptools.main blender import-pmx     # 弹出文件框选择 .pmx
+$PY -m ptools.main blender import-pmx     # 弹出文件框选择 .pmx，导入后自动执行 CATS 模型修复
+$PY -m ptools.main blender model-fix        # 对当前场景中的 CATS 模型手动执行修复
+```
+
+PMX 导入依赖已启用的 **CATS Blender Plugin**。导入完成后会自动调用 CATS 0.19 的 `cats_armature.fix()`；如果当前场景没有同时识别到网格和骨架，导入仍会保留，但返回 warning。`model-fix` 会修改骨架方向、骨骼关系和权重等模型数据，执行前建议先保存 Blender 文件，必要时可使用 Blender Undo。
+
+也可以绕过文件框，直接传入绝对路径：
+
+```powershell
+$PY -m ptools.main blender import-pmx 'D:\models\角色.pmx'
 ```
 
 指定 PSK / PSKX 文件路径（绕过文件框，直接调 Python）：

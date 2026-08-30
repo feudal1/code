@@ -29,15 +29,25 @@ def blender_delete_all_cmd():
 
 
 @register_command('blender', 'import-pmx')
-def blender_import_pmx_cmd():
-    """导入 PMX 模型到 Blender"""
+def blender_import_pmx_cmd(filepath: str = ""):
+    """导入 PMX 模型并自动执行 CATS 修复"""
     try:
         from ptools.blender_skill.import_pmx import import_pmx
-        result = import_pmx()
+        result = import_pmx(filepath)
         print(result)
     except Exception as e:
         print(f"导入 PMX 时出错：{e}")
 
+
+@register_command('blender', 'model-fix')
+def blender_model_fix_cmd():
+    """修复当前 Blender 场景中的 CATS 模型"""
+    try:
+        from ptools.blender_skill.model_fix import fix_model
+        result = fix_model()
+        print(result)
+    except Exception as e:
+        print(f"修复 Blender 模型时出错：{e}")
 
 @register_command('blender', 'import-psk')
 def blender_import_psk_cmd():
@@ -48,3 +58,25 @@ def blender_import_psk_cmd():
         print(result)
     except Exception as e:
         print(f"导入 PSK 时出错：{e}")
+
+
+@register_command('blender', 'install-deps')
+def blender_install_deps_cmd():
+    """将 Blender HTTP 服务依赖安装到 Blender 2.93 内置 Python。"""
+    try:
+        from ptools.blender_skill.blender_start import install_blender_dependencies
+        result = install_blender_dependencies()
+        print(result)
+    except Exception as e:
+        print(f"安装 Blender 依赖时出错：{e}")
+
+
+@register_command('blender', 'package-addon')
+def blender_package_addon_cmd():
+    """重新生成 Blender server 插件 ZIP。"""
+    try:
+        from ptools.blender_skill.blender_addon import build_blender_server_addon
+        result = build_blender_server_addon()
+        print(result)
+    except Exception as e:
+        print(f"生成 Blender 插件 ZIP 时出错：{e}")
