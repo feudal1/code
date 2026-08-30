@@ -2,9 +2,6 @@ import math
 import numpy as np
 from pyautocad import Autocad, APoint
 import pyperclip
-import typer
-
-app = typer.Typer()
 
 def get_selection_or_model_space(acad, doc):
     """获取用户选择的对象"""
@@ -547,7 +544,6 @@ def main():
     obb_and_rotate_cmd()
 
 
-@app.command("obb")
 def obb_and_rotate_cmd():
     """CAD 图形 OBB 包围盒计算和旋转"""
     try:
@@ -602,4 +598,4 @@ def obb_and_rotate_cmd():
 
 
 if __name__ == "__main__":
-    app()
+    obb_and_rotate_cmd()

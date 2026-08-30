@@ -1,3 +1,3 @@
-from game_buddy.main import app
+from game_buddy.main import main
 
-app()
+main()

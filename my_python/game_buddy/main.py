@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import sys
 import time
 from datetime import datetime
@@ -26,8 +27,6 @@ from pathlib import Path
 _MY_PYTHON = Path(__file__).resolve().parents[1]
 if str(_MY_PYTHON) not in sys.path:
     sys.path.insert(0, str(_MY_PYTHON))
-
-import typer
 
 from game_buddy.agent import GameBuddy
 from game_buddy.env_load import load_env
@@ -42,41 +41,30 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-app = typer.Typer(help="游戏陪玩助手（通义看图 + Uncensored Chat 文本）")
 
-
-@app.command()
-def once():
+def cmd_once(_args):
     """截屏 → 观察 → LLM 决定是否说话（单次 tick）"""
     buddy = GameBuddy()
     reply = buddy.tick(verbose=True)
     if reply:
-        typer.echo(f"助手: {reply}")
+        print(f"助手: {reply}")
     else:
-        typer.echo("(沉默)")
+        print("(沉默)")
 
 
-@app.command()
-def loop(
-    interval: float = typer.Option(
-        0,
-        "--interval",
-        "-i",
-        help="采样间隔秒，0 表示用 config.yaml 的 sample_interval_sec",
-    ),
-):
+def cmd_loop(args):
     """按间隔自动 tick"""
     buddy = GameBuddy()
-    sec = interval or float(buddy.cfg.get("sample_interval_sec", 25))
-    typer.echo(f"开始循环，间隔 {sec}s，Ctrl+C 退出")
+    sec = args.interval or float(buddy.cfg.get("sample_interval_sec", 25))
+    print(f"开始循环，间隔 {sec}s，Ctrl+C 退出")
     vlm_iv = max(1, int(buddy.cfg.get("vlm_interval_ticks", 1)))
     if vlm_iv > 1:
-        typer.echo(
+        print(
             f"每 {vlm_iv} 轮通义看图一次，其余轮复用观察；"
             "每轮仍走 LLM（约 5~20 秒），请稍候…"
         )
     else:
-        typer.echo("每轮：截图 → 通义 → LLM（约 10~30 秒），请稍候…")
+        print("每轮：截图 → 通义 → LLM（约 10~30 秒），请稍候…")
     n = 0
     try:
         while True:
@@ -90,63 +78,87 @@ def loop(
                 time.sleep(10)
                 continue
             if reply:
-                typer.echo(f"助手: {reply}")
+                print(f"助手: {reply}")
             print(f"等待 {sec}s…", flush=True)
             time.sleep(sec)
     except KeyboardInterrupt:
-        typer.echo(f"\n已停止，共完成 {n} 轮。")
+        print(f"\n已停止，共完成 {n} 轮。")
         if n == 0:
-            typer.echo("（首轮 API 约需 10~30 秒，下次请等出现「第 1 轮」日志后再 Ctrl+C）")
+            print("（首轮 API 约需 10~30 秒，下次请等出现「第 1 轮」日志后再 Ctrl+C）")
         else:
             summary = buddy.end_session()
-            typer.echo(f"局末摘要:\n{summary}")
+            print(f"局末摘要:\n{summary}")
 
 
-@app.command()
-def chat(
-    text: str = typer.Argument(..., help="你对助手说的话"),
-    no_screen: bool = typer.Option(
-        False, "--no-screen", help="不重新截屏，用上次的观察"
-    ),
-    search: bool = typer.Option(
-        False, "--search", "-s", help="强制联网搜索后再回答"
-    ),
-):
+def cmd_chat(args):
     """玩家主动提问"""
     buddy = GameBuddy()
     reply = buddy.chat(
-        text,
-        refresh_screen=not no_screen,
+        args.text,
+        refresh_screen=not args.no_screen,
         verbose=True,
-        force_search=search,
+        force_search=args.search,
     )
-    typer.echo(reply or "(无回复)")
+    print(reply or "(无回复)")
 
 
-@app.command("search")
-def search_cmd(
-    query: str = typer.Argument(..., help="搜索关键词"),
-):
+def cmd_search(args):
     """单独测试联网搜索"""
     from game_buddy.web_search import format_results_for_llm, resolve_provider, search_web
 
     buddy = GameBuddy()
     cfg_prov = str(buddy.cfg.get("web_search_provider", "auto"))
     prov = resolve_provider(cfg_prov)
-    typer.echo(f"搜索: {query} (config={cfg_prov}, 实际={prov})")
-    results = search_web(query, provider=cfg_prov)
-    typer.echo(format_results_for_llm(results))
+    print(f"搜索: {args.query} (config={cfg_prov}, 实际={prov})")
+    results = search_web(args.query, provider=cfg_prov)
+    print(format_results_for_llm(results))
 
 
-@app.command()
-def observe():
+def cmd_observe(_args):
     """仅通义看图，打印 JSON"""
-    buddy = GameBuddy()
     import json
 
+    buddy = GameBuddy()
     obs = buddy.observe()
-    typer.echo(json.dumps(obs, ensure_ascii=False, indent=2))
+    print(json.dumps(obs, ensure_ascii=False, indent=2))
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="game_buddy", description="游戏陪玩助手（通义看图 + Uncensored Chat 文本）"
+    )
+    subs = parser.add_subparsers(dest="command", required=True)
+
+    p_once = subs.add_parser("once", help=cmd_once.__doc__)
+    p_once.set_defaults(func=cmd_once)
+
+    p_loop = subs.add_parser("loop", help=cmd_loop.__doc__)
+    p_loop.add_argument("--interval", "-i", type=float, default=0,
+                        help="采样间隔秒，0 表示用 config.yaml 的 sample_interval_sec")
+    p_loop.set_defaults(func=cmd_loop)
+
+    p_chat = subs.add_parser("chat", help=cmd_chat.__doc__)
+    p_chat.add_argument("text", help="你对助手说的话")
+    p_chat.add_argument("--no-screen", action="store_true",
+                        help="不重新截屏，用上次的观察")
+    p_chat.add_argument("--search", "-s", action="store_true",
+                        help="强制联网搜索后再回答")
+    p_chat.set_defaults(func=cmd_chat)
+
+    p_search = subs.add_parser("search", help=cmd_search.__doc__)
+    p_search.add_argument("query", help="搜索关键词")
+    p_search.set_defaults(func=cmd_search)
+
+    p_observe = subs.add_parser("observe", help=cmd_observe.__doc__)
+    p_observe.set_defaults(func=cmd_observe)
+
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    args.func(args)
 
 
 if __name__ == "__main__":
-    app()
+    main()

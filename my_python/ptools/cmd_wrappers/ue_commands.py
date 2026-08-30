@@ -30,13 +30,24 @@ def ue_import_fbx_cmd():
 
 @register_command('ue', 'delete-materials')
 def ue_delete_materials_cmd():
-    """删除 Meshes 文件夹中的材质资产（跳过受保护资产）"""
+    """删除 Meshes 文件夹中的材质资产（跳过受保护资产，仅手动调用）"""
     try:
         from ptools.ue_skill.mat_ops import delete_materials_in_folder
         result = delete_materials_in_folder()
         print(result)
     except Exception as e:
         print(f"删除材质时出错：{e}")
+
+
+@register_command('ue', 'copy-materials')
+def ue_copy_materials_cmd():
+    """将 Meshes 中的材质资产复制到 Materials 文件夹（不删除原件）"""
+    try:
+        from ptools.ue_skill.mat_ops import copy_materials_to_folder
+        result = copy_materials_to_folder()
+        print(result)
+    except Exception as e:
+        print(f"复制材质时出错：{e}")
 
 
 @register_command('ue', 'move-textures')
@@ -72,9 +83,20 @@ def ue_create_mat_instances_cmd():
         print(f"创建材质实例时出错：{e}")
 
 
+@register_command('ue', 'replace-materials')
+def ue_replace_materials_cmd():
+    """把模型材质槽替换为按贴图新建的材质实例（按旧材质的贴图匹配，同贴图多槽共用）"""
+    try:
+        from ptools.ue_skill.mat_instance import replace_mesh_materials_with_new_instances
+        result = replace_mesh_materials_with_new_instances()
+        print(result)
+    except Exception as e:
+        print(f"替换模型材质时出错：{e}")
+
+
 @register_command('ue', 'import-pipeline')
 def ue_import_pipeline_cmd():
-    """完整导入流水线：FBX → 删材质 → 移骨骼 → 移纹理 → 建材质实例"""
+    """完整导入流水线：FBX → 复制材质 → 移骨骼 → 移纹理 → 建材质实例（均不删除原有材质）"""
     try:
         from ptools.ue_skill.fbx_total import import_fbx_and_create_material_instances
         result = import_fbx_and_create_material_instances()

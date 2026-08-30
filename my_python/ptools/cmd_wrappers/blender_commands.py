@@ -30,7 +30,7 @@ def blender_delete_all_cmd():
 
 @register_command('blender', 'import-pmx')
 def blender_import_pmx_cmd(filepath: str = ""):
-    """导入 PMX 模型并自动执行 CATS 修复"""
+    """导入 PMX 模型（整体放大 100 倍：仅顶层对象乘 100，子级跟随；场景单位 0.01，视口远裁剪 3000 m，不自动执行 CATS 修复）"""
     try:
         from ptools.blender_skill.import_pmx import import_pmx
         result = import_pmx(filepath)
@@ -48,6 +48,17 @@ def blender_model_fix_cmd():
         print(result)
     except Exception as e:
         print(f"修复 Blender 模型时出错：{e}")
+
+
+@register_command('blender', 'setup-units')
+def blender_setup_units_cmd():
+    """设置场景单位 0.01（1单位=1cm）并调整视口裁剪平面（在 model-fix 之后执行）"""
+    try:
+        from ptools.blender_skill.setup_scene_units import setup_scene_units
+        result = setup_scene_units()
+        print(result)
+    except Exception as e:
+        print(f"设置场景单位时出错：{e}")
 
 @register_command('blender', 'import-psk')
 def blender_import_psk_cmd():

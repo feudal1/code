@@ -1,6 +1,6 @@
-﻿Log file open, 08/29/26 23:58:41
+﻿Log file open, 08/30/26 21:10:47
 LogPlatformFile: Not using cached read wrapper
-LogInit:Display: RandInit(-686688503) SRandInit(-686688501).
+LogInit:Display: RandInit(-1915904480) SRandInit(-1915904478).
 LogTaskGraph: Started task graph with 3 named threads and 8 total threads with 1 sets of task threads.
 LogInit: Version: 4.12.0-0+UE4
 LogInit: API Version: 0
@@ -23,7 +23,7 @@ LogInit: Compiled (64-bit): Mar 29 2016 06:45:58
 LogInit: Compiled with Visual C++: 19.00.23026.00
 LogInit: Build Configuration: Development
 LogInit: Branch Name: UE4
-LogInit: Command line: C:\Users\Administrator\AppData\Local\Temp\sifu_mod_7ir_049n\pakchunk99-XXX-P.pak -create=C:\Users\Administrator\AppData\Local\Temp\sifu_mod_7ir_049n\filelist.txt -compress
+LogInit: Command line: C:\Users\Administrator\AppData\Local\Temp\sifu_mod_al7fvu82\pakchunk99-XXX-P.pak -create=C:\Users\Administrator\AppData\Local\Temp\sifu_mod_al7fvu82\filelist.txt -compress
 LogInit: Base directory: E:/code/code/my_python/ptools/ue_skill/
 LogInit: Installed Engine Build: 0
 LogInit: Computer: WIN-OMD7FBORB2F
@@ -32,174 +32,73 @@ LogInit: CPU Page size=65536, Cores=6
 LogInit: High frequency timer resolution =10.000000 MHz
 LogMemory: Memory total: Physical=15.8GB (16GB approx)
 LogMemory: Platform Memory Stats for Windows
-LogMemory: Process Physical Memory: 17.59 MB used, 17.59 MB peak
-LogMemory: Process Virtual Memory: 41.59 MB used, 41.59 MB peak
-LogMemory: Physical Memory: 12131.82 MB used, 16223.24 MB total
+LogMemory: Process Physical Memory: 17.57 MB used, 17.57 MB peak
+LogMemory: Process Virtual Memory: 41.58 MB used, 41.58 MB peak
+LogMemory: Physical Memory: 11650.88 MB used, 16223.24 MB total
 LogMemory: Virtual Memory: 4284.11 MB used, 134217728.00 MB total
 LogPaths:Warning: No paths for game localization data were specifed in the game configuration.
 LogInit:Warning: No paths for engine localization data were specifed in the engine configuration.
 LogTextLocalizationManager: No translations for ('') exist, falling back to 'en' for localization and internationalization data.
-LogPakFile:Display: Loading response file C:\Users\Administrator\AppData\Local\Temp\sifu_mod_7ir_049n\filelist.txt
-LogPakFile: Added file Source: C:/Users/Administrator/AppData/Local/Temp/sifu_mod_7ir_049n/pakchunk99-XXX-P/*.* Dest: ../../../
+LogPakFile:Display: Loading response file C:\Users\Administrator\AppData\Local\Temp\sifu_mod_al7fvu82\filelist.txt
+LogPakFile: Added file Source: C:/Users/Administrator/AppData/Local/Temp/sifu_mod_al7fvu82/pakchunk99-XXX-P/*.* Dest: ../../../
 LogPakFile:Display: Added 1 entries to add to pak file.
 LogPakFile:Display: Collecting files to add to pak file...
-LogPakFile:Display: Collected 158 files in 0.00s.
-LogPakFile: Added compressed file "Materials/sp.uasset", 45.22% of original size. Compressed Size 912 bytes, Original Size 2017 bytes. 
-LogPakFile: Added compressed file "Materials/sp.uexp", 32.95% of original size. Compressed Size 174 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/sp2.uasset", 45.15% of original size. Compressed Size 912 bytes, Original Size 2020 bytes. 
-LogPakFile: Added compressed file "Materials/sp2.uexp", 32.95% of original size. Compressed Size 174 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/主角.uasset", 45.41% of original size. Compressed Size 954 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/主角.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/人偶.uasset", 45.60% of original size. Compressed Size 958 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/人偶.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/仆人.uasset", 45.41% of original size. Compressed Size 954 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/仆人.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/体.uasset", 45.78% of original size. Compressed Size 959 bytes, Original Size 2095 bytes. 
-LogPakFile: Added compressed file "Materials/体.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/凳子.uasset", 45.64% of original size. Compressed Size 959 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/凳子.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/少女.uasset", 45.50% of original size. Compressed Size 956 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/少女.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/显示屏.uasset", 45.66% of original size. Compressed Size 962 bytes, Original Size 2107 bytes. 
-LogPakFile: Added compressed file "Materials/显示屏.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/显示屏2.uasset", 45.43% of original size. Compressed Size 960 bytes, Original Size 2113 bytes. 
-LogPakFile: Added compressed file "Materials/显示屏2.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/武器1.uasset", 45.51% of original size. Compressed Size 959 bytes, Original Size 2107 bytes. 
-LogPakFile: Added compressed file "Materials/武器1.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/武器2.uasset", 45.51% of original size. Compressed Size 959 bytes, Original Size 2107 bytes. 
-LogPakFile: Added compressed file "Materials/武器2.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目.uasset", 45.44% of original size. Compressed Size 952 bytes, Original Size 2095 bytes. 
-LogPakFile: Added compressed file "Materials/目.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目2.uasset", 45.64% of original size. Compressed Size 959 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/目2.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目3.uasset", 45.55% of original size. Compressed Size 957 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/目3.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目3_1.uasset", 45.84% of original size. Compressed Size 963 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/目3_1.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目3_2.uasset", 45.79% of original size. Compressed Size 962 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/目3_2.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目3_3.uasset", 45.98% of original size. Compressed Size 966 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/目3_3.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目4.uasset", 45.60% of original size. Compressed Size 958 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/目4.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目_1.uasset", 45.87% of original size. Compressed Size 961 bytes, Original Size 2095 bytes. 
-LogPakFile: Added compressed file "Materials/目_1.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目光.uasset", 45.45% of original size. Compressed Size 955 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/目光.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目遮2.uasset", 45.61% of original size. Compressed Size 961 bytes, Original Size 2107 bytes. 
-LogPakFile: Added compressed file "Materials/目遮2.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目遮罩.uasset", 45.61% of original size. Compressed Size 961 bytes, Original Size 2107 bytes. 
-LogPakFile: Added compressed file "Materials/目遮罩.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目遮罩2.uasset", 45.48% of original size. Compressed Size 961 bytes, Original Size 2113 bytes. 
-LogPakFile: Added compressed file "Materials/目遮罩2.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目齿轮.uasset", 45.66% of original size. Compressed Size 962 bytes, Original Size 2107 bytes. 
-LogPakFile: Added compressed file "Materials/目齿轮.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/目齿轮2.uasset", 45.29% of original size. Compressed Size 957 bytes, Original Size 2113 bytes. 
-LogPakFile: Added compressed file "Materials/目齿轮2.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/肌.uasset", 45.30% of original size. Compressed Size 949 bytes, Original Size 2095 bytes. 
-LogPakFile: Added compressed file "Materials/肌.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/脸红.uasset", 45.69% of original size. Compressed Size 960 bytes, Original Size 2101 bytes. 
-LogPakFile: Added compressed file "Materials/脸红.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/裙.uasset", 45.68% of original size. Compressed Size 957 bytes, Original Size 2095 bytes. 
-LogPakFile: Added compressed file "Materials/裙.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/颜.uasset", 45.58% of original size. Compressed Size 955 bytes, Original Size 2095 bytes. 
-LogPakFile: Added compressed file "Materials/颜.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Materials/髮.uasset", 45.44% of original size. Compressed Size 952 bytes, Original Size 2095 bytes. 
-LogPakFile: Added compressed file "Materials/髮.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
-LogPakFile: Added compressed file "Meshes/SK_W_MainChar_01.uasset", 39.81% of original size. Compressed Size 6434 bytes, Original Size 16161 bytes. 
-LogPakFile: Added compressed file "Meshes/SK_W_MainChar_01.uexp", 44.21% of original size. Compressed Size 2609586 bytes, Original Size 5903177 bytes. 
-LogPakFile: Added compressed file "Meshes/SK_W_MainChar_01_PhysicsAsset.uasset", 17.44% of original size. Compressed Size 3763 bytes, Original Size 21576 bytes. 
-LogPakFile: Added compressed file "Meshes/SK_W_MainChar_01_PhysicsAsset.uexp", 11.44% of original size. Compressed Size 13827 bytes, Original Size 120910 bytes. 
-LogPakFile: Added compressed file "Textures/sp.uasset", 58.22% of original size. Compressed Size 411 bytes, Original Size 706 bytes. 
-LogPakFile: Added compressed file "Textures/sp.ubulk", 10.79% of original size. Compressed Size 603041 bytes, Original Size 5586944 bytes. 
-LogPakFile: Added compressed file "Textures/sp.uexp", 44.48% of original size. Compressed Size 2725 bytes, Original Size 6126 bytes. 
-LogPakFile: Added compressed file "Textures/sp2.uasset", 59.28% of original size. Compressed Size 444 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/sp2.uexp", 53.45% of original size. Compressed Size 105221 bytes, Original Size 196876 bytes. 
-LogPakFile: Added compressed file "Textures/主角.uasset", 58.48% of original size. Compressed Size 438 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/主角.ubulk", 13.92% of original size. Compressed Size 96913 bytes, Original Size 696320 bytes. 
-LogPakFile: Added compressed file "Textures/主角.uexp", 44.53% of original size. Compressed Size 1490 bytes, Original Size 3346 bytes. 
-LogPakFile: Added compressed file "Textures/人偶.uasset", 58.48% of original size. Compressed Size 438 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/人偶.ubulk", 30.59% of original size. Compressed Size 854538 bytes, Original Size 2793472 bytes. 
-LogPakFile: Added compressed file "Textures/人偶.uexp", 84.18% of original size. Compressed Size 2847 bytes, Original Size 3382 bytes. 
-LogPakFile: Added compressed file "Textures/仆人.uasset", 58.34% of original size. Compressed Size 437 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/仆人.ubulk", 14.57% of original size. Compressed Size 101479 bytes, Original Size 696320 bytes. 
-LogPakFile: Added compressed file "Textures/仆人.uexp", 46.59% of original size. Compressed Size 1559 bytes, Original Size 3346 bytes. 
-LogPakFile: Added compressed file "Textures/体.uasset", 58.39% of original size. Compressed Size 435 bytes, Original Size 745 bytes. 
-LogPakFile: Added compressed file "Textures/体.ubulk", 51.41% of original size. Compressed Size 1436041 bytes, Original Size 2793472 bytes. 
-LogPakFile: Added compressed file "Textures/体.uexp", 83.41% of original size. Compressed Size 2821 bytes, Original Size 3382 bytes. 
-LogPakFile: Added compressed file "Textures/凳子.uasset", 58.61% of original size. Compressed Size 439 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/凳子.ubulk", 31.81% of original size. Compressed Size 888732 bytes, Original Size 2793472 bytes. 
-LogPakFile: Added compressed file "Textures/凳子.uexp", 76.08% of original size. Compressed Size 2573 bytes, Original Size 3382 bytes. 
-LogPakFile: Added compressed file "Textures/少女.uasset", 60.87% of original size. Compressed Size 585 bytes, Original Size 961 bytes. 
-LogPakFile: Added compressed file "Textures/少女.ubulk", 27.93% of original size. Compressed Size 389022 bytes, Original Size 1392640 bytes. 
-LogPakFile: Added compressed file "Textures/少女.uexp", 53.75% of original size. Compressed Size 3331 bytes, Original Size 6197 bytes. 
-LogPakFile: Added compressed file "Textures/显示屏.uasset", 60.41% of original size. Compressed Size 583 bytes, Original Size 965 bytes. 
-LogPakFile: Added compressed file "Textures/显示屏.ubulk", 26.73% of original size. Compressed Size 372220 bytes, Original Size 1392640 bytes. 
-LogPakFile: Added compressed file "Textures/显示屏.uexp", 79.18% of original size. Compressed Size 4907 bytes, Original Size 6197 bytes. 
-LogPakFile: Added compressed file "Textures/显示屏2.uasset", 60.68% of original size. Compressed Size 588 bytes, Original Size 969 bytes. 
-LogPakFile: Added compressed file "Textures/显示屏2.ubulk", 0.24% of original size. Compressed Size 3382 bytes, Original Size 1392640 bytes. 
-LogPakFile: Added compressed file "Textures/显示屏2.uexp", 4.36% of original size. Compressed Size 270 bytes, Original Size 6197 bytes. 
-LogPakFile: Added compressed file "Textures/武器1.uasset", 58.03% of original size. Compressed Size 437 bytes, Original Size 753 bytes. 
-LogPakFile: Added compressed file "Textures/武器1.ubulk", 53.87% of original size. Compressed Size 375110 bytes, Original Size 696320 bytes. 
-LogPakFile: Added compressed file "Textures/武器1.uexp", 85.74% of original size. Compressed Size 2869 bytes, Original Size 3346 bytes. 
-LogPakFile: Added compressed file "Textures/武器2.uasset", 58.03% of original size. Compressed Size 437 bytes, Original Size 753 bytes. 
-LogPakFile: Added compressed file "Textures/武器2.ubulk", 56.14% of original size. Compressed Size 390900 bytes, Original Size 696320 bytes. 
-LogPakFile: Added compressed file "Textures/武器2.uexp", 85.27% of original size. Compressed Size 2853 bytes, Original Size 3346 bytes. 
-LogPakFile: Added compressed file "Textures/目.uasset", 58.39% of original size. Compressed Size 435 bytes, Original Size 745 bytes. 
-LogPakFile: Added compressed file "Textures/目.ubulk", 24.07% of original size. Compressed Size 41406 bytes, Original Size 172032 bytes. 
-LogPakFile: Added compressed file "Textures/目.uexp", 55.35% of original size. Compressed Size 1832 bytes, Original Size 3310 bytes. 
-LogPakFile: Added compressed file "Textures/目2.uasset", 58.61% of original size. Compressed Size 439 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/目2.ubulk", 5.79% of original size. Compressed Size 323332 bytes, Original Size 5586944 bytes. 
-LogPakFile: Added compressed file "Textures/目2.uexp", 15.64% of original size. Compressed Size 958 bytes, Original Size 6126 bytes. 
-LogPakFile: Added compressed file "Textures/目3.uasset", 58.48% of original size. Compressed Size 438 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/目3.ubulk", 16.34% of original size. Compressed Size 56211 bytes, Original Size 344064 bytes. 
-LogPakFile: Added compressed file "Textures/目3.uexp", 32.80% of original size. Compressed Size 1986 bytes, Original Size 6054 bytes. 
-LogPakFile: Added compressed file "Textures/目3_1.uasset", 58.48% of original size. Compressed Size 438 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/目3_1.ubulk", 16.76% of original size. Compressed Size 57661 bytes, Original Size 344064 bytes. 
-LogPakFile: Added compressed file "Textures/目3_1.uexp", 31.20% of original size. Compressed Size 1889 bytes, Original Size 6054 bytes. 
-LogPakFile: Added compressed file "Textures/目3_2.uasset", 58.61% of original size. Compressed Size 439 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/目3_2.ubulk", 2.04% of original size. Compressed Size 7015 bytes, Original Size 344064 bytes. 
-LogPakFile: Added compressed file "Textures/目3_2.uexp", 11.38% of original size. Compressed Size 689 bytes, Original Size 6054 bytes. 
-LogPakFile: Added compressed file "Textures/目3_3.uasset", 58.74% of original size. Compressed Size 440 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/目3_3.ubulk", 16.91% of original size. Compressed Size 58172 bytes, Original Size 344064 bytes. 
-LogPakFile: Added compressed file "Textures/目3_3.uexp", 33.18% of original size. Compressed Size 2009 bytes, Original Size 6054 bytes. 
-LogPakFile: Added compressed file "Textures/目4.uasset", 58.48% of original size. Compressed Size 438 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/目4.ubulk", 3.08% of original size. Compressed Size 2520 bytes, Original Size 81920 bytes. 
-LogPakFile: Added compressed file "Textures/目4.uexp", 11.42% of original size. Compressed Size 687 bytes, Original Size 6018 bytes. 
-LogPakFile: Added compressed file "Textures/目_1.uasset", 58.39% of original size. Compressed Size 435 bytes, Original Size 745 bytes. 
-LogPakFile: Added compressed file "Textures/目_1.ubulk", 19.13% of original size. Compressed Size 65822 bytes, Original Size 344064 bytes. 
-LogPakFile: Added compressed file "Textures/目_1.uexp", 38.27% of original size. Compressed Size 2317 bytes, Original Size 6054 bytes. 
-LogPakFile: Added compressed file "Textures/目光.uasset", 58.61% of original size. Compressed Size 439 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/目光.ubulk", 2.14% of original size. Compressed Size 7376 bytes, Original Size 344064 bytes. 
-LogPakFile: Added compressed file "Textures/目光.uexp", 13.16% of original size. Compressed Size 797 bytes, Original Size 6054 bytes. 
-LogPakFile: Added compressed file "Textures/目遮2.uasset", 58.30% of original size. Compressed Size 439 bytes, Original Size 753 bytes. 
-LogPakFile: Added compressed file "Textures/目遮2.ubulk", 8.91% of original size. Compressed Size 30648 bytes, Original Size 344064 bytes. 
-LogPakFile: Added compressed file "Textures/目遮2.uexp", 8.62% of original size. Compressed Size 522 bytes, Original Size 6054 bytes. 
-LogPakFile: Added compressed file "Textures/目遮罩.uasset", 58.70% of original size. Compressed Size 442 bytes, Original Size 753 bytes. 
-LogPakFile: Added compressed file "Textures/目遮罩.ubulk", 0.96% of original size. Compressed Size 53425 bytes, Original Size 5586944 bytes. 
-LogPakFile: Added compressed file "Textures/目遮罩.uexp", 13.65% of original size. Compressed Size 836 bytes, Original Size 6126 bytes. 
-LogPakFile: Added compressed file "Textures/目遮罩2.uasset", 58.39% of original size. Compressed Size 442 bytes, Original Size 757 bytes. 
-LogPakFile: Added compressed file "Textures/目遮罩2.ubulk", 3.13% of original size. Compressed Size 10762 bytes, Original Size 344064 bytes. 
-LogPakFile: Added compressed file "Textures/目遮罩2.uexp", 16.70% of original size. Compressed Size 1011 bytes, Original Size 6054 bytes. 
-LogPakFile: Added compressed file "Textures/目齿轮.uasset", 58.70% of original size. Compressed Size 442 bytes, Original Size 753 bytes. 
-LogPakFile: Added compressed file "Textures/目齿轮.ubulk", 15.50% of original size. Compressed Size 53332 bytes, Original Size 344064 bytes. 
-LogPakFile: Added compressed file "Textures/目齿轮.uexp", 39.08% of original size. Compressed Size 2366 bytes, Original Size 6054 bytes. 
-LogPakFile: Added compressed file "Textures/目齿轮2.uasset", 58.39% of original size. Compressed Size 442 bytes, Original Size 757 bytes. 
-LogPakFile: Added compressed file "Textures/目齿轮2.ubulk", 15.89% of original size. Compressed Size 54655 bytes, Original Size 344064 bytes. 
-LogPakFile: Added compressed file "Textures/目齿轮2.uexp", 39.05% of original size. Compressed Size 2364 bytes, Original Size 6054 bytes. 
-LogPakFile: Added compressed file "Textures/肌.uasset", 58.52% of original size. Compressed Size 436 bytes, Original Size 745 bytes. 
-LogPakFile: Added compressed file "Textures/肌.ubulk", 2.73% of original size. Compressed Size 152277 bytes, Original Size 5586944 bytes. 
-LogPakFile: Added compressed file "Textures/肌.uexp", 21.22% of original size. Compressed Size 1300 bytes, Original Size 6126 bytes. 
-LogPakFile: Added compressed file "Textures/脸红.uasset", 58.74% of original size. Compressed Size 440 bytes, Original Size 749 bytes. 
-LogPakFile: Added compressed file "Textures/脸红.ubulk", 26.57% of original size. Compressed Size 1484720 bytes, Original Size 5586944 bytes. 
-LogPakFile: Added compressed file "Textures/脸红.uexp", 56.97% of original size. Compressed Size 3490 bytes, Original Size 6126 bytes. 
-LogPakFile: Added compressed file "Textures/裙.uasset", 58.26% of original size. Compressed Size 434 bytes, Original Size 745 bytes. 
-LogPakFile: Added compressed file "Textures/裙.ubulk", 51.87% of original size. Compressed Size 1449051 bytes, Original Size 2793472 bytes. 
-LogPakFile: Added compressed file "Textures/裙.uexp", 83.74% of original size. Compressed Size 2832 bytes, Original Size 3382 bytes. 
-LogPakFile: Added compressed file "Textures/颜.uasset", 58.52% of original size. Compressed Size 436 bytes, Original Size 745 bytes. 
-LogPakFile: Added compressed file "Textures/颜.ubulk", 28.32% of original size. Compressed Size 791249 bytes, Original Size 2793472 bytes. 
-LogPakFile: Added compressed file "Textures/颜.uexp", 65.88% of original size. Compressed Size 2228 bytes, Original Size 3382 bytes. 
-LogPakFile: Added compressed file "Textures/髮.uasset", 58.39% of original size. Compressed Size 435 bytes, Original Size 745 bytes. 
-LogPakFile: Added compressed file "Textures/髮.ubulk", 53.93% of original size. Compressed Size 1506489 bytes, Original Size 2793472 bytes. 
-LogPakFile: Added compressed file "Textures/髮.uexp", 83.21% of original size. Compressed Size 2814 bytes, Original Size 3382 bytes. 
-LogPakFile:Display: Added 158 files, 14625725 bytes total, time 2.38s.
+LogPakFile:Display: Collected 57 files in 0.00s.
+LogPakFile: Added compressed file "Materials/common_face_d.uasset", 45.02% of original size. Compressed Size 923 bytes, Original Size 2050 bytes. 
+LogPakFile: Added compressed file "Materials/common_face_d.uexp", 33.71% of original size. Compressed Size 178 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_1_d.uasset", 45.40% of original size. Compressed Size 943 bytes, Original Size 2077 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_1_d.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_2_d.uasset", 45.11% of original size. Compressed Size 937 bytes, Original Size 2077 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_2_d.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_3_d.uasset", 44.63% of original size. Compressed Size 927 bytes, Original Size 2077 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_3_d.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_eyes_d.uasset", 44.87% of original size. Compressed Size 936 bytes, Original Size 2086 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_eyes_d.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_face_d.uasset", 45.06% of original size. Compressed Size 940 bytes, Original Size 2086 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_face_d.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_face_d_ncl1_1.uasset", 45.22% of original size. Compressed Size 950 bytes, Original Size 2101 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_face_d_ncl1_1.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_hair_1_d2.uasset", 44.92% of original size. Compressed Size 941 bytes, Original Size 2095 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_hair_1_d2.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_hair_2_d.uasset", 45.08% of original size. Compressed Size 943 bytes, Original Size 2092 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_hair_2_d.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_weapon_01_d.uasset", 44.93% of original size. Compressed Size 944 bytes, Original Size 2101 bytes. 
+LogPakFile: Added compressed file "Materials/T_player_072_radio_weapon_01_d.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Materials/T_Player_072_weapon_2_d.uasset", 44.52% of original size. Compressed Size 926 bytes, Original Size 2080 bytes. 
+LogPakFile: Added compressed file "Materials/T_Player_072_weapon_2_d.uexp", 32.77% of original size. Compressed Size 173 bytes, Original Size 528 bytes. 
+LogPakFile: Added compressed file "Meshes/SK_W_MainChar_01.uasset", 39.46% of original size. Compressed Size 5939 bytes, Original Size 15052 bytes. 
+LogPakFile: Added compressed file "Meshes/SK_W_MainChar_01.uexp", 34.18% of original size. Compressed Size 3569619 bytes, Original Size 10444225 bytes. 
+LogPakFile: Added compressed file "Textures/common_face_d.uasset", 57.69% of original size. Compressed Size 420 bytes, Original Size 728 bytes. 
+LogPakFile: Added compressed file "Textures/common_face_d.ubulk", 5.01% of original size. Compressed Size 280184 bytes, Original Size 5586944 bytes. 
+LogPakFile: Added compressed file "Textures/common_face_d.uexp", 64.25% of original size. Compressed Size 3936 bytes, Original Size 6126 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_1_d.uasset", 57.51% of original size. Compressed Size 429 bytes, Original Size 746 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_1_d.ubulk", 48.49% of original size. Compressed Size 5422028 bytes, Original Size 11182080 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_1_d.uexp", 80.43% of original size. Compressed Size 2749 bytes, Original Size 3418 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_2_d.uasset", 57.51% of original size. Compressed Size 429 bytes, Original Size 746 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_2_d.ubulk", 52.44% of original size. Compressed Size 5864211 bytes, Original Size 11182080 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_2_d.uexp", 84.29% of original size. Compressed Size 2881 bytes, Original Size 3418 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_3_d.uasset", 57.64% of original size. Compressed Size 430 bytes, Original Size 746 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_3_d.ubulk", 44.21% of original size. Compressed Size 76051 bytes, Original Size 172032 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_3_d.uexp", 69.82% of original size. Compressed Size 2311 bytes, Original Size 3310 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_eyes_d.uasset", 57.31% of original size. Compressed Size 431 bytes, Original Size 752 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_eyes_d.ubulk", 15.81% of original size. Compressed Size 110121 bytes, Original Size 696320 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_eyes_d.uexp", 35.00% of original size. Compressed Size 1171 bytes, Original Size 3346 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_face_d.uasset", 57.58% of original size. Compressed Size 433 bytes, Original Size 752 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_face_d.ubulk", 15.15% of original size. Compressed Size 1694025 bytes, Original Size 11182080 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_face_d.uexp", 61.59% of original size. Compressed Size 2105 bytes, Original Size 3418 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_face_d_ncl1_1.uasset", 57.74% of original size. Compressed Size 440 bytes, Original Size 762 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_face_d_ncl1_1.ubulk", 15.15% of original size. Compressed Size 1694025 bytes, Original Size 11182080 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_face_d_ncl1_1.uexp", 61.59% of original size. Compressed Size 2105 bytes, Original Size 3418 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_hair_1_d2.uasset", 57.39% of original size. Compressed Size 435 bytes, Original Size 758 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_hair_1_d2.ubulk", 27.52% of original size. Compressed Size 3077668 bytes, Original Size 11182080 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_hair_1_d2.uexp", 75.57% of original size. Compressed Size 2583 bytes, Original Size 3418 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_hair_2_d.uasset", 57.28% of original size. Compressed Size 433 bytes, Original Size 756 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_hair_2_d.ubulk", 28.70% of original size. Compressed Size 3208944 bytes, Original Size 11182080 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_hair_2_d.uexp", 76.36% of original size. Compressed Size 2610 bytes, Original Size 3418 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_weapon_01_d.uasset", 57.48% of original size. Compressed Size 438 bytes, Original Size 762 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_weapon_01_d.ubulk", 30.92% of original size. Compressed Size 106396 bytes, Original Size 344064 bytes. 
+LogPakFile: Added compressed file "Textures/T_player_072_radio_weapon_01_d.uexp", 46.45% of original size. Compressed Size 2812 bytes, Original Size 6054 bytes. 
+LogPakFile: Added compressed file "Textures/T_Player_072_weapon_2_d.uasset", 57.49% of original size. Compressed Size 430 bytes, Original Size 748 bytes. 
+LogPakFile: Added compressed file "Textures/T_Player_072_weapon_2_d.ubulk", 54.32% of original size. Compressed Size 6073974 bytes, Original Size 11182080 bytes. 
+LogPakFile: Added compressed file "Textures/T_Player_072_weapon_2_d.uexp", 81.28% of original size. Compressed Size 2778 bytes, Original Size 3418 bytes. 
+LogPakFile:Display: Added 57 files, 31285578 bytes total, time 3.72s.

@@ -28,7 +28,6 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(_
 
 import http.client
 import json
-import typer
 from ptools import register_command
 
 model = os.environ.get("ali_vlm", "qwen3.5-flash")
@@ -238,13 +237,14 @@ def execute_shell_and_capture_result(llm_response):
 
 
 @register_command("llm", "chat")
-def llm_chat_cmd(
-    text: str = typer.Argument(..., help="要发送给 LLM 的文本"),
-):
-    """与 LLM 对话（单轮输入，输出回复）"""
+def llm_chat_cmd(text: str):
+    """与 LLM 对话（单轮输入，输出回复）
+
+    text: 要发送给 LLM 的文本
+    """
     reply = llm_chat(text)
     if reply is None:
-        raise typer.Exit(code=1)
+        sys.exit(1)
     print(reply)
 
 
