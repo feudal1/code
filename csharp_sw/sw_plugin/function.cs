@@ -2386,6 +2386,55 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1082, "导出备料BOM", "复用零件 BOM 的收集、分段与缩略图逻辑，并从手动备料清单追加「备料数量」列；输出「钣金\\装配体名_备料BOM.xlsx」", "export_material_prep_bom", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void MaterialPrepPartBom()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体，无法导出备料 BOM");
+                return;
+            }
+
+            if (string.IsNullOrEmpty(swModel.GetPathName()))
+            {
+                swApp.SendMsgToUser("装配体尚未保存，请先保存后再导出备料 BOM");
+                return;
+            }
+
+            Console.WriteLine("=== 开始导出备料 BOM（零件 BOM + 备料数量，1082）===");
+            int rc = asm2bom.run(swApp, swModel, "备料零件BOM").GetAwaiter().GetResult();
+            if (rc != 0)
+            {
+                swApp.SendMsgToUser("备料 BOM 导出未完成，请查看插件输出窗口中的错误信息");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"备料 BOM 导出失败：{ex.Message}");
+            swApp?.SendMsgToUser($"备料 BOM 导出失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1044, "导出BOM（钣金下料）", "仅导出装配体中的钣金件BOM到Excel（一行/实体，多实体零件拆行），文件名为「装配体名_下料.xlsx」；写表前自动在 data 目录补充缺失 PNG再嵌入首列", "export_bom_sheet_blanking", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void SheetMetalBlanking2bom()
     {

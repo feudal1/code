@@ -22,6 +22,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using System.Drawing.Drawing2D;
+using System.Data.SQLite;
 using SolidWorksAddinStudy.Services;
 
 namespace tools
@@ -4565,6 +4566,7 @@ namespace tools
                 bool isAssemblyMode = string.Equals(exportType, "装配体", StringComparison.OrdinalIgnoreCase);
                 bool isHierarchicalAssemblyBom = string.Equals(exportType, "装配体层级表", StringComparison.OrdinalIgnoreCase);
                 bool isPaintUnitPartBom = string.Equals(exportType, "喷漆单位零件BOM", StringComparison.OrdinalIgnoreCase);
+                bool isMaterialPrepPartBom = string.Equals(exportType, "备料零件BOM", StringComparison.OrdinalIgnoreCase);
 
                 Console.WriteLine($"=== 开始BOM导出（{exportType}）===");
                 // 确保是装配体
@@ -4572,7 +4574,7 @@ namespace tools
                 {
                     string msg = "错误：当前文档不是装配体。";
                     Console.WriteLine(msg);
-                    if (isHierarchicalAssemblyBom || isPaintUnitPartBom)
+                    if (isHierarchicalAssemblyBom || isPaintUnitPartBom || isMaterialPrepPartBom)
                     {
                         swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
                     }
@@ -4585,7 +4587,7 @@ namespace tools
                 {
                     string msg = "错误：文档尚未保存，请先保存文件。";
                     Console.WriteLine(msg);
-                    if (isHierarchicalAssemblyBom || isPaintUnitPartBom)
+                    if (isHierarchicalAssemblyBom || isPaintUnitPartBom || isMaterialPrepPartBom)
                     {
                         swApp.SendMsgToUser2(msg, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
                     }
@@ -4607,11 +4609,11 @@ namespace tools
                 bool filterMachining = string.Equals(exportType, "机加件", StringComparison.OrdinalIgnoreCase);
                 bool filterPurchased = string.Equals(exportType, "外购件", StringComparison.OrdinalIgnoreCase);
                 bool filterPart = string.Equals(exportType, "零件", StringComparison.OrdinalIgnoreCase);
-                bool isValidType = isAssemblyMode || isHierarchicalAssemblyBom || isPaintUnitPartBom
+                bool isValidType = isAssemblyMode || isHierarchicalAssemblyBom || isPaintUnitPartBom || isMaterialPrepPartBom
                     || filterSheetMetal || filterTube || filterMachining || filterPurchased || filterPart;
                 if (!isValidType)
                 {
-                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件下料/钣金件工程图/钣金件报价/钣金件/管件/机加件/外购件/装配体/装配体层级表/喷漆单位零件BOM/零件");
+                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件下料/钣金件工程图/钣金件报价/钣金件/管件/机加件/外购件/装配体/装配体层级表/喷漆单位零件BOM/备料零件BOM/零件");
                     return -1;
                 }
 
@@ -4634,7 +4636,7 @@ namespace tools
                 }
 
                 // 喷漆单位零件 BOM：全部零件纳入；喷漆装配体不展开子件；区分喷漆/非喷漆与钣金/方管/机加。
-                if (isPaintUnitPartBom)
+                if (isPaintUnitPartBom || isMaterialPrepPartBom)
                 {
                     return RunPaintUnitPartBomDirectExcel(
                         swApp,
@@ -4644,7 +4646,8 @@ namespace tools
                         exportExcel,
                         embedThumbnailsInExcel,
                         taskPaneCollectionMode,
-                        stopwatch);
+                        stopwatch,
+                        includeMaterialPrepQuantity: isMaterialPrepPartBom);
                 }
 
                 // 钣金/方管 BOM 产出目录分别为模型目录下「钣金」「方管」；装配体/零件 BOM 的 DWG 预扫根与 drw2dwg 一致用「钣金」（不再拼接装配文件夹名前缀）
@@ -11399,7 +11402,8 @@ namespace tools
             bool exportExcel,
             bool embedThumbnailsInExcel,
             bool taskPaneCollectionMode,
-            System.Diagnostics.Stopwatch stopwatch)
+            System.Diagnostics.Stopwatch stopwatch,
+            bool includeMaterialPrepQuantity = false)
         {
             var bomPartsForExport = new Dictionary<string, BomPartExportInfo>(StringComparer.OrdinalIgnoreCase);
             long msPartRows = 0, msSections = 0, msThumbnails = 0, msExcel = 0, msRemote = 0;
@@ -11529,7 +11533,8 @@ namespace tools
             string asmBase = Path.GetFileNameWithoutExtension(fullPath) ?? "assembly";
             string outputRootName = "钣金";
             string bomExcelDir = Path.Combine(assemblyDirectory, outputRootName);
-            string excelpath = Path.Combine(bomExcelDir, asmBase + "_零件BOM.xlsx");
+            string excelSuffix = includeMaterialPrepQuantity ? "_备料BOM.xlsx" : "_零件BOM.xlsx";
+            string excelpath = Path.Combine(bomExcelDir, asmBase + excelSuffix);
             bool bomExcelWriteOk = true;
 
             if (exportExcel)
@@ -11555,7 +11560,8 @@ namespace tools
                     thumbDirForExcel,
                     bomPartsForExport.Values,
                     out string? writeErr,
-                    assemblyFullPath: fullPath);
+                    assemblyFullPath: fullPath,
+                    includeMaterialPrepQuantity: includeMaterialPrepQuantity);
                 msExcel = stopwatch.ElapsedMilliseconds;
 
                 if (!bomExcelWriteOk)
@@ -11567,7 +11573,7 @@ namespace tools
                 }
                 else
                 {
-                    Console.WriteLine($"零件 BOM 已导出：{excelpath}");
+                    Console.WriteLine($"{(includeMaterialPrepQuantity ? "备料 BOM" : "零件 BOM")} 已导出：{excelpath}");
                 }
             }
 
@@ -11579,7 +11585,7 @@ namespace tools
 
             bool recordWorkflow = partRows.Count > 0
                 && (!exportExcel || (bomExcelWriteOk && File.Exists(excelpath)));
-            if (recordWorkflow)
+            if (recordWorkflow && !includeMaterialPrepQuantity)
             {
                 LastPaintUnitWorkflowMachineCount = CountPaintUnitWorkflowMachines(partRows);
                 TryRecordBomWorkflowPaintUnitExport(fullPath, excelpath, containerName, partRows, sections);
@@ -11587,7 +11593,10 @@ namespace tools
 
             if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
             {
-                BomExportHistoryPublisher.RecordExport(fullPath, "喷漆单位零件BOM", excelpath);
+                if (!includeMaterialPrepQuantity)
+                {
+                    BomExportHistoryPublisher.RecordExport(fullPath, "喷漆单位零件BOM", excelpath);
+                }
                 // 写入装配体 BOM 列表源库（含缩略图），否则未「刷新模型」过的装配体在 TS 页不可见
                 try
                 {
@@ -11603,7 +11612,7 @@ namespace tools
             }
 
             string timingMsg =
-                $"零件 BOM 导出完成\n"
+                $"{(includeMaterialPrepQuantity ? "备料 BOM" : "零件 BOM")} 导出完成\n"
                 + $"总耗时：{stopwatch.ElapsedMilliseconds}ms\n"
                 + $"收集/分类：{msPartRows}ms\n"
                 + $"分段：{msSections - msPartRows}ms\n"
@@ -12477,6 +12486,172 @@ namespace tools
             return -1;
         }
 
+        private static string NormalizeMaterialPrepPartName(string? partName)
+        {
+            string name = (partName ?? string.Empty).Trim();
+            if (name.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                || name.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                name = Path.GetFileNameWithoutExtension(name) ?? name;
+            }
+
+            return name.Trim();
+        }
+
+        /// <summary>读取「手动备料」页的当前数量；库不存在或正忙时按空清单导出，不阻断 BOM。</summary>
+        private static IReadOnlyDictionary<string, int> LoadManualMaterialPrepQuantities()
+        {
+            var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            string configuredPath = (System.Environment.GetEnvironmentVariable("MANUAL_MATERIAL_PREP_DB_PATH") ?? string.Empty).Trim();
+            string dataDir = (System.Environment.GetEnvironmentVariable("SW_DATA_DIR") ?? string.Empty).Trim();
+            string dbPath = !string.IsNullOrEmpty(configuredPath)
+                ? configuredPath
+                : Path.Combine(string.IsNullOrEmpty(dataDir) ? @"E:\my_data" : dataDir, "manual_material_prep.db");
+
+            if (!File.Exists(dbPath))
+            {
+                Console.WriteLine($"[备料BOM] 手动备料库不存在，备料数量按 0：{dbPath}");
+                return result;
+            }
+
+            try
+            {
+                using var connection = new SQLiteConnection($"Data Source={dbPath};Version=3;Read Only=True;");
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "SELECT part_name, quantity FROM manual_prep_items";
+                using SQLiteDataReader reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    string key = NormalizeMaterialPrepPartName(reader["part_name"]?.ToString());
+                    if (string.IsNullOrEmpty(key))
+                    {
+                        continue;
+                    }
+
+                    int quantity = 0;
+                    try { quantity = Math.Max(0, Convert.ToInt32(reader["quantity"], CultureInfo.InvariantCulture)); }
+                    catch { }
+                    result[key] = result.TryGetValue(key, out int existing)
+                        ? existing + quantity
+                        : quantity;
+                }
+
+                Console.WriteLine($"[备料BOM] 已读取手动备料数量 {result.Count} 项：{dbPath}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[备料BOM] 读取手动备料库失败，备料数量按 0：{ex.Message}");
+            }
+
+            return result;
+        }
+
+        /// <summary>在所有零件 BOM 明细页末尾追加「备料数量」列；目录页不改。</summary>
+        private static void AddMaterialPrepQuantityColumn(
+            XSSFWorkbook wb,
+            IReadOnlyDictionary<string, int> prepQuantities,
+            ICellStyle centered,
+            ICellStyle headerStyle)
+        {
+            int updatedSheets = 0;
+            for (int sheetIndex = 0; sheetIndex < wb.NumberOfSheets; sheetIndex++)
+            {
+                INpoiSheet sheet = wb.GetSheetAt(sheetIndex);
+                int headerRow0 = FindPaintUnitPartBomHeaderRowIndex(sheet);
+                if (headerRow0 < 0)
+                {
+                    continue;
+                }
+
+                IRow? headerRow = sheet.GetRow(headerRow0);
+                if (headerRow == null)
+                {
+                    continue;
+                }
+
+                int partNameCol = -1;
+                int prepCol = -1;
+                int headerLast = Math.Max(0, (int)headerRow.LastCellNum);
+                for (int c = 0; c < Math.Max(headerLast, 8); c++)
+                {
+                    string text = GetBomCellDisplayText(headerRow.GetCell(c));
+                    if (string.Equals(text, "零件号", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(text, "零件名称", StringComparison.OrdinalIgnoreCase))
+                    {
+                        partNameCol = c;
+                    }
+                    else if (string.Equals(text, "备料数量", StringComparison.OrdinalIgnoreCase))
+                    {
+                        prepCol = c;
+                    }
+                }
+
+                if (partNameCol < 0)
+                {
+                    continue;
+                }
+
+                if (prepCol < 0)
+                {
+                    prepCol = Math.Max(PaintUnitPartBomLastCol + 1, headerLast);
+                }
+
+                ICell prepHeaderCell = headerRow.GetCell(prepCol) ?? headerRow.CreateCell(prepCol);
+                prepHeaderCell.SetCellValue("备料数量");
+                prepHeaderCell.CellStyle = headerStyle;
+                sheet.SetColumnWidth(prepCol, 10 * 256);
+
+                for (int r = headerRow0 + 1; r <= sheet.LastRowNum; r++)
+                {
+                    IRow? row = sheet.GetRow(r);
+                    if (row == null)
+                    {
+                        continue;
+                    }
+
+                    string partName = NormalizeMaterialPrepPartName(GetBomCellDisplayText(row.GetCell(partNameCol)));
+                    if (string.IsNullOrEmpty(partName)
+                        || string.Equals(partName, "返回目录", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(partName, "返回上级", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    int quantity = prepQuantities.TryGetValue(partName, out int found) ? found : 0;
+                    ICell prepCell = row.GetCell(prepCol) ?? row.CreateCell(prepCol);
+                    prepCell.SetCellValue(quantity);
+                    prepCell.CellStyle = centered;
+                }
+
+                // 标题原本合并到「类别」列；新列加入后同步扩展合并范围。
+                var expandedMerges = new List<CellRangeAddress>();
+                for (int i = sheet.NumMergedRegions - 1; i >= 0; i--)
+                {
+                    CellRangeAddress region = sheet.GetMergedRegion(i);
+                    if (region.FirstColumn == 0
+                        && region.LastColumn == PaintUnitPartBomLastCol
+                        && region.FirstRow <= headerRow0)
+                    {
+                        expandedMerges.Add(new CellRangeAddress(
+                            region.FirstRow,
+                            region.LastRow,
+                            region.FirstColumn,
+                            prepCol));
+                        sheet.RemoveMergedRegion(i);
+                    }
+                }
+                foreach (CellRangeAddress region in expandedMerges)
+                {
+                    sheet.AddMergedRegion(region);
+                }
+
+                updatedSheets++;
+            }
+
+            Console.WriteLine($"[备料BOM] 已为 {updatedSheets} 个明细工作表添加「备料数量」列");
+        }
+
         private static string GetBomCellDisplayText(ICell? cell)
         {
             if (cell == null)
@@ -12578,7 +12753,8 @@ namespace tools
             string? thumbnailDirectory,
             IEnumerable<BomPartExportInfo>? thumbnailExportFallback,
             out string? failureReason,
-            string? assemblyFullPath = null)
+            string? assemblyFullPath = null,
+            bool includeMaterialPrepQuantity = false)
         {
             failureReason = null;
             if (sections == null || sections.Count == 0 || string.IsNullOrWhiteSpace(excelPath))
@@ -12851,6 +13027,12 @@ namespace tools
                         thumbnailDirectory,
                         thumbnailExportFallback,
                         assemblyFullPath);
+                }
+
+                if (includeMaterialPrepQuantity)
+                {
+                    IReadOnlyDictionary<string, int> prepQuantities = LoadManualMaterialPrepQuantities();
+                    AddMaterialPrepQuantityColumn(wb, prepQuantities, centered, titleMerged);
                 }
 
                 // 收尾：把「目录」sheet 调到第 0 位（预克隆的「零件整机N-…」、section sheet 创建顺序可能排在目录前面），
