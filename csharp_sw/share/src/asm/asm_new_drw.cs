@@ -25,12 +25,12 @@ namespace tools
         private const double RightViewX = 0.255;
         private const double RightViewY = 0.135;
 
-        // 右下角爆炸等轴侧：A4 右下角信息表锚在 (0.292, 0.005)；
-        // 中心点抬高避开信息表，包络超出目标框时自适应等比缩小（只缩小不放大）
+        // 右下角爆炸等轴侧：A4 右下角信息表锚在 (0.292, 0.005)、实测表顶约 0.034；
+        // 目标框下缘抬到 0.041 避开信息表，包络超出目标框时自适应等比缩小（只缩小不放大）
         private const double ExplodedIsoViewX = 0.243;
-        private const double ExplodedIsoViewY = 0.053;
+        private const double ExplodedIsoViewY = 0.063;
         private const double ExplodedIsoMaxWidth = 0.095;
-        private const double ExplodedIsoMaxHeight = 0.054;
+        private const double ExplodedIsoMaxHeight = 0.044;
 
         static public void run(SldWorks swApp, ModelDoc2 swModel, string? belongingAssemblyPathOverride = null)
         {
