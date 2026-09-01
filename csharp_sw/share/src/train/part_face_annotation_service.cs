@@ -65,7 +65,10 @@ namespace tools
         public const int WlIterations = 1;
         private const int FaceGridSize = 5;
         private const int MaxPointsPerFace = 36;
-        private const int MaxTrianglesPerFace = 180;
+        // 标注页用 three.js 把网格渲染成实体，按 stride 抽稀会让圆柱面千疮百孔；
+        // 上限只用来防病态大零件撑爆 JSON 响应，正常面取全量细分。
+        private const int MaxTrianglesPerFace = 24000;
+        private const int MaxTrianglesPerPart = 300000;
         private const int MaxLoopPointsPerFace = 480;
         private const double PredictMinSimilarity = 0.72;
 
@@ -291,6 +294,7 @@ namespace tools
             var faces = new List<PartFaceCloudRow>();
             int labeledCount = 0;
             int predictedCount = 0;
+            int partTriangleBudget = MaxTrianglesPerPart;
 
             foreach (BodyGraph graph in graphs)
             {
@@ -301,7 +305,8 @@ namespace tools
                         out List<double[]> points,
                         out List<PartFaceLoopRow> loops,
                         out List<double[]> meshVertices,
-                        out List<int> meshIndices);
+                        out List<int> meshIndices,
+                        ref partTriangleBudget);
                     if (points.Count == 0 && loops.Count == 0 && meshVertices.Count == 0)
                     {
                         continue;
@@ -748,7 +753,8 @@ namespace tools
             out List<double[]> pointsMm,
             out List<PartFaceLoopRow> loops,
             out List<double[]> meshVertices,
-            out List<int> meshIndices)
+            out List<int> meshIndices,
+            ref int partTriangleBudget)
         {
             pointsMm = new List<double[]>();
             loops = new List<PartFaceLoopRow>();
@@ -760,7 +766,7 @@ namespace tools
             }
 
             loops = SampleFaceLoops(face);
-            SampleFaceTessellation(face, meshVertices, meshIndices);
+            SampleFaceTessellation(face, meshVertices, meshIndices, ref partTriangleBudget);
             if (meshVertices.Count == 0)
             {
                 SampleFacePointsMm(face, pointsMm, MaxPointsPerFace);
@@ -1080,7 +1086,11 @@ namespace tools
             return points;
         }
 
-        private static void SampleFaceTessellation(Face2 face, List<double[]> vertices, List<int> indices)
+        private static void SampleFaceTessellation(
+            Face2 face,
+            List<double[]> vertices,
+            List<int> indices,
+            ref int partTriangleBudget)
         {
             try
             {
@@ -1101,11 +1111,18 @@ namespace tools
                 }
 
                 int triCount = coords.Count / 9;
+                if (triCount > partTriangleBudget)
+                {
+                    // 剩余零件预算装不下整面：整面跳过网格（采样点兜底），不发半抽稀的破面。
+                    return;
+                }
+
                 int stride = triCount > MaxTrianglesPerFace
                     ? (int)Math.Ceiling(triCount / (double)MaxTrianglesPerFace)
                     : 1;
 
                 var map = new Dictionary<string, int>();
+                int takenTriangles = 0;
                 for (int t = 0; t < triCount; t += stride)
                 {
                     int baseIdx = t * 9;
@@ -1139,7 +1156,10 @@ namespace tools
                     indices.Add(triVerts[0]);
                     indices.Add(triVerts[1]);
                     indices.Add(triVerts[2]);
+                    takenTriangles++;
                 }
+
+                partTriangleBudget -= takenTriangles;
             }
             catch (Exception ex)
             {

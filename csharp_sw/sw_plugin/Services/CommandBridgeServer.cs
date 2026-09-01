@@ -356,6 +356,14 @@ namespace SolidWorksAddinStudy
         [JsonProperty("assemblyPath", NullValueHandling = NullValueHandling.Ignore)]
         public string? AssemblyPath { get; set; }
 
+        /// <summary><c>export_assembly_glb</c>：整机 GLB 缓存路径（网页端 3D 点选用）。</summary>
+        [JsonProperty("assemblyGlbPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? AssemblyGlbPath { get; set; }
+
+        /// <summary><c>export_assembly_glb</c>：装配树全量组件行，供网页端把 GLB 节点映射回 BOM 行。</summary>
+        [JsonProperty("assemblyGlbComponentRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeAssemblyGlbComponentRow>? AssemblyGlbComponentRows { get; set; }
+
         /// <summary>当前活动装配体文件名（含扩展名，<c>ai_get_active_assembly_name</c>）。</summary>
         [JsonProperty("assemblyName", NullValueHandling = NullValueHandling.Ignore)]
         public string? AssemblyName { get; set; }
@@ -1245,6 +1253,19 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("meshIndices", NullValueHandling = NullValueHandling.Ignore)]
         public List<int>? MeshIndices { get; set; }
+    }
+
+    /// <summary><c>export_assembly_glb</c>：装配树组件行（componentName 为 Name2，嵌套时形如 顶层-1/子装-2/子件-3）。</summary>
+    internal sealed class BridgeAssemblyGlbComponentRow
+    {
+        [JsonProperty("componentName")]
+        public string ComponentName { get; set; } = "";
+
+        [JsonProperty("componentPath")]
+        public string ComponentPath { get; set; } = "";
+
+        [JsonProperty("isSubAssembly")]
+        public bool IsSubAssembly { get; set; }
     }
 
     internal sealed class BridgePartFaceCloudRow
@@ -2217,6 +2238,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "list_assembly_part_file_paths", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
+            }
+
+            if (string.Equals(rawAction, "export_assembly_glb", StringComparison.OrdinalIgnoreCase))
+            {
+                return ExportAssemblyGlbBridge(request);
             }
 
             if (string.Equals(rawAction, "sync_whole_machine_part_bom", StringComparison.OrdinalIgnoreCase))
@@ -7552,6 +7578,149 @@ namespace SolidWorksAddinStudy
             };
         }
 
+        /// <summary><c>export_assembly_glb</c>：装配体整机型 GLB（SolidWorks 原生 SaveAs，Draco 压缩，节点=组件）。
+        /// 缓存在 %AppData%\SolidWorksAddinStudy\assembly_glb，按装配体文件修改时间失效；自选下料页网页端 3D 点选零件用。</summary>
+        private BridgeResponse ExportAssemblyGlbBridge(BridgeRequest? request)
+        {
+            return RunOnMainThread(() =>
+            {
+                try
+                {
+                    SldWorks? app = GetSwApp();
+                    if (app == null)
+                    {
+                        return BridgeResponse.Fail("SolidWorks 未连接");
+                    }
+
+                    string asmHint = (
+                        request?.AssemblyPath
+                        ?? request?.BoundAssemblyPath
+                        ?? string.Empty).Trim();
+                    if (string.IsNullOrEmpty(asmHint))
+                    {
+                        asmHint = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? "";
+                    }
+
+                    ModelDoc2? doc = PartDrawingAssemblySelection.TryResolveAssemblyForRefresh(
+                        app,
+                        string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                        out string resolveErr);
+                    if (doc == null)
+                    {
+                        return BridgeResponse.Fail(
+                            string.IsNullOrEmpty(resolveErr) ? "没有打开的装配体" : resolveErr);
+                    }
+                    if (doc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        return BridgeResponse.Fail("活动文档不是装配体，无法导出整机 GLB");
+                    }
+
+                    string assemblyPath = doc.GetPathName()?.Trim() ?? "";
+                    long version = 0;
+                    try
+                    {
+                        if (File.Exists(assemblyPath)) version = File.GetLastWriteTimeUtc(assemblyPath).Ticks;
+                    }
+                    catch { }
+
+                    string root = Path.Combine(
+                        System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData),
+                        "SolidWorksAddinStudy",
+                        "assembly_glb");
+                    Directory.CreateDirectory(root);
+                    string baseName = SafeAssemblyGlbFileName(Path.GetFileNameWithoutExtension(assemblyPath));
+                    string path = Path.Combine(root, $"{baseName}_{version:x}.glb");
+
+                    var timer = Stopwatch.StartNew();
+                    bool fromCache = File.Exists(path);
+                    if (!fromCache)
+                    {
+                        try
+                        {
+                            string prefix = baseName + "_";
+                            foreach (string stale in Directory.GetFiles(root, prefix + "*.glb"))
+                            {
+                                if (!string.Equals(stale, path, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    File.Delete(stale);
+                                }
+                            }
+                        }
+                        catch { }
+
+                        int errors = 0, warnings = 0;
+                        bool saved = doc.Extension.SaveAs(
+                            path,
+                            (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                            (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                            null,
+                            ref errors,
+                            ref warnings);
+                        if (!saved || !File.Exists(path))
+                        {
+                            return BridgeResponse.Fail($"装配体 GLB 导出失败（err={errors} warn={warnings}）");
+                        }
+                    }
+                    timer.Stop();
+
+                    // 装配树全量组件（含嵌套）：网页端把 GLB 节点名映射回 BOM 行时对照用
+                    var componentRows = new List<BridgeAssemblyGlbComponentRow>();
+                    if (doc is AssemblyDoc asmDoc)
+                    {
+                        try
+                        {
+                            // GetComponents(false)=整棵装配树；true 只返回顶层
+                            object? comps = asmDoc.GetComponents(false);
+                            if (comps is object[] list)
+                            {
+                                foreach (object item in list)
+                                {
+                                    if (item is not Component2 comp) continue;
+                                    bool isSubAssembly = false;
+                                    try
+                                    {
+                                        isSubAssembly = comp.GetModelDoc2() is ModelDoc2 subDoc
+                                            && subDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY;
+                                    }
+                                    catch { }
+                                    componentRows.Add(new BridgeAssemblyGlbComponentRow
+                                    {
+                                        ComponentName = comp.Name2?.Trim() ?? "",
+                                        ComponentPath = comp.GetPathName()?.Trim() ?? "",
+                                        IsSubAssembly = isSubAssembly,
+                                    });
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+
+                    return new BridgeResponse
+                    {
+                        Success = true,
+                        Message = fromCache
+                            ? "装配体 GLB 已有缓存，直接复用"
+                            : $"已导出装配体 GLB（{componentRows.Count} 个组件，{timer.ElapsedMilliseconds}ms）",
+                        AssemblyPath = assemblyPath,
+                        AssemblyGlbPath = path,
+                        AssemblyGlbComponentRows = componentRows,
+                    };
+                }
+                catch (Exception ex)
+                {
+                    return BridgeResponse.Fail($"装配体 GLB 导出失败：{ex.Message}");
+                }
+            });
+        }
+
+        private static string SafeAssemblyGlbFileName(string name)
+        {
+            char[] bad = Path.GetInvalidFileNameChars();
+            string result = new string((name ?? "assembly").Select(c => bad.Contains(c) ? '_' : c).ToArray()).Trim();
+            if (string.IsNullOrEmpty(result)) return "assembly";
+            return result.Length > 64 ? result.Substring(0, 64) : result;
+        }
+
         /// <summary>允许人工改写的 BOM 类别（与自动识别产出的 BOM「类别」口径一致）。</summary>
         private static readonly string[] AllowedPartCategoryOverrides =
         {
@@ -10012,6 +10181,11 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
             }
 
+            if (string.Equals(actionName, "export_assembly_glb", StringComparison.OrdinalIgnoreCase))
+            {
+                return ExportAssemblyGlbBridge(request);
+            }
+
             if (string.Equals(actionName, "list_assembly_mates", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => ListAssemblyMatesBridge(request));
@@ -10465,6 +10639,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "list_assembly_part_file_paths",
                     Description = "从已打开装配体 BOM 列出各零件 SLDPRT/SLDASM 与同级 SLDDRW 完整路径（可选 assemblyPath、keyword 过滤零件名）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "export_assembly_glb",
+                    Description = "把装配体用 SolidWorks 原生 SaveAs 导出整机型 GLB 并按修改时间缓存（响应 assemblyGlbPath / assemblyPath / assemblyGlbComponentRows 组件清单；自选下料页网页端 3D 点选用）"
                 },
                 new BridgeActionInfo
                 {
