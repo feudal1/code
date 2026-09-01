@@ -27,10 +27,9 @@ _tmp_scripts/
 # Runtime logs (dev servers / watcher / tunnel / npm, not source)
 *.log
 
-# Tunnel binaries (downloaded third-party tools, not source)
+# Tunnel binaries (downloaded third-party tools, not source; cloudflared.exe is tracked on purpose)
 my_typescript/ngrok.exe
 my_typescript/cpolar.exe
-my_typescript/cloudflared.exe
 
 # deepseek-harness (cloned by 启动DSH-Web.bat; keep it OUT of this repo)
 deepseek-harness/
