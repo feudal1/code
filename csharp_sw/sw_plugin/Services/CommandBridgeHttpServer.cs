@@ -57,6 +57,7 @@ namespace SolidWorksAddinStudy
             "refresh_part_drawing_status",
             "asm2newdrw",
             "part_drawing_bulk_drw2dwg",
+            "part_drawing_bulk_drw2dwg_prep_zero",
         };
 
         private static bool ShouldEnqueueForFrontendSideEffect(string commandName)

@@ -11,6 +11,8 @@ namespace tools
     /// <summary>
     /// 装配体工程图（1008）：三视图 + 自定义零件表 + 自动球标。
     /// 默认对当前装配体出图；在装配体中选中子装配体时对该子装配体出图。
+    /// 装配体（活动配置）有爆炸视图时，三视图按爆炸状态显示，右下角加爆炸等轴侧；
+    /// 三视图与等轴侧统一按包络尺寸计算缩小比例（三视图同比例对齐，等轴侧缩进预留框）。
     /// 与焊接图（1054）不同：1054 为总装配体主视图 + 各一级子装配体子视图。
     /// </summary>
     public class Asm_new_drw
@@ -22,6 +24,13 @@ namespace tools
         private const double TopViewY = 0.060;
         private const double RightViewX = 0.255;
         private const double RightViewY = 0.135;
+
+        // 右下角爆炸等轴侧：A4 右下角信息表锚在 (0.292, 0.005)；
+        // 中心点抬高避开信息表，包络超出目标框时自适应等比缩小（只缩小不放大）
+        private const double ExplodedIsoViewX = 0.243;
+        private const double ExplodedIsoViewY = 0.053;
+        private const double ExplodedIsoMaxWidth = 0.095;
+        private const double ExplodedIsoMaxHeight = 0.054;
 
         static public void run(SldWorks swApp, ModelDoc2 swModel, string? belongingAssemblyPathOverride = null)
         {
@@ -87,26 +96,45 @@ namespace tools
 
                 drawingDoc.GenerateViewPaletteViews(asmPath);
 
+                // 装配体定义了爆炸视图（爆炸特征）时，三视图都按爆炸状态显示
+                bool showExploded = asm_drawing_views.HasExplodedView(asmDoc);
+
                 View? mainView = asm_drawing_views.CreateAssemblyFrontView(
-                    drawingDoc, asmPath, MainViewX, MainViewY);
+                    drawingDoc, asmPath, MainViewX, MainViewY, showExploded);
                 if (mainView == null)
                 {
                     Console.WriteLine("错误：无法为总装配体创建 *等轴侧 主视图，工程图未保存");
                     return;
                 }
 
-                asm_drawing_views.ApplyDocumentScaleMultiplier(mainView);
                 View? topView = asm_drawing_views.CreateAssemblyTopView(
-                    drawingDoc, asmPath, TopViewX, TopViewY);
+                    drawingDoc, asmPath, TopViewX, TopViewY, showExploded);
                 View? rightView = asm_drawing_views.CreateAssemblyRightView(
-                    drawingDoc, asmPath, RightViewX, RightViewY);
-                if (topView != null)
+                    drawingDoc, asmPath, RightViewX, RightViewY, showExploded);
+                if (showExploded)
                 {
-                    asm_drawing_views.ApplyDocumentScaleMultiplier(topView);
+                    // 爆炸布局：三视图保持图纸比例（不套 1.5 倍），按包络统一缩小并左对齐排布，
+                    // 右下角预留爆炸等轴侧框；随后等轴侧在自己的框内自适应缩小
+                    asm_drawing_views.FitAssemblyViewsToSheet(
+                        swModel, mainView, topView, rightView,
+                        ExplodedIsoViewX - ExplodedIsoMaxWidth / 2,
+                        ExplodedIsoMaxWidth,
+                        ExplodedIsoViewY + ExplodedIsoMaxHeight / 2);
+                    asm_drawing_views.CreateExplodedIsometricView(
+                        drawingDoc, asmPath, ExplodedIsoViewX, ExplodedIsoViewY,
+                        ExplodedIsoMaxWidth, ExplodedIsoMaxHeight);
                 }
-                if (rightView != null)
+                else
                 {
-                    asm_drawing_views.ApplyDocumentScaleMultiplier(rightView);
+                    asm_drawing_views.ApplyDocumentScaleMultiplier(mainView);
+                    if (topView != null)
+                    {
+                        asm_drawing_views.ApplyDocumentScaleMultiplier(topView);
+                    }
+                    if (rightView != null)
+                    {
+                        asm_drawing_views.ApplyDocumentScaleMultiplier(rightView);
+                    }
                 }
                 drawingDoc.ActivateView(mainView.Name);
                 swModel.ClearSelection2(true);

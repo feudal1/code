@@ -2336,6 +2336,55 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
+    [SolidWorksAddinStudy.Command(1084, "备料BOM（喷漆版）", "按导出喷漆bom的代码重新收集喷漆件，并在末尾追加手动备料清单中的「备料数」列；输出「钣金\\装配体名_备料BOM（喷漆版）.xlsx」", "export_bom_assembly_hierarchical_material_prep", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void PaintMaterialPrepBom()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            if (swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("当前文档不是装配体，无法导出喷漆备料 BOM");
+                return;
+            }
+
+            if (string.IsNullOrEmpty(swModel.GetPathName()))
+            {
+                swApp.SendMsgToUser("装配体尚未保存，请先保存后再导出喷漆备料 BOM");
+                return;
+            }
+
+            Console.WriteLine("=== 开始导出备料 BOM（喷漆版，1084）===");
+            int rc = asm2bom.run(swApp, swModel, "喷漆备料BOM").GetAwaiter().GetResult();
+            if (rc != 0)
+            {
+                swApp.SendMsgToUser("喷漆备料 BOM 导出未完成，请查看插件输出窗口中的错误信息");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"喷漆备料 BOM 导出失败：{ex.Message}");
+            swApp?.SendMsgToUser($"喷漆备料 BOM 导出失败：{ex.Message}");
+        }
+    }
+
     [SolidWorksAddinStudy.Command(1063, "导出零件BOM（喷漆单位）", "按 SolidWorks 缩进 BOM 表收集，不递归装配树；全部零件纳入（含未标注喷漆件）；向量库标注的喷漆装配体只出装配体一行；子装配体标注「整机」时按整机分段写出；缺失缩略图自动补齐；输出「钣金\\装配体名_零件BOM.xlsx」", "export_bom_paint_unit_parts", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void PaintUnitPartBom()
     {
@@ -2433,6 +2482,48 @@ using SolidWorksAddinStudy.Services;
             Debug.WriteLine($"备料 BOM 导出失败：{ex.Message}");
             swApp?.SendMsgToUser($"备料 BOM 导出失败：{ex.Message}");
         }
+    }
+
+    [SolidWorksAddinStudy.Command(1086, "导出备料为0零件BOM", "仅导出手动备料数量为0的零件 BOM，并添加备料数量列", "export_material_prep_zero_bom", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void MaterialPrepZeroPartBom()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null) return;
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            int rc = asm2bom.run(swApp, swModel, "备料为0零件BOM").GetAwaiter().GetResult();
+            if (rc != 0) swApp.SendMsgToUser("备料为0的零件 BOM 导出未完成，请查看插件输出窗口");
+        }
+        catch (OperationCanceledException) { swApp?.SendMsgToUser("命令已中止"); }
+        catch (Exception ex) { swApp?.SendMsgToUser($"导出备料为0的零件 BOM 失败：{ex.Message}"); }
+    }
+
+    [SolidWorksAddinStudy.Command(1087, "导出备料为0喷漆BOM", "仅导出手动备料数量为0的喷漆 BOM，并添加备料数量列", "export_paint_material_prep_zero_bom", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void PaintMaterialPrepZeroBom()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null) return;
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            int rc = asm2bom.run(swApp, swModel, "喷漆备料为0BOM").GetAwaiter().GetResult();
+            if (rc != 0) swApp.SendMsgToUser("备料为0的喷漆 BOM 导出未完成，请查看插件输出窗口");
+        }
+        catch (OperationCanceledException) { swApp?.SendMsgToUser("命令已中止"); }
+        catch (Exception ex) { swApp?.SendMsgToUser($"导出备料为0的喷漆 BOM 失败：{ex.Message}"); }
     }
 
     [SolidWorksAddinStudy.Command(1044, "导出BOM（钣金下料）", "仅导出装配体中的钣金件BOM到Excel（一行/实体，多实体零件拆行），文件名为「装配体名_下料.xlsx」；写表前自动在 data 目录补充缺失 PNG再嵌入首列", "export_bom_sheet_blanking", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
@@ -2671,6 +2762,46 @@ using SolidWorksAddinStudy.Services;
             swApp?.SendMsgToUser($"方管 STEP 导出失败：{ex.Message}");
         }
        
+    }
+
+    [SolidWorksAddinStudy.Command(1085, "导出0备料方管BOM+STEP", "仅导出手动备料数量为0的方管 BOM 与 STEP", "export_tube_bom_step_prep_zero", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void AsmSquareTubeBomStepPrepZero()
+    {
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null) return;
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开一个装配体文档");
+                return;
+            }
+
+            int bomResult = asm2bom.run(swApp, swModel, "管件", materialPrepZeroOnly: true).GetAwaiter().GetResult();
+            if (bomResult != 0)
+            {
+                swApp.SendMsgToUser("0备料方管 BOM 导出未完成，请查看插件输出窗口");
+                return;
+            }
+
+            one2step.ClearLastExportedPaths();
+            PipeStepExportService.ExportOutcome outcome = PipeStepExportService.ExportFromAssembly(
+                swApp, swModel, materialPrepZeroOnly: true);
+            if (!string.IsNullOrWhiteSpace(outcome.ImportBomError))
+            {
+                Debug.WriteLine($"0备料方管导入 BOM 未生成：{outcome.ImportBomError}");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"导出0备料方管 BOM+STEP 失败：{ex.Message}");
+            swApp?.SendMsgToUser($"导出0备料方管 BOM+STEP 失败：{ex.Message}");
+        }
     }
 
     [SolidWorksAddinStudy.Command(1076, "分析第一个零件耗时", "对当前装配体第一个可用零件执行 Open/ClearThreadHole/SaveStep/Close 并输出各阶段耗时（测试用）", "analyze_first_part_timing", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
@@ -3121,12 +3252,14 @@ using SolidWorksAddinStudy.Services;
     /// <param name="refreshPartDrawingStatusAfter">为 false 时跳过结束后的全量刷新（避免覆盖进度弹窗数据）。</param>
     /// <param name="sheetMetalDrawingsOnly">为 true 时仅处理 BOM 类别为钣金件（含展开错误）的工程图。</param>
     /// <param name="forceBomRefresh">为 true 时按「导出零件 BOM」同源逻辑重新生成当前装配体零件 BOM 缓存，避免沿用旧缓存导致钣金队列为 0。</param>
+    /// <param name="materialPrepZeroOnly">为 true 时仅处理手动备料数量为 0 的钣金工程图；未建手动备料记录按 0 处理。</param>
     private AssemblyBomDrw2DwgResult RunAssemblyBomAllDrwToDwgCore(
         ModelDoc2 swModel,
         bool reportPlanProgress = false,
         bool refreshPartDrawingStatusAfter = true,
         bool sheetMetalDrawingsOnly = false,
-        bool forceBomRefresh = false)
+        bool forceBomRefresh = false,
+        bool materialPrepZeroOnly = false)
     {
         var outcome = new AssemblyBomDrw2DwgResult();
         if (swApp == null)
@@ -3259,6 +3392,20 @@ using SolidWorksAddinStudy.Services;
             }
 
             partPathQuantityMap = asm2bom.BuildPartPathQuantityMap();
+        }
+
+        if (materialPrepZeroOnly)
+        {
+            IReadOnlyDictionary<string, int> prepQuantities = asm2bom.LoadManualMaterialPrepQuantities();
+            int beforeCount = bomParts.Count;
+            bomParts = bomParts
+                .Where(part =>
+                {
+                    string key = asm2bom.NormalizeMaterialPrepPartName(part?.PartName);
+                    return !prepQuantities.TryGetValue(key, out int quantity) || quantity == 0;
+                })
+                .ToList();
+            Console.WriteLine($"[备料为0工程图] 按手动备料数量筛选：{beforeCount} → {bomParts.Count} 个零件");
         }
 
         int successCount = 0;
@@ -3484,7 +3631,9 @@ using SolidWorksAddinStudy.Services;
             swApp.CommandInProgress = prevCommandInProgress;
         }
 
-        string scopeLabel = sheetMetalDrawingsOnly ? "钣金工程图" : "工程图";
+        string scopeLabel = materialPrepZeroOnly
+            ? "备料为0的钣金工程图"
+            : sheetMetalDrawingsOnly ? "钣金工程图" : "工程图";
         string skipMsg = sheetMetalDrawingsOnly && skippedNonSheetMetal > 0
             ? $"，跳过非钣金 {skippedNonSheetMetal}"
             : "";
@@ -3670,6 +3819,87 @@ using SolidWorksAddinStudy.Services;
                 RefreshPlanProgressStore.Finish(false, "导出全部钣金工程图异常结束");
             }
 
+            EndCancelableCommand();
+        }
+    }
+
+    /// <summary>仅导出 BOM 钣金件中手动备料数量为 0 的同名工程图。</summary>
+    [SolidWorksAddinStudy.Command(1083, "导出0备料钣金工程图", "仅导出手动备料数量为0的 BOM 钣金件同名 SLDDRW，输出到装配体侧钣金目录", "part_drawing_bulk_drw2dwg_prep_zero", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    private void PartDrawingBulkDrw2DwgPrepZero()
+    {
+        bool planStarted = false;
+        try
+        {
+            StartCancelableCommand();
+            if (swApp == null) return;
+
+            ModelDoc2? swModel = PartDrawingAssemblySelection.TryResolveAssemblyForBulkCommand(
+                swApp, null, out string resolveErr);
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser(string.IsNullOrEmpty(resolveErr) ? "请先打开一个装配体文档" : resolveErr);
+                return;
+            }
+
+            string assemblyPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(assemblyPath))
+            {
+                swApp.SendMsgToUser("当前装配体尚未保存，请先保存装配体");
+                return;
+            }
+
+            SwToolbarEnqueueClient.TryEnqueue("part_drawing_bulk_drw2dwg_prep_zero");
+            if (!RefreshPlanProgressStore.TryStart(assemblyPath, new List<string>()))
+            {
+                swApp.SendMsgToUser("已有进度任务正在运行，请稍后再试导出0备料钣金工程图。");
+                return;
+            }
+
+            planStarted = true;
+            swApp.CommandInProgress = true;
+            try
+            {
+                AssemblyBomDrw2DwgResult exportResult;
+                using (PartDrawingExportOutputScope.Enter(assemblyPath))
+                {
+                    exportResult = RunAssemblyBomAllDrwToDwgCore(
+                        swModel,
+                        reportPlanProgress: true,
+                        refreshPartDrawingStatusAfter: false,
+                        sheetMetalDrawingsOnly: true,
+                        materialPrepZeroOnly: true);
+                }
+
+                RefreshPlanProgressStore.Finish(exportResult.Completed, exportResult.Message);
+                planStarted = false;
+            }
+            finally
+            {
+                swApp.CommandInProgress = false;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (planStarted)
+            {
+                RefreshPlanProgressStore.Finish(false, "命令已中止");
+                planStarted = false;
+            }
+            swApp?.SendMsgToUser("命令已中止");
+        }
+        catch (Exception ex)
+        {
+            if (planStarted)
+            {
+                RefreshPlanProgressStore.Finish(false, ex.Message);
+                planStarted = false;
+            }
+            Debug.WriteLine($"导出0备料钣金工程图失败：{ex.Message}");
+            swApp?.SendMsgToUser($"导出0备料钣金工程图失败：{ex.Message}");
+        }
+        finally
+        {
+            if (planStarted) RefreshPlanProgressStore.Finish(false, "导出0备料钣金工程图异常结束");
             EndCancelableCommand();
         }
     }

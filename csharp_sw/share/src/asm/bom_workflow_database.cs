@@ -136,6 +136,16 @@ namespace tools
         public string PaintColor { get; set; } = "";
     }
 
+    /// <summary>零件类别人工覆盖记录（自选下料页改类别，写 bom_part_category_overrides 表）。</summary>
+    public sealed class BomWorkflowPartCategoryOverrideRecord
+    {
+        public string PartName { get; set; } = "";
+        public string PartPath { get; set; } = "";
+        /// <summary>BOM 标准类别：钣金件 / 管件 / 机加件 / 外购件 / 组合件 / 其他。</summary>
+        public string Category { get; set; } = "";
+        public string UpdatedAt { get; set; } = "";
+    }
+
     /// <summary>
     /// 数据根目录配置。通过环境变量 SW_DATA_DIR 可把所有 SQLite 数据库重定向到网络/公网共享目录。
     /// </summary>
@@ -205,6 +215,7 @@ namespace tools
         private const string RemoteItemsTable = "bom_workflow__bom_export_items";
         private const string RemoteChildrenTable = "bom_workflow__bom_export_item_children";
         private const string RemoteStatusLogTable = "bom_workflow__bom_export_item_status_log";
+        private const string RemotePartCategoryOverridesTable = "bom_workflow__part_category_overrides";
 
         private static readonly object _ensureRemoteTablesLock = new object();
         private static bool _remoteTablesEnsured;
@@ -299,6 +310,14 @@ namespace tools
                     changed_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
                 );
                 CREATE INDEX IF NOT EXISTS idx_beisl_export_part ON bom_export_item_status_log(export_id, part_name, category_group);
+                CREATE TABLE IF NOT EXISTS bom_part_category_overrides (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    part_name TEXT NOT NULL UNIQUE,
+                    part_path TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+                );
+                CREATE INDEX IF NOT EXISTS idx_bpco_part_name ON bom_part_category_overrides(part_name);
             ";
             using var cmd = new SQLiteCommand(sql, connection);
             cmd.ExecuteNonQuery();
@@ -564,6 +583,17 @@ namespace tools
             _remote.ExecDdl(@"
                 CREATE INDEX IF NOT EXISTS idx_beisl_category ON bom_workflow__bom_export_item_status_log(category_group(255));");
 
+            _remote.ExecDdl(@"
+                CREATE TABLE IF NOT EXISTS bom_workflow__part_category_overrides (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    part_name TEXT NOT NULL UNIQUE,
+                    part_path TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );");
+            _remote.ExecDdl(@"
+                CREATE INDEX IF NOT EXISTS idx_bpco_part_name ON bom_workflow__part_category_overrides(part_name(255));");
+
                 _remoteTablesEnsured = true;
             }
         }
@@ -797,6 +827,216 @@ namespace tools
 
             rows.Sort(CompareItemsByCategoryThenName);
             return rows;
+        }
+
+        /// <summary>零件名归一（与 asm2bom.NormalizeMaterialPrepPartName 同口径，去 .sldprt/.sldasm 后缀）。</summary>
+        public static string NormalizePartCategoryOverrideName(string? partName)
+        {
+            string name = (partName ?? string.Empty).Trim();
+            if (name.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase)
+                || name.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    name = Path.GetFileNameWithoutExtension(name) ?? name;
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+
+            return name.Trim();
+        }
+
+        /// <summary>
+        /// 写入/清除零件类别人工覆盖。category 为空串时删除覆盖（恢复自动识别）。
+        /// 本地库必写；远程 <c>bom_workflow__part_category_overrides</c> 尽力同步，失败不阻断。
+        /// </summary>
+        public bool SetPartCategoryOverride(string partName, string partPath, string category)
+        {
+            string name = NormalizePartCategoryOverrideName(partName);
+            if (string.IsNullOrEmpty(name))
+            {
+                return false;
+            }
+
+            string cat = (category ?? "").Trim();
+            string path = NormalizePath(partPath);
+
+            using (var connection = new SQLiteConnection(_connectionString))
+            {
+                connection.Open();
+                if (string.IsNullOrEmpty(cat))
+                {
+                    using var del = new SQLiteCommand(
+                        "DELETE FROM bom_part_category_overrides WHERE lower(part_name) = lower(@part_name)",
+                        connection);
+                    del.Parameters.AddWithValue("@part_name", name);
+                    del.ExecuteNonQuery();
+                }
+                else
+                {
+                    using var cmd = new SQLiteCommand(@"
+                        INSERT INTO bom_part_category_overrides (part_name, part_path, category, updated_at)
+                        VALUES (@part_name, @part_path, @category, datetime('now','localtime'))
+                        ON CONFLICT(part_name) DO UPDATE SET
+                            part_path = excluded.part_path,
+                            category = excluded.category,
+                            updated_at = excluded.updated_at;",
+                        connection);
+                    cmd.Parameters.AddWithValue("@part_name", name);
+                    cmd.Parameters.AddWithValue("@part_path", path);
+                    cmd.Parameters.AddWithValue("@category", cat);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+
+            Console.WriteLine(
+                $"[bom_workflow] 类别覆盖已写入：{name} → {(string.IsNullOrEmpty(cat) ? "（清除，恢复自动识别）" : cat)}");
+            SyncPartCategoryOverrideRemote(name, path, cat);
+            return true;
+        }
+
+        /// <summary>读取全部类别覆盖（本地库；自选下料刷新与下料导出过滤用）。</summary>
+        public List<BomWorkflowPartCategoryOverrideRecord> ListPartCategoryOverrides()
+        {
+            var result = new List<BomWorkflowPartCategoryOverrideRecord>();
+            if (string.IsNullOrEmpty(_connectionString))
+            {
+                return result;
+            }
+
+            try
+            {
+                using var connection = new SQLiteConnection(_connectionString);
+                connection.Open();
+                using var cmd = new SQLiteCommand(
+                    "SELECT part_name, part_path, category, updated_at FROM bom_part_category_overrides",
+                    connection);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    result.Add(new BomWorkflowPartCategoryOverrideRecord
+                    {
+                        PartName = reader.IsDBNull(0) ? "" : reader.GetString(0),
+                        PartPath = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                        Category = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                        UpdatedAt = reader.IsDBNull(3) ? "" : reader.GetString(3),
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[bom_workflow] 读取类别覆盖失败: {ex.Message}");
+            }
+
+            return result;
+        }
+
+        private const double PartCategoryOverrideCacheTtlSeconds = 3;
+
+        private static readonly object _partCategoryOverrideLock = new object();
+        private static Dictionary<string, string>? _overrideByName;
+        private static Dictionary<string, string>? _overrideByPath;
+        private static DateTime _overrideCacheLoadedUtc = DateTime.MinValue;
+
+        /// <summary>桥接写入覆盖后立即调用，保证同进程采集立刻生效。</summary>
+        public static void InvalidatePartCategoryOverrideCache()
+        {
+            lock (_partCategoryOverrideLock)
+            {
+                _overrideByName = null;
+                _overrideByPath = null;
+                _overrideCacheLoadedUtc = DateTime.MinValue;
+            }
+        }
+
+        /// <summary>
+        /// 查询零件类别人工覆盖（按零件完整路径优先、零件名次之，均忽略大小写）。
+        /// 供 BOM 采集/下料导出热路径使用；内部缓存 3 秒，避免每行查库。
+        /// </summary>
+        public static bool TryGetPartCategoryOverride(string partPath, string partName, out string category)
+        {
+            category = "";
+            lock (_partCategoryOverrideLock)
+            {
+                if (_overrideByName == null
+                    || (DateTime.UtcNow - _overrideCacheLoadedUtc).TotalSeconds > PartCategoryOverrideCacheTtlSeconds)
+                {
+                    _overrideByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    _overrideByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (BomWorkflowPartCategoryOverrideRecord rec in new BomWorkflowDatabase().ListPartCategoryOverrides())
+                    {
+                        string nameKey = NormalizePartCategoryOverrideName(rec.PartName).ToLowerInvariant();
+                        string pathKey = NormalizePath(rec.PartPath);
+                        if (!string.IsNullOrEmpty(nameKey) && !_overrideByName.ContainsKey(nameKey))
+                        {
+                            _overrideByName[nameKey] = rec.Category;
+                        }
+
+                        if (!string.IsNullOrEmpty(pathKey) && !_overrideByPath.ContainsKey(pathKey))
+                        {
+                            _overrideByPath[pathKey] = rec.Category;
+                        }
+                    }
+
+                    _overrideCacheLoadedUtc = DateTime.UtcNow;
+                }
+
+                string path = NormalizePath(partPath);
+                if (!string.IsNullOrEmpty(path) && _overrideByPath!.TryGetValue(path, out string byPath))
+                {
+                    category = byPath;
+                    return true;
+                }
+
+                string name = NormalizePartCategoryOverrideName(partName).ToLowerInvariant();
+                if (!string.IsNullOrEmpty(name) && _overrideByName!.TryGetValue(name, out string byName))
+                {
+                    category = byName;
+                    return true;
+                }
+
+                return false;
+            }
+        }
+
+        private void SyncPartCategoryOverrideRemote(string name, string path, string category)
+        {
+            if (!_useRemote || _remote == null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (string.IsNullOrEmpty(category))
+                {
+                    _remote.DeleteWhere(RemotePartCategoryOverridesTable, "part_name", name);
+                }
+                else
+                {
+                    _remote.DeleteWhere(RemotePartCategoryOverridesTable, "part_name", name);
+                    _remote.InsertBatch(
+                        RemotePartCategoryOverridesTable,
+                        new List<string> { "part_name", "part_path", "category", "updated_at" },
+                        new List<Dictionary<string, object?>>
+                        {
+                            new Dictionary<string, object?>
+                            {
+                                ["part_name"] = name,
+                                ["part_path"] = path,
+                                ["category"] = category,
+                                ["updated_at"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                            },
+                        });
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[bom_workflow] 类别覆盖远程同步失败（本地已写入）：{ex.Message}");
+            }
         }
 
         public bool UpdateItemProductionStatus(long itemId, string categoryGroup, string productionStatus)

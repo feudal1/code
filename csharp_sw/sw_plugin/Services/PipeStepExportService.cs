@@ -23,7 +23,10 @@ namespace SolidWorksAddinStudy.Services
         }
 
         /// <summary>按文件名含「方管」直接枚举装配体组件导出单个 STEP，并生成 #BatchImportNestPart 导入 BOM（不写零件自定义属性）。</summary>
-        public static ExportOutcome ExportFromAssembly(SldWorks swApp, ModelDoc2 assemblyModel)
+        public static ExportOutcome ExportFromAssembly(
+            SldWorks swApp,
+            ModelDoc2 assemblyModel,
+            bool materialPrepZeroOnly = false)
         {
             var outcome = new ExportOutcome();
             if (swApp == null || assemblyModel == null)
@@ -37,6 +40,9 @@ namespace SolidWorksAddinStudy.Services
 
             var asmDoc = (AssemblyDoc)assemblyModel;
             object[] compObjs = asmDoc.GetComponents(false) as object[] ?? Array.Empty<object>();
+            IReadOnlyDictionary<string, int> prepQuantities = materialPrepZeroOnly
+                ? asm2bom.LoadManualMaterialPrepQuantities()
+                : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var pathToInfo = new Dictionary<string, (string PartName, int Qty)>(StringComparer.OrdinalIgnoreCase);
             foreach (object obj in compObjs)
             {
@@ -53,6 +59,13 @@ namespace SolidWorksAddinStudy.Services
 
                 string partName = Path.GetFileNameWithoutExtension(partPath);
                 if (string.IsNullOrWhiteSpace(partName) || !partName.Contains("方管"))
+                {
+                    continue;
+                }
+
+                if (materialPrepZeroOnly
+                    && prepQuantities.TryGetValue(asm2bom.NormalizeMaterialPrepPartName(partName), out int prepQuantity)
+                    && prepQuantity != 0)
                 {
                     continue;
                 }

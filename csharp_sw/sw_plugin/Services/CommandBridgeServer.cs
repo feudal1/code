@@ -67,6 +67,18 @@ namespace SolidWorksAddinStudy
         [JsonProperty("partName")]
         public string PartName { get; set; } = "";
 
+        /// <summary><c>export_selected_material_bom</c>：限定导出的 BOM 零件名。</summary>
+        [JsonProperty("selectedPartNames")]
+        public List<string> SelectedPartNames { get; set; } = new List<string>();
+
+        /// <summary><c>export_selected_material_bom</c>：sheet / tube，可同时传两个。</summary>
+        [JsonProperty("bomKinds")]
+        public List<string> BomKinds { get; set; } = new List<string>();
+
+        /// <summary><c>set_part_category_override</c>：目标 BOM 类别（钣金件/管件/机加件/外购件/组合件/其他；空串 = 清除覆盖恢复自动识别）。</summary>
+        [JsonProperty("category")]
+        public string Category { get; set; } = "";
+
         /// <summary><c>run_part_drawing_newdrw</c>：多实体零件仅对指定 solid body 出图（实体名，如 圆角7）。</summary>
         [JsonProperty("bodyName")]
         public string BodyName { get; set; } = "";
@@ -351,6 +363,14 @@ namespace SolidWorksAddinStudy
         /// <summary>零件出图状态行（<c>refresh_part_drawing_status</c>）。</summary>
         [JsonProperty("partDrawingRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgePartDrawingRow>? PartDrawingRows { get; set; }
+
+        /// <summary>零件 BOM（喷漆单位）粒度明细行（<c>refresh_part_bom_unit_rows</c>）。</summary>
+        [JsonProperty("partBomUnitRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgePartBomUnitRow>? PartBomUnitRows { get; set; }
+
+        /// <summary>零件类别人工覆盖行（<c>list_part_category_overrides</c>）。</summary>
+        [JsonProperty("partCategoryOverrides", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgePartCategoryOverrideRow>? PartCategoryOverrides { get; set; }
 
         /// <summary>工程图尺寸公差记录行（<c>scan_drawing_tolerances</c> / <c>list_drawing_tolerances</c>）。</summary>
         [JsonProperty("drawingToleranceRows", NullValueHandling = NullValueHandling.Ignore)]
@@ -938,6 +958,53 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("marked", NullValueHandling = NullValueHandling.Ignore)]
         public bool Marked { get; set; }
+    }
+
+    /// <summary><c>refresh_part_bom_unit_rows</c>：零件 BOM（喷漆单位）粒度明细行，焊接/喷漆装配体整件一行。</summary>
+    internal sealed class BridgePartBomUnitRow
+    {
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("quantity")]
+        public int Quantity { get; set; }
+
+        [JsonProperty("dimension")]
+        public string Dimension { get; set; } = "";
+
+        [JsonProperty("categoryGroup")]
+        public string CategoryGroup { get; set; } = "";
+
+        [JsonProperty("paintStatus")]
+        public string PaintStatus { get; set; } = "";
+
+        [JsonProperty("paintColor")]
+        public string PaintColor { get; set; } = "";
+
+        [JsonProperty("sectionName")]
+        public string SectionName { get; set; } = "";
+
+        [JsonProperty("childCount")]
+        public int ChildCount { get; set; }
+
+        [JsonProperty("partPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string PartPath { get; set; } = "";
+    }
+
+    /// <summary><c>list_part_category_overrides</c>：零件类别人工覆盖行（bom_workflow.db）。</summary>
+    internal sealed class BridgePartCategoryOverrideRow
+    {
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("partPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string PartPath { get; set; } = "";
+
+        [JsonProperty("category")]
+        public string Category { get; set; } = "";
+
+        [JsonProperty("updatedAt", NullValueHandling = NullValueHandling.Ignore)]
+        public string UpdatedAt { get; set; } = "";
     }
 
     internal sealed class BridgeDrawingToleranceRow
@@ -2060,6 +2127,21 @@ namespace SolidWorksAddinStudy
                 || string.Equals(rawAction, "refresh_model_and_workflow", StringComparison.OrdinalIgnoreCase))
             {
                 return RefreshPartDrawingStatusBridge(request);
+            }
+
+            if (string.Equals(rawAction, "refresh_part_bom_unit_rows", StringComparison.OrdinalIgnoreCase))
+            {
+                return RefreshPartBomUnitRowsBridge(request);
+            }
+
+            if (string.Equals(rawAction, "set_part_category_override", StringComparison.OrdinalIgnoreCase))
+            {
+                return SetPartCategoryOverrideBridge(request);
+            }
+
+            if (string.Equals(rawAction, "list_part_category_overrides", StringComparison.OrdinalIgnoreCase))
+            {
+                return ListPartCategoryOverridesBridge();
             }
 
             if (string.Equals(rawAction, "read_part_drawing_status_latest", StringComparison.OrdinalIgnoreCase))
@@ -4866,6 +4948,79 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
+        /// “自选下料”弹窗入口：复用 asm2bom 的钣金下料 / 方管 BOM 规则，
+        /// 仅在原始 BOM 行上额外叠加零件名白名单。
+        /// </summary>
+        private static BridgeResponse ExportSelectedMaterialBomBridge(BridgeRequest? request)
+        {
+            List<string> selectedNames = (request?.SelectedPartNames ?? new List<string>())
+                .Select(asm2bom.NormalizeMaterialPrepPartName)
+                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (selectedNames.Count == 0)
+            {
+                return BridgeResponse.Fail("请至少选择一个零件。");
+            }
+
+            HashSet<string> kinds = (request?.BomKinds ?? new List<string>())
+                .Select(kind => (kind ?? string.Empty).Trim().ToLowerInvariant())
+                .Where(kind => kind == "sheet" || kind == "tube")
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (kinds.Count == 0)
+            {
+                return BridgeResponse.Fail("请选择导出钣金 BOM、方管 BOM，或两者都导出。");
+            }
+
+            SldWorks? app = GetSwApp();
+            if (app?.ActiveDoc is not ModelDoc2 model
+                || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail("请先在 SolidWorks 中打开已保存的装配体。");
+            }
+
+            var completed = new List<string>();
+            try
+            {
+                if (kinds.Contains("sheet"))
+                {
+                    int sheetResult = asm2bom.run(
+                        app,
+                        model,
+                        "钣金件下料",
+                        selectedPartNames: selectedNames).GetAwaiter().GetResult();
+                    if (sheetResult != 0)
+                    {
+                        return BridgeResponse.Fail("自选钣金 BOM 导出未完成，请查看插件输出窗口。");
+                    }
+                    completed.Add("钣金 BOM");
+                }
+
+                if (kinds.Contains("tube"))
+                {
+                    ModelDoc2 tubeModel = app.ActiveDoc as ModelDoc2 ?? model;
+                    int tubeResult = asm2bom.run(
+                        app,
+                        tubeModel,
+                        "管件",
+                        selectedPartNames: selectedNames).GetAwaiter().GetResult();
+                    if (tubeResult != 0)
+                    {
+                        string prefix = completed.Count > 0 ? $"{string.Join("、", completed)}已完成；" : string.Empty;
+                        return BridgeResponse.Fail(prefix + "自选方管 BOM 导出未完成，请查看插件输出窗口。");
+                    }
+                    completed.Add("方管 BOM");
+                }
+
+                return BridgeResponse.Ok($"已按选择的 {selectedNames.Count} 个零件导出{string.Join("、", completed)}。");
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"自选下料导出失败：{ex.Message}");
+            }
+        }
+
+        /// <summary>
         /// 查 Type=4 板厚→扣除表（type4_deduction_table.json）；不访问 SolidWorks。
         /// </summary>
         private static BridgeResponse LookupType4DeductionBridge(BridgeRequest? request)
@@ -7307,6 +7462,165 @@ namespace SolidWorksAddinStudy
             });
         }
 
+        /// <summary>
+        /// 自选下料页「刷新零件 BOM」：按喷漆单位零件BOM（命令 1063）同源粒度采集明细——
+        /// 焊接/喷漆装配体整件一行、子件不展开；顺带补缺失缩略图。
+        /// 不写 Excel、不写 bom_workflow.db、不写出图状态缓存（与 refresh_part_drawing_status 职责分离）。
+        /// </summary>
+        private BridgeResponse RefreshPartBomUnitRowsBridge(BridgeRequest? request)
+        {
+            return RunOnMainThread(() =>
+            {
+                try
+                {
+                    CommandCancelManager.Reset();
+                    SldWorks? app = GetSwApp();
+                    if (app == null)
+                    {
+                        return BridgeResponse.Fail("SolidWorks 未连接");
+                    }
+
+                    string asmHint = (
+                        request?.AssemblyPath
+                        ?? request?.BoundAssemblyPath
+                        ?? string.Empty).Trim();
+                    if (string.IsNullOrEmpty(asmHint))
+                    {
+                        asmHint = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? "";
+                    }
+
+                    ModelDoc2? doc = PartDrawingAssemblySelection.TryResolveAssemblyForRefresh(
+                        app,
+                        string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                        out string resolveErr);
+                    if (doc == null)
+                    {
+                        return BridgeResponse.Fail(
+                            string.IsNullOrEmpty(resolveErr) ? "没有打开的文档" : resolveErr);
+                    }
+
+                    if (!asm2bom.TryCollectPaintUnitPartBomRowsForBridge(
+                            app,
+                            doc,
+                            out List<asm2bom.PaintUnitBomUnitRowInfo> rows,
+                            out string collectErr))
+                    {
+                        return BridgeResponse.Fail(collectErr);
+                    }
+
+                    // 列表缩略图依赖统一缩略图库；此处顺带补缺失缩略图（候选含装配树全量，覆盖未入 BOM 行的子件）。
+                    string assemblyPath = doc.GetPathName()?.Trim() ?? "";
+                    var thumbnailCandidates = new List<(string PartPath, string PartName, string Category)>();
+                    thumbnailCandidates.AddRange(rows.Select(r => (r.PartPath, r.PartName, r.CategoryGroup)));
+                    thumbnailCandidates.AddRange(asm2bom.CollectAllPartThumbnailCandidatesFromAssembly(doc, app));
+                    PartDrawingDimensionRecorder.MissingThumbnailsEnsureResult thumbResult =
+                        PartDrawingDimensionRecorder.EnsureMissingThumbnails(
+                            app,
+                            thumbnailCandidates,
+                            assemblyPath,
+                            doc,
+                            CommandCancelManager.ThrowIfCancellationRequested);
+
+                    return new BridgeResponse
+                    {
+                        Success = true,
+                        Message = $"已按零件 BOM 粒度刷新 {rows.Count} 行；缩略图：{thumbResult.Summary}",
+                        AssemblyPath = assemblyPath,
+                        PartBomUnitRows = rows.Select(ToBridgePartBomUnitRow).ToList(),
+                    };
+                }
+                catch (OperationCanceledException)
+                {
+                    return BridgeResponse.Fail("任务已中止");
+                }
+            });
+        }
+
+        private static BridgePartBomUnitRow ToBridgePartBomUnitRow(asm2bom.PaintUnitBomUnitRowInfo r)
+        {
+            return new BridgePartBomUnitRow
+            {
+                PartName = r.PartName,
+                Quantity = r.Quantity,
+                Dimension = r.Dimension,
+                CategoryGroup = r.CategoryGroup,
+                PaintStatus = r.PaintStatus,
+                PaintColor = r.PaintColor,
+                SectionName = r.SectionName,
+                ChildCount = r.ChildCount,
+                PartPath = r.PartPath,
+            };
+        }
+
+        /// <summary>允许人工改写的 BOM 类别（与自动识别产出的 BOM「类别」口径一致）。</summary>
+        private static readonly string[] AllowedPartCategoryOverrides =
+        {
+            "钣金件", "管件", "机加件", "外购件", "组合件", "其他",
+        };
+
+        /// <summary><c>set_part_category_override</c>：写入/清除零件类别人工覆盖（bom_workflow.db），不依赖 SolidWorks 文档。</summary>
+        private static BridgeResponse SetPartCategoryOverrideBridge(BridgeRequest? request)
+        {
+            string partName = asm2bom.NormalizeMaterialPrepPartName(request?.PartName);
+            if (string.IsNullOrEmpty(partName))
+            {
+                return BridgeResponse.Fail("partName 不能为空");
+            }
+
+            string category = (request?.Category ?? "").Trim();
+            if (category.Length > 0
+                && !AllowedPartCategoryOverrides.Contains(category, StringComparer.OrdinalIgnoreCase))
+            {
+                return BridgeResponse.Fail($"不支持的类别「{category}」，可选：{string.Join("、", AllowedPartCategoryOverrides)}（空串清除覆盖）");
+            }
+
+            try
+            {
+                var db = new BomWorkflowDatabase();
+                bool ok = db.SetPartCategoryOverride(partName, request?.PartPath ?? "", category);
+                // 同进程采集/导出热路径的 3 秒缓存立即失效，保证下一次刷新即生效
+                BomWorkflowDatabase.InvalidatePartCategoryOverrideCache();
+                if (!ok)
+                {
+                    return BridgeResponse.Fail("类别覆盖写入失败");
+                }
+
+                string message = string.IsNullOrEmpty(category)
+                    ? $"已清除 {partName} 的类别覆盖，恢复自动识别"
+                    : $"已把 {partName} 类别改为「{category}」，已同步到数据库";
+                return new BridgeResponse { Success = true, Message = message };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"类别覆盖写入失败：{ex.Message}");
+            }
+        }
+
+        /// <summary><c>list_part_category_overrides</c>：读取全部零件类别人工覆盖。</summary>
+        private static BridgeResponse ListPartCategoryOverridesBridge()
+        {
+            try
+            {
+                List<BomWorkflowPartCategoryOverrideRecord> rows = new BomWorkflowDatabase().ListPartCategoryOverrides();
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "ok",
+                    PartCategoryOverrides = rows.Select(r => new BridgePartCategoryOverrideRow
+                    {
+                        PartName = r.PartName,
+                        PartPath = r.PartPath,
+                        Category = r.Category,
+                        UpdatedAt = r.UpdatedAt,
+                    }).ToList(),
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"读取类别覆盖失败：{ex.Message}");
+            }
+        }
+
         /// <summary>Electron「零件出图状态」点行：在装配体中选中对应组件。</summary>
         private BridgeResponse SelectPartDrawingRowBridge(BridgeRequest request)
         {
@@ -8964,12 +9278,12 @@ namespace SolidWorksAddinStudy
         private static bool IsDwgExportStatusBridgeCommandName(string commandName)
         {
             string n = (commandName ?? string.Empty).Trim().ToLowerInvariant();
-            return n == "drw2dwg" || n == "opendwg" || n == "asm_all_drw2dwg" || n == "part_drawing_bulk_drw2dwg";
+            return n == "drw2dwg" || n == "opendwg" || n == "asm_all_drw2dwg" || n == "part_drawing_bulk_drw2dwg" || n == "part_drawing_bulk_drw2dwg_prep_zero";
         }
 
         private static bool IsDwgExportStatusBridgeCommandId(int commandId)
         {
-            return commandId == 1003 || commandId == 1006 || commandId == 1019 || commandId == 1043;
+            return commandId == 1003 || commandId == 1006 || commandId == 1019 || commandId == 1043 || commandId == 1083;
         }
 
         private static string? TryGetActiveSavedAssemblyFullPath()
@@ -9239,6 +9553,8 @@ namespace SolidWorksAddinStudy
                     return RunOnMainThread(() => RenameDimensionBridge(request));
                 case "cancel_current_command":
                     return CancelCurrentCommandBridge();
+                case "export_selected_material_bom":
+                    return RunOnMainThread(() => ExportSelectedMaterialBomBridge(request));
                 case "list_commands":
                     return new BridgeResponse
                     {
@@ -9344,6 +9660,12 @@ namespace SolidWorksAddinStudy
                 case "refresh_part_drawing_status":
                 case "refresh_model_and_workflow":
                     return RefreshPartDrawingStatusBridge(request);
+                case "refresh_part_bom_unit_rows":
+                    return RefreshPartBomUnitRowsBridge(request);
+                case "set_part_category_override":
+                    return SetPartCategoryOverrideBridge(request);
+                case "list_part_category_overrides":
+                    return ListPartCategoryOverridesBridge();
                 case "read_part_drawing_status_latest":
                     return ReadPartDrawingStatusLatestBridge();
                 case "read_refresh_plan_progress":

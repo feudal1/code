@@ -102,6 +102,29 @@ namespace SolidWorksAddinStudy
                     return Math.Sqrt(dx * dx + dy * dy + dz * dz) * 1000.0;
                 }
 
+                string AdjacentFaceAreasStr(Edge edge)
+                {
+                    try
+                    {
+                        object adjacentObj = edge.GetTwoAdjacentFaces2();
+                        if (!(adjacentObj is object[] adjacentFaces) || adjacentFaces.Length == 0)
+                            return "?";
+
+                        var areas = new List<double>();
+                        foreach (object faceObj in adjacentFaces)
+                        {
+                            if (faceObj is Face2 face)
+                                areas.Add(face.GetArea() * 1e6);
+                        }
+                        areas.Sort();
+                        return string.Join("/", areas.ConvertAll(area => area.ToString("F2"))) + "mm²";
+                    }
+                    catch (Exception ex)
+                    {
+                        return $"读取失败({ex.Message})";
+                    }
+                }
+
                 bool IsSameCorner(
                     double[] a0, double[] a1, Vertex va0, Vertex va1,
                     double[] b0, double[] b1, Vertex vb0, Vertex vb1)
@@ -130,10 +153,17 @@ namespace SolidWorksAddinStudy
 
                 var matchedEdges = new List<Edge>();
                 var matchedEndpoints = new List<(double[] P0, double[] P1, Vertex V0, Vertex V1)>();
-                foreach (object bodyObj in bodies)
+                var matchedBodyIndexes = new List<int>();
+                var bodyNames = new Dictionary<int, string>();
+                for (int bodyIndex = 0; bodyIndex < bodies.Length; bodyIndex++)
                 {
+                    object bodyObj = bodies[bodyIndex];
                     if (!(bodyObj is Body2 body))
                         continue;
+
+                    bodyNames[bodyIndex] = string.IsNullOrWhiteSpace(body.Name)
+                        ? $"实体{bodyIndex + 1}"
+                        : body.Name;
 
                     object edgesObj = body.GetEdges();
                     if (!(edgesObj is object[] edges))
@@ -252,6 +282,7 @@ namespace SolidWorksAddinStudy
                         PluginRuntimeLog.WriteLine($"板厚线圆角r3：匹配到板厚边，长度 {lenMm:F3}mm，坐标 {pointStr}");
                         matchedEdges.Add(edge);
                         matchedEndpoints.Add((ep0, ep1, ev0, ev1));
+                        matchedBodyIndexes.Add(bodyIndex);
                     }
                 }
 
@@ -279,21 +310,27 @@ namespace SolidWorksAddinStudy
                                 skipWeld[j] = true;
                                 PluginRuntimeLog.WriteLine(
                                     $"板厚线圆角r3：焊接缝跳过（端点距 {minDistMm:F3}mm < {weldEndpointTolMm}mm）：" +
-                                    $"{PointStr(a.P0)}/{PointStr(a.P1)} 与 {PointStr(b.P0)}/{PointStr(b.P1)}");
+                                    $"{PointStr(a.P0)}/{PointStr(a.P1)} [邻面面积 {AdjacentFaceAreasStr(matchedEdges[i])}] 与 " +
+                                    $"{PointStr(b.P0)}/{PointStr(b.P1)} [邻面面积 {AdjacentFaceAreasStr(matchedEdges[j])}]");
                             }
                         }
                     }
 
                     var filteredEdges = new List<Edge>();
+                    var filteredBodyIndexes = new List<int>();
                     for (int i = 0; i < matchedEdges.Count; i++)
                     {
                         if (!skipWeld[i])
+                        {
                             filteredEdges.Add(matchedEdges[i]);
+                            filteredBodyIndexes.Add(matchedBodyIndexes[i]);
+                        }
                     }
                     int skipped = matchedEdges.Count - filteredEdges.Count;
                     if (skipped > 0)
                         PluginRuntimeLog.WriteLine($"板厚线圆角r3：因焊接缝跳过 {skipped} 条边，剩余 {filteredEdges.Count} 条倒圆角");
                     matchedEdges = filteredEdges;
+                    matchedBodyIndexes = filteredBodyIndexes;
                 }
 
                 if (matchedEdges.Count == 0)
@@ -306,27 +343,75 @@ namespace SolidWorksAddinStudy
                 if (selData != null)
                     selData.Mark = 1;
 
-                var edgesByBody = new Dictionary<string, List<Edge>>();
-                foreach (Edge edge in matchedEdges)
+                byte[] GetPersistReference(Edge edge)
                 {
-                    Body2 body = edge.GetBody() as Body2;
-                    string bodyName = body?.Name ?? $"Unnamed_{edgesByBody.Count}";
-                    if (!edgesByBody.TryGetValue(bodyName, out var list))
+                    try
                     {
-                        list = new List<Edge>();
-                        edgesByBody[bodyName] = list;
+                        object persist = swModel.Extension.GetPersistReference3(edge);
+                        if (persist is byte[] bytes)
+                            return bytes;
+                        if (persist is Array arr && arr.Length > 0)
+                        {
+                            var converted = new byte[arr.Length];
+                            for (int i = 0; i < arr.Length; i++)
+                                converted[i] = Convert.ToByte(arr.GetValue(i));
+                            return converted;
+                        }
                     }
-                    list.Add(edge);
+                    catch (Exception ex)
+                    {
+                        PluginRuntimeLog.WriteLine($"板厚线圆角r3：保存边引用失败：{ex.Message}");
+                    }
+                    return null;
+                }
+
+                Edge ResolveEdge(Edge original, byte[] persistReference)
+                {
+                    if (persistReference != null)
+                    {
+                        try
+                        {
+                            int errorCode = 0;
+                            object resolved = swModel.Extension.GetObjectByPersistReference3(persistReference, out errorCode);
+                            if (resolved is Edge edge)
+                                return edge;
+                            PluginRuntimeLog.WriteLine($"板厚线圆角r3：恢复边引用失败，错误码 {errorCode}");
+                        }
+                        catch (Exception ex)
+                        {
+                            PluginRuntimeLog.WriteLine($"板厚线圆角r3：恢复边引用异常：{ex.Message}");
+                        }
+                    }
+                    return original;
+                }
+
+                // 必须按 GetBodies2 返回的实体身份分组，不能用实体名或 Edge.GetBody() 合并。
+                // 同时保存持久引用：前一个实体生成圆角并重建后，再恢复下一个实体的有效边对象。
+                var edgesByBody = new Dictionary<int, List<(Edge Edge, byte[] PersistReference)>>();
+                for (int i = 0; i < matchedEdges.Count; i++)
+                {
+                    int bodyIndex = matchedBodyIndexes[i];
+                    if (!edgesByBody.TryGetValue(bodyIndex, out var list))
+                    {
+                        list = new List<(Edge Edge, byte[] PersistReference)>();
+                        edgesByBody[bodyIndex] = list;
+                    }
+                    Edge edge = matchedEdges[i];
+                    list.Add((edge, GetPersistReference(edge)));
                 }
 
                 int createdCount = 0;
                 foreach (var kvp in edgesByBody)
                 {
+                    string bodyName = bodyNames.TryGetValue(kvp.Key, out string name)
+                        ? name
+                        : $"实体{kvp.Key + 1}";
                     swModel.ClearSelection2(true);
-                    foreach (Edge edge in kvp.Value)
+                    foreach (var edgeRef in kvp.Value)
                     {
                         try
                         {
+                            Edge edge = ResolveEdge(edgeRef.Edge, edgeRef.PersistReference);
                             ((IEntity)edge).Select4(true, selData);
                         }
                         catch (Exception ex)
@@ -356,26 +441,27 @@ namespace SolidWorksAddinStudy
                         {
                             batchOk = true;
                             createdCount++;
-                            PluginRuntimeLog.WriteLine($"板厚线圆角r3：实体 {kvp.Key} 的 {selectedCount} 条边合并创建为 1 个倒圆角特征");
+                            PluginRuntimeLog.WriteLine($"板厚线圆角r3：实体 {bodyName} 的 {selectedCount} 条边合并创建为 1 个倒圆角特征");
                         }
                         else
                         {
-                            PluginRuntimeLog.WriteLine($"板厚线圆角r3：实体 {kvp.Key} 批量倒圆角失败（返回 null），准备逐条回退");
+                            PluginRuntimeLog.WriteLine($"板厚线圆角r3：实体 {bodyName} 批量倒圆角失败（返回 null），准备逐条回退");
                         }
                     }
                     catch (Exception ex)
                     {
-                        PluginRuntimeLog.WriteLine($"板厚线圆角r3：实体 {kvp.Key} 批量倒圆角失败：{ex.Message}，准备逐条回退");
+                        PluginRuntimeLog.WriteLine($"板厚线圆角r3：实体 {bodyName} 批量倒圆角失败：{ex.Message}，准备逐条回退");
                     }
 
                     if (!batchOk)
                     {
                         int fallbackCount = 0;
-                        foreach (Edge edge in kvp.Value)
+                        foreach (var edgeRef in kvp.Value)
                         {
                             try
                             {
                                 swModel.ClearSelection2(true);
+                                Edge edge = ResolveEdge(edgeRef.Edge, edgeRef.PersistReference);
                                 if (!((IEntity)edge).Select4(true, selData))
                                     continue;
                                 int filletOptions = (int)swFeatureFilletOptions_e.swFeatureFilletUniformRadius;
@@ -393,11 +479,11 @@ namespace SolidWorksAddinStudy
                             }
                             catch (Exception ex2)
                             {
-                                PluginRuntimeLog.WriteLine($"板厚线圆角r3：实体 {kvp.Key} 逐条回退失败：{ex2.Message}");
+                                PluginRuntimeLog.WriteLine($"板厚线圆角r3：实体 {bodyName} 逐条回退失败：{ex2.Message}");
                             }
                         }
                         createdCount += fallbackCount;
-                        PluginRuntimeLog.WriteLine($"板厚线圆角r3：实体 {kvp.Key} 逐条回退创建 {fallbackCount} 个倒圆角特征");
+                        PluginRuntimeLog.WriteLine($"板厚线圆角r3：实体 {bodyName} 逐条回退创建 {fallbackCount} 个倒圆角特征");
                     }
                 }
 

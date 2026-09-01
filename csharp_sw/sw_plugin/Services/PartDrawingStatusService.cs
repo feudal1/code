@@ -369,6 +369,8 @@ namespace SolidWorksAddinStudy.Services
                     }
                     catch (Exception thumbEx)
                     {
+                        // 缩略图补全失败必须进运行日志（Console 会写入 plugin_runtime_log.txt），否则缩略图列悄悄空白难以排查。
+                        Console.WriteLine($"[PartDrawingStatusService] 缺失缩略图补全未完全执行: {thumbEx}");
                         Debug.WriteLine($"PartDrawingStatusService: 缺失缩略图补全未完全执行: {thumbEx.Message}");
                     }
 

@@ -283,10 +283,21 @@ namespace tools
             _useRemote = true;
             if (_useRemote)
             {
-                _dbPath = string.Empty;
-                _connectionString = string.Empty;
-                EnsureRemoteTable();
-                return;
+                try
+                {
+                    _dbPath = string.Empty;
+                    _connectionString = string.Empty;
+                    EnsureRemoteTable();
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // 与 bom_workflow 同约定：远程（公网 MySQL 代理）不可达时降级为本地库，
+                    // 否则刷新补缩略图等阶段会在首个库访问处抛异常被整体跳过。
+                    _useRemote = false;
+                    Console.WriteLine($"[part_drawing_dimensions] 远程初始化失败，仅读写本地库: {ex.Message}");
+                    Debug.WriteLine($"[part_drawing_dimensions] 远程初始化失败: {ex}");
+                }
             }
 
             string path = dbPath ?? DefaultDbPath;
@@ -3027,7 +3038,20 @@ namespace tools
                     continue;
                 }
 
-                if (Db.HasThumbnailByPartName(partName, fullPath))
+                bool alreadyHasThumbnail;
+                try
+                {
+                    alreadyHasThumbnail = Db.HasThumbnailByPartName(partName, fullPath);
+                }
+                catch (Exception thumbDbEx)
+                {
+                    // 单个零件的库检查失败不拖垮整批（如远程库瞬时不可达），按缺失记失败并继续。
+                    failed++;
+                    Debug.WriteLine($"EnsureMissingThumbnails: HasThumbnailByPartName({partName}): {thumbDbEx.Message}");
+                    continue;
+                }
+
+                if (alreadyHasThumbnail)
                 {
                     // 统一库或出图库已有：只做存在性检查，禁止拉 BLOB / 回填出图库（否则每次刷新都读整图且因
                     // TryWriteMissingThumbnail 早退写不上，同名补全会空转）。
