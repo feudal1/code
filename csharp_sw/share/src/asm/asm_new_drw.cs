@@ -113,16 +113,16 @@ namespace tools
                     drawingDoc, asmPath, RightViewX, RightViewY, showExploded);
                 if (showExploded)
                 {
-                    // 爆炸布局：三视图保持图纸比例（不套 1.5 倍），按包络统一缩小并左对齐排布，
-                    // 右下角预留爆炸等轴侧框；随后等轴侧在自己的框内自适应缩小
-                    asm_drawing_views.FitAssemblyViewsToSheet(
-                        swModel, mainView, topView, rightView,
-                        ExplodedIsoViewX - ExplodedIsoMaxWidth / 2,
-                        ExplodedIsoMaxWidth,
-                        ExplodedIsoViewY + ExplodedIsoMaxHeight / 2);
+                    // 爆炸布局：三视图保持图纸比例（不套 1.5 倍），按包络统一缩放并左对齐排布；
+                    // 返回右下角真实空档（避开右视/俯视/信息表），爆炸等轴侧放大到撑满空档
+                    (double cx, double cy, double w, double h)? isoBox = asm_drawing_views.FitAssemblyViewsToSheet(
+                        swModel, mainView, topView, rightView);
+                    double isoCx = isoBox?.cx ?? ExplodedIsoViewX;
+                    double isoCy = isoBox?.cy ?? ExplodedIsoViewY;
+                    double isoW = isoBox?.w ?? ExplodedIsoMaxWidth;
+                    double isoH = isoBox?.h ?? ExplodedIsoMaxHeight;
                     asm_drawing_views.CreateExplodedIsometricView(
-                        drawingDoc, asmPath, ExplodedIsoViewX, ExplodedIsoViewY,
-                        ExplodedIsoMaxWidth, ExplodedIsoMaxHeight);
+                        drawingDoc, asmPath, isoCx, isoCy, isoW, isoH);
                 }
                 else
                 {

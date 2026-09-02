@@ -4671,7 +4671,8 @@ namespace tools
                         taskPaneCollectionMode,
                         stopwatch,
                         includeMaterialPrepQuantity: isMaterialPrepPartBom || isMaterialPrepPartZeroBom,
-                        materialPrepZeroOnly: isMaterialPrepPartZeroBom);
+                        materialPrepZeroOnly: isMaterialPrepPartZeroBom,
+                        selectedPartNames: selectedPartNames);
                 }
 
                 // 钣金/方管 BOM 产出目录分别为模型目录下「钣金」「方管」；装配体/零件 BOM 的 DWG 预扫根与 drw2dwg 一致用「钣金」（不再拼接装配文件夹名前缀）
@@ -11510,10 +11511,19 @@ namespace tools
             bool taskPaneCollectionMode,
             System.Diagnostics.Stopwatch stopwatch,
             bool includeMaterialPrepQuantity = false,
-            bool materialPrepZeroOnly = false)
+            bool materialPrepZeroOnly = false,
+            IReadOnlyCollection<string>? selectedPartNames = null)
         {
             var bomPartsForExport = new Dictionary<string, BomPartExportInfo>(StringComparer.OrdinalIgnoreCase);
             long msPartRows = 0, msSections = 0, msThumbnails = 0, msExcel = 0, msRemote = 0;
+            // 自选喷漆 BOM：只导选中的行，写独立文件名，且不登记整机工作流/导出历史
+            bool selectedOnly = selectedPartNames != null;
+            HashSet<string>? selectedPartNameSet = selectedOnly
+                ? selectedPartNames!
+                    .Select(NormalizeMaterialPrepPartName)
+                    .Where(name => !string.IsNullOrWhiteSpace(name))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase)
+                : null;
             if (!taskPaneCollectionMode)
             {
                 ResetPartListCache();
@@ -11557,6 +11567,16 @@ namespace tools
                     .Where(pair => !prepQuantities.TryGetValue(NormalizeMaterialPrepPartName(pair.Value.PartName), out int quantity) || quantity == 0)
                     .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
                 Console.WriteLine($"[零件备料为0 BOM] 已筛选至 {partRows.Count} 行");
+            }
+            if (selectedPartNameSet != null)
+            {
+                partRows = partRows
+                    .Where(row => selectedPartNameSet.Contains(NormalizeMaterialPrepPartName(row.PartName)))
+                    .ToList();
+                bomPartsForExport = bomPartsForExport
+                    .Where(pair => selectedPartNameSet.Contains(NormalizeMaterialPrepPartName(pair.Value.PartName)))
+                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+                Console.WriteLine($"[自选喷漆 BOM] 按选择的 {selectedPartNameSet.Count} 个零件名筛选至 {partRows.Count} 行");
             }
             partRows.Sort((a, b) => BomWorkflowDatabase.CompareItemsByCategoryThenName(
                 new BomWorkflowItemRecord { CategoryGroup = a.CategoryGroup, PartName = a.PartName, ProductionStatus = BomProductionStatus.DefaultStatus },
@@ -11653,7 +11673,9 @@ namespace tools
             string bomExcelDir = Path.Combine(assemblyDirectory, outputRootName);
             string excelSuffix = includeMaterialPrepQuantity
                 ? (materialPrepZeroOnly ? "_备料为0BOM.xlsx" : "_备料BOM.xlsx")
-                : "_零件BOM.xlsx";
+                : selectedOnly
+                    ? "_自选喷漆.xlsx"
+                    : "_零件BOM.xlsx";
             string excelpath = Path.Combine(bomExcelDir, asmBase + excelSuffix);
             bool bomExcelWriteOk = true;
 
@@ -11704,6 +11726,7 @@ namespace tools
             }
 
             bool recordWorkflow = partRows.Count > 0
+                && !selectedOnly
                 && (!exportExcel || (bomExcelWriteOk && File.Exists(excelpath)));
             if (recordWorkflow && !includeMaterialPrepQuantity)
             {
@@ -11711,7 +11734,7 @@ namespace tools
                 TryRecordBomWorkflowPaintUnitExport(fullPath, excelpath, containerName, partRows, sections);
             }
 
-            if (exportExcel && bomExcelWriteOk && File.Exists(excelpath))
+            if (exportExcel && bomExcelWriteOk && File.Exists(excelpath) && !selectedOnly)
             {
                 if (!includeMaterialPrepQuantity)
                 {
@@ -19944,6 +19967,133 @@ namespace tools
                 }
 
                 result.Add((resolvedPath, partName2, category));
+            }
+        }
+
+        /// <summary>
+        /// 自选下料：把选中的焊接/组合装配体展开为其内部的「管件」零件名。
+        /// 方管通常在焊接整体内部，自选名单只含装配体名、命中不了 BOM 表中的管件行，
+        /// 需按装配树递归：凡名称命中的子装配体，收集其内部全部管件类别零件名（含嵌套装配体）。
+        /// 返回的管件名由调用方并入 <c>selectedPartNames</c> 白名单（<c>run</c> 内会统一归一化）。
+        /// </summary>
+        public static HashSet<string> ExpandTubePartNamesUnderSelectedAssemblies(
+            ModelDoc2? assemblyModel,
+            IReadOnlyCollection<string> selectedNames)
+        {
+            var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (assemblyModel == null || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return result;
+            }
+
+            var selectedSet = (selectedNames ?? Array.Empty<string>())
+                .Select(NormalizeMaterialPrepPartName)
+                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (selectedSet.Count == 0)
+            {
+                return result;
+            }
+
+            var visitedAsmPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            ExpandTubeNamesUnderSelectedAssembliesRecursive(
+                (AssemblyDoc)assemblyModel, selectedSet, visitedAsmPaths, result);
+            return result;
+        }
+
+        /// <summary>递归展开：<paramref name="harvestedTubes"/> 收集当前装配体子树内的管件名，命中选中装配体时向上并入。</summary>
+        private static void ExpandTubeNamesUnderSelectedAssembliesRecursive(
+            AssemblyDoc asmDoc,
+            HashSet<string> selectedSet,
+            HashSet<string> visitedAsmPaths,
+            HashSet<string> harvestedTubes)
+        {
+            object[]? children = asmDoc.GetComponents(false) as object[];
+            if (children == null || children.Length == 0)
+            {
+                return;
+            }
+
+            foreach (object childObj in children)
+            {
+                if (childObj is not Component2 comp || IsComponentEffectivelySuppressed(comp))
+                {
+                    continue;
+                }
+
+                TryResolveLightweightComponentForBomFilter(comp);
+                ModelDoc2? childDoc = comp.GetModelDoc2() as ModelDoc2;
+                string path = (childDoc?.GetPathName() ?? comp.GetPathName())?.Trim() ?? "";
+                if (string.IsNullOrEmpty(path))
+                {
+                    continue;
+                }
+
+                bool pathIsPart = path.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+                bool pathIsAsm = path.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase);
+                if (!pathIsPart && !pathIsAsm)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    path = Path.GetFullPath(path);
+                }
+                catch
+                {
+                    // 保留原路径
+                }
+
+                if (pathIsAsm)
+                {
+                    // 同一子装配体文件只展开一次（防环、防多实例重复）
+                    if (!visitedAsmPaths.Add(path))
+                    {
+                        continue;
+                    }
+
+                    if (childDoc == null || childDoc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        continue;
+                    }
+
+                    var innerTubes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    ExpandTubeNamesUnderSelectedAssembliesRecursive(
+                        (AssemblyDoc)childDoc, selectedSet, visitedAsmPaths, innerTubes);
+                    if (innerTubes.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    string leafName = NormalizeMaterialPrepPartName(NormalizeComponentLeafNameForBomMatch(comp.Name2));
+                    string stemName = NormalizeMaterialPrepPartName(path);
+                    if (selectedSet.Contains(leafName) || selectedSet.Contains(stemName))
+                    {
+                        harvestedTubes.UnionWith(innerTubes);
+                        Console.WriteLine($"[自选方管] 焊接件「{leafName}」展开出 {innerTubes.Count} 个管件");
+                    }
+
+                    continue;
+                }
+
+                // 零件：仅收「管件」类别（与管件 BOM 行筛选同口径）
+                if (childDoc == null || childDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                {
+                    continue;
+                }
+
+                string partName = NormalizeComponentLeafNameForBomMatch(comp.Name2);
+                if (string.IsNullOrWhiteSpace(partName))
+                {
+                    partName = Path.GetFileNameWithoutExtension(path);
+                }
+
+                BomPartCategoryResolution catRes = ComputeBomStylePartCategory(childDoc, comp, false, partName);
+                if (string.Equals(catRes.Category, "管件", StringComparison.OrdinalIgnoreCase))
+                {
+                    harvestedTubes.Add(partName);
+                }
             }
         }
 

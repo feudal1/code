@@ -140,8 +140,8 @@ namespace tools
         }
 
         /// <summary>
-        /// 将视图等比缩小到目标框内（只缩小不放大），并把包络中心对回 (centerX, centerY)。
-        /// 用于爆炸等轴侧等包络尺寸不可控的视图，避免与周边视图/表格干涉。
+        /// 将视图等比缩放到目标框内：包络小则放大撑满、大则缩小适配（比例钳 0.05~2.5），
+        /// 并把包络中心对回 (centerX, centerY)。用于爆炸等轴侧等包络尺寸不可控的视图。
         /// </summary>
         public static void FitViewIntoBox(
             DrawingDoc drawingDoc,
@@ -159,15 +159,16 @@ namespace tools
 
                 if (!TryGetOutlineSize(view, out double width, out double height))
                 {
-                    Console.WriteLine($"警告：视图 {view.Name} 读取包络失败或尺寸异常，保持图纸比例");
+                    Console.WriteLine($"警告：视图 {view.Name} 读取包络失败或尺寸异常，保持当前比例");
                     return;
                 }
 
                 double ratio = Math.Min(maxWidth / width, maxHeight / height);
-                if (ratio >= 1)
+                ratio = Math.Max(0.05, Math.Min(ratio, 2.5));
+                if (Math.Abs(ratio - 1) <= 0.001)
                 {
                     Console.WriteLine(
-                        $"视图 {view.Name} 包络 {width:F3}×{height:F3} 未超出目标框 {maxWidth:F3}×{maxHeight:F3}，保持图纸比例");
+                        $"视图 {view.Name} 包络 {width:F3}×{height:F3} 恰好适配目标框 {maxWidth:F3}×{maxHeight:F3}，保持当前比例");
                     return;
                 }
 
@@ -175,11 +176,11 @@ namespace tools
                 drawingModel.EditRebuild3();
                 CenterViewOutline(view, centerX, centerY);
                 Console.WriteLine(
-                    $"视图 {view.Name} 自适应缩小：包络 {width:F3}×{height:F3} -> 目标框 {maxWidth:F3}×{maxHeight:F3}，中心对回 ({centerX:F3},{centerY:F3})");
+                    $"视图 {view.Name} 适配目标框 {maxWidth:F3}×{maxHeight:F3}（×{ratio:F2}），中心对回 ({centerX:F3},{centerY:F3})");
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"警告：视图 {view.Name} 自适应缩小失败：{ex.Message}");
+                Console.WriteLine($"警告：视图 {view.Name} 自适应缩放失败：{ex.Message}");
             }
         }
 
@@ -192,17 +193,15 @@ namespace tools
 
         /// <summary>
         /// 爆炸布局统一算比例并排布：三视图按各自包络统一缩小（只缩不放，同比例对齐），
-        /// 前视贴左上、右视紧接其右、俯视贴左下，右下角为爆炸等轴侧预留框；
-        /// 缩放后把各视图包络中心对到计算出的位置，充分利用左侧图幅。
+        /// 前视贴左上、右视紧接其右、俯视贴左下；缩放后把各视图包络中心对到计算出的位置，充分利用左侧图幅。
+        /// 返回右下角剩余空档（中心 + 宽高，米）：上界=右视下缘、左界=俯视右缘、下界=信息表安全线、右界=图框，
+        /// 供爆炸等轴侧放大到撑满；测量失败返回 null。
         /// </summary>
-        public static void FitAssemblyViewsToSheet(
+        public static (double cx, double cy, double w, double h)? FitAssemblyViewsToSheet(
             ModelDoc2 drawingModel,
             View? frontView,
             View? topView,
-            View? rightView,
-            double isoBoxLeft,
-            double isoBoxWidth,
-            double isoBoxTop)
+            View? rightView)
         {
             try
             {
@@ -214,7 +213,7 @@ namespace tools
                 if (!okF)
                 {
                     Console.WriteLine("警告：前视包络读取失败，跳过爆炸布局统一缩放");
-                    return;
+                    return null;
                 }
 
                 double availW = SheetSafeRight - SheetSafeLeft;
@@ -238,9 +237,6 @@ namespace tools
                 Limit(availW - ViewGap, wf + wr, "前+右宽");
                 Limit(bandH - ViewGap, hf + ht, "前+俯高");
                 Limit(bandH - ViewGap, hr + ht, "右+俯高");
-                Limit(availW - ViewGap - isoBoxWidth, wt, "俯+等轴侧宽");
-                Limit(SheetSafeTop - isoBoxTop - ViewGap, hf, "前-等轴侧高");
-                Limit(SheetSafeTop - isoBoxTop - ViewGap, hr, "右-等轴侧高");
 
                 // 视图太小时放大填满图幅（中间不空），太大时缩小避让；上限防过度放大
                 if (double.IsInfinity(scale))
@@ -250,7 +246,7 @@ namespace tools
                 }
                 scale = Math.Max(0.05, Math.Min(scale, 2.5));
 
-                // 左对齐排布：前视列贴左图框（用足左侧空间），右视接其右，俯视左下，等轴侧框固定右下
+                // 左对齐排布：前视列贴左图框（用足左侧空间），右视接其右，俯视左下
                 double fx = SheetSafeLeft + wf * scale / 2;
                 double fy = SheetSafeTop - hf * scale / 2;
                 double rx = SheetSafeLeft + wf * scale + ViewGap + wr * scale / 2;
@@ -294,11 +290,31 @@ namespace tools
                 }
                 drawingModel.EditRebuild3();
                 Console.WriteLine(
-                    $"爆炸布局：前视({fx:F3},{fy:F3}) 右视({rx:F3},{ry:F3}) 俯视({tx:F3},{ty:F3}) 等轴侧框左缘 {isoBoxLeft:F3}");
+                    $"爆炸布局：前视({fx:F3},{fy:F3}) 右视({rx:F3},{ry:F3}) 俯视({tx:F3},{ty:F3})");
+
+                // 右下角剩余空档：左界=俯视右缘、上界=右视下缘、下界=信息表顶安全线、右界=图框
+                double freeLeft = (okT ? tx + wt * scale / 2 : 0.170) + ViewGap;
+                double freeTop = SheetSafeTop - ViewGap;
+                if (okR)
+                {
+                    freeTop = Math.Min(freeTop, ry - hr * scale / 2 - ViewGap);
+                }
+                double freeBottom = SheetTableSafeBottom + 0.008;
+                double freeRight = SheetSafeRight - 0.002;
+                double freeW = freeRight - freeLeft;
+                double freeH = freeTop - freeBottom;
+                if (freeW < 0.03 || freeH < 0.03)
+                {
+                    Console.WriteLine($"警告：右下角空档过小（{freeW:F3}×{freeH:F3}），等轴侧用固定小框");
+                    return null;
+                }
+                Console.WriteLine($"爆炸布局：右下角空档 ({freeLeft:F3},{freeBottom:F3}) 尺寸 {freeW:F3}×{freeH:F3}");
+                return ((freeLeft + freeRight) / 2, (freeBottom + freeTop) / 2, freeW, freeH);
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"警告：爆炸布局统一缩放失败：{ex.Message}");
+                return null;
             }
         }
 

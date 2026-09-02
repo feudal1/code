@@ -71,6 +71,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("selectedPartNames")]
         public List<string> SelectedPartNames { get; set; } = new List<string>();
 
+        /// <summary><c>refresh_part_bom_unit_rows</c>：false 时跳过缺失缩略图补齐（前端渲染后另发 ensure_part_bom_missing_thumbnails 后台补图）。缺省 true。</summary>
+        [JsonProperty("ensureThumbnails", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? EnsureThumbnails { get; set; }
+
         /// <summary><c>export_selected_material_bom</c>：sheet / tube，可同时传两个。</summary>
         [JsonProperty("bomKinds")]
         public List<string> BomKinds { get; set; } = new List<string>();
@@ -2153,6 +2157,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "refresh_part_bom_unit_rows", StringComparison.OrdinalIgnoreCase))
             {
                 return RefreshPartBomUnitRowsBridge(request);
+            }
+
+            if (string.Equals(rawAction, "ensure_part_bom_missing_thumbnails", StringComparison.OrdinalIgnoreCase))
+            {
+                return EnsurePartBomMissingThumbnailsBridge(request);
             }
 
             if (string.Equals(rawAction, "set_part_category_override", StringComparison.OrdinalIgnoreCase))
@@ -4974,8 +4983,8 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
-        /// “自选下料”弹窗入口：复用 asm2bom 的钣金下料 / 方管 BOM 规则，
-        /// 仅在原始 BOM 行上额外叠加零件名白名单。
+        /// “自选下料”弹窗入口：复用 asm2bom 的钣金下料 / 方管 / 喷漆 BOM 规则，
+        /// 仅在原始 BOM 行上额外叠加零件名白名单；方管导出会先把选中的焊接整体展开为其内部管件。
         /// </summary>
         private static BridgeResponse ExportSelectedMaterialBomBridge(BridgeRequest? request)
         {
@@ -4991,21 +5000,39 @@ namespace SolidWorksAddinStudy
 
             HashSet<string> kinds = (request?.BomKinds ?? new List<string>())
                 .Select(kind => (kind ?? string.Empty).Trim().ToLowerInvariant())
-                .Where(kind => kind == "sheet" || kind == "tube")
+                .Where(kind => kind == "sheet" || kind == "tube" || kind == "paint")
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (kinds.Count == 0)
             {
-                return BridgeResponse.Fail("请选择导出钣金 BOM、方管 BOM，或两者都导出。");
+                return BridgeResponse.Fail("请选择导出钣金下料 BOM、方管 BOM、喷漆 BOM，或组合导出。");
             }
 
             SldWorks? app = GetSwApp();
-            if (app?.ActiveDoc is not ModelDoc2 model
-                || model.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            if (app == null)
             {
-                return BridgeResponse.Fail("请先在 SolidWorks 中打开已保存的装配体。");
+                return BridgeResponse.Fail("SolidWorks 未连接");
             }
 
+            // 活动窗口可能停在零件/工程图：优先按绑定/请求路径解析装配体
+            string asmHint = (request?.AssemblyPath ?? request?.BoundAssemblyPath ?? string.Empty).Trim();
+            if (app.ActiveDoc is not ModelDoc2 activeModel
+                || activeModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                asmHint = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? asmHint;
+            }
+            ModelDoc2? resolved = PartDrawingAssemblySelection.TryResolveAssemblyForRefresh(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            if (resolved == null || resolved.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                return BridgeResponse.Fail(
+                    string.IsNullOrEmpty(resolveErr) ? "请先在 SolidWorks 中打开已保存的装配体。" : resolveErr);
+            }
+            ModelDoc2 model = resolved;
+
             var completed = new List<string>();
+            int expandedTubeCount = 0;
             try
             {
                 if (kinds.Contains("sheet"))
@@ -5017,19 +5044,27 @@ namespace SolidWorksAddinStudy
                         selectedPartNames: selectedNames).GetAwaiter().GetResult();
                     if (sheetResult != 0)
                     {
-                        return BridgeResponse.Fail("自选钣金 BOM 导出未完成，请查看插件输出窗口。");
+                        return BridgeResponse.Fail("自选钣金下料 BOM 导出未完成，请查看插件输出窗口。");
                     }
-                    completed.Add("钣金 BOM");
+                    completed.Add("钣金下料 BOM");
                 }
 
                 if (kinds.Contains("tube"))
                 {
-                    ModelDoc2 tubeModel = app.ActiveDoc as ModelDoc2 ?? model;
+                    // 方管多在焊接整体内部：先把选中的装配体展开为其内部管件名，再并入白名单。
+                    // 轻化组件 GetModelDoc2 为 null 会拿不到子装配体/类别，展开前先整体还原为完全解析。
+                    asm2bom.RestoreLightweightComponentsBeforeBomExport(model);
+                    var expandedTubes = asm2bom.ExpandTubePartNamesUnderSelectedAssemblies(model, selectedNames);
+                    List<string> tubeNames = expandedTubes.Count > 0
+                        ? selectedNames.Concat(expandedTubes).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+                        : selectedNames;
+                    expandedTubeCount = expandedTubes.Count;
+
                     int tubeResult = asm2bom.run(
                         app,
-                        tubeModel,
+                        model,
                         "管件",
-                        selectedPartNames: selectedNames).GetAwaiter().GetResult();
+                        selectedPartNames: tubeNames).GetAwaiter().GetResult();
                     if (tubeResult != 0)
                     {
                         string prefix = completed.Count > 0 ? $"{string.Join("、", completed)}已完成；" : string.Empty;
@@ -5038,7 +5073,28 @@ namespace SolidWorksAddinStudy
                     completed.Add("方管 BOM");
                 }
 
-                return BridgeResponse.Ok($"已按选择的 {selectedNames.Count} 个零件导出{string.Join("、", completed)}。");
+                if (kinds.Contains("paint"))
+                {
+                    // 喷漆 BOM 与零件 BOM 同粒度（焊接/喷漆装配体整件一行），白名单直接按行名筛选；写 _自选喷漆.xlsx，不登记整机工作流
+                    int paintResult = asm2bom.run(
+                        app,
+                        model,
+                        "喷漆单位零件BOM",
+                        selectedPartNames: selectedNames).GetAwaiter().GetResult();
+                    if (paintResult != 0)
+                    {
+                        string prefix = completed.Count > 0 ? $"{string.Join("、", completed)}已完成；" : string.Empty;
+                        return BridgeResponse.Fail(prefix + "自选喷漆 BOM 导出未完成，请查看插件输出窗口。");
+                    }
+                    completed.Add("喷漆 BOM");
+                }
+
+                string message = $"已按选择的 {selectedNames.Count} 个零件导出{string.Join("、", completed)}。";
+                if (expandedTubeCount > 0)
+                {
+                    message += $"（已从选中的焊接整体展开出 {expandedTubeCount} 个方管）";
+                }
+                return BridgeResponse.Ok(message);
             }
             catch (Exception ex)
             {
@@ -7534,15 +7590,97 @@ namespace SolidWorksAddinStudy
                         return BridgeResponse.Fail(collectErr);
                     }
 
-                    // 列表缩略图依赖统一缩略图库；此处顺带补缺失缩略图（候选含装配树全量，覆盖未入 BOM 行的子件）。
+                    // 缩略图补齐默认做；前端「快速刷新」传 ensureThumbnails=false，
+                    // 渲染后另发 ensure_part_bom_missing_thumbnails 后台补图（新生成缩略图要开零件 SaveBMP，很慢）。
+                    bool ensureThumbnails = request?.EnsureThumbnails ?? true;
+
+                    PerfTimingLog.BeginSession("refresh_part_bom_unit_rows", doc.GetPathName()?.Trim() ?? "");
+                    var collectSw = System.Diagnostics.Stopwatch.StartNew();
                     string assemblyPath = doc.GetPathName()?.Trim() ?? "";
-                    var thumbnailCandidates = new List<(string PartPath, string PartName, string Category)>();
-                    thumbnailCandidates.AddRange(rows.Select(r => (r.PartPath, r.PartName, r.CategoryGroup)));
-                    thumbnailCandidates.AddRange(asm2bom.CollectAllPartThumbnailCandidatesFromAssembly(doc, app));
+
+                    string message;
+                    if (ensureThumbnails)
+                    {
+                        // 列表缩略图依赖统一缩略图库；此处顺带补缺失缩略图（候选含装配树全量，覆盖未入 BOM 行的子件）。
+                        var thumbnailCandidates = new List<(string PartPath, string PartName, string Category)>();
+                        thumbnailCandidates.AddRange(rows.Select(r => (r.PartPath, r.PartName, r.CategoryGroup)));
+                        thumbnailCandidates.AddRange(asm2bom.CollectAllPartThumbnailCandidatesFromAssembly(doc, app));
+                        PartDrawingDimensionRecorder.MissingThumbnailsEnsureResult thumbResult =
+                            PartDrawingDimensionRecorder.EnsureMissingThumbnails(
+                                app,
+                                thumbnailCandidates,
+                                assemblyPath,
+                                doc,
+                                CommandCancelManager.ThrowIfCancellationRequested);
+                        message = $"已按零件 BOM 粒度刷新 {rows.Count} 行；缩略图：{thumbResult.Summary}";
+                    }
+                    else
+                    {
+                        message = $"已按零件 BOM 粒度刷新 {rows.Count} 行（焊接/喷漆装配体整件一行）";
+                    }
+                    collectSw.Stop();
+                    PerfTimingLog.WriteRow(
+                        "refresh_part_bom_unit_rows",
+                        totalMs: collectSw.ElapsedMilliseconds,
+                        note: $"rows={rows.Count}, ensureThumbnails={ensureThumbnails}");
+
+                    return new BridgeResponse
+                    {
+                        Success = true,
+                        Message = message,
+                        AssemblyPath = assemblyPath,
+                        PartBomUnitRows = rows.Select(ToBridgePartBomUnitRow).ToList(),
+                    };
+                }
+                catch (OperationCanceledException)
+                {
+                    return BridgeResponse.Fail("任务已中止");
+                }
+            });
+        }
+
+        /// <summary>
+        /// 自选下料页快速刷新后的后台补图：只扫装配树收集缩略图候选并补缺失（不插 BOM 表、不采明细行）。
+        /// 响应慢没关系——前端在渲染行之后才发这个 action，完成后按「新生成>0」重试此前失败的缩略图。
+        /// </summary>
+        private BridgeResponse EnsurePartBomMissingThumbnailsBridge(BridgeRequest? request)
+        {
+            return RunOnMainThread(() =>
+            {
+                try
+                {
+                    CommandCancelManager.Reset();
+                    SldWorks? app = GetSwApp();
+                    if (app == null)
+                    {
+                        return BridgeResponse.Fail("SolidWorks 未连接");
+                    }
+
+                    string asmHint = (
+                        request?.AssemblyPath
+                        ?? request?.BoundAssemblyPath
+                        ?? string.Empty).Trim();
+                    if (string.IsNullOrEmpty(asmHint))
+                    {
+                        asmHint = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? "";
+                    }
+
+                    ModelDoc2? doc = PartDrawingAssemblySelection.TryResolveAssemblyForRefresh(
+                        app,
+                        string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                        out string resolveErr);
+                    if (doc == null)
+                    {
+                        return BridgeResponse.Fail(
+                            string.IsNullOrEmpty(resolveErr) ? "没有打开的文档" : resolveErr);
+                    }
+
+                    string assemblyPath = doc.GetPathName()?.Trim() ?? "";
+                    var candidates = asm2bom.CollectAllPartThumbnailCandidatesFromAssembly(doc, app);
                     PartDrawingDimensionRecorder.MissingThumbnailsEnsureResult thumbResult =
                         PartDrawingDimensionRecorder.EnsureMissingThumbnails(
                             app,
-                            thumbnailCandidates,
+                            candidates,
                             assemblyPath,
                             doc,
                             CommandCancelManager.ThrowIfCancellationRequested);
@@ -7550,9 +7688,8 @@ namespace SolidWorksAddinStudy
                     return new BridgeResponse
                     {
                         Success = true,
-                        Message = $"已按零件 BOM 粒度刷新 {rows.Count} 行；缩略图：{thumbResult.Summary}",
+                        Message = $"缩略图：{thumbResult.Summary}",
                         AssemblyPath = assemblyPath,
-                        PartBomUnitRows = rows.Select(ToBridgePartBomUnitRow).ToList(),
                     };
                 }
                 catch (OperationCanceledException)
@@ -9831,6 +9968,8 @@ namespace SolidWorksAddinStudy
                     return RefreshPartDrawingStatusBridge(request);
                 case "refresh_part_bom_unit_rows":
                     return RefreshPartBomUnitRowsBridge(request);
+                case "ensure_part_bom_missing_thumbnails":
+                    return EnsurePartBomMissingThumbnailsBridge(request);
                 case "set_part_category_override":
                     return SetPartCategoryOverrideBridge(request);
                 case "list_part_category_overrides":

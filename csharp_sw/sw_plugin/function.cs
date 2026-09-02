@@ -2151,7 +2151,7 @@ using SolidWorksAddinStudy.Services;
     }
 
     [SolidWorksAddinStudy.Command(1021, "导出BOM（方管）", "按 SolidWorks BOM 表导出管件，不递归装配树；整机分组同样读取缩进 BOM；写表前自动补齐缺失缩略图", "export_bom_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
-    private async void Tube2bom()
+    private void Tube2bom()
     {
         try
         {
@@ -2162,16 +2162,27 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
-
-            if (swModel == null)
+            // 桥接/菜单调用时活动窗口可能停在零件或工程图：优先按绑定/缓存路径解析装配体并激活
+            ModelDoc2? swModel = PartDrawingAssemblySelection.TryResolveAssemblyForBulkCommand(
+                swApp,
+                null,
+                out string resolveErr);
+            if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
             {
-                Debug.WriteLine("没有打开的文档");
-                swApp.SendMsgToUser("请先打开一个装配体文档");
+                string msg = swModel == null
+                    ? (string.IsNullOrEmpty(resolveErr) ? "请先打开一个装配体文档" : resolveErr)
+                    : "当前文档不是装配体，无法导出方管 BOM";
+                Console.WriteLine(msg);
+                BridgeAutomationContext.NotifyUser(swApp, msg);
                 return;
             }
 
-            await asm2bom.run(swApp, swModel, "管件");
+            // 同步等待导出结束：桥接响应需携带真实成败，且抑制弹窗期间的用户提示要进本次响应
+            int bomResult = asm2bom.run(swApp, swModel, "管件").GetAwaiter().GetResult();
+            if (bomResult != 0)
+            {
+                BridgeAutomationContext.NotifyUser(swApp, "方管 BOM 导出未完成，请查看插件输出窗口");
+            }
         }
         catch (OperationCanceledException)
         {
@@ -2719,7 +2730,7 @@ using SolidWorksAddinStudy.Services;
     [SolidWorksAddinStudy.Command(1020, "导出STEP（方管）", "按 BOM 缓存筛选管件并逐件导出 STEP，不用装配树补扫；进度显示已迁移到 TS 前端；生成 #BatchImportNestPart 导入 BOM（数量在 Excel C 列）", "export_step_square_tube", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmSquareTubeStep()
     {
-       
+
         try
         {
             StartCancelableCommand();
@@ -2728,19 +2739,29 @@ using SolidWorksAddinStudy.Services;
                 Debug.WriteLine("SolidWorks 未初始化");
                 return;
             }
-            
-         
-            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
-            
-            if (swModel == null)
+
+
+            // 桥接/菜单调用时活动窗口可能停在零件或工程图：优先按绑定/缓存路径解析装配体并激活
+            ModelDoc2? swModel = PartDrawingAssemblySelection.TryResolveAssemblyForBulkCommand(
+                swApp,
+                null,
+                out string resolveErr);
+            if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
             {
-                Debug.WriteLine("没有打开的文档");
-                swApp.SendMsgToUser("请先打开一个装配体文档");
+                string msg = swModel == null
+                    ? (string.IsNullOrEmpty(resolveErr) ? "请先打开一个装配体文档" : resolveErr)
+                    : "当前文档不是装配体，无法导出方管 STEP";
+                Console.WriteLine(msg);
+                BridgeAutomationContext.NotifyUser(swApp, msg);
                 return;
             }
 
             one2step.ClearLastExportedPaths();
             PipeStepExportService.ExportOutcome outcome = PipeStepExportService.ExportFromAssembly(swApp, swModel);
+            if (outcome.StepPartCount == 0)
+            {
+                BridgeAutomationContext.NotifyUser(swApp, "装配体中没有名称含「方管」的零件，未导出 STEP");
+            }
             if (!string.IsNullOrWhiteSpace(outcome.ImportBomExcelPath))
             {
                 Debug.WriteLine($"管件导入 BOM：{outcome.ImportBomExcelPath}");
@@ -2771,17 +2792,26 @@ using SolidWorksAddinStudy.Services;
         {
             StartCancelableCommand();
             if (swApp == null) return;
-            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
-            if (swModel == null)
+
+            // 桥接/菜单调用时活动窗口可能停在零件或工程图：优先按绑定/缓存路径解析装配体并激活
+            ModelDoc2? swModel = PartDrawingAssemblySelection.TryResolveAssemblyForBulkCommand(
+                swApp,
+                null,
+                out string resolveErr);
+            if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
             {
-                swApp.SendMsgToUser("请先打开一个装配体文档");
+                string msg = swModel == null
+                    ? (string.IsNullOrEmpty(resolveErr) ? "请先打开一个装配体文档" : resolveErr)
+                    : "当前文档不是装配体，无法导出0备料方管 BOM+STEP";
+                Console.WriteLine(msg);
+                BridgeAutomationContext.NotifyUser(swApp, msg);
                 return;
             }
 
             int bomResult = asm2bom.run(swApp, swModel, "管件", materialPrepZeroOnly: true).GetAwaiter().GetResult();
             if (bomResult != 0)
             {
-                swApp.SendMsgToUser("0备料方管 BOM 导出未完成，请查看插件输出窗口");
+                BridgeAutomationContext.NotifyUser(swApp, "0备料方管 BOM 导出未完成，请查看插件输出窗口");
                 return;
             }
 

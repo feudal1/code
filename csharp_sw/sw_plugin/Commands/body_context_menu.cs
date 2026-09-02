@@ -3517,6 +3517,7 @@ namespace SolidWorksAddinStudy
                 ["face_shortest_edge_rects"] = ("编辑", 6, 1),
                 ["create_square_tube_slot"] = ("编辑", 6, 2),
                 ["append_assembly_quantity"] = ("编辑", 6, 3),
+                ["rename_document_menu"] = ("编辑", 6, 4),
                 ["fillet_thickness_lines_r3"] = ("编辑", 6, 99),
 
                 ["opendwg"] = ("工程图", 10, 0),
@@ -4372,6 +4373,197 @@ namespace SolidWorksAddinStudy
           }
 
           newNote = noteBox.Text ?? string.Empty;
+          return true;
+      }
+
+      public string rename_document_menu()
+      {
+          return ExecuteContextMenuCommand("rename_document_menu");
+      }
+
+      [SolidWorksAddinStudy.Command(2036, "重命名文件", "重命名当前/选中的零件或子装配体文件（RenameDocument），并保存引用它的已打开装配体同步引用；装配体空白处右键改装配体自身；未保存文档不可改名", "rename_document_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, ShowOnBlankSelection = true, Source = CommandSource.ContextMenu)]
+      private string RenameDocumentFromContextMenu()
+      {
+          try
+          {
+              if (swApp == null)
+              {
+                  return "SolidWorks 未初始化";
+              }
+
+              var activeModel = (ModelDoc2)swApp.ActiveDoc;
+              if (activeModel == null)
+              {
+                  swApp.SendMsgToUser("请先打开一个文档");
+                  return "没有打开的文档";
+              }
+
+              if (!TryResolveRenameTargetFromContextSelection(out var targetDoc, out _, out string resolveErr))
+              {
+                  swApp.SendMsgToUser(resolveErr ?? "未能解析重命名目标");
+                  return resolveErr ?? "未能解析重命名目标";
+              }
+
+              string oldPath = targetDoc.GetPathName()?.Trim() ?? string.Empty;
+              int docType = targetDoc.GetType();
+              string targetLabel = (docType == (int)swDocumentTypes_e.swDocASSEMBLY ? "装配体：" : "零件：")
+                  + Path.GetFileNameWithoutExtension(oldPath);
+
+              if (!RenameDocumentService.TryPromptNewName(oldPath, targetLabel, out string newName, out bool cancelled))
+              {
+                  if (cancelled)
+                  {
+                      return "已取消";
+                  }
+
+                  swApp.SendMsgToUser("新名称为空，未改名");
+                  return "新名称为空";
+              }
+
+              if (!RenameDocumentService.TryRename(swApp, targetDoc, newName, out string oldPathOut, out string newPath, out string renameError))
+              {
+                  string fail = $"重命名失败：{renameError}";
+                  Debug.WriteLine(fail);
+                  swApp.SendMsgToUser(fail);
+                  return fail;
+              }
+
+              string okMsg = $"已重命名：{Path.GetFileName(oldPathOut)} → {Path.GetFileName(newPath)}";
+              Debug.WriteLine(okMsg);
+              swApp.SendMsgToUser(okMsg);
+              return okMsg;
+          }
+          catch (Exception ex)
+          {
+              string err = $"重命名文件失败：{ex.Message}";
+              Debug.WriteLine(err);
+              swApp?.SendMsgToUser(err);
+              return err;
+          }
+      }
+
+      /// <summary>
+      /// 右键重命名目标：零件文档取自身；装配体中选中组件取该组件文档（零件或子装配体），无选中取装配体自身。
+      /// </summary>
+      private bool TryResolveRenameTargetFromContextSelection(
+          out ModelDoc2 targetDoc,
+          out Component2? contextComponent,
+          out string errorMessage)
+      {
+          targetDoc = null;
+          contextComponent = null;
+          errorMessage = null;
+
+          if (swApp == null)
+          {
+              errorMessage = "SolidWorks 未初始化";
+              return false;
+          }
+
+          var activeModel = (ModelDoc2)swApp.ActiveDoc;
+          if (activeModel == null)
+          {
+              errorMessage = "没有打开的文档";
+              return false;
+          }
+
+          if (activeModel.GetType() == (int)swDocumentTypes_e.swDocPART)
+          {
+              string partPath = activeModel.GetPathName()?.Trim() ?? string.Empty;
+              if (string.IsNullOrEmpty(partPath))
+              {
+                  swApp.SendMsgToUser("当前零件尚未保存，请先保存");
+                  errorMessage = "零件未保存";
+                  return false;
+              }
+
+              targetDoc = activeModel;
+              return true;
+          }
+
+          if (activeModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+          {
+              swApp.SendMsgToUser("请在零件或装配体中使用「重命名文件」");
+              errorMessage = "文档类型不支持";
+              return false;
+          }
+
+          var swSelMgr = (SelectionMgr)activeModel.SelectionManager;
+          int n = swSelMgr.GetSelectedObjectCount2(-1);
+          string activePath = activeModel.GetPathName()?.Trim() ?? string.Empty;
+
+          if (n > 0)
+          {
+              for (int i = 1; i <= n; i++)
+              {
+                  object selObj = swSelMgr.GetSelectedObject6(i, -1);
+                  var comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
+                  if (comp == null && selObj is Component2 directComp)
+                  {
+                      comp = directComp;
+                  }
+
+                  if (comp == null)
+                  {
+                      IBody2 body = null;
+                      if (selObj is Face2 face)
+                      {
+                          body = (IBody2)face.GetBody();
+                      }
+                      else if (selObj is IBody2 b)
+                      {
+                          body = b;
+                      }
+
+                      if (body != null)
+                      {
+                          comp = (Component2)swSelMgr.GetSelectedObjectsComponent3(i, -1);
+                      }
+                  }
+
+                  if (comp == null)
+                  {
+                      continue;
+                  }
+
+                  var compDoc = EnsurePartDocVisibleFromComponent(swApp, comp);
+                  string compPath = compDoc?.GetPathName()?.Trim() ?? string.Empty;
+                  if (compDoc == null || string.IsNullOrEmpty(compPath))
+                  {
+                      continue;
+                  }
+
+                  // 装配体自身镜像/递归引用组件跳过，避免把活动装配体当成改名目标
+                  if (string.Equals(compPath, activePath, StringComparison.OrdinalIgnoreCase))
+                  {
+                      continue;
+                  }
+
+                  targetDoc = compDoc;
+                  contextComponent = comp;
+                  return true;
+              }
+
+              swApp.SendMsgToUser("请选中要改名的零件或子装配体组件（须已保存）");
+              errorMessage = "未选中可重命名的组件";
+              return false;
+          }
+
+          if (string.IsNullOrEmpty(activePath))
+          {
+              swApp.SendMsgToUser("当前装配体尚未保存，请先保存");
+              errorMessage = "装配体未保存";
+              return false;
+          }
+
+          if (!activePath.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase))
+          {
+              swApp.SendMsgToUser("当前文档不是已保存的装配体");
+              errorMessage = "不是装配体文件";
+              return false;
+          }
+
+          targetDoc = activeModel;
           return true;
       }
 
