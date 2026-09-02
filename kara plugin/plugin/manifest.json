@@ -1,0 +1,16 @@
+{
+    "display_name": "Kara Plugin",
+    "plugin_id": "kara_plugin",
+    "uninstallable": true,
+    "version": "0.1.0",
+    "author": "feudal_1",
+    "description": "Kara plugin skeleton: LLM tool + message hook + WebUI page.",
+    "repo": null,
+    "tags": ["kara"],
+    "locales": {
+        "zh": {
+            "display_name": "Kara 插件",
+            "description": "Kara 插件骨架：演示 LLM 工具、消息钩子与 WebUI 页面。"
+        }
+    }
+}

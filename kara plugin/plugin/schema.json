@@ -1,0 +1,11 @@
+{
+  "greeting": {
+    "name": "Greeting",
+    "type": "string",
+    "default": "你好",
+    "hint": "Greeting text returned by the kara_plugin_info tool",
+    "locales": {
+      "zh": { "name": "问候语", "hint": "kara_plugin_info 工具返回的问候语文本" }
+    }
+  }
+}
