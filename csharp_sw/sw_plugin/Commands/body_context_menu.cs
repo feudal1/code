@@ -702,6 +702,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("fillet_thickness_lines_r3");
       }
 
+      public string delete_dangling_annotations()
+      {
+          return ExecuteContextMenuCommand("delete_dangling_annotations");
+      }
+
       public string mark_square_tube()
       {
           return MarkPartCategoryWithValue("方管");
@@ -3519,6 +3524,7 @@ namespace SolidWorksAddinStudy
                 ["append_assembly_quantity"] = ("编辑", 6, 3),
                 ["rename_document_menu"] = ("编辑", 6, 4),
                 ["fillet_thickness_lines_r3"] = ("编辑", 6, 99),
+                ["delete_dangling_annotations"] = ("草图", 7, 0),
 
                 ["opendwg"] = ("工程图", 10, 0),
                 ["close_delete_drw"] = ("工程图", 10, 1),
@@ -3561,6 +3567,7 @@ namespace SolidWorksAddinStudy
         private static readonly HashSet<string> ContextMenuSketchSelectionCommands = new(StringComparer.OrdinalIgnoreCase)
         {
             "fillet_thickness_lines_r3",
+            "delete_dangling_annotations",
         };
 
         /// <summary>

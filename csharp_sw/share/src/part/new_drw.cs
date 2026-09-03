@@ -185,7 +185,7 @@ namespace tools
                 {
                     string unsavedMsg = $"零件「{partTitle}」尚未保存到磁盘，请先保存后再创建工程图。";
                     Console.WriteLine($"错误：{unsavedMsg}");
-                    try { swApp.SendMsgToUser(unsavedMsg); } catch { }
+                    BridgeAutomationContext.NotifyUser(swApp, unsavedMsg);
                     return;
                 }
 
@@ -193,7 +193,7 @@ namespace tools
                 {
                     string missingMsg = $"零件文件不存在：{fullpath}，请先保存零件后再创建工程图。";
                     Console.WriteLine($"错误：{missingMsg}");
-                    try { swApp.SendMsgToUser(missingMsg); } catch { }
+                    BridgeAutomationContext.NotifyUser(swApp, missingMsg);
                     return;
                 }
 
@@ -240,7 +240,7 @@ namespace tools
                         ? bodyName!.Trim()
                         : bodyKeyword?.Trim() ?? string.Join(",", bodyNames ?? Array.Empty<string>());
                     Console.WriteLine($"[newdrw] 未找到匹配实体「{filterHint}」，终止出图。");
-                    try { swApp.SendMsgToUser($"未找到匹配实体「{filterHint}」，请检查实体名称。"); } catch { }
+                    BridgeAutomationContext.NotifyUser(swApp, $"未找到匹配实体「{filterHint}」，请检查实体名称。");
                     return;
                 }
 
@@ -312,7 +312,7 @@ namespace tools
                             : bodyKeyword?.Trim() ?? string.Join(",", bodyNames ?? Array.Empty<string>());
                         LastAbortReason = $"板厚修改后未找到实体「{filterHint}」，已停止出图";
                         Console.WriteLine($"[newdrw] {LastAbortReason}");
-                        try { swApp.SendMsgToUser(LastAbortReason); } catch { }
+                        BridgeAutomationContext.NotifyUser(swApp, LastAbortReason);
                         return;
                     }
 
@@ -357,7 +357,7 @@ namespace tools
                 {
                     string invalidPathMsg = $"无法解析零件路径「{fullpath}」：{pathEx.Message}，请先保存零件后再创建工程图。";
                     Console.WriteLine($"错误：{invalidPathMsg}");
-                    try { swApp.SendMsgToUser(invalidPathMsg); } catch { }
+                    BridgeAutomationContext.NotifyUser(swApp, invalidPathMsg);
                     return;
                 }
 
@@ -365,7 +365,7 @@ namespace tools
                 {
                     string invalidDrwMsg = $"无法确定工程图保存路径（零件：{partTitle}），请先保存零件后再创建工程图。";
                     Console.WriteLine($"错误：{invalidDrwMsg}");
-                    try { swApp.SendMsgToUser(invalidDrwMsg); } catch { }
+                    BridgeAutomationContext.NotifyUser(swApp, invalidDrwMsg);
                     return;
                 }
                  
@@ -438,7 +438,7 @@ namespace tools
                 {
                     string templateMsg = $"找不到工程图模板 {NewDrawingTemplateBaseName}.DRWDOT（插件 core slot 目录不完整或未热重载成功），请重新执行 reload-sw-plugin。";
                     Console.WriteLine($"错误：{templateMsg}");
-                    try { swApp.SendMsgToUser(templateMsg); } catch { }
+                    BridgeAutomationContext.NotifyUser(swApp, templateMsg);
                     return;
                 }
 
@@ -497,7 +497,7 @@ namespace tools
                            ? $"匹配实体均非钣金或板厚超过 {asm2bom.MachiningDefaultMinPlateThicknessMm:F1}mm，无法生成钣金工程图。"
                            : $"多实体零件中无符合钣金出图条件的实体（非钣金或板厚超过 {asm2bom.MachiningDefaultMinPlateThicknessMm:F1}mm）。";
                        Console.WriteLine($"[newdrw] {noSmMsg}");
-                       try { swApp.SendMsgToUser(noSmMsg); } catch { }
+                       BridgeAutomationContext.NotifyUser(swApp, noSmMsg);
                        return;
                    }
 
@@ -523,15 +523,9 @@ namespace tools
                        MarkProgress("CreateMultiBodyViews", phaseSw.ElapsedMilliseconds, multiBodyReason ?? "fail");
                        Console.WriteLine(
                            $"[newdrw] 多实体出图失败：{multiBodyReason}，终止出图（不回退单实体，避免污染工程图）。");
-                       try
-                       {
-                           swApp.SendMsgToUser(
-                               $"多实体出图失败：{multiBodyReason}\n请检查各实体 FlatPattern 与零件保存状态后重试。");
-                       }
-                       catch
-                       {
-                           // ignored
-                       }
+                       BridgeAutomationContext.NotifyUser(
+                           swApp,
+                           $"多实体出图失败：{multiBodyReason}\n请检查各实体 FlatPattern 与零件保存状态后重试。");
 
                        return;
                    }
@@ -838,7 +832,7 @@ namespace tools
                   string skipMsg =
                       $"出图完成：有 {skippedNonSheetMetalBodyCount} 个非钣金实体未出图。";
                   Console.WriteLine($"[newdrw] {skipMsg}");
-                  try { swApp.SendMsgToUser(skipMsg); } catch { }
+                  BridgeAutomationContext.NotifyUser(swApp, skipMsg);
               }
 
                 }
@@ -853,7 +847,7 @@ namespace tools
                     ? $"请检查零件是否已保存、工程图模板 {NewDrawingTemplateBaseName}.DRWDOT 是否在插件 core slot 目录中。"
                     : "请确保 SolidWorks 正在运行。";
                 Console.WriteLine($"提示：{hint}");
-                try { swApp.SendMsgToUser($"创建工程图失败：{ex.Message}\n{hint}"); } catch { }
+                BridgeAutomationContext.NotifyUser(swApp, $"创建工程图失败：{ex.Message}\n{hint}");
             }
             finally
             {

@@ -143,14 +143,8 @@ namespace tools
 
         static void NotifyUser(SldWorks swApp, string message)
         {
-            try
-            {
-                swApp.SendMsgToUser(message);
-            }
-            catch
-            {
-                // ignore UI failures
-            }
+            // 走统一入口：桥接/批量抑制期间收集不弹窗，其余保持 SendMsgToUser
+            BridgeAutomationContext.NotifyUser(swApp, message);
         }
 
         /// <summary>圆弧折弯距不足时在工程图 sheet 左上角插入「可能拉孔」。</summary>

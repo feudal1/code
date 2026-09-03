@@ -1373,6 +1373,8 @@ using SolidWorksAddinStudy.Services;
     private void Asm2NewDrw()
     {
         bool planStarted = false;
+        // 批量中的逐件报错（抑制弹窗收集 + 中止原因），结束后统一弹窗汇总
+        var batchIssues = new List<(string Part, string Issue)>();
         try
         {
             StartCancelableCommand();
@@ -1416,57 +1418,73 @@ using SolidWorksAddinStudy.Services;
             Console.WriteLine("\n=== 装配体批量新建工程图（钣金件 newdrw）===");
             PerfTimingLog.BeginSession("asm2newdrw", assemblyPath);
             var batchSw = Stopwatch.StartNew();
-            string[]? processed = asm2do.run(
-                swApp,
-                swModel,
-                (model, app) =>
-                {
-                    CommandCancelManager.ThrowIfCancellationRequested();
-                    string partPath = model.GetPathName()?.Trim() ?? string.Empty;
-                    string stageKey = asm2do.CurrentProgressStageKey
-                        ?? $"newdrw：{(string.IsNullOrWhiteSpace(partPath) ? (model.GetTitle() ?? "零件") : Path.GetFileNameWithoutExtension(partPath))}";
+            string[]? processed;
+            // 批量期间抑制所有提示弹窗（含各检查库与 New_drw 内部提示），逐件报错收集到 batchIssues，
+            // 避免逐件弹窗打断批量；结束后统一弹窗汇总
+            using (BridgeAutomationContext.EnterSuppressUserDialogs())
+            {
+                processed = asm2do.run(
+                    swApp,
+                    swModel,
+                    (model, app) =>
+                    {
+                        CommandCancelManager.ThrowIfCancellationRequested();
+                        string partPath = model.GetPathName()?.Trim() ?? string.Empty;
+                        string stageKey = asm2do.CurrentProgressStageKey
+                            ?? $"newdrw：{(string.IsNullOrWhiteSpace(partPath) ? (model.GetTitle() ?? "零件") : Path.GetFileNameWithoutExtension(partPath))}";
 
-                    // 每次批量 newdrw 都打开零件并刷新一次，即使同名工程图已经存在；
-                    // 已有图的分支只同步属性/各 sheet 信息表，不重建视图。
-                    // 细分耗时由 New_drw.run 写入本 stageKey（KCheck/CreateProbeViews/BendDim/SaveAs 等）
-                    var prepSw = Stopwatch.StartNew();
-                    add_name2info.run(model);
-                    prepSw.Stop();
-                    RefreshPlanProgressStore.AppendDynamicStageDetail(
-                        stageKey, "AddName2Info", "", prepSw.ElapsedMilliseconds);
+                        // 每次批量 newdrw 都打开零件并刷新一次，即使同名工程图已经存在；
+                        // 已有图的分支只同步属性/各 sheet 信息表，不重建视图。
+                        // 细分耗时由 New_drw.run 写入本 stageKey（KCheck/CreateProbeViews/BendDim/SaveAs 等）
+                        var prepSw = Stopwatch.StartNew();
+                        add_name2info.run(model);
+                        prepSw.Stop();
+                        RefreshPlanProgressStore.AppendDynamicStageDetail(
+                            stageKey, "AddName2Info", "", prepSw.ElapsedMilliseconds);
 
-                    New_drw.run(app ?? swApp, model, assemblyPath);
+                        New_drw.run(app ?? swApp, model, assemblyPath);
 
-                    var closeDrwSw = Stopwatch.StartNew();
-                    CloseOpenDrawingForPart(app ?? swApp, partPath);
-                    closeDrwSw.Stop();
-                    RefreshPlanProgressStore.AppendDynamicStageDetail(
-                        stageKey, "CloseDrawing", "", closeDrwSw.ElapsedMilliseconds);
+                        var closeDrwSw = Stopwatch.StartNew();
+                        CloseOpenDrawingForPart(app ?? swApp, partPath);
+                        closeDrwSw.Stop();
+                        RefreshPlanProgressStore.AppendDynamicStageDetail(
+                            stageKey, "CloseDrawing", "", closeDrwSw.ElapsedMilliseconds);
 
-                    string? checkErr = New_drw.LastCheckErrorForStatus;
-                    string? drwPath = PartDrawingDimensionRecorder.FindExistingDrawingPath(partPath, assemblyPath)
-                        ?? Path.ChangeExtension(partPath, ".slddrw");
-                    // 无论工程图是否落盘，都刷新一次有/无 SLDDRW 状态。
-                    PartDrawingStatusSync.AfterHasSlddrwCreated(partPath, assemblyPath);
-                    PartDrawingStatusSync.AfterDrawingCheckIssue(
-                        partPath,
-                        checkErr,
-                        assemblyPath);
-                    return !string.IsNullOrEmpty(drwPath) && File.Exists(drwPath) ? 1 : 0;
-                },
-                sheetMetalPartsOnly: true,
-                discardPartFileChangesOnClose: false,
-                skipPartsWithExistingDrawing: false,
-                progressStagePrefix: "newdrw：",
-                shouldSkipBeforeOpen: null);
+                        string? checkErr = New_drw.LastCheckErrorForStatus;
+                        string? abortReason = New_drw.LastAbortReason;
+                        string? drwPath = PartDrawingDimensionRecorder.FindExistingDrawingPath(partPath, assemblyPath)
+                            ?? Path.ChangeExtension(partPath, ".slddrw");
+                        // 无论工程图是否落盘，都刷新一次有/无 SLDDRW 状态。
+                        PartDrawingStatusSync.AfterHasSlddrwCreated(partPath, assemblyPath);
+                        // 中止原因也写入零件列表「错误」列，便于定位对应零件
+                        PartDrawingStatusSync.AfterDrawingCheckIssue(
+                            partPath,
+                            string.IsNullOrWhiteSpace(checkErr) && !string.IsNullOrWhiteSpace(abortReason)
+                                ? "已中止：" + abortReason!.Trim()
+                                : checkErr,
+                            assemblyPath);
+                        CollectNewDrwBatchIssues(batchIssues, partPath, model);
+                        return !string.IsNullOrEmpty(drwPath) && File.Exists(drwPath) ? 1 : 0;
+                    },
+                    sheetMetalPartsOnly: true,
+                    discardPartFileChangesOnClose: false,
+                    skipPartsWithExistingDrawing: false,
+                    progressStagePrefix: "newdrw：",
+                    shouldSkipBeforeOpen: null);
+            }
             batchSw.Stop();
             PerfTimingLog.EndSession("asm2newdrw", batchSw.ElapsedMilliseconds);
 
             int count = processed?.Length ?? 0;
-            string doneMsg = $"批量新建工程图完成：共处理 {count} 个钣金件";
+            int issuePartCount = CountNewDrwBatchIssueParts(batchIssues);
+            string doneMsg = issuePartCount > 0
+                ? $"批量新建工程图完成：共处理 {count} 个钣金件，其中 {issuePartCount} 个零件存在报错"
+                : $"批量新建工程图完成：共处理 {count} 个钣金件";
             RefreshPlanProgressStore.Finish(true, doneMsg);
             planStarted = false;
-            swApp.SendMsgToUser($"{doneMsg}（详见输出窗口与进度弹窗）");
+            BridgeAutomationContext.NotifyUser(
+                swApp,
+                BuildNewDrwBatchFinalMessage(doneMsg, batchIssues, "（详见输出窗口与进度弹窗）"));
         }
         catch (OperationCanceledException)
         {
@@ -1476,7 +1494,11 @@ using SolidWorksAddinStudy.Services;
                 planStarted = false;
             }
 
-            swApp?.SendMsgToUser("命令已中止");
+            BridgeAutomationContext.NotifyUser(
+                swApp,
+                batchIssues.Count > 0
+                    ? $"批量 newdrw 已中止；中止前已有 {CountNewDrwBatchIssueParts(batchIssues)} 个零件存在报错，可在出图状态「零件列表」查看对应报错。"
+                    : "命令已中止");
         }
         catch (Exception ex)
         {
@@ -1487,7 +1509,11 @@ using SolidWorksAddinStudy.Services;
             }
 
             Debug.WriteLine($"装配体批量新建工程图失败：{ex.Message}");
-            swApp?.SendMsgToUser($"装配体批量新建工程图失败：{ex.Message}");
+            BridgeAutomationContext.NotifyUser(
+                swApp,
+                batchIssues.Count > 0
+                    ? $"装配体批量新建工程图失败：{ex.Message}\n中止前已有 {CountNewDrwBatchIssueParts(batchIssues)} 个零件存在报错，可在出图状态「零件列表」查看对应报错。"
+                    : $"装配体批量新建工程图失败：{ex.Message}");
         }
         finally
         {
@@ -1496,6 +1522,127 @@ using SolidWorksAddinStudy.Services;
                 RefreshPlanProgressStore.Finish(false, "批量 newdrw 异常结束");
             }
         }
+    }
+
+    /// <summary>
+    /// 批量 newdrw：把当前零件在抑制弹窗期间收集到的提示与中止原因归档到 <paramref name="batchIssues"/>，
+    /// 供结束时统一弹窗汇总（不再逐件弹窗打断批量）。
+    /// </summary>
+    private static void CollectNewDrwBatchIssues(
+        List<(string Part, string Issue)> batchIssues,
+        string partPath,
+        ModelDoc2 model)
+    {
+        string partName = Path.GetFileNameWithoutExtension(partPath)?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(partName))
+        {
+            partName = model?.GetTitle()?.Trim() ?? string.Empty;
+        }
+
+        if (string.IsNullOrWhiteSpace(partName))
+        {
+            partName = "未知零件";
+        }
+
+        string? abortReason = New_drw.LastAbortReason?.Trim();
+        foreach (string raw in BridgeAutomationContext.TakePendingUserMessages())
+        {
+            string message = NormalizeNewDrwBatchIssueMessage(raw);
+            if (message.Length == 0)
+            {
+                continue;
+            }
+
+            // 中止提示（尺寸变更遗留等）已由「已中止：…」完整承载，跳过避免重复
+            if (!string.IsNullOrEmpty(abortReason)
+                && (abortReason.IndexOf(message, StringComparison.Ordinal) >= 0
+                    || message.IndexOf(abortReason, StringComparison.Ordinal) >= 0))
+            {
+                continue;
+            }
+
+            batchIssues.Add((partName, message));
+        }
+
+        if (!string.IsNullOrWhiteSpace(abortReason))
+        {
+            batchIssues.Add((partName, "已中止：" + abortReason));
+        }
+    }
+
+    /// <summary>去掉抑制弹窗时自动附加的「桥接抑制弹窗：…」说明后缀，批量汇总只保留原始提示。</summary>
+    private static string NormalizeNewDrwBatchIssueMessage(string message)
+    {
+        string text = (message ?? string.Empty).Replace("\r", string.Empty).Trim();
+        int marker = text.IndexOf("\n（桥接抑制弹窗：", StringComparison.Ordinal);
+        if (marker >= 0)
+        {
+            text = text.Substring(0, marker).TrimEnd();
+        }
+
+        return text;
+    }
+
+    private static int CountNewDrwBatchIssueParts(List<(string Part, string Issue)> batchIssues)
+    {
+        var parts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach ((string part, _) in batchIssues)
+        {
+            parts.Add(part);
+        }
+
+        return parts.Count;
+    }
+
+    /// <summary>批量 newdrw 结束提示：无报错沿用原完成文案；有报错按零件列出（截断）并提示到零件列表查看。</summary>
+    private static string BuildNewDrwBatchFinalMessage(
+        string doneMsg,
+        List<(string Part, string Issue)> batchIssues,
+        string noIssueSuffix)
+    {
+        if (batchIssues.Count == 0)
+        {
+            return $"{doneMsg}{noIssueSuffix}";
+        }
+
+        const int maxPartLines = 15;
+        const int maxIssueChars = 160;
+        var issuesByPart = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var orderedParts = new List<string>();
+        foreach ((string part, string issue) in batchIssues)
+        {
+            if (!issuesByPart.TryGetValue(part, out List<string> list))
+            {
+                list = new List<string>();
+                issuesByPart[part] = list;
+                orderedParts.Add(part);
+            }
+
+            string normalized = issue.Length > maxIssueChars
+                ? issue.Substring(0, maxIssueChars) + "…"
+                : issue;
+            if (!list.Contains(normalized))
+            {
+                list.Add(normalized);
+            }
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine(doneMsg + "：");
+        int shown = Math.Min(orderedParts.Count, maxPartLines);
+        for (int i = 0; i < shown; i++)
+        {
+            string part = orderedParts[i];
+            sb.AppendLine($"· {part}：{string.Join("；", issuesByPart[part])}");
+        }
+
+        if (orderedParts.Count > shown)
+        {
+            sb.AppendLine($"· ……等共 {orderedParts.Count} 个零件存在报错");
+        }
+
+        sb.Append("可在出图状态「零件列表」查看对应零件的报错。");
+        return sb.ToString();
     }
 
     /// <summary>批量 newdrw 后关闭仍打开的同名 SLDDRW，便于 asm2do 继续关闭零件。</summary>
@@ -2263,7 +2410,7 @@ using SolidWorksAddinStudy.Services;
         }
     }
 
-    [SolidWorksAddinStudy.Command(1022, "导出BOM（钣金工程图）", "仅导出装配体中的钣金件BOM到Excel（一行/零件），文件名为「装配体名_工程图.xlsx」；缩略图优先从 part_drawing_dimensions 库嵌入，其次 data 目录已有 PNG", "export_bom_sheet_drawing", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
+    [SolidWorksAddinStudy.Command(1022, "导出BOM（钣金重量喷漆面积）", "仅导出装配体中的钣金件BOM到Excel（一行/零件），含材质/总重量/总喷涂面积列，底部合计行计算喷漆面积合计（m²）与总重量合计（kg）；文件名为「装配体名_重量喷漆面积BOM.xlsx」；缩略图优先从 part_drawing_dimensions 库嵌入，其次 data 目录已有 PNG", "export_bom_sheet_drawing", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private async void SheetMetalDrawing2bom()
     {
         try
@@ -2284,7 +2431,7 @@ using SolidWorksAddinStudy.Services;
                 return;
             }
 
-            await asm2bom.run(swApp, swModel, "钣金件工程图");
+            await asm2bom.run(swApp, swModel, "钣金重量喷漆面积BOM");
         }
         catch (OperationCanceledException)
         {
@@ -2292,8 +2439,8 @@ using SolidWorksAddinStudy.Services;
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"钣金工程图 BOM 导出失败：{ex.Message}");
-            swApp?.SendMsgToUser($"钣金工程图 BOM 导出失败：{ex.Message}");
+            Debug.WriteLine($"钣金重量喷漆面积 BOM 导出失败：{ex.Message}");
+            swApp?.SendMsgToUser($"钣金重量喷漆面积 BOM 导出失败：{ex.Message}");
         }
     }
 

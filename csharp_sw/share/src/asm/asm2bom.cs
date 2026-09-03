@@ -4534,7 +4534,7 @@ namespace tools
         /// </summary>
         /// <param name="swApp">SolidWorks应用</param>
         /// <param name="swModel">模型文档</param>
-        /// <param name="pardoc">导出类型：钣金件下料/钣金件工程图/钣金件(同下料)/管件/装配体/装配体层级表/零件</param>
+        /// <param name="pardoc">导出类型：钣金件下料/钣金件工程图/钣金重量喷漆面积BOM/钣金件(同下料)/管件/装配体/装配体层级表/零件</param>
         /// <param name="exportExcel">是否导出并打开Excel（默认true）</param>
         /// <param name="embedThumbnailsInExcel">
         /// 为 <c>true</c> 时写 Excel 时直接从 <see cref="PartDrawingDimensionDatabase"/> 嵌入缩略图（库中无图则尝试已有 PNG 缓存；不 SaveBMP、不写库）。重新生成仅由 new_drw 出图时写入库。
@@ -4608,8 +4608,10 @@ namespace tools
                 bool filterSheetMetalBlanking = string.Equals(exportType, "钣金件下料", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(exportType, "钣金件", StringComparison.OrdinalIgnoreCase);
                 bool filterSheetMetalDrawing = string.Equals(exportType, "钣金件工程图", StringComparison.OrdinalIgnoreCase);
+                /// <summary>钣金重量喷漆面积 BOM：与工程图 BOM 同源（一行/零件），Excel 底部追加「喷漆面积/总重量」合计行。</summary>
+                bool filterSheetMetalWeightPaint = string.Equals(exportType, "钣金重量喷漆面积BOM", StringComparison.OrdinalIgnoreCase);
                 // 报价 BOM 与下料同源（钣金筛选 + 按实体拆行），仅 Excel 版式不同
-                bool filterSheetMetal = filterSheetMetalBlanking || filterSheetMetalDrawing || filterSheetMetalQuote;
+                bool filterSheetMetal = filterSheetMetalBlanking || filterSheetMetalDrawing || filterSheetMetalWeightPaint || filterSheetMetalQuote;
                 /// <summary>下料/报价 BOM 按实体拆行；工程图 BOM 一行/零件。</summary>
                 bool sheetMetalSplitByEntity = filterSheetMetalBlanking || filterSheetMetalQuote;
                 bool filterTube = string.Equals(exportType, "管件", StringComparison.OrdinalIgnoreCase);
@@ -4634,7 +4636,7 @@ namespace tools
                     || filterSheetMetal || filterTube || filterMachining || filterPurchased || filterPart;
                 if (!isValidType)
                 {
-                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件下料/钣金件工程图/钣金件报价/钣金件/管件/机加件/外购件/装配体/装配体层级表/喷漆备料BOM/喷漆单位零件BOM/备料零件BOM/零件");
+                    Console.WriteLine($"错误：不支持的导出类型 '{exportType}'，仅支持：钣金件下料/钣金件工程图/钣金重量喷漆面积BOM/钣金件报价/钣金件/管件/机加件/外购件/装配体/装配体层级表/喷漆备料BOM/喷漆单位零件BOM/备料零件BOM/零件");
                     return -1;
                 }
 
@@ -5646,6 +5648,7 @@ namespace tools
                 string excelFileName = asmBase + ".xlsx";
                 if (filterPart) excelFileName = asmBase + "_part.xlsx";
                 if (filterSheetMetalQuote) excelFileName = asmBase + "_钣金报价.xlsx";
+                else if (filterSheetMetalWeightPaint) excelFileName = asmBase + "_重量喷漆面积BOM.xlsx";
                 else if (filterSheetMetalDrawing) excelFileName = asmBase + "_工程图.xlsx";
                 else if (filterSheetMetalBlanking) excelFileName = asmBase + (selectedPartNameSet == null ? "_下料.xlsx" : "_自选下料.xlsx");
                 if (filterTube) excelFileName = asmBase + (selectedPartNameSet == null ? "_方管.xlsx" : "_自选方管.xlsx");
@@ -5737,7 +5740,8 @@ namespace tools
                             expansionsForExcel,
                             assemblyTitleForExcel,
                             out writeErr,
-                            assemblyFullPath: fullPath);
+                            assemblyFullPath: fullPath,
+                            appendWeightPaintTotalsRow: filterSheetMetalWeightPaint);
                     }
                     if (!bomExcelWriteOk)
                     {
@@ -7646,7 +7650,8 @@ namespace tools
             bool filterSheetMetalQuote = string.Equals(exportType, "钣金件报价", StringComparison.OrdinalIgnoreCase);
             bool filterSheetMetalBlanking = string.Equals(exportType, "钣金件下料", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(exportType, "钣金件", StringComparison.OrdinalIgnoreCase);
-            bool filterSheetMetalDrawing = string.Equals(exportType, "钣金件工程图", StringComparison.OrdinalIgnoreCase);
+            bool filterSheetMetalDrawing = string.Equals(exportType, "钣金件工程图", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(exportType, "钣金重量喷漆面积BOM", StringComparison.OrdinalIgnoreCase);
             bool filterSheetMetal = filterSheetMetalBlanking || filterSheetMetalDrawing || filterSheetMetalQuote;
             bool filterTube = string.Equals(exportType, "管件", StringComparison.OrdinalIgnoreCase);
             bool filterMachining = string.Equals(exportType, "机加件", StringComparison.OrdinalIgnoreCase);
@@ -14819,7 +14824,8 @@ namespace tools
             Dictionary<int, IReadOnlyList<SheetMetalBomEntityRow>>? sheetMetalRowExpansions,
             string? assemblyDisplayName,
             out string? failureReason,
-            string? assemblyFullPath = null)
+            string? assemblyFullPath = null,
+            bool appendWeightPaintTotalsRow = false)
         {
             failureReason = null;
 
@@ -14849,6 +14855,11 @@ namespace tools
                 int excelRowIndex = 0;
                 bool hasAssemblyTitleRow = !string.IsNullOrWhiteSpace(assemblyDisplayName);
                 int lastExcelCol0 = colCount;
+                /// <summary>合计行累计：Excel 列索引在表头遍历时定位，数值在数据行遍历时累加。</summary>
+                int totalWeightExcelCol = -1;
+                int totalSprayAreaExcelCol = -1;
+                double totalWeightKgSum = 0;
+                double totalSprayAreaSqMSum = 0;
                 if (hasAssemblyTitleRow)
                 {
                     IRow asmTitleRow = sheet.CreateRow(excelRowIndex);
@@ -14885,6 +14896,26 @@ namespace tools
 
                     string title = SafeGetBomColumnTitle(table, c);
                     string titlePlain = NormalizeBomColumnTitleForMatch(title);
+                    if (appendWeightPaintTotalsRow && c == bomCols.TotalWeight)
+                    {
+                        titlePlain = "总重量(kg)";
+                    }
+
+                    if (appendWeightPaintTotalsRow && c == bomCols.TotalSprayArea)
+                    {
+                        titlePlain = "总喷涂面积(m²)";
+                    }
+
+                    if (c == bomCols.TotalWeight)
+                    {
+                        totalWeightExcelCol = excelHeaderCol;
+                    }
+
+                    if (c == bomCols.TotalSprayArea)
+                    {
+                        totalSprayAreaExcelCol = excelHeaderCol;
+                    }
+
                     ICell hc = headerRow.CreateCell(excelHeaderCol++);
                     hc.SetCellValue(string.IsNullOrWhiteSpace(titlePlain) ? $"列{c + 1}" : titlePlain);
                     hc.CellStyle = hasAssemblyTitleRow ? titleMerged : centered;
@@ -14977,6 +15008,17 @@ namespace tools
                                 : SafeGetBomCellText(table, bomRow, c);
                             SetBomExcelCellValue(dc, cellText);
                             dc.CellStyle = centered;
+                            if (appendWeightPaintTotalsRow && TryParseBomExcelNumeric(cellText, out double cellNum))
+                            {
+                                if (c == bomCols.TotalWeight)
+                                {
+                                    totalWeightKgSum += cellNum;
+                                }
+                                else if (c == bomCols.TotalSprayArea)
+                                {
+                                    totalSprayAreaSqMSum += cellNum;
+                                }
+                            }
                         }
 
                         string? imgPath = null;
@@ -15006,6 +15048,33 @@ namespace tools
 
                         EnsureBomExcelRowCellStyles(dataRow, 0, lastExcelCol0, centered);
                     }
+                }
+
+                // 钣金重量喷漆面积 BOM：末尾追加合计行（总重量 kg / 总喷涂面积 m²，数值来自逐行累加）
+                if (appendWeightPaintTotalsRow && (totalWeightExcelCol >= 0 || totalSprayAreaExcelCol >= 0))
+                {
+                    ICellStyle totalsStyle = CreateBomExcelBoldCenteredStyle(wb, centered);
+                    ICellStyle totalsNumberStyle = CreateBomExcelNumberStyle(wb, totalsStyle, "0.00");
+                    IRow totalsRow = sheet.CreateRow(excelRowIndex);
+                    ICell totalsLabelCell = totalsRow.CreateCell(BomExcelPartNameColumnIndex);
+                    totalsLabelCell.SetCellValue("合计");
+                    EnsureBomExcelRowCellStyles(totalsRow, 0, lastExcelCol0, totalsStyle);
+                    if (totalSprayAreaExcelCol >= 0)
+                    {
+                        ICell sprayCell = totalsRow.GetCell(totalSprayAreaExcelCol) ?? totalsRow.CreateCell(totalSprayAreaExcelCol);
+                        sprayCell.SetCellValue(Math.Round(totalSprayAreaSqMSum, 2));
+                        sprayCell.CellStyle = totalsNumberStyle;
+                    }
+
+                    if (totalWeightExcelCol >= 0)
+                    {
+                        ICell weightCell = totalsRow.GetCell(totalWeightExcelCol) ?? totalsRow.CreateCell(totalWeightExcelCol);
+                        weightCell.SetCellValue(Math.Round(totalWeightKgSum, 2));
+                        weightCell.CellStyle = totalsNumberStyle;
+                    }
+
+                    Console.WriteLine(
+                        $"钣金重量喷漆面积 BOM 合计行已写入：总重量 {Math.Round(totalWeightKgSum, 2):F2} kg，总喷涂面积 {Math.Round(totalSprayAreaSqMSum, 2):F2} m²");
                 }
 
                 using (var fsOut = new FileStream(excelPath, FileMode.Create, FileAccess.Write))
