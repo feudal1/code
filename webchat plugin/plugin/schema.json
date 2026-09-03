@@ -1,0 +1,38 @@
+{
+  "user_id": {
+    "name": "User ID",
+    "type": "string",
+    "default": "chen",
+    "hint": "Session user id for the local chat (webchat:dm:<user_id>)",
+    "locales": {
+      "zh": { "name": "用户 ID", "hint": "本地聊天会话的用户 ID（webchat:dm:<user_id>）" }
+    }
+  },
+  "user_name": {
+    "name": "User name",
+    "type": "string",
+    "default": "chen",
+    "hint": "Nickname shown to the bot",
+    "locales": {
+      "zh": { "name": "昵称", "hint": "机器人和你聊天时看到的昵称" }
+    }
+  },
+  "reply_timeout": {
+    "name": "Reply timeout (s)",
+    "type": "float",
+    "default": 120,
+    "hint": "Max seconds to wait for the bot's reply",
+    "locales": {
+      "zh": { "name": "回复超时（秒）", "hint": "等待机器人回复的最长时间" }
+    }
+  },
+  "collect_window": {
+    "name": "Collect window (s)",
+    "type": "float",
+    "default": 3,
+    "hint": "Wait this long after the first reply to gather extra message chains",
+    "locales": {
+      "zh": { "name": "连发收集窗口（秒）", "hint": "收到第一条回复后再等多久收集连发的消息" }
+    }
+  }
+}

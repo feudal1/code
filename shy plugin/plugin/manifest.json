@@ -1,0 +1,16 @@
+{
+    "display_name": "Shy Plugin",
+    "plugin_id": "shy_plugin",
+    "uninstallable": true,
+    "version": "0.1.0",
+    "author": "njsgcs",
+    "description": "Read-and-ignore: drop incoming messages with a configurable probability before the chat plugin decides to reply.",
+    "repo": null,
+    "tags": ["shy"],
+    "locales": {
+        "zh": {
+            "display_name": "高冷插件",
+            "description": "按概率（默认80%）已读不回：在聊天插件决定回复之前把消息静默丢弃。"
+        }
+    }
+}

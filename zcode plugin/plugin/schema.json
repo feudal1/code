@@ -1,0 +1,65 @@
+{
+  "node_path": {
+    "name": "Node path",
+    "type": "string",
+    "default": "node",
+    "hint": "Node.js executable used to run the zcode CLI",
+    "locales": {
+      "zh": { "name": "Node 路径", "hint": "运行 zcode CLI 用的 node 可执行文件" }
+    }
+  },
+  "cli_path": {
+    "name": "ZCode CLI path",
+    "type": "string",
+    "default": "D:\\zcode\\resources\\glm\\zcode.cjs",
+    "hint": "Path to the zcode CLI bundle",
+    "locales": {
+      "zh": { "name": "ZCode CLI 路径", "hint": "zcode.cjs 的完整路径" }
+    }
+  },
+  "work_dir": {
+    "name": "Work directory",
+    "type": "string",
+    "default": "E:/code",
+    "hint": "Working directory passed to headless zcode (--cwd)",
+    "locales": {
+      "zh": { "name": "工作目录", "hint": "无头 zcode 运行时所在目录（--cwd）" }
+    }
+  },
+  "max_turns": {
+    "name": "Max turns",
+    "type": "integer",
+    "default": 25,
+    "hint": "Maximum model turns per delegated task (--max-turns)",
+    "locales": {
+      "zh": { "name": "最大轮数", "hint": "每个委托任务允许的最大模型轮数" }
+    }
+  },
+  "timeout": {
+    "name": "Timeout (s)",
+    "type": "float",
+    "default": 240,
+    "hint": "Kill the delegated task after this many seconds",
+    "locales": {
+      "zh": { "name": "超时（秒）", "hint": "委托任务超时强杀的秒数；需小于 KiraAI 的工具调用超时" }
+    }
+  },
+  "mode": {
+    "name": "Permission mode",
+    "type": "string",
+    "default": "build",
+    "hint": "zcode permission mode: build (safe) / edit / yolo (full access, risky)",
+    "locales": {
+      "zh": { "name": "权限模式", "hint": "build 较安全 / edit 可改文件 / yolo 完全放权（有风险）" }
+    }
+  },
+  "allowed_tools": {
+    "name": "Allowed tools",
+    "type": "string",
+    "default": "",
+    "hint": "Optional comma-separated tool allowlist for headless runs, e.g. Read,Grep,WebSearch",
+    "locales": {
+      "zh": { "name": "工具白名单", "hint": "可选，逗号分隔，如 Read,Grep,WebSearch；留空跟随权限模式" }
+    }
+  }
+}

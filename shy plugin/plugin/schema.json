@@ -1,0 +1,29 @@
+{
+  "ignore_rate": {
+    "name": "Ignore rate",
+    "type": "float",
+    "default": 0.8,
+    "hint": "0~1, probability of silently dropping an eligible message",
+    "locales": {
+      "zh": { "name": "忽略概率", "hint": "0~1，命中则该条消息不回复" }
+    }
+  },
+  "apply_to_mentioned": {
+    "name": "Apply to mentions",
+    "type": "bool",
+    "default": true,
+    "hint": "Also roll the dice when the bot is @-mentioned",
+    "locales": {
+      "zh": { "name": "也作用于@消息", "hint": "开启后被@时也按概率不回；关闭则被@必回" }
+    }
+  },
+  "apply_to_private": {
+    "name": "Apply to private chat",
+    "type": "bool",
+    "default": false,
+    "hint": "Also roll the dice for direct messages",
+    "locales": {
+      "zh": { "name": "也作用于私聊", "hint": "开启后私聊消息也按概率不回；默认私聊必回" }
+    }
+  }
+}

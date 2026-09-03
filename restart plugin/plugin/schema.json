@@ -1,0 +1,29 @@
+{
+  "launch_bat": {
+    "name": "Launcher bat",
+    "type": "string",
+    "default": "C:\\Users\\chen\\bin\\kira.bat",
+    "hint": "Script used to relaunch KiraAI after the old process exits",
+    "locales": {
+      "zh": { "name": "启动脚本", "hint": "重启时用来重新拉起 KiraAI 的 bat" }
+    }
+  },
+  "work_dir": {
+    "name": "Work directory",
+    "type": "string",
+    "default": "E:\\code\\KiraAI",
+    "hint": "Working directory for the relaunched process",
+    "locales": {
+      "zh": { "name": "工作目录", "hint": "重启后进程的工作目录" }
+    }
+  },
+  "delay": {
+    "name": "Kill delay (s)",
+    "type": "float",
+    "default": 1,
+    "hint": "Seconds to wait before killing the old process",
+    "locales": {
+      "zh": { "name": "终止延迟（秒）", "hint": "发出重启后等待几秒再结束旧进程" }
+    }
+  }
+}

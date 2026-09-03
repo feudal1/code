@@ -1,0 +1,14 @@
+{
+    "name": "WebChat",
+    "display_name": "WebChat",
+    "version": "0.1.0",
+    "author": "njsgcs",
+    "description": "Local chat adapter: bot replies are handed back to the webchat plugin instead of an external platform.",
+    "repo": null,
+    "locales": {
+        "zh": {
+            "display_name": "本地聊天",
+            "description": "本地聊天适配器：回复交还给 webchat 插件，供 ZCode 等本地客户端使用。"
+        }
+    }
+}

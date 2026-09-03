@@ -1,0 +1,16 @@
+{
+    "display_name": "ZCode Bridge Plugin",
+    "plugin_id": "zcode_plugin",
+    "uninstallable": true,
+    "version": "0.1.0",
+    "author": "njsgcs",
+    "description": "Give the KiraAI brain a zcode_task tool: it delegates computer work (files, code, shell, web) to the ZCode CLI in headless mode and speaks the result.",
+    "repo": null,
+    "tags": ["zcode"],
+    "locales": {
+        "zh": {
+            "display_name": "ZCode 桥接插件",
+            "description": "给 KiraAI 注册 zcode_task 工具：机器人聊天中把操作电脑的任务委托给 ZCode 无头模式执行，并用它自己的口吻汇报结果。"
+        }
+    }
+}

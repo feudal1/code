@@ -1,0 +1,16 @@
+{
+    "display_name": "WebChat Plugin",
+    "plugin_id": "webchat_plugin",
+    "uninstallable": true,
+    "version": "0.1.0",
+    "author": "njsgcs",
+    "description": "Expose the KiraAI brain over a local HTTP API for ZCode / terminal clients. Messages run the full pipeline (persona, memory, tools); replies come back from a bundled WebChat adapter.",
+    "repo": null,
+    "tags": ["webchat"],
+    "locales": {
+        "zh": {
+            "display_name": "本地聊天插件",
+            "description": "把 KiraAI 的大脑暴露成本地 HTTP API：消息走完整流水线，回复经内置 WebChat 适配器返回，供 ZCode 等本地客户端聊天。"
+        }
+    }
+}

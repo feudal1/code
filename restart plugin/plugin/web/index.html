@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>重启 Kira</title>
+<style>
+  body { margin:0; height:100vh; display:flex; align-items:center; justify-content:center;
+         font-family: system-ui, "Microsoft YaHei", sans-serif; background:#f5f6f8; }
+  .card { background:#fff; border-radius:16px; box-shadow:0 2px 16px rgba(0,0,0,.08);
+          padding:40px 48px; text-align:center; }
+  h2 { margin:0 0 8px; color:#1f2430; }
+  p  { margin:0 0 24px; color:#7a8194; font-size:14px; }
+  button { border:0; border-radius:10px; padding:12px 32px; font-size:16px; cursor:pointer;
+           color:#fff; background:#e5484d; transition:background .15s; }
+  button:hover:not(:disabled) { background:#d13438; }
+  button:disabled { background:#c3c8d4; cursor:not-allowed; }
+  #status { margin-top:18px; color:#4c8bf5; font-size:14px; min-height:20px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h2>重启 KiraAI</h2>
+  <p>结束当前进程并用 kira.bat 重新拉起，约需 5~15 秒</p>
+  <button id="go" onclick="restart()">重启</button>
+  <div id="status"></div>
+</div>
+<script>
+const BASE = "/api/plugin/restart_plugin";
+const status = t => document.getElementById("status").textContent = t;
+
+async function restart() {
+  const btn = document.getElementById("go");
+  btn.disabled = true;
+  status("正在发送重启指令…");
+  try {
+    const r = await fetch(BASE + "/restart", { method: "POST" });
+    if (!r.ok) throw new Error(r.status);
+  } catch (e) {
+    status("发送失败：" + e.message);
+    btn.disabled = false;
+    return;
+  }
+  status("进程即将退出，等待重新上线…");
+  await new Promise(r => setTimeout(r, 2500));
+
+  let phase = "down", tries = 0;
+  const timer = setInterval(async () => {
+    tries++;
+    try {
+      await fetch(BASE + "/ping", { cache: "no-store" });
+      if (phase === "up") {
+        clearInterval(timer);
+        status("已恢复，刷新页面…");
+        setTimeout(() => location.reload(), 500);
+      }
+    } catch (e) {
+      if (phase === "down") { phase = "up"; status("已停止，等待新进程启动…"); }
+    }
+    if (tries > 90) { clearInterval(timer); status("超时了，请手动刷新确认状态。"); }
+  }, 1000);
+}
+</script>
+</body>
+</html>

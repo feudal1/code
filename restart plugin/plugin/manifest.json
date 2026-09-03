@@ -1,0 +1,16 @@
+{
+    "display_name": "Restart Plugin",
+    "plugin_id": "restart_plugin",
+    "uninstallable": true,
+    "version": "0.1.0",
+    "author": "njsgcs",
+    "description": "A restart button in the WebUI: kills the current KiraAI process and relaunches it via the configured launcher bat.",
+    "repo": null,
+    "tags": ["restart"],
+    "locales": {
+        "zh": {
+            "display_name": "重启插件",
+            "description": "WebUI 侧边栏的重启按钮：结束当前 KiraAI 进程并用原启动 bat 重新拉起。"
+        }
+    }
+}
