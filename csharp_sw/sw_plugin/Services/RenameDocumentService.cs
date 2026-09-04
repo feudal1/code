@@ -197,7 +197,7 @@ namespace SolidWorksAddinStudy.Services
         }
 
         /// <summary>
-        /// 在所有已打开装配体文档中递归查找引用目标路径的组件；
+        /// 在所有已打开装配体文档中递归查找引用目标路径的组件（含子装配体内部引用）；
         /// 返回其直接所属装配体文档（comp.GetParent，顶层回落到搜索的装配体）。
         /// </summary>
         private static List<AssemblyReference> CollectOpenAssemblyReferences(SldWorks swApp, string targetPath)
@@ -230,7 +230,8 @@ namespace SolidWorksAddinStudy.Services
                         continue;
                     }
 
-                    if (((AssemblyDoc)doc).GetComponents(true) is not object[] comps)
+                    // false = 递归取全部组件；true 只取顶层，会漏掉子装配体内部的引用
+                    if (((AssemblyDoc)doc).GetComponents(false) is not object[] comps)
                     {
                         continue;
                     }
@@ -274,8 +275,13 @@ namespace SolidWorksAddinStudy.Services
             return results;
         }
 
-        /// <summary>激活所属装配体并选中组件后 RenameDocument（Name 不含扩展名）。</summary>
-        private static bool TryRenameComponentInAssembly(
+        /// <summary>
+        /// 在所属装配体中选中组件并 RenameDocument（Name 不含扩展名）。
+        /// 按官方示例用 ModelDocExtension.SelectByID2("组件名@装配体名","COMPONENT") 选中：
+        /// Component2.Select4 虽返回 true，其选中（Data=null 时 mark=-1）会被 RenameDocument
+        /// 判为 swRenameDocumentError_InvalidSelection。
+        /// </summary>
+        public static bool TryRenameComponentInAssembly(
             SldWorks swApp,
             ModelDoc2 assemblyDoc,
             Component2 comp,
@@ -293,22 +299,67 @@ namespace SolidWorksAddinStudy.Services
                     (int)swRebuildOnActivation_e.swDontRebuildActiveDoc,
                     ref activateErrors);
 
-                assemblyDoc.ClearSelection2(true);
-                if (!comp.Select4(false, null, false))
+                var activeNow = swApp.ActiveDoc as ModelDoc2;
+                if (activeNow == null || !string.Equals(activeNow.GetTitle(), assemblyDoc.GetTitle(), StringComparison.Ordinal))
                 {
-                    errorMessage = "在所属装配体中选中组件失败，无法改名";
+                    PluginRuntimeLog.WriteLine($"[重命名文件] 激活所属装配体后 ActiveDoc 不一致: active={activeNow?.GetTitle()}, expect={assemblyDoc.GetTitle()}");
+                }
+
+                assemblyDoc.ClearSelection2(true);
+
+                ModelDocExtension modelExt = assemblyDoc.Extension;
+                if (modelExt == null)
+                {
+                    errorMessage = "装配体 Extension 为空，无法改名";
                     return false;
                 }
 
-                ModelDocExtension modelExt = assemblyDoc.Extension;
-                int renameError = modelExt?.RenameDocument(newName) ?? -1;
+                // 选中名 = "<实例名>@<所属装配体文档名（不含扩展名）>"；comp.Name2 是 "父实例/实例名"
+                // 的嵌套实例路径（无 @），直接传给 SelectByID2 会失败；且该对象属于顶层装配体组件树，
+                // Select4 的选中会落进顶层装配体上下文，本装配体选择集仍为空，RenameDocument 即报
+                // swRenameDocumentError_InvalidSelection —— 因此兜底时必须从本装配体组件树重取组件对象。
+                string selectName = BuildComponentSelectName(comp, assemblyDoc);
+                bool selected = false;
+                string selectInfo;
+                if (selectName.Length > 0)
+                {
+                    selected = modelExt.SelectByID2(selectName, "COMPONENT", 0, 0, 0, false, 0, null, 0);
+                    selectInfo = $"SelectByID2({selectName})={selected}";
+                }
+                else
+                {
+                    selectInfo = "组件选中名解析失败";
+                }
+
+                if (!selected)
+                {
+                    selected = SelectRefetchedComponent(assemblyDoc, comp);
+                    selectInfo += $", 所属装配体重取组件Select4={selected}";
+                }
+
+                if (!selected)
+                {
+                    selected = comp.Select4(false, null, false);
+                    selectInfo += $", 原对象Select4兜底={selected}";
+                }
+
+                PluginRuntimeLog.WriteLine($"[重命名文件] 选中组件: {selectInfo}");
+                string verifyInfo = string.Empty;
+                if (!selected || !TryVerifyComponentSelected(assemblyDoc, comp, out verifyInfo))
+                {
+                    errorMessage = $"在所属装配体中选中组件失败，无法改名（{selectInfo}{(verifyInfo.Length > 0 ? "; " + verifyInfo : "")}）";
+                    PluginRuntimeLog.WriteLine($"[重命名文件] {errorMessage}");
+                    return false;
+                }
+
+                int renameError = modelExt.RenameDocument(newName);
                 if (renameError == (int)swRenameDocumentError_e.swRenameDocumentError_None)
                 {
                     return true;
                 }
 
-                errorMessage = $"RenameDocument 失败: error={renameError}, 目标名={newName}";
-                PluginRuntimeLog.WriteLine($"[重命名文件] {errorMessage}, 装配体={assemblyDoc.GetTitle()}");
+                errorMessage = $"RenameDocument 失败: error={renameError}({Enum.GetName(typeof(swRenameDocumentError_e), renameError)}), 目标名={newName}";
+                PluginRuntimeLog.WriteLine($"[重命名文件] {errorMessage}, 装配体={assemblyDoc.GetTitle()}, 选中={DescribeSelectedComponent(assemblyDoc)}");
                 return false;
             }
             catch (Exception ex)
@@ -319,6 +370,141 @@ namespace SolidWorksAddinStudy.Services
             finally
             {
                 RestoreActiveDocument(swApp, activeBefore);
+            }
+        }
+
+        /// <summary>选中名 = "&lt;实例名&gt;@&lt;所属装配体文档名（不含扩展名）&gt;"；Name2 的嵌套实例路径取最后一段。</summary>
+        private static string BuildComponentSelectName(Component2 comp, ModelDoc2 assemblyDoc)
+        {
+            string name2 = comp?.Name2?.Trim() ?? string.Empty;
+            if (name2.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            string instanceName = name2.Split('/').Last().Trim();
+            int at = instanceName.IndexOf('@');
+            if (at >= 0)
+            {
+                instanceName = instanceName.Substring(0, at).Trim();
+            }
+
+            if (instanceName.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            string docName = Path.GetFileNameWithoutExtension(assemblyDoc.GetPathName()?.Trim() ?? string.Empty);
+            if (docName.Length == 0)
+            {
+                // 无路径（未保存装配体）时退回文档标题
+                docName = assemblyDoc.GetTitle()?.Trim() ?? string.Empty;
+            }
+
+            return $"{instanceName}@{docName}";
+        }
+
+        /// <summary>
+        /// 从所属装配体自己的组件树按路径重取组件对象后 Select4：
+        /// 外部传入的 Component2 可能属于顶层装配体组件树，其选中不会落进本装配体选择集。
+        /// </summary>
+        private static bool SelectRefetchedComponent(ModelDoc2 assemblyDoc, Component2 comp)
+        {
+            string targetPath = comp.GetPathName()?.Trim() ?? string.Empty;
+            if (targetPath.Length == 0 || assemblyDoc is not AssemblyDoc asmDoc)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (asmDoc.GetComponents(false) is not object[] comps)
+                {
+                    return false;
+                }
+
+                foreach (object o in comps)
+                {
+                    if (o is not Component2 candidate)
+                    {
+                        continue;
+                    }
+
+                    if (!string.Equals(candidate.GetPathName()?.Trim(), targetPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (candidate.Select4(false, null, false))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+            catch (Exception ex)
+            {
+                PluginRuntimeLog.WriteLine($"[重命名文件] 重取组件失败: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>确认装配体选择集中确有该组件（同一路径即视为同一文件），RenameDocument 前置校验。</summary>
+        private static bool TryVerifyComponentSelected(ModelDoc2 assemblyDoc, Component2 comp, out string info)
+        {
+            info = string.Empty;
+            try
+            {
+                string targetPath = comp.GetPathName()?.Trim() ?? string.Empty;
+                var selMgr = (SelectionMgr)assemblyDoc.SelectionManager;
+                int n = selMgr.GetSelectedObjectCount2(-1);
+                for (int i = 1; i <= n; i++)
+                {
+                    var selectedComp = selMgr.GetSelectedObjectsComponent3(i, -1);
+                    if (selectedComp == null)
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(selectedComp.GetPathName()?.Trim(), targetPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+
+                info = $"选择集中无该组件(count={n})";
+                return false;
+            }
+            catch (Exception ex)
+            {
+                info = $"校验选择集异常: {ex.Message}";
+                return false;
+            }
+        }
+
+        /// <summary>诊断用：描述装配体当前选择集里的组件路径。</summary>
+        private static string DescribeSelectedComponent(ModelDoc2 assemblyDoc)
+        {
+            try
+            {
+                var selMgr = (SelectionMgr)assemblyDoc.SelectionManager;
+                int n = selMgr.GetSelectedObjectCount2(-1);
+                for (int i = 1; i <= n; i++)
+                {
+                    var selectedComp = selMgr.GetSelectedObjectsComponent3(i, -1);
+                    string path = selectedComp?.GetPathName()?.Trim() ?? string.Empty;
+                    if (path.Length > 0)
+                    {
+                        return path;
+                    }
+                }
+
+                return $"无组件选中(count={n})";
+            }
+            catch (Exception ex)
+            {
+                return $"读取选择集异常: {ex.Message}";
             }
         }
 
@@ -348,7 +534,7 @@ namespace SolidWorksAddinStudy.Services
                     return true;
                 }
 
-                errorMessage = $"RenameDocument 失败: error={renameError}, 目标名={newName}";
+                errorMessage = $"RenameDocument 失败: error={renameError}({Enum.GetName(typeof(swRenameDocumentError_e), renameError)}), 目标名={newName}";
                 PluginRuntimeLog.WriteLine($"[重命名文件] {errorMessage}, 文档={targetDoc.GetTitle()}");
                 return false;
             }

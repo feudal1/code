@@ -864,6 +864,83 @@ using SolidWorksAddinStudy.Services;
             swApp?.SendMsgToUser($"工程图dwg打开失败：{ex.Message}");
         }
     }
+    [SolidWorksAddinStudy.Command(2038, "打开DWG保存位置", "在资源管理器中打开当前工程图 DWG 的保存目录并定位文件（未导出时打开预期目录）", "open_dwg_folder_menu", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+    private void OpenDwgFolder()
+    {
+        try
+        {
+            if (swApp == null)
+            {
+                Debug.WriteLine("SolidWorks 未初始化");
+                return;
+            }
+
+            ModelDoc2 swModel = (ModelDoc2)swApp.ActiveDoc;
+            if (swModel == null)
+            {
+                swApp.SendMsgToUser("请先打开一个工程图文档");
+                return;
+            }
+
+            string drwPath = swModel.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(drwPath) || !drwPath.EndsWith(".slddrw", StringComparison.OrdinalIgnoreCase))
+            {
+                swApp.SendMsgToUser("请先保存当前工程图，再打开 DWG 保存位置");
+                return;
+            }
+
+            // 与单张 drw2dwg / opendwg 相同的输出根解析（含所属装配体归集询问），保证打开的就是 DWG 实际落盘目录
+            string? dwgRootOverride = ResolveDrawingDwgOutputRootDirectoryOverride(swModel, out _, askBeforeAssemblyCopy: true);
+
+            if (drw2dwg.TryFindAllExistingDwgFiles(swModel, out IReadOnlyList<string> dwgPaths, dwgRootOverride)
+                && dwgPaths.Count > 0)
+            {
+                OpenExplorerSelectingPath(dwgPaths[0]);
+                return;
+            }
+
+            // 尚未导出：打开按当前规则的预期输出目录
+            string? expectedDir = null;
+            if (drw2dwg.TryGetReferencedDocument(swModel, out ModelDoc2 refDoc))
+            {
+                string expectedDwgPath = DwgOutputPaths.GetDrawingDwgFilePath(drwPath, refDoc, dwgRootOverride);
+                if (!string.IsNullOrEmpty(expectedDwgPath))
+                {
+                    expectedDir = Path.GetDirectoryName(expectedDwgPath);
+                }
+            }
+
+            if (string.IsNullOrEmpty(expectedDir))
+            {
+                expectedDir = Path.GetDirectoryName(drwPath);
+            }
+
+            if (string.IsNullOrEmpty(expectedDir) || !Directory.Exists(expectedDir))
+            {
+                swApp.SendMsgToUser($"尚未导出 DWG，且预期保存目录不存在：\n{expectedDir ?? "(无法解析)"}");
+                return;
+            }
+
+            OpenExplorerSelectingPath(expectedDir);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"打开 DWG 保存位置失败：{ex.Message}");
+            swApp?.SendMsgToUser($"打开 DWG 保存位置失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>资源管理器打开路径：文件则定位到该文件，目录则直接打开。</summary>
+    private void OpenExplorerSelectingPath(string path)
+    {
+        bool isFile = File.Exists(path);
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = "explorer.exe",
+            Arguments = isFile ? $"/select,\"{path}\"" : $"\"{path}\"",
+            UseShellExecute = true
+        });
+    }
     [SolidWorksAddinStudy.Command(1008, "新建装配体工程图", "为当前装配体创建工程图并添加视图和 BOM 表；选中子装配体时对该子装配体出图", "asmnewdrw", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true)]
     private void AsmNewDrw()
     {

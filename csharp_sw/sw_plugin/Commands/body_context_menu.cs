@@ -36,6 +36,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("close_delete_drw");
       }
 
+      public string open_dwg_folder_menu()
+      {
+          return ExecuteContextMenuCommand("open_dwg_folder_menu");
+      }
+
       public string dimension_bends()
       {
           return ExecuteContextMenuCommand("dimension_bends");
@@ -2507,28 +2512,15 @@ namespace SolidWorksAddinStudy
               }
 
               owningAssembly.ClearSelection2(true);
-              if (!component.Select4(false, null, false))
+
+              // RenameDocument 只认官方选中方式（SelectByID2 组件）；Component2.Select4 会被判 InvalidSelection
+              if (!RenameDocumentService.TryRenameComponentInAssembly(swApp, owningAssembly, component, renameTarget, out string renameFail))
               {
-                  errorInfo = "无法选中组件（可能在轻化/压缩状态）";
+                  errorInfo = renameFail;
                   return false;
               }
 
-              ModelDocExtension modelExt = owningAssembly.Extension;
-              if (modelExt == null)
-              {
-                  errorInfo = "装配体 Extension 为空";
-                  return false;
-              }
-
-              int renameError = modelExt.RenameDocument(renameTarget);
-              if (renameError == (int)swRenameDocumentError_e.swRenameDocumentError_None)
-              {
-                  return true;
-              }
-
-              string currentName = component.Name2?.Trim() ?? string.Empty;
-              errorInfo = $"RenameDocument 返回错误码 {renameError}（目标「{renameTarget}」，当前「{currentName}」）";
-              return false;
+              return true;
           }
           catch (Exception ex)
           {
@@ -3477,6 +3469,13 @@ namespace SolidWorksAddinStudy
                 "create_square_tube_slot",
             };
 
+        /// <summary>额外在特征树选中特征（swSelBODYFEATURES）时也注册右键的命令，如「重命名文件」改当前零件。</summary>
+        private static readonly HashSet<string> ContextMenuFeatureSelectionCommands =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "rename_document_menu",
+            };
+
         private static readonly Dictionary<string, (string Group, int GroupOrder, int ItemOrder)> ContextMenuPlacements =
             new Dictionary<string, (string Group, int GroupOrder, int ItemOrder)>(StringComparer.OrdinalIgnoreCase)
             {
@@ -3528,6 +3527,7 @@ namespace SolidWorksAddinStudy
 
                 ["opendwg"] = ("工程图", 10, 0),
                 ["close_delete_drw"] = ("工程图", 10, 1),
+                ["open_dwg_folder_menu"] = ("工程图", 10, 2),
                 ["dimension_bends"] = ("标注", 11, 0),
                 ["dimension_selected_view_overall_size"] = ("标注", 11, 1),
                 ["dimension_thread_holes"] = ("标注", 11, 2),
@@ -3817,6 +3817,12 @@ namespace SolidWorksAddinStudy
                     swApp.AddMenuPopupItem3(docType, addinCookieID, selectType, menuText, callbackName, "", "", "");
                 }
 
+                if (ContextMenuFeatureSelectionCommands.Contains(callbackName))
+                {
+                    // 特征树右键也注册（swSelBODYFEATURES 为通用特征类型；如「重命名文件」在特征树上改当前零件）
+                    swApp.AddMenuPopupItem3(docType, addinCookieID, (int)swSelectType_e.swSelBODYFEATURES, menuText, callbackName, "", "", "");
+                }
+
                 if (ShouldRegisterContextMenuOnBlank(docType, callbackName, showOnBlankSelection))
                 {
                     foreach (int blankSelectType in ContextMenuBlankSelectTypes)
@@ -3914,6 +3920,12 @@ namespace SolidWorksAddinStudy
                 foreach (int selectType in selectTypes)
                 {
                     RemoveContextMenuPopupItems(docType, selectType, menuText, callbackName);
+                }
+
+                if (ContextMenuFeatureSelectionCommands.Contains(callbackName))
+                {
+                    // 与注册侧的特征树项对称，热重载时一并清掉
+                    RemoveContextMenuPopupItems(docType, (int)swSelectType_e.swSelBODYFEATURES, menuText, callbackName);
                 }
 
                 // 热重载清理：空白处（正确类型 + 历史误用的 -1）
@@ -4388,7 +4400,7 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("rename_document_menu");
       }
 
-      [SolidWorksAddinStudy.Command(2036, "重命名文件", "重命名当前/选中的零件或子装配体文件（RenameDocument），并保存引用它的已打开装配体同步引用；装配体空白处右键改装配体自身；未保存文档不可改名", "rename_document_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, ShowOnBlankSelection = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2036, "重命名文件", "重命名当前/选中的零件或子装配体文件（RenameDocument）：零件文档改当前零件；装配体编辑零件状态下改正在编辑的零件；选中组件改该组件；空白处右键改装配体自身；引用它的已打开装配体会同步保存；未保存文档不可改名", "rename_document_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, ShowOnBlankSelection = true, Source = CommandSource.ContextMenu)]
       private string RenameDocumentFromContextMenu()
       {
           try
@@ -4450,7 +4462,8 @@ namespace SolidWorksAddinStudy
       }
 
       /// <summary>
-      /// 右键重命名目标：零件文档取自身；装配体中选中组件取该组件文档（零件或子装配体），无选中取装配体自身。
+      /// 右键重命名目标：零件文档取自身；装配体「编辑零件」状态取正在编辑的零件；
+      /// 装配体中选中组件取该组件文档（零件或子装配体），无选中取装配体自身。
       /// </summary>
       private bool TryResolveRenameTargetFromContextSelection(
           out ModelDoc2 targetDoc,
@@ -4495,9 +4508,13 @@ namespace SolidWorksAddinStudy
               return false;
           }
 
+          string activePath = activeModel.GetPathName()?.Trim() ?? string.Empty;
+
           var swSelMgr = (SelectionMgr)activeModel.SelectionManager;
           int n = swSelMgr.GetSelectedObjectCount2(-1);
-          string activePath = activeModel.GetPathName()?.Trim() ?? string.Empty;
+
+          // 「编辑零件」状态下：没点中其它组件时（空白/特征右键），改名目标取正在编辑的当前零件
+          bool hasEditTarget = TryResolveInContextEditTarget(activeModel, activePath, out Component2? editComp, out ModelDoc2 editTargetDoc);
 
           if (n > 0)
           {
@@ -4551,9 +4568,24 @@ namespace SolidWorksAddinStudy
                   return true;
               }
 
+              // 选中了面/特征等非组件对象且正在编辑零件：改正在编辑的零件
+              if (hasEditTarget)
+              {
+                  targetDoc = editTargetDoc;
+                  contextComponent = editComp;
+                  return true;
+              }
+
               swApp.SendMsgToUser("请选中要改名的零件或子装配体组件（须已保存）");
               errorMessage = "未选中可重命名的组件";
               return false;
+          }
+
+          if (hasEditTarget)
+          {
+              targetDoc = editTargetDoc;
+              contextComponent = editComp;
+              return true;
           }
 
           if (string.IsNullOrEmpty(activePath))
@@ -4571,6 +4603,46 @@ namespace SolidWorksAddinStudy
           }
 
           targetDoc = activeModel;
+          return true;
+      }
+
+      /// <summary>
+      /// 「编辑零件」状态下解析正在编辑的零件为改名目标；
+      /// 未处于编辑状态、文档不可用或编辑的是装配体自身时返回 false（回落选中/空白逻辑）。
+      /// </summary>
+      private bool TryResolveInContextEditTarget(
+          ModelDoc2 assemblyDoc,
+          string activePath,
+          out Component2? editComponent,
+          out ModelDoc2 targetDoc)
+      {
+          targetDoc = null!;
+          editComponent = null;
+          try
+          {
+              editComponent = ((AssemblyDoc)assemblyDoc).GetEditTargetComponent();
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"[重命名文件] GetEditTargetComponent 失败: {ex.Message}");
+          }
+
+          if (editComponent == null)
+          {
+              return false;
+          }
+
+          var editDoc = EnsurePartDocVisibleFromComponent(swApp, editComponent);
+          string editDocPath = editDoc?.GetPathName()?.Trim() ?? string.Empty;
+          if (editDoc == null
+              || string.IsNullOrEmpty(editDocPath)
+              || string.Equals(editDocPath, activePath, StringComparison.OrdinalIgnoreCase))
+          {
+              Debug.WriteLine("[重命名文件] 编辑目标不可用，回落按选中/空白逻辑处理");
+              return false;
+          }
+
+          targetDoc = editDoc;
           return true;
       }
 

@@ -7224,6 +7224,87 @@ namespace SolidWorksAddinStudy
             }
         }
 
+        /// <summary>
+        /// 【AiBridge】在图形区定位尺寸：选中并缩放到该尺寸（草图未显示时进入草图编辑），并截图回传。
+        /// </summary>
+        private BridgeResponse ShowDimensionBridge(BridgeRequest? request)
+        {
+            try
+            {
+                SldWorks? swApp = GetSwApp();
+                if (swApp == null)
+                    return BridgeResponse.Fail("SolidWorks 未连接");
+
+                string docPath = ResolvePartDocumentPathFromRequest(request);
+                if (!string.IsNullOrWhiteSpace(docPath))
+                {
+                    BridgeResponse openResp = OpenDocumentBridgeCore(docPath);
+                    if (!openResp.Success)
+                        return openResp;
+                }
+
+                if (swApp.ActiveDoc is not ModelDoc2 doc)
+                    return BridgeResponse.Fail("没有打开的文档");
+                int docType = doc.GetType();
+                if (docType != (int)swDocumentTypes_e.swDocPART
+                    && docType != (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    return BridgeResponse.Fail("当前活动文档不是零件或装配体");
+                }
+
+                string dimFullName = (request?.DimensionFullName ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(dimFullName))
+                    dimFullName = request?.Arguments?["dimensionFullName"]?.ToString() ?? "";
+                if (string.IsNullOrEmpty(dimFullName))
+                    return BridgeResponse.Fail("dimensionFullName 不能为空");
+
+                AiEquationService.AiShowDimensionResult shown =
+                    AiEquationService.ShowDimension(doc, dimFullName);
+                if (!shown.Ok)
+                    return BridgeResponse.Fail(shown.Message);
+
+                var resp = new BridgeResponse
+                {
+                    Success = true,
+                    Message = shown.Message,
+                    ResolvedPartPath = doc.GetPathName()?.Trim() ?? "",
+                    ResolvedPartName = Path.GetFileNameWithoutExtension(doc.GetPathName() ?? "")
+                };
+
+                // 定位后截图回传（前端直接回显，调用日志也可入档）
+                string dest = (request?.DestinationPath ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(dest))
+                {
+                    dest = Path.Combine(
+                        @"E:\my_data\sw_screenshots",
+                        $"dimension_locate_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png");
+                }
+                CaptureActiveViewService.Result shot = CaptureActiveViewService.TryCapture(swApp, dest);
+                if (shot.Success && !string.IsNullOrEmpty(shot.ScreenshotPath))
+                {
+                    resp.ScreenshotPath = shot.ScreenshotPath;
+                    resp.ScreenshotDataUrl = TryReadPngDataUrl(shot.ScreenshotPath);
+                }
+
+                var data = new JObject
+                {
+                    ["matchLevel"] = shown.MatchLevel,
+                    ["featureName"] = shown.FeatureName,
+                    ["featureTypeName"] = shown.FeatureTypeName,
+                    ["dimensionName"] = shown.DimensionName,
+                    ["dimensionFullName"] = shown.DimensionFullName,
+                    ["valueText"] = shown.ValueText,
+                    ["refPointBox"] = shown.RefPointBox
+                };
+                resp.Data = data;
+                return resp;
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail($"定位尺寸失败: {ex.Message}");
+            }
+        }
+
         /// <summary>读取工程图视图 ModelToViewTransform（与 benddim 相同 ArrayData 布局）。</summary>
         private BridgeResponse GetDrawingViewModelToViewMatrixBridge(BridgeRequest? request)
         {
@@ -9857,6 +9938,9 @@ namespace SolidWorksAddinStudy
                     return RunOnMainThread(() => SetDimensionValueBridge(request));
                 case "rename_dimension":
                     return RunOnMainThread(() => RenameDimensionBridge(request));
+                case "locate_dimension":
+                case "show_dimension":
+                    return RunOnMainThread(() => ShowDimensionBridge(request));
                 case "cancel_current_command":
                     return CancelCurrentCommandBridge();
                 case "export_selected_material_bom":
@@ -11954,6 +12038,17 @@ namespace SolidWorksAddinStudy
                         ("documentPath", "string", "零件/装配体路径（可选，缺省当前活动文档）"),
                         ("applyNow", "boolean", "是否立即重建，默认 true"))
                 });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "locate_dimension",
+                    Description = "【AiBridge】在图形区定位尺寸：选中该尺寸并缩放到选区（草图未显示时自动进入所属草图编辑），截图回传（screenshotPath/screenshotDataUrl）",
+                    InputSchema = McpObjectSchema(
+                        "dimensionFullName 必填",
+                        ("dimensionFullName", "string", "尺寸全名，如 D3@草图1"),
+                        ("documentPath", "string", "零件/装配体路径（可选，缺省当前活动文档）"),
+                        ("destinationPath", "string", "定位截图 PNG 输出路径（可选，缺省 E:\\my_data\\sw_screenshots\\dimension_locate_时间戳.png）"))
+                });
             return tools;
         }
 
@@ -13279,6 +13374,31 @@ namespace SolidWorksAddinStudy
                         Arguments = args
                     };
                     return WithSwChatToolLog(name, RunOnMainThread(() => SetDimensionValueBridge(sub)));
+                }
+                case "locate_dimension":
+                case "show_dimension":
+                {
+                    string docPath = CoalesceArg(
+                        request.DocumentPath,
+                        request.PartPath,
+                        args?["documentPath"]?.ToString(),
+                        args?["partPath"]?.ToString());
+                    string dimFullName = CoalesceArg(
+                        request.DimensionFullName,
+                        args?["dimensionFullName"]?.ToString(),
+                        args?["dimension"]?.ToString());
+                    string dest = CoalesceArg(
+                        request.DestinationPath,
+                        args?["destinationPath"]?.ToString());
+
+                    var sub = new BridgeRequest
+                    {
+                        DocumentPath = docPath,
+                        DimensionFullName = dimFullName,
+                        DestinationPath = dest,
+                        Arguments = args
+                    };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => ShowDimensionBridge(sub)));
                 }
             }
 

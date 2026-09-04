@@ -417,6 +417,225 @@ namespace SolidWorksAddinStudy.AiBridge
             return (true, $"已将 {dimensionFullName} 改为 {valueMm} {unitText}", dimensionFullName);
         }
 
+        // ─────────────────────────── 尺寸定位（可视化） ───────────────────────────
+
+        /// <summary>尺寸定位结果。</summary>
+        public sealed class AiShowDimensionResult
+        {
+            public bool Ok { get; set; }
+            public string Message { get; set; } = "";
+            /// <summary>dimension=选中尺寸本体；sketch=进入草图编辑后选中；feature=退化为选中所属特征。</summary>
+            public string MatchLevel { get; set; } = "";
+            public string FeatureName { get; set; } = "";
+            public string FeatureTypeName { get; set; } = "";
+            public string DimensionName { get; set; } = "";
+            public string DimensionFullName { get; set; } = "";
+            public string ValueText { get; set; } = "";
+            /// <summary>诊断：尺寸参照点包围盒（模型空间米，逗号分隔 min/max）。</summary>
+            public string RefPointBox { get; set; } = "";
+        }
+
+        /// <summary>特征树中命中的尺寸及其所属特征（供定位选中）。</summary>
+        private sealed class AiDisplayDimensionHit
+        {
+            public Feature Owner { get; set; } = null!;
+            public Dimension Dim { get; set; } = null!;
+            public AiFeatureDimensionRow Row { get; set; } = null!;
+        }
+
+        /// <summary>
+        /// 在图形区定位尺寸：选中该尺寸并缩放到选区。
+        /// 草图尺寸在草图未显示时选不中，此时进入所属草图编辑让尺寸显示出来再选（保持编辑态，用户看完自行退出）。
+        /// 草图也进不去时退化为选中所属特征并缩放。
+        /// </summary>
+        public static AiShowDimensionResult ShowDimension(ModelDoc2 swModel, string dimensionFullName)
+        {
+            var result = new AiShowDimensionResult();
+            if (swModel == null)
+            {
+                result.Message = "模型文档为空";
+                return result;
+            }
+            if (string.IsNullOrWhiteSpace(dimensionFullName))
+            {
+                result.Message = "dimensionFullName 不能为空";
+                return result;
+            }
+            dimensionFullName = dimensionFullName.Trim();
+
+            AiDisplayDimensionHit? hit = null;
+            Feature? root = swModel.FirstFeature() as Feature;
+            while (root != null && hit == null)
+            {
+                hit = FindDisplayDimensionHit(root, dimensionFullName);
+                root = root.GetNextFeature() as Feature;
+            }
+
+            if (hit == null)
+            {
+                result.Message = $"找不到尺寸: {dimensionFullName}";
+                return result;
+            }
+
+            result.FeatureName = hit.Row.FeatureName;
+            result.FeatureTypeName = hit.Row.FeatureTypeName;
+            result.DimensionName = hit.Row.DimensionName;
+            result.DimensionFullName = hit.Row.DimensionFullName;
+            result.ValueText = hit.Row.ValueType == "阵列数"
+                ? $"{hit.Row.ValueMm:0} 个"
+                : $"{hit.Row.ValueMm:0.##} mm";
+
+            string whereText = $"{result.DimensionFullName}（{result.ValueText}，特征: {result.FeatureName}）";
+
+            // 1) 优先直接选中尺寸本体（尺寸当前显示在图形区时可行）
+            if (TrySelectDimension(swModel, hit.Dim))
+            {
+                ZoomToDimension(swModel, hit.Dim, result);
+                result.Ok = true;
+                result.MatchLevel = "dimension";
+                result.Message = $"已定位尺寸 {whereText}——已在图形区选中并缩放到该尺寸";
+                return result;
+            }
+
+            // 2) 尺寸本体选不中（常见：所属草图未显示）→ 进入草图编辑让尺寸显示出来再选
+            if (string.Equals(hit.Owner.GetTypeName2()?.Trim(), "ProfileFeature", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    swModel.ClearSelection2(true);
+                    if (hit.Owner.Select2(false, 0))
+                    {
+                        swModel.SketchManager.InsertSketch(true);
+                        if (TrySelectDimension(swModel, hit.Dim))
+                        {
+                            ZoomToDimension(swModel, hit.Dim, result);
+                            result.Ok = true;
+                            result.MatchLevel = "sketch";
+                            result.Message = $"已定位尺寸 {whereText}——草图未显示，已进入草图「{result.FeatureName}」编辑并选中该尺寸（确认后请自行退出草图）";
+                            return result;
+                        }
+
+                        // 进了草图仍选不中 → 退出草图编辑，退化为特征选中
+                        try { swModel.SketchManager.InsertSketch(true); } catch { }
+                    }
+                }
+                catch { /* 草图编辑失败继续走特征退化 */ }
+            }
+
+            // 3) 退化为选中所属特征并缩放（阵列数等非草图尺寸走这里）
+            try
+            {
+                swModel.ClearSelection2(true);
+                if (hit.Owner.Select2(false, 0))
+                {
+                    ZoomToSelection(swModel);
+                    result.Ok = true;
+                    result.MatchLevel = "feature";
+                    result.Message = $"已定位到尺寸所属特征 {whereText}——尺寸本体未能直接选中，已改为选中并缩放到其所属特征";
+                    return result;
+                }
+            }
+            catch { }
+
+            result.Message = $"已找到尺寸 {whereText}，但在图形区选中失败（可手动展开特征树「{result.FeatureName}」查看）";
+            return result;
+        }
+
+        /// <summary>选中尺寸本体（SelectByID2，与录制宏一致）。</summary>
+        private static bool TrySelectDimension(ModelDoc2 swModel, Dimension dim)
+        {
+            try
+            {
+                swModel.ClearSelection2(true);
+                return swModel.Extension.SelectByID2(
+                    dim.FullName, "DIMENSION", 0.0, 0.0, 0.0, false, 0, null,
+                    (int)swSelectOption_e.swSelectOptionDefault);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void ZoomToSelection(ModelDoc2 swModel)
+        {
+            try { swModel.ViewZoomToSelection(); } catch { }
+            try { swModel.GraphicsRedraw2(); } catch { }
+        }
+
+        /// <summary>
+        /// 缩放到尺寸所在位置：目前用 ViewZoomToSelection（整幅草图/选区可见，尺寸高亮可用但偏小）。
+        /// TODO(下次收尾): ViewZoomTo2(参照点包围盒) 精确缩放实测会把视图跑空（截图全空白）；
+        /// 参照点坐标已诊断（count=1, 模型空间米, 如 min=(0.508,0.026,0.000) 写入响应 refPointBox），
+        /// 下次从单位/坐标空间继续排查后可恢复精确缩放。
+        /// </summary>
+        private static void ZoomToDimension(ModelDoc2 swModel, Dimension dim, AiShowDimensionResult diag)
+        {
+            try
+            {
+                int count = dim.GetReferencePointsCount();
+                if (count > 0)
+                {
+                    // interop 把参照点打包进 MathPoint.ArrayData（double[]，x,y,z 顺序平铺，单位米）
+                    double[] pts = (double[])dim.IGetReferencePoints(count).ArrayData;
+                    int pointCount = pts.Length / 3;
+                    if (pointCount > 0)
+                    {
+                        double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+                        double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+                        for (int i = 0; i < pointCount; i++)
+                        {
+                            double x = pts[i * 3];
+                            double y = pts[i * 3 + 1];
+                            double z = pts[i * 3 + 2];
+                            minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
+                            minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
+                            minZ = Math.Min(minZ, z); maxZ = Math.Max(maxZ, z);
+                        }
+
+                        diag.RefPointBox = $"count={pointCount}, min=({minX:F3},{minY:F3},{minZ:F3}), max=({maxX:F3},{maxY:F3},{maxZ:F3})";
+                    }
+                }
+            }
+            catch { /* 参照点读不到（如阵列数）不影响默认缩放 */ }
+
+            ZoomToSelection(swModel);
+        }
+
+        private static AiDisplayDimensionHit? FindDisplayDimensionHit(Feature feat, string pattern)
+        {
+            string featName = feat.Name?.Trim() ?? "";
+            string featType = feat.GetTypeName2()?.Trim() ?? "";
+
+            object? dispDimObj = feat.GetFirstDisplayDimension();
+            while (dispDimObj != null)
+            {
+                if (dispDimObj is DisplayDimension dd)
+                {
+                    var row = BuildDimensionRow(dd, featName, featType);
+                    if (row != null && MatchesDimensionName(row, pattern))
+                    {
+                        Dimension? dim = dd.GetDimension() as Dimension;
+                        if (dim != null)
+                        {
+                            return new AiDisplayDimensionHit { Owner = feat, Dim = dim, Row = row };
+                        }
+                    }
+                }
+                dispDimObj = feat.GetNextDisplayDimension(dispDimObj);
+            }
+
+            Feature? sub = feat.GetFirstSubFeature() as Feature;
+            while (sub != null)
+            {
+                var hit = FindDisplayDimensionHit(sub, pattern);
+                if (hit != null) return hit;
+                sub = sub.GetNextSubFeature() as Feature;
+            }
+
+            return null;
+        }
+
         // ─────────────────────────── 记忆库写入 ───────────────────────────
 
         private static void TryPersistEquation(
