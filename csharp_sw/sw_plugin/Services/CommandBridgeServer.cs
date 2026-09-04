@@ -103,6 +103,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("mateNames")]
         public List<string> MateNames { get; set; } = new List<string>();
 
+        /// <summary><c>export_dimension_visual</c>：要可视化的尺寸列表（全名 + 标签 + 颜色）。</summary>
+        [JsonProperty("dimensions", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeDimensionVisualItem>? DimensionVisualItems { get; set; }
+
         /// <summary><c>visualize_planned_mate_faces</c>：源组件短名 → 目标组件短名，把配合引用实体映射到目标实例（配合前拟用面预览）。</summary>
         [JsonProperty("replacements", NullValueHandling = NullValueHandling.Ignore)]
         public Dictionary<string, string>? Replacements { get; set; }
@@ -367,6 +371,14 @@ namespace SolidWorksAddinStudy
         /// <summary><c>export_assembly_glb</c>：装配树全量组件行，供网页端把 GLB 节点映射回 BOM 行。</summary>
         [JsonProperty("assemblyGlbComponentRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgeAssemblyGlbComponentRow>? AssemblyGlbComponentRows { get; set; }
+
+        /// <summary><c>export_dimension_visual</c>：模型 GLB 缓存路径（尺寸标注几何与其同一模型坐标系）。</summary>
+        [JsonProperty("dimensionVisualGlbPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string? DimensionVisualGlbPath { get; set; }
+
+        /// <summary><c>export_dimension_visual</c>：逐尺寸可视化几何行（画线/画点/画区域）。</summary>
+        [JsonProperty("dimensionVisualRows", NullValueHandling = NullValueHandling.Ignore)]
+        public List<BridgeDimensionVisualRow>? DimensionVisualRows { get; set; }
 
         /// <summary>当前活动装配体文件名（含扩展名，<c>ai_get_active_assembly_name</c>）。</summary>
         [JsonProperty("assemblyName", NullValueHandling = NullValueHandling.Ignore)]
@@ -1270,6 +1282,71 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("isSubAssembly")]
         public bool IsSubAssembly { get; set; }
+    }
+
+    /// <summary><c>export_dimension_visual</c>：要可视化的尺寸（请求行）。</summary>
+    internal sealed class BridgeDimensionVisualItem
+    {
+        [JsonProperty("dimensionFullName")]
+        public string DimensionFullName { get; set; } = "";
+
+        /// <summary>显示标签（如 中心距），缺省用尺寸全名。</summary>
+        [JsonProperty("label", NullValueHandling = NullValueHandling.Ignore)]
+        public string? Label { get; set; }
+
+        /// <summary>画线/区域颜色（#rrggbb），缺省由前端分配。</summary>
+        [JsonProperty("colorHex", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ColorHex { get; set; }
+    }
+
+    /// <summary><c>export_dimension_visual</c>：单个尺寸的可视化几何行（模型空间，单位米，与 GLB 同坐标系）。</summary>
+    internal sealed class BridgeDimensionVisualRow
+    {
+        [JsonProperty("dimensionFullName")]
+        public string DimensionFullName { get; set; } = "";
+
+        [JsonProperty("label")]
+        public string Label { get; set; } = "";
+
+        [JsonProperty("colorHex")]
+        public string ColorHex { get; set; } = "";
+
+        [JsonProperty("valueText")]
+        public string ValueText { get; set; } = "";
+
+        [JsonProperty("featureName")]
+        public string FeatureName { get; set; } = "";
+
+        /// <summary>几何来源：displayData / refPoints / seedFaces / none（可带 +seedFaces 后缀）。</summary>
+        [JsonProperty("matchLevel")]
+        public string MatchLevel { get; set; } = "";
+
+        /// <summary>lines / points / region / none（主画法提示，前端按字段各自绘制）。</summary>
+        [JsonProperty("geometryType")]
+        public string GeometryType { get; set; } = "none";
+
+        /// <summary>尺寸标注线段（每条 [x1,y1,z1,x2,y2,z2]）。</summary>
+        [JsonProperty("lines", NullValueHandling = NullValueHandling.Ignore)]
+        public List<double[]>? Lines { get; set; }
+
+        /// <summary>箭头/参照点（每项 [x,y,z]）。</summary>
+        [JsonProperty("points", NullValueHandling = NullValueHandling.Ignore)]
+        public List<double[]>? Points { get; set; }
+
+        /// <summary>标注文字锚点 [x,y,z]。</summary>
+        [JsonProperty("labelAnchor", NullValueHandling = NullValueHandling.Ignore)]
+        public double[]? LabelAnchor { get; set; }
+
+        /// <summary>区域三角网顶点（阵列种子面，如孔阵列）。</summary>
+        [JsonProperty("regionVertices", NullValueHandling = NullValueHandling.Ignore)]
+        public List<double[]>? RegionVertices { get; set; }
+
+        [JsonProperty("regionIndices", NullValueHandling = NullValueHandling.Ignore)]
+        public List<int>? RegionIndices { get; set; }
+
+        /// <summary>该尺寸收集失败时的原因（不影响其他尺寸）。</summary>
+        [JsonProperty("error", NullValueHandling = NullValueHandling.Ignore)]
+        public string? Error { get; set; }
     }
 
     internal sealed class BridgePartFaceCloudRow
@@ -7305,6 +7382,156 @@ namespace SolidWorksAddinStudy
             }
         }
 
+        /// <summary>
+        /// 【AiBridge】尺寸可视化：把当前零件/装配体导出成 GLB（按修改时间缓存），
+        /// 并逐尺寸提取标注几何（标注线/参照点/阵列种子面区域，模型空间米），
+        /// 前端在 GLB 上画线/画区域显示 AI 预测的尺寸。只读，不改模型。
+        /// </summary>
+        private BridgeResponse ExportDimensionVisualBridge(BridgeRequest? request)
+        {
+            return RunOnMainThread(() =>
+            {
+                try
+                {
+                    SldWorks? swApp = GetSwApp();
+                    if (swApp == null)
+                        return BridgeResponse.Fail("SolidWorks 未连接");
+
+                    string docPath = ResolvePartDocumentPathFromRequest(request);
+                    if (!string.IsNullOrWhiteSpace(docPath))
+                    {
+                        BridgeResponse openResp = OpenDocumentBridgeCore(docPath);
+                        if (!openResp.Success)
+                            return openResp;
+                    }
+
+                    if (swApp.ActiveDoc is not ModelDoc2 doc)
+                        return BridgeResponse.Fail("没有打开的文档");
+                    int docType = doc.GetType();
+                    if (docType != (int)swDocumentTypes_e.swDocPART
+                        && docType != (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        return BridgeResponse.Fail("当前活动文档不是零件或装配体");
+                    }
+
+                    List<BridgeDimensionVisualItem>? items = request?.DimensionVisualItems;
+                    if (items == null || items.Count == 0)
+                    {
+                        // 兼容单尺寸调用：dimensions 缺省时退回 dimensionFullName
+                        string single = (request?.DimensionFullName ?? request?.Arguments?["dimensionFullName"]?.ToString() ?? "").Trim();
+                        if (string.IsNullOrEmpty(single))
+                            return BridgeResponse.Fail("dimensions 不能为空（至少一个尺寸）");
+                        items = new List<BridgeDimensionVisualItem>
+                        {
+                            new BridgeDimensionVisualItem { DimensionFullName = single }
+                        };
+                    }
+
+                    // 模型 GLB：与 export_assembly_glb 同一套原生 SaveAs 缓存策略，零件/装配体通用
+                    string modelPath = doc.GetPathName()?.Trim() ?? "";
+                    long version = 0;
+                    try
+                    {
+                        if (File.Exists(modelPath)) version = File.GetLastWriteTimeUtc(modelPath).Ticks;
+                    }
+                    catch { }
+
+                    string root = Path.Combine(
+                        System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData),
+                        "SolidWorksAddinStudy",
+                        "dimension_visual_glb");
+                    Directory.CreateDirectory(root);
+                    string baseName = SafeAssemblyGlbFileName(Path.GetFileNameWithoutExtension(
+                        string.IsNullOrEmpty(modelPath) ? "未命名" : modelPath));
+                    string glbPath = Path.Combine(root, $"{baseName}_{version:x}.glb");
+
+                    var timer = System.Diagnostics.Stopwatch.StartNew();
+                    bool fromCache = File.Exists(glbPath);
+                    if (!fromCache)
+                    {
+                        try
+                        {
+                            string prefix = baseName + "_";
+                            foreach (string stale in Directory.GetFiles(root, prefix + "*.glb"))
+                            {
+                                if (!string.Equals(stale, glbPath, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    File.Delete(stale);
+                                }
+                            }
+                        }
+                        catch { }
+
+                        int errors = 0, warnings = 0;
+                        bool saved = doc.Extension.SaveAs(
+                            glbPath,
+                            (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                            (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                            null,
+                            ref errors,
+                            ref warnings);
+                        if (!saved || !File.Exists(glbPath))
+                        {
+                            return BridgeResponse.Fail($"模型 GLB 导出失败（err={errors} warn={warnings}）");
+                        }
+                    }
+                    timer.Stop();
+
+                    var rows = new List<BridgeDimensionVisualRow>();
+                    foreach (BridgeDimensionVisualItem? item in items)
+                    {
+                        string fullName = item?.DimensionFullName?.Trim() ?? "";
+                        var row = new BridgeDimensionVisualRow
+                        {
+                            DimensionFullName = fullName,
+                            Label = string.IsNullOrWhiteSpace(item?.Label) ? fullName : item!.Label!.Trim(),
+                            ColorHex = string.IsNullOrWhiteSpace(item?.ColorHex) ? "#2563eb" : item!.ColorHex!.Trim(),
+                        };
+                        if (string.IsNullOrEmpty(fullName))
+                        {
+                            row.Error = "dimensionFullName 为空";
+                            rows.Add(row);
+                            continue;
+                        }
+
+                        AiEquationService.AiDimensionVisualResult vis =
+                            AiEquationService.CollectDimensionVisual(doc, fullName);
+                        row.ValueText = vis.ValueText;
+                        row.FeatureName = vis.FeatureName;
+                        row.MatchLevel = vis.MatchLevel == "" ? "none" : vis.MatchLevel;
+                        row.GeometryType = vis.GeometryType;
+                        if (vis.Lines.Count > 0) row.Lines = vis.Lines;
+                        if (vis.Points.Count > 0) row.Points = vis.Points;
+                        if (vis.LabelAnchor != null) row.LabelAnchor = vis.LabelAnchor;
+                        if (vis.RegionIndices.Count >= 3)
+                        {
+                            row.RegionVertices = vis.RegionVertices;
+                            row.RegionIndices = vis.RegionIndices;
+                        }
+                        if (!vis.Ok) row.Error = vis.Message;
+                        rows.Add(row);
+                    }
+
+                    int drawn = rows.Count(r => r.Lines != null || r.Points != null || r.RegionVertices != null);
+                    return new BridgeResponse
+                    {
+                        Success = true,
+                        Message = fromCache
+                            ? $"模型 GLB 走缓存；{drawn}/{rows.Count} 个尺寸已提取标注几何（{timer.ElapsedMilliseconds}ms）"
+                            : $"已导出模型 GLB 并提取 {drawn}/{rows.Count} 个尺寸的标注几何（{timer.ElapsedMilliseconds}ms）",
+                        ResolvedPartPath = modelPath,
+                        ResolvedPartName = Path.GetFileNameWithoutExtension(modelPath),
+                        DimensionVisualGlbPath = glbPath,
+                        DimensionVisualRows = rows,
+                    };
+                }
+                catch (Exception ex)
+                {
+                    return BridgeResponse.Fail($"尺寸可视化失败：{ex.Message}");
+                }
+            });
+        }
+
         /// <summary>读取工程图视图 ModelToViewTransform（与 benddim 相同 ArrayData 布局）。</summary>
         private BridgeResponse GetDrawingViewModelToViewMatrixBridge(BridgeRequest? request)
         {
@@ -9941,6 +10168,8 @@ namespace SolidWorksAddinStudy
                 case "locate_dimension":
                 case "show_dimension":
                     return RunOnMainThread(() => ShowDimensionBridge(request));
+                case "export_dimension_visual":
+                    return RunOnMainThread(() => ExportDimensionVisualBridge(request));
                 case "cancel_current_command":
                     return CancelCurrentCommandBridge();
                 case "export_selected_material_bom":
@@ -12049,6 +12278,16 @@ namespace SolidWorksAddinStudy
                         ("documentPath", "string", "零件/装配体路径（可选，缺省当前活动文档）"),
                         ("destinationPath", "string", "定位截图 PNG 输出路径（可选，缺省 E:\\my_data\\sw_screenshots\\dimension_locate_时间戳.png）"))
                 });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "export_dimension_visual",
+                    Description = "【AiBridge】尺寸可视化：导出当前模型 GLB（按修改时间缓存）并逐尺寸提取标注几何（标注线/参照点/阵列种子面区域，模型空间米），前端在 GLB 上画线/画区域显示 AI 预测的尺寸",
+                    InputSchema = McpObjectSchema(
+                        "dimensions 必填（至少一个尺寸）",
+                        ("dimensions", "array", "尺寸列表，每项 {dimensionFullName, label, colorHex}，label/colorHex 可选"),
+                        ("documentPath", "string", "零件/装配体路径（可选，缺省当前活动文档）"))
+                });
             return tools;
         }
 
@@ -13399,6 +13638,52 @@ namespace SolidWorksAddinStudy
                         Arguments = args
                     };
                     return WithSwChatToolLog(name, RunOnMainThread(() => ShowDimensionBridge(sub)));
+                }
+                case "export_dimension_visual":
+                {
+                    string docPath = CoalesceArg(
+                        request.DocumentPath,
+                        request.PartPath,
+                        args?["documentPath"]?.ToString(),
+                        args?["partPath"]?.ToString());
+
+                    var items = new List<BridgeDimensionVisualItem>();
+                    object? rawItems = args?["dimensions"] ?? args?["dimensionFullNames"];
+                    if (rawItems is System.Collections.IEnumerable enumerable
+                        && rawItems is not string)
+                    {
+                        foreach (object entry in enumerable)
+                        {
+                            if (entry is JObject jo)
+                            {
+                                items.Add(new BridgeDimensionVisualItem
+                                {
+                                    DimensionFullName = jo["dimensionFullName"]?.ToString() ?? jo["fullName"]?.ToString() ?? "",
+                                    Label = jo["label"]?.ToString(),
+                                    ColorHex = jo["colorHex"]?.ToString(),
+                                });
+                            }
+                            else if (entry is string s)
+                            {
+                                items.Add(new BridgeDimensionVisualItem { DimensionFullName = s });
+                            }
+                        }
+                    }
+                    else if (args?["dimensionFullName"] != null)
+                    {
+                        items.Add(new BridgeDimensionVisualItem
+                        {
+                            DimensionFullName = args["dimensionFullName"]!.ToString()
+                        });
+                    }
+
+                    var sub = new BridgeRequest
+                    {
+                        DocumentPath = docPath,
+                        DimensionVisualItems = items,
+                        Arguments = args
+                    };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => ExportDimensionVisualBridge(sub)));
                 }
             }
 

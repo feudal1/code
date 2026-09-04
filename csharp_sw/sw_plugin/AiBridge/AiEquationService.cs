@@ -439,6 +439,7 @@ namespace SolidWorksAddinStudy.AiBridge
         private sealed class AiDisplayDimensionHit
         {
             public Feature Owner { get; set; } = null!;
+            public DisplayDimension DispDim { get; set; } = null!;
             public Dimension Dim { get; set; } = null!;
             public AiFeatureDimensionRow Row { get; set; } = null!;
         }
@@ -602,6 +603,353 @@ namespace SolidWorksAddinStudy.AiBridge
             ZoomToSelection(swModel);
         }
 
+        // ─────────────────────────── 尺寸可视化（导出 GLB + 画线/画区域） ───────────────────────────
+
+        /// <summary>单个尺寸的可视化几何（模型空间，单位米，与导出 GLB 同一坐标系）。</summary>
+        public sealed class AiDimensionVisualResult
+        {
+            public bool Ok { get; set; }
+            public string Message { get; set; } = "";
+            public string DimensionFullName { get; set; } = "";
+            public string FeatureName { get; set; } = "";
+            public string ValueText { get; set; } = "";
+            /// <summary>几何来源：displayData=尺寸标注线 / refPoints=参照点 / seedFaces=阵列种子面区域 / none=仅文字。</summary>
+            public string MatchLevel { get; set; } = "";
+            /// <summary>lines / points / region / none（前端按类型选择画法）。</summary>
+            public string GeometryType { get; set; } = "none";
+            /// <summary>尺寸标注线段（每条 [x1,y1,z1,x2,y2,z2]）。</summary>
+            public List<double[]> Lines { get; } = new List<double[]>();
+            /// <summary>箭头/参照点（每项 [x,y,z]）。</summary>
+            public List<double[]> Points { get; } = new List<double[]>();
+            /// <summary>标注文字锚点 [x,y,z]（面板标签落点）。</summary>
+            public double[]? LabelAnchor { get; set; }
+            /// <summary>区域三角网（阵列种子面，如孔阵列），与 GLB 同坐标系。</summary>
+            public List<double[]> RegionVertices { get; } = new List<double[]>();
+            public List<int> RegionIndices { get; } = new List<int>();
+        }
+
+        /// <summary>
+        /// 收集一个尺寸的可视化几何：优先尺寸标注线（DisplayData，草图未显示时短暂进入草图编辑读取后退出），
+        /// 退化用参照点；阵列数尺寸补种子面区域三角网。只读几何，不改模型。
+        /// </summary>
+        public static AiDimensionVisualResult CollectDimensionVisual(ModelDoc2 swModel, string dimensionFullName)
+        {
+            var result = new AiDimensionVisualResult();
+            if (swModel == null)
+            {
+                result.Message = "模型文档为空";
+                return result;
+            }
+            if (string.IsNullOrWhiteSpace(dimensionFullName))
+            {
+                result.Message = "dimensionFullName 不能为空";
+                return result;
+            }
+            dimensionFullName = dimensionFullName.Trim();
+            result.DimensionFullName = dimensionFullName;
+
+            AiDisplayDimensionHit? hit = null;
+            Feature? root = swModel.FirstFeature() as Feature;
+            while (root != null && hit == null)
+            {
+                hit = FindDisplayDimensionHit(root, dimensionFullName);
+                root = root.GetNextFeature() as Feature;
+            }
+            if (hit == null)
+            {
+                result.Message = $"找不到尺寸: {dimensionFullName}";
+                return result;
+            }
+
+            result.FeatureName = hit.Row.FeatureName;
+            result.ValueText = hit.Row.ValueType == "阵列数"
+                ? $"{hit.Row.ValueMm:0} 个"
+                : $"{hit.Row.ValueMm:0.##} mm";
+
+            // 1) 尺寸标注线（当前显示时直接可读）
+            bool sketchOpened = false;
+            try
+            {
+                AppendDisplayDataGeometry(hit.DispDim, result);
+                if (result.Lines.Count == 0
+                    && string.Equals(hit.Owner.GetTypeName2()?.Trim(), "ProfileFeature", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 草图未显示时标注几何读不到：短暂进入草图编辑让尺寸显示，读完立即退出（不留编辑态）
+                    try
+                    {
+                        swModel.ClearSelection2(true);
+                        if (hit.Owner.Select2(false, 0))
+                        {
+                            swModel.SketchManager.InsertSketch(true);
+                            sketchOpened = true;
+                            AppendDisplayDataGeometry(hit.DispDim, result);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            finally
+            {
+                if (sketchOpened)
+                {
+                    try { swModel.SketchManager.InsertSketch(true); } catch { }
+                }
+            }
+            if (result.Lines.Count > 0)
+            {
+                result.MatchLevel = "displayData";
+            }
+
+            // 2) 参照点兜底（标注线读不到时至少给出位置）
+            try
+            {
+                int count = hit.Dim.GetReferencePointsCount();
+                if (count > 0 && hit.Dim.IGetReferencePoints(count)?.ArrayData is double[] pts)
+                {
+                    for (int i = 0; i + 2 < pts.Length; i += 3)
+                    {
+                        result.Points.Add(new[] { pts[i], pts[i + 1], pts[i + 2] });
+                    }
+                }
+            }
+            catch { }
+            if (result.MatchLevel == "" && result.Points.Count > 0)
+            {
+                result.MatchLevel = "refPoints";
+            }
+
+            // 3) 阵列数尺寸：种子特征面三角网作为「区域」高亮（孔阵列一眼可见）
+            try
+            {
+                string ownerType = hit.Owner.GetTypeName2()?.Trim() ?? "";
+                if (ownerType.IndexOf("Pattern", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    AppendPatternSeedRegion(hit.Owner, result);
+                }
+            }
+            catch { }
+            if (result.RegionIndices.Count >= 3)
+            {
+                result.MatchLevel = result.MatchLevel == "" ? "seedFaces" : result.MatchLevel + "+seedFaces";
+            }
+
+            // 4) 标注文字锚点：DisplayData 文字位置 → 最长线段中点 → 参照点
+            result.LabelAnchor = ResolveLabelAnchor(result);
+
+            result.Ok = result.Lines.Count > 0 || result.Points.Count > 0 || result.RegionIndices.Count >= 3
+                || result.LabelAnchor != null;
+            result.GeometryType = result.Lines.Count > 0
+                ? "lines"
+                : result.RegionIndices.Count >= 3
+                    ? "region"
+                    : result.Points.Count > 0 ? "points" : result.LabelAnchor != null ? "points" : "none";
+            if (!result.Ok)
+            {
+                result.Message = $"尺寸 {dimensionFullName} 未读到可画几何（仅列出名称）";
+            }
+            else if (string.IsNullOrEmpty(result.Message))
+            {
+                result.Message = $"已提取 {result.Lines.Count} 条标注线 / {result.Points.Count} 个参照点";
+            }
+            return result;
+        }
+
+        /// <summary>从 DisplayDimension 的 DisplayData 收集标注线/箭头/文字位置（模型空间米）。</summary>
+        private static void AppendDisplayDataGeometry(DisplayDimension dd, AiDimensionVisualResult result)
+        {
+            try
+            {
+                if (dd.GetDisplayData() is not DisplayData data) return;
+
+                int lineCount = 0;
+                try { lineCount = data.GetLineCount(); } catch { }
+                for (int i = 0; i < lineCount; i++)
+                {
+                    double[]? raw = null;
+                    try { raw = AsDoubleArray(data.GetLineAtIndex(i)); }
+                    catch { }
+                    // GetLineAtIndex 实测每条线 7 个值：[前导标记, x1,y1,z1, x2,y2,z2]；6 值时无前导
+                    int offset = raw != null && raw.Length >= 7 ? 1 : 0;
+                    if (raw != null && raw.Length >= offset + 6)
+                    {
+                        result.Lines.Add(new[]
+                        {
+                            raw[offset], raw[offset + 1], raw[offset + 2],
+                            raw[offset + 3], raw[offset + 4], raw[offset + 5]
+                        });
+                    }
+                }
+
+                try
+                {
+                    int arrowCount = data.GetArrowHeadCount();
+                    for (int i = 0; i < arrowCount; i++)
+                    {
+                        double[]? a = null;
+                        try { a = AsDoubleArray(data.GetArrowHeadAtIndex(i)); } catch { }
+                        if (a != null && a.Length >= 3)
+                        {
+                            result.Points.Add(new[] { a[0], a[1], a[2] });
+                        }
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    if (result.LabelAnchor == null && data.GetTextCount() > 0)
+                    {
+                        double[]? t = AsDoubleArray(data.GetTextPositionAtIndex(0));
+                        if (t != null && t.Length >= 3)
+                        {
+                            result.LabelAnchor = new[] { t[0], t[1], t[2] };
+                        }
+                    }
+                }
+                catch { }
+            }
+            catch { }
+        }
+
+        /// <summary>COM VARIANT 数组 → double[]（double[]/float[]/数字 Array 兜底；读不到返回 null）。</summary>
+        private static double[]? AsDoubleArray(object? raw)
+        {
+            switch (raw)
+            {
+                case double[] d:
+                    return d;
+                case float[] f:
+                    var fd = new double[f.Length];
+                    for (int i = 0; i < f.Length; i++) fd[i] = f[i];
+                    return fd;
+                case Array sysArr:
+                    {
+                        var list = new List<double>();
+                        for (int i = 0; i < sysArr.Length; i++)
+                        {
+                            double? v = sysArr.GetValue(i) switch
+                            {
+                                double dv => dv,
+                                float fv => fv,
+                                int iv => iv,
+                                _ => null,
+                            };
+                            if (v.HasValue) list.Add(v.Value);
+                        }
+                        return list.Count > 0 ? list.ToArray() : null;
+                    }
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>阵列类特征：取被阵列的种子特征面，拼一份限量三角网作区域高亮。</summary>
+        private static void AppendPatternSeedRegion(Feature owner, AiDimensionVisualResult result)
+        {
+            object? dataObj = null;
+            try { dataObj = owner.GetSpecificFeature2(); } catch { }
+            if (dataObj == null) return;
+
+            object? seedsRaw = null;
+            try { seedsRaw = (dataObj as ILinearPatternFeatureData)?.IGetPatternFeatureArray(); } catch { }
+            if (seedsRaw == null)
+            {
+                try { seedsRaw = (dataObj as ICircularPatternFeatureData)?.IGetPatternFeatureArray(); } catch { }
+            }
+            if (seedsRaw is not object[] seedObjs || seedObjs.Length == 0) return;
+
+            const int maxTris = 3000;
+            var vertices = new List<double[]>();
+            var indices = new List<int>();
+            foreach (object seedObj in seedObjs)
+            {
+                if (seedObj is not Feature seed) continue;
+                object? facesObj = null;
+                try { facesObj = seed.GetFaces(); } catch { }
+                if (facesObj is not object[] faces) continue;
+                foreach (object faceObj in faces)
+                {
+                    if (faceObj is not Face2 face) continue;
+                    AppendFaceTessellationLimited(face, vertices, indices, maxTris);
+                    if (indices.Count / 3 >= maxTris) break;
+                }
+                if (indices.Count / 3 >= maxTris) break;
+            }
+
+            if (indices.Count >= 3)
+            {
+                result.RegionVertices.AddRange(vertices);
+                result.RegionIndices.AddRange(indices);
+            }
+        }
+
+        /// <summary>Face2 三角网限量采样（模型空间米；键去重保顶点复用）。</summary>
+        private static void AppendFaceTessellationLimited(
+            Face2 face, List<double[]> vertices, List<int> indices, int maxTris)
+        {
+            try
+            {
+                object? raw;
+                try { raw = face.GetTessTriangles(true); }
+                catch { raw = face.GetTessTriangles(false); }
+                if (raw is not double[] coords || coords.Length < 9) return;
+
+                int triCount = coords.Length / 9;
+                int remaining = maxTris - indices.Count / 3;
+                if (remaining <= 0) return;
+                int stride = Math.Max(1, (int)Math.Ceiling(triCount / (double)Math.Max(1, remaining)));
+                var map = new Dictionary<string, int>();
+                for (int t = 0; t < triCount; t += stride)
+                {
+                    int offset = t * 9;
+                    var tri = new int[3];
+                    for (int k = 0; k < 3; k++)
+                    {
+                        double x = coords[offset + k * 3], y = coords[offset + k * 3 + 1], z = coords[offset + k * 3 + 2];
+                        string key = $"{Math.Round(x, 7)}|{Math.Round(y, 7)}|{Math.Round(z, 7)}";
+                        if (!map.TryGetValue(key, out int vi))
+                        {
+                            vi = vertices.Count;
+                            map[key] = vi;
+                            vertices.Add(new[] { x, y, z });
+                        }
+                        tri[k] = vi;
+                    }
+                    if (tri[0] != tri[1] && tri[1] != tri[2] && tri[0] != tri[2]) indices.AddRange(tri);
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>标签锚点：DisplayData 文字位置 → 最长标注线段中点 → 参照点均值。</summary>
+        private static double[]? ResolveLabelAnchor(AiDimensionVisualResult result)
+        {
+            if (result.LabelAnchor != null) return result.LabelAnchor;
+
+            double bestLen = -1;
+            double[]? best = null;
+            foreach (var line in result.Lines)
+            {
+                double dx = line[3] - line[0], dy = line[4] - line[1], dz = line[5] - line[2];
+                double len = dx * dx + dy * dy + dz * dz;
+                if (len > bestLen)
+                {
+                    bestLen = len;
+                    best = new[] { (line[0] + line[3]) / 2, (line[1] + line[4]) / 2, (line[2] + line[5]) / 2 };
+                }
+            }
+            if (best != null) return best;
+
+            if (result.Points.Count > 0)
+            {
+                double x = 0, y = 0, z = 0;
+                foreach (var p in result.Points) { x += p[0]; y += p[1]; z += p[2]; }
+                int n = result.Points.Count;
+                return new[] { x / n, y / n, z / n };
+            }
+            return null;
+        }
+
         private static AiDisplayDimensionHit? FindDisplayDimensionHit(Feature feat, string pattern)
         {
             string featName = feat.Name?.Trim() ?? "";
@@ -618,7 +966,7 @@ namespace SolidWorksAddinStudy.AiBridge
                         Dimension? dim = dd.GetDimension() as Dimension;
                         if (dim != null)
                         {
-                            return new AiDisplayDimensionHit { Owner = feat, Dim = dim, Row = row };
+                            return new AiDisplayDimensionHit { Owner = feat, DispDim = dd, Dim = dim, Row = row };
                         }
                     }
                 }

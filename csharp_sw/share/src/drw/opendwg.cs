@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Windows.Forms;
@@ -31,6 +33,14 @@ namespace tools
                 return;
             }
 
+            // 多图纸工程图 drw2dwg 已按 sheet 分别导出（LastExportedPaths 含全部 DWG），
+            // 全部打开，而不是只打开导出前活动的那张 sheet。
+            IReadOnlyList<string> dwgFiles = drw2dwg.LastExportedPaths;
+            if (dwgFiles.Count == 0)
+            {
+                dwgFiles = new[] { dwgFileName };
+            }
+
             OpenTarget? selectedTarget = SelectOpenTarget();
             if (selectedTarget == null)
             {
@@ -40,10 +50,10 @@ namespace tools
             switch (selectedTarget.Value)
             {
                 case OpenTarget.Cad:
-                    OpenWithCad(dwgFileName);
+                    OpenWithCad(dwgFiles);
                     break;
                 case OpenTarget.Caxa:
-                    OpenWithCaxa(dwgFileName);
+                    OpenWithCaxa(dwgFiles);
                     break;
             }
         }
@@ -61,14 +71,19 @@ namespace tools
             }
         }
 
-        private static void OpenWithCad(string dwgFileName)
+        private static void OpenWithCad(IReadOnlyList<string> dwgFiles)
         {
+            // AutoCAD 可用时逐个经 COM 打开为文档标签；一个都没开成再回退启动进程
+            bool anyOpenedByCom = false;
             try
             {
-                if (open_cad_doc_by_name.run(dwgFileName))
+                foreach (string dwgFile in dwgFiles)
                 {
-                    Console.WriteLine($"opendwg: 已通过运行中的 AutoCAD 打开 {dwgFileName}");
-                    return;
+                    if (open_cad_doc_by_name.run(dwgFile))
+                    {
+                        anyOpenedByCom = true;
+                        Console.WriteLine($"opendwg: 已通过运行中的 AutoCAD 打开 {dwgFile}");
+                    }
                 }
             }
             catch (Exception ex)
@@ -76,30 +91,33 @@ namespace tools
                 Console.WriteLine($"通过 AutoCAD COM 打开失败：{ex.Message}");
             }
 
+            if (anyOpenedByCom)
+            {
+                return;
+            }
+
             string? cadExe = ResolveCadExe();
             Console.WriteLine($"opendwg: AutoCAD 可执行文件解析结果 = {cadExe ?? "(未找到)"}");
             try
             {
-                ProcessStartInfo psi;
                 if (!string.IsNullOrEmpty(cadExe) && File.Exists(cadExe))
                 {
-                    psi = new ProcessStartInfo
+                    ProcessStartInfo psi = new ProcessStartInfo
                     {
                         FileName = cadExe,
-                        Arguments = $"\"{dwgFileName}\"",
+                        Arguments = string.Join(" ", dwgFiles.Select(f => $"\"{f}\"")),
                         UseShellExecute = false,
                         WorkingDirectory = Path.GetDirectoryName(cadExe) ?? string.Empty
                     };
+                    var p = Process.Start(psi);
+                    Console.WriteLine($"opendwg: 已启动 AutoCAD 进程 Id={p?.Id ?? 0}，File={psi.FileName}，Args={psi.Arguments}");
                 }
                 else
                 {
                     ShowOpenFailure(
                         $"未找到 AutoCAD 可执行文件，无法用 CAD 打开。\n" +
                         "请设置环境变量 CAD_EXE（如 D:\\cad\\AutoCAD 2023\\acad.exe）或确认 AutoCAD 已安装。");
-                    return;
                 }
-                var p = Process.Start(psi);
-                Console.WriteLine($"opendwg: 已启动 AutoCAD 进程 Id={p?.Id ?? 0}，File={psi.FileName}，Args={psi.Arguments}");
             }
             catch (Exception ex)
             {
@@ -107,15 +125,23 @@ namespace tools
             }
         }
 
-        private static void OpenWithCaxa(string dwgFileName)
+        private static void OpenWithCaxa(IReadOnlyList<string> dwgFiles)
         {
             string bridgeError = string.Empty;
+            bool anyOpenedByBridge = false;
             try
             {
-                if (TryOpenViaCaxaBridge(dwgFileName, out bridgeError))
+                foreach (string dwgFile in dwgFiles)
                 {
-                    Console.WriteLine($"opendwg: 已通过 CAXA 命令桥打开 {dwgFileName}");
-                    return;
+                    if (TryOpenViaCaxaBridge(dwgFile, out string singleError))
+                    {
+                        anyOpenedByBridge = true;
+                        Console.WriteLine($"opendwg: 已通过 CAXA 命令桥打开 {dwgFile}");
+                    }
+                    else if (string.IsNullOrEmpty(bridgeError))
+                    {
+                        bridgeError = singleError;
+                    }
                 }
             }
             catch (Exception ex)
@@ -124,20 +150,26 @@ namespace tools
                 Console.WriteLine($"通过 CAXA 命令桥打开失败：{bridgeError}");
             }
 
+            if (anyOpenedByBridge)
+            {
+                return;
+            }
+
             string? caxaExe = ResolveCaxaExe();
             Console.WriteLine($"opendwg: CAXA 可执行文件解析结果 = {caxaExe ?? "(未找到)"}");
             try
             {
-                ProcessStartInfo psi;
                 if (!string.IsNullOrEmpty(caxaExe) && File.Exists(caxaExe))
                 {
-                    psi = new ProcessStartInfo
+                    ProcessStartInfo psi = new ProcessStartInfo
                     {
                         FileName = caxaExe,
-                        Arguments = $"\"{dwgFileName}\"",
+                        Arguments = string.Join(" ", dwgFiles.Select(f => $"\"{f}\"")),
                         UseShellExecute = false,
                         WorkingDirectory = Path.GetDirectoryName(caxaExe) ?? string.Empty
                     };
+                    var p = Process.Start(psi);
+                    Console.WriteLine($"opendwg: 已启动 CAXA 进程 Id={p?.Id ?? 0}，File={psi.FileName}，Args={psi.Arguments}");
                 }
                 else
                 {
@@ -147,10 +179,7 @@ namespace tools
                         $"未找到 CAXA 可执行文件，无法用 CAXA 打开。\n" +
                         "请设置环境变量 CAXA_EXE（如 D:\\caxa2015\\bin64\\CDRAFT_M.exe）或确认 CAXA 已安装。\n" +
                         $"命令桥错误：{bridgeError}");
-                    return;
                 }
-                var p = Process.Start(psi);
-                Console.WriteLine($"opendwg: 已启动 CAXA 进程 Id={p?.Id ?? 0}，File={psi.FileName}，Args={psi.Arguments}");
             }
             catch (Exception ex)
             {
