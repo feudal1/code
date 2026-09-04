@@ -6202,7 +6202,7 @@ namespace tools
         private static void ApplyPaintUnitPartBomSheetColumnWidths(INpoiSheet sheet)
         {
             sheet.SetColumnWidth(PaintUnitPartBomColSeq, 5 * 256);
-            sheet.SetColumnWidth(PaintUnitPartBomColPartName, 32 * 256);
+            sheet.SetColumnWidth(PaintUnitPartBomColPartName, 20 * 256);
             sheet.SetColumnWidth(PaintUnitPartBomColThumb, 16 * 256);
             sheet.SetColumnWidth(PaintUnitPartBomColQty, 6 * 256);
             sheet.SetColumnWidth(PaintUnitPartBomColSpecDim, 18 * 256);

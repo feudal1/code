@@ -2514,7 +2514,7 @@ namespace SolidWorksAddinStudy
               owningAssembly.ClearSelection2(true);
 
               // RenameDocument 只认官方选中方式（SelectByID2 组件）；Component2.Select4 会被判 InvalidSelection
-              if (!RenameDocumentService.TryRenameComponentInAssembly(swApp, owningAssembly, component, renameTarget, out string renameFail))
+              if (!RenameDocumentService.TryRenameComponentInAssembly(swApp, owningAssembly, component, renameTarget, out string renameFail, out _))
               {
                   errorInfo = renameFail;
                   return false;
@@ -3115,7 +3115,7 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2005, "实体修改零件尺寸", "修改当前选中对象相关零件/装配体的尺寸", "modify_equations", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2005, "实体修改零件尺寸", "独立新零件/装配体后修改其尺寸（原文件不变）", "modify_equations", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string ModifyEquationsCore()
       {
           try
@@ -3144,7 +3144,48 @@ namespace SolidWorksAddinStudy
               }
 
               Debug.WriteLine($"目标零件数: {parts.Count}");
-              return EquationModifier.ModifyDimensionsForParts(swApp, parts);
+
+              // 修改只落在独立新文件上：选中零件→另存独立新零件，选中装配体→另存独立新装配体，原文件不改动
+              if (!IndependentDocumentCopyService.TryMakeIndependentCopies(swApp, parts, out List<ModelDoc2> independentDocs, out List<string> createdPaths, out List<string> copyErrors))
+              {
+                  string copyFail = "独立新文件失败，未做任何修改：" + string.Join("；", copyErrors);
+                  Debug.WriteLine(copyFail);
+                  swApp.SendMsgToUser(copyFail);
+                  return copyFail;
+              }
+
+              string result = EquationModifier.ModifyDimensionsForParts(swApp, independentDocs, out bool anyApplied);
+              string copyNames = string.Join("、", createdPaths.Select(Path.GetFileName));
+              if (!anyApplied)
+              {
+                  // 取消或未应用任何修改：删掉独立副本，不留垃圾文件
+                  IndependentDocumentCopyService.TryRemoveCopies(swApp, independentDocs, createdPaths, out List<string> removeWarnings);
+                  string notApplied = result
+                      + (removeWarnings.Count > 0
+                          ? $"；独立新文件删除失败（请手动删除）：{copyNames}"
+                          : "，已删除独立新文件");
+                  Debug.WriteLine(notApplied);
+                  swApp.SendMsgToUser(notApplied);
+                  return notApplied;
+              }
+
+              if (!IndependentDocumentCopyService.TrySaveCopies(independentDocs, out List<string> saveErrors))
+              {
+                  string saveFail = $"尺寸已改到独立新文件 {copyNames}，但保存失败：{string.Join("；", saveErrors)}";
+                  Debug.WriteLine(saveFail);
+                  swApp.SendMsgToUser(saveFail);
+                  return saveFail;
+              }
+
+              bool allAssembly = independentDocs.All(d => d.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY);
+              bool anyAssembly = independentDocs.Any(d => d.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY);
+              string docNoun = allAssembly ? "装配体" : (anyAssembly ? "零件/装配体" : "零件");
+              IndependentDocumentCopyService.TryActivateFirstCopy(swApp, independentDocs);
+              string done = $"已独立新{docNoun}并完成尺寸修改（原文件未修改）：{string.Join("、", createdPaths)}";
+              AiOperationBrief.Log($"改尺寸前独立：{done}");
+              Debug.WriteLine(done);
+              swApp.SendMsgToUser(done);
+              return done;
           }
           catch (Exception ex)
           {

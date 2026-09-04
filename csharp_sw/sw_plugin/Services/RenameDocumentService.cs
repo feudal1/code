@@ -84,9 +84,41 @@ namespace SolidWorksAddinStudy.Services
             ModelDoc2 activeBefore = swApp.ActiveDoc as ModelDoc2;
             try
             {
-                bool renamed = references.Count > 0
-                    ? TryRenameComponentInAssembly(swApp, references[0].AssemblyDoc, references[0].Component, newName, out errorMessage)
-                    : TryRenameDocumentDirectly(swApp, targetDoc, newName, out errorMessage);
+                bool renamed = false;
+                if (references.Count > 0)
+                {
+                    // 同一文件可有多个引用实例（阵列种子/普通件/分布在不同装配体）；
+                    // 阵列实例会报 swRenameDocumentError_PatternedComponent，逐一尝试直到某实例改名成功
+                    //（阵列的种子实例是普通组件，一定可以选中改名）。
+                    int lastErrorCode = -1;
+                    foreach (var reference in references)
+                    {
+                        if (TryRenameComponentInAssembly(swApp, reference.AssemblyDoc, reference.Component, newName, out errorMessage, out lastErrorCode))
+                        {
+                            renamed = true;
+                            break;
+                        }
+
+                        if (lastErrorCode != (int)swRenameDocumentError_e.swRenameDocumentError_PatternedComponent)
+                        {
+                            break;
+                        }
+
+                        PluginRuntimeLog.WriteLine($"[重命名文件] 实例为阵列件({reference.Component.Name2})，换下一个引用实例尝试");
+                    }
+
+                    if (!renamed && lastErrorCode == (int)swRenameDocumentError_e.swRenameDocumentError_PatternedComponent)
+                    {
+                        // 所有引用实例都是阵列件（罕见）时最后回落；对已打开引用文档的场景可能仍报错
+                        PluginRuntimeLog.WriteLine("[重命名文件] 全部实例均为阵列件，回落为对文档本身直接改名");
+                        renamed = TryRenameDocumentDirectly(swApp, targetDoc, newName, out errorMessage);
+                    }
+                }
+                else
+                {
+                    renamed = TryRenameDocumentDirectly(swApp, targetDoc, newName, out errorMessage);
+                }
+
                 if (!renamed)
                 {
                     return false;
@@ -286,9 +318,11 @@ namespace SolidWorksAddinStudy.Services
             ModelDoc2 assemblyDoc,
             Component2 comp,
             string newName,
-            out string errorMessage)
+            out string errorMessage,
+            out int renameErrorCode)
         {
             errorMessage = null;
+            renameErrorCode = -1;
             ModelDoc2 activeBefore = swApp.ActiveDoc as ModelDoc2;
             try
             {
@@ -355,9 +389,11 @@ namespace SolidWorksAddinStudy.Services
                 int renameError = modelExt.RenameDocument(newName);
                 if (renameError == (int)swRenameDocumentError_e.swRenameDocumentError_None)
                 {
+                    renameErrorCode = renameError;
                     return true;
                 }
 
+                renameErrorCode = renameError;
                 errorMessage = $"RenameDocument 失败: error={renameError}({Enum.GetName(typeof(swRenameDocumentError_e), renameError)}), 目标名={newName}";
                 PluginRuntimeLog.WriteLine($"[重命名文件] {errorMessage}, 装配体={assemblyDoc.GetTitle()}, 选中={DescribeSelectedComponent(assemblyDoc)}");
                 return false;

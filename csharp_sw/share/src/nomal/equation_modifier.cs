@@ -80,6 +80,15 @@ namespace tools
         /// </summary>
         public static string ModifyDimensionsForParts(SldWorks swApp, IList<ModelDoc2> parts)
         {
+            return ModifyDimensionsForParts(swApp, parts, out _);
+        }
+
+        /// <summary>
+        /// 同上；<paramref name="anyApplied"/> 指示本次是否真的应用过至少一条尺寸修改（取消/未改动均为 false）。
+        /// </summary>
+        public static string ModifyDimensionsForParts(SldWorks swApp, IList<ModelDoc2> parts, out bool anyApplied)
+        {
+            anyApplied = false;
             if (swApp == null || parts == null || parts.Count == 0)
             {
                 return "SolidWorks 或零件列表无效";
@@ -136,7 +145,9 @@ namespace tools
                 }
 
                 var applied = new[] { false };
-                if (!ShowUnifiedDimensionDialog(swApp, rows, applied))
+                bool accepted = ShowUnifiedDimensionDialog(swApp, rows, applied);
+                anyApplied = applied[0];
+                if (!accepted)
                 {
                     return "用户取消了操作";
                 }
