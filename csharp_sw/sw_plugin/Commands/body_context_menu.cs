@@ -3115,7 +3115,7 @@ namespace SolidWorksAddinStudy
           }
       }
 
-      [SolidWorksAddinStudy.Command(2005, "实体修改零件尺寸", "独立新零件/装配体后修改其尺寸（原文件不变）", "modify_equations", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      [SolidWorksAddinStudy.Command(2005, "实体修改零件尺寸", "独立新零件/装配体并按新尺寸命名、切换装配体引用后修改尺寸（原文件不变）", "modify_equations", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private string ModifyEquationsCore()
       {
           try
@@ -3144,6 +3144,7 @@ namespace SolidWorksAddinStudy
               }
 
               Debug.WriteLine($"目标零件数: {parts.Count}");
+              var sourcePaths = parts.Select(p => p.GetPathName()?.Trim() ?? string.Empty).ToList();
 
               // 修改只落在独立新文件上：选中零件→另存独立新零件，选中装配体→另存独立新装配体，原文件不改动
               if (!IndependentDocumentCopyService.TryMakeIndependentCopies(swApp, parts, out List<ModelDoc2> independentDocs, out List<string> createdPaths, out List<string> copyErrors))
@@ -3169,9 +3170,24 @@ namespace SolidWorksAddinStudy
                   return notApplied;
               }
 
+              // 按改动后的尺寸给副本起正式名（名称最大数换成新包围盒最大边；无法自动命名时弹窗必填，取消则中止并清理临时文件）
+              if (!IndependentDocumentCopyService.TryRenameCopiesToSizeMatchedNames(
+                      swApp, independentDocs, sourcePaths, createdPaths,
+                      out List<string> renameNotices, out List<string> renameWarnings, out string nameCancelMessage))
+              {
+                  IndependentDocumentCopyService.TryRemoveCopies(swApp, independentDocs, createdPaths, out List<string> cancelRemoveWarnings);
+                  string canceled = nameCancelMessage
+                      + (cancelRemoveWarnings.Count > 0
+                          ? "；临时文件删除失败（请手动删除）：" + string.Join("、", createdPaths.Select(Path.GetFileName))
+                          : "，已删除临时新文件（原文件未修改）");
+                  Debug.WriteLine(canceled);
+                  swApp.SendMsgToUser(canceled);
+                  return canceled;
+              }
+
               if (!IndependentDocumentCopyService.TrySaveCopies(independentDocs, out List<string> saveErrors))
               {
-                  string saveFail = $"尺寸已改到独立新文件 {copyNames}，但保存失败：{string.Join("；", saveErrors)}";
+                  string saveFail = $"尺寸已改到独立新文件 {string.Join("、", createdPaths.Select(Path.GetFileName))}，但保存失败：{string.Join("；", saveErrors)}";
                   Debug.WriteLine(saveFail);
                   swApp.SendMsgToUser(saveFail);
                   return saveFail;
@@ -3180,8 +3196,34 @@ namespace SolidWorksAddinStudy
               bool allAssembly = independentDocs.All(d => d.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY);
               bool anyAssembly = independentDocs.Any(d => d.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY);
               string docNoun = allAssembly ? "装配体" : (anyAssembly ? "零件/装配体" : "零件");
+
+              // 使独立收尾：把已打开装配体对原文件的引用切到新文件，装配体里看到的就是改过尺寸的新零件
+              IndependentDocumentCopyService.TrySwitchReferencesToCopies(
+                  swApp, sourcePaths, createdPaths,
+                  out List<string> switchedAssemblies, out List<string> referenceWarnings);
+
               IndependentDocumentCopyService.TryActivateFirstCopy(swApp, independentDocs);
               string done = $"已独立新{docNoun}并完成尺寸修改（原文件未修改）：{string.Join("、", createdPaths)}";
+              if (renameNotices.Count > 0)
+              {
+                  done += "；改名：" + string.Join("、", renameNotices);
+              }
+
+              if (renameWarnings.Count > 0)
+              {
+                  done += "；改名警告：" + string.Join("；", renameWarnings);
+              }
+
+              if (switchedAssemblies.Count > 0)
+              {
+                  done += "；装配体引用已切换：" + string.Join("、", switchedAssemblies);
+              }
+
+              if (referenceWarnings.Count > 0)
+              {
+                  done += "；引用切换警告：" + string.Join("；", referenceWarnings);
+              }
+
               AiOperationBrief.Log($"改尺寸前独立：{done}");
               Debug.WriteLine(done);
               swApp.SendMsgToUser(done);
