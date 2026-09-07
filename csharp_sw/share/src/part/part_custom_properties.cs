@@ -290,12 +290,14 @@ namespace tools
 
         /// <summary>
         /// 将零件文档的「材料」「所属装配体」「数量」同步到工程图文档自定义属性（newdrw 出图用）。
+        /// 数量不读零件旧属性为准：<paramref name="quantityOverride"/> 优先，其次最近 BOM 缓存，最后回退零件「数量」属性。
         /// </summary>
         public static void SyncPartCustomPropertiesToDrawing(
             ModelDoc2 partDoc,
             ModelDoc2 drawingDoc,
             string? assemblyPathFallback = null,
-            string? materialOverride = null)
+            string? materialOverride = null,
+            int? quantityOverride = null)
         {
             if (partDoc == null || drawingDoc == null
                 || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
@@ -319,7 +321,7 @@ namespace tools
                 : NormalizeAssemblyPropertyValue(ReadBelongingAssemblyCustomProperty(partDoc));
             TryWriteCustomInfoText(drawingDoc, BelongingAssemblyPropertyName, assemblyName, out _);
 
-            int quantity = ReadQuantityCustomProperty(partDoc);
+            int quantity = ResolveQuantityForDrawing(partDoc, quantityOverride);
             TryWriteCustomInfoText(
                 drawingDoc,
                 QuantityPropertyName,
@@ -331,6 +333,53 @@ namespace tools
             {
                 TryWriteCustomInfoText(drawingDoc, PartNamePropertyName, partName, out _);
             }
+        }
+
+        /// <summary>
+        /// 出图数量解析（只读零件，不往零件文档写数量）：
+        /// <paramref name="quantityOverride"/> 优先，其次最近 BOM 缓存（按零件路径/名称），最后回退零件「数量」自定义属性。
+        /// </summary>
+        public static int ResolveQuantityForDrawing(ModelDoc2 partDoc, int? quantityOverride = null)
+        {
+            if (quantityOverride.HasValue && quantityOverride.Value > 0)
+            {
+                return quantityOverride.Value;
+            }
+
+            string partPath = string.Empty;
+            try
+            {
+                partPath = partDoc?.GetPathName()?.Trim() ?? string.Empty;
+            }
+            catch
+            {
+                // ignore
+            }
+
+            string partName = partPath.Length > 0 ? Path.GetFileNameWithoutExtension(partPath) : string.Empty;
+            if (asm2bom.TryGetCachedBomQuantityForPartPath(partPath, partName, out int bomQty) && bomQty > 0)
+            {
+                return bomQty;
+            }
+
+            return ReadQuantityCustomProperty(partDoc);
+        }
+
+        /// <summary>把解析出的数量写入工程图「数量」自定义属性（不写零件文档），供 $PRP:"数量" 信息表/注释读取。</summary>
+        public static void SyncQuantityToDrawing(ModelDoc2 partDoc, ModelDoc2 drawingDoc, int? quantityOverride = null)
+        {
+            if (partDoc == null || drawingDoc == null
+                || drawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return;
+            }
+
+            int quantity = ResolveQuantityForDrawing(partDoc, quantityOverride);
+            TryWriteCustomInfoText(
+                drawingDoc,
+                QuantityPropertyName,
+                quantity.ToString(CultureInfo.InvariantCulture),
+                out _);
         }
 
         /// <summary>

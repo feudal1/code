@@ -392,6 +392,10 @@ namespace SolidWorksAddinStudy
         [JsonProperty("partBomUnitRows", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgePartBomUnitRow>? PartBomUnitRows { get; set; }
 
+        /// <summary>零件数量与数量来源（<c>calculate_part_quantity</c>，与刷新模型 BOM 同源算法）。</summary>
+        [JsonProperty("partQuantity", NullValueHandling = NullValueHandling.Ignore)]
+        public BridgePartQuantityInfo? PartQuantity { get; set; }
+
         /// <summary>零件类别人工覆盖行（<c>list_part_category_overrides</c>）。</summary>
         [JsonProperty("partCategoryOverrides", NullValueHandling = NullValueHandling.Ignore)]
         public List<BridgePartCategoryOverrideRow>? PartCategoryOverrides { get; set; }
@@ -1013,6 +1017,60 @@ namespace SolidWorksAddinStudy
 
         [JsonProperty("partPath", NullValueHandling = NullValueHandling.Ignore)]
         public string PartPath { get; set; } = "";
+    }
+
+    /// <summary><c>calculate_part_quantity</c>：零件数量计算结果（与刷新模型 BOM「数量」列同源算法）。</summary>
+    internal sealed class BridgePartQuantityInfo
+    {
+        [JsonProperty("assemblyPath")]
+        public string AssemblyPath { get; set; } = "";
+
+        [JsonProperty("keyword")]
+        public string Keyword { get; set; } = "";
+
+        /// <summary>true=按零件号精确同名匹配；false=包含匹配（未命中精确名时回退）。</summary>
+        [JsonProperty("exactMatch")]
+        public bool ExactMatch { get; set; }
+
+        /// <summary>合计数量 = Σ 各来源行数量（刷新模型 BOM「数量」列口径）。</summary>
+        [JsonProperty("totalQuantity")]
+        public int TotalQuantity { get; set; }
+
+        /// <summary>数量来源行：每条 BOM 行的数量与装配树实例明细。</summary>
+        [JsonProperty("sources")]
+        public List<BridgePartQuantitySourceRow> Sources { get; set; } = new List<BridgePartQuantitySourceRow>();
+    }
+
+    /// <summary><c>calculate_part_quantity</c>：单条数量来源行（一条 BOM 行 + 装配树实例父链）。</summary>
+    internal sealed class BridgePartQuantitySourceRow
+    {
+        [JsonProperty("partName")]
+        public string PartName { get; set; } = "";
+
+        [JsonProperty("partPath", NullValueHandling = NullValueHandling.Ignore)]
+        public string PartPath { get; set; } = "";
+
+        [JsonProperty("category", NullValueHandling = NullValueHandling.Ignore)]
+        public string Category { get; set; } = "";
+
+        [JsonProperty("dimension", NullValueHandling = NullValueHandling.Ignore)]
+        public string Dimension { get; set; } = "";
+
+        /// <summary>该 BOM 行「数量」列读数（与刷新模型同源；文本非正整数时记 0）。</summary>
+        [JsonProperty("quantity")]
+        public int Quantity { get; set; }
+
+        /// <summary>该行数量文本原样（便于人工核对 BOM 表）。</summary>
+        [JsonProperty("quantityText")]
+        public string QuantityText { get; set; } = "";
+
+        /// <summary>未压缩实例完整路径（父链/实例号，如 顶层装配-1/子装配-2/零件-3）。</summary>
+        [JsonProperty("liveInstancePaths")]
+        public List<string> LiveInstancePaths { get; set; } = new List<string>();
+
+        /// <summary>被压缩（含父级压缩）的实例完整路径；BOM「数量」列不含这些。</summary>
+        [JsonProperty("suppressedInstancePaths")]
+        public List<string> SuppressedInstancePaths { get; set; } = new List<string>();
     }
 
     /// <summary><c>list_part_category_overrides</c>：零件类别人工覆盖行（bom_workflow.db）。</summary>
@@ -2236,6 +2294,11 @@ namespace SolidWorksAddinStudy
                 return RefreshPartBomUnitRowsBridge(request);
             }
 
+            if (string.Equals(rawAction, "calculate_part_quantity", StringComparison.OrdinalIgnoreCase))
+            {
+                return CalculatePartQuantityBridge(request);
+            }
+
             if (string.Equals(rawAction, "ensure_part_bom_missing_thumbnails", StringComparison.OrdinalIgnoreCase))
             {
                 return EnsurePartBomMissingThumbnailsBridge(request);
@@ -2627,6 +2690,11 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "run_part_drawing_newdrw", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => RunPartDrawingNewDrwBridge(request));
+            }
+
+            if (string.Equals(rawAction, "add_part_drawing_info_table", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunOnMainThread(() => AddPartDrawingInfoTableBridge(request));
             }
 
             if (string.Equals(rawAction, "set_part_drawing_mark", StringComparison.OrdinalIgnoreCase))
@@ -7948,6 +8016,105 @@ namespace SolidWorksAddinStudy
         }
 
         /// <summary>
+        /// <c>calculate_part_quantity</c>：计算零件数量（与「刷新模型」BOM「数量」列同源算法，复用
+        /// CollectPartRowsForTaskPaneAsync），并返回数量来源 —— 逐行 BOM 数量 + 装配树实例父链
+        /// （压缩实例单列），用于核对「BOM 数量与实际件数不一致」（如 BOM 6 实际 4）。
+        /// </summary>
+        private BridgeResponse CalculatePartQuantityBridge(BridgeRequest? request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            // 请求字段缺省是 ""（非 null），?? 链会漏：改为取第一个非空白值
+            string keyword = new[]
+                {
+                    request?.PartName,
+                    request?.Keyword,
+                    request?.Search,
+                    request?.Query,
+                    request?.Argument,
+                    request?.Arguments?["partName"]?.ToString(),
+                    request?.Arguments?["keyword"]?.ToString(),
+                }
+                .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s))?.Trim() ?? string.Empty;
+            if (keyword.Length == 0)
+            {
+                return BridgeResponse.Fail("partName / keyword 不能为空");
+            }
+
+            string asmHint = (
+                request?.AssemblyPath
+                ?? request?.BoundAssemblyPath
+                ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(asmHint))
+            {
+                asmHint = WorkProjectContext.BoundAssemblyFullPath?.Trim() ?? "";
+            }
+
+            // 与刷新模型同一装配体解析路径：优先当前活动装配体窗口，再回退绑定/缓存
+            ModelDoc2? doc = PartDrawingAssemblySelection.TryResolveAssemblyForRefresh(
+                app,
+                string.IsNullOrEmpty(asmHint) ? null : asmHint,
+                out string resolveErr);
+            if (doc == null)
+            {
+                return BridgeResponse.Fail(
+                    string.IsNullOrEmpty(resolveErr) ? "没有打开的文档" : resolveErr);
+            }
+
+            // BOM 表插入须在活动装配体上执行（同刷新模型 EnsureAssemblyActiveAfterRefresh 前置）
+            PartDrawingAssemblySelection.EnsureAssemblyActiveAfterRefresh(app, doc);
+
+            if (!asm2bom.TryCalculatePartQuantityLikeRefreshModel(
+                    app,
+                    doc,
+                    keyword,
+                    out asm2bom.PartQuantityCalcResult calc,
+                    out string calcErr))
+            {
+                return BridgeResponse.Fail(calcErr);
+            }
+
+            PartDrawingAssemblySelection.EnsureAssemblyActiveAfterRefresh(app, doc);
+
+            int liveTotal = calc.Sources.Sum(s => s.LiveInstancePaths.Count);
+            int suppressedTotal = calc.Sources.Sum(s => s.SuppressedInstancePaths.Count);
+            string matchNote = calc.ExactMatch ? "精确同名" : "包含匹配";
+            string message =
+                $"零件「{calc.Keyword}」BOM 数量合计 {calc.TotalQuantity}"
+                + $"（刷新模型同源；{calc.Sources.Count} 行来源、{matchNote}；"
+                + $"装配树未压缩实例 {liveTotal} 处 / 压缩 {suppressedTotal} 处）";
+
+            return new BridgeResponse
+            {
+                Success = true,
+                Message = message,
+                AssemblyPath = calc.AssemblyPath,
+                PartQuantity = new BridgePartQuantityInfo
+                {
+                    AssemblyPath = calc.AssemblyPath,
+                    Keyword = calc.Keyword,
+                    ExactMatch = calc.ExactMatch,
+                    TotalQuantity = calc.TotalQuantity,
+                    Sources = calc.Sources.Select(s => new BridgePartQuantitySourceRow
+                    {
+                        PartName = s.PartName,
+                        PartPath = s.PartPath,
+                        Category = s.Category,
+                        Dimension = s.Dimension,
+                        Quantity = s.Quantity,
+                        QuantityText = s.QuantityText,
+                        LiveInstancePaths = new List<string>(s.LiveInstancePaths),
+                        SuppressedInstancePaths = new List<string>(s.SuppressedInstancePaths),
+                    }).ToList(),
+                },
+            };
+        }
+
+        /// <summary>
         /// 自选下料页快速刷新后的后台补图：只扫装配树收集缩略图候选并补缺失（不插 BOM 表、不采明细行）。
         /// 响应慢没关系——前端在渲染行之后才发这个 action，完成后按「新生成>0」重试此前失败的缩略图。
         /// </summary>
@@ -8337,6 +8504,114 @@ namespace SolidWorksAddinStudy
             {
                 Debug.WriteLine($"RunPartDrawingNewDrwBridge: {ex}");
                 return BridgeResponse.Fail($"newdrw 失败: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// <c>add_part_drawing_info_table</c>：独立调用 newdrw「添加表格」——为零件工程图添加/重建右下角零件信息表
+        /// （不重建视图、不重跑标注；多实体逐 sheet、单实体默认链接，镜像备注同步插入）。
+        /// 活动文档为工程图时直接反查引用零件；否则按 partPath 打开零件并定位其 SLDDRW。
+        /// </summary>
+        private BridgeResponse AddPartDrawingInfoTableBridge(BridgeRequest request)
+        {
+            SldWorks? app = GetSwApp();
+            if (app == null)
+            {
+                return BridgeResponse.Fail("SolidWorks 未连接");
+            }
+
+            string partPath = (request?.PartPath ?? request?.DocumentPath ?? string.Empty).Trim();
+            string assemblyPath = (request?.AssemblyPath ?? request?.BoundAssemblyPath ?? string.Empty).Trim();
+            string? assemblyPathHint = string.IsNullOrEmpty(assemblyPath) ? null : assemblyPath;
+
+            ModelDoc2? activeDoc = app.ActiveDoc as ModelDoc2;
+            string? activeDocPath = activeDoc?.GetPathName()?.Trim();
+
+            try
+            {
+                ModelDoc2? partDoc;
+                ModelDoc2? drawingModel;
+                if (activeDoc != null
+                    && activeDoc.GetType() == (int)swDocumentTypes_e.swDocDRAWING
+                    && string.IsNullOrEmpty(partPath))
+                {
+                    // 活动工程图：直接反查引用零件
+                    drawingModel = activeDoc;
+                    if (!drw2dwg.TryGetReferencedDocument(activeDoc, out ModelDoc2 refDoc) || refDoc == null)
+                    {
+                        return BridgeResponse.Fail("无法从当前工程图解析引用零件，请传 partPath 后重试");
+                    }
+
+                    partDoc = refDoc;
+                }
+                else
+                {
+                    if (string.IsNullOrEmpty(partPath))
+                    {
+                        return BridgeResponse.Fail("partPath 不能为空（或把目标工程图设为活动文档）");
+                    }
+
+                    // 复用已打开的零件（与 run_part_drawing_newdrw 一致），路径不匹配时才静默打开
+                    if (activeDoc != null
+                        && activeDoc.GetType() == (int)swDocumentTypes_e.swDocPART
+                        && string.Equals(activeDocPath, partPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        partDoc = activeDoc;
+                    }
+                    else
+                    {
+                        BridgeResponse openResp = OpenDocumentBridgeCore(partPath);
+                        if (!openResp.Success)
+                        {
+                            return openResp;
+                        }
+
+                        partDoc = app.ActiveDoc as ModelDoc2;
+                        if (partDoc == null || partDoc.GetType() != (int)swDocumentTypes_e.swDocPART)
+                        {
+                            return BridgeResponse.Fail("打开后活动文档不是零件");
+                        }
+                    }
+
+                    string resolvedPartPath = partDoc.GetPathName()?.Trim() ?? partPath;
+                    string? drwPath = PartDrawingDimensionRecorder.ResolveDrawingPathWithContext(
+                        resolvedPartPath,
+                        assemblyPathHint);
+                    if (string.IsNullOrWhiteSpace(drwPath) || !File.Exists(drwPath))
+                    {
+                        return BridgeResponse.Fail($"工程图不存在：{drwPath}，请先执行 run_part_drawing_newdrw 出图。");
+                    }
+
+                    if (activeDoc != null
+                        && activeDoc.GetType() == (int)swDocumentTypes_e.swDocDRAWING
+                        && string.Equals(activeDocPath, drwPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        drawingModel = activeDoc;
+                    }
+                    else
+                    {
+                        app.OpenDoc(drwPath, (int)swDocumentTypes_e.swDocDRAWING);
+                        drawingModel = app.ActiveDoc as ModelDoc2;
+                        if (drawingModel == null || drawingModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+                        {
+                            return BridgeResponse.Fail("打开后活动文档不是工程图");
+                        }
+                    }
+                }
+
+                string? error = New_drw.AddDrawingInfoTables(app, partDoc, drawingModel, assemblyPathHint);
+                if (!string.IsNullOrWhiteSpace(error))
+                {
+                    return BridgeResponse.Fail($"添加信息表失败：{error}");
+                }
+
+                string partLabel = Path.GetFileNameWithoutExtension(partDoc.GetPathName()?.Trim() ?? partPath);
+                return BridgeResponse.Ok($"信息表已生成：{partLabel}（{drawingModel.GetPathName()?.Trim()}）");
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"AddPartDrawingInfoTableBridge: {ex}");
+                return BridgeResponse.Fail($"添加信息表失败: {ex.Message}");
             }
         }
 
@@ -10281,6 +10556,8 @@ namespace SolidWorksAddinStudy
                     return RefreshPartDrawingStatusBridge(request);
                 case "refresh_part_bom_unit_rows":
                     return RefreshPartBomUnitRowsBridge(request);
+                case "calculate_part_quantity":
+                    return CalculatePartQuantityBridge(request);
                 case "ensure_part_bom_missing_thumbnails":
                     return EnsurePartBomMissingThumbnailsBridge(request);
                 case "set_part_category_override":
@@ -10414,6 +10691,8 @@ namespace SolidWorksAddinStudy
                     return SelectPartDrawingRowBridge(request);
                 case "run_part_drawing_newdrw":
                     return RunOnMainThread(() => RunPartDrawingNewDrwBridge(request));
+                case "add_part_drawing_info_table":
+                    return RunOnMainThread(() => AddPartDrawingInfoTableBridge(request));
                 case "set_part_drawing_mark":
                     return SetPartDrawingMarkBridge(request);
                 case "clear_part_drawing_status":
@@ -10581,6 +10860,11 @@ namespace SolidWorksAddinStudy
                 || string.Equals(actionName, "refresh_model_and_workflow", StringComparison.OrdinalIgnoreCase))
             {
                 return RefreshPartDrawingStatusBridge(request);
+            }
+
+            if (string.Equals(actionName, "calculate_part_quantity", StringComparison.OrdinalIgnoreCase))
+            {
+                return CalculatePartQuantityBridge(request);
             }
 
             if (string.Equals(actionName, "read_part_drawing_status_latest", StringComparison.OrdinalIgnoreCase))
@@ -11119,6 +11403,11 @@ namespace SolidWorksAddinStudy
                 },
                 new BridgeActionInfo
                 {
+                    Name = "calculate_part_quantity",
+                    Description = "计算零件数量（与刷新模型 BOM「数量」列同源算法）：partName/keyword 必填；响应 partQuantity.totalQuantity 与 sources[]（逐行 BOM 数量 + 装配树实例父链、压缩实例单列），用于核对 BOM 数量与实际件数差异"
+                },
+                new BridgeActionInfo
+                {
                     Name = "test_vector_similarity",
                     Description = "调试向量相似度：arguments.text1、arguments.text2；返回 data.score、normalized1、normalized2、error"
                 },
@@ -11171,6 +11460,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "run_part_drawing_newdrw",
                     Description = "零件出图状态页：静默打开零件并执行 newdrw（参数: partPath；可选 assemblyPath、partName）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "add_part_drawing_info_table",
+                    Description = "为零件工程图添加/重建右下角零件信息表（newdrw「添加表格」同口径，不重建视图/标注；参数: partPath；可选 assemblyPath；活动文档为目标工程图时可省略 partPath）"
                 },
                 new BridgeActionInfo
                 {
@@ -11648,6 +11942,16 @@ namespace SolidWorksAddinStudy
             tools.Add(
                 new BridgeMcpToolInfo
                 {
+                    Name = "calculate_part_quantity",
+                    Description = "计算零件数量（与刷新模型 BOM「数量」列同源算法），返回 totalQuantity 与数量来源 sources[]（逐行 BOM 数量、装配树实例父链、压缩实例单列）；用于核对 BOM 数量与实际件数差异",
+                    InputSchema = McpObjectSchema(
+                        "arguments.partName / keyword 必填（零件号，先精确同名、未命中退回包含匹配）；assemblyPath 可选",
+                        ("partName", "string", "零件号或包含关键字"),
+                        ("assemblyPath", "string", "可选：目标装配体路径，缺省用当前活动装配体"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
                     Name = "read_part_drawing_status_latest",
                     Description = "只读 part_drawing_status_latest.json，不打开 SolidWorks",
                     InputSchema = McpNoArgsSchema("")
@@ -12016,6 +12320,16 @@ namespace SolidWorksAddinStudy
                         "arguments.partPath 必填；assemblyPath 可选",
                         ("partPath", "string", "零件 .sldprt 完整路径"),
                         ("assemblyPath", "string", "出图时所属装配体完整路径（工艺流程/属性同步）"))
+                });
+            tools.Add(
+                new BridgeMcpToolInfo
+                {
+                    Name = "add_part_drawing_info_table",
+                    Description = "为零件工程图添加/重建右下角零件信息表（newdrw「添加表格」同口径，不重建视图/标注）",
+                    InputSchema = McpObjectSchema(
+                        "arguments.partPath 必填（活动文档已是目标工程图时可省略）；assemblyPath 可选",
+                        ("partPath", "string", "零件 .sldprt 完整路径"),
+                        ("assemblyPath", "string", "出图时所属装配体完整路径（解析 SLDDRW 上下文）"))
                 });
             tools.Add(
                 new BridgeMcpToolInfo
@@ -12477,6 +12791,33 @@ namespace SolidWorksAddinStudy
                 case "refresh_part_drawing_status":
                 case "refresh_model_and_workflow":
                     return WithSwChatToolLog(name, RefreshPartDrawingStatusBridge(request));
+                case "calculate_part_quantity":
+                {
+                    string kw = new[]
+                        {
+                            request.PartName,
+                            request.Keyword,
+                            request.Search,
+                            request.Query,
+                            args?["partName"]?.ToString(),
+                            args?["keyword"]?.ToString(),
+                        }
+                        .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s))?.Trim() ?? string.Empty;
+                    var sub = new BridgeRequest { PartName = kw, Keyword = kw };
+                    string asmPath = new[]
+                        {
+                            request.AssemblyPath,
+                            request.BoundAssemblyPath,
+                            args?["assemblyPath"]?.ToString(),
+                        }
+                        .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s))?.Trim() ?? string.Empty;
+                    if (asmPath.Length > 0)
+                    {
+                        sub.AssemblyPath = asmPath;
+                    }
+
+                    return WithSwChatToolLog(name, CalculatePartQuantityBridge(sub));
+                }
                 case "read_part_drawing_status_latest":
                     return WithSwChatToolLog(name, ReadPartDrawingStatusLatestBridge());
                 case "read_refresh_plan_progress":
@@ -12889,6 +13230,25 @@ namespace SolidWorksAddinStudy
                         AssemblyPath = ap
                     };
                     return WithSwChatToolLog(name, RunOnMainThread(() => RunPartDrawingNewDrwBridge(sub)));
+                }
+                case "add_part_drawing_info_table":
+                {
+                    string pp = (
+                        request.PartPath
+                        ?? request.DocumentPath
+                        ?? args?["partPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    string ap = (
+                        request.AssemblyPath
+                        ?? args?["assemblyPath"]?.ToString()
+                        ?? string.Empty).Trim();
+                    var sub = new BridgeRequest
+                    {
+                        PartPath = pp,
+                        DocumentPath = pp,
+                        AssemblyPath = ap
+                    };
+                    return WithSwChatToolLog(name, RunOnMainThread(() => AddPartDrawingInfoTableBridge(sub)));
                 }
                 case "set_part_drawing_mark":
                 {

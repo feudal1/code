@@ -400,20 +400,47 @@ namespace tools
                          multi_body_sheet_metal_state.ClearBodyFlatPatternCaches();
                      }
 
-                     Dictionary<string, string> existingBodyThicknessProperties =
-                         allSolidBodies.Count > 1 || explicitBodyFilter
-                             ? RefreshPerBodyDrawingProperties(partdoc, existingSheetMetalBodies, bodyMaterialDisplays)
-                             : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                     RefreshExistingDrawingInfoTables(
-                         existingDrawing,
-                         partdoc,
-                         existingBodyThicknessProperties,
-                         mirrorNote);
+                     // 重跑已有工程图：板厚弹窗可能已改材质/厚度，重新解析最新材质，右下角信息表不能停留旧值
+                     string existingDrwMaterial = asm2bom.ResolveNewDrwMaterialDisplay(partdoc);
+                     if (allSolidBodies.Count > 1 || explicitBodyFilter)
+                     {
+                         Dictionary<string, string> existingBodyThicknessProperties = RefreshPerBodyDrawingProperties(
+                             partdoc, existingSheetMetalBodies, bodyMaterialDisplays);
+                         RefreshExistingDrawingInfoTables(
+                             existingDrawing,
+                             partdoc,
+                             existingBodyThicknessProperties,
+                             mirrorNote);
+                     }
+                     else
+                     {
+                         // 单实体：材质写在零件文档级「材料」，信息表「材质」单元格经 $PRPSHEET:"材料" 链接读取
+                         if (!string.IsNullOrWhiteSpace(existingDrwMaterial))
+                         {
+                             PartCustomProperties.TryWriteCustomInfoText(
+                                 partdoc,
+                                 PartCustomProperties.MaterialPropertyName,
+                                 existingDrwMaterial,
+                                 out _);
+                         }
+
+                         // 重建右下角信息表：旧表为字面文本或表格被删时也能恢复，材质行重新链接 $PRPSHEET:"材料"
+                         if (existingDrawing is DrawingDoc existingDrwDoc)
+                         {
+                             multi_body_drawing_views.ForEachDrawingSheet(existingDrwDoc, sheetName =>
+                             {
+                                 existingDrwDoc.ActivateSheet(sheetName);
+                                 drawing_part_info_table.ApplyToDrawing(existingDrawing, mirrorNote: mirrorNote);
+                             });
+                         }
+                     }
+
                      PartCustomProperties.SyncPartCustomPropertiesToDrawing(
                          partdoc,
                          existingDrawing,
                          assemblyPath,
-                         asm2bom.ResolveNewDrwMaterialDisplay(partdoc));
+                         existingDrwMaterial,
+                         partQuantity);
                      // 已有工程图：同步实体属性并重建右下角信息表，不重建视图。
                      try { existingDrawing.EditRebuild3(); } catch { /* ignore */ }
                      PartCustomProperties.TrySavePartSilent(existingDrawing, out string? drwPropSaveWarn);
@@ -754,7 +781,8 @@ namespace tools
                   partdoc,
                   swModel,
                   assemblyPath,
-                  newDrwMaterial);
+                  newDrwMaterial,
+                  partQuantity);
 
               if (useMultiBodyLayout)
               {
@@ -1011,6 +1039,118 @@ namespace tools
                     materialPropertyNameOverride: propertyName,
                     mirrorNote: mirrorNote);
             });
+        }
+
+        /// <summary>
+        /// 独立方法：为零件工程图添加/重建右下角零件信息表（newdrw「添加表格」步骤同口径，可脱离 newdrw 单独调用；
+        /// 供桥接 add_part_drawing_info_table 使用）。不重建视图、不重跑标注。
+        /// 多实体：刷新实体专属材质/板厚属性后按 sheet↔实体匹配，用「零件名-实体名」+ 实体专属板厚属性生成；
+        /// 单实体：把材料写入零件文档级「材料」属性后逐 sheet 按默认 $PRP/$PRPSHEET 链接生成；
+        /// 镜像零件在表上方插独立大字注释。完成后静默保存零件与工程图。
+        /// </summary>
+        /// <returns>null=成功；否则为失败原因文本。</returns>
+        public static string? AddDrawingInfoTables(
+            SldWorks swApp,
+            ModelDoc2 partdoc,
+            ModelDoc2 drawingModel,
+            string? assemblyPath = null)
+        {
+            if (swApp == null || partdoc == null || drawingModel == null
+                || partdoc.GetType() != (int)swDocumentTypes_e.swDocPART
+                || drawingModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return "需要零件与工程图文档（partdoc/drawingModel）";
+            }
+
+            string fullpath = partdoc.GetPathName()?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(fullpath))
+            {
+                return "零件尚未保存，请先保存零件后再添加信息表。";
+            }
+
+            bool prevCommandInProgress = swApp.CommandInProgress;
+            bool prevUserControl = swApp.UserControl;
+            try
+            {
+                EnsureSilentDrawingAutomation(swApp);
+
+                string partname = Path.GetFileNameWithoutExtension(fullpath);
+                if (string.IsNullOrWhiteSpace(partname))
+                {
+                    partname = partdoc.GetTitle()?.Trim() ?? "零件";
+                }
+
+                // 数量/镜像备注与 newdrw 同源：刷新模型出图状态 → 最近 BOM 缓存 → 零件自定义属性
+                int partQuantity = ResolvePartQuantityForDrawing(partdoc, partname, fullpath, out string qtySource);
+                string? mirrorNote = DetectMirrorPartNote(partname, fullpath, partQuantity);
+                Console.WriteLine(
+                    $"[newdrw-add-table] 数量={partQuantity}（{qtySource}），镜像备注={(string.IsNullOrWhiteSpace(mirrorNote) ? "无" : mirrorNote)}");
+
+                IReadOnlyList<Body2> allSolidBodies = multi_body_drawing_views.EnumSolidBodies(partdoc);
+                if (allSolidBodies.Count > 1)
+                {
+                    // 多实体：每个实体刷新一次独立的材料/板厚属性；信息表按 sheet↔实体匹配链接
+                    IReadOnlyList<Body2> sheetMetalBodies =
+                        multi_body_drawing_views.FilterSheetMetalBodies(allSolidBodies);
+                    if (sheetMetalBodies.Count == 0)
+                    {
+                        return "多实体零件中未找到钣金实体，无法生成钣金信息表。";
+                    }
+
+                    multi_body_sheet_metal_state.ClearBodyFlatPatternCaches();
+                    Dictionary<string, string> perBodyThicknessProperties = RefreshPerBodyDrawingProperties(
+                        partdoc,
+                        sheetMetalBodies,
+                        asm2bom.ResolvePerBodyMaterialDisplay(partdoc));
+                    RefreshExistingDrawingInfoTables(drawingModel, partdoc, perBodyThicknessProperties, mirrorNote);
+                }
+                else
+                {
+                    // 单实体：写入零件文档级「材料」属性，供 $PRPSHEET:"材料" 读取
+                    string material = asm2bom.ResolveNewDrwMaterialDisplay(partdoc);
+                    if (!string.IsNullOrWhiteSpace(material))
+                    {
+                        PartCustomProperties.TryWriteCustomInfoText(
+                            partdoc,
+                            PartCustomProperties.MaterialPropertyName,
+                            material,
+                            out _);
+                    }
+
+                    var drawingDoc = (DrawingDoc)drawingModel;
+                    multi_body_drawing_views.ForEachDrawingSheet(drawingDoc, sheetName =>
+                    {
+                        drawingDoc.ActivateSheet(sheetName);
+                        drawing_part_info_table.ApplyToDrawing(drawingModel, mirrorNote: mirrorNote);
+                    });
+                }
+
+                try { drawingModel.EditRebuild3(); } catch { /* ignore */ }
+                PartCustomProperties.TrySavePartSilent(partdoc, out string? partSaveWarn);
+                PartCustomProperties.TrySavePartSilent(drawingModel, out string? drwSaveWarn);
+                if (!string.IsNullOrWhiteSpace(partSaveWarn))
+                {
+                    Console.WriteLine($"[newdrw-add-table] 零件保存提示：{partSaveWarn}");
+                }
+                if (!string.IsNullOrWhiteSpace(drwSaveWarn))
+                {
+                    Console.WriteLine($"[newdrw-add-table] 工程图保存提示：{drwSaveWarn}");
+                }
+
+                Console.WriteLine(
+                    $"[newdrw-add-table] 信息表已生成：{Path.GetFileName(drawingModel.GetPathName()?.Trim() ?? string.Empty)}");
+                return null;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[newdrw-add-table] 添加信息表失败：{ex.Message}");
+                return ex.Message;
+            }
+            finally
+            {
+                swApp.CommandInProgress = prevCommandInProgress;
+                swApp.UserControl = prevUserControl;
+            }
         }
 
         static IReadOnlyList<Body2> FilterNewDrwSheetMetalBodies(IReadOnlyList<Body2> bodies)

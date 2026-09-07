@@ -77,11 +77,13 @@ namespace tools
                      Console.WriteLine($"工程图已存在，直接打开：{drwpath}");
                   swApp.OpenDoc(drwpath, (int)swDocumentTypes_e.swDocDRAWING);
                      var existingDrawing = (ModelDoc2)swApp.ActiveDoc;
-                     if (docType == (int)swDocumentTypes_e.swDocPART && existingDrawing != null)
-                     {
-                         PartCustomProperties.SyncMaterialSpecificationToDrawing(partdoc, existingDrawing);
-                         PartCustomProperties.TrySavePartSilent(existingDrawing, out _);
-                     }
+                 if (docType == (int)swDocumentTypes_e.swDocPART && existingDrawing != null)
+                 {
+                     PartCustomProperties.SyncMaterialSpecificationToDrawing(partdoc, existingDrawing);
+                     // 数量查最近 BOM 缓存写入工程图文档（不写零件文档），保持 $PRP:"数量" 注释最新
+                     PartCustomProperties.SyncQuantityToDrawing(partdoc, existingDrawing);
+                     PartCustomProperties.TrySavePartSilent(existingDrawing, out _);
+                 }
                      if (bomCat != null)
                      {
                          PartDrawingDimensionRecorder.Record(swApp, partdoc, bomCat.Value, drwpath, "new_drw_cnc", assemblyPath);

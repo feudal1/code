@@ -82,6 +82,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("export_drw_to_pdf");
       }
 
+      public string add_drw_info_table()
+      {
+          return ExecuteContextMenuCommand("add_drw_info_table");
+      }
+
       [SolidWorksAddinStudy.Command(2001, "实体新建工程图", "从装配体选中组件打开零件并创建工程图（钣金流程；右键 newdrw）", "new_drw_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
       private void NewDrwFromContextMenu()
       {
@@ -896,6 +901,53 @@ namespace SolidWorksAddinStudy
           {
               Debug.WriteLine($"导出工程图 PDF 失败: {ex.Message}");
               swApp?.SendMsgToUser($"导出工程图 PDF 失败: {ex.Message}");
+              return ex.Message;
+          }
+      }
+
+      [SolidWorksAddinStudy.Command(2039, "添加信息表", "为当前工程图添加/重建右下角零件信息表（newdrw「添加表格」同口径，不重建视图/标注）", "add_drw_info_table", (int)swDocumentTypes_e.swDocDRAWING, ShowOutputWindow = false, Source = CommandSource.ContextMenu)]
+      private string AddDrwInfoTableFromContextMenu()
+      {
+          try
+          {
+              if (swApp == null)
+              {
+                  return "SolidWorks 未初始化";
+              }
+
+              var drawingModel = (ModelDoc2)swApp.ActiveDoc;
+              if (drawingModel == null || drawingModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+              {
+                  swApp.SendMsgToUser("请先打开一个工程图文档");
+                  return "没有打开的工程图";
+              }
+
+              string drwPath = drawingModel.GetPathName()?.Trim() ?? string.Empty;
+              if (string.IsNullOrEmpty(drwPath) || !File.Exists(drwPath))
+              {
+                  swApp.SendMsgToUser("请先保存当前工程图再添加信息表");
+                  return "工程图未保存";
+              }
+
+              if (!drw2dwg.TryGetReferencedDocument(drawingModel, out ModelDoc2 partDoc) || partDoc == null)
+              {
+                  swApp.SendMsgToUser("无法从当前工程图解析引用零件（空图纸或无模型视图）");
+                  return "解析引用零件失败";
+              }
+
+              string? error = New_drw.AddDrawingInfoTables(swApp, partDoc, drawingModel, null);
+              if (!string.IsNullOrWhiteSpace(error))
+              {
+                  swApp.SendMsgToUser($"添加信息表失败：{error}");
+                  return error;
+              }
+
+              return "ok";
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"添加信息表右键命令失败: {ex.Message}");
+              swApp?.SendMsgToUser($"添加信息表失败: {ex.Message}");
               return ex.Message;
           }
       }
@@ -3611,6 +3663,7 @@ namespace SolidWorksAddinStudy
                 ["opendwg"] = ("工程图", 10, 0),
                 ["close_delete_drw"] = ("工程图", 10, 1),
                 ["open_dwg_folder_menu"] = ("工程图", 10, 2),
+                ["add_drw_info_table"] = ("工程图", 10, 3),
                 ["dimension_bends"] = ("标注", 11, 0),
                 ["dimension_selected_view_overall_size"] = ("标注", 11, 1),
                 ["dimension_thread_holes"] = ("标注", 11, 2),

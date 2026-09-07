@@ -3371,6 +3371,61 @@ namespace tools
             return false;
         }
 
+        /// <summary>
+        /// 最近 BOM 缓存中查零件数量：先按路径命中（同路径多实体行不累加，优先零件名一致的行），路径未命中再按零件名。
+        /// 供 newdrw / new_drw_cnc 出图时把数量写入工程图文档；查不到返回 false。
+        /// </summary>
+        public static bool TryGetCachedBomQuantityForPartPath(string? partFullPath, string? partName, out int quantity)
+        {
+            quantity = 0;
+            string key = NormalizePartPathKey(partFullPath);
+            string name = partName?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(key) && name.Length == 0)
+            {
+                return false;
+            }
+
+            BomPartExportInfo? byPath = null;
+            BomPartExportInfo? byName = null;
+            foreach (BomPartExportInfo p in GetLastBomParts())
+            {
+                if (p == null)
+                {
+                    continue;
+                }
+
+                if (byPath == null
+                    && !string.IsNullOrEmpty(key)
+                    && string.Equals(NormalizePartPathKey(p.PartPath), key, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (name.Length > 0 && string.Equals(p.PartName?.Trim(), name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        byPath = p;
+                        break;
+                    }
+
+                    byPath = p;
+                    continue;
+                }
+
+                if (byName == null
+                    && name.Length > 0
+                    && string.Equals(p.PartName?.Trim(), name, StringComparison.OrdinalIgnoreCase))
+                {
+                    byName = p;
+                }
+            }
+
+            BomPartExportInfo? hit = byPath ?? byName;
+            if (hit == null || hit.Quantity < 1)
+            {
+                return false;
+            }
+
+            quantity = hit.Quantity;
+            return true;
+        }
+
         private static string NormalizePartPathKey(string? path)
         {
             if (string.IsNullOrWhiteSpace(path))
@@ -19846,6 +19901,254 @@ namespace tools
 
             Console.WriteLine($"[零件BOM粒度采集] 共 {rows.Count} 行（分段 {sections.Count} 个）");
             return rows.Count > 0;
+        }
+
+        /// <summary>
+        /// 「计算零件数量」单条来源行：一条 BOM 行（与刷新模型同源读数）+ 该零件在装配树中的实例明细。
+        /// </summary>
+        public sealed class PartQuantityCalcSourceRow
+        {
+            /// <summary>BOM 行零件号（与刷新模型「零件号」列一致）。</summary>
+            public string PartName = "";
+            /// <summary>零件文档完整路径（BOM 行解析不到时为空）。</summary>
+            public string PartPath = "";
+            /// <summary>BOM 类别（钣金件/管件/机加件/外购件/组合件/其他）。</summary>
+            public string Category = "";
+            /// <summary>BOM「规格尺寸」。</summary>
+            public string Dimension = "";
+            /// <summary>该 BOM 行「数量」列读数（与刷新模型完全同源；文本非正整数时记 0）。</summary>
+            public int Quantity;
+            /// <summary>该行数量文本原样（便于人工核对 BOM 表）。</summary>
+            public string QuantityText = "";
+            /// <summary>未压缩实例完整路径（父链/实例号，如 顶层装配-1/子装配-2/零件-3）；合计数量以此核对每处来源。</summary>
+            public List<string> LiveInstancePaths = new List<string>();
+            /// <summary>被压缩（含父级压缩）的实例完整路径；BOM「数量」列不含这些。</summary>
+            public List<string> SuppressedInstancePaths = new List<string>();
+        }
+
+        /// <summary>「计算零件数量」结果：合计与刷新模型 BOM「数量」列同源。</summary>
+        public sealed class PartQuantityCalcResult
+        {
+            public string AssemblyPath = "";
+            /// <summary>用于匹配的关键字（请求原样去除首尾空白）。</summary>
+            public string Keyword = "";
+            /// <summary>true=按零件号精确同名匹配；false=未命中精确名、退回包含匹配。</summary>
+            public bool ExactMatch;
+            /// <summary>合计数量 = Σ 各来源行 Quantity（刷新模型 BOM「数量」列口径）。</summary>
+            public int TotalQuantity;
+            public List<PartQuantityCalcSourceRow> Sources = new List<PartQuantityCalcSourceRow>();
+        }
+
+        /// <summary>
+        /// 计算零件数量：与「刷新模型」完全同源 —— 复用 <see cref="CollectPartRowsForTaskPaneAsync"/>
+        /// （SolidWorks BOM 表「数量」列读数），按零件号过滤后合计，并逐行给出数量来源
+        /// （BOM 行明细 + 装配树实例父链、压缩实例单列），用于核对「BOM 数量与实际件数不一致」（如 BOM 6 实际 4）。
+        /// 须在 SolidWorks COM 主线程调用；供桥接 calculate_part_quantity 使用。
+        /// </summary>
+        public static bool TryCalculatePartQuantityLikeRefreshModel(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            string partNameKeyword,
+            out PartQuantityCalcResult result,
+            out string error)
+        {
+            result = new PartQuantityCalcResult();
+            error = "";
+            if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                error = "当前文档不是装配体";
+                return false;
+            }
+
+            string fullPath = swModel.GetPathName()?.Trim() ?? "";
+            if (string.IsNullOrEmpty(fullPath))
+            {
+                error = "请先保存装配体文件。";
+                return false;
+            }
+
+            string keyword = (partNameKeyword ?? string.Empty).Trim();
+            if (keyword.Length == 0)
+            {
+                error = "partName / keyword 不能为空";
+                return false;
+            }
+
+            List<TaskPaneBomPartRow>? bomRows =
+                CollectPartRowsForTaskPaneAsync(swApp, swModel).GetAwaiter().GetResult();
+            if (bomRows == null)
+            {
+                error = "采集 BOM 失败（返回为空）";
+                return false;
+            }
+
+            // 与刷新模型同一批行：先按零件号精确同名，未命中再退回包含匹配
+            List<TaskPaneBomPartRow> matched = bomRows
+                .Where(r => r != null
+                    && string.Equals((r.PartName ?? "").Trim(), keyword, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            bool exactMatch = matched.Count > 0;
+            if (!exactMatch)
+            {
+                matched = bomRows
+                    .Where(r => r != null
+                        && (r.PartName ?? "").Trim().IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
+                    .ToList();
+            }
+
+            if (matched.Count == 0)
+            {
+                error = $"BOM 中未找到名称含「{keyword}」的零件（共 {bomRows.Count} 行）";
+                return false;
+            }
+
+            // 装配树实例明细：按零件路径归组（GetComponents(false) 含子装配体层级与压缩实例）
+            List<string> targetPaths = matched
+                .Select(r => (r.PartPath ?? "").Trim())
+                .Where(p => p.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var liveByPath = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var suppressedByPath = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            CollectPartQuantityInstanceBreakdown(
+                (AssemblyDoc)swModel,
+                targetPaths,
+                liveByPath,
+                suppressedByPath);
+
+            foreach (TaskPaneBomPartRow row in matched)
+            {
+                string quantityText = (row.Quantity ?? "").Trim();
+                int qty = int.TryParse(quantityText, out int parsed) && parsed > 0 ? parsed : 0;
+                string path = (row.PartPath ?? "").Trim();
+                result.Sources.Add(new PartQuantityCalcSourceRow
+                {
+                    PartName = (row.PartName ?? "").Trim(),
+                    PartPath = path,
+                    Category = (row.PartType ?? "").Trim(),
+                    Dimension = (row.Dimension ?? "").Trim(),
+                    Quantity = qty,
+                    QuantityText = quantityText,
+                    LiveInstancePaths = path.Length > 0 && liveByPath.TryGetValue(path, out List<string>? live)
+                        ? live
+                        : new List<string>(),
+                    SuppressedInstancePaths =
+                        path.Length > 0 && suppressedByPath.TryGetValue(path, out List<string>? sup)
+                            ? sup
+                            : new List<string>(),
+                });
+                result.TotalQuantity += qty;
+            }
+
+            result.ExactMatch = exactMatch;
+            result.Keyword = keyword;
+            result.AssemblyPath = fullPath;
+            int liveTotal = result.Sources.Sum(s => s.LiveInstancePaths.Count);
+            int suppressedTotal = result.Sources.Sum(s => s.SuppressedInstancePaths.Count);
+            Console.WriteLine(
+                $"[计算零件数量] 「{keyword}」合计 {result.TotalQuantity}"
+                + $"（{result.Sources.Count} 行 BOM 来源、{(exactMatch ? "精确同名" : "包含匹配")}；"
+                + $"装配树未压缩实例 {liveTotal} 处 / 压缩 {suppressedTotal} 处；刷新模型同源）");
+            return true;
+        }
+
+        /// <summary>
+        /// 遍历装配树（含子装配体层级与压缩实例），把命中目标零件路径的实例按「未压缩 / 压缩」分桶归组。
+        /// 实例路径用 <see cref="AssemblyComponentKeywordScope.BuildComponentInstancePath"/>（父链/实例号）。
+        /// </summary>
+        private static void CollectPartQuantityInstanceBreakdown(
+            AssemblyDoc assembly,
+            List<string> targetPaths,
+            Dictionary<string, List<string>> liveByPath,
+            Dictionary<string, List<string>> suppressedByPath)
+        {
+            if (assembly == null || targetPaths == null || targetPaths.Count == 0)
+            {
+                return;
+            }
+
+            var targetKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in targetPaths)
+            {
+                string key = NormalizePartPathKey(path);
+                if (!string.IsNullOrEmpty(key))
+                {
+                    targetKeys.Add(key);
+                }
+            }
+
+            if (targetKeys.Count == 0)
+            {
+                return;
+            }
+
+            object[]? allComponents = assembly.GetComponents(false) as object[];
+            foreach (object compObj in allComponents ?? Array.Empty<object>())
+            {
+                if (compObj is not Component2 comp)
+                {
+                    continue;
+                }
+
+                string? path = TryGetComponentPartPath(comp);
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    continue;
+                }
+
+                string key = NormalizePartPathKey(path);
+                if (string.IsNullOrEmpty(key) || !targetKeys.Contains(key))
+                {
+                    continue;
+                }
+
+                string instancePath = BuildPartQuantityInstancePath(comp);
+                Dictionary<string, List<string>> bucket = IsComponentEffectivelySuppressed(comp)
+                    ? suppressedByPath
+                    : liveByPath;
+                if (!bucket.TryGetValue(key, out List<string>? list))
+                {
+                    list = new List<string>();
+                    bucket[key] = list;
+                }
+
+                list.Add(instancePath);
+            }
+
+            foreach (List<string> list in liveByPath.Values.Concat(suppressedByPath.Values))
+            {
+                list.Sort(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
+        /// <summary>
+        /// 实例完整路径（父链/实例号，如 <c>顶层装配-1/子装配-2/零件-3</c>）。
+        /// 逐级取 <c>Name2</c> 的末段再拼接：Name2 在部分版本返回全路径，直接按层拼接会出现成对重复段。
+        /// </summary>
+        private static string BuildPartQuantityInstancePath(Component2 comp)
+        {
+            var parts = new List<string>();
+            Component2? cur = comp;
+            while (cur != null)
+            {
+                string name = cur.Name2?.Trim() ?? "";
+                if (name.Length > 0)
+                {
+                    int slash = name.LastIndexOf('/');
+                    parts.Insert(0, slash >= 0 ? name.Substring(slash + 1) : name);
+                }
+
+                try
+                {
+                    cur = cur.GetParent() as Component2;
+                }
+                catch
+                {
+                    break;
+                }
+            }
+
+            return string.Join("/", parts);
         }
 
         /// <summary>
