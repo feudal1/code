@@ -792,6 +792,11 @@ namespace SolidWorksAddinStudy
           return ExecuteContextMenuCommand("query_painted_part_menu");
       }
 
+      public string calculate_part_quantity_menu()
+      {
+          return ExecuteContextMenuCommand("calculate_part_quantity_menu");
+      }
+
       public string query_current_part_category_type()
       {
           return ExecuteContextMenuCommand("query_current_part_category_type");
@@ -950,6 +955,166 @@ namespace SolidWorksAddinStudy
               swApp?.SendMsgToUser($"添加信息表失败: {ex.Message}");
               return ex.Message;
           }
+      }
+
+      [SolidWorksAddinStudy.Command(2040, "计算零件数量", "数选中零件/子装配体在装配体中的数量（刷新模型 BOM「数量」列同源算法），并列出数量来源（实例父链、压缩实例单列）", "calculate_part_quantity_menu", (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = true, Source = CommandSource.ContextMenu)]
+      private string CalculatePartQuantityFromContextMenu()
+      {
+          try
+          {
+              if (swApp == null)
+              {
+                  return "SolidWorks 未初始化";
+              }
+
+              var activeModel = (ModelDoc2)swApp.ActiveDoc;
+              if (activeModel == null)
+              {
+                  swApp.SendMsgToUser("请先打开装配体文档");
+                  return "没有打开的文档";
+              }
+
+              if (activeModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+              {
+                  swApp.SendMsgToUser("请在装配体中选中零件/子装配体后使用");
+                  return "当前文档不是装配体";
+              }
+
+              if (string.IsNullOrEmpty(activeModel.GetPathName()?.Trim()))
+              {
+                  swApp.SendMsgToUser("请先保存装配体文件");
+                  return "装配体未保存";
+              }
+
+              // 右键时 SW 会临时选中目标组件；取第一个选中组件的叶子名作为 BOM 匹配关键字
+              var selMgr = (SelectionMgr)activeModel.SelectionManager;
+              int count = selMgr.GetSelectedObjectCount2(-1);
+              string keyword = string.Empty;
+              for (int i = 1; i <= count && keyword.Length == 0; i++)
+              {
+                  var comp = selMgr.GetSelectedObjectsComponent3(i, -1)
+                      ?? selMgr.GetSelectedObject6(i, -1) as Component2;
+                  keyword = comp == null ? string.Empty : GetComponentBaseName(comp).Trim();
+              }
+
+              if (keyword.Length == 0)
+              {
+                  swApp.SendMsgToUser("请先选中零件/子装配体（面/实体/组件）");
+                  return "未选中有效组件";
+              }
+
+              // 快路径：读最近一次「刷新模型」的项目快照（不重建 BOM，秒级）；无快照才实时采集
+              string assemblyPath = activeModel.GetPathName()?.Trim() ?? "";
+              var snapshotRows = new List<TaskPaneBomPartRow>();
+              foreach (PartStatusInfo p in PartStatusProjectStore.LoadSnapshot(assemblyPath))
+              {
+                  if (p == null || string.IsNullOrWhiteSpace(p.PartName))
+                  {
+                      continue;
+                  }
+
+                  snapshotRows.Add(new TaskPaneBomPartRow
+                  {
+                      PartName = p.PartName ?? string.Empty,
+                      PartType = p.PartType ?? string.Empty,
+                      Dimension = p.Dimension ?? string.Empty,
+                      Quantity = p.Quantity ?? string.Empty,
+                      PartPath = p.PartPath ?? string.Empty,
+                  });
+              }
+
+              bool calcOk;
+              string calcErr;
+              asm2bom.PartQuantityCalcResult calc;
+              if (snapshotRows.Count > 0)
+              {
+                  calcOk = asm2bom.TryBuildPartQuantityFromBomRows(
+                      activeModel,
+                      assemblyPath,
+                      keyword,
+                      snapshotRows,
+                      out calc,
+                      out calcErr,
+                      "snapshot");
+              }
+              else
+              {
+                  calcOk = asm2bom.TryCalculatePartQuantityLikeRefreshModel(
+                      swApp,
+                      activeModel,
+                      keyword,
+                      out calc,
+                      out calcErr);
+              }
+
+              if (!calcOk)
+              {
+                  swApp.SendMsgToUser(calcErr);
+                  return calcErr;
+              }
+
+              string text = BuildPartQuantitySourceText(calc);
+              swApp.SendMsgToUser2(
+                  text,
+                  (int)swMessageBoxIcon_e.swMbInformation,
+                  (int)swMessageBoxBtn_e.swMbOk);
+              return text;
+          }
+          catch (Exception ex)
+          {
+              Debug.WriteLine($"右键计算零件数量失败：{ex.Message}");
+              swApp?.SendMsgToUser($"计算零件数量失败：{ex.Message}");
+              return ex.Message;
+          }
+      }
+
+      /// <summary>计算零件数量结果的弹窗/输出文本（含数量来源明细；实例过多时截断）。</summary>
+      private static string BuildPartQuantitySourceText(asm2bom.PartQuantityCalcResult calc)
+      {
+          var sb = new System.Text.StringBuilder();
+          int liveTotal = calc.Sources.Sum(s => s.LiveInstancePaths.Count);
+          int suppressedTotal = calc.Sources.Sum(s => s.SuppressedInstancePaths.Count);
+          string rowSourceText = calc.RowSource == "snapshot"
+              ? "数量取自最近一次刷新模型快照；若刚改过模型请先刷新"
+              : "已实时重建 BOM";
+          sb.AppendLine($"「{calc.Keyword}」BOM 数量合计 {calc.TotalQuantity}（刷新模型同源，{(calc.ExactMatch ? "精确同名" : "包含匹配")}）");
+          sb.AppendLine($"来源 {calc.Sources.Count} 行 · 装配树未压缩实例 {liveTotal} 处 · 压缩 {suppressedTotal} 处（{rowSourceText}）");
+          const int maxInstancesPerSource = 40;
+          for (int i = 0; i < calc.Sources.Count; i++)
+          {
+              var s = calc.Sources[i];
+              sb.AppendLine();
+              sb.AppendLine($"[{i + 1}] {s.PartName} × {s.QuantityText}（{s.Category}；{s.Dimension}）");
+              if (!string.IsNullOrWhiteSpace(s.PartPath))
+              {
+                  sb.AppendLine($"    {s.PartPath}");
+              }
+
+              if (s.LiveInstancePaths.Count == 0)
+              {
+                  sb.AppendLine("    （装配树未找到未压缩实例，数量可能来自整机放大）");
+                  continue;
+              }
+
+              sb.AppendLine($"    来源实例 {s.LiveInstancePaths.Count} 处：");
+              for (int j = 0; j < s.LiveInstancePaths.Count; j++)
+              {
+                  if (j >= maxInstancesPerSource)
+                  {
+                      sb.AppendLine($"    ……其余 {s.LiveInstancePaths.Count - maxInstancesPerSource} 处略（可走桥接 calculate_part_quantity 看全量）");
+                      break;
+                  }
+
+                  sb.AppendLine($"    {j + 1}. {s.LiveInstancePaths[j]}");
+              }
+
+              if (s.SuppressedInstancePaths.Count > 0)
+              {
+                  sb.AppendLine($"    压缩实例 {s.SuppressedInstancePaths.Count} 处（不计入 BOM 数量）");
+              }
+          }
+
+          return sb.ToString();
       }
 
       [SolidWorksAddinStudy.Command(2022, "打开零件文件夹", "在资源管理器中打开当前或选中零件/子装配体所在目录并定位对应文件", "open_part_folder_menu", (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, ShowOutputWindow = false, Source = CommandSource.ContextMenu, ShowOnBlankSelection = true)]
@@ -3617,6 +3782,7 @@ namespace SolidWorksAddinStudy
                 // 常用：顶层单独一行（组名为空）
                 ["new_drw_menu"] = ("", 0, 0),
                 ["copyfile"] = ("", 0, 1),
+                ["calculate_part_quantity_menu"] = ("", 0, 2),
 
                 ["register_topology_part_menu"] = ("拓扑库", 1, 0),
                 ["query_current_part_category_type"] = ("拓扑库", 1, 1),

@@ -19934,6 +19934,8 @@ namespace tools
             public string Keyword = "";
             /// <summary>true=按零件号精确同名匹配；false=未命中精确名、退回包含匹配。</summary>
             public bool ExactMatch;
+            /// <summary>行来源：snapshot=刷新模型项目快照（快路径）；live=实时重建 BOM。</summary>
+            public string RowSource = "";
             /// <summary>合计数量 = Σ 各来源行 Quantity（刷新模型 BOM「数量」列口径）。</summary>
             public int TotalQuantity;
             public List<PartQuantityCalcSourceRow> Sources = new List<PartQuantityCalcSourceRow>();
@@ -19979,6 +19981,50 @@ namespace tools
             if (bomRows == null)
             {
                 error = "采集 BOM 失败（返回为空）";
+                return false;
+            }
+
+            return TryBuildPartQuantityFromBomRows(swModel, fullPath, keyword, bomRows, out result, out error);
+        }
+
+        /// <summary>
+        /// 由现成 BOM 行构建零件数量结果（行口径与刷新模型一致：零件号 + BOM「数量」列文本 + 零件路径），
+        /// 按零件号过滤合计，并遍历装配树给出数量来源（实例父链、压缩实例单列）。
+        /// 行可来自「刷新模型」项目快照（快路径，秒级、不重建 BOM）或实时采集；须在主线程调用（实例遍历走 COM）。
+        /// </summary>
+        public static bool TryBuildPartQuantityFromBomRows(
+            ModelDoc2? swModel,
+            string assemblyPath,
+            string partNameKeyword,
+            List<TaskPaneBomPartRow>? bomRows,
+            out PartQuantityCalcResult result,
+            out string error,
+            string rowSource = "live")
+        {
+            result = new PartQuantityCalcResult();
+            error = "";
+            if (swModel == null || swModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+            {
+                error = "当前文档不是装配体";
+                return false;
+            }
+
+            string fullPath = swModel.GetPathName()?.Trim() ?? "";
+            if (string.IsNullOrEmpty(fullPath))
+            {
+                fullPath = assemblyPath?.Trim() ?? "";
+            }
+
+            string keyword = (partNameKeyword ?? string.Empty).Trim();
+            if (keyword.Length == 0)
+            {
+                error = "partName / keyword 不能为空";
+                return false;
+            }
+
+            if (bomRows == null || bomRows.Count == 0)
+            {
+                error = "BOM 行为空（请先刷新模型）";
                 return false;
             }
 
@@ -20043,12 +20089,14 @@ namespace tools
             result.ExactMatch = exactMatch;
             result.Keyword = keyword;
             result.AssemblyPath = fullPath;
+            result.RowSource = rowSource == "snapshot" ? "snapshot" : "live";
             int liveTotal = result.Sources.Sum(s => s.LiveInstancePaths.Count);
             int suppressedTotal = result.Sources.Sum(s => s.SuppressedInstancePaths.Count);
             Console.WriteLine(
                 $"[计算零件数量] 「{keyword}」合计 {result.TotalQuantity}"
                 + $"（{result.Sources.Count} 行 BOM 来源、{(exactMatch ? "精确同名" : "包含匹配")}；"
-                + $"装配树未压缩实例 {liveTotal} 处 / 压缩 {suppressedTotal} 处；刷新模型同源）");
+                + $"装配树未压缩实例 {liveTotal} 处 / 压缩 {suppressedTotal} 处；"
+                + $"{(result.RowSource == "snapshot" ? "刷新模型快照" : "实时采集")}）");
             return true;
         }
 
