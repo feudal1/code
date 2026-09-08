@@ -33,3 +33,6 @@ my_typescript/cpolar.exe
 
 # deepseek-harness (cloned by 启动DSH-Web.bat; keep it OUT of this repo)
 deepseek-harness/
+
+# 电脑监控自动生成的状态文件，不入库
+my_typescript/相关文档/电脑监控/设备状态.json
