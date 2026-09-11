@@ -2636,10 +2636,18 @@ namespace tools
                 string specDimension = resolution.DimensionDisplay ?? "";
                 if (string.Equals(source, "new_drw_cnc", StringComparison.OrdinalIgnoreCase) && partDoc.GetType() == (int)swDocumentTypes_e.swDocPART)
                 {
-                    string bodyBox = asm2bom.FormatPartSolidBodiesUnionBoxDisplay((PartDoc)partDoc);
-                    if (!string.IsNullOrWhiteSpace(bodyBox))
+                    if (PartDimensionHelper.TryFormatCylinderSpecDisplay((PartDoc)partDoc, out string cylinderSpec))
                     {
-                        specDimension = string.IsNullOrWhiteSpace(specDimension) ? bodyBox : $"{specDimension} {bodyBox}";
+                        // 圆柱件：规格用 Ø直径x长度，不追加长×宽×高
+                        specDimension = cylinderSpec;
+                    }
+                    else
+                    {
+                        string bodyBox = asm2bom.FormatPartSolidBodiesUnionBoxDisplay((PartDoc)partDoc);
+                        if (!string.IsNullOrWhiteSpace(bodyBox))
+                        {
+                            specDimension = string.IsNullOrWhiteSpace(specDimension) ? bodyBox : $"{specDimension} {bodyBox}";
+                        }
                     }
                 }
 

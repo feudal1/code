@@ -14,7 +14,7 @@ namespace tools
     public static class PartCustomProperties
     {
         public const string MaterialPropertyName = "材料";
-        /// <summary>CNC 工程图（space 模板）：实体 GetBodyBox 并集规格，如 10x20x30。</summary>
+        /// <summary>CNC 工程图（space 模板）：规格（圆柱件 Ø直径x长度，其余实体 GetBodyBox 并集规格如 10x20x30）。</summary>
         public const string MaterialSpecificationPropertyName = "材料规格";
         public const string QuantityPropertyName = "数量";
         public const string PartNamePropertyName = "名称";
@@ -268,7 +268,8 @@ namespace tools
         }
 
         /// <summary>
-        /// CNC 工程图：将零件实体 GetBodyBox 并集规格写入工程图「材料规格」自定义属性。
+        /// CNC 工程图：将零件规格写入工程图「材料规格」自定义属性。
+        /// 圆柱件用 Ø直径x长度；其余用实体 GetBodyBox 并集规格（如 10x20x30）。
         /// </summary>
         public static void SyncMaterialSpecificationToDrawing(ModelDoc2 partDoc, ModelDoc2 drawingDoc)
         {
@@ -279,7 +280,9 @@ namespace tools
                 return;
             }
 
-            string spec = asm2bom.FormatPartSolidBodiesUnionBoxDisplay((PartDoc)partDoc);
+            string spec = PartDimensionHelper.TryFormatCylinderSpecDisplay((PartDoc)partDoc, out string cylinderSpec)
+                ? cylinderSpec
+                : asm2bom.FormatPartSolidBodiesUnionBoxDisplay((PartDoc)partDoc);
             if (spec.Length == 0)
             {
                 return;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -159,6 +160,184 @@ namespace tools
                 Console.WriteLine($"获取零件尺寸时出错：{ex.Message}");
                 return (0, 0, 0);
             }
+        }
+
+        /// <summary>圆柱半径一致判定容差（米，0.01mm）；半径不同视为阶梯轴，不算圆柱。</summary>
+        private const double CylinderRadiusTolMeters = 1e-5;
+
+        /// <summary>圆柱/锥面轴线平行判定点积下限。</summary>
+        private const double CylinderAxisParallelDot = 0.999999;
+
+        /// <summary>
+        /// 圆柱形零件判定并输出规格「Ø直径x长度」（毫米，直径符号与 CNC 面标注一致用 Ø）。
+        /// 判定（仅单实体）：所有面都是平面、锥面（端倒角，轴线须与圆柱同轴）或半径/轴线一致的圆柱侧面；
+        /// 半径不同（阶梯轴）、球/环/自由曲面、多实体均不算圆柱，返回 false 维持长×宽×高。
+        /// </summary>
+        public static bool TryFormatCylinderSpecDisplay(PartDoc partDoc, out string spec)
+        {
+            spec = "";
+            try
+            {
+                if (partDoc == null)
+                {
+                    return false;
+                }
+
+                if (partDoc.GetBodies2((int)swBodyType_e.swSolidBody, false) is not object[] bodies
+                    || bodies.Length != 1
+                    || bodies[0] is not Body2 body)
+                {
+                    return false;
+                }
+
+                if (body.GetFaces() is not object[] faces || faces.Length == 0)
+                {
+                    return false;
+                }
+
+                double radiusM = -1;
+                double[]? axis = null;
+                var coneAxes = new List<double[]>();
+                foreach (object f in faces)
+                {
+                    if (f is not Face2 face)
+                    {
+                        return false;
+                    }
+
+                    Surface? s = face.IGetSurface() ?? face.GetSurface() as Surface;
+                    if (s == null)
+                    {
+                        return false;
+                    }
+
+                    if (s.IsPlane())
+                    {
+                        continue;
+                    }
+
+                    bool isCylinder = s.IsCylinder();
+                    if (!isCylinder && !s.IsCone())
+                    {
+                        // 球/环/自由曲面等 → 不按圆柱
+                        return false;
+                    }
+
+                    double[]? p = (isCylinder ? s.CylinderParams : s.ConeParams) as double[];
+                    if (p == null || p.Length < 7)
+                    {
+                        return false;
+                    }
+
+                    double[]? a = NormalizeAxis(p[3], p[4], p[5]);
+                    if (a == null)
+                    {
+                        return false;
+                    }
+
+                    if (isCylinder)
+                    {
+                        if (axis == null)
+                        {
+                            radiusM = p[6];
+                            axis = a;
+                        }
+                        else if (Math.Abs(p[6] - radiusM) > CylinderRadiusTolMeters
+                            || Math.Abs(Dot3(a, axis)) < CylinderAxisParallelDot)
+                        {
+                            // 半径不同（阶梯轴）或轴线不平行 → 不按圆柱
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        coneAxes.Add(a);
+                    }
+                }
+
+                if (axis == null || radiusM <= 0)
+                {
+                    return false; // 没有圆柱面
+                }
+
+                foreach (double[] coneAxis in coneAxes)
+                {
+                    // 锥面（端倒角）轴线须与圆柱同轴
+                    if (Math.Abs(Dot3(coneAxis, axis)) < CylinderAxisParallelDot)
+                    {
+                        return false;
+                    }
+                }
+
+                double lengthM = GetExtentAlongAxisMeters(body, axis);
+                if (lengthM <= 0)
+                {
+                    return false;
+                }
+
+                spec = $"Ø{FormatMmText(radiusM * 2000.0)}x{FormatMmText(lengthM * 1000.0)}";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"TryFormatCylinderSpecDisplay: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static double[]? NormalizeAxis(double x, double y, double z)
+        {
+            double len = Math.Sqrt(x * x + y * y + z * z);
+            if (len < 1e-12)
+            {
+                return null;
+            }
+
+            return new[] { x / len, y / len, z / len };
+        }
+
+        private static double Dot3(double[] a, double[] b) =>
+            a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+        /// <summary>实体沿轴向长度（米）：两端极值点投影；失败时回退包围盒轴向投影（非轴对齐姿态会略偏大）。</summary>
+        private static double GetExtentAlongAxisMeters(Body2 body, double[] axis)
+        {
+            try
+            {
+                body.GetExtremePoint(axis[0], axis[1], axis[2], out double px, out double py, out double pz);
+                body.GetExtremePoint(-axis[0], -axis[1], -axis[2], out double qx, out double qy, out double qz);
+                double len = Math.Abs((px - qx) * axis[0] + (py - qy) * axis[1] + (pz - qz) * axis[2]);
+                if (len > 1e-9)
+                {
+                    return len;
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (body.GetBodyBox() is double[] bb && bb.Length >= 6)
+                {
+                    double len = (bb[3] - bb[0]) * Math.Abs(axis[0])
+                        + (bb[4] - bb[1]) * Math.Abs(axis[1])
+                        + (bb[5] - bb[2]) * Math.Abs(axis[2]);
+                    return Math.Abs(len);
+                }
+            }
+            catch { }
+
+            return 0;
+        }
+
+        /// <summary>与 BOM 规格一致：能取整返回整数，否则保留一位小数。</summary>
+        private static string FormatMmText(double mm)
+        {
+            if (Math.Abs(mm - Math.Round(mm)) < 1e-9)
+            {
+                return ((int)Math.Round(mm)).ToString();
+            }
+
+            return mm.ToString("F1");
         }
 
         /// <summary>
