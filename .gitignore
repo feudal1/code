@@ -36,3 +36,6 @@ deepseek-harness/
 
 # 电脑监控自动生成的状态文件，不入库
 my_typescript/相关文档/电脑监控/设备状态.json
+
+# CAXA 二次开发 SDK（本地保留，不入库）
+my_caxa/

@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- 默认编译配置。Debug-VS2022 / Debug-VS2026 会由 Directory.Build.props 自动匹配 configs 目录。 -->
-<Project>
-  <PropertyGroup>
-    <BuildProfile Condition="'$(BuildProfile)'==''">VS2022-CAXA2015</BuildProfile>
-  </PropertyGroup>
-</Project>
