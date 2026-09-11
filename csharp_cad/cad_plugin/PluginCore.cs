@@ -254,6 +254,12 @@ public sealed class PluginCore : ICadPluginCore
                 return ExecuteReadModelGeometryBridge();
             }
 
+            if (key.Equals("refresh_dimension_tolerance", StringComparison.Ordinal))
+            {
+                JObject args = ParseArgs(argsJson);
+                return ExecuteRefreshDimensionTolerance(args);
+            }
+
             if (key.Equals("apply_pattern_annotations", StringComparison.Ordinal))
             {
                 JObject args = ParseArgs(argsJson);
@@ -1460,6 +1466,10 @@ public sealed class PluginCore : ICadPluginCore
             ["measurement"] = a.Measurement,
             ["entityType"] = a.EntityType,
             ["measurementKind"] = a.MeasurementKind,
+            ["hasTolerance"] = a.HasTolerance,
+            ["toleranceUpper"] = a.UpperLimit,
+            ["toleranceLower"] = a.LowerLimit,
+            ["toleranceText"] = a.ToleranceText,
         }));
         return new JObject
         {
@@ -1483,7 +1493,6 @@ public sealed class PluginCore : ICadPluginCore
             dimension.Dimtm = lower;
             // 公差尾零抑制：0.100 → 0.1，0.000 → 0。
             dimension.Dimtzin |= 8;
-            dimension.RecomputeDimensionBlock(true);
             CadLog.Trace($"[PatternApply] 原生公差已写入 handle={dimension.ObjectId.Handle}, upper={upper:0.######}, lower={lower:0.######}");
         }
         catch (Exception ex)
@@ -1510,6 +1519,142 @@ public sealed class PluginCore : ICadPluginCore
         catch (Exception ex)
         {
             CadLog.Trace($"[PatternApply] COM 公差写入失败 handle={dimension.ObjectId.Handle}: {ex.Message}");
+        }
+
+        // 必须在所有写入完成后重算尺寸块：否则匿名块仍是公差前内容，REGEN 也不显示公差。
+        RecomputeDimensionBlockQuietly(dimension);
+    }
+
+    /// <summary>重算尺寸渲染块（公差/文字写入后调用），失败仅记日志。</summary>
+    private static void RecomputeDimensionBlockQuietly(Dimension dimension)
+    {
+        try
+        {
+            dimension.Dimtol = true;
+            dimension.Dimtzin |= 8;
+            dimension.RecomputeDimensionBlock(true);
+            dimension.Draw();
+            CadLog.Trace($"[PatternApply] 尺寸块已重算 handle={dimension.ObjectId.Handle}, tol={dimension.Dimtol}, tp={dimension.Dimtp:0.######}, tm={dimension.Dimtm:0.######}");
+        }
+        catch (Exception ex)
+        {
+            CadLog.Trace($"[PatternApply] 尺寸块重算失败 handle={dimension.ObjectId.Handle}: {ex.Message}");
+        }
+    }
+
+    /// <summary>对已创建的尺寸重新应用公差并重算渲染块。参数：handles[]、toleranceUpper、toleranceLower。</summary>
+    private static string ExecuteRefreshDimensionTolerance(JObject args)
+    {
+        Document? doc = Application.DocumentManager?.MdiActiveDocument;
+        if (doc == null)
+        {
+            return Fail("AutoCAD 没有活动图纸");
+        }
+
+        var handles = (args["handles"] as JArray)?.Select(h => h?.ToString() ?? "").Where(s => s.Length > 0).ToList();
+        double upper = Num(args, "toleranceUpper");
+        double lower = Num(args, "toleranceLower");
+        if (handles == null || handles.Count == 0)
+        {
+            // 兼容旧 loader：execute_command 只透传 documentPath 字段，载荷为整段请求 JSON。
+            string? payload = args["documentPath"]?.ToString();
+            if (!string.IsNullOrWhiteSpace(payload))
+            {
+                try
+                {
+                    JObject parsed = JObject.Parse(payload);
+                    handles = (parsed["handles"] as JArray)?.Select(h => h?.ToString() ?? "").Where(s => s.Length > 0).ToList();
+                    upper = Num(parsed, "toleranceUpper");
+                    lower = Num(parsed, "toleranceLower");
+                }
+                catch
+                {
+                    // documentPath 不是 JSON 时按无载荷处理
+                }
+            }
+        }
+
+        if (handles == null || handles.Count == 0)
+        {
+            return Fail("handles 不能为空");
+        }
+
+        if (Math.Abs(upper) <= 1e-15 && Math.Abs(lower) <= 1e-15)
+        {
+            return Fail("toleranceUpper/toleranceLower 不能同时为 0");
+        }
+
+        Database db = doc.Database;
+        var refreshed = new List<string>();
+        var failed = new List<string>();
+        using (doc.LockDocument())
+        using (Transaction tr = db.TransactionManager.StartTransaction())
+        {
+            BlockTable? bt = tr.GetObject(db.BlockTableId, OpenMode.ForRead) as BlockTable;
+            BlockTableRecord? ms = bt != null
+                ? tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite) as BlockTableRecord
+                : null;
+            if (ms == null)
+            {
+                return Fail("无法打开模型空间");
+            }
+
+            foreach (string handleText in handles)
+            {
+                try
+                {
+                    if (!TryOpenDimensionByHandle(tr, db, handleText, out Dimension? dimension) || dimension == null)
+                    {
+                        failed.Add($"{handleText}(未找到或不是尺寸)");
+                        continue;
+                    }
+
+                    dimension.UpgradeOpen();
+                    ApplyToleranceViaCom(dimension, upper, lower);
+                    // COM 写入可能把 tm 写回带符号负值；最终以原生幅值覆写后再重算，
+                    // 保证匿名块按 上=upper / 下=-|lower| 渲染。
+                    dimension.Dimtol = true;
+                    dimension.Dimtp = upper;
+                    dimension.Dimtm = Math.Abs(lower);
+                    dimension.Dimtzin |= 8;
+                    dimension.Dimtfac = 1.0;   // 公差文字高度系数：样式为 0 时公差零高度不可见
+                    dimension.RecomputeDimensionBlock(true);
+                    dimension.Draw();
+                    CadLog.Trace($"[PatternApply] 公差覆写完成 handle={dimension.ObjectId.Handle}, tol={dimension.Dimtol}, tp={dimension.Dimtp:0.######}, tm={dimension.Dimtm:0.######}, tfac={dimension.Dimtfac:0.######}, tzin={dimension.Dimtzin}");
+                    refreshed.Add(dimension.ObjectId.Handle.ToString().ToUpperInvariant());
+                }
+                catch (Exception ex)
+                {
+                    failed.Add($"{handleText}({ex.Message})");
+                }
+            }
+
+            tr.Commit();
+        }
+
+        string failNote = failed.Count > 0 ? $"，失败 {failed.Count}: {string.Join("; ", failed)}" : "";
+        return Ok($"已刷新 {refreshed.Count} 个尺寸公差{failNote}");
+    }
+
+    private static bool TryOpenDimensionByHandle(Transaction tr, Database db, string handleText, out Dimension? dimension)
+    {
+        dimension = null;
+        try
+        {
+            long handleValue = Convert.ToInt64(handleText.Trim().TrimStart('#'), 16);
+            Handle handle = new Handle(handleValue);
+            ObjectId id = db.GetObjectId(false, handle, 0);
+            if (!id.IsValid)
+            {
+                return false;
+            }
+
+            dimension = tr.GetObject(id, OpenMode.ForWrite) as Dimension;
+            return dimension != null;
+        }
+        catch
+        {
+            return false;
         }
     }
 
