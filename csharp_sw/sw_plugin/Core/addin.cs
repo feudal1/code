@@ -422,6 +422,10 @@ namespace SolidWorksAddinStudy
                 pluginControlHostForm.Controls.Add(equationModelTaskPaneControl);
 
                 pluginControlHostForm.CreateControl();
+                // Hidden Forms may not create an HWND in CreateControl(). Without one,
+                // InvokeRequired can return false on HTTP workers, sending SW API calls
+                // to the wrong thread. Force the handle here on the SW connection thread.
+                _ = pluginControlHostForm.Handle;
                 equationModelTaskPaneControl.CreateControl();
 
                 Debug.WriteLine("插件控件宿主已创建（供 HTTP 命令桥调用）");

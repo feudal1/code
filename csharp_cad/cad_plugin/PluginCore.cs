@@ -249,6 +249,11 @@ public sealed class PluginCore : ICadPluginCore
                 return ExecuteObbAnnotateBridge();
             }
 
+            if (key.Equals("read_model_geometry", StringComparison.Ordinal))
+            {
+                return ExecuteReadModelGeometryBridge();
+            }
+
             if (key.Equals("apply_pattern_annotations", StringComparison.Ordinal))
             {
                 JObject args = ParseArgs(argsJson);
@@ -1257,6 +1262,8 @@ public sealed class PluginCore : ICadPluginCore
                 try
                 {
                     string text = g["text"]?.ToString() ?? "";
+                    bool textOverride = g["textOverride"]?.Type == JTokenType.Boolean
+                        && (bool)g["textOverride"]!;
                     bool hasTolerance = g["hasTolerance"]?.Type == JTokenType.Boolean
                         && (bool)g["hasTolerance"]!;
                     double upper = Num(g, "toleranceUpper");
@@ -1339,8 +1346,9 @@ public sealed class PluginCore : ICadPluginCore
                     }
 
                     // 普通尺寸不覆盖文字，让 AutoCAD 按定义点显示测量值。
-                    // 攻牙规格（M12 / 2-M8×1.25）必须写回文字覆盖，否则会变成光秃的 12。
-                    if (LooksLikeThreadCallout(text))
+                    // 攻牙规格（M12 / 2-M8×1.25）必须写回文字覆盖，否则会变成光秃的 12；
+                    // textOverride=true 允许任意文字覆盖（如 S24 / %%c20 带公差直径）。
+                    if (textOverride || LooksLikeThreadCallout(text))
                     {
                         dim.DimensionText = text;
                     }
@@ -1371,6 +1379,97 @@ public sealed class PluginCore : ICadPluginCore
 
         string failNote = failed.Count > 0 ? $"，失败 {failed.Count}: {string.Join("; ", failed)}" : "";
         return Ok($"已在 CAD 创建 {created.Count} 个标注{failNote}");
+    }
+
+    /// <summary>读取活动图纸模型空间全部图元（线/圆弧/圆/多段线/尺寸），无需用户选集。</summary>
+    private static string ExecuteReadModelGeometryBridge()
+    {
+        Document? doc = Application.DocumentManager?.MdiActiveDocument;
+        if (doc == null)
+        {
+            return Fail("AutoCAD 没有活动图纸");
+        }
+
+        Database db = doc.Database;
+        var geometries = new List<GeometryRecord>();
+        var annotations = new List<AnnotationRecord>();
+        var skipped = new List<string>();
+        using (doc.LockDocument())
+        using (Transaction tr = db.TransactionManager.StartTransaction())
+        {
+            BlockTable? bt = tr.GetObject(db.BlockTableId, OpenMode.ForRead) as BlockTable;
+            BlockTableRecord? ms = bt != null
+                ? tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead) as BlockTableRecord
+                : null;
+            if (ms == null)
+            {
+                return Fail("无法打开模型空间");
+            }
+
+            foreach (ObjectId objectId in ms)
+            {
+                if (!objectId.IsValid || objectId.IsErased)
+                {
+                    continue;
+                }
+
+                if (tr.GetObject(objectId, OpenMode.ForRead) is not Entity entity)
+                {
+                    continue;
+                }
+
+                string handle = objectId.Handle.ToString().ToUpperInvariant();
+                try
+                {
+                    string lineStyle = ResolveLineStyle(tr, entity);
+                    switch (entity)
+                    {
+                        case Line line:
+                            AddLineGeometry(geometries, handle, line.StartPoint, line.EndPoint, lineStyle);
+                            break;
+                        case Arc arc:
+                            AddArcGeometry(geometries, handle, arc, lineStyle);
+                            break;
+                        case Circle circle:
+                            AddCircleGeometry(geometries, handle, circle, lineStyle);
+                            break;
+                        case Polyline polyline:
+                            AddPolylineGeometry(geometries, handle, polyline, lineStyle);
+                            break;
+                        case Dimension dimension:
+                            ReadDimensionRecord(tr, dimension, handle, annotations, skipped);
+                            break;
+                        default:
+                            skipped.Add($"#{handle} {entity.GetType().Name}");
+                            break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    skipped.Add($"#{handle} 读取异常: {ex.Message}");
+                }
+            }
+
+            tr.Commit();
+        }
+
+        var annotationJson = new JArray(annotations.Select(a => new JObject
+        {
+            ["id"] = a.Id,
+            ["text"] = a.Text,
+            ["measurement"] = a.Measurement,
+            ["entityType"] = a.EntityType,
+            ["measurementKind"] = a.MeasurementKind,
+        }));
+        return new JObject
+        {
+            ["success"] = true,
+            ["message"] = $"已读取 {geometries.Count} 个图元, {annotations.Count} 个尺寸, 跳过 {skipped.Count} 个对象",
+            ["count"] = geometries.Count,
+            ["geometries"] = new JArray(geometries.Select(g => g.Json)),
+            ["dimensions"] = annotationJson,
+            ["skipped"] = new JArray(skipped),
+        }.ToString(Formatting.None);
     }
 
     /// <summary>经 COM 为尺寸应用公差（自动生成匿名样式覆盖，与属性面板一致）。</summary>

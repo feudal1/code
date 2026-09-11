@@ -2426,6 +2426,12 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyFaceSemanticsBridge(request));
             }
 
+            if (string.Equals(rawAction, "create_guide_roller", StringComparison.OrdinalIgnoreCase))
+                return RunOnMainThread(() => CreateGuideRollerBridge(request));
+
+            if (string.Equals(rawAction, "create_hex_step_shaft", StringComparison.OrdinalIgnoreCase))
+                return RunOnMainThread(() => CreateHexStepShaftBridge(request));
+
             if (string.Equals(rawAction, "create_empty_assembly", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => CreateEmptyAssemblyBridge(request));
@@ -8615,6 +8621,46 @@ namespace SolidWorksAddinStudy
             }
         }
 
+        private BridgeResponse CreateGuideRollerBridge(BridgeRequest request)
+        {
+            var app = GetSwApp();
+            if (app == null) return BridgeResponse.Fail("SolidWorks 未连接");
+            if (request.Arguments?["inspectConnection"]?.Value<bool>() == true)
+                return new BridgeResponse { Success = true, Message = "SolidWorks连接诊断", Data = new JObject {
+                    ["processId"] = app.GetProcessID(), ["frameHwnd"] = ((Frame)app.Frame()).GetHWndx64(),
+                    ["documentCount"] = app.GetDocumentCount(), ["revision"] = app.RevisionNumber(),
+                    ["activeTitle"] = (app.IActiveDoc2 as ModelDoc2)?.GetTitle() ?? "" } };
+            string path = request.DocumentPath;
+            if (string.IsNullOrWhiteSpace(path)) path = request.Arguments?["documentPath"]?.ToString();
+            if (string.IsNullOrWhiteSpace(path)) return BridgeResponse.Fail("documentPath 不能为空");
+            try
+            {
+                var data = tools.CreateGuideRoller.Create(app, path, request.Arguments);
+                return new BridgeResponse { Success = true, Message = "导向滚轮已建立、核对并保存", Data = data,
+                    ActiveDocumentPath = data["documentPath"]?.ToString(), ActiveDocumentExtension = ".sldprt",
+                    ActiveDocumentFileName = Path.GetFileName(path) };
+            }
+            catch (Exception ex) { return BridgeResponse.Fail("导向滚轮建模失败: " + ex); }
+        }
+
+        /// <summary>新建六角阶梯轴及两端 ISO 盲螺纹孔。</summary>
+        private BridgeResponse CreateHexStepShaftBridge(BridgeRequest request)
+        {
+            var app = GetSwApp();
+            if (app == null) return BridgeResponse.Fail("SolidWorks 未连接");
+            string path = request.DocumentPath;
+            if (string.IsNullOrWhiteSpace(path)) path = request.Arguments?["documentPath"]?.ToString();
+            if (string.IsNullOrWhiteSpace(path)) return BridgeResponse.Fail("documentPath 不能为空");
+            try
+            {
+                var data = tools.CreateHexStepShaft.Create(app, path, request.Arguments);
+                return new BridgeResponse { Success = true, Message = "六角阶梯轴及两端螺纹孔已建立并保存", Data = data,
+                    ActiveDocumentPath = data["documentPath"]?.ToString(), ActiveDocumentExtension = ".sldprt",
+                    ActiveDocumentFileName = Path.GetFileName(path) };
+            }
+            catch (Exception ex) { return BridgeResponse.Fail("建模失败（保留当前新零件供检查）: " + ex.Message); }
+        }
+
         /// <summary>按模板新建空装配体并保存到 documentPath。</summary>
         private BridgeResponse CreateEmptyAssemblyBridge(BridgeRequest request)
         {
@@ -10704,6 +10750,10 @@ namespace SolidWorksAddinStudy
                 case "query_plugin_logs":
                 case "list_plugin_logs":
                     return QueryPluginLogsBridge(request);
+                case "create_guide_roller":
+                    return RunOnMainThread(() => CreateGuideRollerBridge(request));
+                case "create_hex_step_shaft":
+                    return RunOnMainThread(() => CreateHexStepShaftBridge(request));
                 case "create_empty_assembly":
                     return RunOnMainThread(() => CreateEmptyAssemblyBridge(request));
                 case "insert_assembly_component":
@@ -10986,6 +11036,12 @@ namespace SolidWorksAddinStudy
             {
                 return SetPartFaceCategoryToleranceBridge(request);
             }
+
+            if (string.Equals(actionName, "create_guide_roller", StringComparison.OrdinalIgnoreCase))
+                return RunOnMainThread(() => CreateGuideRollerBridge(request));
+
+            if (string.Equals(actionName, "create_hex_step_shaft", StringComparison.OrdinalIgnoreCase))
+                return RunOnMainThread(() => CreateHexStepShaftBridge(request));
 
             if (string.Equals(actionName, "create_empty_assembly", StringComparison.OrdinalIgnoreCase))
             {
@@ -11490,6 +11546,16 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "query_plugin_logs",
                     Description = "查询插件日志库 plugin_logs.db（标注配合等过程日志不进 AI 对话窗口，用本动作查）。keyword/search 匹配行字段 plugin/title/callerFolder/日期，不搜正文；recordId 取单条；summaryOnly=true 只返回标题；limit 默认 30。别名 list_plugin_logs"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "create_guide_roller",
+                    Description = "新建尼龙导向滚轮：默认外径70/长120/通孔27/两端沉孔47深14/R8；documentPath必填；arguments可传templatePath及各毫米参数；公差+0.030/+0.015；核对单实体与同轴孔后保存SLDPRT/STEP，不覆盖文件"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "create_hex_step_shaft",
+                    Description = "新建六角阶梯轴及 M12/M16 盲螺纹孔并保存（documentPath 必填；arguments 可设 acrossFlatsMm/hexLengthMm/shaftDiameterMm/shaftLengthMm，默认24/95/20/120；不覆盖文件）"
                 },
                 new BridgeActionInfo
                 {
@@ -12385,6 +12451,24 @@ namespace SolidWorksAddinStudy
                         ("limit", "integer", "返回条数上限，默认 30"),
                         ("summaryOnly", "boolean", "true 时不返回 content，只返回标题与长度"))
                 });
+            tools.Add(new BridgeMcpToolInfo {
+                Name = "create_guide_roller",
+                Description = "新建尼龙导向滚轮，带通孔、两端公差沉孔及外缘圆角，核对几何后保存SLDPRT/STEP",
+                InputSchema = McpObjectSchema("documentPath 必填；其余尺寸单位mm",
+                    ("documentPath", "string", "新零件路径 .SLDPRT"), ("templatePath", "string", "零件模板 .prtdot"),
+                    ("outerDiameterMm", "number", "外径，默认70"), ("lengthMm", "number", "总长，默认120"),
+                    ("boreDiameterMm", "number", "通孔直径，默认27"), ("seatDiameterMm", "number", "两端沉孔直径，默认47"),
+                    ("seatDepthMm", "number", "单端沉孔深，默认14"), ("edgeRadiusMm", "number", "外缘圆角R，默认8，0不倒圆"))
+            });
+            tools.Add(new BridgeMcpToolInfo {
+                Name = "create_hex_step_shaft",
+                Description = "新建单实体六角阶梯轴，ISO M12/M16 盲螺纹孔，保存 SLDPRT/STEP，不覆盖已有文件",
+                InputSchema = McpObjectSchema("documentPath 必填；几何参数默认24/95/20/120 mm",
+                    ("documentPath", "string", "新零件保存路径 .SLDPRT"),
+                    ("templatePath", "string", "可选零件模板路径 .prtdot"),
+                    ("acrossFlatsMm", "number", "六角对边 mm"), ("hexLengthMm", "number", "六角长度 mm"),
+                    ("shaftDiameterMm", "number", "轴径 mm"), ("shaftLengthMm", "number", "圆轴长度 mm"))
+            });
             tools.Add(
                 new BridgeMcpToolInfo
                 {
@@ -13327,6 +13411,10 @@ namespace SolidWorksAddinStudy
                     };
                     return QueryPluginLogsBridge(sub);
                 }
+                case "create_guide_roller":
+                    return RunOnMainThread(() => CreateGuideRollerBridge(request));
+                case "create_hex_step_shaft":
+                    return RunOnMainThread(() => CreateHexStepShaftBridge(request));
                 case "create_empty_assembly":
                 {
                     string docPath = (
