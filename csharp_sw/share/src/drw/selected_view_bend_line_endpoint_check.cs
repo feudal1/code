@@ -1491,6 +1491,13 @@ namespace tools
                     continue;
                 }
 
+                if (drw_view_layout.IsViewOutsideSheetRight(view))
+                {
+                    Console.WriteLine(
+                        $"[bend_line_endpoint] 跳过图纸外下料展开视图「{view.Name}」（与图内平板型式同源，不重复检查）");
+                    continue;
+                }
+
                 string viewKey = GetViewDedupeKey(view);
                 if (!seenNames.Add(viewKey))
                 {

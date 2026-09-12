@@ -310,6 +310,13 @@ namespace tools
                     continue;
                 }
 
+                if (drw_view_layout.IsViewOutsideSheetRight(view))
+                {
+                    Console.WriteLine(
+                        $"[panel_bend_dim_check] 跳过图纸外下料展开视图「{sheetName}/{view.Name}」（不计入平板型式统计/翻转）");
+                    continue;
+                }
+
                 sheetMetalViews.Add((sheetName, view));
             }
 

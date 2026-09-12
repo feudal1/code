@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -6,8 +7,8 @@ namespace tools
 {
     /// <summary>
     /// newdrw / asmnewdrw 工程图右下角信息表。
-    /// 「材质」列链接到零件视图模型属性 $PRPSHEET；多实体由调用方传入实体专属「板厚_实体名」属性，
-    /// 避免依赖当前活动配置，确保每个 sheet 读取自己的板厚；其余列链接工程图文档自定义属性 $PRP。
+    /// 全部列链接工程图文档自定义属性 $PRP（出图属性一律写在工程图，不写零件）；
+    /// 多实体「材质」列由调用方传入实体专属「板厚_实体名」工程图属性，确保每个 sheet 读取自己的板厚。
     /// 镜像备注以独立文本注释放在表上方，不写入表格。
     /// </summary>
     public static class drawing_part_info_table
@@ -47,9 +48,9 @@ namespace tools
         };
 
         /// <summary>
-        /// 在工程图 sheet 右下角插入/替换零件信息表（须在材质写入零件配置级属性之后调用）。
+        /// 在工程图 sheet 右下角插入/替换零件信息表（须在材质等属性写入工程图自定义属性之后调用）。
         /// <paramref name="partNameOverride"/> 非空时「名称」列写固定文本（多实体各 sheet 用「零件名-实体名」）。
-        /// <paramref name="materialPropertyNameOverride"/> 非空时「材质」列链接 $PRPSHEET 到该实体专属属性名（默认「材料」）。
+        /// <paramref name="materialPropertyNameOverride"/> 非空时「材质」列链接 $PRP 到该实体专属工程图属性名（默认「材料」）。
         /// <paramref name="mirrorNote"/> 非空时在表上方插入独立大字文本注释（不进表）。
         /// </summary>
         public static void ApplyToDrawing(
@@ -97,7 +98,7 @@ namespace tools
             string matPropName = string.IsNullOrWhiteSpace(materialPropertyNameOverride)
                 ? PartCustomProperties.MaterialPropertyName
                 : materialPropertyNameOverride.Trim();
-            Console.WriteLine($"[part_info_table] 已生成右下角零件信息表（所属/材质/名称/数量，{nameNote}，材质链接=$PRPSHEET:\"{matPropName}\"{mirrorLog}）。");
+            Console.WriteLine($"[part_info_table] 已生成右下角零件信息表（所属/材质/名称/数量，{nameNote}，材质链接=$PRP:\"{matPropName}\"{mirrorLog}）。");
         }
 
         /// <summary>
@@ -174,11 +175,11 @@ namespace tools
                 }
                 else if (string.Equals(propertyName, PartCustomProperties.MaterialPropertyName, StringComparison.Ordinal))
                 {
-                    // 材质列：链接到 sheet 视图引用模型的实体专属属性（$PRPSHEET）。
+                    // 材质列：链接工程图文档自定义属性（$PRP），属性由 newdrw 写入工程图，不再依赖零件
                     string matPropName = string.IsNullOrWhiteSpace(materialPropertyNameOverride)
                         ? propertyName
                         : materialPropertyNameOverride.Trim();
-                    table.set_Text(i, 1, $"$PRPSHEET:\"{matPropName}\"");
+                    table.set_Text(i, 1, $"$PRP:\"{matPropName}\"");
                 }
                 else
                 {
@@ -340,25 +341,8 @@ namespace tools
 
         static void RemoveManagedMirrorNotes(ModelDoc2 drawingDoc, DrawingDoc drawing)
         {
-            Sheet? sheet = drawing.GetCurrentSheet() as Sheet;
-            if (sheet == null)
+            foreach (View view in GetSheetAnnotationViews(drawingDoc, drawing))
             {
-                return;
-            }
-
-            object[]? views = sheet.GetViews() as object[];
-            if (views == null)
-            {
-                return;
-            }
-
-            foreach (object viewObj in views)
-            {
-                if (viewObj is not View view)
-                {
-                    continue;
-                }
-
                 object[]? annotations = view.GetAnnotations() as object[];
                 if (annotations == null)
                 {
@@ -418,27 +402,213 @@ namespace tools
                 || t.StartsWith(MirrorNotePrefix, StringComparison.Ordinal);
         }
 
-        static void RemoveManagedPartInfoTables(ModelDoc2 drawingDoc, DrawingDoc drawing)
+        /// <summary>
+        /// 当前 sheet 保留第一张受管信息表，删除其余历史重跑遗留的重复表；返回删除数量。
+        /// 供 newdrw 已有工程图分支在「表已存在、跳过重建」时顺手去重。
+        /// </summary>
+        public static int PruneDuplicateManagedTables(ModelDoc2 drawingDoc)
         {
-            Sheet? sheet = drawing.GetCurrentSheet() as Sheet;
-            if (sheet == null)
+            if (drawingDoc is not DrawingDoc drawing)
             {
-                return;
+                return 0;
             }
 
-            object[]? views = sheet.GetViews() as object[];
-            if (views == null)
+            int removed = 0;
+            bool kept = false;
+            foreach (View view in GetSheetAnnotationViews(drawingDoc, drawing))
             {
-                return;
-            }
-
-            foreach (object viewObj in views)
-            {
-                if (viewObj is not View view)
+                object[]? annotations = view.GetAnnotations() as object[];
+                if (annotations == null)
                 {
                     continue;
                 }
 
+                foreach (object annObj in annotations)
+                {
+                    if (annObj is not Annotation annotation)
+                    {
+                        continue;
+                    }
+
+                    if (annotation.GetType() != (int)swAnnotationType_e.swTableAnnotation)
+                    {
+                        continue;
+                    }
+
+                    if (annotation.GetSpecificAnnotation() is not TableAnnotation table)
+                    {
+                        continue;
+                    }
+
+                    if (!IsManagedPartInfoTable(table))
+                    {
+                        continue;
+                    }
+
+                    if (!kept)
+                    {
+                        kept = true;
+                        continue;
+                    }
+
+                    try
+                    {
+                        annotation.Select2(false, 0);
+                        drawingDoc.Extension.DeleteSelection2(
+                            (int)swDeleteSelectionOptions_e.swDelete_Absorbed);
+                        removed++;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[part_info_table] 删除重复旧表失败：{ex.Message}");
+                    }
+                }
+            }
+
+            if (removed > 0)
+            {
+                drawingDoc.ClearSelection2(true);
+            }
+
+            return removed;
+        }
+
+        /// <summary>当前活动 sheet 是否已有受管零件信息表（newdrw 重跑已有工程图时据此跳过重建，避免重复插表）。</summary>
+        public static bool CurrentSheetHasManagedTable(ModelDoc2 drawingDoc)
+        {
+            if (drawingDoc is not DrawingDoc drawing)
+            {
+                return false;
+            }
+
+            foreach (View view in GetSheetAnnotationViews(drawingDoc, drawing))
+            {
+                object[]? annotations = view.GetAnnotations() as object[];
+                if (annotations == null)
+                {
+                    continue;
+                }
+
+                foreach (object annObj in annotations)
+                {
+                    if (annObj is not Annotation annotation)
+                    {
+                        continue;
+                    }
+
+                    if (annotation.GetType() != (int)swAnnotationType_e.swTableAnnotation)
+                    {
+                        continue;
+                    }
+
+                    if (annotation.GetSpecificAnnotation() is not TableAnnotation table)
+                    {
+                        continue;
+                    }
+
+                    if (IsManagedPartInfoTable(table))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 就地把当前 sheet 上受管信息表「材质」列的旧 $PRPSHEET 链接（读零件属性）改写为 $PRP（读工程图文档属性）。
+        /// newdrw 已不再向零件写材质属性，重跑已有工程图跳过重建时必须改写，否则旧表停留在零件旧值。
+        /// </summary>
+        public static void RewriteManagedTableMaterialLinkToDrawing(
+            ModelDoc2 drawingDoc,
+            string? materialPropertyNameOverride = null)
+        {
+            if (drawingDoc is not DrawingDoc drawing)
+            {
+                return;
+            }
+
+            string matPropName = string.IsNullOrWhiteSpace(materialPropertyNameOverride)
+                ? PartCustomProperties.MaterialPropertyName
+                : materialPropertyNameOverride.Trim();
+            string linkText = $"$PRP:\"{matPropName}\"";
+            bool changed = false;
+            foreach (View view in GetSheetAnnotationViews(drawingDoc, drawing))
+            {
+                object[]? annotations = view.GetAnnotations() as object[];
+                if (annotations == null)
+                {
+                    continue;
+                }
+
+                foreach (object annObj in annotations)
+                {
+                    if (annObj is not Annotation annotation
+                        || annotation.GetType() != (int)swAnnotationType_e.swTableAnnotation
+                        || annotation.GetSpecificAnnotation() is not TableAnnotation table
+                        || !IsManagedPartInfoTable(table))
+                    {
+                        continue;
+                    }
+
+                    for (int r = 0; r < table.RowCount; r++)
+                    {
+                        string label = table.get_Text(r, 0)?.Trim() ?? string.Empty;
+                        if (!string.Equals(label, "材质", StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+
+                        string cell = table.get_Text(r, 1)?.Trim() ?? string.Empty;
+                        if (string.Equals(cell, linkText, StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+
+                        table.set_Text(r, 1, linkText);
+                        changed = true;
+                    }
+                }
+            }
+
+            if (changed)
+            {
+                Console.WriteLine($"[part_info_table] 旧表材质列已改写为 $PRP:\"{matPropName}\"（属性迁至工程图文档）。");
+            }
+        }
+
+        /// <summary>
+        /// 当前 sheet 上可枚举到注释的视图：sheet 空间伪视图（GetFirstView）+ sheet.GetViews() 的普通绘图视图。
+        /// 通用表格/注释挂在伪视图下，只扫 sheet.GetViews() 会漏掉，删除与探测必须两处都扫，否则重跑会重复插表。
+        /// </summary>
+        static List<View> GetSheetAnnotationViews(ModelDoc2 drawingDoc, DrawingDoc drawing)
+        {
+            var views = new List<View>();
+            if (drawing.GetFirstView() as View is View sheetView)
+            {
+                views.Add(sheetView);
+            }
+
+            Sheet? sheet = drawing.GetCurrentSheet() as Sheet;
+            if (sheet?.GetViews() as object[] is { Length: > 0 } sheetViewObjs)
+            {
+                foreach (object viewObj in sheetViewObjs)
+                {
+                    if (viewObj is View view)
+                    {
+                        views.Add(view);
+                    }
+                }
+            }
+
+            return views;
+        }
+
+        static void RemoveManagedPartInfoTables(ModelDoc2 drawingDoc, DrawingDoc drawing)
+        {
+            foreach (View view in GetSheetAnnotationViews(drawingDoc, drawing))
+            {
                 object[]? annotations = view.GetAnnotations() as object[];
                 if (annotations == null)
                 {

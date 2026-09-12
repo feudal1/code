@@ -808,6 +808,47 @@ namespace tools
             }
         }
 
+        const double OutsideSheetRightTolM = 0.001;
+
+        /// <summary>
+        /// 视图外框是否整体位于图纸右边界之外（newdrw 在图纸右侧外创建的「下料展开」视图）。
+        /// 标注、检查与平板型式视图计数应跳过此类视图，避免把图外下料视图误算进图内制造视图。
+        /// </summary>
+        public static bool IsViewOutsideSheetRight(View? view)
+        {
+            if (view == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (view.Sheet is not Sheet sheet)
+                {
+                    return false;
+                }
+
+                double[]? props = sheet.GetProperties2() as double[];
+                if (props == null || props.Length < 7 || props[5] <= 0)
+                {
+                    return false;
+                }
+
+                double sheetWidth = props[5];
+                double[]? outline = view.GetOutline() as double[];
+                if (outline == null || outline.Length < 4)
+                {
+                    return false;
+                }
+
+                return outline[0] >= sheetWidth - OutsideSheetRightTolM;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         /// <summary>对若干视图按槽位做 2×2 布局；返回是否成功互让（允许略超出可绘区，但不重叠）。</summary>
         public static bool TryArrangeGridViews(
             ModelDoc2 drawingModel,

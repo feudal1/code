@@ -8,7 +8,7 @@ using View = SolidWorks.Interop.sldworks.View;
 namespace tools
 {
     /// <summary>
-    /// 钣金工艺流程：写入零件/工程图自定义属性「工艺流程」；newdrw 首次出图时在工程图左下角插入链接该属性的注释。
+    /// 钣金工艺流程：写入工程图自定义属性「工艺流程」（不写零件）；newdrw 首次出图时在工程图左下角插入链接该属性的注释。
     /// </summary>
     public static class drawing_process_flow
     {
@@ -178,7 +178,7 @@ namespace tools
             {
                 ProcessFlowContext ctx = BuildContext(swApp, partDoc, assemblyPath);
                 string processFlowValue = BuildProcessFlowPropertyValue(ctx);
-                UpdateProcessFlowCustomProperties(partDoc, drawingDoc, ctx, processFlowValue);
+                UpdateProcessFlowCustomProperties(drawingDoc, ctx, processFlowValue);
 
                 if (!insertDrawingNotes)
                 {
@@ -217,18 +217,12 @@ namespace tools
         static string BuildProcessFlowPropertyValue(ProcessFlowContext ctx)
             => string.Join("-", ctx.Steps);
 
+        /// <summary>工艺流程/喷漆颜色只写工程图文档自定义属性（newdrw 不往零件写属性）。</summary>
         static void UpdateProcessFlowCustomProperties(
-            ModelDoc2 partDoc,
             ModelDoc2? drawingDoc,
             ProcessFlowContext ctx,
             string processFlowValue)
         {
-            PartCustomProperties.TryWriteCustomInfoText(
-                partDoc,
-                ProcessFlowPropertyName,
-                processFlowValue,
-                out _);
-
             if (drawingDoc != null)
             {
                 PartCustomProperties.TryWriteCustomInfoText(
@@ -243,11 +237,6 @@ namespace tools
                 return;
             }
 
-            PartCustomProperties.TryWriteCustomInfoText(
-                partDoc,
-                PaintColorPropertyName,
-                ctx.PaintColor,
-                out _);
             if (drawingDoc != null)
             {
                 PartCustomProperties.TryWriteCustomInfoText(

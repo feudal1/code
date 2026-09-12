@@ -317,6 +317,13 @@ namespace tools
                         continue;
                     }
 
+                    if (drw_view_layout.IsViewOutsideSheetRight(view))
+                    {
+                        Console.WriteLine(
+                            $"[flat_pattern_bend_count] 跳过图纸外下料展开视图「{view.Name}」（无折弯标注属预期）");
+                        continue;
+                    }
+
                     string viewKey = view.Name?.Trim() ?? string.Empty;
                     if (string.IsNullOrEmpty(viewKey) || !seenNames.Add(viewKey))
                     {

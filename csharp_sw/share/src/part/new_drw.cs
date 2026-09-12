@@ -322,8 +322,8 @@ namespace tools
                     }
                 }
 
-                // 与 BOM 一致：识别钣金厚度后写入零件「材料」自定义属性（SPPC/SUS + 厚度）
-                // 明细由 ComputeBomStylePartCategory 写入宿主阶段（ReadCutList 等），此处不再包一层以免双计
+                // 与 BOM 同口径识别钣金厚度/类别；allowMaterialPropertyWrite=false，不向零件写「材料」属性
+                // （出图属性一律写工程图；明细由 ComputeBomStylePartCategory 写入宿主阶段，此处不再包一层以免双计）
                 var bomCat = asm2bom.ComputeBomStylePartCategory(
                     partdoc,
                     null,
@@ -392,6 +392,8 @@ namespace tools
                      {
                          selected_view_arc_bend_clearance.InsertPullHoleDrawingNote(swApp, existingDrawing);
                      }
+                     // 图纸右侧外「下料展开」视图：缺失时按各 sheet 平板型式补建（幂等）
+                     AddMissingOutsideFlatViewsToExistingDrawing(swApp, existingDrawing, partdoc);
                      drawing_process_flow.ApplyToDrawing(swApp, partdoc, existingDrawing, assemblyPath, insertDrawingNotes: false);
                      IReadOnlyList<Body2> existingSheetMetalBodies = multi_body_drawing_views.FilterSheetMetalBodies(
                          targetSolidBodies);
@@ -400,36 +402,45 @@ namespace tools
                          multi_body_sheet_metal_state.ClearBodyFlatPatternCaches();
                      }
 
-                     // 重跑已有工程图：板厚弹窗可能已改材质/厚度，重新解析最新材质，右下角信息表不能停留旧值
+                     // 重跑已有工程图：板厚弹窗可能已改材质/厚度，重新解析最新材质，右下角信息表不能停留旧值。
+                     // 出图属性一律写工程图文档，不再写零件。
                      string existingDrwMaterial = asm2bom.ResolveNewDrwMaterialDisplay(partdoc);
                      if (allSolidBodies.Count > 1 || explicitBodyFilter)
                      {
                          Dictionary<string, string> existingBodyThicknessProperties = RefreshPerBodyDrawingProperties(
-                             partdoc, existingSheetMetalBodies, bodyMaterialDisplays);
+                             existingDrawing, partdoc, existingSheetMetalBodies, bodyMaterialDisplays);
                          RefreshExistingDrawingInfoTables(
                              existingDrawing,
                              partdoc,
                              existingBodyThicknessProperties,
-                             mirrorNote);
+                             mirrorNote,
+                             skipSheetsWithManagedTable: true);
                      }
                      else
                      {
-                         // 单实体：材质写在零件文档级「材料」，信息表「材质」单元格经 $PRPSHEET:"材料" 链接读取
-                         if (!string.IsNullOrWhiteSpace(existingDrwMaterial))
-                         {
-                             PartCustomProperties.TryWriteCustomInfoText(
-                                 partdoc,
-                                 PartCustomProperties.MaterialPropertyName,
-                                 existingDrwMaterial,
-                                 out _);
-                         }
+                         // 单实体：材质经 SyncPartCustomPropertiesToDrawing 写入工程图「材料」，信息表「材质」列 $PRP 链接读取
 
-                         // 重建右下角信息表：旧表为字面文本或表格被删时也能恢复，材质行重新链接 $PRPSHEET:"材料"
+                         // 重跑已有工程图：sheet 上已有受管信息表则跳过重建（避免重复插表），
+                         // 各列都是 $PRP 链接，工程图属性刷新后自动更新；
+                         // 仅表格被删或旧字面表（非受管）时才补建。
+                         // 旧表「材质」列原为 $PRPSHEET（读零件），需就地改写为 $PRP，零件属性已不再刷新。
                          if (existingDrawing is DrawingDoc existingDrwDoc)
                          {
                              multi_body_drawing_views.ForEachDrawingSheet(existingDrwDoc, sheetName =>
                              {
                                  existingDrwDoc.ActivateSheet(sheetName);
+                                 if (drawing_part_info_table.CurrentSheetHasManagedTable(existingDrawing))
+                                 {
+                                     int pruned = drawing_part_info_table.PruneDuplicateManagedTables(existingDrawing);
+                                     if (pruned > 0)
+                                     {
+                                         Console.WriteLine($"newdrw 已有工程图：sheet「{sheetName}」清理重复信息表 {pruned} 张");
+                                     }
+
+                                     drawing_part_info_table.RewriteManagedTableMaterialLinkToDrawing(existingDrawing);
+                                     return;
+                                 }
+
                                  drawing_part_info_table.ApplyToDrawing(existingDrawing, mirrorNote: mirrorNote);
                              });
                          }
@@ -645,6 +656,21 @@ namespace tools
               }
               }
 
+              if (!useMultiBodyLayout && view4 != null)
+              {
+                  phaseSw.Restart();
+                  EnsureSilentDrawingAutomation(swApp);
+                  CreateCleanFlatPatternOutsideSheet(
+                      swApp,
+                      swModel,
+                      drawingDoc,
+                      partdoc,
+                      fullpath,
+                      view4,
+                      scopeBodyName: null);
+                  MarkProgress("OutsideFlatView", phaseSw.ElapsedMilliseconds);
+              }
+
               if (!useMultiBodyLayout)
               {
               phaseSw.Restart();
@@ -736,6 +762,19 @@ namespace tools
                           multi_body_sheet_metal_state.PreparePartForBodyDrawing(partModel: partdoc, sheetResult.BodyLabel);
                           swModel.EditRebuild3();
                       }
+
+                      if (sheetResult.FlatPattern != null)
+                      {
+                          // 多实体：每张图纸也在右侧外补一个无标注的下料展开视图
+                          CreateCleanFlatPatternOutsideSheet(
+                              swApp,
+                              swModel,
+                              drawingDoc,
+                              partdoc,
+                              fullpath,
+                              sheetResult.FlatPattern,
+                              scopeBodyName: sheetResult.BodyLabel);
+                      }
                   }
 
                   if (skipRemainingBendDim)
@@ -775,7 +814,8 @@ namespace tools
            swApp.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion, (int)swDxfFormat_e.swDxfFormat_R2000);
               Console.WriteLine("swDxfVersion:R2000");
                swModel.EditRebuild3();
-              // 材质：写入零件「材料」自定义属性，信息表「材质」列用 $PRPSHEET 链接读取（不再输入文字）
+              // 材质：解析后经 SyncPartCustomPropertiesToDrawing 写入工程图「材料」等属性，
+              // 信息表各列 $PRP 链接读取；零件文档不写出图属性
               string newDrwMaterial = asm2bom.ResolveNewDrwMaterialDisplay(partdoc);
               PartCustomProperties.SyncPartCustomPropertiesToDrawing(
                   partdoc,
@@ -792,9 +832,9 @@ namespace tools
                       partBaseName = partname;
                   }
 
-                  // 多实体：每个实体都刷新一次独立的材料/板厚属性；信息表按实体属性名链接。
+                  // 多实体：每个实体都刷新一次独立的材料/板厚属性（写工程图文档）；信息表按实体属性名链接。
                   Dictionary<string, string> perBodyThicknessProperties =
-                      RefreshPerBodyDrawingProperties(partdoc, targetSolidBodies, bodyMaterialDisplays);
+                      RefreshPerBodyDrawingProperties(swModel, partdoc, targetSolidBodies, bodyMaterialDisplays);
 
                   foreach (var sheetResult in multiBodySheetResults)
                   {
@@ -817,15 +857,7 @@ namespace tools
               }
               else
               {
-                  // 单实体：写入零件文档级「材料」属性，供 $PRPSHEET:"材料" 读取
-                  if (!string.IsNullOrWhiteSpace(newDrwMaterial))
-                  {
-                      PartCustomProperties.TryWriteCustomInfoText(
-                          partdoc,
-                          PartCustomProperties.MaterialPropertyName,
-                          newDrwMaterial,
-                          out _);
-                  }
+                  // 单实体：材质已由 SyncPartCustomPropertiesToDrawing 写入工程图「材料」，信息表 $PRP 链接读取
                   drawing_process_flow.ApplyToDrawing(swApp, partdoc, swModel, assemblyPath, insertDrawingNotes: true);
                   drawing_part_info_table.ApplyToDrawing(swModel, mirrorNote: mirrorNote);
                   if (view4 != null)
@@ -902,16 +934,18 @@ namespace tools
         }
 
         /// <summary>
-        /// 刷新多实体出图使用的实体专属属性。属性写在零件文档级，名称按实体区分，
-        /// 这样已有/新建工程图的每个 sheet 都能通过明确的 $PRPSHEET 属性读取自己的板厚。
+        /// 刷新多实体出图使用的实体专属属性。属性写在工程图文档级，名称按实体区分，
+        /// 这样已有/新建工程图的每个 sheet 都能通过明确的 $PRP 属性读取自己的板厚。
+        /// 零件文档（partdoc）只读：解析各实体材质与实时板厚，不向零件写任何属性。
         /// </summary>
         static Dictionary<string, string> RefreshPerBodyDrawingProperties(
+            ModelDoc2? drawingDoc,
             ModelDoc2 partdoc,
             IReadOnlyList<Body2> bodies,
             IReadOnlyDictionary<string, string>? materialByBody = null)
         {
             var propertyNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (partdoc == null || bodies == null || bodies.Count == 0)
+            if (drawingDoc == null || partdoc == null || bodies == null || bodies.Count == 0)
             {
                 return propertyNames;
             }
@@ -958,13 +992,13 @@ namespace tools
                 if (material.Length > 0)
                 {
                     PartCustomProperties.TryWriteCustomInfoText(
-                        partdoc,
+                        drawingDoc,
                         materialPropertyName,
                         material,
                         out string? materialError);
                     if (!string.IsNullOrWhiteSpace(materialError))
                     {
-                        Console.WriteLine($"[newdrw] 实体「{bodyLabel}」材质属性写入失败：{materialError}");
+                        Console.WriteLine($"[newdrw] 实体「{bodyLabel}」材质属性写入工程图失败：{materialError}");
                     }
                 }
 
@@ -973,25 +1007,13 @@ namespace tools
                     ? material
                     : thicknessMm.ToString("F2", CultureInfo.InvariantCulture);
                 PartCustomProperties.TryWriteCustomInfoText(
-                    partdoc,
+                    drawingDoc,
                     thicknessPropertyName,
                     thicknessValue,
                     out string? thicknessError);
                 if (!string.IsNullOrWhiteSpace(thicknessError))
                 {
-                    Console.WriteLine($"[newdrw] 实体「{bodyLabel}」板厚属性写入失败：{thicknessError}");
-                }
-
-                // 保留旧的配置级「材料」属性，兼容未重建的旧表；新表使用实体专属属性。
-                string? flatPatternConfig = multi_body_sheet_metal_state.GetFlatPatternConfigurationForBody(bodyLabel);
-                if (!string.IsNullOrWhiteSpace(flatPatternConfig) && material.Length > 0)
-                {
-                    PartCustomProperties.TryWriteCustomInfoTextForConfiguration(
-                        partdoc,
-                        flatPatternConfig,
-                        PartCustomProperties.MaterialPropertyName,
-                        material,
-                        out _);
+                    Console.WriteLine($"[newdrw] 实体「{bodyLabel}」板厚属性写入工程图失败：{thicknessError}");
                 }
 
                 propertyNames[bodyLabel] = thicknessPropertyName;
@@ -1004,7 +1026,8 @@ namespace tools
             ModelDoc2 drawingDoc,
             ModelDoc2 partdoc,
             IReadOnlyDictionary<string, string> bodyThicknessProperties,
-            string? mirrorNote)
+            string? mirrorNote,
+            bool skipSheetsWithManagedTable = false)
         {
             if (drawingDoc is not DrawingDoc drawing
                 || bodyThicknessProperties == null
@@ -1026,6 +1049,20 @@ namespace tools
                 }
 
                 drawing.ActivateSheet(sheetName);
+                if (skipSheetsWithManagedTable
+                    && drawing_part_info_table.CurrentSheetHasManagedTable(drawingDoc))
+                {
+                    int pruned = drawing_part_info_table.PruneDuplicateManagedTables(drawingDoc);
+                    if (pruned > 0)
+                    {
+                        Console.WriteLine($"newdrw 已有工程图：sheet「{sheetName}」清理重复信息表 {pruned} 张");
+                    }
+
+                    // 旧表「材质」列原为 $PRPSHEET（读零件），就地改写为 $PRP（读工程图属性）
+                    drawing_part_info_table.RewriteManagedTableMaterialLinkToDrawing(drawingDoc, propertyName);
+                    return;
+                }
+
                 string basePartName = PartCustomProperties.ReadPartNameCustomProperty(partdoc);
                 if (basePartName.Length == 0)
                 {
@@ -1045,7 +1082,7 @@ namespace tools
         /// 独立方法：为零件工程图添加/重建右下角零件信息表（newdrw「添加表格」步骤同口径，可脱离 newdrw 单独调用；
         /// 供桥接 add_part_drawing_info_table 使用）。不重建视图、不重跑标注。
         /// 多实体：刷新实体专属材质/板厚属性后按 sheet↔实体匹配，用「零件名-实体名」+ 实体专属板厚属性生成；
-        /// 单实体：把材料写入零件文档级「材料」属性后逐 sheet 按默认 $PRP/$PRPSHEET 链接生成；
+        /// 单实体：材质等出图属性同步到工程图文档后逐 sheet 按默认 $PRP 链接生成；
         /// 镜像零件在表上方插独立大字注释。完成后静默保存零件与工程图。
         /// </summary>
         /// <returns>null=成功；否则为失败原因文本。</returns>
@@ -1089,7 +1126,7 @@ namespace tools
                 IReadOnlyList<Body2> allSolidBodies = multi_body_drawing_views.EnumSolidBodies(partdoc);
                 if (allSolidBodies.Count > 1)
                 {
-                    // 多实体：每个实体刷新一次独立的材料/板厚属性；信息表按 sheet↔实体匹配链接
+                    // 多实体：每个实体刷新一次独立的材料/板厚属性（写工程图文档）；信息表按 sheet↔实体匹配链接
                     IReadOnlyList<Body2> sheetMetalBodies =
                         multi_body_drawing_views.FilterSheetMetalBodies(allSolidBodies);
                     if (sheetMetalBodies.Count == 0)
@@ -1099,6 +1136,7 @@ namespace tools
 
                     multi_body_sheet_metal_state.ClearBodyFlatPatternCaches();
                     Dictionary<string, string> perBodyThicknessProperties = RefreshPerBodyDrawingProperties(
+                        drawingModel,
                         partdoc,
                         sheetMetalBodies,
                         asm2bom.ResolvePerBodyMaterialDisplay(partdoc));
@@ -1106,16 +1144,14 @@ namespace tools
                 }
                 else
                 {
-                    // 单实体：写入零件文档级「材料」属性，供 $PRPSHEET:"材料" 读取
+                    // 单实体：材质等出图属性写入工程图文档（不写零件），信息表各列 $PRP 链接读取
                     string material = asm2bom.ResolveNewDrwMaterialDisplay(partdoc);
-                    if (!string.IsNullOrWhiteSpace(material))
-                    {
-                        PartCustomProperties.TryWriteCustomInfoText(
-                            partdoc,
-                            PartCustomProperties.MaterialPropertyName,
-                            material,
-                            out _);
-                    }
+                    PartCustomProperties.SyncPartCustomPropertiesToDrawing(
+                        partdoc,
+                        drawingModel,
+                        assemblyPath,
+                        string.IsNullOrWhiteSpace(material) ? null : material,
+                        partQuantity);
 
                     var drawingDoc = (DrawingDoc)drawingModel;
                     multi_body_drawing_views.ForEachDrawingSheet(drawingDoc, sheetName =>
@@ -1200,6 +1236,301 @@ namespace tools
             {
                 Console.WriteLine(
                     $"打标草图基准面与固定面不一致：已自动 FlipView 翻转 {flipped} 个平板型式视图");
+            }
+        }
+
+        /// <summary>图纸外「下料展开」视图与图纸右边界的间距（米）。</summary>
+        internal const double OutsideFlatViewRightGapM = 0.02;
+
+        /// <summary>
+        /// 在图纸右侧外创建一个干净的钣金展开视图（下料用）：
+        /// 不标任何尺寸（总长宽/折弯/螺纹都不标）、创建时隐藏折弯线、尽力隐藏装饰螺纹线，
+        /// 方向与图内平板型式保持一致。只加一个图外视图，不影响图内制造视图与零件。
+        /// </summary>
+        static View? CreateCleanFlatPatternOutsideSheet(
+            SldWorks swApp,
+            ModelDoc2 swModel,
+            DrawingDoc drawingDoc,
+            ModelDoc2 partdoc,
+            string partPath,
+            View parentFlatView,
+            string? scopeBodyName)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(partPath) || parentFlatView == null)
+                {
+                    return null;
+                }
+
+                ActivateSheetOfView(drawingDoc, parentFlatView);
+                if (!TryGetSheetSizeM(drawingDoc, out double sheetW, out double sheetH))
+                {
+                    // 读取失败按 A4 横向兜底
+                    sheetW = 0.297;
+                    sheetH = 0.210;
+                }
+
+                double x = sheetW + OutsideFlatViewRightGapM;
+                double y = sheetH * 0.5;
+
+                EnsureSilentDrawingAutomation(swApp);
+                if (!string.IsNullOrWhiteSpace(scopeBodyName))
+                {
+                    multi_body_drawing_views.PrepareParentViewForFlatPattern(
+                        swApp, swModel, drawingDoc, partdoc, parentFlatView, scopeBodyName);
+                    EnsureSilentDrawingAutomation(swApp);
+                }
+                else
+                {
+                    SelectParentDrawingView(swModel, parentFlatView);
+                }
+
+                // NotAligned=true 按坐标落位（图纸外无需对齐）；HideBendLines=true 隐藏折弯线
+                View? view = drawingDoc.CreateFlatPatternViewFromModelView3(
+                    partPath, "", x, y, 0, true, true);
+                swModel.ClearSelection2(true);
+                if (view == null)
+                {
+                    Console.WriteLine("[newdrw] 图纸外下料展开视图创建失败（CreateFlatPatternViewFromModelView3 返回 null）");
+                    return null;
+                }
+
+                if (!string.IsNullOrWhiteSpace(scopeBodyName))
+                {
+                    multi_body_drawing_views.TryScopeViewToBody(swModel, drawingDoc, view, scopeBodyName);
+                    string? flatCfg = multi_body_sheet_metal_state.GetFlatPatternConfigurationForBody(scopeBodyName);
+                    multi_body_drawing_views.TrySetViewFlatPatternConfiguration(view, flatCfg, scopeBodyName);
+                }
+
+                swModel.EditRebuild3();
+                TryCopyFlipView(parentFlatView, view);
+                try { view.UseSheetScale = 1; } catch { /* ignore */ }
+                ApplyDrawingViewDisplaySettings(swModel, drawingDoc, view, "图纸外下料展开");
+                TryPlaceViewOutsideSheetRight(swModel, view, sheetW, sheetH, OutsideFlatViewRightGapM);
+
+                // 螺纹线尽力隐藏（仅该视图显示，HideCosmeticThread；失败不影响出图）
+                try
+                {
+                    threadhol_dim.HideCosmeticThreadsInDrawingView(
+                        swModel, drawingDoc, view, (PartDoc)partdoc, restrictComp: null);
+                }
+                catch (Exception threadEx)
+                {
+                    Console.WriteLine($"[newdrw] 图纸外展开视图隐藏螺纹线失败：{threadEx.Message}");
+                }
+
+                swModel.EditRebuild3();
+                Console.WriteLine(
+                    $"[newdrw] 已在图纸右侧外创建下料展开视图「{view.Name}」（不标尺寸/隐藏折弯线与螺纹线）");
+                return view;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[newdrw] 图纸外下料展开视图创建失败：{ex.Message}");
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 已有工程图重跑：各 sheet 若缺图纸外「下料展开」视图则按该 sheet 的平板型式补建（幂等，已有则跳过）。
+        /// 非钣金工程图无平板型式视图，天然跳过。
+        /// </summary>
+        static void AddMissingOutsideFlatViewsToExistingDrawing(
+            SldWorks swApp,
+            ModelDoc2? drawingModel,
+            ModelDoc2 partdoc)
+        {
+            if (drawingModel == null || partdoc == null
+                || drawingModel.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                return;
+            }
+
+            string partPath = partdoc.GetPathName()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                return;
+            }
+
+            var drawingDoc = (DrawingDoc)drawingModel;
+            try
+            {
+                if (drawingDoc.GetSheetNames() is not object[] sheetNames)
+                {
+                    return;
+                }
+
+                foreach (object sheetNameObj in sheetNames)
+                {
+                    string sheetName = sheetNameObj?.ToString()?.Trim() ?? string.Empty;
+                    if (sheetName.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    drawingDoc.ActivateSheet(sheetName);
+                    if (drawingDoc.GetCurrentSheet() is not Sheet sheet
+                        || sheet.GetViews() is not object[] sheetViews)
+                    {
+                        continue;
+                    }
+
+                    View? inSheetFlat = null;
+                    bool hasOutsideFlat = false;
+                    for (int viewIndex = 1; viewIndex < sheetViews.Length; viewIndex++)
+                    {
+                        if (sheetViews[viewIndex] is not View view)
+                        {
+                            continue;
+                        }
+
+                        bool isFlat = TryIsFlatPatternDrawingView(view);
+                        if (drw_view_layout.IsViewOutsideSheetRight(view))
+                        {
+                            hasOutsideFlat |= isFlat;
+                        }
+                        else if (isFlat && inSheetFlat == null)
+                        {
+                            inSheetFlat = view;
+                        }
+                    }
+
+                    if (inSheetFlat == null || hasOutsideFlat)
+                    {
+                        continue;
+                    }
+
+                    Console.WriteLine($"[newdrw] 已有工程图 sheet「{sheetName}」缺图纸外下料展开视图，补建");
+                    EnsureSilentDrawingAutomation(swApp);
+                    string? scopeBodyName = multi_body_drawing_views.TryGetBodyNameForSheet(
+                        drawingDoc, sheetName, partdoc);
+                    CreateCleanFlatPatternOutsideSheet(
+                        swApp, drawingModel, drawingDoc, partdoc, partPath, inSheetFlat, scopeBodyName);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[newdrw] 补建图纸外下料展开视图失败：{ex.Message}");
+            }
+        }
+
+        static bool TryIsFlatPatternDrawingView(View view)
+        {
+            try
+            {
+                return view.IsFlatPatternView();
+            }
+            catch
+            {
+                // 旧版 Interop 无 IsFlatPatternView 时回退方向名
+            }
+
+            string orientation = view.GetOrientationName()?.Trim() ?? string.Empty;
+            return orientation.Equals("平板型式", StringComparison.Ordinal)
+                   || orientation.Equals("Flat pattern", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static void ActivateSheetOfView(DrawingDoc drawingDoc, View view)
+        {
+            try
+            {
+                if (view.Sheet is Sheet sheet)
+                {
+                    string sheetName = sheet.GetName();
+                    if (!string.IsNullOrWhiteSpace(sheetName))
+                    {
+                        drawingDoc.ActivateSheet(sheetName);
+                    }
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+        }
+
+        static bool TryGetSheetSizeM(DrawingDoc drawingDoc, out double sheetWidthM, out double sheetHeightM)
+        {
+            sheetWidthM = 0;
+            sheetHeightM = 0;
+            try
+            {
+                if (drawingDoc.GetCurrentSheet() is not Sheet sheet)
+                {
+                    return false;
+                }
+
+                double[]? props = sheet.GetProperties2() as double[];
+                if (props == null || props.Length < 7 || props[5] <= 0 || props[6] <= 0)
+                {
+                    return false;
+                }
+
+                sheetWidthM = props[5];
+                sheetHeightM = props[6];
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static void TryCopyFlipView(View source, View target)
+        {
+            try
+            {
+                bool flip = source.FlipView;
+                if (flip != target.FlipView)
+                {
+                    target.FlipView = flip;
+                    Console.WriteLine($"[newdrw] 下料展开视图 FlipView 同步为 {flip}（与图内平板型式一致）");
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[newdrw] 同步 FlipView 失败：{ex.Message}");
+            }
+        }
+
+        /// <summary>平移视图：左缘 = 图纸右边界 + 间隙，垂直居中于图纸高度。</summary>
+        static void TryPlaceViewOutsideSheetRight(
+            ModelDoc2 swModel,
+            View view,
+            double sheetWidthM,
+            double sheetHeightM,
+            double gapM)
+        {
+            try
+            {
+                if (view.GetOutline() is not double[] outline || outline.Length < 4
+                    || view.Position is not double[] pos || pos.Length < 2)
+                {
+                    return;
+                }
+
+                double targetXMin = sheetWidthM + gapM;
+                double targetCenterY = sheetHeightM * 0.5;
+                double nowCenterY = (outline[1] + outline[3]) * 0.5;
+                double nx = pos[0] + (targetXMin - outline[0]);
+                double ny = pos[1] + (targetCenterY - nowCenterY);
+                if (Math.Abs(nx - pos[0]) < 1e-9 && Math.Abs(ny - pos[1]) < 1e-9)
+                {
+                    return;
+                }
+
+                view.Position = new double[] { nx, ny };
+                swModel.EditRebuild3();
+                if (view.GetOutline() is double[] after && after.Length >= 4)
+                {
+                    Console.WriteLine(
+                        $"[newdrw] 下料展开视图落位：左缘 {after[0] * 1000:F1} mm（图纸右缘 {sheetWidthM * 1000:F0} mm 之外），垂直居中");
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[newdrw] 下料展开视图平移失败：{ex.Message}");
             }
         }
 
