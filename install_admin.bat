@@ -121,4 +121,4 @@ echo  Restart SolidWorks once to load the addin.
 echo  Use csharp_sw\sw_plugin_loader\unregister_addin.ps1 to uninstall later.
 echo ========================================
 echo.
-pause
+pause
