@@ -10,11 +10,13 @@ $env:PATH = "C:\Program Files\dotnet;C:\Program Files\nodejs;" + $env:PATH
 $ErrorActionPreference = "Stop"
 
 # 颜色输出函数
+# 用 Write-Host 输出（不进函数返回值流），否则 $x = Register-Xxx 会把提示文本一并捕获，
+# 导致布尔判断恒为真、安装总结误报"注册成功"
 function Write-ColorOutput($ForegroundColor) {
     $fc = $host.UI.RawUI.ForegroundColor
     $host.UI.RawUI.ForegroundColor = $ForegroundColor
     if ($args) {
-        Write-Output $args
+        Write-Host @args
     }
     $host.UI.RawUI.ForegroundColor = $fc
 }
@@ -111,10 +113,12 @@ function Register-CADPlugin {
     Write-Info "注册 AutoCAD 插件"
     Write-Info "========================================"
     
-    $dllPath = Join-Path $ProjectPath "bin\Release\net48\cad_plugin.dll"
+    # AutoCAD 加载的是热重载壳 cad_loader.dll（业务核心由壳按 core\ 槽目录加载，
+    # 见 csharp_cad\cad_plugin\register.ps1），Release 输出与核心同目录
+    $dllPath = Join-Path $ProjectPath "bin\Release\net48\cad_loader.dll"
     
     if (-not (Test-Path $dllPath)) {
-        Write-Error "CAD插件DLL不存在: $dllPath"
+        Write-Error "CAD插件加载器DLL不存在: $dllPath"
         return $false
     }
     
@@ -152,7 +156,7 @@ function Register-CADPlugin {
             Write-Info "注册: $($v.Version) - $($v.Product)"
             
             New-Item -Path $appPath -Force | Out-Null
-            New-ItemProperty -Path $appPath -Name 'DESCRIPTION' -Value 'CAD Plugin' -PropertyType String -Force | Out-Null
+            New-ItemProperty -Path $appPath -Name 'DESCRIPTION' -Value 'CAD Plugin Loader (hot-reload host)' -PropertyType String -Force | Out-Null
             New-ItemProperty -Path $appPath -Name 'LOADCTRLS' -Value 2 -PropertyType DWord -Force | Out-Null
             New-ItemProperty -Path $appPath -Name 'LOADER' -Value $dllPath -PropertyType String -Force | Out-Null
             New-ItemProperty -Path $appPath -Name 'MANAGED' -Value 1 -PropertyType DWord -Force | Out-Null
@@ -323,6 +327,12 @@ function Main {
     Write-Info "========================================"
     $cadProjectPath = Join-Path $rootPath "csharp_cad\cad_plugin"
     $cadBuildSuccess = Build-Project -ProjectPath $cadProjectPath -Configuration "Release"
+    
+    if ($cadBuildSuccess) {
+        # cad_loader（AutoCAD 实际加载的热重载壳）输出到 cad_plugin\bin\Release\net48\
+        $cadLoaderProjectPath = Join-Path $rootPath "csharp_cad\cad_loader"
+        $cadBuildSuccess = Build-Project -ProjectPath $cadLoaderProjectPath -Configuration "Release"
+    }
     
     if ($cadBuildSuccess) {
         Write-Success "AutoCAD插件构建成功"
