@@ -1,1 +1,14 @@
-{}
+{
+    "about": {
+        "name": "关于",
+        "type": "info",
+        "level": "info",
+        "hint": "本适配器由 webchat 插件自动创建和管理：机器人的回复不外发平台，直接环回给插件的本地 HTTP API（ZCode /kira 等本地客户端）。无需在此配置任何内容。",
+        "locales": {
+            "en": {
+                "name": "About",
+                "hint": "Auto-managed by the webchat plugin: bot replies loop back to the plugin's local HTTP API (ZCode /kira and other local clients). Nothing to configure here."
+            }
+        }
+    }
+}

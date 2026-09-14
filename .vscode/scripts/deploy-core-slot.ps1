@@ -1,4 +1,4 @@
-# Deploy sw_plugin build output to a new core slot and optionally trigger hot reload.
+﻿# Deploy sw_plugin build output to a new core slot and optionally trigger hot reload.
 param(
     [Parameter(Mandatory = $true)]
     [string]$PluginSourceDir,

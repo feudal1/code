@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>feudal_kira 控制台</title>
+<style>
+  body { margin:0; min-height:100vh; display:flex; align-items:flex-start; justify-content:center;
+         padding:40px 16px; box-sizing:border-box;
+         font-family: system-ui, "Microsoft YaHei", sans-serif; background:#f5f6f8; }
+  .card { background:#fff; border-radius:16px; box-shadow:0 2px 16px rgba(0,0,0,.08);
+          padding:28px 32px; width:100%; max-width:520px; }
+  h2 { margin:0 0 4px; color:#1f2430; }
+  .sub { margin:0 0 20px; color:#7a8194; font-size:13px; }
+  .feature { display:flex; align-items:center; justify-content:space-between; gap:16px;
+             padding:14px 0; border-top:1px solid #eef0f4; }
+  .feature:first-of-type { border-top:0; }
+  .feature .name { font-size:15px; color:#1f2430; font-weight:600; }
+  .feature .desc { font-size:12px; color:#7a8194; margin-top:3px; }
+  .switch { position:relative; width:44px; height:24px; flex:0 0 auto; }
+  .switch input { opacity:0; width:0; height:0; }
+  .slider { position:absolute; inset:0; border-radius:999px; background:#c3c8d4; cursor:pointer; transition:background .15s; }
+  .slider::before { content:""; position:absolute; width:18px; height:18px; border-radius:50%;
+                    left:3px; top:3px; background:#fff; transition:transform .15s; }
+  .switch input:checked + .slider { background:#34c37b; }
+  .switch input:checked + .slider::before { transform:translateX(20px); }
+  .switch input:disabled + .slider { opacity:.5; cursor:not-allowed; }
+  .script { margin-top:18px; padding:12px 14px; border-radius:10px; background:#f5f6f8;
+            font-size:12px; color:#5a6172; line-height:1.7; word-break:break-all; }
+  .script .ok { color:#34c37b; font-weight:600; }
+  .script .miss { color:#e5484d; font-weight:600; }
+  .test { margin-top:16px; display:flex; gap:10px; }
+  .test input { flex:1; border:1px solid #d9dfe8; border-radius:10px; padding:10px 14px;
+                font:inherit; font-size:14px; outline:none; }
+  .test input:focus { border-color:#4c8bf5; }
+  .test button { border:0; border-radius:10px; padding:10px 22px; font-size:14px; cursor:pointer;
+                 color:#fff; background:#4c8bf5; transition:background .15s; white-space:nowrap; }
+  .test button:hover:not(:disabled) { background:#3a77e0; }
+  .test button:disabled { background:#c3c8d4; cursor:not-allowed; }
+  #status { margin-top:12px; color:#4c8bf5; font-size:13px; min-height:18px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h2>feudal_kira 控制台</h2>
+  <p class="sub">随手开关 KiraAI 的功能；改动即时生效，无需重启。</p>
+
+  <div id="features"></div>
+
+  <div class="script" id="scriptInfo">正在读取脚本配置…</div>
+
+  <div class="test">
+    <input id="testText" type="text" placeholder="测试文本（对应 {text} 占位符，可留空）" />
+    <button id="testBtn" onclick="testSpeak()">测试发声</button>
+  </div>
+  <div id="status"></div>
+
+  <div class="script" id="zcInfo">正在读取 ZCode 注册状态…</div>
+
+  <div class="test">
+    <button id="zcBtn" onclick="zcodeRegister()">注册 ZCode 桥（适配器 + /kira 命令）</button>
+  </div>
+  <div id="zcStatus"></div>
+</div>
+
+<script>
+const BASE = "/api/plugin/feudal_kira";
+const status = t => document.getElementById("status").textContent = t;
+
+async function load() {
+  let data;
+  try {
+    const r = await fetch(BASE + "/features", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    data = await r.json();
+  } catch (e) {
+    document.getElementById("features").innerHTML =
+      "<div class='feature'><div class='desc'>读取失败：" + e.message + "</div></div>";
+    return;
+  }
+
+  const box = document.getElementById("features");
+  box.innerHTML = "";
+  for (const f of data.features) {
+    const row = document.createElement("div");
+    row.className = "feature";
+    row.innerHTML =
+      "<div><div class='name'></div><div class='desc'></div></div>" +
+      "<label class='switch'><input type='checkbox'><span class='slider'></span></label>";
+    row.querySelector(".name").textContent = f.name;
+    row.querySelector(".desc").textContent = f.desc || "";
+    const input = row.querySelector("input");
+    input.checked = !!f.enabled;
+    input.addEventListener("change", () => toggle(f.key, input));
+    box.appendChild(row);
+  }
+
+  const info = document.getElementById("scriptInfo");
+  const s = data.script || {};
+  const state = s.found
+    ? "<span class='ok'>✓ 已找到</span>"
+    : "<span class='miss'>✗ 未找到</span>（在「插件管理 → feudal_kira」里改「发声脚本」路径）";
+  info.innerHTML = "发声脚本：" + state + "<br>路径：" + (s.path || "-") +
+    "<br>参数模板：" + (s.args || "（不传参）") + "，{text} = 回复文本";
+}
+
+async function toggle(key, input) {
+  input.disabled = true;
+  try {
+    const r = await fetch(BASE + "/features", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, enabled: input.checked }),
+    });
+    if (!r.ok) throw new Error(r.status);
+    status(key + " 已" + (input.checked ? "开启" : "关闭"));
+  } catch (e) {
+    status("保存失败：" + e.message);
+    input.checked = !input.checked;
+  }
+  input.disabled = false;
+}
+
+async function testSpeak() {
+  const btn = document.getElementById("testBtn");
+  btn.disabled = true;
+  status("正在触发…");
+  try {
+    const r = await fetch(BASE + "/test-speak", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: document.getElementById("testText").value }),
+    });
+    const data = await r.json();
+    status((data.ok ? "✓ " : "✗ ") + (data.message || ""));
+  } catch (e) {
+    status("请求失败：" + e.message);
+  }
+  btn.disabled = false;
+}
+
+async function zcodeRegister() {
+  const btn = document.getElementById("zcBtn");
+  btn.disabled = true;
+  document.getElementById("zcStatus").textContent = "正在注册…";
+  try {
+    const r = await fetch(BASE + "/zcode-register", { method: "POST" });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || r.status);
+    const a = d.adapter || {}, c = d.command || {};
+    document.getElementById("zcStatus").innerHTML =
+      "适配器：" + (a.message || "-") + "<br>/kira：" + (c.message || "-");
+  } catch (e) {
+    document.getElementById("zcStatus").textContent = "注册失败：" + e.message;
+  }
+  btn.disabled = false;
+  loadZcode();
+}
+
+async function loadZcode() {
+  const el = document.getElementById("zcInfo");
+  let d;
+  try {
+    const r = await fetch(BASE + "/zcode-status", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    d = await r.json();
+  } catch (e) {
+    el.innerHTML = "读取 ZCode 注册状态失败：" + e.message;
+    return;
+  }
+  const w = d.webchat || {}, c = d.command || {};
+  const plug = w.loaded
+    ? "<span class='ok'>✓ webchat 插件已加载</span>" + (w.adapter_ready ? "，WebChat 适配器在线" : "，适配器未就绪")
+    : "<span class='miss'>✗ webchat 插件未加载</span>" +
+      (w.junction_exists ? "（已部署，重启 KiraAI 生效）" : "（未部署，点下方按钮自动部署）");
+  const cmd = !c.installed
+    ? "<span class='miss'>✗ /kira 未注册</span>"
+    : (c.up_to_date
+        ? "<span class='ok'>✓ /kira 已注册（与模板一致）</span>"
+        : "<span class='miss'>● /kira 已注册（模板有更新，可重新注册）</span>");
+  el.innerHTML = "<b>ZCode 注册</b>（已有则自动跳过，不会重复注册）<br>· " + plug +
+    "<br>· " + cmd + "<br>· 注册位置：" + (c.target || "-");
+}
+
+load();
+loadZcode();
+</script>
+</body>
+</html>

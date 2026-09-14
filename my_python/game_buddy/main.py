@@ -160,5 +160,9 @@ def main(argv=None):
     args.func(args)
 
 
+# run_game_buddy.py / g.bat 的入口名
+app = main
+
+
 if __name__ == "__main__":
     main()

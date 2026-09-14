@@ -21,6 +21,15 @@ ZCode /kira 命令 ──curl──> POST /api/plugin/webchat_plugin/send
 - 回复经自带的 WebChat 适配器环回，机器人连发多条也会收齐后再返回；
 - 无请求等待期间的回复视为"主动消息"，`GET /drain` 可供定时轮询取走。
 
+## WebUI 页面：注入 /kira 命令到 ZCode
+
+侧边栏「webchat」页面（order=52）提供一键注入按钮：
+
+- 「注入 /kira 命令到 ZCode」把插件自带的 `plugin/zcode/kira.md` 复制到 ZCode **用户级命令目录** `~/.zcode/commands/kira.md`，所有工作区的新会话都能用 `/kira 想说的话` 和 KiraAI 对话；
+- 页面会显示注入状态（未注入 / 已注入且与模板一致 / 已注入但模板有更新），重复点「注入」即更新；
+- 「从 ZCode 移除」删掉该命令文件；
+- 对应 API：`GET /zcode-cmd`（状态）、`POST /zcode-cmd/install`（注入）、`POST /zcode-cmd/remove`（移除）。
+
 ## API（监听 127.0.0.1，均免鉴权）
 
 | 方法 | 路径 | 说明 |

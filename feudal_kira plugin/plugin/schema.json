@@ -1,0 +1,47 @@
+{
+  "script_path": {
+    "name": "Voice script",
+    "type": "string",
+    "default": "C:\\code\\code\\say.bat",
+    "hint": "Script played after KiraAI finishes speaking (absolute path recommended)",
+    "locales": {
+      "zh": { "name": "发声脚本", "hint": "说话完插入语音用的脚本（建议绝对路径）。默认 say.bat：直接念回复文本，配置的 TTS 失败自动回落 edge-tts（免密钥）；想用游戏陪玩改写可改回 g.bat（需 LLM_API_KEY）" }
+    }
+  },
+  "script_args": {
+    "name": "Script arguments",
+    "type": "string",
+    "default": "\"{text}\"",
+    "hint": "Arguments appended to the script; {text} is replaced with the reply text. For g.bat always keep a subcommand (bare g.bat enters loop mode)",
+    "locales": {
+      "zh": { "name": "脚本参数", "hint": "追加给脚本的参数，{text} 会替换成回复文本；say.bat 直接传文本即可，g.bat 必须带子命令（如 chat \"{text}\"）" }
+    }
+  },
+  "delay": {
+    "name": "Delay (s)",
+    "type": "float",
+    "default": 0,
+    "hint": "Seconds to wait after the message is sent before playing (let KiraAI's own TTS finish first)",
+    "locales": {
+      "zh": { "name": "延迟（秒）", "hint": "消息发出后等待几秒再播放（等 KiraAI 自己的语音说完）" }
+    }
+  },
+  "min_interval": {
+    "name": "Min interval (s)",
+    "type": "float",
+    "default": 2,
+    "hint": "Skip triggering if the last play started less than this many seconds ago",
+    "locales": {
+      "zh": { "name": "最小间隔（秒）", "hint": "距上次触发不足该秒数时跳过，避免连发叠音" }
+    }
+  },
+  "min_text_length": {
+    "name": "Min text length",
+    "type": "int",
+    "default": 1,
+    "hint": "Ignore message chains whose text is shorter than this",
+    "locales": {
+      "zh": { "name": "最小文本长度", "hint": "文本短于该值的消息链不触发" }
+    }
+  }
+}

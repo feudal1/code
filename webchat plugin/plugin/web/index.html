@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>webchat · ZCode 桥</title>
+<style>
+  body { margin:0; min-height:100vh; display:flex; align-items:flex-start; justify-content:center;
+         padding:40px 16px; box-sizing:border-box;
+         font-family: system-ui, "Microsoft YaHei", sans-serif; background:#f5f6f8; }
+  .card { background:#fff; border-radius:16px; box-shadow:0 2px 16px rgba(0,0,0,.08);
+          padding:28px 32px; width:100%; max-width:560px; }
+  h2 { margin:0 0 4px; color:#1f2430; }
+  .sub { margin:0 0 20px; color:#7a8194; font-size:13px; }
+  .info { padding:12px 14px; border-radius:10px; background:#f5f6f8;
+          font-size:12px; color:#5a6172; line-height:1.7; word-break:break-all; }
+  .info .ok { color:#34c37b; font-weight:600; }
+  .info .miss { color:#e5484d; font-weight:600; }
+  .info .stale { color:#e5a13c; font-weight:600; }
+  .btns { margin-top:16px; display:flex; gap:10px; }
+  .btns button { border:0; border-radius:10px; padding:10px 22px; font-size:14px; cursor:pointer;
+                 color:#fff; background:#4c8bf5; transition:background .15s; white-space:nowrap; }
+  .btns button:hover:not(:disabled) { background:#3a77e0; }
+  .btns button:disabled { background:#c3c8d4; cursor:not-allowed; }
+  .btns button.ghost { background:#eef0f4; color:#5a6172; }
+  .btns button.ghost:hover:not(:disabled) { background:#e0e3ea; }
+  #status { margin-top:12px; color:#4c8bf5; font-size:13px; min-height:18px; }
+  .usage { margin-top:18px; padding-top:14px; border-top:1px solid #eef0f4;
+           font-size:12px; color:#7a8194; line-height:1.8; }
+  .usage code { background:#f5f6f8; border-radius:6px; padding:1px 6px; color:#1f2430; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h2>webchat · ZCode 桥</h2>
+  <p class="sub">把 <code style="font-size:12px">/kira</code> 斜杠命令注入 ZCode：之后在任意 ZCode 会话里输入 <b>/kira 想说的话</b>，消息会经本插件进入 KiraAI 的完整大脑，回复原样带回。</p>
+
+  <div class="info" id="cmdInfo">正在读取注入状态…</div>
+
+  <div class="btns">
+    <button id="installBtn" onclick="installCmd()">注入 /kira 命令到 ZCode</button>
+    <button id="removeBtn" class="ghost" onclick="removeCmd()" disabled>从 ZCode 移除</button>
+  </div>
+  <div id="status"></div>
+
+  <div class="usage">
+    前提：KiraAI 在跑（127.0.0.1:5267）且本插件已加载（插件未部署时先 <code>scripts\deploy.bat</code> 再重启 KiraAI）。<br>
+    注入位置是用户级命令目录，所有工作区的 ZCode 都能用；命令内容以插件自带的模板为准，重复点「注入」即可更新。
+  </div>
+</div>
+
+<script>
+const BASE = "/api/plugin/webchat_plugin";
+const status = t => document.getElementById("status").textContent = t;
+
+async function load() {
+  const info = document.getElementById("cmdInfo");
+  let data;
+  try {
+    const r = await fetch(BASE + "/zcode-cmd", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    data = await r.json();
+  } catch (e) {
+    info.innerHTML = "<span class='miss'>读取注入状态失败：" + e.message + "</span>";
+    return;
+  }
+
+  let state;
+  if (!data.source_ready) {
+    state = "<span class='miss'>✗ 插件缺少命令模板</span>（重新部署本插件后再试）";
+  } else if (!data.installed) {
+    state = "<span class='miss'>✗ 未注入</span>";
+  } else if (data.up_to_date) {
+    state = "<span class='ok'>✓ 已注入（与模板一致）</span>";
+  } else {
+    state = "<span class='stale'>● 已注入（与当前模板不同，可重新注入更新）</span>";
+  }
+  info.innerHTML = "/kira 命令状态：" + state + "<br>注入位置：" + (data.target || "-") +
+                   "<br>聊天接口：" + BASE + "/send";
+
+  document.getElementById("installBtn").disabled = !data.source_ready;
+  document.getElementById("removeBtn").disabled = !data.installed;
+}
+
+async function installCmd() {
+  const btn = document.getElementById("installBtn");
+  btn.disabled = true;
+  status("正在注入…");
+  try {
+    const r = await fetch(BASE + "/zcode-cmd/install", { method: "POST" });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.status);
+    status("✓ 已注入：" + data.target + "（新开的 ZCode 会话即可用 /kira）");
+  } catch (e) {
+    status("注入失败：" + e.message);
+  }
+  btn.disabled = false;
+  load();
+}
+
+async function removeCmd() {
+  const btn = document.getElementById("removeBtn");
+  btn.disabled = true;
+  status("正在移除…");
+  try {
+    const r = await fetch(BASE + "/zcode-cmd/remove", { method: "POST" });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.status);
+    status("已从 ZCode 移除 /kira 命令");
+  } catch (e) {
+    status("移除失败：" + e.message);
+  }
+  btn.disabled = false;
+  load();
+}
+
+load();
+</script>
+</body>
+</html>

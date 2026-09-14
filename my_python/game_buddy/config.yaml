@@ -36,10 +36,17 @@ screenshot_jpeg_quality: 85
 voice_enabled: true
 # TTS 提供商：
 #   gsv_api  — 本机 GPT-SoVITS API（社区现成蔚蓝档案角色包，推荐）
+#   gsv      — gsv-tts-lite 进程内推理（免服务、免 API key，CPU 可跑）
 #   genie    — pip install genie-tts，内置 mika 等 ONNX 模型
 #   dashscope — 通义 CosyVoice
 #   edge     — 微软 edge-tts
-tts_provider: gsv_api
+tts_provider: gsv
+
+# gsv-tts-lite 音色：ptools/tts/gsv.py 的 PRESETS（bu_hez / laffey_anan），
+# 也可用 gsv_spk_audio + gsv_prompt_audio + gsv_prompt_text 指定自己的参考音频
+gsv_character: laffey_anan
+gsv_use_bert: true
+gsv_stream: true
 
 # 本机 GPT-SoVITS：先运行 python api_v2.py 或 api_role_v3.py（默认 9880）
 gsv_api_url: "http://127.0.0.1:9880"

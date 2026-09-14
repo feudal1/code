@@ -7,11 +7,13 @@ set "SCRIPT_DIR=%~dp0"
 set "PLUGIN_SRC=%SCRIPT_DIR%..\plugin"
 set "LINK_NAME=webchat_plugin"
 
-rem Locate KiraAI: sibling of the repo's parent (E:\code\code -> E:\code\KiraAI)
-for %%I in ("%SCRIPT_DIR%..\..\..\KiraAI") do set "KIRA_DIR=%%~fI"
-if not exist "%KIRA_DIR%\data" set "KIRA_DIR=E:\code\KiraAI"
-if not exist "%KIRA_DIR%\data" (
-    echo [deploy] KiraAI install not found. Edit KIRA_DIR in this script.
+rem Locate KiraAI: repo sibling first, then known install locations
+set "KIRA_DIR="
+for %%I in ("%SCRIPT_DIR%..\..\..\KiraAI" "E:\code\KiraAI" "C:\othercode\KiraAI-2.34.2\KiraAI-2.34.2") do (
+    if not defined KIRA_DIR if exist "%%~fI\data" set "KIRA_DIR=%%~fI"
+)
+if not defined KIRA_DIR (
+    echo [deploy] KiraAI install not found. Edit KIRA_DIR candidates in this script.
     exit /b 1
 )
 

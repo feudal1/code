@@ -2,13 +2,14 @@ import asyncio
 import json
 import time
 import uuid
+from pathlib import Path
 
 from fastapi import HTTPException
 from pydantic import BaseModel
 
 from core.chat import KiraIMMessage, KiraMessageEvent, MessageChain, User
 from core.chat.message_elements import Text
-from core.plugin import BasePlugin, logger, register
+from core.plugin import BasePlugin, PageMenu, PluginPage, logger, register
 
 
 class SendBody(BaseModel):
@@ -168,3 +169,68 @@ class WebChatPlugin(BasePlugin):
         """取走 AI 主动发来、尚无请求等待的未读消息（轮询用）。"""
         messages, self._unread = self._unread, []
         return {"messages": messages}
+
+    # ── WebUI 页面（侧边栏 → webchat · ZCode 桥）─────────────────────
+
+    @register.page(
+        "/console",
+        auth=False,  # 与 feudal_kira 一致：本机 KiraAI 全局免令牌，页面同步关掉
+        menu=PageMenu(label={"zh": "webchat", "en": "WebChat"}, icon="ChatDotRound", order=52),
+    )
+    def console_page(self) -> PluginPage:
+        return PluginPage.from_folder("./web")
+
+    # ── /kira 命令注入 ZCode ────────────────────────────────────────
+
+    def _command_source(self) -> Path:
+        return Path(__file__).resolve().parent / "zcode" / "kira.md"
+
+    @staticmethod
+    def _command_target() -> Path:
+        # ZCode 用户级命令目录：~/.zcode/commands/kira.md，所有工作区可用
+        return Path.home() / ".zcode" / "commands" / "kira.md"
+
+    @staticmethod
+    def _read_text(path: Path) -> str | None:
+        try:
+            return path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+
+    @register.api("GET", "/zcode-cmd", auth=False)
+    async def api_zcode_cmd_status(self):
+        src_text = self._read_text(self._command_source())
+        tgt_text = self._read_text(self._command_target())
+        return {
+            "target": str(self._command_target()),
+            "source_ready": src_text is not None,
+            "installed": tgt_text is not None,
+            "up_to_date": src_text is not None and tgt_text == src_text,
+            "adapter_ready": self.adapter_name is not None,
+        }
+
+    @register.api("POST", "/zcode-cmd/install", auth=False)
+    async def api_zcode_cmd_install(self):
+        src_text = self._read_text(self._command_source())
+        if src_text is None:
+            raise HTTPException(status_code=500, detail=f"插件缺少命令模板：{self._command_source()}")
+        target = self._command_target()
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(src_text, encoding="utf-8", newline="\n")
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"写入失败：{e}")
+        logger.info(f"[WebChat] /kira 命令已注入 ZCode：{target}")
+        return {"ok": True, "target": str(target)}
+
+    @register.api("POST", "/zcode-cmd/remove", auth=False)
+    async def api_zcode_cmd_remove(self):
+        target = self._command_target()
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"删除失败：{e}")
+        logger.info(f"[WebChat] /kira 命令已从 ZCode 移除：{target}")
+        return {"ok": True}

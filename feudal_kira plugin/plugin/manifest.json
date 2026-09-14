@@ -1,0 +1,16 @@
+{
+    "display_name": "Feudal Kira",
+    "plugin_id": "feudal_kira",
+    "uninstallable": true,
+    "version": "0.1.0",
+    "author": "feudal_1",
+    "description": "KiraAI feature switches page: toggle features on/off; plays a voice line via g.ps.bat after KiraAI finishes each reply.",
+    "repo": null,
+    "tags": ["feudal_kira"],
+    "locales": {
+        "zh": {
+            "display_name": "feudal_kira 插件",
+            "description": "KiraAI 功能开关台：页面里随手开关功能；说话完用 g.ps.bat 插入语音播放。"
+        }
+    }
+}

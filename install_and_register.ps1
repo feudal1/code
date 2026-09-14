@@ -250,54 +250,44 @@ function Build-TypeScript {
     }
 }
 
-# 创建桌面快捷方式
-function Create-DesktopShortcut {
-    param(
-        [string]$Name,
-        [string]$TargetPath,
-        [string]$Arguments = "",
-        [string]$Description = "",
-        [string]$IconPath = ""
-    )
-    
-    $WshShell = New-Object -ComObject WScript.Shell
-    $desktopPath = [Environment]::GetFolderPath("Desktop")
-    $shortcutPath = Join-Path $desktopPath "$Name.lnk"
-    
-    $shortcut = $WshShell.CreateShortcut($shortcutPath)
-    $shortcut.TargetPath = $TargetPath
-    $shortcut.Arguments = $Arguments
-    $shortcut.Description = $Description
-    
-    if ($IconPath -and (Test-Path $IconPath)) {
-        $shortcut.IconLocation = $IconPath
-    }
-    
-    $shortcut.Save()
-    
-    Write-Success "桌面快捷方式已创建: $shortcutPath"
-}
+# 创建桌面快捷方式（指向 my_typescript\t.ps1 一体化启动脚本）
+function New-DesktopShortcut {
+    param([string]$TsPath)
 
-# 创建工作项目助手快捷方式
-function Create-WorkAssistantShortcuts {
-    param([string]$RootPath)
-    
     Write-Info "========================================"
     Write-Info "创建桌面快捷方式"
     Write-Info "========================================"
-    
-    # SolidWorks插件快捷方式 - 指向SolidWorks
-    $swDllPath = Join-Path $RootPath "csharp_sw\sw_plugin\bin\Release\net48\core\sw_plugin.dll"
-    if (Test-Path $swDllPath) {
-        # 尝试找到SolidWorks可执行文件
-        $swExe = Get-ChildItem "C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe" -ErrorAction SilentlyContinue | 
-                  Select-Object -First 1 -ExpandProperty FullName
-        
-        if ($swExe) {
-            Create-DesktopShortcut -Name "工作项目助手-SW" -TargetPath $swExe -Description "工作项目助手 - SolidWorks插件"
-        } else {
-            Write-Warning "未找到SolidWorks可执行文件，跳过SW快捷方式创建"
+
+    $launcher = Join-Path $TsPath "t.ps1"
+    if (-not (Test-Path $launcher)) {
+        Write-Warning "未找到启动脚本，跳过桌面快捷方式: $launcher"
+        return $false
+    }
+
+    try {
+        $desktop = [Environment]::GetFolderPath('Desktop')
+        if (-not $desktop) {
+            Write-Warning "无法解析桌面目录，跳过桌面快捷方式"
+            return $false
         }
+        $lnkPath = Join-Path $desktop "工作项目助手.lnk"
+        $shell = New-Object -ComObject WScript.Shell
+        $sc = $shell.CreateShortcut($lnkPath)
+        $sc.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        $sc.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$launcher`""
+        $sc.WorkingDirectory = $TsPath
+        $sc.Description = "工作项目助手（一体化启动：接口 / 桌面窗 / 隧道）"
+        # 图标：优先用 node_modules 里的 electron.exe，缺失则保持默认图标
+        $electronExe = Join-Path $TsPath "node_modules\electron\dist\electron.exe"
+        if (Test-Path $electronExe) {
+            $sc.IconLocation = "$electronExe,0"
+        }
+        $sc.Save()
+        Write-Success "桌面快捷方式已创建: $lnkPath"
+        return $true
+    } catch {
+        Write-Warning "创建桌面快捷方式失败: $_"
+        return $false
     }
 }
 
@@ -323,7 +313,7 @@ function Main {
     
     # 构建CAD插件
     Write-Info "========================================"
-    Write-Info "步骤 1/5: 构建 AutoCAD 插件"
+    Write-Info "步骤 1/6: 构建 AutoCAD 插件"
     Write-Info "========================================"
     $cadProjectPath = Join-Path $rootPath "csharp_cad\cad_plugin"
     $cadBuildSuccess = Build-Project -ProjectPath $cadProjectPath -Configuration "Release"
@@ -343,7 +333,7 @@ function Main {
     
     # 构建SolidWorks插件
     Write-Info "========================================"
-    Write-Info "步骤 2/5: 构建 SolidWorks 插件"
+    Write-Info "步骤 2/6: 构建 SolidWorks 插件"
     Write-Info "========================================"
     $swProjectPath = Join-Path $rootPath "csharp_sw\sw_plugin"
     $swBuildSuccess = Build-Project -ProjectPath $swProjectPath -Configuration "Release"
@@ -357,7 +347,7 @@ function Main {
     
     # 构建SolidWorks插件加载器
     Write-Info "========================================"
-    Write-Info "步骤 3/5: 构建 SolidWorks 插件加载器"
+    Write-Info "步骤 3/6: 构建 SolidWorks 插件加载器"
     Write-Info "========================================"
     $swLoaderProjectPath = Join-Path $rootPath "csharp_sw\sw_plugin_loader"
     $swLoaderBuildSuccess = Build-Project -ProjectPath $swLoaderProjectPath -Configuration "Release"
@@ -371,7 +361,7 @@ function Main {
     
     # 构建 TypeScript/Electron 项目
     Write-Info "========================================"
-    Write-Info "步骤 4/5: 构建 TypeScript/Electron 项目"
+    Write-Info "步骤 4/6: 构建 TypeScript/Electron 项目"
     Write-Info "========================================"
     $tsProjectPath = Join-Path $rootPath "my_typescript"
     $tsBuildSuccess = Build-TypeScript -TsPath $tsProjectPath
@@ -384,24 +374,27 @@ function Main {
     
     # 注册插件
     Write-Info "========================================"
-    Write-Info "步骤 5/5: 注册插件"
+    Write-Info "步骤 5/6: 注册插件"
     Write-Info "========================================"
     
     $cadRegSuccess = $false
     if ($cadBuildSuccess) {
         $cadRegSuccess = Register-CADPlugin -ProjectPath $cadProjectPath
     }
-    
+
     $swRegSuccess = $false
     if ($swLoaderBuildSuccess) {
         $swRegSuccess = Register-SWPlugin -ProjectPath $swProjectPath
     }
     Write-Info ""
-    
-    # 创建桌面快捷方式
-    Create-WorkAssistantShortcuts -RootPath $rootPath
+
+    # 桌面快捷方式（工作助手 t.ps1）
+    Write-Info "========================================"
+    Write-Info "步骤 6/6: 创建桌面快捷方式"
+    Write-Info "========================================"
+    $desktopShortcutSuccess = New-DesktopShortcut -TsPath $tsProjectPath
     Write-Info ""
-    
+
     # 总结
     Write-Info "========================================"
     Write-Info "安装完成总结"
@@ -429,9 +422,15 @@ function Main {
     } else {
         Write-Warning "⚠ TypeScript/Electron: 构建失败或跳过"
     }
+
+    if ($desktopShortcutSuccess) {
+        Write-Success "✓ 桌面快捷方式: 已创建（工作项目助手 → t.ps1）"
+    } else {
+        Write-Warning "⚠ 桌面快捷方式: 未创建"
+    }
     
     Write-Info ""
-    Write-Info "桌面快捷方式处理完成，可以直接启动CAD或SolidWorks使用插件"
+    Write-Info "安装完成，插件已注册，启动 AutoCAD 或 SolidWorks 即可加载使用"
     Write-Info ""
     
 }

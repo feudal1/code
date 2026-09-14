@@ -2432,6 +2432,9 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "create_hex_step_shaft", StringComparison.OrdinalIgnoreCase))
                 return RunOnMainThread(() => CreateHexStepShaftBridge(request));
 
+            if (string.Equals(rawAction, "feudal3d_build_model", StringComparison.OrdinalIgnoreCase))
+                return RunOnMainThread(() => Feudal3dBuildModelBridge(request));
+
             if (string.Equals(rawAction, "create_empty_assembly", StringComparison.OrdinalIgnoreCase))
             {
                 return RunOnMainThread(() => CreateEmptyAssemblyBridge(request));
@@ -8661,6 +8664,33 @@ namespace SolidWorksAddinStudy
             catch (Exception ex) { return BridgeResponse.Fail("建模失败（保留当前新零件供检查）: " + ex.Message); }
         }
 
+        /// <summary>Feudal3D 特征列表 → 新建零件（基准面+草图+凸台拉伸）。</summary>
+        private BridgeResponse Feudal3dBuildModelBridge(BridgeRequest request)
+        {
+            var app = GetSwApp();
+            if (app == null) return BridgeResponse.Fail("SolidWorks 未连接");
+            string path = request.DocumentPath;
+            if (string.IsNullOrWhiteSpace(path)) path = request.Arguments?["documentPath"]?.ToString();
+            if (string.IsNullOrWhiteSpace(path)) return BridgeResponse.Fail("documentPath 不能为空（新零件保存路径）");
+            try
+            {
+                var data = tools.Feudal3dBuildModel.Create(app, path, request.Arguments);
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = "Feudal3D 模型已在 SolidWorks 生成并保存；" + (data["check"]?.ToString() ?? ""),
+                    Data = data,
+                    ActiveDocumentPath = data["documentPath"]?.ToString(),
+                    ActiveDocumentExtension = ".sldprt",
+                    ActiveDocumentFileName = Path.GetFileName(path)
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail("Feudal3D 建模失败（保留当前新零件供检查）: " + ex.Message);
+            }
+        }
+
         /// <summary>按模板新建空装配体并保存到 documentPath。</summary>
         private BridgeResponse CreateEmptyAssemblyBridge(BridgeRequest request)
         {
@@ -10754,6 +10784,8 @@ namespace SolidWorksAddinStudy
                     return RunOnMainThread(() => CreateGuideRollerBridge(request));
                 case "create_hex_step_shaft":
                     return RunOnMainThread(() => CreateHexStepShaftBridge(request));
+                case "feudal3d_build_model":
+                    return RunOnMainThread(() => Feudal3dBuildModelBridge(request));
                 case "create_empty_assembly":
                     return RunOnMainThread(() => CreateEmptyAssemblyBridge(request));
                 case "insert_assembly_component":
@@ -11042,6 +11074,9 @@ namespace SolidWorksAddinStudy
 
             if (string.Equals(actionName, "create_hex_step_shaft", StringComparison.OrdinalIgnoreCase))
                 return RunOnMainThread(() => CreateHexStepShaftBridge(request));
+
+            if (string.Equals(actionName, "feudal3d_build_model", StringComparison.OrdinalIgnoreCase))
+                return RunOnMainThread(() => Feudal3dBuildModelBridge(request));
 
             if (string.Equals(actionName, "create_empty_assembly", StringComparison.OrdinalIgnoreCase))
             {
@@ -13415,6 +13450,8 @@ namespace SolidWorksAddinStudy
                     return RunOnMainThread(() => CreateGuideRollerBridge(request));
                 case "create_hex_step_shaft":
                     return RunOnMainThread(() => CreateHexStepShaftBridge(request));
+                case "feudal3d_build_model":
+                    return RunOnMainThread(() => Feudal3dBuildModelBridge(request));
                 case "create_empty_assembly":
                 {
                     string docPath = (
