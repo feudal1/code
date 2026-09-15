@@ -2389,6 +2389,17 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
             }
 
+            if (string.Equals(rawAction, "capture_feudal3d_assembly", StringComparison.OrdinalIgnoreCase))
+            {
+                return CaptureFeudal3dAssemblyBridge();
+            }
+
+            if (string.Equals(rawAction, "export_feudal3d_exact_part", StringComparison.OrdinalIgnoreCase))
+                return ExportFeudal3dExactPart(request);
+
+            if (string.Equals(rawAction, "capture_feudal3d_structure", StringComparison.OrdinalIgnoreCase))
+                return CaptureFeudal3dAssemblyBridge(true);
+
             if (string.Equals(rawAction, "export_assembly_glb", StringComparison.OrdinalIgnoreCase))
             {
                 return ExportAssemblyGlbBridge(request);
@@ -10999,6 +11010,17 @@ namespace SolidWorksAddinStudy
                 return RunOnMainThread(() => ListAssemblyPartFilePathsBridge(request));
             }
 
+            if (string.Equals(actionName, "capture_feudal3d_assembly", StringComparison.OrdinalIgnoreCase))
+            {
+                return CaptureFeudal3dAssemblyBridge();
+            }
+
+            if (string.Equals(actionName, "export_feudal3d_exact_part", StringComparison.OrdinalIgnoreCase))
+                return ExportFeudal3dExactPart(request);
+
+            if (string.Equals(actionName, "capture_feudal3d_structure", StringComparison.OrdinalIgnoreCase))
+                return CaptureFeudal3dAssemblyBridge(true);
+
             if (string.Equals(actionName, "export_assembly_glb", StringComparison.OrdinalIgnoreCase))
             {
                 return ExportAssemblyGlbBridge(request);
@@ -11466,6 +11488,21 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "list_assembly_part_file_paths",
                     Description = "从已打开装配体 BOM 列出各零件 SLDPRT/SLDASM 与同级 SLDDRW 完整路径（可选 assemblyPath、keyword 过滤零件名）"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "capture_feudal3d_structure",
+                    Description = "仅读取当前装配层级、组件位姿及配合引用，不进行几何导出"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "export_feudal3d_exact_part",
+                    Description = "导出已加载零件的精确 STEP 与原始特征尺寸；documentPath、destinationPath、arguments.configuration；不覆盖源文件"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "capture_feudal3d_assembly",
+                    Description = "读取活动装配配置的完整组件层级、变换、配合引用及新导出的几何，返回 Feudal3D 装配快照"
                 },
                 new BridgeActionInfo
                 {
