@@ -84,6 +84,8 @@ namespace tools
 
                     double[] planeOrigin, planeNormal, planeAx;
                     List<double[]> poly = null;       // 世界坐标轮廓（依次连线，闭合）
+                    List<double[]> innerPoly = null;  // 空心管内腔轮廓（与 poly 同一草图，嵌套环拉伸成孔）
+                    JArray derivedInnerFillets = null; // 空心管按外角派生的内角圆角（半径 = 外角 − 壁厚）
                     double[] circleCenter = null;     // 圆形轮廓的圆心（世界）
                     double circleRadiusMm = 0;
                     double depthMm;
@@ -158,6 +160,46 @@ namespace tools
                             circleCenter = Add(planeOrigin, Add(Scale(planeAx, cx), Scale(ay, cy)));
                             circleRadiusMm = dia / 2;
                         }
+                        else if (string.Equals(type, "extrudeRectTube", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // 空心方管：外矩形 + 内腔矩形嵌套两环同一草图一次凸台拉伸（内环成孔），壁厚均匀；
+                            // 外角圆角 fillets[{u,v,radius}]，内角圆角自动派生 = 外角半径 − 壁厚（转角壁厚不变）
+                            double cx = Num(item, "cx") ?? 0;
+                            double cy = Num(item, "cy") ?? 0;
+                            double w = Num(item, "w") ?? 0;
+                            double h = Num(item, "h") ?? 0;
+                            double wall = Num(item, "wall") ?? 0;
+                            if (w <= 0 || h <= 0) throw new ArgumentException(name + ": 矩形 w/h 必须为正。");
+                            if (wall <= 0 || w - 2 * wall < 0.05 || h - 2 * wall < 0.05)
+                                throw new ArgumentException(name + ": wall 壁厚不合法（需 0 < wall 且内腔两边 > 0.05mm）。");
+                            var c = Add(planeOrigin, Add(Scale(planeAx, cx), Scale(ay, cy)));
+                            poly = RectPoints(c, planeAx, ay, w / 2, h / 2);
+                            innerPoly = RectPoints(c, planeAx, ay, w / 2 - wall, h / 2 - wall);
+                            var specs = item["fillets"] as JArray;
+                            if (specs != null && specs.Count > 0)
+                            {
+                                double maxR = Math.Min(w, h) / 2;
+                                derivedInnerFillets = new JArray();
+                                foreach (var spec in specs.OfType<JObject>())
+                                {
+                                    double? r = Num(spec, "radius");
+                                    if (r == null || r <= 0)
+                                        throw new ArgumentException(name + ": fillets 项需要 radius>0。");
+                                    if (r.Value > maxR)
+                                        throw new ArgumentException(name + ": 圆角半径 " + r.Value + " 超过边线可容纳的 " + Math.Round(maxR, 2) + "。");
+                                    if (r.Value - wall < 0.05)
+                                        throw new ArgumentException(name + ": 外角圆角半径必须大于壁厚 " + wall + "（内角半径 = 外角 − 壁厚）。");
+                                    double u = Num(spec, "u") ?? 0;
+                                    double v = Num(spec, "v") ?? 0;
+                                    derivedInnerFillets.Add(new JObject
+                                    {
+                                        ["u"] = cx + Math.Sign(u - cx) * (w / 2 - wall),
+                                        ["v"] = cy + Math.Sign(v - cy) * (h / 2 - wall),
+                                        ["radius"] = Math.Round(r.Value - wall, 4),
+                                    });
+                                }
+                            }
+                        }
                         else if (string.Equals(type, "extrudePolygon", StringComparison.OrdinalIgnoreCase)
                             || string.Equals(skKind, "polygon", StringComparison.OrdinalIgnoreCase))
                         {
@@ -182,22 +224,34 @@ namespace tools
 
                     var filletSpecs = item["fillets"] as JArray;
                     if (filletSpecs != null && filletSpecs.Count > 0)
+                    {
+                        if (derivedInnerFillets != null)
+                        {
+                            // 空心管：内角圆角已按「外角半径 − 壁厚」派生，与外角同一草图面，同一批倒
+                            var merged = new JArray();
+                            foreach (var s in filletSpecs) merged.Add(s);
+                            foreach (var s in derivedInnerFillets) merged.Add(s);
+                            filletSpecs = merged;
+                        }
                         pendingFillets.Add(
                             new FilletJob(name, filletSpecs,
                                 (double[])planeOrigin.Clone(), (double[])planeNormal.Clone(), (double[])planeAx.Clone()));
+                    }
 
-                    BuildOne(model, mathUtil, name, planeOrigin, planeNormal, planeAx, poly, circleCenter, circleRadiusMm, depthMm, outward);
+                    BuildOne(model, mathUtil, name, planeOrigin, planeNormal, planeAx, poly, circleCenter, circleRadiusMm, depthMm, outward, innerPoly);
                     built.Add(name);
                 }
 
                 model.ClearSelection2(true);
                 model.ForceRebuild3(false);
 
-                // 圆角特征：角点(u,v)换算世界坐标 → 找平行于拉伸方向的竖直边线 → FeatureFillet3
+                // 圆角特征：角点(u,v)换算世界坐标 → 找平行于拉伸方向的竖直边线 → 按半径分组建等半径圆角
+                // （SimpleFilletFeatureData2 + Mark=1 选边，与 create_guide_roller 同一已验证口径）
                 var filletFeats = new List<string>();
                 foreach (var job in pendingFillets)
                 {
                     double[] ay = Cross(job.Normal, job.Ax);
+                    var radiusGroups = new SortedDictionary<double, List<Edge>>();
                     for (int i = 0; i < job.Specs.Count; i++)
                     {
                         var spec = job.Specs[i] as JObject;
@@ -217,18 +271,36 @@ namespace tools
                         if (edge == null)
                             throw new InvalidOperationException(
                                 job.HostName + ": 未找到待倒圆角的竖直边线（u=" + Math.Round(u.Value, 2)
-                                + ", v=" + Math.Round(v.Value, 2) + "）。");
+                                + ", v=" + Math.Round(v.Value, 2) + ", r=" + Math.Round(r.Value, 2) + "）。");
+                        if (!radiusGroups.TryGetValue(r.Value, out var edges))
+                        {
+                            edges = new List<Edge>();
+                            radiusGroups.Add(r.Value, edges);
+                        }
+                        edges.Add(edge);
+                    }
+                    foreach (var group in radiusGroups)
+                    {
+                        double radiusMm = group.Key / 1000.0;
                         model.ClearSelection2(true);
-                        if (!((Entity)edge).Select4(false, null))
-                            throw new InvalidOperationException(job.HostName + ": 选择圆角边线失败。");
-                        // 513 = keepFeatures + propagateToTangentFaces（官方示例口径）
-                        var ff = model.FeatureManager.FeatureFillet3(513, r.Value / 1000.0, 0, 0, 0, 0, 0, 0,
-                            null, null, null, null, null, null) as Feature;
+                        var filletData = model.FeatureManager.CreateDefinition((int)swFeatureNameID_e.swFmFillet) as SimpleFilletFeatureData2;
+                        if (filletData == null || !filletData.Initialize((int)swSimpleFilletType_e.swConstRadiusFillet))
+                            throw new InvalidOperationException(job.HostName + ": 初始化圆角失败。");
+                        filletData.DefaultRadius = radiusMm;
+                        filletData.ConicTypeForCrossSectionProfile = (int)swFeatureFilletProfileType_e.swFeatureFilletCircular;
+                        filletData.OverflowType = (int)swFilletOverFlowType_e.swFilletOverFlowType_Default;
+                        filletData.PropagateToTangentFaces = false;
+                        var selectData = ((SelectionMgr)model.SelectionManager).CreateSelectData();
+                        selectData.Mark = 1;
+                        foreach (var edge in group.Value)
+                            if (!((Entity)edge).Select4(true, selectData))
+                                throw new InvalidOperationException(job.HostName + ": 选择圆角边线失败。");
+                        var ff = model.FeatureManager.CreateFeature(filletData) as Feature;
                         if (ff == null)
-                            throw new InvalidOperationException(job.HostName + ": FeatureFillet3 倒圆角失败。");
+                            throw new InvalidOperationException(job.HostName + ": 圆角特征创建失败（r=" + group.Key + "，" + group.Value.Count + " 条边）。");
                         ff.Name = job.HostName + "_圆角" + (filletFeats.Count + 1);
                         filletFeats.Add(ff.Name);
-                        PluginRuntimeLog.WriteLine("[feudal3d] " + ff.Name + " r=" + r.Value);
+                        PluginRuntimeLog.WriteLine("[feudal3d] " + ff.Name + " r=" + group.Key + " edges=" + group.Value.Count);
                     }
                 }
                 if (filletFeats.Count > 0)
@@ -296,16 +368,31 @@ namespace tools
             }
         }
 
+        /// <summary>矩形轮廓四角（世界坐标），顺序：+u+v → +u−v → −u−v → −u+v（与 extrudeRect 一致）</summary>
+        private static List<double[]> RectPoints(double[] c, double[] ax, double[] ay, double halfU, double halfV)
+        {
+            var ux = Scale(ax, halfU);
+            var uy = Scale(ay, halfV);
+            return new List<double[]>
+            {
+                Add(Add(c, ux), uy),
+                Sub(Add(c, ux), uy),
+                Sub(Sub(c, ux), uy),
+                Add(Sub(c, ux), uy),
+            };
+        }
+
         /// <summary>
         /// 建基准面 → 草图轮廓 → 沿面法线方向凸台拉伸。
         /// 基准面 = 选中法线轴匹配的标准基准面（模板顺序：0=前视±Z 1=上视±Y 2=右视±X，
         /// 打开空草图读 ModelToSketchTransform 实测法线验证）后 CreatePlaneAtOffset3 偏移生成。
+        /// innerPoly 非空时画成同一草图的嵌套内环（拉伸成孔，用于空心方管）。
         /// </summary>
         private static void BuildOne(
             ModelDoc2 model, MathUtility mathUtil, string name,
             double[] origin, double[] normal, double[] ax,
             List<double[]> poly, double[] circleCenter, double circleRadiusMm,
-            double depthMm, bool outward)
+            double depthMm, bool outward, List<double[]> innerPoly = null)
         {
             normal = Unit(normal);
             bool wantX = Math.Abs(normal[0]) > 0.99;
@@ -397,6 +484,18 @@ namespace tools
                     var b = skPts[(i + 1) % skPts.Count];
                     if (sketchMgr.CreateLine(a[0], a[1], 0, b[0], b[1], 0) == null)
                         throw new InvalidOperationException(name + ": 轮廓线创建失败。");
+                }
+                if (innerPoly != null && innerPoly.Count >= 3)
+                {
+                    // 内腔嵌套环：凸台拉伸时内环成孔（空心管）
+                    var skInner = innerPoly.Select(p => ToSketch(mathUtil, toSketch, p)).ToList();
+                    for (int i = 0; i < skInner.Count; i++)
+                    {
+                        var a = skInner[i];
+                        var b = skInner[(i + 1) % skInner.Count];
+                        if (sketchMgr.CreateLine(a[0], a[1], 0, b[0], b[1], 0) == null)
+                            throw new InvalidOperationException(name + ": 内腔轮廓线创建失败。");
+                    }
                 }
             }
             sketchMgr.InsertSketch(true);
