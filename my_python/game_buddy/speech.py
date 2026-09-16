@@ -37,13 +37,17 @@ def speak(cfg: dict[str, Any], text: str) -> None:
 
         speak_text(
             text,
-            preset=str(cfg.get("gsv_character", "bu_hez")),
+            preset=str(cfg.get("gsv_character", "laffey_anan")),
             spk_audio_path=cfg.get("gsv_spk_audio") or None,
             prompt_audio_path=cfg.get("gsv_prompt_audio") or None,
             prompt_audio_text=cfg.get("gsv_prompt_text") or None,
-            use_bert=bool(cfg.get("gsv_use_bert", True)),
+            use_bert=bool(cfg.get("gsv_use_bert", False)),
             use_flash_attn=bool(cfg.get("gsv_use_flash_attn", False)),
+            auto_bert=bool(cfg.get("gsv_auto_bert", False)),
             stream=bool(cfg.get("gsv_stream", True)),
+            gpt_model=cfg.get("gsv_gpt_model") or None,
+            sovits_model=cfg.get("gsv_sovits_model") or None,
+            lite_url=cfg.get("gsv_lite_url") or None,
         )
         return
 

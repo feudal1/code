@@ -3,8 +3,8 @@
 与 `python -m game_buddy chat` 不同：不走 LLM、不截屏、不判 should_speak，
 拿到什么念什么，任何 API key 都不需要。
 
-朗读顺序：先按 config.yaml 配置的 tts_provider（如本机 GPT-SoVITS，
-服务没开或失败时几乎瞬间报错），失败自动回落 edge-tts（免费、联网即可）。
+朗读顺序：先按 config.yaml 的 tts_provider（gsv = 常驻 gsv-tts-lite，
+首次会拉起 gsv_lite.bat 加载模型；之后复用内存）。失败回落 edge-tts。
 
 用法：
   python -m game_buddy.say "要念的话"
