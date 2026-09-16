@@ -58,3 +58,11 @@ cd my_python
    torchaudio 2.14 起音频解码依赖 torchcodec（Windows/CPU 上没有），纯 wav 场景 soundfile 等价替换。
 3. `GPT_SoVITS/AR/data/data_module.py` —— `num_workers=0` 时不再传 `persistent_workers/prefetch_factor`
    （官方硬编码 16/True，与 0 worker 组合直接 ValueError；小数据集单进程更快）。
+4. `GPT_SoVITS/tools/my_utils.py` —— gradio 改为可选导入（纯训练环境不需要为了 UI 告警装整个 gradio）。
+
+## 经验教训（远程部署实测）
+- kcwiki 的 mp3 直链在部分机器会返回 ~985 字节的错误页（反爬），`download_voices.py` 显示 OK 但文件是假的。
+  校验方法：单文件应 >50KB；中招就直接从能下的机器拷 `181-*.mp3`。
+- `1-get-text.py` **启动时无条件加载** roberta 的 tokenizer + BertModel——哪怕训练数据全是日语。
+  所以 `~/.cache/gsv/chinese-roberta-wwm-ext-large/` 必须完整（含 pytorch_model.bin）。
+- roberta 缺 sentencepiece/tiktoken 时 tokenizer 会回退转换失败，补装即可。

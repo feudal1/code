@@ -4,9 +4,17 @@ import sys
 from pathlib import Path
 
 import ffmpeg
-import gradio as gr
 import numpy as np
 import pandas as pd
+
+try:
+    import gradio as gr
+except ImportError:  # 纯训练/最小环境没有 gradio,它只用于 UI 告警
+    class _GradioStub:
+        def Warning(self, *a, **k):
+            print("[warn]", *a)
+
+    gr = _GradioStub()
 
 from tools.i18n.i18n import I18nAuto
 
