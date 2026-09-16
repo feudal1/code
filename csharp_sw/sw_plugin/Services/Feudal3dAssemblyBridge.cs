@@ -87,7 +87,7 @@ namespace SolidWorksAddinStudy
                 ReadMates(doc, "", doc.FirstFeature() as Feature);
 
                 // 每个唯一（文档+配置）提取一份特征素材：粗网格（体素反推盒）+ 解析圆柱面（精确圆柱/孔）
-                const double coarseToleranceM = 0.0015;   // 1.5mm 弦高，仅用于几何反推
+                const double coarseToleranceM = 0.00002; // 0.02 mm，保留孔、薄壁和圆角边界
                 var parts = new JObject();
                 var docKeyOfComponent = new Dictionary<string, string>();
                 int walked = 0;
@@ -135,10 +135,12 @@ namespace SolidWorksAddinStudy
                                         }
                                     }
                                     catch (Exception ex) { bodyWarnings.Add(id + " 体遍历: " + ex.Message); }
-                                    var partRow = new JObject { ["bodies"] = bodyCount };
+                                    var partRow = new JObject { ["bodies"] = bodyCount,
+                                        ["chordToleranceMm"] = coarseToleranceM * 1000 };
+                                    if (meshes.Count > 1) partRow["bodyMeshes"] = new JArray(meshes.Select(m => Feudal3dAssemblyGeometry.QuantizeMesh(new[] { m }, 0.001)));
                                     if (meshes.Count > 0)
                                     {
-                                        var q = Feudal3dAssemblyGeometry.QuantizeMesh(meshes, 0.5);
+                                        var q = Feudal3dAssemblyGeometry.QuantizeMesh(meshes, 0.001);
                                         if (q != null) partRow["mesh"] = q;
                                     }
                                     if (cylinders.Count > 0) partRow["cylinders"] = cylinders;

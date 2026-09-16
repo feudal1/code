@@ -32,7 +32,7 @@ namespace SolidWorksAddinStudy
                 if (tess == null) return false;
                 tess.NeedVertexNormal = false;
                 tess.SurfacePlaneTolerance = planeToleranceM;
-                tess.SurfacePlaneAngleTolerance = Math.PI / 8;
+                tess.SurfacePlaneAngleTolerance = Math.PI / 90;
                 if (!tess.Tessellate()) return false;
                 int vertexCount = tess.GetVertexCount();
                 int facetCount = tess.GetFacetCount();

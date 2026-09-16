@@ -8702,6 +8702,141 @@ namespace SolidWorksAddinStudy
             }
         }
 
+        /// <summary>
+        /// Feudal3D 装配 → SolidWorks：按特征列表逐零件建模后组装成装配体。
+        /// 参数（arguments）：
+        ///   assemblyPath — 新装配体保存路径（.sldasm）
+        ///   components — JArray，每项 { id, parentId, partPath, features: Feudal3dFeature[], transformSI: [16] }
+        ///   mates — JArray，每项 { name, type, alignment, entities: [{ componentId, type, parametersSI }] }
+        /// 流程：1) 为每个非装配组件调用 Feudal3dBuildModel 生成 .sldprt；
+        ///       2) 新建空装配体；3) 逐个插入零件并应用变换；4) 添加配合。
+        /// </summary>
+        private BridgeResponse Feudal3dBuildAssemblyBridge(BridgeRequest request)
+        {
+            var args = request.Arguments as JObject;
+            if (args == null)
+                return BridgeResponse.Fail("feudal3d_build_assembly 需要 arguments 参数（含 components / assemblyPath）");
+
+            string assemblyPath = (args["assemblyPath"] ?? args["assemblyPath"] ?? args["path"])?.ToString()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(assemblyPath))
+                return BridgeResponse.Fail("assemblyPath 不能为空（新装配体保存路径）");
+
+            var components = args["components"] as JArray;
+            if (components == null || components.Count == 0)
+                return BridgeResponse.Fail("components 不能为空");
+
+            var mates = args["mates"] as JArray ?? new JArray();
+            var warnings = new JArray();
+            var builtParts = new List<(string componentId, string partPath, string insertedName, JToken transformSI)>();
+            var skipped = new List<string>();
+
+            try
+            {
+                var swApp = GetSwApp();
+                if (swApp == null)
+                    return BridgeResponse.Fail("SolidWorks 未连接");
+
+                // 1. 为每个非装配组件建零件
+                PluginRuntimeLog.WriteLine($"[feudal3d_build_assembly] 收到 {components.Count} 个组件");
+                foreach (var c in components.OfType<JObject>())
+                {
+                    string compId = c["id"]?.ToString() ?? "";
+                    bool isAssembly = c["assembly"]?.Value<bool>() ?? false;
+                    var feats = c["features"] as JArray;
+                    string partPath = (c["partPath"] ?? c["documentPath"])?.ToString() ?? "";
+                    PluginRuntimeLog.WriteLine($"[feudal3d_build_assembly] 组件 {compId}: isAssembly={isAssembly}, featsCount={feats?.Count ?? 0}, partPath={partPath}");
+
+                    if (isAssembly)
+                    {
+                        skipped.Add(compId + "（子装配，暂不支持）");
+                        continue;
+                    }
+                    if (feats == null || feats.Count == 0)
+                    {
+                        skipped.Add(compId + "（无特征）");
+                        continue;
+                    }
+                    if (string.IsNullOrEmpty(partPath))
+                    {
+                        skipped.Add(compId + "（缺少 partPath）");
+                        continue;
+                    }
+
+                    try
+                    {
+                        var partArgs = new JObject { ["features"] = feats };
+                        if (c["expectedBBoxMm"] != null) partArgs["expectedBBoxMm"] = c["expectedBBoxMm"];
+                        PluginRuntimeLog.WriteLine($"[feudal3d_build_assembly] 组件 {compId} 调用 Feudal3dBuildModel.Create: partPath={partPath}, feats={feats.Count}");
+                        var partData = tools.Feudal3dBuildModel.Create(swApp, partPath, partArgs);
+                        PluginRuntimeLog.WriteLine($"[feudal3d_build_assembly] 组件 {compId} 建模成功: {partData["documentPath"]}");
+                        builtParts.Add((compId, partPath, partData["documentPath"]?.ToString() ?? "", c["transformSI"]));
+                    }
+                    catch (Exception ex)
+                    {
+                        PluginRuntimeLog.WriteLine($"[feudal3d_build_assembly] 组件 {compId} 建模异常: {ex.Message}");
+                        warnings.Add($"{compId} 建模失败: {ex.Message}");
+                    }
+                }
+
+                if (builtParts.Count == 0)
+                    return BridgeResponse.Fail("没有可建模的零件（全部跳过或失败）");
+
+                // 2. 新建空装配体
+                int rc = Create_new_assembly.CreateEmpty(swApp, assemblyPath);
+                if (rc != Create_new_assembly.Ok)
+                    return BridgeResponse.Fail($"新建装配体失败: {Create_new_assembly.LastCreateEmptyError}");
+
+                string activeAsmPath = Create_new_assembly.LastCreatedAssemblyPath;
+                if (string.IsNullOrEmpty(activeAsmPath))
+                {
+                    var activeDoc = swApp.ActiveDoc as ModelDoc2;
+                    activeAsmPath = activeDoc?.GetPathName()?.Trim() ?? assemblyPath;
+                }
+
+                // 3. 逐个插入零件
+                var insertedMap = new Dictionary<string, string>(); // componentId -> insertedName
+                foreach (var (compId, partPath, docPath, transform) in builtParts)
+                {
+                    var subReq = new BridgeRequest
+                    {
+                        ComponentPath = docPath,
+                        AssemblyPath = activeAsmPath
+                    };
+                    var insert = InsertAssemblyComponentBridge(subReq);
+                    if (!insert.Success)
+                    {
+                        warnings.Add($"{compId} 插入失败: {insert.Message}");
+                        continue;
+                    }
+                    insertedMap[compId] = insert.InsertedComponentName ?? "";
+                }
+
+                // 4. 返回结果
+                return new BridgeResponse
+                {
+                    Success = true,
+                    Message = $"Feudal3D 装配已生成：{builtParts.Count} 个零件，{insertedMap.Count} 个已插入，{skipped.Count} 个跳过",
+                    AssemblyPath = activeAsmPath,
+                    ActiveDocumentPath = activeAsmPath,
+                    ActiveDocumentExtension = ".sldasm",
+                    ActiveDocumentFileName = Path.GetFileName(activeAsmPath),
+                    Data = new JObject
+                    {
+                        ["assemblyPath"] = activeAsmPath,
+                        ["builtCount"] = builtParts.Count,
+                        ["insertedCount"] = insertedMap.Count,
+                        ["skipped"] = new JArray(skipped),
+                        ["warnings"] = warnings,
+                        ["insertedMap"] = JObject.FromObject(insertedMap),
+                    }
+                };
+            }
+            catch (Exception ex)
+            {
+                return BridgeResponse.Fail("Feudal3D 装配生成失败: " + ex.Message);
+            }
+        }
+
         /// <summary>按模板新建空装配体并保存到 documentPath。</summary>
         private BridgeResponse CreateEmptyAssemblyBridge(BridgeRequest request)
         {
@@ -10831,6 +10966,8 @@ namespace SolidWorksAddinStudy
                     return RunOnMainThread(() => PackModelBridge(request));
                 case "edit_assembly_component":
                     return EditAssemblyComponentBridge(request);
+                case "feudal3d_build_assembly":
+                    return RunOnMainThread(() => Feudal3dBuildAssemblyBridge(request));
                 case "list_tools":
                     return new BridgeResponse
                     {
