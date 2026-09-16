@@ -40,21 +40,21 @@ my_typescript/相关文档/电脑监控/设备状态.json
 # CAXA 二次开发 SDK（本地保留，不入库）
 my_caxa/
 
-# TTS / 语音：天津风 mp3 原始音频、临时脚本、训练产物
+# TTS / 语音：天津风原始 mp3 与训练产物不入库；下载脚本、文本对照、训练编排代码入库
 181-*.mp3
-amatsukaze/
+my_python/ptools/tts/*.mp3
 my_python/ptools/tts/amatsukaze/
-my_python/ptools/tts/amatsukaze_preset.py
 my_python/ptools/tts/convert_voices.py
 my_python/ptools/tts/try_convert.py
 my_python/ptools/tts/debug_convert.py
-my_python/ptools/tts/filelist_amatsukaze.txt
-my_python/ptools/tts/181-*.mp3
-my_python/ptools/tts/*.mp3
-download_voices.py
+my_python/ptools/tts/amatsukaze_wav/
+my_python/ptools/tts/amatsukaze_data/
+my_python/ptools/tts/amatsukaze_train/
+my_python/ptools/tts/amatsukaze_ckpt/
+my_python/ptools/tts/amatsukaze_test.wav
+my_python/ptools/tts/__pycache__/
 logs/
 *.pth
 *.ckpt
 *.safetensors
-my_python/ptools/tts/__pycache__/
-my_python/ptools/tts/amatsukaze_wav/
+__pycache__/

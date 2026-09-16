@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -38,6 +39,70 @@ _state: dict[str, Any] = {
 }
 _cfg: dict[str, Any] = {}
 _infer_lock = threading.Lock()
+
+# ---- 训练子系统（/train）----
+_train_lock = threading.Lock()
+_train_proc: subprocess.Popen | None = None  # noqa: F821
+_train_log = ""
+_train_state: dict[str, Any] = {"running": False, "stage": None, "rc": None}
+_TRAIN_SCRIPT = str(Path(__file__).resolve().parents[1] / "ptools" / "tts" / "train_amatsukaze.py")
+_TRAIN_OUT = str(Path(__file__).resolve().parents[1] / "ptools" / "tts" / "amatsukaze_train")
+TRAIN_STAGES = ("prep", "get_text", "get_hubert", "get_semantic", "s1", "s2", "all")
+
+
+def _train_start(stage: str) -> dict[str, Any]:
+    global _train_proc, _train_log, _train_state
+    with _train_lock:
+        if _train_state["running"]:
+            return {"ok": False, "error": "train already running"}
+        if not os.path.exists(_TRAIN_SCRIPT):
+            return {"ok": False, "error": f"train script missing: {_TRAIN_SCRIPT}"}
+        os.makedirs(_TRAIN_OUT, exist_ok=True)
+        log_path = os.path.join(_TRAIN_OUT, f"train_{stage}.log")
+        _train_log = log_path
+        _train_state = {"running": True, "stage": stage, "rc": None, "log": log_path}
+        fh = open(log_path, "w", encoding="utf-8")
+        _train_proc = subprocess.Popen(  # noqa: F821
+            [sys.executable, _TRAIN_SCRIPT, stage],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            stdout=fh, stderr=subprocess.STDOUT, text=True,
+        )
+        return {"ok": True, **_train_state}
+
+
+def _train_status() -> dict[str, Any]:
+    global _train_proc, _train_state
+    if _train_proc is not None and _train_proc.poll() is not None:
+        _train_state["rc"] = _train_proc.returncode
+        _train_state["running"] = False
+    st = dict(_train_state)
+    if _train_log:
+        st["log"] = _train_log
+    if os.path.exists(_train_log):
+        try:
+            with open(_train_log, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - 3000))
+                st["tail"] = f.read().decode("utf-8", errors="ignore")[-3000:]
+                st["log_bytes"] = size
+        except OSError:
+            pass
+    return st
+
+
+def _train_stop() -> dict[str, Any]:
+    global _train_proc, _train_state
+    with _train_lock:
+        if _train_proc is not None and _train_proc.poll() is None:
+            _train_proc.terminate()
+            try:
+                _train_proc.wait(timeout=30)
+            except Exception:
+                _train_proc.kill()
+        _train_state["running"] = False
+        _train_state["rc"] = _train_proc.returncode if _train_proc else None
+        return {"ok": True, **_train_state}
 
 
 def _load_cfg() -> dict[str, Any]:
@@ -130,13 +195,42 @@ class Handler(BaseHTTPRequestHandler):
                     "preset": _state["preset"],
                     "bert": _state["bert"],
                     "loaded_s": _state["loaded_s"],
+                    "train": _train_status(),
                 },
             )
+            return
+        if path == "/train/status":
+            self._send_json(200, {"ok": True, **_train_status()})
             return
         self._send_json(404, {"ok": False, "error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
+        if path == "/train/start":
+            n = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n) if n else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8") or "{}")
+                stage = str(body.get("stage") or "all").strip()
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": f"bad json: {e}"})
+                return
+            if stage not in TRAIN_STAGES:
+                self._send_json(
+                    400,
+                    {"ok": False, "error": f"stage must be one of: {', '.join(TRAIN_STAGES)}"},
+                )
+                return
+            try:
+                result = _train_start(stage)
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": f"{type(e).__name__}: {e}"})
+                return
+            self._send_json(200, result)
+            return
+        if path == "/train/stop":
+            self._send_json(200, _train_stop())
+            return
         if path not in ("/speak", "/tts"):
             self._send_json(404, {"ok": False, "error": "not found"})
             return
@@ -167,10 +261,14 @@ class Handler(BaseHTTPRequestHandler):
 def main(argv: list[str] | None = None) -> int:
     global _cfg
     args = argv if argv is not None else sys.argv[1:]
-    host = DEFAULT_HOST
+    host = os.environ.get("GSV_LITE_HOST", DEFAULT_HOST)
     port = DEFAULT_PORT
-    if args:
-        port = int(args[0])
+    for a in args:
+        if ":" in a:
+            host, _, p = a.rpartition(":")
+            port = int(p)
+        else:
+            port = int(a)
 
     _cfg = _load_cfg()
     _state["preset"] = str(_cfg.get("gsv_character", "laffey_anan"))

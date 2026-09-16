@@ -55,3 +55,16 @@ llm_server/shot_memory.json
 memory_server/shot_memory.json
 botpy.log*
 ptools/my_llm/api_key.ps1
+
+# ---- vendored GPT-SoVITS 训练仓库（ptools/gpt-sovits-train）：抵消上面的宽泛规则，整体入库 ----
+!my_python/ptools/gpt-sovits-train/**
+my_python/ptools/gpt-sovits-train/**/__pycache__/
+my_python/ptools/gpt-sovits-train/**/*.pyc
+my_python/ptools/gpt-sovits-train/**/*.pth
+my_python/ptools/gpt-sovits-train/**/*.ckpt
+my_python/ptools/gpt-sovits-train/**/*.safetensors
+my_python/ptools/gpt-sovits-train/**/*.onnx
+my_python/ptools/gpt-sovits-train/**/*.log
+my_python/ptools/gpt-sovits-train/logs/
+my_python/ptools/gpt-sovits-train/pretrained_models/
+my_python/ptools/gpt-sovits-train/output/

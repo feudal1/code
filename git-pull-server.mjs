@@ -1,9 +1,11 @@
 // git-pull-server.mjs
-// 本机 HTTP 服务：让目标机器通过 HTTP 直接拉取本机 my_python 仓库的代码。
+// 本机 HTTP 服务：让目标机器通过 HTTP 直接拉取本机仓库的代码。
+// 注意：my_python 不是独立的 git 仓库，它是主仓库 C:\code\code 下的一个子目录，
+//       所以服务的是整个主仓库（含 my_python/ 子目录），仓库别名仍叫 my_python。
 // 用法：
 //   1) 在本机（192.168.1.15）启动： node git-pull-server.mjs
 //   2) 目标机器（192.168.1.10）执行：
-//        cd D:\code\code\my_python
+//        cd D:\code\code
 //        git remote add localpc http://192.168.1.15:16000/my_python
 //        git pull localpc master --allow-unrelated-histories
 // 协议：实现 Git 智能 HTTP（dumb 模式不支持 push，但足够支持 pull/clone）
@@ -12,13 +14,14 @@
 
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { Readable } from 'node:stream';
 import path from 'node:path';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 
 const HOST = '0.0.0.0';
 const PORT = Number(process.env.GIT_PULL_PORT || 16000);
-const REPO_DIR = path.resolve(process.cwd(), 'my_python');
+// 本脚本位于仓库根目录，REPO_DIR 就是脚本所在目录（真正的 git 仓库）。
+const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 
 // ---- helpers ----
 function runGit(args, { input, cwd = REPO_DIR } = {}) {
@@ -95,8 +98,18 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     // 形如 /my_python/info/refs 或 /my_python/git-upload-pack
     const parts = url.pathname.replace(/^\/+/, '').split('/');
+    if (process.env.DEBUG_GIT_PULL) {
+      console.log('[debug]', req.method, JSON.stringify(req.url), 'parts=', JSON.stringify(parts));
+    }
     const repoAlias = parts[0] || 'my_python';
     const action = parts.slice(1).join('/');
+
+    // 无仓库前缀的运维接口（/health）先于仓库校验处理
+    if (req.method === 'GET' && parts.length === 1 && parts[0] === 'health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, repo: REPO_DIR, port: PORT, host: HOST }));
+      return;
+    }
 
     // 简单校验：只允许一个仓库别名 "my_python"
     if (repoAlias !== 'my_python') {
@@ -130,12 +143,6 @@ const server = http.createServer(async (req, res) => {
         'Cache-Control': 'no-cache',
       });
       res.end(out);
-      return;
-    }
-
-    if (req.method === 'GET' && url.pathname === '/health') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, repo: repoAlias, port: PORT, host: HOST }));
       return;
     }
 
