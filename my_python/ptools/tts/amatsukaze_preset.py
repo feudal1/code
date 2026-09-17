@@ -10,9 +10,11 @@ This preset can be used with speak_text() from ptools.tts.gsv.
 
 PRESETS: dict[str, dict[str, str]] = {
     "amatsukaze": {
-        "spk_audio": "181-Intro.mp3",       # 音色参考音频（天津风的声音）
-        "prompt_audio": "181-LibIntro.mp3", # 风格参考音频（图书馆介绍，较长语句）
-        "prompt_text": "陽炎型駆逐艦九番艦の天津風です。次世代の艦隊型駆逐艦のための新型高温高圧缶のテストベッドを務めたのよ。データはしっかりとって、島風に渡したわ。幾多のピンチも頑張って乗り越えたのよ。大変だったんだから。",
+        "spk_audio": "181-Intro.mp3",   # 音色参考音频（天津风的声音）
+        # 提示音频必须短！实测 20.7s 的 LibIntro 提示会吃掉 GPT 生成预算，
+        # 长句结尾被截断（「の出番ね」丢失）；1.4s 短提示输出 7.88s ≥ 原音 7.54s，完整。
+        "prompt_audio": "181-Sec1.mp3", # 风格参考音频（短句「いい風ね。」）
+        "prompt_text": "いい風ね。",
         "label": "舰队收藏 天津风",
     },
 }
