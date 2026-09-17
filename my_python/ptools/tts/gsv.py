@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -170,30 +171,38 @@ def speak_inprocess(
         infer_kw["sovits_model"] = _resolve_model(sovits_model)
 
     clips: list[Any] = []
-    if stream:
-        generator = tts.infer_stream(
-            spk_audio_path=spk,
-            prompt_audio_path=prompt,
-            prompt_audio_text=prompt_text,
-            text=text,
-            debug=debug,
-            **infer_kw,
-        )
-        for audio in generator:
+    for sentence in _split_sentences(text):
+        if stream:
+            generator = tts.infer_stream(
+                spk_audio_path=spk,
+                prompt_audio_path=prompt,
+                prompt_audio_text=prompt_text,
+                text=sentence,
+                debug=debug,
+                **infer_kw,
+            )
+            for audio in generator:
+                clips.append(audio)
+                audio.play()
+        else:
+            audio = tts.infer(
+                spk_audio_path=spk,
+                prompt_audio_path=prompt,
+                prompt_audio_text=prompt_text,
+                text=sentence,
+                **infer_kw,
+            )
             clips.append(audio)
             audio.play()
-    else:
-        audio = tts.infer(
-            spk_audio_path=spk,
-            prompt_audio_path=prompt,
-            prompt_audio_text=prompt_text,
-            text=text,
-            **infer_kw,
-        )
-        clips.append(audio)
-        audio.play()
     tts.audio_queue.wait()
     _save_generation(clips, preset=preset, text=text, gpt_model=gpt_model, sovits_model=sovits_model)
+
+
+def _split_sentences(text: str) -> list[str]:
+    """按句切分（。！？.!?），GPT-SoVITS 长文本单次推理会吞尾字，逐句合成再拼接是官方社区惯例。"""
+    parts = re.findall(r"[^。！？.!?]*[。！？.!?]|[^。！？.!?]+$", text)
+    out = [p.strip() for p in parts if p and p.strip()]
+    return out or [text]
 
 
 def _audio_out_dir() -> Path:
