@@ -127,6 +127,7 @@ def stage_s1():
     import yaml
 
     _require(OPT / "2-name2text.txt", OPT / "6-name2semantic.tsv", S1_PRETRAINED)
+    OUT.mkdir(parents=True, exist_ok=True)  # lightning 保存 e*.ckpt 时目录必须已存在
     with open(GPT / "configs" / "s1longer-v2.yaml", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     cfg["train"].update({
@@ -156,6 +157,7 @@ def stage_s1():
 
 def stage_s2():
     _require(OPT / "2-name2text.txt", OPT / "6-name2semantic.tsv", S2G_PRETRAINED)
+    OUT.mkdir(parents=True, exist_ok=True)
     with open(GPT / "configs" / f"s2{VERSION}.json", encoding="utf-8") as f:
         cfg = json.load(f)
     cfg["train"].update({
