@@ -54,8 +54,10 @@ class FeudalKiraPlugin(BasePlugin):
         self._last_trigger = 0.0
 
     async def initialize(self):
-        self.script_path = str(self.plugin_cfg.get("script_path", r"C:\code\code\g.bat"))
-        self.script_args = str(self.plugin_cfg.get("script_args", 'chat "{text}"'))
+        # say.bat → my_python/game_buddy/config.yaml 的 TTS（gsv_lite :8791，天津风 v2-e30；
+        # 服务没开自动回落 edge-tts）。旧 g.bat chat 链路依赖已丢失的 LLM_API_KEY，弃用。
+        self.script_path = str(self.plugin_cfg.get("script_path", r"C:\code\code\say.bat"))
+        self.script_args = str(self.plugin_cfg.get("script_args", '"{text}"'))
         self.delay = float(self.plugin_cfg.get("delay", 0))
         self.min_interval = float(self.plugin_cfg.get("min_interval", 2))
         self.min_text_length = int(self.plugin_cfg.get("min_text_length", 1))
