@@ -28,12 +28,13 @@ def mp3_to_wav(src, dst, target_sr=32000):
         if not frames:
             raise RuntimeError("no audio frames")
         data = np.concatenate(frames, axis=0).astype(np.float64)
-        # resample to target_sr
+        # resample to target_sr（soxr 高质量重采样，线性插值会有混叠杂音）
         if astream.sample_rate != target_sr:
-            ratio = target_sr / astream.sample_rate
-            new_len = int(len(data) * ratio)
-            idx = np.linspace(0, len(data) - 1, new_len)
-            data = np.interp(idx, np.arange(len(data)), data)
+            import librosa
+
+            data = librosa.resample(
+                data, orig_sr=astream.sample_rate, target_sr=target_sr, res_type="soxr_hq"
+            )
         # normalize & convert to int16, then write WAV via soundfile
         peak = np.abs(data).max() or 1.0
         data = np.clip(data / peak * 32767, -32768, 32767).astype(np.int16)
