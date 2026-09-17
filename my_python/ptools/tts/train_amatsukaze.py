@@ -168,7 +168,7 @@ def stage_s1():
 def stage_s2():
     _require(OPT / "2-name2text.txt", OPT / "6-name2semantic.tsv", S2G_PRETRAINED)
     OUT.mkdir(parents=True, exist_ok=True)
-    with open(GPT / "configs" / f"s2{VERSION}.json", encoding="utf-8") as f:
+    with open(GPT / "configs" / _s2_template(), encoding="utf-8") as f:
         cfg = json.load(f)
     cfg["train"].update({
         "epochs": EPOCHS,
