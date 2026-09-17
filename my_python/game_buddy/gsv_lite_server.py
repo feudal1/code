@@ -27,7 +27,7 @@ if hasattr(sys.stdout, "reconfigure"):
 os.environ["GSV_LITE_SERVER"] = "1"
 
 DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 8790
+DEFAULT_PORT = 8791  # 8790 被 ptools 命令桥占用，别改回去
 
 _state: dict[str, Any] = {
     "ready": False,
