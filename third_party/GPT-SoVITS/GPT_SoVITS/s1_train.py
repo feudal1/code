@@ -122,6 +122,7 @@ def main(args):
         else "auto",
         precision=config["train"]["precision"],
         logger=logger,
+        enable_progress_bar=False,  # rich 进度条在重定向输出上画 '•' 会触发 GBK UnicodeEncodeError
         num_sanity_val_steps=0,
         callbacks=[ckpt_callback],
         use_distributed_sampler=False,  # 非常简单的修改，但解决了采用自定义的 bucket_sampler 下训练步数不一致的问题！
