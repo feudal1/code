@@ -32,7 +32,7 @@ CACHE = Path(os.environ.get("GSV_CACHE", str(Path.home() / ".cache" / "gsv")))
 VENV_PY = sys.executable
 
 EXP = "amatsukaze"
-VERSION = "v2ProPlus"
+VERSION = os.environ.get("GSV_VERSION", "v2ProPlus")  # 可选 v2（更小更快，GPT 主干通用无需重训）
 LIST = DATA / "name2text.list"
 EPOCHS = int(os.environ.get("GSV_EPOCHS", "60"))  # 冒烟测试可 GSV_EPOCHS=1
 SAVE_EVERY = 5
@@ -41,8 +41,18 @@ BERT = CACHE / "chinese-roberta-wwm-ext-large"
 CNHUBERT = CACHE / "chinese-hubert-base"
 SV_CKPT = CACHE / "sv" / "pretrained_eres2netv2w24s4ep4.ckpt"
 S1_PRETRAINED = CACHE / "s1v3.ckpt"
-S2G_PRETRAINED = CACHE / "s2Gv2ProPlus.pth"
-S2D_PRETRAINED = Path(os.environ.get("GSV_S2D", str(CACHE / "s2Dv2ProPlus.pth")))
+if VERSION == "v2":
+    S2G_PRETRAINED = CACHE / "s2G2333k.pth"
+    S2D_DEFAULT = CACHE / "s2D2333k.pth"
+else:
+    S2G_PRETRAINED = CACHE / "s2Gv2ProPlus.pth"
+    S2D_DEFAULT = CACHE / "s2Dv2ProPlus.pth"
+S2D_PRETRAINED = Path(os.environ.get("GSV_S2D", str(S2D_DEFAULT)))
+
+
+def _s2_template() -> str:
+    """官方 v2 的 SoVITS 训练模板就叫 s2.json，其余版本是 s2<版本>.json。"""
+    return "s2.json" if VERSION == "v2" else f"s2{VERSION}.json"
 
 
 def _require(*paths):
@@ -118,7 +128,7 @@ def stage_get_semantic():
     _require(LIST, S2G_PRETRAINED)
     env = _dataset_env(with_wav_dir=False)
     env["pretrained_s2G"] = str(S2G_PRETRAINED)
-    env["s2config_path"] = str(GPT / "configs" / f"s2{VERSION}.json")
+    env["s2config_path"] = str(GPT / "configs" / _s2_template())
     run([VENV_PY, GPT / "prepare_datasets" / "3-get-semantic.py"], env)
     _merge(OPT / "6-name2semantic-0.tsv", OPT / "6-name2semantic.tsv")
 
