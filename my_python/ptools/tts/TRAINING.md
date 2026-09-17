@@ -1,5 +1,14 @@
 # 天津风 GPT-SoVITS 训练 · 使用说明（跨机器）
 
+## ✅ 训练完成（2026-09-17）
+- 在远程 192.168.1.10（WIN-OMD7FBORB2F，CPU）完成 60 epoch 全流程，产物已拉回本机：
+  - `ptools/tts/amatsukaze_ckpt/amatsukaze-e60.ckpt`（GPT，155MB）
+  - `ptools/tts/amatsukaze_ckpt/amatsukaze_e60_s1320.pth`（SoVITS，173MB）
+- 验收: `ptools/tts/amatsukaze_ft_test.wav`（6.23s，微调模型合成）
+- 已接入 `game_buddy/config.yaml`（gsv_gpt_model/gsv_sovits_model，gsv_character=amatsukaze），
+  gsv_lite / say.bat 即用专属模型。
+- 远程重训入口: `E:\code\code\my_python\launch_train.bat`（WMI 启动，断 SSH 不中断）
+
 ## 架构
 - 训练仓库: `third_party/GPT-SoVITS/` —— 官方 RVC-Boss/GPT-SoVITS main 分支整树入库（含 2 处本地补丁，见文末）
 - 编排脚本: `my_python/ptools/tts/train_amatsukaze.py` —— 路径全部自适应，阶段化驱动官方 prepare/train 脚本
