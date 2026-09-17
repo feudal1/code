@@ -50,11 +50,11 @@ gsv_use_bert: false
 gsv_auto_bert: false
 gsv_stream: true
 gsv_lite_url: "http://127.0.0.1:8791"
-# 微调过的 GPT/SoVITS 权重（留空=默认 s1v3 + s2Gv2ProPlus 零样本，音质更干净）
-# 天津风微调实验（28 条小数据过拟合：磁音+吞字，暂不启用；对比试听见语音试听页 cmp0-cmp4）
-# 重训改进方向：补数据到 100+ 条、soxr 高质量重采样（已改）、epoch 降到 10 以内、找 s2D 底模
-# gsv_gpt_model: "C:\\code\\code\\my_python\\ptools\\tts\\amatsukaze_ckpt\\amatsukaze-e60.ckpt"
-# gsv_sovits_model: "C:\\code\\code\\my_python\\ptools\\tts\\amatsukaze_ckpt\\amatsukaze_e60_s1320.pth"
+# 微调过的 GPT/SoVITS 权重（留空=默认 s1v3 + s2Gv2ProPlus 零样本）
+# 天津风 v2 小模型微调：GPT e60（通用）+ SoVITS v2-e30（判别器带官方底模 s2D2333k）
+# 85MB 小模型、RTF 1.3；残余轻微磁音待优化（候选：更少 epoch 的 e15/e20 对比、补数据重训）
+gsv_gpt_model: "C:\\code\\code\\my_python\\ptools\\tts\\amatsukaze_ckpt\\amatsukaze-e60.ckpt"
+gsv_sovits_model: "C:\\code\\code\\my_python\\ptools\\tts\\amatsukaze_ckpt\\amatsukaze_v2_e30_s660.pth"
 
 # 本机 GPT-SoVITS：先运行 python api_v2.py 或 api_role_v3.py（默认 9880）
 gsv_api_url: "http://127.0.0.1:9880"
