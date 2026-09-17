@@ -43,6 +43,7 @@ my_caxa/
 # TTS / 语音：天津风原始 mp3 与训练产物不入库；下载脚本、文本对照、训练编排代码入库
 181-*.mp3
 my_python/ptools/tts/*.mp3
+my_python/ptools/tts/*.wav
 my_python/ptools/tts/amatsukaze/
 my_python/ptools/tts/convert_voices.py
 my_python/ptools/tts/try_convert.py

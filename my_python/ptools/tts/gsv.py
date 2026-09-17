@@ -169,6 +169,7 @@ def speak_inprocess(
     if sovits_model:
         infer_kw["sovits_model"] = _resolve_model(sovits_model)
 
+    clips: list[Any] = []
     if stream:
         generator = tts.infer_stream(
             spk_audio_path=spk,
@@ -179,6 +180,7 @@ def speak_inprocess(
             **infer_kw,
         )
         for audio in generator:
+            clips.append(audio)
             audio.play()
     else:
         audio = tts.infer(
@@ -188,8 +190,67 @@ def speak_inprocess(
             text=text,
             **infer_kw,
         )
+        clips.append(audio)
         audio.play()
     tts.audio_queue.wait()
+    _save_generation(clips, preset=preset, text=text, gpt_model=gpt_model, sovits_model=sovits_model)
+
+
+def _audio_out_dir() -> Path:
+    """合成音频落盘目录（工作助手「语音试听」页的数据源；目录在仓库外，天然不入 git）。
+    默认 C:\\code\\my_data\\tts_audio，可用环境变量 GSV_AUDIO_OUT / config gsv_audio_out 覆盖。"""
+    d = Path(os.environ.get("GSV_AUDIO_OUT") or r"C:\code\my_data\tts_audio")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _save_generation(
+    clips: list[Any],
+    *,
+    preset: str,
+    text: str,
+    gpt_model: str | None,
+    sovits_model: str | None,
+) -> None:
+    """把一次合成的音频存为 wav + 同名 json 元数据，供工作助手试听页列出。失败只打日志，不影响播放。"""
+    if not clips:
+        return
+    try:
+        import numpy as np
+        import soundfile as sf
+
+        data_parts = [c.audio_data for c in clips if getattr(c, "audio_data", None) is not None]
+        if not data_parts:
+            return
+        samplerate = int(getattr(clips[0], "samplerate", 32000))
+        merged = data_parts[0] if len(data_parts) == 1 else np.concatenate(data_parts, axis=0)
+        duration_s = round(float(len(merged) / samplerate), 2)
+
+        out_dir = _audio_out_dir()
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        base = f"{stamp}_{preset}"
+        wav_path = out_dir / f"{base}.wav"
+        n = 1
+        while wav_path.exists():
+            n += 1
+            wav_path = out_dir / f"{base}_{n}.wav"
+
+        sf.write(str(wav_path), merged, samplerate)
+        meta = {
+            "file": wav_path.name,
+            "text": text,
+            "preset": preset,
+            "duration_s": duration_s,
+            "gpt_model": Path(gpt_model).name if gpt_model else "pretrained",
+            "sovits_model": Path(sovits_model).name if sovits_model else "pretrained",
+            "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        (out_dir / f"{wav_path.stem}.json").write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        print(f"[gsv] 已存档 {wav_path.name} {duration_s}s -> {out_dir}", flush=True)
+    except Exception as e:
+        print(f"[gsv] 音频存档失败（不影响播放）: {type(e).__name__}: {e}", flush=True)
 
 
 def _start_daemon() -> None:

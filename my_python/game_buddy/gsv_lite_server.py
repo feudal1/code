@@ -271,6 +271,8 @@ def main(argv: list[str] | None = None) -> int:
             port = int(a)
 
     _cfg = _load_cfg()
+    if _cfg.get("gsv_audio_out"):
+        os.environ["GSV_AUDIO_OUT"] = str(_cfg["gsv_audio_out"])
     _state["preset"] = str(_cfg.get("gsv_character", "laffey_anan"))
     _state["bert"] = bool(_cfg.get("gsv_use_bert", False))
 
