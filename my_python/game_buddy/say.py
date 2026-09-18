@@ -6,13 +6,20 @@
 朗读顺序：先按 config.yaml 的 tts_provider（gsv = 常驻 gsv-tts-lite，
 首次会拉起 gsv_lite.bat 加载模型；之后复用内存）。失败回落 edge-tts。
 
+桌面字幕对齐：设置环境变量 SAY_PLAY_NOTIFY_URL 后，真正开播（第一段音频
+play）那一刻会 POST {"event":"play_start","text":...} 到该 URL——gsv 链路由
+常驻服务在开播瞬间精确回调；其他 provider 拿不到开播时机，开念前近似发一次。
+
 用法：
   python -m game_buddy.say "要念的话"
 或在仓库根目录： say.bat "要念的话"
 """
 from __future__ import annotations
 
+import json
+import os
 import sys
+import threading
 from pathlib import Path
 
 # Windows：UTF-8 输出，避免中文报错信息乱码
@@ -35,10 +42,45 @@ def _load_cfg() -> dict:
         return {}
 
 
-def _speak_with_config(cfg: dict, text: str) -> None:
+def _notify_url() -> str:
+    return str(os.environ.get("SAY_PLAY_NOTIFY_URL", "")).strip()
+
+
+def _notify_token() -> str:
+    return str(os.environ.get("SAY_PLAY_TOKEN", "")).strip()
+
+
+def _notify_play_start(text: str) -> None:
+    """近似开播通知（非 gsv 链路用）：念之前发一次，火后不管，失败忽略。"""
+    url = _notify_url()
+    if not url:
+        return
+
+    def _post():
+        try:
+            import urllib.request
+
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(
+                    {"event": "play_start", "text": text, "token": _notify_token()},
+                    ensure_ascii=False,
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json; charset=utf-8"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3):
+                pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_post, daemon=True).start()
+
+
+def _speak_with_config(cfg: dict, text: str, notify_url: str | None, notify_token: str) -> None:
     from .speech import speak
 
-    speak(cfg, text)
+    speak(cfg, text, notify_url=notify_url, notify_token=notify_token)
 
 
 def _speak_with_edge(cfg: dict, text: str) -> None:
@@ -59,13 +101,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     cfg = _load_cfg()
+    provider = str(cfg.get("tts_provider", "dashscope")).lower()
+    # gsv 链路开播时机会由常驻服务精确回调；其他 provider 只能开念前近似通知
+    if provider != "gsv" and _notify_url():
+        _notify_play_start(text)
     try:
-        _speak_with_config(cfg, text)
+        _speak_with_config(cfg, text, _notify_url() or None, _notify_token())
         return 0
     except Exception as e:
-        provider = str(cfg.get("tts_provider", "dashscope"))
         print(f"[say] 配置的 TTS（{provider}）失败：{e}，回落 edge-tts", file=sys.stderr)
 
+    _notify_play_start(text)
     try:
         _speak_with_edge(cfg, text)
         return 0

@@ -39,17 +39,21 @@ kira
 
 - 触发点：`ON_MESSAGE_SENT`（每段回复发出后；发送失败的段不触发）。
 - 发声脚本在**独立进程**里跑（`cmd /c <脚本> <参数>`），不阻塞 KiraAI 消息流水线。
-- 默认调 `C:\code\code\g.bat chat "{text}"`——游戏陪玩助手收到 KiraAI 的回复文本，自己组织一句话用 TTS 说出来；`{text}` 占位符会替换成该段回复文本。
-- **g.bat 必须带子命令**（如 `chat`）：不带参数的 g.bat 会进 `loop` 常驻模式。
-- 防叠音：`min_interval` 秒内只触发一次；`delay` 可等 KiraAI 自己的 TTS 说完再插。
-
-## 脚本路径
-
-默认 `C:\code\code\say.bat`——直接朗读 KiraAI 的回复文本（先走 `my_python/game_buddy/config.yaml` 配置的 TTS，如本机 GPT-SoVITS；服务没开或失败时自动回落 edge-tts，免 API key）。实现在 `my_python/game_buddy/say.py`。
+- 多段连发时 gsv_lite 常驻服务的推理锁会排队逐段播，不会叠音；被 `min_interval` 限流的段不发声、字幕也不显示。
+- 默认调 `C:\code\code\say.bat`——直接朗读 KiraAI 的回复文本（先走 `my_python/game_buddy/config.yaml` 配置的 TTS，如本机 GPT-SoVITS；服务没开或失败时自动回落 edge-tts，免 API key）。实现在 `my_python/game_buddy/say.py`。
 
 想换回「游戏陪玩助手改写后发声」：在「插件管理 → feudal_kira」里把发声脚本改回 `C:\code\code\g.bat`、参数 `chat "{text}"`——但那条链需要 `my_python/api_key.py` 或 `game_buddy/.env` 里的 `LLM_API_KEY`（仓库搬迁后密钥文件已丢，需自行补回），且 GPT-SoVITS 服务要在跑。
 
 页面顶部会显示脚本是否找到。
+
+## 字幕与语音对齐（play-start 回调）
+
+字幕不再「消息一发出就上屏」，而是**真正开口才显示、念完即隐藏**，且**按顿号（、）逐句分行**显示：
+
+- say 链路开播那一刻，回调插件 `POST /api/plugin/feudal_kira/play-start`（回调 URL 经环境变量 `SAY_PLAY_NOTIFY_URL` 传给 say 子进程），插件此时才把该段文本推上屏。
+- 精确时机来源：gsv_lite 常驻服务在第一段音频 `play()` 前回调（`/speak` 新增 `notify_url` 参数）；多段连发按播放顺序逐段切换字幕，不会没念完就被切走。
+- 非 gsv 链路（edge-tts 回落、其他发声脚本）拿不到精确开播时机：say.py 开念前近似回调；20 秒仍无回调且脚本还在跑，插件兜底上屏——宁可晚显也别不显。
+- **生效前提**：`gsv_lite.bat` 常驻服务与 KiraAI（插件）各重启一次；旧版 gsv_lite 会忽略 `notify_url`，此时字幕走 20 秒兜底。
 
 ## ZCode 注册（控制台按钮）
 

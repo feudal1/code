@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,7 @@ _state: dict[str, Any] = {
     "preset": None,
     "bert": False,
     "loaded_s": None,
+    "last_play": None,  # {"ok": bool, "error": str, "ts": epoch}：界面显示「上次播放」用
 }
 _cfg: dict[str, Any] = {}
 _infer_lock = threading.Lock()
@@ -141,12 +143,36 @@ def _warmup() -> None:
         traceback.print_exc()
 
 
+def _notify_play_start(url: str, token: str = "") -> None:
+    """开播即回调 notify_url（桌面字幕靠它对齐开口时机）；火后不管，失败忽略。"""
+
+    def _post():
+        try:
+            payload = {"event": "play_start"}
+            if token:
+                payload["token"] = token
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json; charset=utf-8"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3):
+                pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_post, daemon=True).start()
+
+
 def _speak(body: dict[str, Any]) -> dict[str, Any]:
     from ptools.tts.gsv import speak_inprocess
 
     text = str(body.get("text") or "").strip()
     if not text:
         return {"ok": False, "error": "empty text"}
+    notify_url = str(body.get("notify_url") or "").strip() or None
+    notify_token = str(body.get("notify_token") or "").strip()
     t0 = time.time()
     with _infer_lock:
         speak_inprocess(
@@ -161,6 +187,9 @@ def _speak(body: dict[str, Any]) -> dict[str, Any]:
             stream=bool(body.get("stream", _cfg.get("gsv_stream", True))),
             gpt_model=_cfg.get("gsv_gpt_model") or None,
             sovits_model=_cfg.get("gsv_sovits_model") or None,
+            on_play_start=(
+                lambda: _notify_play_start(notify_url, notify_token)
+            ) if notify_url else None,
         )
     return {"ok": True, "elapsed_s": round(time.time() - t0, 2)}
 
@@ -195,6 +224,7 @@ class Handler(BaseHTTPRequestHandler):
                     "preset": _state["preset"],
                     "bert": _state["bert"],
                     "loaded_s": _state["loaded_s"],
+                    "last_play": _state["last_play"],
                     "train": _train_status(),
                 },
             )
@@ -253,8 +283,14 @@ class Handler(BaseHTTPRequestHandler):
             result = _speak(body)
         except Exception as e:
             traceback.print_exc()
+            _state["last_play"] = {
+                "ok": False,
+                "error": f"{type(e).__name__}: {e}",
+                "ts": time.time(),
+            }
             self._send_json(500, {"ok": False, "error": f"{type(e).__name__}: {e}"})
             return
+        _state["last_play"] = {"ok": True, "error": "", "ts": time.time()}
         self._send_json(200 if result.get("ok") else 500, result)
 
 

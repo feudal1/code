@@ -43,5 +43,32 @@
     "locales": {
       "zh": { "name": "最小文本长度", "hint": "文本短于该值的消息链不触发" }
     }
+  },
+  "subtitle_script_path": {
+    "name": "Subtitle script",
+    "type": "string",
+    "default": "C:\\code\\code\\desktop_subtitle.py",
+    "hint": "Desktop lyric-style subtitle script (tkinter, runs resident under pythonw)",
+    "locales": {
+      "zh": { "name": "字幕脚本", "hint": "桌面字幕脚本路径（网易歌词样式常驻悬浮窗，用 KiraAI venv 的 pythonw 拉起）" }
+    }
+  },
+  "subtitle_port": {
+    "name": "Subtitle port",
+    "type": "int",
+    "default": 8795,
+    "hint": "Local TCP port used to push text to the resident subtitle window",
+    "locales": {
+      "zh": { "name": "字幕端口", "hint": "向常驻字幕进程推文本的本地 TCP 端口（脚本经 KIRA_SUBTITLE_PORT 环境变量同步）" }
+    }
+  },
+  "voice_service_url": {
+    "name": "Voice service URL",
+    "type": "string",
+    "default": "http://127.0.0.1:8791",
+    "hint": "gsv-tts-lite resident service base URL probed for status display",
+    "locales": {
+      "zh": { "name": "语音服务地址", "hint": "gsv-tts-lite 常驻服务地址，控制台探测它是否在跑/就绪/上次播放结果" }
+    }
   }
 }

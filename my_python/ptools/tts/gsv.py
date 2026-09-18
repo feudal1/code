@@ -16,6 +16,30 @@ _TTS_DIR = Path(__file__).resolve().parent
 _MY_PYTHON = Path(__file__).resolve().parents[2]
 _DEFAULT_LITE_URL = "http://127.0.0.1:8790"
 
+
+def _notify_play_start(url: str | None, token: str = "") -> None:
+    """火后不管地 POST {"event":"play_start"}：桌面字幕靠它对齐开口时机。失败忽略。"""
+    if not url:
+        return
+
+    def _post():
+        try:
+            payload = {"event": "play_start"}
+            if token:
+                payload["token"] = token
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json; charset=utf-8"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3):
+                pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_post, daemon=True).start()
+
 # 参考音频均在 ptools/tts/，音色(spk)与风格(prompt)可解耦组合
 PRESETS: dict[str, dict[str, str]] = {
     "bu_hez": {
@@ -69,6 +93,44 @@ def _daemon_status(url: str | None = None, *, timeout: float = 0.6) -> dict[str,
             return None
     except Exception:
         return None
+
+
+def _refresh_audio_output(tts: Any) -> None:
+    """重扫音频设备并重建 gsv_tts 的播放流。
+
+    gsv_tts 的 AudioQueue 在引擎初始化时开一次 OutputStream 并沿用整个进程：
+    服务启动后才连接的耳机/音箱（或默认输出切换）它看不见，旧流绑着已消失的
+    设备，播放就报「no driver installed」或直接无声。这里每次发声前关掉旧流、
+    重扫 PortAudio 设备列表、按当前默认输出重开。
+    """
+    try:
+        import sounddevice as sd
+    except Exception:
+        return
+
+    old = getattr(tts, "audio_queue", None)
+    old_stream = getattr(old, "stream", None) if old is not None else None
+    if old_stream is not None:
+        try:
+            old_stream.close()
+        except Exception:
+            pass
+    # 私有 API，但是 sounddevice 重扫设备列表的标准做法（新连的设备要重初始化才可见）
+    try:
+        sd._terminate()
+        sd._initialize()
+    except Exception:
+        pass
+    try:
+        from gsv_tts.Player import AudioQueue
+
+        tts.audio_queue = AudioQueue(tts.samplerate)
+    except Exception:
+        return
+    if getattr(getattr(tts, "audio_queue", None), "stream", None) is None:
+        raise RuntimeError(
+            "没有可用的音频输出设备（耳机/音箱未连接或被禁用）"
+        )
 
 
 def warmup_engine(
@@ -147,8 +209,12 @@ def speak_inprocess(
     debug: bool = False,
     gpt_model: str | None = None,
     sovits_model: str | None = None,
+    on_play_start: Any = None,
 ) -> None:
-    """进程内推理（模型常驻时才快；say.bat 每次新进程会重新加载，很慢）。"""
+    """进程内推理（模型常驻时才快；say.bat 每次新进程会重新加载，很慢）。
+
+    on_play_start：第一段音频真正 play 之前回调一次（合成完≠开播，桌面字幕要的是后者）。
+    """
     if not text or text.isspace():
         return
 
@@ -164,6 +230,7 @@ def speak_inprocess(
         gpt_model=gpt_model,
         sovits_model=sovits_model,
     )
+    _refresh_audio_output(tts)
     infer_kw: dict[str, Any] = {}
     if gpt_model:
         infer_kw["gpt_model"] = _resolve_model(gpt_model)
@@ -171,6 +238,19 @@ def speak_inprocess(
         infer_kw["sovits_model"] = _resolve_model(sovits_model)
 
     clips: list[Any] = []
+    played = False
+
+    def _before_play():
+        nonlocal played
+        if played:
+            return
+        played = True
+        if on_play_start:
+            try:
+                on_play_start()
+            except Exception:
+                pass
+
     for sentence in _split_sentences(text):
         if stream:
             generator = tts.infer_stream(
@@ -183,6 +263,7 @@ def speak_inprocess(
             )
             for audio in generator:
                 clips.append(audio)
+                _before_play()
                 audio.play()
         else:
             audio = tts.infer(
@@ -193,6 +274,7 @@ def speak_inprocess(
                 **infer_kw,
             )
             clips.append(audio)
+            _before_play()
             audio.play()
     tts.audio_queue.wait()
     _save_generation(clips, preset=preset, text=text, gpt_model=gpt_model, sovits_model=sovits_model)
@@ -262,19 +344,29 @@ def _save_generation(
         print(f"[gsv] 音频存档失败（不影响播放）: {type(e).__name__}: {e}", flush=True)
 
 
+def _daemon_log_path() -> Path:
+    """常驻服务日志（按需拉起时无窗口，stdout 落这里才查得到故障）。"""
+    return _MY_PYTHON / "game_buddy" / "data" / "gsv_lite_server.log"
+
+
 def _start_daemon() -> None:
     env = os.environ.copy()
     pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = str(_MY_PYTHON) + ((os.pathsep + pp) if pp else "")
+    # 无窗口常驻（不随 say 进程退出，也没有可被误关的控制台）；
+    # 抢端口失败的实例在日志里留一行「无法绑定」后自行退出，无害
     creationflags = 0
     if sys.platform == "win32":
-        creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    log_fh = open(_daemon_log_path(), "ab")
     subprocess.Popen(
         [sys.executable, "-m", "game_buddy.gsv_lite_server"],
         cwd=str(_MY_PYTHON),
         env=env,
         creationflags=creationflags,
         stdin=subprocess.DEVNULL,
+        stdout=log_fh,
+        stderr=log_fh,
     )
 
 
@@ -317,6 +409,8 @@ def _speak_via_daemon(
     prompt_audio_text: str | None,
     stream: bool,
     timeout: float = 300.0,
+    notify_url: str | None = None,
+    notify_token: str = "",
 ) -> None:
     payload = json.dumps(
         {
@@ -327,6 +421,9 @@ def _speak_via_daemon(
             "prompt_audio_text": prompt_audio_text,
             "stream": stream,
             "play": True,
+            # 常驻服务在真正开播那一刻回调（旧版服务端不认识该字段，忽略即可）
+            "notify_url": notify_url,
+            "notify_token": notify_token,
         },
         ensure_ascii=False,
     ).encode("utf-8")
@@ -362,8 +459,14 @@ def speak_text(
     sovits_model: str | None = None,
     lite_url: str | None = None,
     use_daemon: bool = True,
+    notify_url: str | None = None,
+    notify_token: str = "",
 ) -> None:
-    """GPT-SoVITS 少样本克隆。优先走常驻 gsv-tts-lite，避免每次 say.bat 重新加载模型。"""
+    """GPT-SoVITS 少样本克隆。优先走常驻 gsv-tts-lite，避免每次 say.bat 重新加载模型。
+
+    notify_url/notify_token：真正开播（第一段音频 play）那一刻收一次 play_start
+    通知（token 原样带回）；常驻服务由服务端回调，进程内推理由本进程回调。
+    """
     if not text or text.isspace():
         return
 
@@ -379,6 +482,8 @@ def speak_text(
                 prompt_audio_path=prompt_audio_path,
                 prompt_audio_text=prompt_audio_text,
                 stream=stream,
+                notify_url=notify_url,
+                notify_token=notify_token,
             )
             return
         except Exception as e:
@@ -397,6 +502,9 @@ def speak_text(
         debug=debug,
         gpt_model=gpt_model,
         sovits_model=sovits_model,
+        on_play_start=(
+            lambda: _notify_play_start(notify_url, notify_token)
+        ) if notify_url else None,
     )
 
 

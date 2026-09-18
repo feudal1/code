@@ -47,6 +47,8 @@
 
   <div id="features"></div>
 
+  <div class="script" id="voiceInfo">正在读取语音服务状态…</div>
+
   <div class="script" id="scriptInfo">正在读取脚本配置…</div>
 
   <div class="test">
@@ -102,6 +104,30 @@ async function load() {
     : "<span class='miss'>✗ 未找到</span>（在「插件管理 → feudal_kira」里改「发声脚本」路径）";
   info.innerHTML = "发声脚本：" + state + "<br>路径：" + (s.path || "-") +
     "<br>参数模板：" + (s.args || "（不传参）") + "，{text} = 回复文本";
+
+  const voice = document.getElementById("voiceInfo");
+  const v = data.voice || {};
+  let vHtml;
+  if (!v.running) {
+    vHtml = "语音服务（gsv-tts-lite 8791）：<span class='miss'>✗ 未运行</span>" +
+      "<br>不影响聊天；说话时会自动拉起（首次加载模型约 15 秒），也可手动运行 gsv_lite.bat 提前热身";
+  } else if (!v.ready) {
+    vHtml = "语音服务：<span class='ok'>✓ 运行中</span>，模型加载中…";
+  } else {
+    vHtml = "语音服务：<span class='ok'>✓ 运行中（就绪" +
+      (v.device ? "，" + v.device : "") + (v.loaded_s ? "，加载 " + v.loaded_s + "s" : "") + "）</span>";
+  }
+  const lp = v.last_play;
+  if (lp && lp.ts) {
+    const t = new Date((lp.ts || 0) * 1000).toLocaleTimeString("zh-CN", { hour12: false });
+    if (lp.ok) {
+      vHtml += "<br>上次播放：<span class='ok'>✓ 正常</span>（" + t + "）";
+    } else {
+      vHtml += "<br>上次播放：<span class='miss'>✗ 失败</span>（" + t + "）：" +
+        (lp.error || "未知原因") + "——检查耳机/音箱是否连接";
+    }
+  }
+  voice.innerHTML = vHtml;
 }
 
 async function toggle(key, input) {

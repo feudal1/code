@@ -3,7 +3,14 @@ from __future__ import annotations
 from typing import Any
 
 
-def speak(cfg: dict[str, Any], text: str) -> None:
+def speak(
+    cfg: dict[str, Any],
+    text: str,
+    notify_url: str | None = None,
+    notify_token: str = "",
+) -> None:
+    """念一段文本。notify_url/notify_token 仅 gsv 链路支持：真正开播那一刻回调一次
+    play_start（token 原样带回）；其他 provider 忽略这两个参数。"""
     if not text or text.isspace():
         return
 
@@ -48,6 +55,8 @@ def speak(cfg: dict[str, Any], text: str) -> None:
             gpt_model=cfg.get("gsv_gpt_model") or None,
             sovits_model=cfg.get("gsv_sovits_model") or None,
             lite_url=cfg.get("gsv_lite_url") or None,
+            notify_url=notify_url,
+            notify_token=notify_token,
         )
         return
 
