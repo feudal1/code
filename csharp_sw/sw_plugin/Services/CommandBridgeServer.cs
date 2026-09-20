@@ -2397,6 +2397,9 @@ namespace SolidWorksAddinStudy
             if (string.Equals(rawAction, "export_feudal3d_exact_part", StringComparison.OrdinalIgnoreCase))
                 return ExportFeudal3dExactPart(request);
 
+            if (string.Equals(rawAction, "capture_feudal3d_sheet_part", StringComparison.OrdinalIgnoreCase))
+                return CaptureFeudal3dSheetPart(request);
+
             if (string.Equals(rawAction, "capture_feudal3d_structure", StringComparison.OrdinalIgnoreCase))
                 return CaptureFeudal3dAssemblyBridge(true);
 
@@ -11155,6 +11158,9 @@ namespace SolidWorksAddinStudy
             if (string.Equals(actionName, "export_feudal3d_exact_part", StringComparison.OrdinalIgnoreCase))
                 return ExportFeudal3dExactPart(request);
 
+            if (string.Equals(actionName, "capture_feudal3d_sheet_part", StringComparison.OrdinalIgnoreCase))
+                return CaptureFeudal3dSheetPart(request);
+
             if (string.Equals(actionName, "capture_feudal3d_structure", StringComparison.OrdinalIgnoreCase))
                 return CaptureFeudal3dAssemblyBridge(true);
 
@@ -11635,6 +11641,11 @@ namespace SolidWorksAddinStudy
                 {
                     Name = "export_feudal3d_exact_part",
                     Description = "导出已加载零件的精确 STEP 与原始特征尺寸；documentPath、destinationPath、arguments.configuration；不覆盖源文件"
+                },
+                new BridgeActionInfo
+                {
+                    Name = "capture_feudal3d_sheet_part",
+                    Description = "把已解析的钣金零件反推成 feudal3d 钣金定义（基体法兰轮廓+边线法兰树，mm 零件空间，与前端 Feudal3dDocument.sheet 同构）；documentPath、可选 arguments.configuration；纯几何测量（板厚/折弯角/半径/长度），孔与成形特征不复刻"
                 },
                 new BridgeActionInfo
                 {

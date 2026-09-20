@@ -59,3 +59,9 @@ logs/
 *.ckpt
 *.safetensors
 __pycache__/
+
+# SW 联调临时探针产物（截图 / probe 输出，不入库）
+_tmp_sw_test/
+
+# 一次性调试脚本（tmp- 前缀，用完即弃）
+tmp-*
