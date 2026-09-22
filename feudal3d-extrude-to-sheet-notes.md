@@ -71,3 +71,42 @@
 - 可复用脚本（`my_typescript/scripts/`）：`convert-unpowered-support.mts`（几何构建+备份+写入+体积断言，改成参数化可转下一个件）、`check-flat-layout.mts`（展开核对）、`push-sheet-doc.mts` / `push-project.mts`（推送应用）、`render-unpowered-overlay.mjs`+preload（四视图叠加渲染）。
 - 验证物（`C:\code\code\_tmp_sw_test\sheet-probe\`）：`无动力滚筒支撑板-exact.step`、`…-feature-tree.json`、`…-对比.png`（左右对照）、`overlay-check.png`（叠加线框）、`…-应用截图.png`（应用内确认）。
 - 验证数字：体积 19919.0 vs SW 19919.7 mm³（0.004%）；bbox 逐轴相等；f3d 顶点→SW 表面最大 0.0000mm；SW 采样平均偏差 0.025mm；展开 40×109.6 符合 Type4。
+
+## 六、2026-09-21 追记：斜滚筒-伺服电机固定底板（S 形多折弯链）复刻经验
+
+> 工程`斜动力滚筒600x1000x750`里最后一个钣金类凸台占位件（SW 自动提取判"4 个折弯壁无法解析"）手工转为钣金。
+> 四重验证全过：体积 92777.92 vs 92777.68（比值 1.00000）；bbox 最大差 0.0026mm；SW 面细分采样→f3d 网格 max 0.0033mm；f3d 顶点→SW 实体 max 0.0001mm。脚本 `convert-servo-dipan.mts` + `convert-servo-dipan-spec.mts`（spec 独立模块便于调试脚本共用）。
+
+### S 形（反向折弯）链的引擎规律
+- 全部 4 个折弯（含 76.89°/103.11° 斜折弯）`reverse:true` 均成立——S 形的反转由"子法兰坐标系继承上一折弯的 nDir"自动完成，无需交替 flip。唯一注意 bend3 那种"折弯跨越反向点"要用 `reverse:false`（判断标准：**父区域零偏移面（E 皮）必须是该折弯的 R+T 外弧皮**；反着推一次坐标系即可，错的化 bbox 立刻爆）。
+- 折弯角度 = SW 特征树 D4@边线折弯N（mrad，1570.796=90°）；两折弯圆心距沿坡向投影 = 中段板切线长。
+- **基体轮廓边存在外皮切线位置**（折弯圆心正下方/正上方），不是 SW 草图虚拟尖角边；展开时 `unshrinkBaseContour` 自动补 R+T。本例基体折弯边 x=10.25，草图边 x=20。
+
+### 易错点
+| 坑 | 规避 |
+|---|---|
+| "4×Ø9 孔"其实是 **2×腰形槽 10×9**（f 面只有 3 条 wires 才暴露） | 数 face wires；孔特征必须逐圆柱核对半径与轴 |
+| history `fillet` 重生成**要求法兰显式存 contour**（空 contour 直接 continue 静默跳过） | 要圆角的法兰存平矩形 `[[0,0],[w,0],[w,L],[0,L]]`；症状=尖角顶点距 SW 实体 ~1.24mm |
+| 腰形槽/混合孔径的 cut history **不能带 diameter**（会把种子重生成圆） | 非圆孔用精确离散折线种子 + 无 diameter 的 cut |
+| 老检查脚本参数矩形采样落在大孔内 → 假阳性 21.8mm | 用 `f.tessellate(0.35)` 顶点采样（必在裁剪后面内） |
+| toNonIndexed 网格算体积必须 `i += 3` 步进顶点 | 否则体积乱跳；索引路径（getIndex().array）无此坑 |
+| 体积对但局部错（+1.36%）时 | 分级构建（flanges.slice(0,n)）逐段对比解析值定位；渲染叠加看形 |
+
+### 斜板孔位换算（通用手法）
+孔在世界坐标（圆柱 axis 原点）→ 斜板局部 (u,v)：`u = 35 − y`（挂接边方向为 −Y）；`v = dot(P − T2, 坡向单位向量)`，T2 = 折弯圆心 + (R+T)·顶面法向。验算：孔组中点应 = 板长/2。
+
+## 七、2026-09-21 追记：左滚筒支撑架1050（工程里的 stub 补全为完整钣金）
+
+> 工程里「左滚筒支撑架1050」此前是 4 法兰的 stub（无孔、返回边 length 2 而非 10.25、缺 10 个侧口边耳），
+> 「右滚筒支撑架1050」才是完整版（上一轮 side-tabs 修复的产物）。本轮按右件配方补齐左件：
+> `build_left_tabs.py`（FreeCAD 从左件精确 STEP 提取）→ `scripts/convert-left-support.ts`（组装 spec + 断言）→ `scripts/push-left-support.ts`（单件文档 + 整工程推送）。
+
+- **不能直接镜像右件**：左右两件的基板开口槽与 10 个侧口边耳位置**完全相同**（槽 x∈[−475.23,−451.23]…[402.36,426.36]，边耳挂接 a=[bx,22.5]→[bx,3.5]、out=[−1,0]、13.04°、length 24.45712621、每耳 1×Ø8.2），**侧法兰孔却不同**：右件 +y 法兰 4 孔 / −y 法兰 8 孔；左件 **+y 法兰 0 孔 / −y 法兰 6×Ø9**。左右差异只在这 6 个孔（+y 侧无孔）。所以左件 spec = 右件 spec 结构 + 左件自己的 sideHoles。
+- 提取配方（右件同款）：基板槽 = 大面（面积>70000、COM.z≈0）的非外轮廓 wires；边耳 = 面积 400–410、`n.z>0.9 && |n.x|>0.1` 的平面，`tangent = max-x 顶点且 y>20`，局部基 x=(0,−1,0)、y=(−cosα,0,−sinα)，attachment a=[bx,22.5]/b=[bx,3.5]、bx=tangent.x+4.75·sinα；侧孔 = 面积>30000 且 COM.y≈±45 的平面，id2 原 (−525,45,2)/x=(1,0,0)、id3 原 (525,−45,2)/x=(−1,0,0)、y=(0,0,1)。
+- 返回折边：STEP 实测条带 y=30..40.25、z=34.5..37.25 → 90°、length 10.25、radius 2、reverse:false（stub 里是 length 2 / 180°）。
+- 验证四件套（全部通过）：bbox [−525,−45,−8.32, 525,45,37.25] 全轴吻合；体积 523591.36 vs SW 523618.07（0.0051%）；SW `tessellate(0.35)` 顶点 7524 个 → f3d 网格 max 0.0018mm；f3d 顶点 37476 个 → SW 网格 max 0.0000mm；展开 26 孔（10 槽 + 6 侧孔 + 10 耳孔）。
+- **假阳性坑（重要）**：`f.valueAt(随机 u,v)` 在**裁剪面外的参数矩形区**采样会得到面外的空中点，报出 2–4mm 偏差（曾把边耳区域判成不匹配）。改 `tessellate` 顶点采样后立刻归零——与第三节"参数矩形采样落在大孔内"同一坑，**面距离校验一律用 tessellate 顶点**。
+- 圆柱 COM 不等于圆心（圆弧面 COM 偏 R·0.6R≈2.7mm）；孔位一律从面 wires 取，别用圆柱 COM 反推。
+
+### 装配页：选中零件 → 特征树跳转
+`Feudal3dAssembly.tsx`：树节点加 `data-tree-id`；3D 点选/选中变化时若 `!treeOpen` 则展开面板、`tab!=="tree"` 则切到层级页签；第二个 effect（依赖 `[selected,treeOpen,tab,snapshot]`，保证面板/页签状态生效后树已渲染）用 `treeListRef` + `CSS.escape(selected)` 查节点并 `scrollIntoView({block:"nearest"})`。id 含 `/`（子装配层级），selector 必须 `CSS.escape`。
