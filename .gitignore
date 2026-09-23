@@ -37,6 +37,9 @@ deepseek-harness/
 # 电脑监控自动生成的状态文件，不入库
 my_typescript/相关文档/电脑监控/设备状态.json
 
+# Feudal3D 最近项目路径记录在 my_data/feudal3d_recent.json，不入库；仓库里若出现同名文件也忽略
+feudal3d_recent.json
+
 # CAXA 二次开发 SDK（本地保留，不入库）
 my_caxa/
 
