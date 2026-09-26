@@ -58,5 +58,6 @@ namespace SolidWorksAddinStudy
                 if (original != null) { int e = 0; app.ActivateDoc3(original.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref e); }
             }
         });
+
     }
 }
