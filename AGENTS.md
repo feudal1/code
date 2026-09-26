@@ -1,5 +1,12 @@
 # AGENTS.md
 
+## Feudal3D F3D 工程（会话识别）
+
+- 本仓库里用户说的 **F3D** 通常指 Feudal3D 装配工程，磁盘格式是 `C:\my_data\feudal3d_projects\*.f3d.json`，不是 SolidWorks 原生 `.f3d` 文件，也不要因为工程引用了 `.SLDPRT` 零件路径就把任务切到 SolidWorks。
+- 当前最近打开的总装工程可从 `C:\my_data\feudal3d_recent.json` 确认；`feudal3d_last.json` 记录的是最后编辑的工作区/零件状态，不能单独据此判断当前总装工程。
+- 本机最近打开的总装工程为 `C:\my_data\feudal3d_projects\斜动力滚筒600x1000x750.f3d.json`（以 `feudal3d_recent.json` 的最新 `openedAt` 项为准）。
+- Feudal3D 装配、组件与配合数据在 `.f3d.json` 的 `components`、`parts`、`mates` 中；处理配合时先确认当前/最近工程、目标组件实例与接触面，再保存到原工程。不要把面向 SolidWorks 命令桥的 AI 工作流程套用到 Feudal3D。
+
 ## SolidWorks「AI 工作流程」编号手册（ZCode 会话必读）
 
 - 「AI 工作流程」列表 = `my_typescript/scripts/sw-ai/` 下以编号命名的手册（`NN-*.md`，如 `06-mate-clone.md` = 滚筒-链条配合复制）。Electron「AI 工作流程」页的「同步流程到 ZCode」按钮会把页面流程定义导出为这里的 `NN-*.md`；文件内带 `<!-- hand-maintained` 标记的是人工维护手册，导出时跳过，以文件内容为准。
