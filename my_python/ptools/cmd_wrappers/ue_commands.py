@@ -95,25 +95,47 @@ def ue_replace_materials_cmd():
 
 
 @register_command('ue', 'import-pipeline')
-def ue_import_pipeline_cmd():
-    """完整导入流水线：FBX → 复制材质 → 移骨骼 → 移纹理 → 建材质实例（均不删除原有材质）"""
+def ue_import_pipeline_cmd(fbx_path: str = ""):
+    """完整导入流水线：FBX → 移骨骼 → 导入 tex_ascii 并建材质实例"""
     try:
         from ptools.ue_skill.fbx_total import import_fbx_and_create_material_instances
-        result = import_fbx_and_create_material_instances()
+        result = import_fbx_and_create_material_instances(fbx_path)
         print(result)
     except Exception as e:
         print(f"执行导入流水线时出错：{e}")
 
 
+@register_command('ue', 'cook')
+def ue_cook_cmd():
+    """Cook 工程 WindowsNoEditor"""
+    try:
+        from ptools.ue_skill.file_ops import cook_windows_no_editor
+        result = cook_windows_no_editor()
+        print(result)
+    except Exception as e:
+        print(f"Cook 时出错：{e}")
+
+
 @register_command('ue', 'build-sifu-mod')
 def ue_build_sifu_mod_cmd():
-    """打包 Sifu MOD（Cook Characters → UnrealPak → 复制到 ~mods）"""
+    """把已 Cook 的 Characters 打成 UnrealPak，复制到 ~mods"""
     try:
         from ptools.ue_skill.file_ops import build_sifu_mod
         result = build_sifu_mod()
         print(result)
     except Exception as e:
         print(f"打包 Sifu MOD 时出错：{e}")
+
+
+@register_command('ue', 'finish-sifu-mod')
+def ue_finish_sifu_mod_cmd(fbx_path: str = ""):
+    """导入 FBX、绑定材质、Cook、打包到 ~mods"""
+    try:
+        from ptools.ue_skill.file_ops import finish_sifu_mod
+        result = finish_sifu_mod(fbx_path)
+        print(result)
+    except Exception as e:
+        print(f"收尾 Sifu MOD 时出错：{e}")
 
 
 @register_command('ue', 'start-sifu')

@@ -236,11 +236,11 @@ $PY -m ptools.main blender install-deps
 $PY -m ptools.main blender start          # 启动 Blender
 $PY -m ptools.main blender delete-all      # 清空场景
 $PY -m ptools.main blender import-psk     # 弹出文件框选择 .psk / .pskx
-$PY -m ptools.main blender import-pmx     # 弹出文件框选择 .pmx，导入后自动执行 CATS 模型修复
+$PY -m ptools.main blender import-pmx     # 弹出文件框选择 .pmx，导入后转换为厘米，不自动执行 CATS 修复
 $PY -m ptools.main blender model-fix        # 对当前场景中的 CATS 模型手动执行修复
 ```
 
-PMX 导入依赖已启用的 **CATS Blender Plugin**。导入完成后会自动调用 CATS 0.19 的 `cats_armature.fix()`；如果当前场景没有同时识别到网格和骨架，导入仍会保留，但返回 warning。`model-fix` 会修改骨架方向、骨骼关系和权重等模型数据，执行前建议先保存 Blender 文件，必要时可使用 Blender Undo。
+PMX 导入依赖已启用的 **CATS Blender Plugin**。导入后通过公共方法 `convert_mmd_to_centimeters()` 将顶层对象放大 100 倍，子对象跟随，场景单位设为 0.01；不会自动执行 CATS 修复。`model-fix` 是单独操作，会修改骨架和权重。
 
 也可以绕过文件框，直接传入绝对路径：
 
@@ -256,6 +256,8 @@ $PY -c "from ptools.blender_skill.import_psk import import_psk; print(import_psk
 ```
 
 `import-psk` 导入后会按场景中已有参考物体的 Z 轴高度，对 `ObjectName` 及其骨架做等比缩放。
+
+Sifu 模型迁移统一入口为 `python -m ptools.blender_skill.sifu_migrate`；单位转换、PSK 身高/头颈适配、权重迁移、导出与后续 UE 打包的职责和顺序见 [Sifu MOD 制作流程](ptools/blender_skill/SIFU_WORKFLOW.md)。
 
 ### AutoCAD（cad 命令组）
 

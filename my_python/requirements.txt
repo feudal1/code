@@ -36,6 +36,9 @@ flask>=3.0.0
 # --- 截图 / 自动化 ---
 pyautogui>=0.9.54
 
+# QQ 官方 Bot C2C 监听（可选；运行 qqbot_bridge 前安装）
+qq-botpy>=1.2.1
+
 # --- 语音（game_buddy / ptools.tts）---
 edge-tts>=6.1.0
 
