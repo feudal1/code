@@ -36,3 +36,4 @@
   ```
 
 - 回忆/检索：`npx tsx scripts/ai-memory.ts find 关键词`（`list` 全量，`delete <id>` 删除），也可以直接读 `memories.jsonl`。
+- 应用内「AI 对话」已接入：聊天 system 会自动带上与当前话题相关的记忆节选，助手有 `memory_add`（用户说「记住…」时调用）和 `memory_find`（查历史记忆）两个工具，与上面是同一份记忆文件。「AI 聊天」（GLM/Cursor 后端）经 AGENTS.md 知晓本库。
