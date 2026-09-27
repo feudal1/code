@@ -25,3 +25,14 @@
   cd my_typescript && npx tsx --input-type=module -e "import {logWorkflowEvent} from './scripts/sw-ai/runLog.js'; logWorkflowEvent({event:'ai', num:6, step:'st-judge', pass:true, note:'核对结论理由'})"
   ```
 - 配合面/拟用面预览历史存在 `E:\my_data\mate_face_visuals\`，GLB 可用 `npx electron scripts/render-mate-face-visual.mjs` 离屏渲染成 PNG 对照图（用法见 `06-mate-clone.md` 第三步）。
+
+## AI 记忆库（ZCode 会话必读）
+
+- AI 记忆库 = `<my_data>/ai_memory/memories.jsonl`（本机 `C:\my_data\ai_memory\memories.jsonl`），一行一条 JSON：`{"id","ts","source":"ai"|"user","title","content","tags":[]}`。Electron「AI 记忆库」页负责查看、搜索、增删改，定时自动刷新。
+- 用户说「记住…」或会话里出现值得跨会话长期记住的事实（用户偏好、环境约定、踩坑结论等）时，主动加一条：
+
+  ```bash
+  cd my_typescript && npx tsx scripts/ai-memory.ts add "一句话标题" "详细内容" --tags 关键词1,关键词2
+  ```
+
+- 回忆/检索：`npx tsx scripts/ai-memory.ts find 关键词`（`list` 全量，`delete <id>` 删除），也可以直接读 `memories.jsonl`。
