@@ -38,6 +38,14 @@
 - 回忆/检索：`npx tsx scripts/ai-memory.ts find 关键词`（`list` 全量，`delete <id>` 删除），也可以直接读 `memories.jsonl`。
 - 应用内「AI 对话」已接入：聊天 system 会自动带上与当前话题相关的记忆节选，助手有 `memory_add`（用户说「记住…」时调用）和 `memory_find`（查历史记忆）两个工具，与上面是同一份记忆文件。「AI 聊天」（GLM/Cursor 后端）经 AGENTS.md 知晓本库。
 
+## PA_Agent 行情 AI 分析（E:\别人的code\PA_Agent，ZCode 会话必读）
+
+- 用户说的 **PA_Agent** = 部署在 `E:\别人的code\PA_Agent` 的第三方价格行为 AI K 线分析工具（PyQt6 窗口），完整踩坑结论与补丁清单见仓库根 **`PA_AGENT_DEPLOY.md`**，处理 PA_Agent 的问题先读它。
+- 启停走页面或 `curl -X POST http://127.0.0.1:8787/api/pa-agent/start|stop`（chat-proxy 常驻 8787）；进程正常形态是 2 个 python.exe；应用日志只有 WARNING+，「没报错=正常」。
+- 本机**没有装 MetaTrader 5**（官方/券商下载站国内全被墙），数据源用国内源：当前 `eastmoney`+`000157`+`1h`（AkShare 源走 Baostock 兜底也验证可用）。别建议装 MT5，除非用户主动要外盘。
+- 部署目录含中文 + 上游代码三个坑，已由 `.venv` 的 `sitecustomize.py` 本地补丁统一修（CA 路径、requests UA、socket 30s 超时、Baostock 兜底开关），另改了 `pa_agent/data/factory.py` 露出下拉框的 AkShare/东方财富——更新 PA_Agent 前先看笔记里的改动清单。
+- AI 走 `rabbitapi.online` 网关 grok-4.7：该网关不流式推思考内容，分析「思考 0 字」数分钟属正常，别当故障修。
+
 ## 日程表（ZCode 会话必读）
 
 - Electron「日程表」页读取 `<my_data>/daily_schedule/YYYY-MM-DD.json`（本机 `C:\my_data\daily_schedule\`），一天一个文件，页面 15 秒自动重读。用户说「**生成今天日程表**」→ 按当天日期整体写入该 JSON，`generatedBy` 写 `"zcode"`，页面会自动刷出来。
