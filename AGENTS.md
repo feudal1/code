@@ -37,3 +37,19 @@
 
 - 回忆/检索：`npx tsx scripts/ai-memory.ts find 关键词`（`list` 全量，`delete <id>` 删除），也可以直接读 `memories.jsonl`。
 - 应用内「AI 对话」已接入：聊天 system 会自动带上与当前话题相关的记忆节选，助手有 `memory_add`（用户说「记住…」时调用）和 `memory_find`（查历史记忆）两个工具，与上面是同一份记忆文件。「AI 聊天」（GLM/Cursor 后端）经 AGENTS.md 知晓本库。
+
+## 日程表（ZCode 会话必读）
+
+- Electron「日程表」页读取 `<my_data>/daily_schedule/YYYY-MM-DD.json`（本机 `C:\my_data\daily_schedule\`），一天一个文件，页面 15 秒自动重读。用户说「**生成今天日程表**」→ 按当天日期整体写入该 JSON，`generatedBy` 写 `"zcode"`，页面会自动刷出来。
+- 文件格式：`{"date","summary","generatedBy","generatedAt","items":[{"start":"HH:MM","end":"HH:MM","title","category":"study|exercise|life|fun|other","note","done":false}]}`，可参考 `my_typescript/src/dailyScheduleModel.ts` 的 `defaultSchedule()` 与 `C:\my_data\daily_schedule\` 里已有文件。不要动 `done`（用户勾选的完成状态）；改动已有日程时保留用户勾选。
+- 页面双通道读写同一份文件：Electron 端直读磁盘；**浏览器 web 版走 chat-proxy(8787) 的 `/api/daily-schedule`**（GET `?date=YYYY-MM-DD` / PUT `{schedule}`，存储在 `server/dailyScheduleStore.mjs`，目录候选 C 盘→E 盘）。应用现在以 web 版为主，别只按 Electron 路径考虑页面数据。
+- 默认作息模板：上午线性代数 + 概率论、下午机器学习 + 散步一小时、晚上看动漫 + 约会大作战 galgame。用户日常偏好：喜欢日漫（尤其后宫/恋爱喜剧/galgame 改编）和约会大作战 galgame，推荐动漫时按这个口味来；日程表页内置了推荐清单可直接引用。
+
+## 应用启动（ZCode 会话必读）
+
+- **架构现状：页面主体是 web 版（浏览器 `http://localhost:5173`）；桌面任务栏 = `csharp_taskbar/TaskbarHost.exe`（C# WinForms + WebView2 宿主，已完全替代 Electron，Electron 不再参与运行）。**
+- 用户说「启动一下 / 打开应用」→ 桌面「工作项目助手」快捷方式（`my_typescript\start-dev.bat`）：启动 TaskbarHost.exe + `npm run dev:web+sw`（API 8787 + Vite 5173，无 Electron）。TaskbarHost 加载 5173 失败会每 3 秒重试，先后顺序无所谓。
+- **TaskbarHost 构建/结构**：`cd csharp_taskbar && node build.mjs`（Roslyn csc + WebView2 net462 DLL，自动下载到 tools/，无需 dotnet SDK/管理员）；源码 `src/*.cs`；原生能力（隐藏原生任务栏/工作区、窗口切换、音量、电量、托盘图标）复用 `helpers/*.ps1`（从 `electron/main.ts` 内嵌脚本提取，`node extract-helpers.mjs` 重新生成）；页面 side 通过注入的 `window.electronAPI` shim 兼容，Electron 任务栏页代码零改动。
+- **迁移缺口**：虚拟触摸板（sendVirtualTouchpad 等）未迁移，按钮会提示「还没迁移」；开机自启仍走原 boot-start 机制未改。
+- **推送/关机约定**：任务栏「推送」按钮 → POST chat-proxy `/api/git-push`（仓库根执行 add -A . / commit(默认 "a") / fetch + rebase --autostash / push -u origin，实现在 `server/chat-proxy.mjs` 的 `runGitCommitAndPushNow`）。关机自动 push 和每日定时 push 已随 Electron 下线：**关机不做任何 git 操作**，只手动点按钮推。任务栏快捷方式图标支持右键移除（删 `Quick Launch\User Pinned\TaskBar` 里的 .lnk，Bridge 侧限制目录）。
+- `my_typescript/run-electron.bat` 打包版已弃用，不要运行（它会覆盖桌面快捷方式），改渲染端代码也不必 `build:web`。
