@@ -68,3 +68,6 @@ _tmp_sw_test/
 
 # 一次性调试脚本（tmp- 前缀，用完即弃）
 tmp-*
+
+# Cloudflare quick tunnel runtime URL
+my_typescript/.tunnel-url

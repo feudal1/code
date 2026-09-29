@@ -57,7 +57,21 @@
 
 - **架构现状：页面主体是 web 版（浏览器 `http://localhost:5173`）；桌面任务栏 = `csharp_taskbar/TaskbarHost.exe`（C# WinForms + WebView2 宿主，已完全替代 Electron，Electron 不再参与运行）。**
 - 用户说「启动一下 / 打开应用」→ 桌面「工作项目助手」快捷方式（`my_typescript\start-dev.bat`）：启动 TaskbarHost.exe + `npm run dev:web+sw`（API 8787 + Vite 5173，无 Electron）。TaskbarHost 加载 5173 失败会每 3 秒重试，先后顺序无所谓。
+- **外网访问 / 内网穿透**：用户要公网能打开页面时，用 `cd my_typescript && npm run dev:tunnel`（API + Vite + Cloudflare quick tunnel 三合一），或 `start-dev.bat tunnel`。不要只起本地 `dev:web+sw` 却不给公网地址。穿透对准 Vite **5173**（Vite 已把 `/api` 代理到 8787）。公网 URL 会出现在终端醒目一行，并写入 `my_typescript/.tunnel-url`（已 gitignore）；把该 trycloudflare 地址发给用户即可。单独开穿透：`npm run tunnel`（端口默认 5173，可用 `TUNNEL_PORT` 或参数覆写）。需要本机已装 `cloudflared`（Windows 可把 `cloudflared.exe` 放在 `my_typescript/`）。
 - **TaskbarHost 构建/结构**：`cd csharp_taskbar && node build.mjs`（Roslyn csc + WebView2 net462 DLL，自动下载到 tools/，无需 dotnet SDK/管理员）；源码 `src/*.cs`；原生能力（隐藏原生任务栏/工作区、窗口切换、音量、电量、托盘图标）复用 `helpers/*.ps1`（从 `electron/main.ts` 内嵌脚本提取，`node extract-helpers.mjs` 重新生成）；页面 side 通过注入的 `window.electronAPI` shim 兼容，Electron 任务栏页代码零改动。
 - **迁移缺口**：虚拟触摸板（sendVirtualTouchpad 等）未迁移，按钮会提示「还没迁移」；开机自启仍走原 boot-start 机制未改。
 - **推送/关机约定**：任务栏「推送」按钮 → POST chat-proxy `/api/git-push`（仓库根执行 add -A . / commit(默认 "a") / fetch + rebase --autostash / push -u origin，实现在 `server/chat-proxy.mjs` 的 `runGitCommitAndPushNow`）。关机自动 push 和每日定时 push 已随 Electron 下线：**关机不做任何 git 操作**，只手动点按钮推。任务栏快捷方式图标支持右键移除（删 `Quick Launch\User Pinned\TaskBar` 里的 .lnk，Bridge 侧限制目录）。
 - `my_typescript/run-electron.bat` 打包版已弃用，不要运行（它会覆盖桌面快捷方式），改渲染端代码也不必 `build:web`。
+
+## 改完验收 → 自动 git push（ZCode 会话必读）
+
+- **AI 可以自行验收**：按需求自测/核对改动是否达标（读 diff、走关键路径推理、跑能跑的检查）。不必死等用户口头「OK」才推。
+- **推送多多益善**：功能做完且自验通过，**或**用户说 OK / 可用 / 验收通过 → **立刻主动 git push**。宁可多推，不要攒着等用户想起来喊「push」。不要等用户再喊「git push」。
+- 推送方式优先（仓库根 `/` 即 git 根，远程 Gitee）：
+  1. `git add` 相关改动（不要带无关垃圾：`__pycache__`、`*.pyc`、日志、本地密钥等，除非用户要求全量推）
+  2. `git commit`（有意义的中文或简短英文 message）
+  3. 若远端超前：`git pull --rebase`（或 `pull --rebase --autostash`）
+  4. `git push origin master`（或当前分支）
+- 也可 POST `http://127.0.0.1:8787/api/git-push`（与任务栏「推送」同一实现）；若 chat-proxy 未起则用本地 git。
+- **不要 force-push**。
+- 推完后把 commit hash / 分支告诉用户一句即可。
