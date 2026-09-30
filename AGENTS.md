@@ -48,9 +48,8 @@
 
 ## 监督代理（ZCode 会话必读）
 
-- 工作助手的「监督代理」页（菜单 → 监控）：页面按钮启动、**默认不启动**，启动后 chat-proxy 每 10 分钟用 **ffmpeg gdigrab** 全屏截图发给视觉模型分析「用户在干嘛」。路由 `/api/supervisor/*`（实现 `server/supervisorAgentControl.mjs`），记录在 `<my_data>/supervisor_agent/`（history.jsonl + 最近约 12 小时截图）。定时器在 chat-proxy 进程内，**重启 chat-proxy 后自动回到未启动**。
-- 截图别用 PowerShell CopyFromScreen——会被 Defender AMSI 拦（`ScriptContainedMaliciousContent`）；本机有 ffmpeg（WinGet），就用 gdigrab。
-- 模型候选运行时从 `~/.zcode/v2/provider_config.json` 读（Key 不进 git，env `SUPERVISOR_*` 可覆盖）：**grok-4.6 优先，但 rab(rabbitapi.online) 网关没有 grok-4.6 渠道**（503 model_not_found），grok-4.6 实际挂在 freegrok/wawazz、codex666ai、modelflare 等网关上；全部失败回退 rab 的 grok-4.7。成功渠道粘性置顶。
+- 工作助手的「监督代理」页（菜单 → 监控）：按钮启动、**默认不启动**，启动后本机每 10 分钟全屏截图交给 AI 分析「用户在干嘛」；重启 chat-proxy 后自动回到未启动。实现细节看 `my_typescript/server/supervisorAgentControl.mjs`。
+- 模型**强制 grok-4.7 @ rab**（2026-09-30 用户拍板，不要再换回 4.6 或其他网关）。
 
 ## 日程表（ZCode 会话必读）
 
