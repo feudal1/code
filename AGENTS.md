@@ -46,6 +46,12 @@
 - 部署目录含中文 + 上游代码三个坑，已由 `.venv` 的 `sitecustomize.py` 本地补丁统一修（CA 路径、requests UA、socket 30s 超时、Baostock 兜底开关），另改了 `pa_agent/data/factory.py` 露出下拉框的 AkShare/东方财富——更新 PA_Agent 前先看笔记里的改动清单。
 - AI 走 `rabbitapi.online` 网关 grok-4.7：该网关不流式推思考内容，分析「思考 0 字」数分钟属正常，别当故障修。
 
+## 监督代理（ZCode 会话必读）
+
+- 工作助手的「监督代理」页（菜单 → 监控）：页面按钮启动、**默认不启动**，启动后 chat-proxy 每 10 分钟用 **ffmpeg gdigrab** 全屏截图发给视觉模型分析「用户在干嘛」。路由 `/api/supervisor/*`（实现 `server/supervisorAgentControl.mjs`），记录在 `<my_data>/supervisor_agent/`（history.jsonl + 最近约 12 小时截图）。定时器在 chat-proxy 进程内，**重启 chat-proxy 后自动回到未启动**。
+- 截图别用 PowerShell CopyFromScreen——会被 Defender AMSI 拦（`ScriptContainedMaliciousContent`）；本机有 ffmpeg（WinGet），就用 gdigrab。
+- 模型候选运行时从 `~/.zcode/v2/provider_config.json` 读（Key 不进 git，env `SUPERVISOR_*` 可覆盖）：**grok-4.6 优先，但 rab(rabbitapi.online) 网关没有 grok-4.6 渠道**（503 model_not_found），grok-4.6 实际挂在 freegrok/wawazz、codex666ai、modelflare 等网关上；全部失败回退 rab 的 grok-4.7。成功渠道粘性置顶。
+
 ## 日程表（ZCode 会话必读）
 
 - Electron「日程表」页读取 `<my_data>/daily_schedule/YYYY-MM-DD.json`（本机 `C:\my_data\daily_schedule\`），一天一个文件，页面 15 秒自动重读。用户说「**生成今天日程表**」→ 按当天日期整体写入该 JSON，`generatedBy` 写 `"zcode"`，页面会自动刷出来。
@@ -60,7 +66,7 @@
 - **外网访问 / 内网穿透**：用户要公网能打开页面时，用 `cd my_typescript && npm run dev:tunnel`（API + Vite + Cloudflare quick tunnel 三合一），或 `start-dev.bat tunnel`。不要只起本地 `dev:web+sw` 却不给公网地址。穿透对准 Vite **5173**（Vite 已把 `/api` 代理到 8787）。公网 URL 会出现在终端醒目一行，并写入 `my_typescript/.tunnel-url`（已 gitignore）；把该 trycloudflare 地址发给用户即可。单独开穿透：`npm run tunnel`（端口默认 5173，可用 `TUNNEL_PORT` 或参数覆写）。需要本机已装 `cloudflared`（Windows 可把 `cloudflared.exe` 放在 `my_typescript/`）。
 - **TaskbarHost 构建/结构**：`cd csharp_taskbar && node build.mjs`（Roslyn csc + WebView2 net462 DLL，自动下载到 tools/，无需 dotnet SDK/管理员）；源码 `src/*.cs`；原生能力（隐藏原生任务栏/工作区、窗口切换、音量、电量、托盘图标）复用 `helpers/*.ps1`（从 `electron/main.ts` 内嵌脚本提取，`node extract-helpers.mjs` 重新生成）；页面 side 通过注入的 `window.electronAPI` shim 兼容，Electron 任务栏页代码零改动。
 - **迁移缺口**：虚拟触摸板（sendVirtualTouchpad 等）未迁移，按钮会提示「还没迁移」；开机自启仍走原 boot-start 机制未改。
-- **推送/关机约定**：任务栏「推送」按钮 → POST chat-proxy `/api/git-push`（仓库根执行 add -A . / commit(默认 "a") / fetch + rebase --autostash / push -u origin，实现在 `server/chat-proxy.mjs` 的 `runGitCommitAndPushNow`）。关机自动 push 和每日定时 push 已随 Electron 下线：**关机不做任何 git 操作**，只手动点按钮推。任务栏快捷方式图标支持右键移除（删 `Quick Launch\User Pinned\TaskBar` 里的 .lnk，Bridge 侧限制目录）。
+- **推送/关机约定**：任务栏没有推送按钮（2026-09-30 应用户要求移除），关机不做任何 git 操作——旧「ShutdownGitPrompt」关机推送弹窗及其开机自启也已删除，别再往关机链路加 push。**ZCode 会话完成工作后自己 git add/commit/push**（fetch + rebase --autostash 再 push，别 force）。`/api/git-push` 端点保留（web 应用头部的推送按钮还在用），实现在 `server/chat-proxy.mjs` 的 `runGitCommitAndPushNow`。任务栏快捷方式图标支持右键移除（删 `Quick Launch\User Pinned\TaskBar` 里的 .lnk，Bridge 侧限制目录）。
 - `my_typescript/run-electron.bat` 打包版已弃用，不要运行（它会覆盖桌面快捷方式），改渲染端代码也不必 `build:web`。
 
 ## 改完验收 → 自动 git push（ZCode 会话必读）
