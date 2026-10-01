@@ -476,11 +476,14 @@ def speak_text(
     use_daemon: bool = True,
     notify_url: str | None = None,
     notify_token: str = "",
+    timeout: float = 300.0,
 ) -> None:
     """GPT-SoVITS 少样本克隆。优先走常驻 gsv-tts-lite，避免每次 say.bat 重新加载模型。
 
     notify_url/notify_token：真正开播（第一段音频 play）那一刻收一次 play_start
     通知（token 原样带回）；常驻服务由服务端回调，进程内推理由本进程回调。
+    timeout：/speak 的 HTTP 超时，CPU 推理长句建议放宽（否则服务端明明在合成，
+    客户端却超时回落本地重推，念两遍）。
     """
     if not text or text.isspace():
         return
@@ -499,6 +502,7 @@ def speak_text(
                 stream=stream,
                 notify_url=notify_url,
                 notify_token=notify_token,
+                timeout=timeout,
             )
             return
         except Exception as e:

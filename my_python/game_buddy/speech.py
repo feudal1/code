@@ -57,6 +57,9 @@ def speak(
             lite_url=cfg.get("gsv_lite_url") or None,
             notify_url=notify_url,
             notify_token=notify_token,
+            # /speak HTTP 超时：CPU 推理慢，默认给足 15 分钟，防止服务端还在合成
+            # 客户端却超时回落本地重推（会念两遍）
+            timeout=float(cfg.get("gsv_speak_timeout_s", 900)),
         )
         return
 
