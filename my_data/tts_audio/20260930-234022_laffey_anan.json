@@ -1,9 +1,0 @@
-{
-  "file": "20260930-234022_laffey_anan.wav",
-  "text": "监督代理语音测试，二次元音色上线了",
-  "preset": "laffey_anan",
-  "duration_s": 4.04,
-  "gpt_model": "amatsukaze-e60.ckpt",
-  "sovits_model": "amatsukaze_v2_e30_s660.pth",
-  "ts": "2026-09-30 23:40:22"
-}
