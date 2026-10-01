@@ -123,12 +123,22 @@ def _warmup() -> None:
 
     t0 = time.time()
     try:
+        # 配置的自定义权重文件不存在时（如新电脑还没拷 amatsukaze_ckpt）回落底模：
+        # 底模 + 参考音频预设（bu_hez/laffey_anan 等）照样能出二次元音色
+        gpt_model = _cfg.get("gsv_gpt_model") or None
+        sovits_model = _cfg.get("gsv_sovits_model") or None
+        if gpt_model and not os.path.exists(str(gpt_model)):
+            print(f"[gsv-lite] 自定义 GPT 权重不存在，用底模：{gpt_model}", flush=True)
+            gpt_model = None
+        if sovits_model and not os.path.exists(str(sovits_model)):
+            print(f"[gsv-lite] 自定义 SoVITS 权重不存在，用底模：{sovits_model}", flush=True)
+            sovits_model = None
         device = warmup_engine(
             use_bert=bool(_cfg.get("gsv_use_bert", False)),
             use_flash_attn=bool(_cfg.get("gsv_use_flash_attn", False)),
             auto_bert=bool(_cfg.get("gsv_auto_bert", False)),
-            gpt_model=_cfg.get("gsv_gpt_model") or None,
-            sovits_model=_cfg.get("gsv_sovits_model") or None,
+            gpt_model=gpt_model,
+            sovits_model=sovits_model,
         )
         _state["device"] = device
         _state["ready"] = True

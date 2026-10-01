@@ -3,6 +3,9 @@
 用法：
   pythonw desktop_subtitle.py "初始文本"   # 常驻启动；已有实例在跑则转发文本后退出
   给已运行的实例更新文本：向 127.0.0.1:$KIRA_SUBTITLE_PORT(默认8795) 发一段 UTF-8 后断开
+  结构化消息（JSON）：{"cmd":"show","id":"x","text":"..."} 显示并记 id；
+    {"cmd":"hide","id":"x"} 只在当前显示的就是 id 这条时才隐藏（监督代理读完自动隐藏用，
+    不带 id 的 hide = 无条件隐藏）。纯文本协议保持不变。
 
 操作：按住文字拖动位置；双击或右键关闭（下条回复会自动重新拉起）。
 仅用标准库 + tkinter，配 KiraAI 自带 venv 的 pythonw.exe 运行（无控制台窗口）。
@@ -176,19 +179,52 @@ def main():
 
     inbox = queue.Queue()
 
+    current_id = {"v": ""}
+
+    def handle_message(raw: str):
+        """结构化消息 {"cmd":"show"/"hide","id":...,"text":...}（监督代理用，读完自动隐藏
+        且只隐藏自己那条）；不带 cmd 的纯文本照旧直接显示（Kira/Electron 旧协议不变）。"""
+        msg = None
+        stripped = raw.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict) and parsed.get("cmd"):
+                    msg = parsed
+            except ValueError:
+                msg = None
+        if msg is None:
+            current_id["v"] = ""
+            redraw(raw)
+            root.deiconify()
+            return
+        cmd = str(msg.get("cmd"))
+        if cmd == "show":
+            current_id["v"] = str(msg.get("id") or "")
+            redraw(str(msg.get("text") or ""))
+            root.deiconify()
+        elif cmd == "hide":
+            want = str(msg.get("id") or "")
+            if not want or want == current_id["v"]:
+                current_id["v"] = ""
+                try:
+                    root.withdraw()
+                except Exception:
+                    pass
+
     def poll():
-        text = None
+        # 一次把队列排空并按顺序逐条处理：只留最后一条会让「show+hide」连推时丢 show
+        msgs = []
         try:
             while True:
-                text = inbox.get_nowait()
+                msgs.append(inbox.get_nowait())
         except queue.Empty:
             pass
-        if text is not None:
+        for text in msgs:
             if text.strip() == HIDE_CMD:
                 root.withdraw()
             else:
-                redraw(text)
-                root.deiconify()
+                handle_message(text)
         root.after(120, poll)
 
     threading.Thread(target=serve, daemon=True).start()

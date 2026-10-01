@@ -101,6 +101,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     cfg = _load_cfg()
+    # 环境变量临时换 gsv 音色（GSV_CHARACTER=preset 名）：本机缺某预设参考音频时，
+    # 调用方（如监督代理）可指定另一套，不用改共享的 config.yaml
+    char = os.environ.get("GSV_CHARACTER", "").strip()
+    if char:
+        cfg["gsv_character"] = char
     provider = str(cfg.get("tts_provider", "dashscope")).lower()
     # gsv 链路开播时机会由常驻服务精确回调；其他 provider 只能开念前近似通知
     if provider != "gsv" and _notify_url():

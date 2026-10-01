@@ -174,6 +174,14 @@ def _get_tts(
                 use_flash_attn=use_flash_attn,
                 auto_bert=auto_bert,
             )
+            # 配置的自定义权重文件不存在时（新电脑还没拷 ckpt/pth）回落底模，
+            # 底模 + 参考音频预设照样能出声，不让整条 gsv 链路挂死
+            if gpt_model and not os.path.exists(str(gpt_model)):
+                print(f"[gsv] 自定义 GPT 权重不存在，用底模：{gpt_model}", file=sys.stderr)
+                gpt_model = None
+            if sovits_model and not os.path.exists(str(sovits_model)):
+                print(f"[gsv] 自定义 SoVITS 权重不存在，用底模：{sovits_model}", file=sys.stderr)
+                sovits_model = None
             if gpt_model:
                 _tts.load_gpt_model(_resolve_model(gpt_model))
             else:
@@ -232,9 +240,9 @@ def speak_inprocess(
     )
     _refresh_audio_output(tts)
     infer_kw: dict[str, Any] = {}
-    if gpt_model:
+    if gpt_model and os.path.exists(str(gpt_model)):
         infer_kw["gpt_model"] = _resolve_model(gpt_model)
-    if sovits_model:
+    if sovits_model and os.path.exists(str(sovits_model)):
         infer_kw["sovits_model"] = _resolve_model(sovits_model)
 
     clips: list[Any] = []
@@ -370,7 +378,14 @@ def _start_daemon() -> None:
     )
 
 
-def _ensure_daemon(url: str | None = None, *, wait_s: float = 180.0) -> dict[str, Any]:
+def _ensure_daemon(url: str | None = None, *, wait_s: float | None = None) -> dict[str, Any]:
+    # 默认等 180s（首次拉起常驻服务要加载模型）；环境变量 GSV_LITE_WAIT_S 可缩短——
+    # 明知 gsv 没部署的场景（如监督代理播报）快速失败，让上层走 edge 兜底
+    if wait_s is None:
+        try:
+            wait_s = float(os.environ.get("GSV_LITE_WAIT_S") or "") or 180.0
+        except ValueError:
+            wait_s = 180.0
     status = _daemon_status(url)
     if status and status.get("ready"):
         return status
