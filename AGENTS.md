@@ -11,7 +11,7 @@
 
 - 「AI 工作流程」列表 = `my_typescript/scripts/sw-ai/` 下以编号命名的手册（`NN-*.md`，如 `06-mate-clone.md` = 滚筒-链条配合复制）。Electron「AI 工作流程」页的「同步流程到 ZCode」按钮会把页面流程定义导出为这里的 `NN-*.md`；文件内带 `<!-- hand-maintained` 标记的是人工维护手册，导出时跳过，以文件内容为准。
 - 用户说「**执行 AI 工作流程 N**」→ 读取对应编号文件，按手册逐步执行。每个 tool 节点按其「执行方式」分发：SolidWorks 用命令桥 action；Blender 用节点指定的 HTTP 服务；Python / Unreal Engine / 系统命令按指定工作目录和参数执行；Agent 工具用当前会话对应工具。未标注执行方式的旧节点按 SolidWorks 处理。「AI 核对」节点由你自己看图裁决，不需要外部确认。页面只定义、展示和导出流程，执行仍在会话中进行。
-- Sifu 流程的操作细则见 `my_python/ptools/blender_skill/SIFU_WORKFLOW.md`。用户说「做这个 mod」并给 PMX 目录时，按该手册跑完 Blender 迁移、看预览、再 `ue finish-sifu-mod` 导入 Cook 打包，不要停在 FBX。执行编号以页面或同步后的手册为准（新增种子遇到本地编号冲突会分配空闲号），不要固定假设是 7。Python 入口传 `--workflow-num N`，自动将阶段结果和预览图路径记入共享调用日志。
+- Sifu 流程的操作细则见 `my_python/ptools/blender_skill/SIFU_WORKFLOW.md`。用户说「做这个 mod」并给 PMX 目录或 **PSKX**（游戏抽取网格，顶替 PMX 生态位，走 `pskx_migrate.py`）时，按该手册跑完 Blender 迁移、看预览、再 `ue finish-sifu-mod` 导入 Cook 打包，不要停在 FBX。执行编号以页面或同步后的手册为准（新增种子遇到本地编号冲突会分配空闲号），不要固定假设是 7。Python 入口传 `--workflow-num N`，自动将阶段结果和预览图路径记入共享调用日志。
 - **SolidWorks tool 步骤执行入口**（仅用于 SolidWorks 节点；前提：Windows，SolidWorks 已打开且 `csharp_sw/sw_plugin` 插件已加载，命名管道 `my_c_sw_command_bridge_v1` 可用）：
 
   ```bash
