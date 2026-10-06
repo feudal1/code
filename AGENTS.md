@@ -38,6 +38,10 @@
 - 回忆/检索：`npx tsx scripts/ai-memory.ts find 关键词`（`list` 全量，`delete <id>` 删除），也可以直接读 `memories.jsonl`。
 - 应用内「AI 对话」已接入：聊天 system 会自动带上与当前话题相关的记忆节选，助手有 `memory_add`（用户说「记住…」时调用）和 `memory_find`（查历史记忆）两个工具，与上面是同一份记忆文件。「AI 聊天」（GLM/Cursor 后端）经 AGENTS.md 知晓本库。
 
+## 生化危机 4 重制版角色 mod（ZCode 会话必读）
+
+- 用户说的 **生化危机 4 / RE4R / 奥黛塔 mod** = 用 MMD PMX 替换里昂。操作细则、路径、材质合同和已经踩过的坑见仓库根 **`RE4R_MOD_GUIDE.md`**。动手前先读它，不要重写 mdf，不要改 `cha000.skeleton.5`，不要把网格骨架再缩一次。
+
 ## PA_Agent 行情 AI 分析（E:\别人的code\PA_Agent，ZCode 会话必读）
 
 - 用户说的 **PA_Agent** = 部署在 `E:\别人的code\PA_Agent` 的第三方价格行为 AI K 线分析工具（PyQt6 窗口），完整踩坑结论与补丁清单见仓库根 **`PA_AGENT_DEPLOY.md`**，处理 PA_Agent 的问题先读它。
