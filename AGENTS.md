@@ -40,7 +40,12 @@
 
 ## 生化危机 4 重制版角色 mod（ZCode 会话必读）
 
-- 用户说的 **生化危机 4 / RE4R / 奥黛塔 mod** = 用 MMD PMX 替换里昂。操作细则、路径、材质合同和已经踩过的坑见仓库根 **`RE4R_MOD_GUIDE.md`**。动手前先读它，不要重写 mdf，不要改 `cha000.skeleton.5`，不要把网格骨架再缩一次。
+- 用户说的 **生化危机 4 / RE4R / 奥黛塔 mod** = 用 MMD PMX 替换里昂。操作细则、路径、材质合同和已经踩过的坑见仓库根 **`RE4R_MOD_GUIDE.md`**。制作脚本在 **`my_python/ptools/re4r_mod/`**（入口 `build_retarget.py`）。动手前先读指南，改脚本改仓库这份，不要改 `C:\modemake` 运行目录里的旧副本。不要重写 mdf，不要把网格骨架再缩一次。
+
+## 怪猎世界角色 mod（ZCode 会话必读）
+
+- 用户说的 **怪猎世界 / MHW / 代理人 mod** = 用 MMD PMX 做怪猎世界角色外观。操作细则、路径、绑法和已经踩过的坑见仓库根 **`MHW_MOD_GUIDE.md`**。动手前先读指南。制作脚本在 **`my_python/ptools/mhw_mod/`**（入口 `write_back.py`）。改脚本改仓库这份，不要改 `C:\modemake` 里的旧副本。当前做少女前线代理人原皮，风堇先停。工作目录 `C:\modemake\mhw_agent\run_20261007`。不要解包整个 `chunk`。不要拉长腿骨，不要逆蒙皮手臂，不要把铠甲空壳只缩到原点。
+- 现成可用换装包：`C:\baidunetdiskdownload\[MHWI] 洛茜（四合一）`。游戏读 `nativePC` 松散文件。它替换希里 `pl119_0000`、克莱尔部 `pl131_0000`、樱 `pl070_0000`、狱狼龙贝塔 `pl107_0110`，另有必装贴图 `nativePC/pl/Dimcirui`。不替换开局皮甲。
 
 ## PA_Agent 行情 AI 分析（E:\别人的code\PA_Agent，ZCode 会话必读）
 
