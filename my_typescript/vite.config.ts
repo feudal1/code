@@ -6,6 +6,7 @@ import zlib from "node:zlib";
 import { defineConfig, type Logger, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import electron from "vite-plugin-electron/simple";
+import { lazystonesProxyPlugin } from "./vite-lazystones-proxy";
 
 const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 
@@ -384,6 +385,8 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [
     viteStartupTimingPlugin(),
+    /** 懒石网参考面板同源代理；须在 servePackedBuildOnTunnelPlugin 之前 */
+    lazystonesProxyPlugin(),
     servePackedBuildOnTunnelPlugin(),
     swPluginLogProxyStatePlugin(),
     react(),

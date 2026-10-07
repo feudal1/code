@@ -21,6 +21,7 @@ import { FEUDAL3D_VIEW_EVENT, setAgentPageState, type Feudal3dView } from "./age
 import { FEUDAL3D_DEMO_DOCUMENT, feudal3dAssemblyOpenApiUrl, loadLastFeudal3dDocument, saveLastFeudal3dDocument } from "./feudal3dDocument";
 import { onDocChanged } from "./docBus";
 import { sheetKFactor } from "./feudal3dSheet";
+import { Feudal3dReferencePanel } from "./Feudal3dReferencePanel";
 
 /**
  * Feudal3D：自研三维建模页（面向平板触摸操作）。
@@ -77,11 +78,20 @@ const initialState: Feudal3dState = {
   moveSnapLabel: "",
 };
 
+/** 外层横排：左建模区 + 右侧参考面板（懒石网），面板关闭时与原来单栏一致 */
+const pageRowStyle: CSSProperties = {
+  display: "flex",
+  flex: 1,
+  minHeight: 0,
+  width: "100%",
+  overflow: "hidden",
+};
+
 const pageStyle: CSSProperties = {
   position: "relative",
   flex: 1,
   minHeight: 0,
-  width: "100%",
+  minWidth: 0,
   overflow: "hidden",
   background: "#f2f4f8",
 };
@@ -774,6 +784,8 @@ export default function Feudal3dPage() {
   const [showDrawing, setShowDrawing] = useState(false);
   const [showStep, setShowStep] = useState(false);
   const [shotActive, setShotActive] = useState(false);
+  /** 右侧懒石网参考面板 */
+  const [refPanelOpen, setRefPanelOpen] = useState(false);
   const sheetMode = st.workspace === "sheet";
   useEffect(() => {
     setSketchXform(null);
@@ -1201,6 +1213,7 @@ export default function Feudal3dPage() {
   };
 
   return (
+    <div style={pageRowStyle}>
     <div className="feudal3d-page" style={pageStyle}>
       {assemblyOpen && (
         <Feudal3dAssembly
@@ -1291,7 +1304,7 @@ export default function Feudal3dPage() {
                 <button
                   type="button"
                   style={topMoreOpen ? miniPrimaryBtnStyle : miniBtnStyle}
-                  title="更多：复刻SW / 装配 / 最近项目 / 工程图 / 框选截图 / 日志"
+                  title="更多：复刻SW / 装配 / 最近项目 / 工程图 / 框选截图 / 参考：懒石网 / 日志"
                   aria-haspopup="menu"
                   aria-expanded={topMoreOpen}
                   onClick={() => setTopMoreOpen((v) => !v)}
@@ -1299,7 +1312,7 @@ export default function Feudal3dPage() {
                   更多{topMoreOpen ? "▴" : "▾"}
                 </button>
                 {topMoreOpen && topMorePos ? (
-                  <div role="menu" style={{ ...topMoreMenuStyle, top: topMorePos.top, left: topMorePos.left }}>
+                  <div role="menu" style={{ ...topMoreMenuStyle, top: topMorePos.top, left: topMorePos.left, maxHeight: `calc(100dvh - ${topMorePos.top + 8}px)`, overflowY: "auto" }}>
                     <button type="button" role="menuitem" style={topMoreItemPrimaryStyle} onClick={() => { setTopMoreOpen(false); setCaptureAssembly(true); setAssemblyOpen(true); }}>复刻当前 SW</button>
                     <button type="button" role="menuitem" style={topMoreItemStyle} onClick={() => { setTopMoreOpen(false); setCaptureAssembly(false); setAssemblyOpen(true); }}>装配</button>
                     <button type="button" role="menuitem" style={topMoreItemStyle} title="打开最近打开过的 Feudal3D 项目" onClick={() => { setTopMoreOpen(false); setCaptureAssembly(false); setRecentOnAssembly(true); setAssemblyOpen(true); }}>最近项目</button>
@@ -1308,6 +1321,7 @@ export default function Feudal3dPage() {
                     <div style={{ display: "grid", width: "100%" }} onClick={() => setTopMoreOpen(false)}>
                       <Feudal3dRegionScreenshot partName={!assemblyOpen ? st.partName || undefined : undefined} buttonStyle={topMoreItemStyle} />
                     </div>
+                    <button type="button" role="menuitem" style={refPanelOpen ? topMoreItemPrimaryStyle : topMoreItemStyle} title="在右侧面板打开懒石网机械设备模型做参考（可拖宽、可关闭）" onClick={() => { setTopMoreOpen(false); setRefPanelOpen((v) => !v); }}>{refPanelOpen ? "关闭参考：懒石网" : "参考：懒石网"}</button>
                     <button type="button" role="menuitem" style={topMoreItemStyle} title="建模操作与生成到 SolidWorks 的结果日志" onClick={() => { setTopMoreOpen(false); setShowLog(true); }}>日志{logRecords.length > 0 ? ` ${logRecords.length}` : ""}</button>
                     {st.partName ? (
                       <button type="button" role="menuitem" style={topMoreItemStyle} title={`复制当前零件名：${st.partName}`} onClick={() => void copyPartName()}>{nameCopied ? "已复制 ✓" : "复制零件名"}</button>
@@ -1758,6 +1772,8 @@ export default function Feudal3dPage() {
           onClosed={() => setShotActive(false)}
         />
       ) : null}
+    </div>
+    {refPanelOpen ? <Feudal3dReferencePanel onClose={() => setRefPanelOpen(false)} /> : null}
     </div>
   );
 }
