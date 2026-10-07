@@ -109,6 +109,12 @@ export type Feudal3dState = {
   measureDistance: number | null;
   /** 移动模式：拖动零件平移，不旋转、不切到正对视角 */
   moveMode: boolean;
+  /** 草图移动：已选参考点（待吸附到目标） */
+  moveSnapHasBase: boolean;
+  /** 草图移动：当前悬停/拖动是否吸附到某候选点 */
+  moveSnapActive: boolean;
+  /** 草图移动：吸附目标标签（原点 / 顶点），无吸附为空 */
+  moveSnapLabel: string;
 };
 
 type SketchSegRef = { chain: number; edge: number };
@@ -204,7 +210,7 @@ type SketchPrim =
   | { kind: "hex"; cx: number; cy: number; r: number }
   | { kind: "sprocket"; cx: number; cy: number; r: number; teeth: number; chamfer: number };
 
-/** 草图工具：自由绘制 / 矩形 / 圆形 / 空心方管 / 六角形 / 链轮 / 修改草图平移 */
+/** 草图工具：自由绘制 / 矩形 / 圆形 / 空心方管 / 六角形 / 链轮 / 移动（选中几何平移） */
 export type Feudal3dTool = "free" | "rect" | "circle" | "tube" | "hex" | "sprocket" | "move";
 
 /** 包围盒快照（世界坐标，圆整到 0.1） */
@@ -582,6 +588,13 @@ const COLOR_HOVER = "#fcd34d";
 const COLOR_SKETCH = "#1d4ed8";
 const COLOR_PREVIEW = "#22c55e";
 const COLOR_EDGE = "#39404a";
+const COLOR_SNAP = "#06b6d4";
+const COLOR_SNAP_ACTIVE = "#22c55e";
+const COLOR_SNAP_BASE = "#ec4899";
+const COLOR_SNAP_ORIGIN = "#a855f7";
+/** 移动吸附：屏幕像素半径（粗指针略大） */
+const MOVE_SNAP_PX = 16;
+const MOVE_SNAP_PX_COARSE = 28;
 
 const BASE_BOX = { w: 150, h: 24, d: 100 };
 
@@ -756,7 +769,18 @@ export class Feudal3dEngine {
   private editingFeatureId: number | null = null;
   private selectedSketchPts: number[] = [];
   private selectedSketchSegs: SketchSegRef[] = [];
-  private moveDrag: { last: THREE.Vector2 } | null = null;
+  /** 草图移动：参考点顶点下标（sketchVertices）；null = 尚未选参考点 */
+  private moveBaseIdx: number | null = null;
+  /** 拖动中：base0 为拖开始时参考点，applied 为本次已施加的平移 */
+  private moveDrag: {
+    last: THREE.Vector2;
+    base0: THREE.Vector2;
+    applied: THREE.Vector2;
+    snapped: boolean;
+    snapLabel: string;
+  } | null = null;
+  /** 悬停预览的吸附目标（草图 XY）；null = 无 */
+  private moveSnapHover: { x: number; y: number; label: string } | null = null;
   private boxDrag: { ax: number; ay: number; bx: number; by: number } | null = null;
   private boxOverlay: HTMLDivElement | null = null;
   private dimEditing = false;
@@ -836,6 +860,11 @@ export class Feudal3dEngine {
   private sketchInnerLine: THREE.Line;
   private sketchSelLine: THREE.LineSegments;
   private sketchVertexPts: THREE.Points;
+  private sketchSnapCandPts: THREE.Points;
+  private sketchSnapOriginPts: THREE.Points;
+  private sketchSnapBasePts: THREE.Points;
+  private sketchSnapActivePts: THREE.Points;
+  private sketchSnapGuide: THREE.LineSegments;
 
   // 相机（绕 target 的球坐标）+ 过渡动画
   private cam: CamState = { ...DEFAULT_CAM };
@@ -921,6 +950,70 @@ export class Feudal3dEngine {
     this.sketchVertexPts.renderOrder = 21;
     this.sketchVertexPts.visible = false;
     this.scene.add(this.sketchVertexPts);
+
+    // 移动吸附：候选点 / 原点 / 参考点 / 当前吸附 / 参考→目标引导线
+    this.sketchSnapCandPts = new THREE.Points(
+      new THREE.BufferGeometry(),
+      new THREE.PointsMaterial({
+        color: COLOR_SNAP,
+        size: 8,
+        sizeAttenuation: false,
+        depthTest: false,
+        transparent: true,
+        opacity: 0.85,
+      }),
+    );
+    this.sketchSnapCandPts.renderOrder = 24;
+    this.sketchSnapCandPts.visible = false;
+    this.scene.add(this.sketchSnapCandPts);
+    this.sketchSnapOriginPts = new THREE.Points(
+      new THREE.BufferGeometry(),
+      new THREE.PointsMaterial({
+        color: COLOR_SNAP_ORIGIN,
+        size: 11,
+        sizeAttenuation: false,
+        depthTest: false,
+      }),
+    );
+    this.sketchSnapOriginPts.renderOrder = 25;
+    this.sketchSnapOriginPts.visible = false;
+    this.scene.add(this.sketchSnapOriginPts);
+    this.sketchSnapBasePts = new THREE.Points(
+      new THREE.BufferGeometry(),
+      new THREE.PointsMaterial({
+        color: COLOR_SNAP_BASE,
+        size: 10,
+        sizeAttenuation: false,
+        depthTest: false,
+      }),
+    );
+    this.sketchSnapBasePts.renderOrder = 26;
+    this.sketchSnapBasePts.visible = false;
+    this.scene.add(this.sketchSnapBasePts);
+    this.sketchSnapActivePts = new THREE.Points(
+      new THREE.BufferGeometry(),
+      new THREE.PointsMaterial({
+        color: COLOR_SNAP_ACTIVE,
+        size: 12,
+        sizeAttenuation: false,
+        depthTest: false,
+      }),
+    );
+    this.sketchSnapActivePts.renderOrder = 27;
+    this.sketchSnapActivePts.visible = false;
+    this.scene.add(this.sketchSnapActivePts);
+    this.sketchSnapGuide = new THREE.LineSegments(
+      new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({
+        color: COLOR_SNAP_ACTIVE,
+        depthTest: false,
+        transparent: true,
+        opacity: 0.7,
+      }),
+    );
+    this.sketchSnapGuide.renderOrder = 23;
+    this.sketchSnapGuide.visible = false;
+    this.scene.add(this.sketchSnapGuide);
 
     // 方管内腔轮廓线（与外轮廓同一草图，拉伸成孔）
     this.sketchInnerLine = new THREE.Line(
@@ -1161,6 +1254,7 @@ export class Feudal3dEngine {
     this.editingFeatureId = null;
     this.selectedSketchPts = [];
     this.selectedSketchSegs = [];
+    this.tool = "free";
     this.mode = "sketch";
     this.preSketchCam = { ...this.cam };
     // 相机转到正对该面
@@ -1258,9 +1352,10 @@ export class Feudal3dEngine {
     }
   }
 
-  /** 按草图 XY 平移选中点（无选中则平移整张草图） */
+  /** 按草图 XY 平移选中点（无选中则平移整张草图）；修改草图或「移动」工具下可用 */
   nudgeSketch(dx: number, dy: number) {
-    if (this.mode !== "sketch" || this.sketchIntent !== "edit") return;
+    if (this.mode !== "sketch") return;
+    if (this.sketchIntent !== "edit" && this.tool !== "move") return;
     this.translateSketch(dx, dy);
   }
 
@@ -4077,17 +4172,27 @@ export class Feudal3dEngine {
     return this.polygon;
   }
 
-  /** 切换草图工具：保留已完成图形，仅取消进行中的拖拽/笔画，继续往同一草图累加 */
+  /** 切换草图工具：保留已完成图形，仅取消进行中的拖拽/笔画；进「移动」时保留图元以便改尺寸/拖动 */
   setTool(tool: Feudal3dTool) {
     if (tool === this.tool) return;
     this.tool = tool;
-    this.stashPrimIntoPolys();
     this.primDrag = null;
     this.strokePts = [];
     this.stroking = false;
-    this.sketchEntitySel = false;
-    this.selectedSketchPts = [];
-    this.selectedSketchSegs = [];
+    this.pendingTap = null;
+    if (tool === "move") {
+      // 丢弃未完成的过小预览，已完成图元留着供移动与标注
+      if (this.prim && !this.primIsValid(this.prim)) this.prim = null;
+      this.canvas.style.cursor = "default";
+      this.clearMoveSnap(false);
+    } else {
+      this.stashPrimIntoPolys();
+      this.sketchEntitySel = false;
+      this.selectedSketchPts = [];
+      this.selectedSketchSegs = [];
+      this.clearMoveSnap(false);
+      this.canvas.style.cursor = "crosshair";
+    }
     this.updateDims();
     this.updateSketchObjects();
     this.msg(
@@ -4101,8 +4206,32 @@ export class Feudal3dEngine {
               ? "六角形：按住从中心拖出外接半径，松开生成对边距离与中心位置标注（点击可改）"
               : tool === "sprocket"
                 ? "链轮：按住从中心拖出齿顶圆半径，齿数在底栏设置；拉伸后齿顶自带两侧倒角，不再是方棱柱"
-              : "自由绘制：拖动一笔画出轮廓，或点按逐个添加角点",
+                : tool === "move"
+                  ? "移动：先点参考点，再拖到目标；原点(0,0)始终可吸附，靠近其它顶点也会吸附。手柄：准星+A 选点/确认"
+                  : "自由绘制：拖动一笔画出轮廓，或点按逐个添加角点",
     );
+    this.emit();
+  }
+
+  /** 图元尺寸是否达到可固定的下限 */
+  private primIsValid(prim: SketchPrim): boolean {
+    return prim.kind === "circle" || prim.kind === "hex" || prim.kind === "sprocket"
+      ? prim.r >= 1
+      : prim.w >= 2 && prim.h >= 2;
+  }
+
+  /** 画完一个形状后退出该绘制工具，进入移动（需再点绘制工具才会继续放同形） */
+  private exitShapeDrawTool() {
+    if (this.tool !== "move") {
+      this.tool = "move";
+      this.primDrag = null;
+      this.strokePts = [];
+      this.stroking = false;
+      this.pendingTap = null;
+      this.canvas.style.cursor = "default";
+      this.clearMoveSnap(false);
+    }
+    this.sketchEntitySel = !!(this.prim || this.polygon.length || this.extraPolys.some((p) => p.length > 0));
     this.emit();
   }
 
@@ -5055,6 +5184,7 @@ export class Feudal3dEngine {
     if (!show || !this.sketch) {
       this.sketchSelLine.visible = false;
       this.sketchVertexPts.visible = false;
+      this.hideMoveSnapVisuals();
       return;
     }
     const pairs: THREE.Vector3[] = [];
@@ -5101,10 +5231,14 @@ export class Feudal3dEngine {
       this.sketchInnerLine.geometry = new THREE.BufferGeometry().setFromPoints(innerPts);
       this.sketchInnerLine.visible = true;
     }
-    const vtxSrc = this.sketchIntent === "edit" || !this.prim ? this.sketchVertices() : this.polygon;
+    const vtxSrc =
+      this.sketchIntent === "edit" || this.tool === "move" || !this.prim
+        ? this.sketchVertices()
+        : this.polygon;
     this.sketchVertexPts.visible = show && vtxSrc.length > 0;
     this.sketchVertexPts.geometry.dispose();
     this.sketchVertexPts.geometry = new THREE.BufferGeometry().setFromPoints(vtxSrc.map((v) => this.planeToWorld(v)));
+    this.refreshMoveSnapVisuals();
   }
 
   // —— 相机 ——
@@ -5392,6 +5526,15 @@ export class Feudal3dEngine {
     if (pad.fit) this.fitView();
     if (pad.toggleProjection) this.setOrtho(!this.ortho);
     if (pad.cancel && this.moveMode) this.setMoveMode(false);
+    if (pad.cancel && this.isSketchMoveMode() && (this.moveBaseIdx != null || this.moveDrag)) {
+      this.clearMoveSnap(true);
+      this.msg("移动：已取消参考点");
+      return;
+    }
+    if (pad.confirm && this.isSketchMoveMode()) {
+      this.gamepadMoveSnapConfirm();
+      return;
+    }
     if (pad.confirm && this.mode === "select") {
       const rect = this.canvas.getBoundingClientRect();
       this.noteSelectClick({ clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 });
@@ -5485,29 +5628,56 @@ export class Feudal3dEngine {
     }
 
     if (this.mode === "sketch") {
-      if (this.sketchIntent === "edit") {
+      // 修改草图，或新建草图下的「移动」：先选参考点，再拖到吸附目标（原点始终可吸）
+      if (this.sketchIntent === "edit" || this.tool === "move") {
         const vtx = this.hitSketchVertex(e);
         if (vtx >= 0) {
-          if (!this.selectedSketchPts.includes(vtx)) this.selectedSketchPts = [vtx];
           this.selectedSketchSegs = [];
           this.sketchEntitySel = false;
-          const p = this.sketchPointAt(e);
-          if (p) this.moveDrag = { last: p.clone() };
+          if (this.selectedSketchPts.length && !this.selectedSketchPts.includes(vtx)) {
+            this.selectedSketchPts = [vtx];
+          }
+          this.beginMoveDragFromBase(e, vtx);
           this.sketchTap = { x: e.clientX, y: e.clientY, outside: false, onEntity: true };
           this.refreshSketchHighlight();
           this.emit();
           return;
         }
+        if (this.moveBaseIdx != null && this.sketchVertices()[this.moveBaseIdx]) {
+          if (this.hitSketchEntity(e) || !this.isBackgroundClick(e)) {
+            this.beginMoveDragFromBase(e, this.moveBaseIdx);
+            this.sketchTap = { x: e.clientX, y: e.clientY, outside: false, onEntity: true };
+            return;
+          }
+        }
         const seg = this.hitSketchSegment(e);
         if (seg) {
           this.selectSketchSegment(seg);
-          const p = this.sketchPointAt(e);
-          if (p) this.moveDrag = { last: p.clone() };
+          const base = this.moveBaseIdx ?? this.selectedSketchPts[0] ?? null;
+          if (base != null) this.beginMoveDragFromBase(e, base);
+          else this.msg("移动：请先点一个参考顶点，再拖到目标（原点可吸附）");
           this.sketchTap = { x: e.clientX, y: e.clientY, outside: false, onEntity: true };
+          return;
+        }
+        if (this.hitSketchEntity(e)) {
+          this.sketchEntitySel = true;
+          this.selectedSketchPts = [];
+          this.selectedSketchSegs = [];
+          const base = this.moveBaseIdx;
+          if (base != null) this.beginMoveDragFromBase(e, base);
+          else this.msg("移动：请先点一个参考顶点（将吸附到原点或其它点）");
+          this.sketchTap = { x: e.clientX, y: e.clientY, outside: false, onEntity: true };
+          this.refreshSketchHighlight();
+          this.emit();
           return;
         }
         const outside = this.isBackgroundClick(e);
         this.sketchTap = { x: e.clientX, y: e.clientY, outside, onEntity: false };
+        if (outside && this.moveBaseIdx != null) {
+          this.clearMoveSnap(true);
+          this.msg("移动：已取消参考点，再点顶点选择");
+          return;
+        }
         if (!outside) this.boxDrag = { ax: e.clientX, ay: e.clientY, bx: e.clientX, by: e.clientY };
         return;
       }
@@ -5537,8 +5707,17 @@ export class Feudal3dEngine {
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    // 无按下的悬停（桌面端）：选择模式下预高亮面
+    // 无按下的悬停：选择模式预高亮面；移动工具预览吸附
     if (!this.pointers.has(e.pointerId)) {
+      if (this.isSketchMoveMode() && this.moveBaseIdx != null) {
+        const raw = this.sketchPointAt(e);
+        this.moveSnapHover = this.findMoveSnapAt(e, raw);
+        this.refreshMoveSnapVisuals();
+        this.emit();
+      } else if (this.isSketchMoveMode()) {
+        this.moveSnapHover = null;
+        this.refreshMoveSnapVisuals();
+      }
       this.updateHover(e);
       return;
     }
@@ -5583,11 +5762,7 @@ export class Feudal3dEngine {
 
     if (this.mode === "sketch") {
       if (this.moveDrag) {
-        const p = this.sketchPointAt(e);
-        if (p) {
-          this.translateSketch(p.x - this.moveDrag.last.x, p.y - this.moveDrag.last.y);
-          this.moveDrag.last.copy(p);
-        }
+        this.applyMoveDragTo(e);
         return;
       }
       if (this.boxDrag) {
@@ -5687,10 +5862,23 @@ export class Feudal3dEngine {
     }
 
     if (this.mode === "sketch") {
-      if (this.sketchIntent === "edit") {
+      if (this.sketchIntent === "edit" || this.tool === "move") {
         if (this.moveDrag) {
+          const drag = this.moveDrag;
+          const moved = Math.hypot(drag.applied.x, drag.applied.y) > 1e-6;
+          const snapped = drag.snapped;
+          const label = drag.snapLabel;
           this.moveDrag = null;
           this.sketchTap = null;
+          if (snapped) {
+            // 吸附成功：结束本次移动（清参考点；移动工具则退出，下次需重新点「移动」）
+            this.completeMoveAfterSnap(label || "目标点");
+            return;
+          }
+          if (moved) this.msg("移动：已平移；可再拖或重选参考点");
+          else if (this.moveBaseIdx != null) this.msg("移动：已选参考点，拖到目标（可吸附原点）");
+          this.refreshMoveSnapVisuals();
+          this.emit();
           return;
         }
         if (this.boxDrag) {
@@ -5791,6 +5979,14 @@ export class Feudal3dEngine {
       this.setMoveMode(false);
       return;
     }
+    if (e.key === "Escape" && this.isSketchMoveMode() && (this.moveBaseIdx != null || this.moveDrag)) {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+      e.preventDefault();
+      this.clearMoveSnap(true);
+      this.msg("移动：已取消参考点");
+      return;
+    }
     if (this.mode !== "sketch") return;
     if (e.key !== "Delete" && e.key !== "Backspace") return;
     const t = e.target as HTMLElement | null;
@@ -5876,6 +6072,236 @@ export class Feudal3dEngine {
       return primPoints(this.prim);
     }
     return this.sketchPolys().flat();
+  }
+
+
+  /** 是否处于草图「移动/改图」交互（点选参考点 + 吸附平移） */
+  private isSketchMoveMode(): boolean {
+    return this.mode === "sketch" && (this.tool === "move" || this.sketchIntent === "edit");
+  }
+
+  private moveSnapRadiusPx(): number {
+    return window.matchMedia("(pointer: coarse)").matches ? MOVE_SNAP_PX_COARSE : MOVE_SNAP_PX;
+  }
+
+  private clearMoveSnap(emit = true) {
+    this.moveBaseIdx = null;
+    this.moveDrag = null;
+    this.moveSnapHover = null;
+    this.hideMoveSnapVisuals();
+    if (emit) this.emit();
+  }
+
+  /** 吸附成功后结束移动：清参考点；若当前是「移动」工具则退回自由绘制 */
+  private completeMoveAfterSnap(label: string) {
+    const leaveMoveTool = this.tool === "move";
+    this.clearMoveSnap(false);
+    if (leaveMoveTool) {
+      this.tool = "free";
+      this.canvas.style.cursor = "crosshair";
+    }
+    this.msg(`移动：已吸附到${label}，移动结束`);
+    this.refreshMoveSnapVisuals();
+    this.updateDims();
+    this.updateSketchObjects();
+    this.emit();
+  }
+
+  private hideMoveSnapVisuals() {
+    this.sketchSnapCandPts.visible = false;
+    this.sketchSnapOriginPts.visible = false;
+    this.sketchSnapBasePts.visible = false;
+    this.sketchSnapActivePts.visible = false;
+    this.sketchSnapGuide.visible = false;
+  }
+
+  /** 当前会一起平移的顶点下标（无选中 = 全部） */
+  private movingSketchVertSet(): Set<number> {
+    const verts = this.sketchVertices();
+    if (!verts.length) return new Set();
+    if (this.selectedSketchPts.length) return new Set(this.selectedSketchPts);
+    if (this.sketchEntitySel || this.prim) return new Set(verts.map((_, i) => i));
+    return new Set(verts.map((_, i) => i));
+  }
+
+  /** 吸附候选：原点永远在列；其它草图顶点（不含正在移动的那批） */
+  private collectMoveSnapTargets(): { x: number; y: number; label: string }[] {
+    const out: { x: number; y: number; label: string }[] = [{ x: 0, y: 0, label: "原点" }];
+    const moving = this.movingSketchVertSet();
+    const verts = this.sketchVertices();
+    const seen = new Set<string>(["0,0"]);
+    for (let i = 0; i < verts.length; i++) {
+      if (moving.has(i)) continue;
+      const p = verts[i];
+      const key = `${Math.round(p.x * 1000) / 1000},${Math.round(p.y * 1000) / 1000}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ x: p.x, y: p.y, label: `顶点${i + 1}` });
+    }
+    return out;
+  }
+
+  /** 屏幕距离最近的吸附点；无命中返回 null（原点也按半径判定，不强制） */
+  private findMoveSnapAt(
+    client: { clientX: number; clientY: number },
+    prefer?: THREE.Vector2 | null,
+  ): { x: number; y: number; label: string } | null {
+    if (!this.sketch) return null;
+    const targets = this.collectMoveSnapTargets();
+    const rad = this.moveSnapRadiusPx();
+    let best: { x: number; y: number; label: string } | null = null;
+    let bestD = rad;
+    for (const t of targets) {
+      const c = this.worldToClient(this.planeToWorld(new THREE.Vector2(t.x, t.y)));
+      const d = Math.hypot(client.clientX - c.x, client.clientY - c.y);
+      if (d < bestD) {
+        bestD = d;
+        best = t;
+      }
+    }
+    // 若指针落在草图面，也可用平面距离兜底（远距离视图时像素半径偏紧）
+    if (!best && prefer) {
+      let bestPlane: { x: number; y: number; label: string } | null = null;
+      let bestPlaneD = 6; // 草图单位 mm 量级
+      for (const t of targets) {
+        const d = Math.hypot(prefer.x - t.x, prefer.y - t.y);
+        if (d < bestPlaneD) {
+          bestPlaneD = d;
+          bestPlane = t;
+        }
+      }
+      best = bestPlane;
+    }
+    return best;
+  }
+
+  private setMoveBaseIdx(idx: number) {
+    const verts = this.sketchVertices();
+    if (idx < 0 || idx >= verts.length) return;
+    this.moveBaseIdx = idx;
+    if (!this.selectedSketchPts.includes(idx)) {
+      // 参考点并入选区：无选中则只标参考点，仍可拖整体（selected 空=整体）
+      // 保持「空选=整体」语义：仅记录 base，不强行改成单点选
+    }
+    this.moveSnapHover = null;
+    this.refreshMoveSnapVisuals();
+    this.msg(`移动：已选参考点，拖到目标（可吸附原点或其它顶点）；Esc/再点空白取消参考点`);
+    this.emit();
+  }
+
+  private beginMoveDragFromBase(e: { clientX: number; clientY: number }, baseIdx: number) {
+    const verts = this.sketchVertices();
+    const base = verts[baseIdx];
+    if (!base) return;
+    const p = this.sketchPointAt(e) ?? base.clone();
+    this.moveBaseIdx = baseIdx;
+    this.moveDrag = {
+      last: p.clone(),
+      base0: base.clone(),
+      applied: new THREE.Vector2(0, 0),
+      snapped: false,
+      snapLabel: "",
+    };
+    this.applyMoveDragTo(e);
+  }
+
+  private applyMoveDragTo(e: { clientX: number; clientY: number }) {
+    const drag = this.moveDrag;
+    if (!drag) return;
+    const raw = this.sketchPointAt(e);
+    if (!raw) return;
+    const hit = this.findMoveSnapAt(e, raw);
+    const target = hit ? new THREE.Vector2(hit.x, hit.y) : raw;
+    drag.snapped = !!hit;
+    drag.snapLabel = hit?.label ?? "";
+    this.moveSnapHover = hit;
+    const need = target.clone().sub(drag.base0);
+    const stepX = need.x - drag.applied.x;
+    const stepY = need.y - drag.applied.y;
+    if (stepX || stepY) {
+      this.translateSketch(stepX, stepY);
+      drag.applied.set(need.x, need.y);
+    } else {
+      this.refreshMoveSnapVisuals();
+      this.emit();
+    }
+    drag.last.copy(raw);
+  }
+
+  private refreshMoveSnapVisuals() {
+    if (!this.isSketchMoveMode() || !this.sketch) {
+      this.hideMoveSnapVisuals();
+      return;
+    }
+    // 原点始终显示
+    const originW = this.planeToWorld(new THREE.Vector2(0, 0));
+    this.sketchSnapOriginPts.geometry.dispose();
+    this.sketchSnapOriginPts.geometry = new THREE.BufferGeometry().setFromPoints([originW]);
+    this.sketchSnapOriginPts.visible = true;
+
+    const candWorld: THREE.Vector3[] = [];
+    for (const t of this.collectMoveSnapTargets()) {
+      if (t.label === "原点") continue;
+      candWorld.push(this.planeToWorld(new THREE.Vector2(t.x, t.y)));
+    }
+    this.sketchSnapCandPts.geometry.dispose();
+    this.sketchSnapCandPts.geometry = new THREE.BufferGeometry().setFromPoints(candWorld);
+    this.sketchSnapCandPts.visible = candWorld.length > 0;
+
+    const verts = this.sketchVertices();
+    if (this.moveBaseIdx != null && verts[this.moveBaseIdx]) {
+      const bw = this.planeToWorld(verts[this.moveBaseIdx]);
+      this.sketchSnapBasePts.geometry.dispose();
+      this.sketchSnapBasePts.geometry = new THREE.BufferGeometry().setFromPoints([bw]);
+      this.sketchSnapBasePts.visible = true;
+    } else {
+      this.sketchSnapBasePts.visible = false;
+    }
+
+    const active = this.moveSnapHover;
+    if (active) {
+      const aw = this.planeToWorld(new THREE.Vector2(active.x, active.y));
+      this.sketchSnapActivePts.geometry.dispose();
+      this.sketchSnapActivePts.geometry = new THREE.BufferGeometry().setFromPoints([aw]);
+      this.sketchSnapActivePts.visible = true;
+      if (this.moveBaseIdx != null && verts[this.moveBaseIdx]) {
+        const bw = this.planeToWorld(verts[this.moveBaseIdx]);
+        this.sketchSnapGuide.geometry.dispose();
+        this.sketchSnapGuide.geometry = new THREE.BufferGeometry().setFromPoints([bw, aw]);
+        this.sketchSnapGuide.visible = true;
+      } else {
+        this.sketchSnapGuide.visible = false;
+      }
+    } else {
+      this.sketchSnapActivePts.visible = false;
+      this.sketchSnapGuide.visible = false;
+    }
+  }
+
+  /** 手柄准星：选参考点或确认吸附到准星下目标（优先原点） */
+  private gamepadMoveSnapConfirm() {
+    if (!this.isSketchMoveMode()) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const e = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+    if (this.moveBaseIdx == null) {
+      const vtx = this.hitSketchVertex(e);
+      if (vtx >= 0) {
+        this.setMoveBaseIdx(vtx);
+        return;
+      }
+      this.msg("移动：请把准星对准参考顶点后按 A");
+      return;
+    }
+    const raw = this.sketchPointAt(e);
+    const hit = this.findMoveSnapAt(e, raw) ?? { x: 0, y: 0, label: "原点" };
+    const verts = this.sketchVertices();
+    const base = verts[this.moveBaseIdx];
+    if (!base) return;
+    const dx = hit.x - base.x;
+    const dy = hit.y - base.y;
+    this.translateSketch(dx, dy);
+    // 手柄确认吸附后同样结束移动会话
+    this.completeMoveAfterSnap(hit.label);
   }
 
   private translateSketch(dx: number, dy: number) {
@@ -6227,25 +6653,24 @@ export class Feudal3dEngine {
     else this.emit();
   }
 
-  /** 矩形/方管/圆形拖拽收笔：太小的丢弃，合法的保留图元并固定在 2D 草图（不自动进拉伸） */
+  /** 矩形/方管/圆形拖拽收笔：太小的丢弃，合法的保留图元并固定在 2D 草图（不自动进拉伸）；画完退出绘制工具 */
   private commitPrimDrag() {
     this.primDrag = null;
     const prim = this.prim;
     if (!prim) return;
-    const valid =
-      prim.kind === "circle" || prim.kind === "hex" || prim.kind === "sprocket" ? prim.r >= 1 : prim.w >= 2 && prim.h >= 2;
-    if (!valid) {
+    if (!this.primIsValid(prim)) {
       this.prim = null;
       this.updateDims();
       this.updateSketchObjects();
       this.msg("拖动范围太小，请重新画");
+      this.emit();
       return;
     }
     this.updateDims();
     this.updateSketchObjects();
     this.sketchLocked = true;
-    this.msg("图案已固定在 2D；可改尺寸，再点「拉伸」");
-    this.emit();
+    this.msg("图案已固定在 2D；已退出绘制，可移动或改尺寸，再点「拉伸」");
+    this.exitShapeDrawTool();
   }
 
   private addSketchVertex(p: THREE.Vector2) {    // 点在起点附近且已有足够点 → 自动闭合，仍留在 2D 草图
@@ -6268,8 +6693,8 @@ export class Feudal3dEngine {
       this.updateSketchObjects();
       this.sketchLocked = true;
       this.polygonClosed = true;
-      this.msg("轮廓已闭合固定在 2D；再点「拉伸」");
-      this.emit();
+      this.msg("轮廓已闭合固定在 2D；已退出绘制，可移动后点「拉伸」");
+      this.exitShapeDrawTool();
       return;
     }
     const last = this.polygon[this.polygon.length - 1];
@@ -6316,8 +6741,8 @@ export class Feudal3dEngine {
       if (closed) {
         this.sketchLocked = true;
         this.updateSketchObjects();
-        this.msg("轮廓已闭合固定在 2D；再点「拉伸」");
-        this.emit();
+        this.msg("轮廓已闭合固定在 2D；已退出绘制，可移动后点「拉伸」");
+        this.exitShapeDrawTool();
         return;
       }
       this.updateSketchObjects();
@@ -6335,8 +6760,8 @@ export class Feudal3dEngine {
       this.updateSketchObjects();
       this.sketchLocked = true;
       this.polygonClosed = true;
-      this.msg("轮廓已闭合固定在 2D；再点「拉伸」");
-      this.emit();
+      this.msg("轮廓已闭合固定在 2D；已退出绘制，可移动后点「拉伸」");
+      this.exitShapeDrawTool();
       return;
     }
     this.updateSketchObjects();
@@ -6438,6 +6863,11 @@ export class Feudal3dEngine {
       measureCount: this.mode === "measure" ? this.measureFaces.length : 0,
       measureDistance: this.mode === "measure" ? this.measureDistanceOf() : null,
       moveMode: this.moveMode,
+      moveSnapHasBase: this.isSketchMoveMode() && this.moveBaseIdx != null,
+      moveSnapActive: this.isSketchMoveMode() && !!(this.moveDrag?.snapped || this.moveSnapHover),
+      moveSnapLabel: this.isSketchMoveMode()
+        ? (this.moveDrag?.snapLabel || this.moveSnapHover?.label || "")
+        : "",
     });
   }
 

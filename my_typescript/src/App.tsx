@@ -6,6 +6,8 @@ const AiChatPage = lazy(() => import("./AiChatPage"));
 const AiChatLitePage = lazy(() => import("./AiChatLitePage"));
 const YesterdayReviewPage = lazy(() => import("./YesterdayReviewPage"));
 const ArxivReaderPage = lazy(() => import("./ArxivReaderPage"));
+const EhentaiPage = lazy(() => import("./EhentaiPage"));
+const HinaStoryPage = lazy(() => import("./HinaStoryPage"));
 const DiaryPage = lazy(() => import("./DiaryPage"));
 const ImageVectorPage = lazy(() => import("./ImageVectorPage"));
 const DesignKnowledgeGraphPage = lazy(() => import("./DesignKnowledgeGraphPage"));
@@ -49,6 +51,7 @@ const ModelingWorkflowPage = lazy(() => import("./ModelingWorkflowPage"));
 const InsertMachinePage = lazy(() => import("./InsertMachinePage"));
 const Chili3dPage = lazy(() => import("./Chili3dPage"));
 const Feudal3dPage = lazy(() => import("./Feudal3dPage"));
+const EndfieldPage = lazy(() => import("./EndfieldPage"));
 const AssemblyBomPage = lazy(() => import("./AssemblyBomPage"));
 const AboutPage = lazy(() => import("./AboutPage"));
 const DeepSeekSettingsPage = lazy(() => import("./DeepSeekSettingsPage"));
@@ -57,6 +60,7 @@ const StockPage = lazy(() => import("./stock/StockPage"));
 const PaAgentPage = lazy(() => import("./PaAgentPage"));
 const SupervisorAgentPage = lazy(() => import("./SupervisorAgentPage"));
 const SketchPage = lazy(() => import("./SketchPage"));
+const KaoyanQuizPage = lazy(() => import("./KaoyanQuizPage"));
 import { installAgentPageApi, setAgentPageState } from "./agentPageApi";
 import { startFeudal3dViewSync } from "./feudal3dViewSync";
 import {
@@ -252,6 +256,7 @@ export default function App() {
 
   const isGraphTab = tab === "knowledgeGraph";
   const isFeudal3dTab = tab === "feudal3d";
+  const isEndfieldTab = tab === "endfield";
   const isSketchTab = tab === "sketch";
 
   useEffect(() => {
@@ -340,9 +345,11 @@ export default function App() {
         ? "root-main root-main--graph-tab"
         : isFeudal3dTab
           ? "root-main root-main--feudal3d-tab"
-          : isSketchTab
-            ? "root-main root-main--sketch-tab"
-            : "root-main";
+          : isEndfieldTab
+            ? "root-main root-main--endfield-tab"
+            : isSketchTab
+              ? "root-main root-main--sketch-tab"
+              : "root-main";
 
   const tabContent =
     tab === "chat" ? (
@@ -363,6 +370,8 @@ export default function App() {
       <Chili3dPage />
     ) : tab === "feudal3d" ? (
       <Feudal3dPage />
+    ) : tab === "endfield" ? (
+      <EndfieldPage />
     ) : tab === "assemblyBom" ? (
       <AssemblyBomPage />
     ) : tab === "partDrawing" ? (
@@ -411,6 +420,10 @@ export default function App() {
       <YesterdayReviewPage autoSummarize={yesterdayAutoReview} />
     ) : tab === "arxivReader" ? (
       <ArxivReaderPage />
+    ) : tab === "ehentai" ? (
+      <EhentaiPage />
+    ) : tab === "hinaStory" ? (
+      <HinaStoryPage />
     ) : tab === "imageVector" ? (
       <ImageVectorPage />
     ) : tab === "orders" ? (
@@ -453,6 +466,10 @@ export default function App() {
       <GeneralSettingsPage />
     ) : tab === "sketch" ? (
       <SketchPage />
+    ) : tab === "kaoyanMath" ? (
+      <KaoyanQuizPage subject="math" />
+    ) : tab === "kaoyanEnglish" ? (
+      <KaoyanQuizPage subject="english" />
     ) : null;
 
   if (detachedLayout) {

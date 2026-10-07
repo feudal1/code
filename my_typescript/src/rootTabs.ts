@@ -8,6 +8,7 @@ export type RootTab =
   | "modelingWorkflow"
   | "chili3d"
   | "feudal3d"
+  | "endfield"
   | "assemblyBom"
   | "partDrawing"
   | "customBlankingBom"
@@ -34,6 +35,8 @@ export type RootTab =
   | "ttsAudio"
   | "yesterdayReview"
   | "arxivReader"
+  | "ehentai"
+  | "hinaStory"
   | "orders"
   | "partInventory"
   | "manualMaterialPrep"
@@ -54,7 +57,9 @@ export type RootTab =
   | "stock"
   | "paAgent"
   | "supervisorAgent"
-  | "sketch";
+  | "sketch"
+  | "kaoyanMath"
+  | "kaoyanEnglish";
 
 export const ROOT_TAB_IDS: readonly RootTab[] = [
   "chat",
@@ -64,6 +69,7 @@ export const ROOT_TAB_IDS: readonly RootTab[] = [
   "modelingWorkflow",
   "chili3d",
   "feudal3d",
+  "endfield",
   "assemblyBom",
   "partDrawing",
   "customBlankingBom",
@@ -90,6 +96,8 @@ export const ROOT_TAB_IDS: readonly RootTab[] = [
   "ttsAudio",
   "yesterdayReview",
   "arxivReader",
+  "ehentai",
+  "hinaStory",
   "imageVector",
   "orders",
   "partInventory",
@@ -111,6 +119,8 @@ export const ROOT_TAB_IDS: readonly RootTab[] = [
   "paAgent",
   "supervisorAgent",
   "sketch",
+  "kaoyanMath",
+  "kaoyanEnglish",
 ];
 
 export const ROOT_TAB_LABELS: Record<RootTab, string> = {
@@ -121,6 +131,7 @@ export const ROOT_TAB_LABELS: Record<RootTab, string> = {
   modelingWorkflow: "建模工作流",
   chili3d: "Chili3D",
   feudal3d: "Feudal3D",
+  endfield: "终末地",
   assemblyBom: "装配体 BOM",
   partDrawing: "零件出图状态",
   customBlankingBom: "自选下料（导出BOM）",
@@ -147,6 +158,8 @@ export const ROOT_TAB_LABELS: Record<RootTab, string> = {
   ttsAudio: "语音试听",
   yesterdayReview: "昨日复盘",
   arxivReader: "arXiv 阅读",
+  ehentai: "E-Hentai",
+  hinaStory: "日奈剧情演绎",
   imageVector: "图片向量库",
   orders: "订单管理",
   partInventory: "零件库存",
@@ -168,6 +181,8 @@ export const ROOT_TAB_LABELS: Record<RootTab, string> = {
   paAgent: "PA Agent",
   supervisorAgent: "监督代理",
   sketch: "手绘",
+  kaoyanMath: "考研数学一",
+  kaoyanEnglish: "考研英语一",
 };
 
 /** 主导航常用页：标签旁显示彩色 * */
@@ -231,7 +246,7 @@ export const ROOT_NAV_ITEMS: readonly RootNavItem[] = [
       },
       {
         label: "工作流",
-        tabs: ["workflowHall", "aiWorkflow", "modelingWorkflow", "kiraConsole", "kiraChat", "chili3d", "feudal3d"],
+        tabs: ["workflowHall", "aiWorkflow", "modelingWorkflow", "kiraConsole", "kiraChat", "chili3d", "feudal3d", "endfield"],
       },
       {
         label: "零件",
@@ -257,6 +272,8 @@ export const ROOT_NAV_ITEMS: readonly RootNavItem[] = [
           "diary",
           "yesterdayReview",
           "arxivReader",
+          "ehentai",
+          "hinaStory",
           "topologyRegistry",
           "partFaceAnnotation",
           "vectorLabels",
@@ -264,6 +281,8 @@ export const ROOT_NAV_ITEMS: readonly RootNavItem[] = [
           "knowledgeGraph",
           "aiMemory",
           "imageVector",
+          "kaoyanMath",
+          "kaoyanEnglish",
         ],
       },
       {

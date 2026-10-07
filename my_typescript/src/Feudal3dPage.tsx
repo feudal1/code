@@ -1,4 +1,4 @@
-import {hintChipStyle,cardStyle,titleStyle,modeBadgeStyle,msgStyle,treePanelStyle,treeTabRowStyle,treeTabBtnStyle,treeListStyle,treeItemStyle,treeItemSelectedStyle,treeItemNameStyle,treeItemTypeStyle,codePreStyle,miniBtnStyle,miniPrimaryBtnStyle,sketchBarStackStyle,sketchBarRowStyle,sketchBarGroupStyle,sketchBarGroupLabelStyle,sketchBarSepStyle,sketchBarPanelStyle} from "./feudal3dPanelStyles";
+import {hintChipStyle,cardStyle,titleStyle,modeBadgeStyle,msgStyle,treePanelStyle,treeTabRowStyle,treeTabBtnStyle,treeListStyle,treeItemStyle,treeItemSelectedStyle,treeItemNameStyle,treeItemTypeStyle,codePreStyle,miniBtnStyle,miniPrimaryBtnStyle,sketchBarGroupStyle,sketchBarGroupLabelStyle,sketchBarPanelStyle} from "./feudal3dPanelStyles";
 import Feudal3dNativePartEditor from "./Feudal3dNativePartEditor";
 import {
   useEffect,
@@ -9,7 +9,7 @@ import {
   type CSSProperties,
 } from "react";
 import { Feudal3dEngine, type Feudal3dFeatureInfo, type Feudal3dState, type Feudal3dTool } from "./feudal3dEngine";
-import { Feudal3dGamepadMenuOverlay, Feudal3dGamepadRadialOverlay, registerFeudal3dGamepadMenu, setFeudal3dGamepadMenuStatus, toggleFeudal3dGamepadLtMenu, useFeudal3dGamepadRadial, type Feudal3dGamepadMenuAction } from "./feudal3dGamepad";
+import { Feudal3dGamepadMenuOverlay, Feudal3dGamepadRadialOverlay, registerFeudal3dGamepadMenu, setFeudal3dGamepadMenuStatus, toggleFeudal3dGamepadLtMenu, type Feudal3dGamepadMenuAction } from "./feudal3dGamepad";
 import { buildInSolidWorks, defaultSwDocumentPath } from "./feudal3dSwBuild";
 import Feudal3dLogView from "./Feudal3dLogView";
 import Feudal3dDrawingPanel from "./Feudal3dDrawingPanel";
@@ -72,6 +72,9 @@ const initialState: Feudal3dState = {
   measureCount: 0,
   measureDistance: null,
   moveMode: false,
+  moveSnapHasBase: false,
+  moveSnapActive: false,
+  moveSnapLabel: "",
 };
 
 const pageStyle: CSSProperties = {
@@ -112,6 +115,39 @@ const swPathInputStyle: CSSProperties = {
   border: "1px solid #c9d2de",
   font: "12px Consolas, Menlo, monospace",
   color: "#303133",
+};
+
+/** 「更多」下拉底样式；实际 top/left 用 fixed 避开页面 overflow:hidden 裁切 */
+const topMoreMenuStyle: CSSProperties = {
+  position: "fixed",
+  zIndex: 1200,
+  display: "flex",
+  flexDirection: "column",
+  gap: 4,
+  minWidth: 176,
+  width: "max-content",
+  maxWidth: "min(240px, calc(100vw - 24px))",
+  padding: 8,
+  background: "#fff",
+  border: "1px solid #d9dfe8",
+  borderRadius: 10,
+  boxShadow: "0 8px 24px rgba(31,41,55,0.14)",
+  boxSizing: "border-box",
+  overflow: "visible",
+};
+const topMoreItemStyle: CSSProperties = {
+  ...miniBtnStyle,
+  display: "block",
+  width: "100%",
+  boxSizing: "border-box",
+  textAlign: "left",
+};
+const topMoreItemPrimaryStyle: CSSProperties = {
+  ...miniPrimaryBtnStyle,
+  display: "block",
+  width: "100%",
+  boxSizing: "border-box",
+  textAlign: "left",
 };
 
 
@@ -496,55 +532,97 @@ type SketchEngOps = {
   patternSketchCircular: (count: number, around: "origin" | "center") => void;
 } | null;
 
-/** L3：镜像 / 线性阵列 / 环形阵列（仅在展开时占用空间） */
-function SketchArrayBar({ eng }: { eng: SketchEngOps }) {
+type SketchXformKind = "mirror" | "linear" | "circular";
+
+
+/** 草图 LT/菜单栏「变换」：镜像与阵列始终登记，几何不足时 disabled 而非整组隐藏 */
+function sketchTransformMenuActions(
+  eng: () => {
+    mirrorSketch: (line: "horizontal" | "vertical") => void;
+    patternSketchLinear: (axis: "x" | "y", count: number, spacing: number) => void;
+    patternSketchCircular: (count: number, around: "origin" | "center") => void;
+  } | null,
+  disabled = false,
+): Feudal3dGamepadMenuAction[] {
+  return [
+    { id: "mirror-lr", label: "镜像左右", group: "镜像", disabled, run: () => eng()?.mirrorSketch("vertical") },
+    { id: "mirror-ud", label: "镜像上下", group: "镜像", disabled, run: () => eng()?.mirrorSketch("horizontal") },
+    { id: "pattern-x", label: "阵列 X", group: "线性阵列", disabled, run: () => eng()?.patternSketchLinear("x", 3, 40) },
+    { id: "pattern-y", label: "阵列 Y", group: "线性阵列", disabled, run: () => eng()?.patternSketchLinear("y", 3, 40) },
+    { id: "ring-origin", label: "绕原点阵列", group: "环形阵列", disabled, run: () => eng()?.patternSketchCircular(4, "origin") },
+    { id: "ring-center", label: "绕中心阵列", group: "环形阵列", disabled, run: () => eng()?.patternSketchCircular(4, "center") },
+  ];
+}
+
+
+/** L3 入口：镜像 / 线性阵列 / 环形阵列各自折叠，一次只展开一组 */
+function SketchTransformEntries({
+  active,
+  onSelect,
+}: {
+  active: SketchXformKind | null;
+  onSelect: (next: SketchXformKind | null) => void;
+}) {
+  const chip = (kind: SketchXformKind, label: string) => {
+    const open = active === kind;
+    return (
+      <button
+        key={kind}
+        type="button"
+        style={open ? miniPrimaryBtnStyle : miniBtnStyle}
+        title={`${label}（展开轴/数量后应用）`}
+        aria-expanded={open}
+        onClick={() => onSelect(open ? null : kind)}
+      >
+        {label} {open ? "▴" : "▾"}
+      </button>
+    );
+  };
+  return (
+    <div style={sketchBarGroupStyle} role="group" aria-label="变换">
+      <span style={sketchBarGroupLabelStyle}>变换</span>
+      {chip("mirror", "镜像")}
+      {chip("linear", "线性阵列")}
+      {chip("circular", "环形阵列")}
+    </div>
+  );
+}
+
+/** 仅渲染当前展开的那一组变换控件（避免三组参数同时铺开） */
+function SketchXformPanel({ eng, kind }: { eng: SketchEngOps; kind: SketchXformKind }) {
   const [line, setLine] = useState<"horizontal" | "vertical">("vertical");
   const [axis, setAxis] = useState<"x" | "y">("x");
   const [count, setCount] = useState(3);
   const [spacing, setSpacing] = useState(40);
   const [ring, setRing] = useState(4);
   const [around, setAround] = useState<"origin" | "center">("origin");
-  return (
-    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-      <div style={sketchBarGroupStyle}>
-        <span style={sketchBarGroupLabelStyle}>镜像</span>
+  if (kind === "mirror") {
+    return (
+      <div style={sketchBarGroupStyle} role="group" aria-label="镜像选项">
         <button type="button" style={segBtnStyle(line === "vertical")} onClick={() => setLine("vertical")}>左右</button>
         <button type="button" style={segBtnStyle(line === "horizontal")} onClick={() => setLine("horizontal")}>上下</button>
-        <button type="button" style={miniPrimaryBtnStyle} title="左右关于草图 X=0，上下关于 Y=0。轮廓压在轴上时改为贴着外边界镜像" onClick={() => eng?.mirrorSketch(line)}>镜像</button>
+        <button type="button" style={miniPrimaryBtnStyle} title="左右关于草图 X=0，上下关于 Y=0。轮廓压在轴上时改为贴着外边界镜像" onClick={() => eng?.mirrorSketch(line)}>应用镜像</button>
       </div>
-      <span style={sketchBarSepStyle} />
-      <div style={sketchBarGroupStyle}>
-        <span style={sketchBarGroupLabelStyle}>线性阵列</span>
+    );
+  }
+  if (kind === "linear") {
+    return (
+      <div style={sketchBarGroupStyle} role="group" aria-label="线性阵列选项">
         <button type="button" style={segBtnStyle(axis === "x")} onClick={() => setAxis("x")}>X</button>
         <button type="button" style={segBtnStyle(axis === "y")} onClick={() => setAxis("y")}>Y</button>
         <input type="number" style={{ ...depthInputStyle, width: 52 }} min={2} max={40} step={1} value={count} aria-label="线性阵列数量" onChange={(e) => setCount(Number(e.target.value))} />
         <input type="number" style={{ ...depthInputStyle, width: 64 }} step={1} value={spacing} aria-label="线性阵列间距" onChange={(e) => setSpacing(Number(e.target.value))} />
-        <button type="button" style={miniPrimaryBtnStyle} title="数量含原轮廓，间距为相邻间距（mm）" onClick={() => eng?.patternSketchLinear(axis, count, spacing)}>阵列</button>
+        <button type="button" style={miniPrimaryBtnStyle} title="数量含原轮廓，间距为相邻间距（mm）" onClick={() => eng?.patternSketchLinear(axis, count, spacing)}>应用阵列</button>
       </div>
-      <span style={sketchBarSepStyle} />
-      <div style={sketchBarGroupStyle}>
-        <span style={sketchBarGroupLabelStyle}>环形</span>
-        <input type="number" style={{ ...depthInputStyle, width: 52 }} min={2} max={36} step={1} value={ring} aria-label="环形阵列数量" onChange={(e) => setRing(Number(e.target.value))} />
-        <button type="button" style={segBtnStyle(around === "origin")} onClick={() => setAround("origin")}>绕原点</button>
-        <button type="button" style={segBtnStyle(around === "center")} onClick={() => setAround("center")}>绕中心</button>
-        <button type="button" style={miniPrimaryBtnStyle} title="数量含原轮廓，绕草图原点或轮廓中心均布" onClick={() => eng?.patternSketchCircular(ring, around)}>环形阵列</button>
-      </div>
-    </div>
-  );
-}
-
-/** 次要「镜像/阵列」折叠入口：默认收起，减少草图底栏噪音 */
-function SketchTransformToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+    );
+  }
   return (
-    <button
-      type="button"
-      style={open ? miniPrimaryBtnStyle : miniBtnStyle}
-      title="镜像、线性阵列、环形阵列（次要变换）"
-      aria-expanded={open}
-      onClick={onToggle}
-    >
-      镜像/阵列 {open ? "▴" : "▾"}
-    </button>
+    <div style={sketchBarGroupStyle} role="group" aria-label="环形阵列选项">
+      <input type="number" style={{ ...depthInputStyle, width: 52 }} min={2} max={36} step={1} value={ring} aria-label="环形阵列数量" onChange={(e) => setRing(Number(e.target.value))} />
+      <button type="button" style={segBtnStyle(around === "origin")} onClick={() => setAround("origin")}>绕原点</button>
+      <button type="button" style={segBtnStyle(around === "center")} onClick={() => setAround("center")}>绕中心</button>
+      <button type="button" style={miniPrimaryBtnStyle} title="数量含原轮廓，绕草图原点或轮廓中心均布" onClick={() => eng?.patternSketchCircular(ring, around)}>应用环形</button>
+    </div>
   );
 }
 
@@ -564,42 +642,6 @@ const segBtnStyle = (active: boolean): CSSProperties => ({
   ...(active ? { background: "#2563eb", borderColor: "#2563eb", color: "#fff", fontWeight: 600 } : null),
 });
 
-/** 顶栏二级菜单：低频入口收进「更多」，点按钮外部任意处关闭 */
-function TopMoreMenu({ items }: { items: { label: string; title?: string; onClick: () => void }[] }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <span style={{ position: "relative", display: "inline-flex" }}>
-      <button type="button" style={open ? miniPrimaryBtnStyle : miniBtnStyle} onClick={() => setOpen((v) => !v)}>
-        更多 {open ? "▲" : "▼"}
-      </button>
-      {open ? (
-        <>
-          <div style={{ position: "fixed", inset: 0, zIndex: 60 }} onPointerDown={() => setOpen(false)} />
-          <div
-            style={{
-              position: "absolute", top: "calc(100% + 4px)", right: 0, zIndex: 61,
-              background: "#fff", border: "1px solid #d9dfe8", borderRadius: 10,
-              boxShadow: "0 4px 16px rgba(31,41,55,0.16)", padding: 6,
-              display: "flex", flexDirection: "column", gap: 4, minWidth: 170,
-            }}
-          >
-            {items.map((it) => (
-              <button
-                key={it.label}
-                type="button"
-                style={{ ...miniBtnStyle, textAlign: "left" }}
-                title={it.title}
-                onClick={() => { setOpen(false); it.onClick(); }}
-              >
-                {it.label}
-              </button>
-            ))}
-          </div>
-        </>
-      ) : null}
-    </span>
-  );
-}
 function IconFit() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
@@ -627,6 +669,11 @@ function IconOrtho() {
 
 function modeHint(st: Feudal3dState): string {
   if (st.moveMode) return "移动模式：按住零件拖动平移，视角保持不变；空白处拖动平移视图，滚轮缩放；Esc 退出";
+  if (st.mode === "sketch" && st.tool === "move") {
+    if (st.moveSnapActive) return `移动：吸附到${st.moveSnapLabel || "目标点"}（紫点=原点，粉点=参考点，绿点=当前吸附）`;
+    if (st.moveSnapHasBase) return "移动：拖参考点到目标；靠近原点或其它顶点会吸附；Esc 取消参考点；手柄准星+A 确认";
+    return "移动：先点参考顶点，再拖到目标；原点(0,0)始终可吸附；手柄准星+A 选点";
+  }
   if (st.mode === "baseFlange") return "基体法兰：板厚即钣金厚度，确认后生成薄板";
   if (st.mode === "edgeFlange") {
     return st.edgeFilletPicked
@@ -676,13 +723,13 @@ function modeHint(st: Feudal3dState): string {
       return "圆形：按住从圆心拖出半径，松开自动生成直径与圆心距面左下角位置标注（点击标注可改数值/位置）";
     }
     if (st.tool === "tube") {
-      return "方管：按住拖出外框截面，底栏设壁厚，拉伸即成空心管；生成即带内外圆角（内角默认 R1，外角 = R内 + 壁厚），可在倒圆角面板修改";
+      return "方管：按住拖出外框截面，菜单里调壁厚，拉伸即成空心管；生成即带内外圆角（内角默认 R1，外角 = R内 + 壁厚），可在倒圆角面板修改";
     }
     if (st.tool === "hex") {
       return "六角形：按住从中心拖出外接半径，松开自动生成对边距离与中心位置标注（点击标注可改数值/位置）";
     }
     if (st.tool === "sprocket") {
-      return "链轮：按住从中心拖出齿顶圆半径；底栏改齿数。拉伸后齿顶两侧倒角，不是方棱柱";
+      return "链轮：按住从中心拖出齿顶圆半径；菜单里改齿数。拉伸后齿顶两侧倒角，不是方棱柱";
     }
     return "草图模式：拖动绘制，或用矩形/圆等工具。点选线条后可删除、镜像或阵列；未选中时镜像和阵列作用于整张草图。";
   }
@@ -704,11 +751,18 @@ export default function Feudal3dPage() {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<Feudal3dEngine | null>(null);
   const [st, setSt] = useState<Feudal3dState>(initialState);
-  const [nudgeX, setNudgeX] = useState(0);
-  const [nudgeY, setNudgeY] = useState(0);
-  const [sketchXformOpen, setSketchXformOpen] = useState(false);
-  const [treeOpen, setTreeOpen] = useState(true);
+  const [sketchXform, setSketchXform] = useState<SketchXformKind | null>(null);
+  /** 特征树默认收起，减少左侧常驻按钮 */
+  const [treeOpen, setTreeOpen] = useState(false);
   const [treeTab, setTreeTab] = useState<"tree" | "code">("tree");
+  /** 创建面板默认收起，点「创建」才展开草图/倒圆角/测量等 */
+  const [createOpen, setCreateOpen] = useState(false);
+  /** 长说明默认隐藏，只在点「说明」时展开 */
+  const [hintOpen, setHintOpen] = useState(false);
+  /** 顶栏低频入口：复刻SW/装配/最近/工程图/截图/日志 */
+  const [topMoreOpen, setTopMoreOpen] = useState(false);
+  const [topMorePos, setTopMorePos] = useState<{ top: number; left: number } | null>(null);
+  const topMoreRef = useRef<HTMLDivElement | null>(null);
   const [copied, setCopied] = useState(false);
   const [nameCopied, setNameCopied] = useState(false);
   const [swBusy, setSwBusy] = useState(false);
@@ -721,10 +775,54 @@ export default function Feudal3dPage() {
   const [showStep, setShowStep] = useState(false);
   const [shotActive, setShotActive] = useState(false);
   const sheetMode = st.workspace === "sheet";
-  const ltMenu = useFeudal3dGamepadRadial();
   useEffect(() => {
-    setSketchXformOpen(false);
+    setSketchXform(null);
   }, [st.mode, st.sketchIntent]);
+  useEffect(() => {
+    // 进草图时收起长说明，避免挡画面；引擎短消息仍显示
+    setHintOpen(false);
+  }, [st.mode, st.sketchIntent, st.tool]);
+  useEffect(() => {
+    if (!topMoreOpen) {
+      setTopMorePos(null);
+      return;
+    }
+    const place = () => {
+      const el = topMoreRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const menuWidth = 176;
+      const pad = 8;
+      let left = rect.left;
+      if (left + menuWidth > window.innerWidth - pad) {
+        left = Math.max(pad, rect.right - menuWidth);
+      }
+      if (left < pad) left = pad;
+      setTopMorePos({ top: rect.bottom + 4, left });
+    };
+    place();
+    let armed = false;
+    const arm = window.setTimeout(() => { armed = true; }, 120);
+    const onDoc = (event: PointerEvent) => {
+      if (!armed) return;
+      if (topMoreRef.current && event.target instanceof Node && topMoreRef.current.contains(event.target)) return;
+      setTopMoreOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setTopMoreOpen(false);
+    };
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    document.addEventListener("pointerdown", onDoc);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.clearTimeout(arm);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+      document.removeEventListener("pointerdown", onDoc);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [topMoreOpen]);
   const logRecords = useSyncExternalStore(subscribeFeudal3dLog, getFeudal3dLog);
 
   const hydratedRef = useRef(false);
@@ -940,7 +1038,15 @@ export default function Feudal3dPage() {
     const actions: Feudal3dGamepadMenuAction[] = [];
     if (st.mode === "sketch") {
       if (st.sketchIntent === "edit") {
+        const canMoveEdit = st.sketchPoints > 0 || st.sketchSelCount > 0 || st.sketchLineSelCount > 0;
         actions.push(
+          {
+            id: "sketch-move",
+            label: st.tool === "move" ? "· 移动" : "移动",
+            group: "编辑",
+            disabled: !canMoveEdit,
+            run: () => eng()?.setTool("move"),
+          },
           {
             id: "del-lines",
             label: "删除所选线条",
@@ -948,17 +1054,21 @@ export default function Feudal3dPage() {
             disabled: !st.sketchLineSelCount,
             run: () => eng()?.deleteSelectedSketchLines(),
           },
-          { id: "mirror-lr", label: "镜像左右", group: "镜像", run: () => eng()?.mirrorSketch("vertical") },
-          { id: "mirror-ud", label: "镜像上下", group: "镜像", run: () => eng()?.mirrorSketch("horizontal") },
-          { id: "pattern-x", label: "阵列 X", group: "线性阵列", run: () => eng()?.patternSketchLinear("x", 3, 40) },
-          { id: "pattern-y", label: "阵列 Y", group: "线性阵列", run: () => eng()?.patternSketchLinear("y", 3, 40) },
-          { id: "ring-origin", label: "绕原点阵列", group: "环形", run: () => eng()?.patternSketchCircular(4, "origin") },
-          { id: "ring-center", label: "绕中心阵列", group: "环形", run: () => eng()?.patternSketchCircular(4, "center") },
+          ...sketchTransformMenuActions(eng),
           { id: "confirm-edit", label: "确认修改", group: "完成", run: () => eng()?.confirmSketchEdit() },
           { id: "exit-sketch", label: "退出草图", group: "编辑", run: () => eng()?.cancelSketch() },
         );
         setFeudal3dGamepadMenuStatus(`已选 ${st.sketchSelCount} 点` + (st.sketchLineSelCount ? ` · ${st.sketchLineSelCount} 条线` : ""));
       } else {
+        const toolLabels: Record<string, string> = {
+          free: "自由绘制",
+          rect: "矩形",
+          circle: "圆形",
+          sprocket: "链轮",
+          hex: "六角形",
+          tube: "方管",
+          move: "移动",
+        };
         const tools: [Feudal3dTool, string][] = [
           ["free", "自由绘制"],
           ["rect", "矩形"],
@@ -975,6 +1085,18 @@ export default function Feudal3dPage() {
             run: () => eng()?.setTool(tool),
           });
         }
+        if (st.tool === "tube") {
+          actions.push(
+            { id: "tube-wall-dec", label: `壁厚 −（${Math.round(st.tubeWall * 10) / 10}）`, group: "参数", run: () => eng()?.setTubeWall(st.tubeWall - 1) },
+            { id: "tube-wall-inc", label: "壁厚 ＋", group: "参数", run: () => eng()?.setTubeWall(st.tubeWall + 1) },
+          );
+        }
+        if (st.tool === "sprocket") {
+          actions.push(
+            { id: "sprocket-dec", label: `齿数 −（${st.sprocketTeeth}）`, group: "参数", run: () => eng()?.setSprocketTeeth(st.sprocketTeeth - 1) },
+            { id: "sprocket-inc", label: "齿数 ＋", group: "参数", run: () => eng()?.setSprocketTeeth(st.sprocketTeeth + 1) },
+          );
+        }
         actions.push(
           {
             id: "finish",
@@ -990,6 +1112,7 @@ export default function Feudal3dPage() {
             disabled: st.sketchPoints < 3,
             run: () => eng()?.beginExtrudeFromSketch(),
           },
+          { id: "exit-sketch", label: "退出草图", group: "完成", run: () => eng()?.cancelSketch() },
           { id: "clear", label: "清空重画", group: "编辑", run: () => eng()?.clearSketch() },
           {
             id: "del-lines",
@@ -998,19 +1121,39 @@ export default function Feudal3dPage() {
             disabled: !st.sketchLineSelCount,
             run: () => eng()?.deleteSelectedSketchLines(),
           },
-          { id: "exit-sketch", label: "退出草图", group: "编辑", run: () => eng()?.cancelSketch() },
-          { id: "mirror-lr", label: "镜像左右", group: "镜像", run: () => eng()?.mirrorSketch("vertical") },
-          { id: "mirror-ud", label: "镜像上下", group: "镜像", run: () => eng()?.mirrorSketch("horizontal") },
-          { id: "pattern-x", label: "阵列 X", group: "线性阵列", run: () => eng()?.patternSketchLinear("x", 3, 40) },
-          { id: "pattern-y", label: "阵列 Y", group: "线性阵列", run: () => eng()?.patternSketchLinear("y", 3, 40) },
-          { id: "ring-origin", label: "绕原点阵列", group: "环形", run: () => eng()?.patternSketchCircular(4, "origin") },
-          { id: "ring-center", label: "绕中心阵列", group: "环形", run: () => eng()?.patternSketchCircular(4, "center") },
+          {
+            id: "sketch-move",
+            label: st.tool === "move" ? "· 移动" : "移动",
+            group: "编辑",
+            disabled: st.sketchPoints < 1,
+            run: () => eng()?.setTool("move"),
+          },
         );
-        setFeudal3dGamepadMenuStatus(
-          st.tool === "free"
-            ? `轮廓顶点：${st.sketchPoints}${st.sketchPoints < 3 ? "（至少 3 个）" : ""}`
-            : "",
-        );
+        // 变换分类始终出现；轮廓不足 3 点时芯片禁用（不隐藏整组）
+        actions.push(...sketchTransformMenuActions(eng, st.sketchPoints < 3));
+        const toolName = toolLabels[st.tool] ?? st.tool;
+        if (st.tool === "free") {
+          setFeudal3dGamepadMenuStatus(
+            `轮廓顶点：${st.sketchPoints}${st.sketchPoints < 3 ? "（至少 3 个）" : ""}`,
+          );
+        } else if (st.tool === "move") {
+          const snapBit = st.moveSnapActive
+            ? ` · 吸附${st.moveSnapLabel || "中"}`
+            : st.moveSnapHasBase
+              ? " · 拖到目标（原点可吸）"
+              : " · 先点参考点";
+          setFeudal3dGamepadMenuStatus(
+            (st.sketchLineSelCount || st.sketchSelCount
+              ? `移动 · 已选 ${st.sketchSelCount} 点` + (st.sketchLineSelCount ? ` · ${st.sketchLineSelCount} 条线` : "")
+              : "移动") + snapBit,
+          );
+        } else if (st.tool === "tube") {
+          setFeudal3dGamepadMenuStatus(`${toolName} · 壁厚 ${Math.round(st.tubeWall * 10) / 10}`);
+        } else if (st.tool === "sprocket") {
+          setFeudal3dGamepadMenuStatus(`${toolName} · 齿数 ${st.sprocketTeeth}`);
+        } else {
+          setFeudal3dGamepadMenuStatus(toolName);
+        }
       }
     } else {
       actions.push(
@@ -1036,7 +1179,12 @@ export default function Feudal3dPage() {
     st.sketchPoints,
     st.sketchSelCount,
     st.sketchLineSelCount,
+    st.moveSnapHasBase,
+    st.moveSnapActive,
+    st.moveSnapLabel,
     st.sketchLocked,
+    st.tubeWall,
+    st.sprocketTeeth,
     treeOpen,
   ]);
 
@@ -1092,8 +1240,8 @@ export default function Feudal3dPage() {
       {!nativePart&&<>
       {/* 左上：状态提示 + 特征树 */}
       <div style={hintChipStyle}>
-        <div style={cardStyle}>
-          <div style={titleStyle}>
+        <div style={{ ...cardStyle, maxWidth: "min(420px, calc(100vw - 24px))", overflow: "visible" }}>
+          <div style={{ ...titleStyle, flexWrap: "wrap", overflow: "visible" }}>
             Feudal3D
             <button type="button" style={sheetMode ? miniPrimaryBtnStyle : miniBtnStyle} title="钣金：基体法兰 + 边线折弯" onClick={() => {
               if (sheetMode) return;
@@ -1105,27 +1253,6 @@ export default function Feudal3dPage() {
               if (st.hasSheetBase && !window.confirm("返回实体会清空当前钣金件，继续？")) return;
               eng()?.setWorkspace("solid");
             }}>实体</button>
-            <button type="button" style={miniPrimaryBtnStyle} title="采集当前 SolidWorks 装配，反向生成 Feudal3D 工程" onClick={() => { setCaptureAssembly(true); setAssemblyOpen(true); }}>复刻SW模型</button>
-            <button type="button" style={miniBtnStyle} onClick={() => { setCaptureAssembly(false); setAssemblyOpen(true); }}>装配</button>
-            <button type="button" style={miniBtnStyle} title="打开最近打开过的 Feudal3D 项目" onClick={() => { setCaptureAssembly(false); setRecentOnAssembly(true); setAssemblyOpen(true); }}>最近项目</button>
-            <span style={{ flex: 1 }} />
-            <TopMoreMenu
-              items={[
-                { label: "STEP 预览", title: "打开 STEP/STP 文件预览（本地 OpenCascade 解析，首次使用才加载内核）", onClick: () => setShowStep(true) },
-                { label: "工程图", title: "按当前模型出 A4 工程图（四视图 + 钣金下料展开），可下载 SVG/PNG", onClick: () => setShowDrawing(true) },
-                { label: "框选截图 / 标记", title: "框选模型区域截图并标记识别零件名", onClick: () => setShotActive(true) },
-                { label: `日志${logRecords.length > 0 ? ` ${logRecords.length}` : ""}`, title: "建模操作与生成到 SolidWorks 的结果日志", onClick: () => setShowLog(true) },
-                ...(st.partName
-                  ? [{
-                      label: nameCopied ? "已复制 ✓" : "复制零件名",
-                      title: `复制当前零件名：${st.partName}`,
-                      onClick: () => void copyPartName(),
-                    }]
-                  : []),
-              ]}
-            />
-          </div>
-          <div style={{ marginTop: 4, color: "#4b5563", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span style={modeBadgeStyle(st.mode)}>
               {st.mode === "select"
                 ? (sheetMode ? "钣金" : "选择面")
@@ -1145,13 +1272,52 @@ export default function Feudal3dPage() {
             {st.partName ? (
               <span
                 title={`当前零件：${st.partName}`}
-                style={{ fontWeight: 400, color: "#6b7280", maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                style={{ fontWeight: 400, color: "#6b7280", maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
               >
                 📄 {st.partName}
               </span>
             ) : null}
-            <span>{modeHint(st)}</span>
+            <span style={{ flex: 1 }} />
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0, marginLeft: "auto" }}>
+              <button
+                type="button"
+                style={hintOpen ? miniPrimaryBtnStyle : miniBtnStyle}
+                title={hintOpen ? "收起操作说明" : "展开操作说明"}
+                onClick={() => setHintOpen((v) => !v)}
+              >
+                {hintOpen ? "说明▴" : "说明"}
+              </button>
+              <div ref={topMoreRef} style={{ position: "relative", display: "inline-flex", flexShrink: 0, overflow: "visible" }}>
+                <button
+                  type="button"
+                  style={topMoreOpen ? miniPrimaryBtnStyle : miniBtnStyle}
+                  title="更多：复刻SW / 装配 / 最近项目 / 工程图 / 框选截图 / 日志"
+                  aria-haspopup="menu"
+                  aria-expanded={topMoreOpen}
+                  onClick={() => setTopMoreOpen((v) => !v)}
+                >
+                  更多{topMoreOpen ? "▴" : "▾"}
+                </button>
+                {topMoreOpen && topMorePos ? (
+                  <div role="menu" style={{ ...topMoreMenuStyle, top: topMorePos.top, left: topMorePos.left }}>
+                    <button type="button" role="menuitem" style={topMoreItemPrimaryStyle} onClick={() => { setTopMoreOpen(false); setCaptureAssembly(true); setAssemblyOpen(true); }}>复刻当前 SW</button>
+                    <button type="button" role="menuitem" style={topMoreItemStyle} onClick={() => { setTopMoreOpen(false); setCaptureAssembly(false); setAssemblyOpen(true); }}>装配</button>
+                    <button type="button" role="menuitem" style={topMoreItemStyle} title="打开最近打开过的 Feudal3D 项目" onClick={() => { setTopMoreOpen(false); setCaptureAssembly(false); setRecentOnAssembly(true); setAssemblyOpen(true); }}>最近项目</button>
+                    <button type="button" role="menuitem" style={topMoreItemStyle} title="打开 STEP/STP 文件预览（本地 OpenCascade 解析，首次使用才加载内核）" onClick={() => { setTopMoreOpen(false); setShowStep(true); }}>STEP 预览</button>
+                    <button type="button" role="menuitem" style={topMoreItemStyle} title="按当前模型出 A4 工程图（四视图 + 钣金下料展开），可下载 SVG/PNG" onClick={() => { setTopMoreOpen(false); setShowDrawing(true); }}>工程图</button>
+                    <div style={{ display: "grid", width: "100%" }} onClick={() => setTopMoreOpen(false)}>
+                      <Feudal3dRegionScreenshot partName={!assemblyOpen ? st.partName || undefined : undefined} buttonStyle={topMoreItemStyle} />
+                    </div>
+                    <button type="button" role="menuitem" style={topMoreItemStyle} title="建模操作与生成到 SolidWorks 的结果日志" onClick={() => { setTopMoreOpen(false); setShowLog(true); }}>日志{logRecords.length > 0 ? ` ${logRecords.length}` : ""}</button>
+                    {st.partName ? (
+                      <button type="button" role="menuitem" style={topMoreItemStyle} title={`复制当前零件名：${st.partName}`} onClick={() => void copyPartName()}>{nameCopied ? "已复制 ✓" : "复制零件名"}</button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            </div>
           </div>
+          {hintOpen ? <div style={{ marginTop: 4, color: "#4b5563" }}>{modeHint(st)}</div> : null}
           {st.message ? <div style={msgStyle}>{st.message}</div> : null}
           {st.mode === "select" ? (
             <>
@@ -1217,23 +1383,32 @@ export default function Feudal3dPage() {
         </div>
 
         {st.mode === "select" || st.mode === "sketch" ? (
-          <div style={treePanelStyle}>
-            <div style={treeTabRowStyle}>
-              <span style={{ fontWeight: 700, fontSize: 13 }}>创建</span>
+          createOpen ? (
+            <div style={{ ...treePanelStyle, width: "auto", minWidth: 200, maxHeight: "none" }}>
+              <div style={treeTabRowStyle}>
+                <span style={{ fontWeight: 700, fontSize: 13 }}>创建</span>
+                <span style={{ flex: 1 }} />
+                <button type="button" style={{ ...treeTabBtnStyle(false), fontSize: 11 }} title="收起创建" onClick={() => setCreateOpen(false)}>收起</button>
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                <button type="button" style={miniPrimaryBtnStyle} title="在所选面或上视基准面上新建草图" onClick={() => eng()?.beginCreateSketch()}>草图</button>
+                {sheetMode ? (
+                  <>
+                    <button type="button" style={st.hasSheetBase ? miniPrimaryBtnStyle : miniBtnStyle} title="在钣金边上创建边线法兰" disabled={!st.hasSheetBase || st.sheetFlat} onClick={() => eng()?.enterEdgeFlange()}>钣金法兰</button>
+                    <button type="button" style={st.hasSheetBase ? miniPrimaryBtnStyle : miniBtnStyle} title="先选法兰或切除，或点此后再点选对象" disabled={!st.hasSheetBase} onClick={() => eng()?.beginCreatePattern()}>线性阵列</button>
+                  </>
+                ) : (
+                  <button type="button" style={miniBtnStyle} title="点选侧边倒圆角" disabled={!st.hasSelection} onClick={() => eng()?.enterEdgeFillet()}>倒圆角</button>
+                )}
+                <button type="button" style={miniBtnStyle} title="点选两个平面，测量垂直距离" disabled={st.mode !== "select"} onClick={() => eng()?.enterMeasure()}>测量</button>
+              </div>
             </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          ) : (
+            <div style={{ pointerEvents: "auto", display: "flex", gap: 6, flexWrap: "wrap" }}>
               <button type="button" style={miniPrimaryBtnStyle} title="在所选面或上视基准面上新建草图" onClick={() => eng()?.beginCreateSketch()}>草图</button>
-              {sheetMode ? (
-                <>
-                  <button type="button" style={st.hasSheetBase ? miniPrimaryBtnStyle : miniBtnStyle} title="在钣金边上创建边线法兰" disabled={!st.hasSheetBase || st.sheetFlat} onClick={() => eng()?.enterEdgeFlange()}>钣金法兰</button>
-                  <button type="button" style={st.hasSheetBase ? miniPrimaryBtnStyle : miniBtnStyle} title="先选法兰或切除，或点此后再点选对象" disabled={!st.hasSheetBase} onClick={() => eng()?.beginCreatePattern()}>线性阵列</button>
-                </>
-              ) : (
-                <button type="button" style={miniBtnStyle} title="点选侧边倒圆角" disabled={!st.hasSelection} onClick={() => eng()?.enterEdgeFillet()}>倒圆角</button>
-              )}
-              <button type="button" style={miniBtnStyle} title="点选两个平面，测量垂直距离" disabled={st.mode !== "select"} onClick={() => eng()?.enterMeasure()}>测量</button>
+              <button type="button" style={miniBtnStyle} title="展开创建（倒圆角/测量/钣金法兰等）" onClick={() => setCreateOpen(true)}>创建▾</button>
             </div>
-          </div>
+          )
         ) : null}
 
         {treeOpen ? (
@@ -1403,199 +1578,7 @@ export default function Feudal3dPage() {
         </div>
       ) : null}
 
-      {st.mode === "sketch" && st.sketchIntent === "edit" && !ltMenu.open ? (
-        <div style={sketchBarStackStyle}>
-          <div style={sketchBarRowStyle}>
-            <span style={{ fontWeight: 700 }}>修改草图</span>
-            <button
-              type="button"
-              style={miniPrimaryBtnStyle}
-              title="打开草图菜单栏（手柄可用 LT）"
-              onClick={() => toggleFeudal3dGamepadLtMenu()}
-            >
-              菜单
-            </button>
-            <span style={{ fontSize: 12, color: "#6b7280" }}>已选 {st.sketchSelCount} 点{st.sketchLineSelCount ? ` · ${st.sketchLineSelCount} 条线` : ""} · 点选线条可删，拖框多选，拖顶点平移</span>
-          </div>
-          <div style={sketchBarRowStyle}>
-            <div style={sketchBarGroupStyle} role="group" aria-label="平移">
-              <span style={sketchBarGroupLabelStyle}>平移</span>
-              <span style={editLabelStyle}>X</span>
-              <input type="number" style={{ ...depthInputStyle, width: 64 }} value={nudgeX} step={1} onChange={(e) => setNudgeX(Number(e.target.value))} aria-label="平移 X" />
-              <span style={editLabelStyle}>Y</span>
-              <input type="number" style={{ ...depthInputStyle, width: 64 }} value={nudgeY} step={1} onChange={(e) => setNudgeY(Number(e.target.value))} aria-label="平移 Y" />
-              <button type="button" style={miniPrimaryBtnStyle} onClick={() => { eng()?.nudgeSketch(nudgeX, nudgeY); }}>平移</button>
-            </div>
-            <span style={sketchBarSepStyle} />
-            <div style={sketchBarGroupStyle} role="group" aria-label="编辑">
-              <span style={sketchBarGroupLabelStyle}>编辑</span>
-              <button
-                type="button"
-                style={st.sketchLineSelCount ? primaryBtnStyle : { ...btnStyle, ...disabledBtnStyle }}
-                disabled={!st.sketchLineSelCount}
-                onClick={() => eng()?.deleteSelectedSketchLines()}
-              >
-                删除所选线条
-              </button>
-            </div>
-            <span style={sketchBarSepStyle} />
-            <SketchTransformToggle open={sketchXformOpen} onToggle={() => setSketchXformOpen((v) => !v)} />
-            <span style={sketchBarSepStyle} />
-            <div style={sketchBarGroupStyle}>
-              <button type="button" style={primaryBtnStyle} onClick={() => eng()?.confirmSketchEdit()}>确认修改</button>
-              <button type="button" style={btnStyle} onClick={() => eng()?.cancelSketch()}>退出</button>
-            </div>
-          </div>
-          {sketchXformOpen ? (
-            <div style={sketchBarPanelStyle}>
-              <SketchArrayBar eng={eng() ?? null} />
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {st.mode === "sketch" && st.sketchIntent !== "edit" && !ltMenu.open ? (
-        <div style={sketchBarStackStyle}>
-          {/* L1 绘制工具：始终可见 */}
-          <div style={sketchBarRowStyle}>
-            <span style={{ fontWeight: 700 }}>{st.sketchLocked ? "草图已固定（2D）" : "新建草图"}</span>
-            <button
-              type="button"
-              style={miniPrimaryBtnStyle}
-              title="打开草图菜单栏（手柄可用 LT）"
-              onClick={() => toggleFeudal3dGamepadLtMenu()}
-            >
-              菜单
-            </button>
-            <span style={sketchBarSepStyle} />
-            <div style={sketchBarGroupStyle} role="toolbar" aria-label="绘制工具">
-              <span style={sketchBarGroupLabelStyle}>绘制</span>
-              {(
-                (
-                  [
-                    ["free", "自由绘制"],
-                    ["rect", "矩形"],
-                    ["circle", "圆形"],
-                    ["sprocket", "链轮"],
-                    ["hex", "六角形"],
-                    ...(sheetMode ? [] : [["tube", "方管"]]),
-                  ] as [Feudal3dTool, string][]
-                )
-              ).map(([tool, label]) => (
-                <button
-                  key={tool}
-                  type="button"
-                  style={segBtnStyle(st.tool === tool)}
-                  onClick={() => eng()?.setTool(tool)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {st.tool === "tube" ? (
-              <div style={sketchBarGroupStyle}>
-                <span style={editLabelStyle}>壁厚</span>
-                <button
-                  type="button"
-                  style={{ ...btnStyle, padding: "5px 10px" }}
-                  title="壁厚 -1"
-                  onClick={() => eng()?.setTubeWall(st.tubeWall - 1)}
-                >
-                  −
-                </button>
-                <input
-                  type="number"
-                  style={{ ...depthInputStyle, width: 60 }}
-                  value={Math.round(st.tubeWall * 10) / 10}
-                  min={0.5}
-                  step={1}
-                  onChange={(e) => eng()?.setTubeWall(Number(e.target.value))}
-                />
-                <button
-                  type="button"
-                  style={{ ...btnStyle, padding: "5px 10px" }}
-                  title="壁厚 +1"
-                  onClick={() => eng()?.setTubeWall(st.tubeWall + 1)}
-                >
-                  ＋
-                </button>
-              </div>
-            ) : null}
-            {st.tool === "sprocket" ? (
-              <div style={sketchBarGroupStyle}>
-                <span style={editLabelStyle}>齿数</span>
-                <button type="button" style={{ ...btnStyle, padding: "5px 10px" }} title="齿数 -1" onClick={() => eng()?.setSprocketTeeth(st.sprocketTeeth - 1)}>−</button>
-                <input type="number" style={{ ...depthInputStyle, width: 60 }} value={st.sprocketTeeth} min={6} max={120} step={1} onChange={(e) => eng()?.setSprocketTeeth(Number(e.target.value))} />
-                <button type="button" style={{ ...btnStyle, padding: "5px 10px" }} title="齿数 +1" onClick={() => eng()?.setSprocketTeeth(st.sprocketTeeth + 1)}>＋</button>
-                <span style={{ fontSize: 12, color: "#6b7280" }}>08B · 齿顶倒角</span>
-              </div>
-            ) : null}
-            {st.tool === "free" ? (
-              <span style={{ fontSize: 12, color: "#6b7280" }}>
-                轮廓顶点：{st.sketchPoints}
-                {st.sketchPoints < 3 ? "（至少 3 个）" : ""}
-              </span>
-            ) : null}
-          </div>
-          {/* L1 主操作 + L2 编辑 / 变换入口 */}
-          <div style={sketchBarRowStyle}>
-            <div style={sketchBarGroupStyle} role="group" aria-label="完成">
-              <span style={sketchBarGroupLabelStyle}>完成</span>
-              <button
-                type="button"
-                style={
-                  st.sketchLocked || st.sketchPoints < 3
-                    ? { ...btnStyle, ...disabledBtnStyle }
-                    : primaryBtnStyle
-                }
-                disabled={st.sketchLocked || st.sketchPoints < 3}
-                onClick={() => eng()?.finishSketch()}
-              >
-                {st.sketchLocked ? "已固定" : "完成轮廓"}
-              </button>
-              <button
-                type="button"
-                style={
-                  st.sketchPoints < 3
-                    ? { ...primaryBtnStyle, ...disabledBtnStyle }
-                    : primaryBtnStyle
-                }
-                disabled={st.sketchPoints < 3}
-                onClick={() => eng()?.beginExtrudeFromSketch()}
-              >
-                {sheetMode ? "基体法兰" : "拉伸"}
-              </button>
-            </div>
-            <span style={sketchBarSepStyle} />
-            <div style={sketchBarGroupStyle} role="group" aria-label="编辑">
-              <span style={sketchBarGroupLabelStyle}>编辑</span>
-              <button type="button" style={btnStyle} onClick={() => eng()?.clearSketch()}>
-                清空重画
-              </button>
-              <button
-                type="button"
-                style={st.sketchLineSelCount ? primaryBtnStyle : { ...btnStyle, ...disabledBtnStyle }}
-                disabled={!st.sketchLineSelCount}
-                onClick={() => eng()?.deleteSelectedSketchLines()}
-              >
-                删除所选线条
-              </button>
-            </div>
-            <span style={sketchBarSepStyle} />
-            <SketchTransformToggle open={sketchXformOpen} onToggle={() => setSketchXformOpen((v) => !v)} />
-            <span style={sketchBarSepStyle} />
-            <button type="button" style={btnStyle} onClick={() => eng()?.cancelSketch()}>
-              退出草图
-            </button>
-          </div>
-          {/* L3 变换面板：默认折叠 */}
-          {sketchXformOpen ? (
-            <div style={sketchBarPanelStyle}>
-              <SketchArrayBar eng={eng() ?? null} />
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      {/* 草图模式不显示底栏：工具/状态在右侧「菜单」或 LT 打开的草图菜单栏里 */}
 
       {st.mode === "extrude" || st.mode === "baseFlange" ? (
         <div style={bottomBarStyle}>
@@ -1665,7 +1648,7 @@ export default function Feudal3dPage() {
           <button type="button" style={btnStyle} onClick={() => eng()?.backToSketch()}>
             返回草图
           </button>
-          <SketchTransformToggle open={sketchXformOpen} onToggle={() => setSketchXformOpen((v) => !v)} />
+          <SketchTransformEntries active={sketchXform} onSelect={setSketchXform} />
           <button
             type="button"
             style={primaryBtnStyle}
@@ -1673,9 +1656,9 @@ export default function Feudal3dPage() {
           >
             {st.mode === "baseFlange" ? "生成基体法兰" : "生成实体"}
           </button>
-          {sketchXformOpen ? (
+          {sketchXform ? (
             <div style={{ ...sketchBarPanelStyle, flex: "1 1 100%", width: "100%" }}>
-              <SketchArrayBar eng={eng() ?? null} />
+              <SketchXformPanel eng={eng() ?? null} kind={sketchXform} />
             </div>
           ) : null}
         </div>
