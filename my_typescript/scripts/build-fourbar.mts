@@ -1,6 +1,8 @@
 // 平面铰链四杆机构 → Feudal3D 项目（.f3d.json）
 // 机架 120、曲柄 40、连杆 100、摇杆 80（销中心距，mm）；杆宽 8、端部耳片 Ø16、厚 4；销 Ø8，孔 Ø8.6 留间隙。
-// 曲柄 Grashof，初始角 55°（可整周旋转）。用法：npx tsx scripts/build-fourbar.mts <输出.f3d.json> [更多副本...]
+// 机架单独固定；曲柄/连杆/摇杆是顶层浮动零件，现有移动/旋转只作用于选中的那一根（绕其销心：A / B / D）。
+// 销钉跟所属零件走（A、D 在机架，B 在曲柄，C 在摇杆），只是几何，没有铰链配合求解。
+// 曲柄 Grashof，初始角 55°。用法：npx tsx scripts/build-fourbar.mts <输出.f3d.json> [更多副本...]
 import { writeFileSync } from "node:fs";
 import Module from "manifold-3d";
 import type { NativeBody, NativeOperation } from "../src/feudal3dNative.ts";
@@ -91,48 +93,86 @@ console.log(`AB ${dist(A, B).toFixed(2)} BC ${dist(B, C).toFixed(2)} CD ${dist(C
 
 const zGround = 0, zSide = THICK, zCoupler = THICK * 2;
 const pinProud = 1.6;
-const bodies: NativeBody[] = [
-  linkBody("ground", `机架 ${GROUND}（固定）`, A, D, zGround, [A, D], [
-    { id: "foot", name: "机架底座", type: "addBox", origin: [GROUND / 2, 0, -3.2], axis: Z, depth: 3.6, diameter: 0, width: GROUND + 36, height: 22 },
-  ]),
-  linkBody("crank", `曲柄 ${CRANK}`, A, B, zSide, [A, B]),
-  linkBody("rocker", `摇杆 ${ROCKER}`, D, C, zSide, [D, C]),
-  linkBody("coupler", `连杆 ${COUPLER}`, B, C, zCoupler, [B, C]),
-  pinBody("销 A 机架-曲柄", A, zGround - pinProud, THICK * 2 + pinProud * 2),
-  pinBody("销 D 机架-摇杆", D, zGround - pinProud, THICK * 2 + pinProud * 2),
-  pinBody("销 B 曲柄-连杆", B, zSide - pinProud, THICK * 2 + pinProud * 2),
-  pinBody("销 C 摇杆-连杆", C, zSide - pinProud, THICK * 2 + pinProud * 2),
+const sub = (p: Pt, o: Pt): Pt => ({ x: p.x - o.x, y: p.y - o.y });
+
+type PartSpec = { id: string; name: string; fixed: boolean; pivot: Pt; bodies: NativeBody[] };
+
+const parts: PartSpec[] = [
+  {
+    id: "机架-1", name: "机架-1", fixed: true, pivot: A,
+    bodies: [
+      linkBody("ground", `机架 ${GROUND}（固定）`, A, D, zGround, [A, D], [
+        { id: "foot", name: "机架底座", type: "addBox", origin: [GROUND / 2, 0, -3.2], axis: Z, depth: 3.6, diameter: 0, width: GROUND + 36, height: 22 },
+      ]),
+      pinBody("销 A 机架-曲柄", A, zGround - pinProud, THICK * 2 + pinProud * 2),
+      pinBody("销 D 机架-摇杆", D, zGround - pinProud, THICK * 2 + pinProud * 2),
+    ],
+  },
+  {
+    id: "曲柄-1", name: "曲柄-1", fixed: false, pivot: A,
+    bodies: [
+      linkBody("crank", `曲柄 ${CRANK}`, A, B, zSide, [A, B]),
+      pinBody("销 B 曲柄-连杆", B, zSide - pinProud, THICK * 2 + pinProud * 2),
+    ],
+  },
+  {
+    id: "连杆-1", name: "连杆-1", fixed: false, pivot: B,
+    bodies: [
+      linkBody("coupler", `连杆 ${COUPLER}`, sub(B, B), sub(C, B), zCoupler, [sub(B, B), sub(C, B)]),
+    ],
+  },
+  {
+    id: "摇杆-1", name: "摇杆-1", fixed: false, pivot: D,
+    bodies: [
+      linkBody("rocker", `摇杆 ${ROCKER}`, sub(D, D), sub(C, D), zSide, [sub(D, D), sub(C, D)]),
+      pinBody("销 C 摇杆-连杆", sub(C, D), zSide - pinProud, THICK * 2 + pinProud * 2),
+    ],
+  },
 ];
 
 const kernel = await (Module as any)();
 kernel.setup();
-const evaluated = bodies.map((body) => {
-  const mesh = evaluateNativeBody(kernel, body);
-  console.log(`${body.name}  体积 ${mesh.volumeMm3.toFixed(1)} mm³  三角形 ${mesh.indices.length / 3}`);
-  return { ...body, evaluated: mesh };
-});
+const configuration = "默认";
+const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
+const components = [];
+const partRows: Record<string, { nativeBodies: NativeBody[] }> = {};
+const positions: number[] = [];
+const indices: number[] = [];
+for (const part of parts) {
+  const nativeBodies = part.bodies.map((body) => {
+    const mesh = evaluateNativeBody(kernel, body);
+    console.log(`${part.name} / ${body.name}  体积 ${mesh.volumeMm3.toFixed(1)} mm³  三角形 ${mesh.indices.length / 3}`);
+    const base = positions.length / 3;
+    const pos = mesh.positions;
+    for (let i = 0; i < pos.length; i += 3) {
+      positions.push(pos[i] + part.pivot.x, pos[i + 1] + part.pivot.y, pos[i + 2]);
+    }
+    for (const n of mesh.indices) indices.push(base + n);
+    return { ...body, evaluated: mesh };
+  });
+  const path = `feudal3d:${part.name.replace(/-\d+$/, "")}`;
+  const transformSI = IDENTITY.slice();
+  transformSI[9] = part.pivot.x / 1000;
+  transformSI[10] = part.pivot.y / 1000;
+  components.push({
+    id: part.id, parentId: "", name: part.name, path, configuration,
+    assembly: false, suppressed: false, hidden: false, fixed: part.fixed, transformSI,
+  });
+  partRows[`${path}|${configuration}`] = { nativeBodies };
+}
 
-const partName = "四杆机构";
-const path = `feudal3d:${partName}`, configuration = "默认";
 const snapshot = {
   format: "feudal3d-assembly-2",
   name: "四杆机构",
   sourcePath: "feudal3d://local",
   configuration,
   capturedAt: new Date().toISOString(),
-  components: [{ id: `${partName}-1`, parentId: "", name: `${partName}-1`, path, configuration, assembly: false, suppressed: false, hidden: false, fixed: true, transformSI: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1] }],
+  components,
   mates: [],
   warnings: [],
-  parts: { [`${path}|${configuration}`]: { nativeBodies: evaluated } },
+  parts: partRows,
 };
 const outs = process.argv.slice(2);
 if (!outs.length) throw new Error("请给出输出 .f3d.json 路径");
 for (const o of outs) { writeFileSync(o, JSON.stringify(snapshot)); console.log(`已写入 ${o}`); }
-const positions: number[] = [];
-const indices: number[] = [];
-for (const body of evaluated) {
-  const base = positions.length / 3;
-  for (const n of body.evaluated.positions) positions.push(n);
-  for (const n of body.evaluated.indices) indices.push(base + n);
-}
 writeFileSync(process.env.F3D_MESH_OUT || outs[0].replace(/\.f3d\.json$/, ".mesh.json"), JSON.stringify({ positions, indices }));
