@@ -3538,7 +3538,7 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
             key={moveChannel}
             axis={`${moveChannel.startsWith("r") ? "绕全局" : "沿全局"} ${moveChannel.slice(1).toUpperCase()} 轴`}
             unit={moveChannel.startsWith("r") ? "°" : "mm"}
-            maxRate={moveChannel.startsWith("r") ? 12 : 300}
+            maxRate={moveChannel.startsWith("r") ? 60 : 300}
             disabled={busy || !root || axisLocked}
             onStep={amount => moveChannel.startsWith("r")
               ? rotationStep(component.id, moveChannel.slice(1) as "x" | "y" | "z", amount)
