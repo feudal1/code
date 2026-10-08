@@ -203,3 +203,46 @@ export function solvePlanarHinges<T extends HingeAssembly>(s: T, drivenId: strin
   });
   return { snapshot: { ...s, components }, drivenDelta };
 }
+
+const ASSEMBLY_AXIS_CHANNELS = ["tx", "ty", "tz", "rx", "ry", "rz"] as const;
+export type AssemblyAxisChannel = typeof ASSEMBLY_AXIS_CHANNELS[number];
+
+/** 和装配面板同一套全局轴：平移沿世界轴，旋转绕零件原点的世界轴。 */
+export function assemblyAxisProbe(origin: THREE.Vector3, channel: AssemblyAxisChannel): THREE.Matrix4 {
+  if (channel[0] === "t") {
+    const amount = 2;
+    return new THREE.Matrix4().makeTranslation(channel === "tx" ? amount : 0, channel === "ty" ? amount : 0, channel === "tz" ? amount : 0);
+  }
+  const axis = channel === "rx" ? new THREE.Vector3(1, 0, 0) : channel === "ry" ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+  const rotation = new THREE.Matrix4().makeRotationAxis(axis, (2 * Math.PI) / 180);
+  return new THREE.Matrix4()
+    .makeTranslation(origin.x, origin.y, origin.z)
+    .multiply(rotation)
+    .multiply(new THREE.Matrix4().makeTranslation(-origin.x, -origin.y, -origin.z));
+}
+
+/** 与提交移动时的「没动」判定一致：平移 < 1e-4.5 mm 且转角 < 1e-6 rad。 */
+export function rigidDeltaMoves(delta: THREE.Matrix4): boolean {
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  delta.decompose(pos, quat, new THREE.Vector3());
+  const angle = 2 * Math.acos(Math.min(1, Math.abs(quat.w)));
+  return pos.lengthSq() >= 1e-9 || angle >= 1e-6;
+}
+
+/**
+ * 四杆浮动件上，哪些全局控制轴能改变曲柄转角。
+ * 探针用 2 mm / 2°：求解器 0.05 mm 死区会丢掉绕 X/Y 倾斜造成的二阶缩短，
+ * 面内的移 X、移 Y 和绕世界 Z 的转动仍会带动曲柄。不在这套铰链里返回 null。
+ */
+export function hingeAxisMoves(s: HingeAssembly, drivenId: string): Record<AssemblyAxisChannel, boolean> | null {
+  const bar = findFourBar(s);
+  if (!bar || (drivenId !== bar.l1 && drivenId !== bar.l2 && drivenId !== bar.coupler)) return null;
+  const origin = new THREE.Vector3().setFromMatrixPosition(matrixOf(s, drivenId));
+  const moves = {} as Record<AssemblyAxisChannel, boolean>;
+  for (const channel of ASSEMBLY_AXIS_CHANNELS) {
+    const solved = solvePlanarHinges(s, drivenId, assemblyAxisProbe(origin, channel));
+    moves[channel] = !!solved && rigidDeltaMoves(solved.drivenDelta);
+  }
+  return moves;
+}

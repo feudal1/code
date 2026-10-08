@@ -19,7 +19,7 @@ import { registerScreenshotRegionPicker } from "./feudal3dScreenshotPicker";
 import { getInstanceId } from "./instanceScope";
 import {cardStyle,hintChipStyle,miniBtnStyle,miniDangerBtnStyle,miniPrimaryBtnStyle,msgStyle,titleStyle,treeItemNameStyle,treeItemSelectedStyle,treeItemStyle,treeItemTypeStyle,treeListStyle,treePanelStyle,treeTabBtnStyle,treeTabRowStyle} from "./feudal3dPanelStyles";
 import { claimFeudal3dGamepad, FEUDAL3D_GAMEPAD_HINT, Feudal3dGamepadCrosshair, Feudal3dGamepadMenuOverlay, Feudal3dGamepadRadialOverlay, feudal3dGamepadTyping, handleFeudal3dGamepadMenu, readFeudal3dGamepad, registerFeudal3dGamepadMenu } from "./feudal3dGamepad";
-import { solvePlanarHinges } from "./feudal3dHinge";
+import { assemblyAxisProbe, hingeAxisMoves, rigidDeltaMoves, solvePlanarHinges, type AssemblyAxisChannel } from "./feudal3dHinge";
 
 type Component = { id: string; parentId: string; name: string; path: string; configuration: string; assembly: boolean; suppressed: boolean; hidden: boolean; fixed: boolean; transformSI?: number[] };
 type MoveChannel = "tx" | "ty" | "tz" | "rx" | "ry" | "rz";
@@ -2057,7 +2057,7 @@ function AssemblyGamepad({ moveMode, pickFaces, onFit, onTogglePersp, onCancel, 
   return null;
 }
 
-function DirectionSphere({ orientation, selected, onSelect }: { orientation: THREE.Quaternion; selected: Direction; onSelect: (direction: Direction) => void }) {
+function DirectionSphere({ orientation, selected, locked, onSelect }: { orientation: THREE.Quaternion; selected: Direction; locked?: ReadonlySet<Direction>; onSelect: (direction: Direction) => void }) {
   const size = 124, center = size / 2, radius = 43, button = 32;
   const inverse = orientation.clone().invert();
   const directions: { id: Direction; vector: THREE.Vector3; label: string }[] = [
@@ -2086,7 +2086,9 @@ function DirectionSphere({ orientation, selected, onSelect }: { orientation: THR
       const separate = headOn ? (front ? -button * 0.35 : button * 0.35) : 0;
       const left = center + view.x * radius + separate - button / 2;
       const top = center - view.y * radius + separate - button / 2;
-      return <button key={id} type="button" aria-label={`${label} 方向`} title={`${label} 方向`} onClick={() => onSelect(id)} style={{ position: "absolute", left, top, zIndex: front ? 3 : 1, width: button, height: button, borderRadius: "50%", padding: 0, fontSize: 10, fontWeight: 700, color: selected === id ? "white" : front ? "#1e293b" : "#475569", border: selected === id ? "2px solid #1d4ed8" : "1px solid #94a3b8", background: selected === id ? "#2563eb" : front ? "#ffffffee" : "#dbe3edbb", opacity: front ? 1 : 0.72, boxShadow: front ? "0 2px 5px #33415544" : "none", transform: "translateZ(0)" }}>{label}</button>;
+      const disabled = !!locked?.has(id);
+      const active = selected === id && !disabled;
+      return <button key={id} type="button" aria-label={disabled ? `${label} 方向已锁住` : `${label} 方向`} title={disabled ? `${label} 已被约束锁住` : `${label} 方向`} disabled={disabled} onClick={() => onSelect(id)} style={{ position: "absolute", left, top, zIndex: front ? 3 : 1, width: button, height: button, borderRadius: "50%", padding: 0, fontSize: 10, fontWeight: 700, color: disabled ? "#94a3b8" : active ? "white" : front ? "#1e293b" : "#475569", border: disabled ? "1px solid #cbd5e1" : active ? "2px solid #1d4ed8" : "1px solid #94a3b8", background: disabled ? "#e2e8f0" : active ? "#2563eb" : front ? "#ffffffee" : "#dbe3edbb", opacity: disabled ? 0.55 : front ? 1 : 0.72, boxShadow: disabled ? "none" : front ? "0 2px 5px #33415544" : "none", cursor: disabled ? "not-allowed" : "pointer", transform: "translateZ(0)" }}>{label}</button>;
     })}
   </div>;
 }
@@ -2111,6 +2113,7 @@ function ContinuousAxisSlider({ axis, unit, maxRate, disabled, onStep, onCommit 
   }
   function start(e: ReactPointerEvent<HTMLDivElement>) {
     e.stopPropagation();
+    if (disabled) return;
     if (!gesture.current) {
       gesture.current = { value, lastAt: performance.now(), delta: new THREE.Matrix4() };
       frame.current = requestAnimationFrame(animate);
@@ -2161,6 +2164,36 @@ function AsmFoldBar<T extends AsmFoldId>({ open, onToggle, groups }: {
     </div>
     {current ? <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>{current.body}</div> : null}
   </div>;
+}
+
+const MOVE_CHANNELS: MoveChannel[] = ["tx", "ty", "tz", "rx", "ry", "rz"];
+
+/** 固定件六个轴都锁住。四杆只留下求解器真能带动曲柄的轴。按配合限制时，重合锁死的轴同样灰掉。 */
+function lockedMoveChannels(s: AssemblySnapshot, selectedId: string, respectMates: boolean): Set<MoveChannel> {
+  const all = new Set<MoveChannel>(MOVE_CHANNELS);
+  let targetId: string;
+  try { targetId = assemblyMoveTarget(s, selectedId); }
+  catch { return all; }
+  let chain: Component[];
+  try { chain = ancestorsOf(s, targetId); }
+  catch { return all; }
+  const at = chain.findIndex(c => c.id === targetId);
+  if (chain.slice(Math.max(0, at)).some(c => c.fixed)) return all;
+  const hinge = hingeAxisMoves(s, targetId);
+  if (hinge) {
+    const locked = new Set<MoveChannel>();
+    for (const channel of MOVE_CHANNELS) if (!hinge[channel as AssemblyAxisChannel]) locked.add(channel);
+    return locked;
+  }
+  if (!respectMates) return new Set();
+  const origin = new THREE.Vector3().setFromMatrixPosition(worldMatrix(s.components.find(c => c.id === targetId)?.transformSI));
+  const locked = new Set<MoveChannel>();
+  for (const channel of MOVE_CHANNELS) {
+    try {
+      if (!rigidDeltaMoves(lockCoincidentDelta(s, targetId, assemblyAxisProbe(origin, channel)))) locked.add(channel);
+    } catch { locked.add(channel); }
+  }
+  return locked;
 }
 
 export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=false, incomingSnapshot, onIncomingConsumed, initialRecentOpen=false, onLiveSnapshot, onCopyModel, onPasteModel }: { onClose: () => void; onOpenPart?: (part: Feudal3dPartHandoff) => void; captureOnOpen?:boolean; incomingSnapshot?: unknown; onIncomingConsumed?: () => void; initialRecentOpen?: boolean; onLiveSnapshot?: (snapshot: AssemblySnapshot | null) => void; onCopyModel?: () => void; onPasteModel?: () => void }) {
@@ -3163,6 +3196,8 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
     : componentMates;
   const mateListComponent = snapshot?.components.find(c => c.id === mateListComponentId);
   const children = useMemo(() => { const map = new Map<string, Component[]>(); for (const c of snapshot?.components || []) map.set(c.parentId, [...(map.get(c.parentId) || []), c]); return map; }, [snapshot]);
+  const lockedAxes = useMemo(() => snapshot && selected ? lockedMoveChannels(snapshot, selected, !ignoreMateConstraints) : new Set<MoveChannel>(), [snapshot, selected, ignoreMateConstraints]);
+  const axisLocked = lockedAxes.has(moveChannel);
   const componentSearch = componentQuery.trim().toLocaleLowerCase();
   const componentSearchIds = useMemo(() => {
     if (!componentSearch || !snapshot) return null;
@@ -3493,17 +3528,18 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
             <span style={{ fontSize: 11, fontWeight: 700, flex: 1 }}>选择控制轴</span>
             <button type="button" style={{ ...(ignoreMateConstraints ? compactPrimaryBtn : compactBtn), minHeight: 34 }} title="自由移动可越过配合限制，但配合两侧可能暂时分开" onClick={() => setIgnoreMateConstraints(v => !v)}>{ignoreMateConstraints ? "自由移动 ✓" : "按配合限制"}</button>
           </div>
-          <DirectionSphere orientation={cameraOrientation} selected={moveChannel} onSelect={channel => {
+          <DirectionSphere orientation={cameraOrientation} selected={moveChannel} locked={lockedAxes} onSelect={channel => {
+            if (lockedAxes.has(channel)) return;
             setMoveChannel(channel);
             setManualOffset(String(Math.round(currentOffsets[channel] * 100) / 100));
           }} />
-          <div style={{ fontSize: 10.5, color: "#64748b", marginBottom: 2 }}>按住滑块连续调整，越靠两端越快，回中停止；松手保存并重建。</div>
+          <div style={{ fontSize: 10.5, color: "#64748b", marginBottom: 2 }}>{axisLocked ? "这个方向已被约束锁住。" : "按住滑块连续调整，越靠两端越快，回中停止；松手保存并重建。"}</div>
           <ContinuousAxisSlider
             key={moveChannel}
             axis={`${moveChannel.startsWith("r") ? "绕全局" : "沿全局"} ${moveChannel.slice(1).toUpperCase()} 轴`}
             unit={moveChannel.startsWith("r") ? "°" : "mm"}
             maxRate={moveChannel.startsWith("r") ? 12 : 300}
-            disabled={busy || !root}
+            disabled={busy || !root || axisLocked}
             onStep={amount => moveChannel.startsWith("r")
               ? rotationStep(component.id, moveChannel.slice(1) as "x" | "y" | "z", amount)
               : translationStep(component.id, moveChannel.slice(1) as "x" | "y" | "z", amount)}
@@ -3512,7 +3548,7 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
           <div style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 4 }}>
             <span style={{ fontSize: 10.5, flex: 1 }}>相对原位姿 {moveChannel.slice(1).toUpperCase()}：{coordinate(currentOffsets[moveChannel])}{moveChannel.startsWith("r") ? "°" : " mm"}</span>
             <input type="number" step="0.1" value={manualOffset} onChange={e => setManualOffset(e.target.value)} aria-label="相对原位姿偏移量" style={{ width: 74, minHeight: 30, font: "inherit", fontSize: 12, padding: "2px 5px" }} />
-            <button type="button" style={compactPrimaryBtn} disabled={busy || !root} onClick={() => { void applyManualOffset(component.id); }}>应用</button>
+            <button type="button" style={compactPrimaryBtn} disabled={busy || !root || axisLocked} onClick={() => { void applyManualOffset(component.id); }}>应用</button>
           </div>
         </div>
         {fitted?.error ? <div style={{ ...msgStyle, marginTop: 4, fontSize: 11 }}>{fitted.error}</div> : null}

@@ -1,6 +1,6 @@
 // 四杆铰链：一个自由度，销钉不离开孔。
 import * as THREE from "three";
-import { solvePlanarHinges } from "../src/feudal3dHinge.ts";
+import { hingeAxisMoves, solvePlanarHinges } from "../src/feudal3dHinge.ts";
 import { worldMatrix } from "../src/feudal3dNative.ts";
 
 const GROUND = 120, CRANK = 40, COUPLER = 100, ROCKER = 80;
@@ -137,3 +137,15 @@ plain.mates = [];
 if (solvePlanarHinges(plain, "曲柄-1", new THREE.Matrix4().makeRotationZ(0.2)) !== null) throw new Error("无铰链不应求解");
 
 console.log("四杆铰链测试通过", { crankAng: +crankAng.toFixed(2), rockerAng: +rockerAng.toFixed(2), couplerMoved: +couplerMoved.toFixed(2) });
+
+const free = ["tx", "ty", "rz"] as const;
+const locked = ["tz", "rx", "ry"] as const;
+for (const id of ["曲柄-1", "连杆-1", "摇杆-1"]) {
+  const moves = hingeAxisMoves(snapshot(), id);
+  if (!moves) throw new Error(`${id} 应能判断铰链自由度`);
+  for (const ch of free) if (!moves[ch]) throw new Error(`${id} 的 ${ch} 应能动`);
+  for (const ch of locked) if (moves[ch]) throw new Error(`${id} 的 ${ch} 应被铰链锁住`);
+}
+if (hingeAxisMoves(snapshot(), "机架-1") !== null) throw new Error("机架不是铰链驱动件，自由度交给固定标记");
+if (hingeAxisMoves(plain, "曲柄-1") !== null) throw new Error("无铰链不应判断轴");
+console.log("四杆控制轴", { free, locked });
