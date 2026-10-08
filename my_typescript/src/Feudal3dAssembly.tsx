@@ -2144,6 +2144,25 @@ const compactDangerBtn = { ...miniDangerBtnStyle, padding: "2px 7px", fontSize: 
 
 const docKeyOf = (c: Component) => `${c.path}|${c.configuration}`;
 
+
+type AsmFoldId = string;
+function AsmFoldBar<T extends AsmFoldId>({ open, onToggle, groups }: {
+  open: T | null;
+  onToggle: (id: T) => void;
+  groups: { id: T; label: string; active?: boolean; body: React.ReactNode }[];
+}) {
+  const current = groups.find(g => g.id === open) ?? null;
+  return <div>
+    <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+      {groups.map(g => {
+        const isOpen = open === g.id;
+        return <button key={g.id} type="button" aria-expanded={isOpen} style={isOpen || g.active ? miniPrimaryBtnStyle : miniBtnStyle} onClick={() => onToggle(g.id)}>{g.label} {isOpen ? "▴" : "▾"}</button>;
+      })}
+    </div>
+    {current ? <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>{current.body}</div> : null}
+  </div>;
+}
+
 export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=false, incomingSnapshot, onIncomingConsumed, initialRecentOpen=false, onLiveSnapshot, onCopyModel, onPasteModel }: { onClose: () => void; onOpenPart?: (part: Feudal3dPartHandoff) => void; captureOnOpen?:boolean; incomingSnapshot?: unknown; onIncomingConsumed?: () => void; initialRecentOpen?: boolean; onLiveSnapshot?: (snapshot: AssemblySnapshot | null) => void; onCopyModel?: () => void; onPasteModel?: () => void }) {
   const [snapshot, setSnapshot] = useState<AssemblySnapshot | null>(null);
   const [root, setRoot] = useState<THREE.Group | null>(null);
@@ -2160,6 +2179,8 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
   const [persp, setPersp] = useState(false);
   const [isolated,setIsolated]=useState<string|null>(null);
   const [treeOpen,setTreeOpen]=useState(true);
+  const [toolGroup, setToolGroup] = useState<"project" | "model" | "view" | "mate" | null>(null);
+  const [partFold, setPartFold] = useState<"part" | "coord" | null>(null);
   /** 已收起的装配体 id；子级不渲染，顶层收起后整棵树只剩该装配体一行 */
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [componentQuery, setComponentQuery] = useState("");
@@ -3258,28 +3279,40 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
           <span style={{ flex: 1 }} />
           <button type="button" style={miniBtnStyle} onClick={onClose}>返回建模</button>
         </div>
-        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 8 }}>
-          <button type="button" style={miniPrimaryBtnStyle} disabled={busy} onClick={capture}>{busy ? "读取中…" : "读取 SW 装配"}</button>
-          <button type="button" style={miniBtnStyle} disabled={busy} onClick={() => void openProjectFromDisk()}>打开项目</button>
-          <button type="button" style={miniBtnStyle} disabled={busy} title="打开最近打开过的 .f3d.json，以及项目目录里的文件" onClick={() => setRecentOpen(true)}>最近项目</button>
-          <button type="button" style={miniBtnStyle} disabled={!snapshot || busy} onClick={() => void saveProjectToDisk()}>保存项目</button>
-          <button type="button" style={miniBtnStyle} disabled={!snapshot || busy} title="复制当前项目到剪贴板，另一台 Feudal3D 可粘贴" onClick={() => onCopyModel?.()}>复制模型</button>
-          <button type="button" style={miniBtnStyle} disabled={busy} title="从剪贴板粘贴另一台复制的 Feudal3D 模型" onClick={() => onPasteModel?.()}>粘贴模型</button>
-          <button type="button" style={miniBtnStyle} disabled={!snapshot || busy} title="重新生成所有零件的三维显示；增删零件或修改零件数据后会自动重建，删除或修改配合不需要重建" onClick={() => { skipRebuildFor.current = null; setRebuildVersion(v => v + 1); }}>重建模型</button>
-          <button type="button" style={miniBtnStyle} disabled={busy || !history.length} title="撤销最近一次项目更改（读取 SW / 打开 / 新建 / 插入 / 删除），可连续还原，Ctrl+Z" onClick={() => { void undoStep(); }}>还原上一步</button>
-          <button type="button" style={miniBtnStyle} disabled={busy} onClick={() => { void createOrdinary(); }}>新建普通模型</button>
-          <button type="button" style={miniBtnStyle} disabled={busy || !hasParts} onClick={() => { void insertOrdinary(); }}>插入普通模型</button>
-          <button type="button" style={miniBtnStyle} disabled={busy || !hasParts} title="多选零件并按方向、间距和数量创建阵列子装配体" onClick={() => { setArrayPartIds(selected && snapshot?.components.some(c => c.id === selected && !c.assembly) ? new Set([selected]) : new Set()); setArrayOpen(true); }}>零件阵列</button>
-          <button type="button" style={multiSelectMode ? miniPrimaryBtnStyle : miniBtnStyle} disabled={busy || !hasParts || !!mateDraft || moveMode} title={multiSelectMode ? "结束多选；当前选择保留用于测量" : "开启后可在模型或装配树中逐个选择模型，再点一次取消选择"} onClick={() => { if (multiSelectMode) setMultiSelectMode(false); else { setMultiSelectedIds(new Set()); setSelected(""); setMateId(""); setMultiSelectMode(true); setMessage("多选模式已开启，请在模型或装配树中选择两件模型"); } }}>{multiSelectMode ? "完成多选" : "多选模型"}</button>
-          <button type="button" style={miniBtnStyle} disabled={busy || measuringDistance || multiSelectedIds.size !== 2 || !root} title="测量所选两件模型三角网格表面之间的最近距离" onClick={() => { void measureSelectedDistance(); }}>{measuringDistance ? "测量中…" : "测量间距"}</button>
-          {multiSelectedIds.size > 0 ? <>
-            <span style={{ fontSize: 11, color: "#475569" }}>已选 {multiSelectedIds.size} 件</span>
-            <button type="button" style={compactBtn} disabled={busy} onClick={() => { setMultiSelectedIds(new Set()); setSelected(""); setMateId(""); setMessage("已清空多选"); }}>清空多选</button>
-          </> : null}
-          <button type="button" style={mateDraft ? miniPrimaryBtnStyle : miniBtnStyle} disabled={busy || !hasParts} title={mateDraft ? "正在新建配合，再点可取消" : "先选择配合类型；重合配合点两个平面，所属装配体整组贴合"} onClick={() => { if (mateDraft) cancelCreateMate(); else beginCreateMate(); }}>{mateDraft ? "取消新建配合" : "新建配合"}</button>
-          <button type="button" style={miniBtnStyle} onClick={() => setFit(f => f + 1)}>适应窗口</button>
-          <Feudal3dRegionScreenshot />
-          <button type="button" style={miniBtnStyle} title={persp ? "当前透视投影，点击切换正交" : "当前正交投影，点击切换透视"} onClick={() => setPersp(p => !p)}>{persp ? "透视" : "正交"}</button>
+        <div style={{ marginTop: 8 }}>
+          <AsmFoldBar
+            open={toolGroup}
+            onToggle={id => setToolGroup(g => g === id ? null : id)}
+            groups={[
+              { id: "project" as const, label: "项目", body: <>
+                <button type="button" style={miniPrimaryBtnStyle} disabled={busy} onClick={capture}>{busy ? "读取中…" : "读取 SW 装配"}</button>
+                <button type="button" style={miniBtnStyle} disabled={busy} onClick={() => void openProjectFromDisk()}>打开项目</button>
+                <button type="button" style={miniBtnStyle} disabled={busy} title="打开最近打开过的 .f3d.json，以及项目目录里的文件" onClick={() => setRecentOpen(true)}>最近项目</button>
+                <button type="button" style={miniBtnStyle} disabled={!snapshot || busy} onClick={() => void saveProjectToDisk()}>保存项目</button>
+                <button type="button" style={miniBtnStyle} disabled={!snapshot || busy} title="复制当前项目到剪贴板，另一台 Feudal3D 可粘贴" onClick={() => onCopyModel?.()}>复制模型</button>
+                <button type="button" style={miniBtnStyle} disabled={busy} title="从剪贴板粘贴另一台复制的 Feudal3D 模型" onClick={() => onPasteModel?.()}>粘贴模型</button>
+              </> },
+              { id: "model" as const, label: multiSelectedIds.size ? `模型 · ${multiSelectedIds.size}` : "模型", active: multiSelectMode, body: <>
+                <button type="button" style={miniBtnStyle} disabled={busy} onClick={() => { void createOrdinary(); }}>新建普通模型</button>
+                <button type="button" style={miniBtnStyle} disabled={busy || !hasParts} onClick={() => { void insertOrdinary(); }}>插入普通模型</button>
+                <button type="button" style={miniBtnStyle} disabled={busy || !hasParts} title="多选零件并按方向、间距和数量创建阵列子装配体" onClick={() => { setArrayPartIds(selected && snapshot?.components.some(c => c.id === selected && !c.assembly) ? new Set([selected]) : new Set()); setArrayOpen(true); }}>零件阵列</button>
+                <button type="button" style={multiSelectMode ? miniPrimaryBtnStyle : miniBtnStyle} disabled={busy || !hasParts || !!mateDraft || moveMode} title={multiSelectMode ? "结束多选；当前选择保留用于测量" : "开启后可在模型或装配树中逐个选择模型，再点一次取消选择"} onClick={() => { if (multiSelectMode) setMultiSelectMode(false); else { setMultiSelectedIds(new Set()); setSelected(""); setMateId(""); setMultiSelectMode(true); setMessage("多选模式已开启，请在模型或装配树中选择两件模型"); } }}>{multiSelectMode ? "完成多选" : "多选模型"}</button>
+                <button type="button" style={miniBtnStyle} disabled={!snapshot || busy} title="重新生成所有零件的三维显示；增删零件或修改零件数据后会自动重建，删除或修改配合不需要重建" onClick={() => { skipRebuildFor.current = null; setRebuildVersion(v => v + 1); }}>重建模型</button>
+                <button type="button" style={miniBtnStyle} disabled={busy || !history.length} title="撤销最近一次项目更改（读取 SW / 打开 / 新建 / 插入 / 删除），可连续还原，Ctrl+Z" onClick={() => { void undoStep(); }}>还原上一步</button>
+                {multiSelectedIds.size > 0 ? <button type="button" style={compactBtn} disabled={busy} onClick={() => { setMultiSelectedIds(new Set()); setSelected(""); setMateId(""); setMessage("已清空多选"); }}>清空多选</button> : null}
+              </> },
+              { id: "view" as const, label: persp ? "视图 · 透视" : "视图", body: <>
+                <button type="button" style={miniBtnStyle} onClick={() => setFit(f => f + 1)}>适应窗口</button>
+                <button type="button" style={miniBtnStyle} title={persp ? "当前透视投影，点击切换正交" : "当前正交投影，点击切换透视"} onClick={() => setPersp(p => !p)}>{persp ? "透视" : "正交"}</button>
+                <Feudal3dRegionScreenshot />
+              </> },
+              { id: "mate" as const, label: "配合", active: !!mateDraft, body: <>
+                <button type="button" style={mateDraft ? miniPrimaryBtnStyle : miniBtnStyle} disabled={busy || !hasParts} title={mateDraft ? "正在新建配合，再点可取消" : "先选择配合类型；重合配合点两个平面，所属装配体整组贴合"} onClick={() => { if (mateDraft) cancelCreateMate(); else beginCreateMate(); }}>{mateDraft ? "取消新建配合" : "新建配合"}</button>
+                <button type="button" style={miniBtnStyle} disabled={busy || measuringDistance || multiSelectedIds.size !== 2 || !root} title="测量所选两件模型三角网格表面之间的最近距离" onClick={() => { void measureSelectedDistance(); }}>{measuringDistance ? "测量中…" : "测量间距"}</button>
+                {multiSelectedIds.size > 0 ? <span style={{ fontSize: 11, color: "#475569" }}>已选 {multiSelectedIds.size} 件</span> : null}
+              </> },
+            ]}
+          />
         </div>
         {message ? <div style={{ ...msgStyle, marginTop: 6 }}>{message}</div> : null}
       </div>
@@ -3424,28 +3457,36 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
         {selectedPosition ? <div style={{ fontSize: 10.5, color: "#475569", marginTop: 3 }} title="该组件在装配坐标系中的当前位置">
           当前坐标 mm：X {coordinate(selectedPosition.x)} · Y {coordinate(selectedPosition.y)} · Z {coordinate(selectedPosition.z)}
         </div> : null}
-        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>
-          <button type="button" style={compactBtn} title={parentComp ? `选中其父级子装配「${parentComp.name}」` : "已是最顶层，回到整个项目视图"} onClick={selectParent}>{parentComp ? "选上一级" : "回顶层"}</button>
-          <button type="button" style={compactBtn} title={`复制零件名：${feudal3dPartNameOf(component.name, component.path)}`} onClick={() => { void (async () => { const ok = await copyFeudal3dText(feudal3dPartNameOf(component.name, component.path)); setNameCopied(ok); if (ok) window.setTimeout(() => setNameCopied(false), 1500); })(); }}>{nameCopied ? "已复制 ✓" : "复制零件名"}</button>
-          <button type="button" style={compactBtn} onClick={() => { setMateListComponentId(component.id); setComponentMateQuery(""); setSelectedMateIds(new Set()); }}>查看配合</button>
-          <button type="button" style={compactBtn} disabled={busy || !hasParts} onClick={() => { if (mateDraft) cancelCreateMate(); else beginCreateMate(); }}>{mateDraft ? "取消新建配合" : "新建配合"}</button>
-          <button type="button" style={compactBtn} onClick={() => { setIsolated(isolated ? null : component.id); setFit(v => v + 1); }}>{isolated ? "返回整机" : "单独查看"}</button>
-          {fitted?.sheet ? <button type="button" style={compactPrimaryBtn} onClick={() => onOpenPart?.({ name: component.name, features: [], sheet: fitted.sheet, partKey: docKeyOf(component), sourcePath: snapshot!.sourcePath, capturedAt: snapshot!.capturedAt })}>钣金编辑</button> : null}
-          {fitted?.nativeBodies ? <button type="button" style={fitted?.sheet ? compactBtn : compactPrimaryBtn} onClick={() => onOpenPart?.({ name: component.name, features: [], nativeBodies: fitted.nativeBodies!.map(copyNativeBody), partKey: docKeyOf(component), sourcePath: snapshot!.sourcePath, capturedAt: snapshot!.capturedAt })}>去建模编辑</button> : null}
-          {fitted && !fitted.nativeBodies && !fitted.sheet ? <button type="button" style={compactBtn} onClick={() => onOpenPart?.({ name: component.name, features: fitted.features })}>去建模编辑</button> : null}
-          <button type="button" style={compactDangerBtn} disabled={busy} title={multiSelectedIds.size > 1 ? `从项目中批量删除已选的 ${multiSelectedIds.size} 个模型；子装配的子件和相关配合也会一并移除（也可按 Delete 键）` : "从项目中删除该组件；子装配连子件、相关配合一并移除（也可按 Delete 键）"} onClick={() => { void deleteSelected(); }}>{multiSelectedIds.size > 1 ? `删除所选模型（${multiSelectedIds.size}）` : component.assembly ? "删除子装配" : "删除零件"}</button>
-          <button type="button" style={compactBtn} onClick={() => { setSelected(""); setMultiSelectedIds(new Set()); setIsolated(null); }}>取消选择</button>
-        </div>
-        <div style={{ marginTop: 6, padding: "4px 5px", borderRadius: 5, background: "#f1f5f9", fontSize: 10.5 }}>
-          <div style={{ marginBottom: 3 }}>绝对位置 mm</div>
-          <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
-            {(["x", "y", "z"] as const).map(axis => <label key={axis} style={{ display: "flex", alignItems: "center", gap: 2, flex: 1 }}>{axis.toUpperCase()}<input type="number" step="0.1" value={absoluteInputs[axis]} onChange={e => setAbsoluteInputs(v => ({ ...v, [axis]: e.target.value }))} style={{ minWidth: 0, width: "100%", height: 28, boxSizing: "border-box", font: "inherit", fontSize: 11, padding: "2px 3px" }} /></label>)}
-          </div>
-          <div style={{ margin: "4px 0 3px" }}>绝对姿态 °</div>
-          <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
-            {(["rx", "ry", "rz"] as const).map(axis => <label key={axis} style={{ display: "flex", alignItems: "center", gap: 2, flex: 1 }}>{axis.slice(1).toUpperCase()}<input type="number" step="0.1" value={absoluteInputs[axis]} onChange={e => setAbsoluteInputs(v => ({ ...v, [axis]: e.target.value }))} style={{ minWidth: 0, width: "100%", height: 28, boxSizing: "border-box", font: "inherit", fontSize: 11, padding: "2px 3px" }} /></label>)}
-          </div>
-          <button type="button" style={{ ...compactBtn, marginTop: 4, width: "100%" }} disabled={busy || !root} onClick={() => { void applyAbsoluteCoordinates(component.id); }}>应用绝对坐标</button>
+        <div style={{ marginTop: 6 }}>
+          <AsmFoldBar
+            open={partFold}
+            onToggle={id => setPartFold(g => g === id ? null : id)}
+            groups={[
+              { id: "part" as const, label: "零件", active: !!isolated, body: <>
+                <button type="button" style={compactBtn} title={parentComp ? `选中其父级子装配「${parentComp.name}」` : "已是最顶层，回到整个项目视图"} onClick={selectParent}>{parentComp ? "选上一级" : "回顶层"}</button>
+                <button type="button" style={compactBtn} title={`复制零件名：${feudal3dPartNameOf(component.name, component.path)}`} onClick={() => { void (async () => { const ok = await copyFeudal3dText(feudal3dPartNameOf(component.name, component.path)); setNameCopied(ok); if (ok) window.setTimeout(() => setNameCopied(false), 1500); })(); }}>{nameCopied ? "已复制 ✓" : "复制零件名"}</button>
+                <button type="button" style={compactBtn} onClick={() => { setMateListComponentId(component.id); setComponentMateQuery(""); setSelectedMateIds(new Set()); }}>查看配合</button>
+                <button type="button" style={compactBtn} disabled={busy || !hasParts} onClick={() => { if (mateDraft) cancelCreateMate(); else beginCreateMate(); }}>{mateDraft ? "取消新建配合" : "新建配合"}</button>
+                <button type="button" style={compactBtn} onClick={() => { setIsolated(isolated ? null : component.id); setFit(v => v + 1); }}>{isolated ? "返回整机" : "单独查看"}</button>
+                {fitted?.sheet ? <button type="button" style={compactPrimaryBtn} onClick={() => onOpenPart?.({ name: component.name, features: [], sheet: fitted.sheet, partKey: docKeyOf(component), sourcePath: snapshot!.sourcePath, capturedAt: snapshot!.capturedAt })}>钣金编辑</button> : null}
+                {fitted?.nativeBodies ? <button type="button" style={fitted?.sheet ? compactBtn : compactPrimaryBtn} onClick={() => onOpenPart?.({ name: component.name, features: [], nativeBodies: fitted.nativeBodies!.map(copyNativeBody), partKey: docKeyOf(component), sourcePath: snapshot!.sourcePath, capturedAt: snapshot!.capturedAt })}>去建模编辑</button> : null}
+                {fitted && !fitted.nativeBodies && !fitted.sheet ? <button type="button" style={compactBtn} onClick={() => onOpenPart?.({ name: component.name, features: fitted.features })}>去建模编辑</button> : null}
+                <button type="button" style={compactDangerBtn} disabled={busy} title={multiSelectedIds.size > 1 ? `从项目中批量删除已选的 ${multiSelectedIds.size} 个模型；子装配的子件和相关配合也会一并移除（也可按 Delete 键）` : "从项目中删除该组件；子装配连子件、相关配合一并移除（也可按 Delete 键）"} onClick={() => { void deleteSelected(); }}>{multiSelectedIds.size > 1 ? `删除所选模型（${multiSelectedIds.size}）` : component.assembly ? "删除子装配" : "删除零件"}</button>
+                <button type="button" style={compactBtn} onClick={() => { setSelected(""); setMultiSelectedIds(new Set()); setIsolated(null); }}>取消选择</button>
+              </> },
+              { id: "coord" as const, label: "坐标", body: <div style={{ width: "100%", padding: "4px 5px", borderRadius: 5, background: "#f1f5f9", fontSize: 10.5, boxSizing: "border-box" }}>
+                <div style={{ marginBottom: 3 }}>绝对位置 mm</div>
+                <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
+                  {(["x", "y", "z"] as const).map(axis => <label key={axis} style={{ display: "flex", alignItems: "center", gap: 2, flex: 1 }}>{axis.toUpperCase()}<input type="number" step="0.1" value={absoluteInputs[axis]} onChange={e => setAbsoluteInputs(v => ({ ...v, [axis]: e.target.value }))} style={{ minWidth: 0, width: "100%", height: 28, boxSizing: "border-box", font: "inherit", fontSize: 11, padding: "2px 3px" }} /></label>)}
+                </div>
+                <div style={{ margin: "4px 0 3px" }}>绝对姿态 °</div>
+                <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
+                  {(["rx", "ry", "rz"] as const).map(axis => <label key={axis} style={{ display: "flex", alignItems: "center", gap: 2, flex: 1 }}>{axis.slice(1).toUpperCase()}<input type="number" step="0.1" value={absoluteInputs[axis]} onChange={e => setAbsoluteInputs(v => ({ ...v, [axis]: e.target.value }))} style={{ minWidth: 0, width: "100%", height: 28, boxSizing: "border-box", font: "inherit", fontSize: 11, padding: "2px 3px" }} /></label>)}
+                </div>
+                <button type="button" style={{ ...compactBtn, marginTop: 4, width: "100%" }} disabled={busy || !root} onClick={() => { void applyAbsoluteCoordinates(component.id); }}>应用绝对坐标</button>
+              </div> },
+            ]}
+          />
         </div>
         <div style={{ marginTop: 7, paddingTop: 6, borderTop: "1px solid #e5eaf1" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 4, marginBottom: 4 }}>
