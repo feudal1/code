@@ -3,6 +3,8 @@ import { loadCustomStocks, loadHoldings, saveCustomStocks, saveHoldings } from "
 import type { ChartPeriod, KLine, StockHolding, StockInfo } from "./types";
 import { aggregateKLines, calcMacd, calcKdj } from "./calc";
 import { analyzeAnalysis2, recentAnalysis2Signals } from "./analysis2";
+import { markToMarket, type PaperLedger } from "./paper";
+import paperLedgerJson from "./paper-000157.json";
 import { getElectronApi } from "../electronApi";
 import { fetchStockDailyInBrowser } from "./quote";
 import KLineChart from "./KLineChart";
@@ -28,6 +30,36 @@ export default function StockPage() {
   const [holdingError, setHoldingError] = useState("");
   const [holdingOpen, setHoldingOpen] = useState(false);
   const [holdingPanel, setHoldingPanel] = useState<"write" | "list">("list");
+  const paperLedger = paperLedgerJson as PaperLedger;
+  const [paperClose, setPaperClose] = useState<number | null>(null);
+  const [paperCloseDate, setPaperCloseDate] = useState("");
+  useEffect(() => {
+    if (selectedCode === paperLedger.code && daily.length > 0) {
+      const last = daily[daily.length - 1];
+      setPaperClose(last.close);
+      setPaperCloseDate(last.date);
+    }
+  }, [selectedCode, daily, paperLedger.code]);
+  useEffect(() => {
+    if (selectedCode === paperLedger.code) return;
+    const load = getElectronApi()?.fetchStockDaily ?? fetchStockDailyInBrowser;
+    let cancelled = false;
+    load(paperLedger.code, paperLedger.name).then((result) => {
+      if (cancelled) return;
+      const last = result.klines.at(-1);
+      if (!last) return;
+      setPaperClose(last.close);
+      setPaperCloseDate(last.date);
+    }).catch(() => {
+      if (!cancelled) {
+        setPaperClose(null);
+        setPaperCloseDate("");
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCode, paperLedger.code, paperLedger.name]);
   useEffect(() => {
     const code = selectedCode;
     if (!code) {
@@ -120,6 +152,8 @@ export default function StockPage() {
     [analysis2Signals],
   );
   const analysis2Latest = analysis2Recent[0];
+  const paperMtm = paperClose !== null ? markToMarket(paperLedger, paperClose) : null;
+  const paperTrades = paperLedger.trades.slice(-8).reverse();
   const latest = klines[klines.length - 1];
   const prev = klines[klines.length - 2];
   const change = latest && prev ? latest.close - prev.close : 0;
@@ -508,6 +542,52 @@ export default function StockPage() {
           <p className="stock-analysis2-empty">
             日线已加载（{daily.length} 根），暂无符合规则的信号。
           </p>
+        )}
+      </section>
+      <section className="stock-paper" aria-label="AI模拟盘 000157">
+        <div className="stock-paper-head">
+          <h3>AI模拟盘 · {paperLedger.code}</h3>
+          <span className="stock-paper-note">{paperLedger.name} · 收盘后按分析2模拟买卖，不真实下单</span>
+        </div>
+        <div className="stock-paper-stats">
+          <div className="summary-item">
+            <span className="label">总盈亏</span>
+            <span className={`value ${paperMtm ? (paperMtm.pnl > 0 ? "up" : paperMtm.pnl < 0 ? "down" : "") : ""}`}>
+              {paperMtm
+                ? `${paperMtm.pnl > 0 ? "+" : ""}${paperMtm.pnl.toFixed(2)}（${paperMtm.pnlPercent > 0 ? "+" : ""}${paperMtm.pnlPercent.toFixed(2)}%）`
+                : "等待行情"}
+            </span>
+          </div>
+          <div className="summary-item">
+            <span className="label">现金</span>
+            <span className="value">{paperLedger.cash.toFixed(2)}</span>
+          </div>
+          <div className="summary-item">
+            <span className="label">持股</span>
+            <span className="value">{paperLedger.shares}</span>
+          </div>
+          <div className="summary-item">
+            <span className="label">成本</span>
+            <span className="value">{paperLedger.shares > 0 ? paperLedger.avgCost.toFixed(3) : "—"}</span>
+          </div>
+          <div className="summary-item">
+            <span className="label">最近收盘</span>
+            <span className="value">{paperClose !== null ? `${paperClose.toFixed(2)}${paperCloseDate ? ` ${paperCloseDate}` : ""}` : "—"}</span>
+          </div>
+        </div>
+        {paperTrades.length === 0 ? (
+          <p className="stock-paper-empty">还没有模拟成交。</p>
+        ) : (
+          <ul className="stock-paper-list">
+            {paperTrades.map((t, i) => (
+              <li key={`${t.date}-${t.side}-${i}`} className="stock-paper-item">
+                <span className={`stock-analysis2-side ${t.side}`}>{t.side === "buy" ? "买" : "卖"}</span>
+                <span className="date">{t.date}</span>
+                <span className="qty">{t.shares}股 @ {t.price.toFixed(2)}</span>
+                <span className="detail">{t.reason}</span>
+              </li>
+            ))}
+          </ul>
         )}
       </section>
       <footer className="stock-footer">
