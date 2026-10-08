@@ -13,6 +13,8 @@ import { MMDAnimationHelper } from "three-stdlib";
 import * as THREE from "three";
 import { CharacterController, type MmdHelperLike } from "./endfield/CharacterController";
 import { fetchFeudal3dItems, loadFeudal3dItemGeometry, type Feudal3dItem } from "./endfield/feudal3dItems";
+import { requestFeudal3dPartEdit } from "./feudal3dEditJump";
+import { requestRootTab } from "./rootTabs";
 import { sampleEndfieldPad, stickSector } from "./endfield/endfieldGamepad";
 import { cameraPoseFor, computeBounds, type ModelBounds } from "./endfield/fitCamera";
 import {
@@ -314,6 +316,7 @@ export default function EndfieldPage() {
   const [restPose, setRestPose] = useState<Record<string, [number, number, number, number]> | null>(null);
   const [f3dItems, setF3dItems] = useState<Feudal3dItem[]>([]);
   const [f3dProject, setF3dProject] = useState("");
+  const [pickedF3dId, setPickedF3dId] = useState<string | null>(null);
   const [placedItems, setPlacedItems] = useState<PlacedItem[]>([]);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -737,6 +740,11 @@ export default function EndfieldPage() {
     return () => window.removeEventListener("pointerup", up);
   }, []);
 
+  const editItemInFeudal3d = useCallback((item: Feudal3dItem) => {
+    requestFeudal3dPartEdit({ path: item.path, name: item.name });
+    requestRootTab("feudal3d");
+  }, []);
+
   const placeItem = useCallback(
     async (item: Feudal3dItem) => {
       if (loadingItemId) return;
@@ -967,19 +975,42 @@ export default function EndfieldPage() {
           </div>
           <div className="endfield-itembar-list">
             {f3dItems.length === 0 ? <p className="endfield-itembar-empty">最近项目里还没有 Feudal3D 零件</p> : null}
-            {f3dItems.map((item) => (
-              <div key={item.id} className="endfield-itembar-row">
+            {f3dItems.map((item) => {
+              const picked = pickedF3dId === item.id;
+              return (
+              <div
+                key={item.id}
+                className={picked ? "endfield-itembar-row endfield-itembar-row--picked" : "endfield-itembar-row"}
+                onClick={() => setPickedF3dId(item.id)}
+              >
                 {item.thumbnail ? <img className="endfield-itembar-thumb" alt="" src={item.thumbnail} /> : <span className="endfield-itembar-thumb endfield-itembar-thumb--empty" />}
                 <span title={item.name}>{item.name}</span>
+                {picked ? (
+                  <button
+                    type="button"
+                    className="endfield-itembar-edit"
+                    title="在 Feudal3D 里修改这个零件"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      editItemInFeudal3d(item);
+                    }}
+                  >
+                    修改
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   disabled={!item.hasMesh || loadingItemId !== null}
-                  onClick={() => void placeItem(item)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void placeItem(item);
+                  }}
                 >
                   {loadingItemId === item.id ? "加载中" : "放置"}
                 </button>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
         {itemMode === "wheel" ? (

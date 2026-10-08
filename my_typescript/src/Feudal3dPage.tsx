@@ -19,6 +19,8 @@ import Feudal3dAssembly, { type Feudal3dPartHandoff } from "./Feudal3dAssembly";
 import { getFeudal3dLog, subscribeFeudal3dLog, appendFeudal3dLog, copyFeudal3dText, feudal3dPartNameOf } from "./feudal3dLog";
 import { FEUDAL3D_VIEW_EVENT, setAgentPageState, type Feudal3dView } from "./agentPageApi";
 import { FEUDAL3D_DEMO_DOCUMENT, feudal3dAssemblyOpenApiUrl, loadLastFeudal3dDocument, saveLastFeudal3dDocument } from "./feudal3dDocument";
+import { loadFeudal3dPartHandoff } from "./feudal3dEditHandoff";
+import { peekFeudal3dPartEdit, subscribeFeudal3dPartEdit, takeFeudal3dPartEdit, type Feudal3dEditRequest } from "./feudal3dEditJump";
 import { onDocChanged } from "./docBus";
 import { sheetKFactor } from "./feudal3dSheet";
 
@@ -841,6 +843,8 @@ export default function Feudal3dPage() {
         const wantDemo = new URLSearchParams(window.location.search).get("demoSheet") === "1";
         if (wantDemo) {
           engine.loadSheetDemo();
+        } else if (peekFeudal3dPartEdit()) {
+          // 终末地跳过来改零件：不要先套上一次的钣金文档
         } else {
           const last = await loadLastFeudal3dDocument();
           if (cancelled) return;
@@ -865,6 +869,60 @@ export default function Feudal3dPage() {
       hydratedRef.current = false;
       engine.dispose();
       engineRef.current = null;
+    };
+  }, []);
+
+  // 终末地物品栏「修改」：打开对应 .f3d.json，进零件编辑（和装配页「去建模编辑」同一条交接）
+  useEffect(() => {
+    let alive = true;
+    const open = async (req: Feudal3dEditRequest) => {
+      try {
+        const part = await loadFeudal3dPartHandoff(req.path, req.name);
+        if (!alive) return;
+        takeFeudal3dPartEdit();
+        const engine = engineRef.current;
+        setCaptureAssembly(false);
+        setRecentOnAssembly(false);
+        setAssemblyOpen(false);
+        const handoffName = feudal3dPartNameOf(part.name);
+        if (part.sheet && engine) {
+          setNativePart(null);
+          setPendingPart(null);
+          engine.applyDocument({
+            ...FEUDAL3D_DEMO_DOCUMENT,
+            savedAt: Date.now(),
+            workspace: "sheet",
+            partName: handoffName,
+            thickness: part.sheet.thickness,
+            kFactor: part.sheet.kFactor,
+            dir: part.sheet.dir,
+            sheet: part.sheet,
+          }, `已载入钣金零件：${part.name}`);
+          appendFeudal3dLog("ok", `终末地打开钣金编辑：${part.name}`, req.path);
+          return;
+        }
+        engine?.setWorkspace("solid");
+        engine?.setPartName(handoffName);
+        if (part.nativeBodies) {
+          setPendingPart(null);
+          setNativePart(part);
+        } else {
+          setNativePart(null);
+          setPendingPart(part);
+        }
+        appendFeudal3dLog("ok", `终末地打开零件编辑：${part.name}`, req.path);
+      } catch (err) {
+        if (!alive) return;
+        takeFeudal3dPartEdit();
+        appendFeudal3dLog("error", `终末地打开零件失败：${err instanceof Error ? err.message : String(err)}`, req.path);
+      }
+    };
+    const queued = peekFeudal3dPartEdit();
+    if (queued) void open(queued);
+    const unsub = subscribeFeudal3dPartEdit((req) => { void open(req); });
+    return () => {
+      alive = false;
+      unsub();
     };
   }, []);
 

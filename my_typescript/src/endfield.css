@@ -272,6 +272,16 @@
   background: #eef3f8;
 }
 
+.endfield-itembar-row--picked {
+  background: #e7f3ec;
+}
+
+.endfield-itembar-edit {
+  border-color: #2f6f4e !important;
+  background: #e7f6ee !important;
+  color: #1d5c3a;
+}
+
 .endfield-itembar-thumb {
   width: 40px;
   height: 40px;
