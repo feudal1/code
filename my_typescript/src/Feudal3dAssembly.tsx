@@ -12,7 +12,8 @@ import { groupCoplanarFaces, mateFacesOf, prepareCadDisplay, type CadSurface } f
 import { buildSheetGeometry, sheetSpecToSheetPart, type Feudal3dSheetSpec } from "./feudal3dSheet";
 import { copyFeudal3dText, feudal3dPartNameOf } from "./feudal3dLog";
 import { getElectronApi } from "./electronApi";
-import { getFeudal3dProjectFilePath, noteFeudal3dFileStat, readFeudal3dProjectText, rememberFeudal3dProjectFileFromInput, setFeudal3dProjectFilePath, writeFeudal3dProjectJson } from "./feudal3dProjectFile";
+import { getFeudal3dProjectFilePath, noteFeudal3dFileStat, publishFeudal3dProjectFile, readFeudal3dProjectText, rememberFeudal3dProjectFileFromInput, setFeudal3dProjectFilePath } from "./feudal3dProjectFile";
+import { renderFeudal3dThumbnail } from "./feudal3dThumbnail";
 import Feudal3dRecentProjectsDialog from "./Feudal3dRecentProjectsDialog";
 import Feudal3dRegionScreenshot from "./Feudal3dRegionScreenshot";
 import { registerScreenshotRegionPicker } from "./feudal3dScreenshotPicker";
@@ -2435,26 +2436,24 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
     const api = getElectronApi();
     const suggested = `${(snapshot.name || "未命名项目").replace(/\.[^.]+$/, "")}.f3d.json`;
     try {
-      if (api?.writeTextFile) {
-        let p = getFeudal3dProjectFilePath();
-        if (!p && api.saveFile) {
-          p = (await api.saveFile({
-            title: "保存 Feudal3D 项目",
-            defaultPath: suggested,
-            filters: [{ name: "Feudal3D 项目", extensions: ["json"] }],
-          })) ?? "";
-        }
-        if (p) {
-          await writeFeudal3dProjectJson(p, JSON.stringify(snapshot));
-          rememberProjectPath(p);
-          setMessage(`已保存 ${p}`);
-          return;
-        }
+      let p = getFeudal3dProjectFilePath();
+      if (!p && api?.saveFile) {
+        const picked = await api.saveFile({
+          title: "保存 Feudal3D 项目",
+          defaultPath: suggested,
+          filters: [{ name: "Feudal3D 项目", extensions: ["json"] }],
+        });
+        if (!picked) return;
+        p = picked;
       }
-      downloadJson(suggested, snapshot);
-      setMessage("已下载项目文件；请用「打开项目」选磁盘上的 .f3d.json，工程图 DXF 才会写到同一文件夹");
+      const thumbnail = renderFeudal3dThumbnail(snapshot) || undefined;
+      const stamped = thumbnail ? { ...snapshot, thumbnail } : snapshot;
+      const saved = await publishFeudal3dProjectFile(p, stamped, thumbnail);
+      rememberProjectPath(saved);
+      setMessage(`已保存 ${saved}`);
     } catch (e) {
-      setMessage(String(e));
+      downloadJson(suggested, snapshot);
+      setMessage(`保存到项目目录失败（${String(e)}），已改为下载文件`);
     }
   }
 

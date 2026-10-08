@@ -167,7 +167,8 @@ async function readFeudal3dRecentDoc() {
     const filePath = path.resolve(String(row?.path ?? "").trim());
     const openedAt = Number(row?.openedAt);
     if (!path.isAbsolute(filePath) || !/\.f3d\.json$/i.test(filePath)) continue;
-    out.push({ path: filePath, openedAt: Number.isFinite(openedAt) ? openedAt : 0 });
+    const thumbnail = typeof row?.thumbnail === "string" ? row.thumbnail : "";
+    out.push({ path: filePath, openedAt: Number.isFinite(openedAt) ? openedAt : 0, thumbnail });
   }
   return out;
 }
@@ -176,14 +177,93 @@ async function writeFeudal3dRecentDoc(projects) {
   await writeJsonAtomic(FEUDAL3D_RECENT_JSON, { projects: projects.slice(0, FEUDAL3D_RECENT_MAX) });
 }
 
-async function rememberFeudal3dRecentPaths(rawPaths, openedAt = Date.now()) {
+function feudal3dThumbPath(filePath) {
+  return String(filePath).replace(/\.f3d\.json$/i, ".thumb.png");
+}
+
+/** 项目目录：SW_DATA_DIR/feudal3d_projects、Windows 默认盘、以及这台 Linux 上已经在用的 /workspace/my_data */
+function feudal3dProjectDirCandidates() {
+  const out = [];
+  const add = (dir) => {
+    const text = String(dir || "").trim();
+    if (!text || out.includes(text)) return;
+    out.push(text);
+  };
+  add(path.join(FEUDAL3D_VIEW_DIR, "feudal3d_projects"));
+  for (const dir of FEUDAL3D_PROJECT_DIRS) add(dir);
+  if (process.platform !== "win32") add("/workspace/my_data/feudal3d_projects");
+  return out;
+}
+
+async function projectFileAllowed(filePath) {
+  const resolved = path.resolve(String(filePath || "").trim());
+  if (!path.isAbsolute(resolved) || !/\.f3d\.json$/i.test(resolved)) return false;
+  const dir = path.resolve(path.dirname(resolved));
+  if (feudal3dProjectDirCandidates().some((candidate) => path.resolve(candidate) === dir)) return true;
+  const recent = await readFeudal3dRecentDoc();
+  return recent.some((row) => path.resolve(row.path) === resolved);
+}
+
+async function pickFeudal3dProjectDir() {
+  for (const dir of feudal3dProjectDirCandidates()) {
+    try {
+      const st = await fs.stat(dir);
+      if (st.isDirectory()) return dir;
+    } catch {
+      /* 下一个 */
+    }
+  }
+  const dir = feudal3dProjectDirCandidates()[0];
+  await fs.mkdir(dir, { recursive: true });
+  return dir;
+}
+
+function safeFeudal3dStem(name) {
+  const stem = String(name || "未命名项目").replace(/[\\/:*?"<>|]/g, "_").replace(/\.f3d\.json$/i, "").trim();
+  return stem || "未命名项目";
+}
+
+/** 缩略图写到 .f3d.json 旁边的 .thumb.png，并写进项目 JSON 的 thumbnail 字段 */
+async function storeFeudal3dThumbnail(filePath, dataUrl) {
+  const parsed = parseDataUrlImage(dataUrl);
+  if (!parsed || parsed.mime !== "image/png" || parsed.buf.length > 2 * 1024 * 1024) return "";
+  const dest = feudal3dThumbPath(filePath);
+  await fs.mkdir(path.dirname(dest), { recursive: true });
+  await fs.writeFile(dest, parsed.buf);
+  try {
+    const raw = await fs.readFile(filePath, "utf8");
+    const doc = JSON.parse(raw);
+    if (doc && typeof doc === "object" && !Array.isArray(doc) && doc.thumbnail !== dataUrl) {
+      doc.thumbnail = dataUrl;
+      doc.thumbnailFile = path.basename(dest);
+      await fs.writeFile(filePath, JSON.stringify(doc));
+    }
+  } catch {
+    /* 项目文件还没落地时只留 sidecar，列表仍能显示 */
+  }
+  return dest;
+}
+
+let feudal3dRecentChain = Promise.resolve();
+async function rememberFeudal3dRecentPaths(rawPaths, openedAt = Date.now(), thumbnailDataUrl = "") {
+  const run = feudal3dRecentChain.then(() => rememberFeudal3dRecentPathsLocked(rawPaths, openedAt, thumbnailDataUrl));
+  feudal3dRecentChain = run.then(() => undefined, () => undefined);
+  return run;
+}
+async function rememberFeudal3dRecentPathsLocked(rawPaths, openedAt = Date.now(), thumbnailDataUrl = "") {
   const stamp = Number.isFinite(Number(openedAt)) ? Number(openedAt) : Date.now();
   let projects = await readFeudal3dRecentDoc();
   for (const raw of rawPaths) {
     const filePath = path.resolve(String(raw ?? "").trim());
     if (!path.isAbsolute(filePath) || !/\.f3d\.json$/i.test(filePath)) continue;
     const key = filePath.toLowerCase();
-    projects = [{ path: filePath, openedAt: stamp }, ...projects.filter((row) => row.path.toLowerCase() !== key)];
+    const prev = projects.find((row) => row.path.toLowerCase() === key);
+    let thumbnail = prev?.thumbnail || "";
+    if (thumbnailDataUrl) {
+      const saved = await storeFeudal3dThumbnail(filePath, thumbnailDataUrl);
+      if (saved) thumbnail = saved;
+    }
+    projects = [{ path: filePath, openedAt: stamp, thumbnail }, ...projects.filter((row) => row.path.toLowerCase() !== key)];
   }
   projects = projects.slice(0, FEUDAL3D_RECENT_MAX);
   await writeFeudal3dRecentDoc(projects);
@@ -198,7 +278,7 @@ async function ensureFeudal3dRecentDoc() {
     /* 还没有记录文件时，用现有项目目录做第一份，之后任意保存位置靠打开/保存追加 */
   }
   const seeded = [];
-  for (const dir of FEUDAL3D_PROJECT_DIRS) {
+  for (const dir of feudal3dProjectDirCandidates()) {
     let names;
     try {
       names = await fs.readdir(dir);
@@ -234,10 +314,11 @@ async function listFeudal3dProjects() {
       mtimeMs: Math.max(prev?.mtimeMs ?? 0, patch.mtimeMs ?? 0),
       size: patch.size ?? prev?.size ?? 0,
       exists: patch.exists ?? prev?.exists ?? true,
+      thumbnail: patch.thumbnail || prev?.thumbnail || "",
     });
   };
-  for (const row of await readFeudal3dRecentDoc()) put(row.path, { openedAt: row.openedAt });
-  for (const dir of FEUDAL3D_PROJECT_DIRS) {
+  for (const row of await readFeudal3dRecentDoc()) put(row.path, { openedAt: row.openedAt, thumbnail: row.thumbnail || "" });
+  for (const dir of feudal3dProjectDirCandidates()) {
     let names;
     try {
       names = await fs.readdir(dir);
@@ -265,7 +346,29 @@ async function listFeudal3dProjects() {
       put(row.path, { exists: false });
     }
   }
-  return [...byKey.values()].sort((a, b) => (b.openedAt || b.mtimeMs) - (a.openedAt || a.mtimeMs));
+  const rows = [...byKey.values()];
+  for (const row of rows) {
+    const side = feudal3dThumbPath(row.path);
+    const current = row.thumbnail ? path.resolve(row.thumbnail) : "";
+    try {
+      if (current) {
+        await fs.access(current);
+      } else {
+        await fs.access(side);
+        row.thumbnail = side;
+      }
+    } catch {
+      if (current) {
+        try {
+          await fs.access(side);
+          row.thumbnail = side;
+        } catch {
+          row.thumbnail = "";
+        }
+      } else row.thumbnail = "";
+    }
+  }
+  return rows.sort((a, b) => (b.openedAt || b.mtimeMs) - (a.openedAt || a.mtimeMs));
 }
 /** feudal3d 装配项目「打开」待办：外部工具（ZCode 等）POST 快照进来，前端 Feudal3D 页轮询弹出并打开 */
 let feudal3dOpenRequest = null;
@@ -5976,7 +6079,23 @@ const server = createServer(async (req, res) => {
     const feudal3dPath = feudal3dUrl.pathname.replace(/\/+$/, "") || "/";
     if (feudal3dPath === "/api/feudal3d-projects" && req.method === "GET") {
       try {
+        const thumb = feudal3dUrl.searchParams.get("thumb");
         const projects = await listFeudal3dProjects();
+        if (thumb) {
+          const resolved = path.resolve(thumb);
+          const ok = resolved.toLowerCase().endsWith(".thumb.png") && projects.some((row) => {
+            if (row.thumbnail && path.resolve(row.thumbnail) === resolved) return true;
+            return path.resolve(feudal3dThumbPath(row.path)) === resolved;
+          });
+          if (!ok) {
+            json(res, 404, { success: false, message: "没有这张缩略图" });
+            return;
+          }
+          const buf = await fs.readFile(resolved);
+          res.writeHead(200, { "Content-Type": "image/png", "Content-Length": buf.length, "Cache-Control": "no-store", "Access-Control-Allow-Origin": ALLOW_ORIGIN });
+          res.end(buf);
+          return;
+        }
         json(res, 200, { success: true, recordPath: FEUDAL3D_RECENT_JSON, projects });
       } catch (err) {
         json(res, 500, { success: false, message: err instanceof Error ? err.message : String(err), recordPath: FEUDAL3D_RECENT_JSON, projects: [] });
@@ -5987,15 +6106,44 @@ const server = createServer(async (req, res) => {
       try {
         const body = await readJsonBody(req);
         const rawPaths = [];
-        if (typeof body?.path === "string") rawPaths.push(body.path);
+        if (typeof body?.path === "string" && body.path.trim()) rawPaths.push(body.path);
         if (Array.isArray(body?.paths)) rawPaths.push(...body.paths.filter((item) => typeof item === "string"));
+        const thumbnail = typeof body?.thumbnail === "string" ? body.thumbnail : "";
+        let savedPath = "";
+        if (body?.document && typeof body.document === "object" && !Array.isArray(body.document)) {
+          const hinted = rawPaths[0] ? path.resolve(String(rawPaths[0]).trim()) : "";
+          if (hinted && !(await projectFileAllowed(hinted))) {
+            json(res, 400, { success: false, message: "项目路径不在 feudal3d 项目目录里" });
+            return;
+          }
+          savedPath = hinted || path.join(await pickFeudal3dProjectDir(), `${safeFeudal3dStem(body.document.name)}.f3d.json`);
+          if (!(await projectFileAllowed(savedPath))) {
+            json(res, 400, { success: false, message: "项目路径不在 feudal3d 项目目录里" });
+            return;
+          }
+          const doc = { ...body.document };
+          delete doc.baseRev;
+          if (thumbnail.startsWith("data:image/png")) {
+            doc.thumbnail = thumbnail;
+            doc.thumbnailFile = path.basename(feudal3dThumbPath(savedPath));
+          }
+          await fs.mkdir(path.dirname(savedPath), { recursive: true });
+          await fs.writeFile(savedPath, JSON.stringify(doc));
+          if (!rawPaths.includes(savedPath)) rawPaths.unshift(savedPath);
+        }
         if (!rawPaths.length) {
           json(res, 400, { success: false, message: "缺少 path" });
           return;
         }
-        await rememberFeudal3dRecentPaths(rawPaths, body?.openedAt);
+        for (const raw of rawPaths) {
+          if (!(await projectFileAllowed(raw)) && !(savedPath && path.resolve(raw) === path.resolve(savedPath))) {
+            json(res, 400, { success: false, message: "项目路径不在 feudal3d 项目目录里" });
+            return;
+          }
+        }
+        await rememberFeudal3dRecentPaths(rawPaths, body?.openedAt, thumbnail);
         const projects = await listFeudal3dProjects();
-        json(res, 200, { success: true, recordPath: FEUDAL3D_RECENT_JSON, projects });
+        json(res, 200, { success: true, recordPath: FEUDAL3D_RECENT_JSON, path: savedPath || path.resolve(String(rawPaths[0])), projects });
       } catch (err) {
         json(res, 500, { success: false, message: err instanceof Error ? err.message : String(err) });
       }

@@ -966,9 +966,10 @@ export default function EndfieldPage() {
             <span title={f3dProject}>{f3dItems.length} 件</span>
           </div>
           <div className="endfield-itembar-list">
-            {f3dItems.length === 0 ? <p className="endfield-itembar-empty">feudal3d_models 下没有 .f3d.json 工程</p> : null}
+            {f3dItems.length === 0 ? <p className="endfield-itembar-empty">最近项目里还没有 Feudal3D 零件</p> : null}
             {f3dItems.map((item) => (
               <div key={item.id} className="endfield-itembar-row">
+                {item.thumbnail ? <img className="endfield-itembar-thumb" alt="" src={item.thumbnail} /> : <span className="endfield-itembar-thumb endfield-itembar-thumb--empty" />}
                 <span title={item.name}>{item.name}</span>
                 <button
                   type="button"
@@ -993,6 +994,7 @@ export default function EndfieldPage() {
                     className={i === wheelIndex ? "endfield-wheel-item endfield-wheel-item--active" : "endfield-wheel-item"}
                     style={{ transform: `rotate(${ang}deg) translate(110px) rotate(${-ang}deg)` }}
                   >
+                    {item.thumbnail ? <img alt="" src={item.thumbnail} /> : null}
                     {item.name}
                   </button>
                 );

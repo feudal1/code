@@ -40,6 +40,8 @@ export type Feudal3dProjectPick = {
   openedAt: number;
   mtimeMs: number;
   exists: boolean;
+  /** 缩略图绝对路径（.thumb.png）或 data URL */
+  thumbnail?: string;
 };
 
 /** Windows 路径统一成反斜杠；Linux/macOS 主机（如盒子上的 chat-proxy）的 /abs/path 保持正斜杠，否则服务端读不到 */
@@ -79,7 +81,7 @@ export function readFeudal3dRecentProjects(): Feudal3dRecentEntry[] {
 }
 
 /** 打开或保存 .f3d.json 时记入最近项目（全局，多窗口共用） */
-export function rememberFeudal3dRecentProject(filePath: string, openedAt = Date.now()): void {
+export function rememberFeudal3dRecentProject(filePath: string, openedAt = Date.now(), thumbnail?: string): void {
   const path = normalizeProjectPath(filePath);
   if (!isF3dProjectPath(path)) return;
   const key = path.toLowerCase();
@@ -92,13 +94,67 @@ export function rememberFeudal3dRecentProject(filePath: string, openedAt = Date.
   } catch {
     /* quota */
   }
+  const body: { path: string; openedAt: number; thumbnail?: string } = { path, openedAt };
+  if (thumbnail?.startsWith("data:image/")) body.thumbnail = thumbnail;
   void fetch(`${getChatProxyDefaultOrigin()}/api/feudal3d-projects`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, openedAt }),
+    body: JSON.stringify(body),
   }).catch(() => {
     /* chat-proxy 未启动时仍保留本机记录 */
   });
+}
+
+/** 最近列表里的缩略图：data URL 直接用，磁盘路径走同一 /api/feudal3d-projects */
+export function feudal3dProjectThumbUrl(thumbnail?: string): string {
+  const t = (thumbnail ?? "").trim();
+  if (!t) return "";
+  if (t.startsWith("data:image/")) return t;
+  return `${getChatProxyDefaultOrigin()}/api/feudal3d-projects?thumb=${encodeURIComponent(t)}`;
+}
+
+/** 把画好的缩略图交给 chat-proxy，写到项目旁边的 .thumb.png，并返回列表里的路径 */
+export async function uploadFeudal3dProjectThumbnail(filePath: string, thumbnail: string): Promise<string> {
+  const path = normalizeProjectPath(filePath);
+  if (!isF3dProjectPath(path) || !thumbnail.startsWith("data:image/")) return "";
+  const res = await fetch(`${getChatProxyDefaultOrigin()}/api/feudal3d-projects`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path, openedAt: Date.now(), thumbnail }),
+  });
+  const data = (await res.json()) as { success?: boolean; message?: string; projects?: Array<{ path?: string; thumbnail?: string }> };
+  if (!res.ok || !data.success) throw new Error(data.message || `缩略图保存失败 HTTP ${res.status}`);
+  const row = (data.projects ?? []).find((item) => normalizeProjectPath(String(item.path ?? "")).toLowerCase() === path.toLowerCase());
+  return String(row?.thumbnail ?? "");
+}
+
+/**
+ * 写出 .f3d.json。Electron 直接写；浏览器交给 chat-proxy 落到项目目录。
+ * thumbnail 为 png data URL 时一并写入项目 JSON 和旁边的 .thumb.png。
+ */
+export async function publishFeudal3dProjectFile(filePath: string, document: unknown, thumbnail?: string): Promise<string> {
+  const existing = normalizeProjectPath(filePath);
+  const api = getElectronApi();
+  if (existing && api?.writeTextFile) {
+    await writeFeudal3dProjectJson(existing, JSON.stringify(document));
+    rememberFeudal3dRecentProject(existing, Date.now(), thumbnail);
+    return existing;
+  }
+  const res = await fetch(`${getChatProxyDefaultOrigin()}/api/feudal3d-projects`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...(existing ? { path: existing } : {}),
+      openedAt: Date.now(),
+      document,
+      ...(thumbnail?.startsWith("data:image/") ? { thumbnail } : {}),
+    }),
+  });
+  const data = (await res.json()) as { success?: boolean; message?: string; path?: string };
+  if (!res.ok || !data.success || !data.path) throw new Error(data.message || `保存项目失败 HTTP ${res.status}`);
+  const saved = normalizeProjectPath(data.path);
+  setFeudal3dProjectFilePath(saved);
+  return saved;
 }
 
 /** 最近打开记录 + 项目目录里的 .f3d.json，按打开时间（没有则用修改时间）新的在前 */
@@ -115,6 +171,7 @@ export async function loadFeudal3dProjectPicks(): Promise<Feudal3dProjectPick[]>
       openedAt: Math.max(prev?.openedAt ?? 0, patch.openedAt ?? 0),
       mtimeMs: Math.max(prev?.mtimeMs ?? 0, patch.mtimeMs ?? 0),
       exists: patch.exists ?? prev?.exists ?? true,
+      thumbnail: patch.thumbnail || prev?.thumbnail || "",
     });
   };
 
@@ -126,7 +183,7 @@ export async function loadFeudal3dProjectPicks(): Promise<Feudal3dProjectPick[]>
     const res = await fetch(`${getChatProxyDefaultOrigin()}/api/feudal3d-projects`);
     const data = (await res.json()) as {
       success?: boolean;
-      projects?: Array<{ path?: string; openedAt?: number; mtimeMs?: number; exists?: boolean }>;
+      projects?: Array<{ path?: string; openedAt?: number; mtimeMs?: number; exists?: boolean; thumbnail?: string }>;
     };
     if (res.ok && data.success && Array.isArray(data.projects)) {
       listedFromRecord = true;
@@ -139,6 +196,7 @@ export async function loadFeudal3dProjectPicks(): Promise<Feudal3dProjectPick[]>
           openedAt: Number.isFinite(openedAt) ? openedAt : 0,
           mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : 0,
           exists: row.exists !== false,
+          thumbnail: typeof row.thumbnail === "string" ? row.thumbnail : "",
         });
       }
     }

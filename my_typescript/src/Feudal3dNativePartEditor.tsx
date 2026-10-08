@@ -4,8 +4,8 @@ import type {Feudal3dEngine,Feudal3dMode,Feudal3dTool} from "./feudal3dEngine";
 import {loadCurrentProject,save,type Feudal3dPartHandoff} from "./Feudal3dAssembly";
 import {bodyGeometry,copyNativeBody,translateNativeBody,type NativeBody,type NativeOperation} from "./feudal3dNative";
 import {copyFeudal3dText,feudal3dPartNameOf} from "./feudal3dLog";
-import {getElectronApi} from "./electronApi";
-import {getFeudal3dProjectFilePath,writeFeudal3dProjectJson} from "./feudal3dProjectFile";
+import {getFeudal3dProjectFilePath,publishFeudal3dProjectFile} from "./feudal3dProjectFile";
+import {renderFeudal3dThumbnail} from "./feudal3dThumbnail";
 
 import {type Feudal3dBodyPick} from "./Feudal3dBodyEditor";
 import {Feudal3dSolidClient} from "./feudal3dSolidClient";
@@ -84,7 +84,7 @@ export default function Feudal3dNativePartEditor({part,engine,onClose,mode,engin
     return()=>engine.setNativeMove(null);
   },[bodies,engine]);
   function travel(mode:"undo"|"redo"){const next=history.current[mode].pop();if(!next)return;history.current[mode==="undo"?"redo":"undo"].push(bodies);setBodies(next);setPick(null);setMessage("修改尚未保存到项目");}
-  async function persist(close=false){if(lock.current)return;lock.current=true;setBusy(true);try{const s=await loadCurrentProject();if(!s||!part.partKey||!s.parts[part.partKey])throw new Error("找不到对应项目零件，请从装配页重新打开");const next={...s,parts:{...s.parts,[part.partKey]:{...s.parts[part.partKey],nativeBodies:bodies}}};await save(next);const p=getFeudal3dProjectFilePath();const api=getElectronApi();if(p&&api?.writeTextFile)await writeFeudal3dProjectJson(p,JSON.stringify(next));if(alive.current){setMessage("已保存到项目，同零件的实例会一起更新。");if(close)onClose();}}catch(e){if(alive.current)setMessage(`保存失败：${String(e)}`);}finally{lock.current=false;if(alive.current)setBusy(false);}}
+  async function persist(close=false){if(lock.current)return;lock.current=true;setBusy(true);try{const s=await loadCurrentProject();if(!s||!part.partKey||!s.parts[part.partKey])throw new Error("找不到对应项目零件，请从装配页重新打开");const next={...s,parts:{...s.parts,[part.partKey]:{...s.parts[part.partKey],nativeBodies:bodies}}};const thumbnail=renderFeudal3dThumbnail(next)||undefined;const stamped=thumbnail?{...next,thumbnail}:next;await save(stamped);await publishFeudal3dProjectFile(getFeudal3dProjectFilePath(),stamped,thumbnail);if(alive.current){setMessage("已保存到项目，同零件的实例会一起更新。");if(close)onClose();}}catch(e){if(alive.current)setMessage(`保存失败：${String(e)}`);}finally{lock.current=false;if(alive.current)setBusy(false);}}
   const nodes=bodies.flatMap((b,i)=>[{id:`base:${i}`,body:i,name:b.type==="extrusion"?`拉伸 ${i+1}`:b.type==="revolve"?`旋转 ${i+1}`:b.type==="sprocket"?`链轮 ${i+1}`:`导入实体 ${i+1}`,type:b.type==="extrusion"?"拉伸":b.type==="revolve"?"旋转":b.type==="sprocket"?"链轮":"基体",op:undefined as string|undefined},...(b.operations??[]).map(op=>({id:op.id,body:i,name:op.name,type:op.type.startsWith("cut")?"切除":"凸台",op:op.id}))]);
   const node=nodes.find(n=>n.id===selected);
   const blocked=busy||mode!=="select";
