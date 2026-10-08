@@ -2168,7 +2168,7 @@ function AsmFoldBar<T extends AsmFoldId>({ open, onToggle, groups }: {
 
 const MOVE_CHANNELS: MoveChannel[] = ["tx", "ty", "tz", "rx", "ry", "rz"];
 
-/** 固定件六个轴都锁住。四杆只留下求解器真能带动曲柄的轴。按配合限制时，重合锁死的轴同样灰掉。 */
+/** 固定件六个轴都锁住。四杆只放开与销轴重合的那个转动，平移即使能被投影成转角也灰掉。按配合限制时，重合锁死的轴同样灰掉。 */
 function lockedMoveChannels(s: AssemblySnapshot, selectedId: string, respectMates: boolean): Set<MoveChannel> {
   const all = new Set<MoveChannel>(MOVE_CHANNELS);
   let targetId: string;

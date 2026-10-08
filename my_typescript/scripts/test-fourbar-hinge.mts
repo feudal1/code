@@ -138,8 +138,8 @@ if (solvePlanarHinges(plain, "曲柄-1", new THREE.Matrix4().makeRotationZ(0.2))
 
 console.log("四杆铰链测试通过", { crankAng: +crankAng.toFixed(2), rockerAng: +rockerAng.toFixed(2), couplerMoved: +couplerMoved.toFixed(2) });
 
-const free = ["tx", "ty", "rz"] as const;
-const locked = ["tz", "rx", "ry"] as const;
+const free = ["rz"] as const;
+const locked = ["tx", "ty", "tz", "rx", "ry"] as const;
 for (const id of ["曲柄-1", "连杆-1", "摇杆-1"]) {
   const moves = hingeAxisMoves(snapshot(), id);
   if (!moves) throw new Error(`${id} 应能判断铰链自由度`);
@@ -148,4 +148,21 @@ for (const id of ["曲柄-1", "连杆-1", "摇杆-1"]) {
 }
 if (hingeAxisMoves(snapshot(), "机架-1") !== null) throw new Error("机架不是铰链驱动件，自由度交给固定标记");
 if (hingeAxisMoves(plain, "曲柄-1") !== null) throw new Error("无铰链不应判断轴");
-console.log("四杆控制轴", { free, locked });
+
+// 销轴转到世界 X：只放开转 X，不能因为求解器会投影就放开平移或转 Z。
+const tilted = snapshot();
+const ground = tilted.components.find(c => c.id === "机架-1")!;
+ground.transformSI = [0, 0, -1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1];
+const tiltMoves = hingeAxisMoves(tilted, "曲柄-1");
+if (!tiltMoves) throw new Error("转过的机架仍应识别铰链");
+if (!tiltMoves.rx || tiltMoves.ry || tiltMoves.rz || tiltMoves.tx || tiltMoves.ty || tiltMoves.tz) {
+  throw new Error("销轴沿世界 X 时只应放开转 X：" + JSON.stringify(tiltMoves));
+}
+// 销轴在对角线上，没有一根世界转动轴就是这个自由度。
+const diagonal = snapshot();
+diagonal.components.find(c => c.id === "机架-1")!.transformSI = [1, 0, 0, 0, 0.70710678118, -0.70710678118, 0, 0.70710678118, 0.70710678118, 0, 0, 0, 1];
+const diagMoves = hingeAxisMoves(diagonal, "摇杆-1");
+if (!diagMoves || diagMoves.rx || diagMoves.ry || diagMoves.rz || diagMoves.tx || diagMoves.ty || diagMoves.tz) {
+  throw new Error("斜销轴不应放开任何世界轴：" + JSON.stringify(diagMoves));
+}
+console.log("四杆控制轴", { free, locked, tilted: "rx" });

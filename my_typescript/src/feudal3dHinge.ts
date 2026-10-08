@@ -1,6 +1,6 @@
 // 平面铰链四杆：封建3D 现有配合只锁重合平面，没有转动副。
 // 一条 feudal3dHINGE 把两个零件上的局部点（米，parametersFrame=local）钉在一起，只允许绕世界 Z 转。
-// 四个铰链围成「一个固定件 + 两根接地杆 + 一根连杆」时，移动/旋转任意浮动件都投影到曲柄转角这一个自由度上。
+// 四个铰链围成「一个固定件 + 两根接地杆 + 一根连杆」时，只剩绕销轴的一个转动。拖动仍会投影到曲柄转角，但控制轴只放开这个转动本身。
 import * as THREE from "three";
 import { matrixToTransformSI, worldMatrix } from "./feudal3dNative";
 
@@ -230,19 +230,33 @@ export function rigidDeltaMoves(delta: THREE.Matrix4): boolean {
   return pos.lengthSq() >= 1e-9 || angle >= 1e-6;
 }
 
-/**
- * 四杆浮动件上，哪些全局控制轴能改变曲柄转角。
- * 探针用 2 mm / 2°：求解器 0.05 mm 死区会丢掉绕 X/Y 倾斜造成的二阶缩短，
- * 面内的移 X、移 Y 和绕世界 Z 的转动仍会带动曲柄。不在这套铰链里返回 null。
- */
-export function hingeAxisMoves(s: HingeAssembly, drivenId: string): Record<AssemblyAxisChannel, boolean> | null {
+/** 铰链销轴在世界坐标里的方向。平面铰链的局部点在零件 XY 上，销轴就是机架的局部 Z。 */
+export function hingePinAxis(s: HingeAssembly, drivenId: string): THREE.Vector3 | null {
   const bar = findFourBar(s);
   if (!bar || (drivenId !== bar.l1 && drivenId !== bar.l2 && drivenId !== bar.coupler)) return null;
-  const origin = new THREE.Vector3().setFromMatrixPosition(matrixOf(s, drivenId));
-  const moves = {} as Record<AssemblyAxisChannel, boolean>;
-  for (const channel of ASSEMBLY_AXIS_CHANNELS) {
-    const solved = solvePlanarHinges(s, drivenId, assemblyAxisProbe(origin, channel));
-    moves[channel] = !!solved && rigidDeltaMoves(solved.drivenDelta);
+  const m = matrixOf(s, bar.ground);
+  const axis = new THREE.Vector3(m.elements[8], m.elements[9], m.elements[10]);
+  if (axis.lengthSq() < 1e-12) return new THREE.Vector3(0, 0, 1);
+  return axis.normalize();
+}
+
+/**
+ * 四杆浮动件上，哪个全局控制轴本身就是剩下的自由度。
+ * 铰链把销钉钉在平面里，平移不是刚体自由度：求解器虽然能把移 X、移 Y 投影成曲柄转角，按钮仍然灰掉。
+ * 只放开与销轴平行的那一个转动（销轴沿世界 Z 时是转 Z；沿别的世界轴就只放开那一根）。
+ * 销轴不跟任一世界轴重合时，三个转动都不是这个控制本身，全部灰掉。不在这套铰链里返回 null。
+ */
+export function hingeAxisMoves(s: HingeAssembly, drivenId: string): Record<AssemblyAxisChannel, boolean> | null {
+  const axis = hingePinAxis(s, drivenId);
+  if (!axis) return null;
+  const world: Record<"rx" | "ry" | "rz", THREE.Vector3> = {
+    rx: new THREE.Vector3(1, 0, 0),
+    ry: new THREE.Vector3(0, 1, 0),
+    rz: new THREE.Vector3(0, 0, 1),
+  };
+  const moves: Record<AssemblyAxisChannel, boolean> = { tx: false, ty: false, tz: false, rx: false, ry: false, rz: false };
+  for (const channel of ["rx", "ry", "rz"] as const) {
+    if (Math.abs(axis.dot(world[channel])) > 0.999) moves[channel] = true;
   }
   return moves;
 }
