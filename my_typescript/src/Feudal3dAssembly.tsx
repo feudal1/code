@@ -19,11 +19,12 @@ import { registerScreenshotRegionPicker } from "./feudal3dScreenshotPicker";
 import { getInstanceId } from "./instanceScope";
 import {cardStyle,hintChipStyle,miniBtnStyle,miniDangerBtnStyle,miniPrimaryBtnStyle,msgStyle,titleStyle,treeItemNameStyle,treeItemSelectedStyle,treeItemStyle,treeItemTypeStyle,treeListStyle,treePanelStyle,treeTabBtnStyle,treeTabRowStyle} from "./feudal3dPanelStyles";
 import { claimFeudal3dGamepad, FEUDAL3D_GAMEPAD_HINT, Feudal3dGamepadCrosshair, Feudal3dGamepadMenuOverlay, Feudal3dGamepadRadialOverlay, feudal3dGamepadTyping, handleFeudal3dGamepadMenu, readFeudal3dGamepad, registerFeudal3dGamepadMenu } from "./feudal3dGamepad";
+import { solvePlanarHinges } from "./feudal3dHinge";
 
 type Component = { id: string; parentId: string; name: string; path: string; configuration: string; assembly: boolean; suppressed: boolean; hidden: boolean; fixed: boolean; transformSI?: number[] };
 type MoveChannel = "tx" | "ty" | "tz" | "rx" | "ry" | "rz";
 type Direction = MoveChannel;
-type MateEntity = { componentId: string; type: string; parametersSI?: number[]; surfaceParametersSI?: number[]; parametersFrame?: "world"; persistentReference?: string; reportedType?: number; referenceUnavailable?: boolean; surfaceType?: number; bodyIndex?: number; faceId?: number };
+type MateEntity = { componentId: string; type: string; parametersSI?: number[]; surfaceParametersSI?: number[]; parametersFrame?: "world" | "local"; persistentReference?: string; reportedType?: number; referenceUnavailable?: boolean; surfaceType?: number; bodyIndex?: number; faceId?: number };
 type Mate = { id: string; scope: string; name: string; type: string; alignment: string; suppressed: boolean; dimensionSI?: number; entities: MateEntity[] };
 type MateFacePick = { componentId: string; bodyIndex: number; faceId: number; kind: CadSurface["kind"]; parametersSI: number[] };
 type PartRow = { bodies?: number; mesh?: SourceMesh; bodyMeshes?:SourceMesh[]; nativeBodies?:NativeBody[]; sheet?: Feudal3dSheetSpec; cylinders?: { axisM: number[]; centerM: number[]; rMm: number; lenMm: number }[] };
@@ -223,6 +224,10 @@ function buildPartArray(s: AssemblySnapshot, componentIds: string[], axis: "x" |
   return { snapshot: { ...s, components: nextComponents, mates }, assembly };
 }
 
+function mateTypeLabel(type: string): string {
+  return MATE_TYPE_OPTIONS.find(o => o.type === type)?.label ?? (type === "feudal3dHINGE" ? "铰链" : type.replace(/^swMate/, ""));
+}
+
 const MATE_TYPE_OPTIONS: { label: string; type: string; aliases: string[] }[] = [
   { label: "重合", type: "swMateCOINCIDENT", aliases: ["coinc", "coincident"] },
   { label: "居中", type: "feudal3dCENTER", aliases: ["center", "centering"] },
@@ -338,6 +343,11 @@ function mateEntityPointMm(s: AssemblySnapshot, mate: Mate, e: MateEntity): THRE
       Math.hypot(params[0], params[1], params[2]) < 1e-9) return null;
   if (params && params.length >= 3 && params.slice(0, 3).every(n => Number.isFinite(n))) {
     const point = new THREE.Vector3(params[0] * 1000, params[1] * 1000, params[2] * 1000);
+    if (e.parametersFrame === "local" && e.componentId) {
+      const compM = componentWorldMatrix(s, e.componentId);
+      if (compM) point.applyMatrix4(compM);
+      return point;
+    }
     if (e.parametersFrame !== "world" && mate.scope) {
       const scopeM = componentWorldMatrix(s, mate.scope);
       if (scopeM) point.applyMatrix4(scopeM);
@@ -2308,10 +2318,11 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
   // components or part rows. The manual 重建模型 button stays as an escape hatch.
   }, [snapshot?.components, snapshot?.parts, rebuildVersion]);
 
-  function syncExistingSceneTransforms(s: AssemblySnapshot) {
+  function syncExistingSceneTransforms(s: AssemblySnapshot, exceptId = "") {
     if (!root) return;
     const byId = new Map(s.components.map(c => [c.id, c]));
     for (const comp of s.components) {
+      if (comp.id === exceptId) continue;
       const node = nodeOfIn(root, comp.id);
       if (!node) continue;
       const parent = comp.parentId ? byId.get(comp.parentId) : undefined;
@@ -2852,12 +2863,46 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
   function constrainMoveDelta(id: string, delta: THREE.Matrix4): THREE.Matrix4 | null {
     const cur = snapshotRef.current;
     if (!cur) return delta;
+    const hinge = solvePlanarHinges(cur, id, delta);
+    if (hinge) {
+      // 拖动中只改其余杆件；正在拖的那根由手势按返回的增量摆放。
+      syncExistingSceneTransforms(hinge.snapshot, id);
+      return hinge.drivenDelta;
+    }
     try { return lockCoincidentDelta(cur, id, delta); }
     catch (e) { setMessage(String(e)); return null; }
   }
   async function commitMoveMatrix(id: string, delta: THREE.Matrix4, verb?: string, rebuildAfter = false, respectMates = !ignoreMateConstraints): Promise<boolean> {
     const cur = snapshotRef.current;
     if (!cur) return false;
+    const hinge = solvePlanarHinges(cur, id, delta);
+    if (hinge) {
+      const pos = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      hinge.drivenDelta.decompose(pos, quat, new THREE.Vector3());
+      const angle = 2 * Math.acos(Math.min(1, Math.abs(quat.w)));
+      if (pos.lengthSq() < 1e-9 && angle < 1e-6) {
+        syncExistingSceneTransforms(cur);
+        setMessage("铰链已到极限，或这个方向转不动；销钉仍留在孔里");
+        return false;
+      }
+      const next = hinge.snapshot;
+      try { validate(next); } catch (e) { syncExistingSceneTransforms(cur); setMessage(String(e)); return false; }
+      syncExistingSceneTransforms(next);
+      snapshotRef.current = next;
+      try { await save(next); } catch (e) { snapshotRef.current = cur; syncExistingSceneTransforms(cur); setMessage(`移动保存失败：${String(e)}`); return false; }
+      setHistory(h => (h[h.length - 1] === cur ? h : [...h.slice(-29), cur]));
+      skipRebuildFor.current = next;
+      setSnapshot(next);
+      const name = next.components.find(c => c.id === id)?.name ?? id;
+      const f = (v: number) => String(Math.round(v * 10) / 10);
+      const bits: string[] = [];
+      if (pos.lengthSq() >= 1e-6) bits.push(`平移 ${f(pos.x)}, ${f(pos.y)}, ${f(pos.z)} mm`);
+      if (angle >= 1e-4) bits.push(`旋转 ${(angle * 180 / Math.PI).toFixed(1)}°`);
+      const action = verb ?? (angle >= 1e-4 && pos.lengthSq() < 1e-6 ? "已旋转" : "已平移");
+      setMessage(`${action}「${name}」${bits.join("，")}，铰链带动其余杆件，销钉留在孔里（Ctrl+Z 可还原）`);
+      return true;
+    }
     let locked: THREE.Matrix4;
     try { locked = respectMates ? lockCoincidentDelta(cur, id, delta) : delta; }
     catch (e) { setMessage(String(e)); return false; }
@@ -3323,7 +3368,7 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
           <div style={{ ...cardStyle, padding: "6px 8px", fontSize: 12 }}>
             <div style={{ fontWeight: 700, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={chosenMate.name}>{chosenMate.name}</div>
             <div style={{ fontSize: 10.5, color: "#64748b", marginTop: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {MATE_TYPE_OPTIONS.find(o => o.type === chosenMate.type)?.label ?? chosenMate.type.replace(/^swMate/, "")}
+              {mateTypeLabel(chosenMate.type)}
               {chosenMate.suppressed ? " · 压缩" : ""}
               {chosenMate.dimensionSI != null ? ` · ${Math.round(chosenMate.dimensionSI * 10000) / 10} mm` : ""}
             </div>
@@ -3361,7 +3406,7 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
                 return <div key={m.id} style={{ display: "flex", alignItems: "center", gap: 4 }}>
                   <input type="checkbox" aria-label={`选择配合 ${m.name}`} checked={selectedMateIds.has(m.id)} onChange={e => setSelectedMateIds(old => { const next = new Set(old); if (e.target.checked) next.add(m.id); else next.delete(m.id); return next; })} style={{ width: 20, height: 20, flexShrink: 0, accentColor: "#2563eb" }} />
                   <button type="button" style={{ ...(mateId === m.id ? treeItemSelectedStyle : treeItemStyle), flex: 1, minWidth: 0, flexDirection: "column", alignItems: "stretch" }} title={`${m.name} · ${scopeName} · ${relatedNames}`} onClick={() => { setMateId(m.id); setIsolated(null); }}>
-                    <span style={{ display: "flex", justifyContent: "space-between", gap: 6, minWidth: 0 }}><span style={treeItemNameStyle}>{m.name}</span><span style={treeItemTypeStyle}>{MATE_TYPE_OPTIONS.find(o => o.type === m.type)?.label ?? m.type.replace("swMate", "")}{m.suppressed ? " · 压缩" : ""}</span></span>
+                    <span style={{ display: "flex", justifyContent: "space-between", gap: 6, minWidth: 0 }}><span style={treeItemNameStyle}>{m.name}</span><span style={treeItemTypeStyle}>{mateTypeLabel(m.type)}{m.suppressed ? " · 压缩" : ""}</span></span>
                     <span style={{ fontSize: 10, color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{scopeName} · {relatedNames}</span>
                   </button>
                 </div>;

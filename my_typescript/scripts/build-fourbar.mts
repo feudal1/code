@@ -1,7 +1,8 @@
 // 平面铰链四杆机构 → Feudal3D 项目（.f3d.json）
 // 机架 120、曲柄 40、连杆 100、摇杆 80（销中心距，mm）；杆宽 8、端部耳片 Ø16、厚 4；销 Ø8，孔 Ø8.6 留间隙。
 // 机架单独固定；曲柄/连杆/摇杆是顶层浮动零件，现有移动/旋转只作用于选中的那一根（绕其销心：A / B / D）。
-// 销钉跟所属零件走（A、D 在机架，B 在曲柄，C 在摇杆），只是几何，没有铰链配合求解。
+// 销钉跟所属零件走（A、D 在机架，B 在曲柄，C 在摇杆）。
+// 四条 feudal3dHINGE（局部点，米）由 feudal3dHinge 在移动/旋转时按一个自由度求解。
 // 曲柄 Grashof，初始角 55°。用法：npx tsx scripts/build-fourbar.mts <输出.f3d.json> [更多副本...]
 import { writeFileSync } from "node:fs";
 import Module from "manifold-3d";
@@ -161,6 +162,22 @@ for (const part of parts) {
   partRows[`${path}|${configuration}`] = { nativeBodies };
 }
 
+function hinge(id: string, name: string, aId: string, aMm: Pt, bId: string, bMm: Pt) {
+  const pt = (p: Pt) => [p.x / 1000, p.y / 1000, 0];
+  return {
+    id, scope: "", name, type: "feudal3dHINGE", alignment: "swMateAlignALIGNED", suppressed: false,
+    entities: [
+      { componentId: aId, type: "point", parametersSI: pt(aMm), parametersFrame: "local" as const },
+      { componentId: bId, type: "point", parametersSI: pt(bMm), parametersFrame: "local" as const },
+    ],
+  };
+}
+const mates = [
+  hinge("铰链A", "铰链 A 机架-曲柄", "机架-1", A, "曲柄-1", { x: 0, y: 0 }),
+  hinge("铰链B", "铰链 B 曲柄-连杆", "曲柄-1", B, "连杆-1", { x: 0, y: 0 }),
+  hinge("铰链C", "铰链 C 连杆-摇杆", "连杆-1", sub(C, B), "摇杆-1", sub(C, D)),
+  hinge("铰链D", "铰链 D 机架-摇杆", "机架-1", D, "摇杆-1", { x: 0, y: 0 }),
+];
 const snapshot = {
   format: "feudal3d-assembly-2",
   name: "四杆机构",
@@ -168,7 +185,7 @@ const snapshot = {
   configuration,
   capturedAt: new Date().toISOString(),
   components,
-  mates: [],
+  mates,
   warnings: [],
   parts: partRows,
 };
