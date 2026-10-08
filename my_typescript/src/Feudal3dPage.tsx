@@ -15,13 +15,26 @@ import Feudal3dLogView from "./Feudal3dLogView";
 import Feudal3dDrawingPanel from "./Feudal3dDrawingPanel";
 import Feudal3dStepPreview from "./Feudal3dStepPreview";
 import Feudal3dRegionScreenshot from "./Feudal3dRegionScreenshot";
-import Feudal3dAssembly, { type Feudal3dPartHandoff } from "./Feudal3dAssembly";
+import Feudal3dAssembly, { type AssemblySnapshot, type Feudal3dPartHandoff } from "./Feudal3dAssembly";
 import { getFeudal3dLog, subscribeFeudal3dLog, appendFeudal3dLog, copyFeudal3dText, feudal3dPartNameOf } from "./feudal3dLog";
 import { FEUDAL3D_VIEW_EVENT, setAgentPageState, type Feudal3dView } from "./agentPageApi";
 import { FEUDAL3D_DEMO_DOCUMENT, feudal3dAssemblyOpenApiUrl, loadLastFeudal3dDocument, saveLastFeudal3dDocument } from "./feudal3dDocument";
 import { onDocChanged } from "./docBus";
 import { sheetKFactor } from "./feudal3dSheet";
 import { Feudal3dReferencePanel } from "./Feudal3dReferencePanel";
+import {
+  buildFeudal3dClipboardProject,
+  copyFeudal3dModelText,
+  encodeFeudal3dClipboard,
+  feudal3dClipboardFileStem,
+  parseFeudal3dClipboard,
+  projectForClipboard,
+  readFeudal3dClipboardText,
+  shrinkImageDataUrl,
+  thumbnailFromProject,
+  type Feudal3dClipboardProject,
+} from "./feudal3dClipboard";
+import { savePastedFeudal3dProject } from "./feudal3dProjectFile";
 
 /**
  * Feudal3D：自研三维建模页（面向平板触摸操作）。
@@ -755,6 +768,8 @@ export default function Feudal3dPage() {
   const [captureAssembly, setCaptureAssembly] = useState(false);
   const [assemblyOpen, setAssemblyOpen] = useState(false);
   const [recentOnAssembly, setRecentOnAssembly] = useState(false);
+  const [clipNote, setClipNote] = useState("");
+  const liveProjectRef = useRef<AssemblySnapshot | null>(null);
   const [assemblyIncoming, setAssemblyIncoming] = useState<unknown>(null);
   const [nativePart,setNativePart]=useState<Feudal3dPartHandoff|null>(null);
   const [pendingPart, setPendingPart] = useState<Feudal3dPartHandoff | null>(null);
@@ -1200,6 +1215,68 @@ export default function Feudal3dPage() {
     treeOpen,
   ]);
 
+  const copyModel = async () => {
+    setTopMoreOpen(false);
+    const engine = engineRef.current;
+    let project: Feudal3dClipboardProject | null = null;
+    let thumb = "";
+    if (assemblyOpen && liveProjectRef.current) {
+      project = projectForClipboard(liveProjectRef.current as unknown as Feudal3dClipboardProject);
+    } else if (nativePart?.nativeBodies?.length) {
+      project = buildFeudal3dClipboardProject({
+        name: nativePart.name,
+        nativeBodies: nativePart.nativeBodies,
+        features: nativePart.features,
+      });
+      thumb = engine?.clipboardThumbnail() ?? "";
+    } else if (engine) {
+      project = buildFeudal3dClipboardProject(engine.clipboardModel());
+      thumb = engine.clipboardThumbnail();
+    }
+    if (!project || (!project.components.length && !Object.keys(project.parts).length)) {
+      setClipNote("没有可复制的模型");
+      return;
+    }
+    if (thumb) thumb = await shrinkImageDataUrl(thumb);
+    if (!thumb) thumb = thumbnailFromProject(project);
+    const text = encodeFeudal3dClipboard(project, thumb);
+    const how = await copyFeudal3dModelText(text, `${feudal3dClipboardFileStem(project.name)}.f3d.json`);
+    const note = how === "clipboard"
+      ? `已复制模型「${project.name}」，可在另一台 Feudal3D 粘贴`
+      : how === "download"
+        ? `剪贴板不可用，已下载「${project.name}」模型文件`
+        : "复制模型失败";
+    setClipNote(note);
+    appendFeudal3dLog(how === "failed" ? "error" : "ok", note);
+  };
+
+  const pasteModel = async () => {
+    setTopMoreOpen(false);
+    const text = await readFeudal3dClipboardText();
+    const parsed = text ? parseFeudal3dClipboard(text) : null;
+    if (!parsed) {
+      setClipNote("剪贴板里不是 Feudal3D 模型");
+      appendFeudal3dLog("error", "粘贴模型失败", "剪贴板不是 feudal3dClipboard v1");
+      return;
+    }
+    const thumb = parsed.thumb || thumbnailFromProject(parsed.project);
+    try {
+      const saved = await savePastedFeudal3dProject(parsed.project, parsed.project.name || "未命名零件", thumb);
+      setClipNote(saved.message);
+      appendFeudal3dLog("ok", saved.message);
+      setNativePart(null);
+      setPendingPart(null);
+      setCaptureAssembly(false);
+      setRecentOnAssembly(false);
+      setAssemblyIncoming(parsed.project);
+      setAssemblyOpen(true);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setClipNote(`粘贴失败：${message}`);
+      appendFeudal3dLog("error", "粘贴模型失败", message);
+    }
+  };
+
   /** 底栏删除：删除所选面归属的特征（box/extrude），带确认 */
   const deleteFaceFeature = (fid: number) => {
     const feat = st.features.find((f) => f.id === fid);
@@ -1221,6 +1298,9 @@ export default function Feudal3dPage() {
           incomingSnapshot={assemblyIncoming}
           onIncomingConsumed={() => setAssemblyIncoming(null)}
           initialRecentOpen={recentOnAssembly}
+          onLiveSnapshot={(snap) => { liveProjectRef.current = snap; }}
+          onCopyModel={() => { void copyModel(); }}
+          onPasteModel={() => { void pasteModel(); }}
           onClose={() => { setRecentOnAssembly(false); setAssemblyOpen(false); }}
           onOpenPart={(part) => {
             setAssemblyOpen(false);
@@ -1304,7 +1384,7 @@ export default function Feudal3dPage() {
                 <button
                   type="button"
                   style={topMoreOpen ? miniPrimaryBtnStyle : miniBtnStyle}
-                  title="更多：复刻SW / 装配 / 最近项目 / 工程图 / 框选截图 / 参考：懒石网 / 日志"
+                  title="更多：复刻SW / 装配 / 最近项目 / 复制模型 / 粘贴模型 / 工程图 / 框选截图 / 参考：懒石网 / 日志"
                   aria-haspopup="menu"
                   aria-expanded={topMoreOpen}
                   onClick={() => setTopMoreOpen((v) => !v)}
@@ -1316,6 +1396,8 @@ export default function Feudal3dPage() {
                     <button type="button" role="menuitem" style={topMoreItemPrimaryStyle} onClick={() => { setTopMoreOpen(false); setCaptureAssembly(true); setAssemblyOpen(true); }}>复刻当前 SW</button>
                     <button type="button" role="menuitem" style={topMoreItemStyle} onClick={() => { setTopMoreOpen(false); setCaptureAssembly(false); setAssemblyOpen(true); }}>装配</button>
                     <button type="button" role="menuitem" style={topMoreItemStyle} title="打开最近打开过的 Feudal3D 项目" onClick={() => { setTopMoreOpen(false); setCaptureAssembly(false); setRecentOnAssembly(true); setAssemblyOpen(true); }}>最近项目</button>
+                    <button type="button" role="menuitem" style={topMoreItemStyle} title="把当前零件或已打开的项目复制到剪贴板，公网和本地可以互相粘贴" onClick={() => { void copyModel(); }}>复制模型</button>
+                    <button type="button" role="menuitem" style={topMoreItemStyle} title="从剪贴板读入另一台 Feudal3D 复制的模型，保存进最近项目并打开" onClick={() => { void pasteModel(); }}>粘贴模型</button>
                     <button type="button" role="menuitem" style={topMoreItemStyle} title="打开 STEP/STP 文件预览（本地 OpenCascade 解析，首次使用才加载内核）" onClick={() => { setTopMoreOpen(false); setShowStep(true); }}>STEP 预览</button>
                     <button type="button" role="menuitem" style={topMoreItemStyle} title="按当前模型出 A4 工程图（四视图 + 钣金下料展开），可下载 SVG/PNG" onClick={() => { setTopMoreOpen(false); setShowDrawing(true); }}>工程图</button>
                     <div style={{ display: "grid", width: "100%" }} onClick={() => setTopMoreOpen(false)}>
@@ -1333,6 +1415,7 @@ export default function Feudal3dPage() {
           </div>
           {hintOpen ? <div style={{ marginTop: 4, color: "#4b5563" }}>{modeHint(st)}</div> : null}
           {st.message ? <div style={msgStyle}>{st.message}</div> : null}
+          {clipNote ? <div style={msgStyle}>{clipNote}</div> : null}
           {st.mode === "select" ? (
             <>
               <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 8 }}>

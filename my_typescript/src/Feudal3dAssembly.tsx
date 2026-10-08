@@ -2134,7 +2134,7 @@ const compactDangerBtn = { ...miniDangerBtnStyle, padding: "2px 7px", fontSize: 
 
 const docKeyOf = (c: Component) => `${c.path}|${c.configuration}`;
 
-export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=false, incomingSnapshot, onIncomingConsumed, initialRecentOpen=false }: { onClose: () => void; onOpenPart?: (part: Feudal3dPartHandoff) => void; captureOnOpen?:boolean; incomingSnapshot?: unknown; onIncomingConsumed?: () => void; initialRecentOpen?: boolean }) {
+export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=false, incomingSnapshot, onIncomingConsumed, initialRecentOpen=false, onLiveSnapshot, onCopyModel, onPasteModel }: { onClose: () => void; onOpenPart?: (part: Feudal3dPartHandoff) => void; captureOnOpen?:boolean; incomingSnapshot?: unknown; onIncomingConsumed?: () => void; initialRecentOpen?: boolean; onLiveSnapshot?: (snapshot: AssemblySnapshot | null) => void; onCopyModel?: () => void; onPasteModel?: () => void }) {
   const [snapshot, setSnapshot] = useState<AssemblySnapshot | null>(null);
   const [root, setRoot] = useState<THREE.Group | null>(null);
   const [busy, setBusy] = useState(false); const [message, setMessage] = useState("正在读取已保存的装配…");
@@ -2199,7 +2199,10 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
       if (o instanceof THREE.Mesh) { o.geometry.dispose(); for (const m of Array.isArray(o.material) ? o.material : [o.material]) m.dispose(); }
     });
   }, []);
-  useEffect(() => { snapshotRef.current = snapshot; }, [snapshot]);
+  const onLiveSnapshotRef = useRef(onLiveSnapshot);
+  onLiveSnapshotRef.current = onLiveSnapshot;
+  useEffect(() => { snapshotRef.current = snapshot; onLiveSnapshotRef.current?.(snapshot); }, [snapshot]);
+  useEffect(() => () => { onLiveSnapshotRef.current?.(null); }, []);
 
   const initialCapture=useRef<Promise<AssemblySnapshot>|null>(null);
   useEffect(() => {
@@ -3215,6 +3218,8 @@ export default function Feudal3dAssembly({ onClose, onOpenPart, captureOnOpen=fa
           <button type="button" style={miniBtnStyle} disabled={busy} onClick={() => void openProjectFromDisk()}>打开项目</button>
           <button type="button" style={miniBtnStyle} disabled={busy} title="打开最近打开过的 .f3d.json，以及项目目录里的文件" onClick={() => setRecentOpen(true)}>最近项目</button>
           <button type="button" style={miniBtnStyle} disabled={!snapshot || busy} onClick={() => void saveProjectToDisk()}>保存项目</button>
+          <button type="button" style={miniBtnStyle} disabled={!snapshot || busy} title="复制当前项目到剪贴板，另一台 Feudal3D 可粘贴" onClick={() => onCopyModel?.()}>复制模型</button>
+          <button type="button" style={miniBtnStyle} disabled={busy} title="从剪贴板粘贴另一台复制的 Feudal3D 模型" onClick={() => onPasteModel?.()}>粘贴模型</button>
           <button type="button" style={miniBtnStyle} disabled={!snapshot || busy} title="重新生成所有零件的三维显示；增删零件或修改零件数据后会自动重建，删除或修改配合不需要重建" onClick={() => { skipRebuildFor.current = null; setRebuildVersion(v => v + 1); }}>重建模型</button>
           <button type="button" style={miniBtnStyle} disabled={busy || !history.length} title="撤销最近一次项目更改（读取 SW / 打开 / 新建 / 插入 / 删除），可连续还原，Ctrl+Z" onClick={() => { void undoStep(); }}>还原上一步</button>
           <button type="button" style={miniBtnStyle} disabled={busy} onClick={() => { void createOrdinary(); }}>新建普通模型</button>

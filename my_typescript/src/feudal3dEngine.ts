@@ -1,5 +1,5 @@
 import {groupCadFaces,type CadSurface} from "./feudal3dFaces";
-import {bodyGeometry, type NativeBody,type NativeOperation} from "./feudal3dNative";
+import {bodyGeometry, copyNativeBody, type NativeBody,type NativeOperation} from "./feudal3dNative";
 import { sprocketGeometry, sprocketLoop, sprocketTipRadius, SPROCKET_08B } from "./feudal3dSprocket";
 import type {Feudal3dBodyPick} from "./Feudal3dBodyEditor";
 import * as THREE from "three";
@@ -730,6 +730,62 @@ export class Feudal3dEngine {
     if(this.nativeGroup){this.scene.remove(this.nativeGroup);for(const solid of this.nativeSolids)this.disposeSolid(solid);}
     this.nativeGroup=null;this.nativePick=null;this.nativeSolids=[];for(const solid of this.solids)solid.mesh.visible=true;
   }
+
+  /** 复制到剪贴板：优先参数化实体，否则用当前网格，钣金同时带可编辑定义 */
+  clipboardModel(): { name: string; nativeBodies: NativeBody[]; sheet: import("./feudal3dSheet").Feudal3dSheetSpec | null; features: Feudal3dFeatureInfo[] } {
+    const name = this.partName.trim() || "未命名零件";
+    const features = this.snapshotFeatures();
+    if (this.nativeBodies.length) {
+      return { name, nativeBodies: this.nativeBodies.map((b) => copyNativeBody(b)), sheet: null, features };
+    }
+    const doc = this.exportDocument();
+    const sheet = this.workspace === "sheet" && doc.sheet ? doc.sheet : null;
+    const meshes: THREE.Mesh[] = [];
+    if (sheet && this.sheetSolid) meshes.push(this.sheetSolid.mesh);
+    else for (const solid of this.solids) if (solid.mesh.visible) meshes.push(solid.mesh);
+    const nativeBodies = meshes.map((mesh, i) => this.meshAsImportedBody(mesh, meshes.length === 1 ? name : `${name}-${i + 1}`));
+    return { name, nativeBodies, sheet, features };
+  }
+
+  /** 当前视图缩成小图，随剪贴板带走，粘贴端写成缩略图 */
+  clipboardThumbnail(): string {
+    try {
+      const src = this.renderer.domElement;
+      if (!src.width || !src.height) return "";
+      const maxW = 160;
+      const maxH = 120;
+      const scale = Math.min(maxW / src.width, maxH / src.height, 1);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(src.width * scale));
+      canvas.height = Math.max(1, Math.round(src.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return "";
+      ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/png");
+    } catch {
+      return "";
+    }
+  }
+
+  private meshAsImportedBody(mesh: THREE.Mesh, name: string): NativeBody {
+    mesh.updateWorldMatrix(true, false);
+    const attr = mesh.geometry.getAttribute("position");
+    const positions: number[] = [];
+    const point = new THREE.Vector3();
+    for (let i = 0; i < attr.count; i++) {
+      point.fromBufferAttribute(attr, i).applyMatrix4(mesh.matrixWorld);
+      positions.push(point.x, point.y, point.z);
+    }
+    const src = mesh.geometry.index;
+    const indices: number[] = [];
+    if (src) {
+      for (let i = 0; i < src.count; i++) indices.push(src.getX(i));
+    } else {
+      for (let i = 0; i < attr.count; i++) indices.push(i);
+    }
+    return { type: "importedBody", name, positions, indices, scale: [1, 1, 1], evaluated: { positions, indices, volumeMm3: 0 } };
+  }
+
 
 
   private host: HTMLElement;
