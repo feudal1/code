@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { OrbitControls } from "@react-three/drei";
+import { TrackballControls } from "@react-three/drei";
 import * as THREE from "three";
 import { swBridgeRequest } from "./swMcpClient";
 import type { ReverseCut, ReverseFeature, ReverseReport } from "./feudal3dReverse";
@@ -1590,11 +1590,8 @@ function View({ root, fit, selected, hidden, isolated, componentNames, facePicks
     }
     el.style.cursor = moveTargetRef.current ? "grab" : "default";
     const controls = orbit.current;
-    const prevTouches = controls ? { one: controls.touches.ONE, two: controls.touches.TWO } : null;
-    if (controls) {
-      controls.enableRotate = false;
-      controls.touches.TWO = controls.touches.ONE;
-    }
+    const prevNoRotate = controls ? !!controls.noRotate : false;
+    if (controls) controls.noRotate = true;
     const raycaster = new THREE.Raycaster();
     const ndc = new THREE.Vector2();
     const hit = new THREE.Vector3();
@@ -1823,11 +1820,7 @@ function View({ root, fit, selected, hidden, isolated, componentNames, facePicks
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
-      if (controls && prevTouches) {
-        controls.enableRotate = true;
-        controls.touches.ONE = prevTouches.one;
-        controls.touches.TWO = prevTouches.two;
-      }
+      if (controls) controls.noRotate = prevNoRotate;
     };
   }, [moveMode, gl]);
   useEffect(() => {
@@ -1865,7 +1858,6 @@ function View({ root, fit, selected, hidden, isolated, componentNames, facePicks
     // 只有第一次、点「适应窗口」、隔离或切换投影才重摆相机；零件移动导致的场景重建不改视角
     const place = !placed.current || userFit || isoChanged || camSwapped;
     const look = (placed.current ? lookKept.current : new THREE.Vector3(-1, 1, -0.7)).clone().normalize();
-    cam.up.set(0, 0, 1);
     if (oc.isOrthographicCamera) {
       oc.left = -size.width / 2; oc.right = size.width / 2; oc.top = size.height / 2; oc.bottom = -size.height / 2;
       if (!place) { oc.updateProjectionMatrix(); return; }
@@ -1873,6 +1865,7 @@ function View({ root, fit, selected, hidden, isolated, componentNames, facePicks
       const dist = radius * 4;
       oc.near = -dist * 2; oc.far = dist * 2;
       oc.position.copy(center).addScaledVector(look, -dist);
+      // 只在真正摆相机时收回 Z-up，避免拖视角时被场景重建拧回去卡住
       oc.up.set(0, 0, 1);
       oc.lookAt(center); oc.updateProjectionMatrix(); orbit.current?.target.copy(center); orbit.current?.update();
       lookKept.current.copy(oc.getWorldDirection(new THREE.Vector3()));
@@ -1980,16 +1973,45 @@ function View({ root, fit, selected, hidden, isolated, componentNames, facePicks
     const componentId = e.object.userData.componentId || "";
     if (pickFaces) onPickFace?.(facePickFromHit(e), componentId);
     else if (!moveMode || componentId) onSelect(componentId);
-  }} /><OrbitControls ref={orbit} makeDefault enableRotate={!moveMode} minPolarAngle={0.05} maxPolarAngle={Math.PI - 0.05} minAzimuthAngle={-Infinity} maxAzimuthAngle={Infinity} onChange={() => onCameraOrientationRef.current?.(camera.quaternion.clone())} /></>;
+  }} /><TrackballControls ref={orbit} makeDefault rotateSpeed={1.35} staticMoving noRotate={!!moveMode} onChange={() => onCameraOrientationRef.current?.(camera.quaternion.clone())} /></>;
 }
 
 type OrbitPad = {
-  rotateLeft?: (angle: number) => void;
-  rotateUp?: (angle: number) => void;
-  pan?: (deltaX: number, deltaY: number) => void;
-  dollyIn?: (dollyScale: number) => void;
-  dollyOut?: (dollyScale: number) => void;
+  target: THREE.Vector3;
+  update?: () => void;
+  noRotate?: boolean;
 };
+
+/** 装配手柄：绕目标做轨迹球旋转（无极角卡死） */
+function trackballLook(camera: THREE.Camera, target: THREE.Vector3, dx: number, dy: number) {
+  if (!dx && !dy) return;
+  const eye = new THREE.Vector3().subVectors(camera.position, target);
+  let up = camera.up.clone().normalize();
+  up.sub(eye.clone().multiplyScalar(up.dot(eye)));
+  if (up.lengthSq() < 1e-10) {
+    up = Math.abs(eye.z) < 0.99 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+    up.sub(eye.clone().multiplyScalar(up.dot(eye)));
+  }
+  up.normalize();
+  const right = new THREE.Vector3().crossVectors(up, eye);
+  if (right.lengthSq() < 1e-10) return;
+  right.normalize();
+  const qYaw = new THREE.Quaternion().setFromAxisAngle(up, -dx);
+  eye.applyQuaternion(qYaw);
+  camera.up.applyQuaternion(qYaw);
+  right.crossVectors(camera.up, eye);
+  if (right.lengthSq() < 1e-10) {
+    camera.position.copy(target).add(eye);
+    camera.lookAt(target);
+    return;
+  }
+  right.normalize();
+  const qPitch = new THREE.Quaternion().setFromAxisAngle(right, -dy);
+  eye.applyQuaternion(qPitch);
+  camera.up.applyQuaternion(qPitch);
+  camera.position.copy(target).add(eye);
+  camera.lookAt(target);
+}
 
 /** 装配视图的手柄：左摇杆绕目标旋转，右摇杆平移，LB/RB 缩放。 */
 function AssemblyGamepad({ moveMode, pickFaces, onFit, onTogglePersp, onCancel, onHint, onSelect, onPickFace }: {
@@ -2027,17 +2049,28 @@ function AssemblyGamepad({ moveMode, pickFaces, onFit, onTogglePersp, onCancel, 
       const panX = pad.panX || (props.moveMode ? pad.lookX : 0);
       const panY = pad.panY || (props.moveMode ? pad.lookY : 0);
       if (!props.moveMode && (pad.lookX || pad.lookY)) {
-        orbit.rotateLeft?.(pad.lookX * dt * 1.55);
-        orbit.rotateUp?.(-pad.lookY * dt * 1.55);
+        trackballLook(camera, orbit.target, pad.lookX * dt * 1.55, -pad.lookY * dt * 1.55);
+        orbit.update?.();
       }
       if (panX || panY) {
         const span = Math.max(120, size.height) * 0.62 * dt;
-        orbit.pan?.(panX * span, -panY * span);
+        const view = camera.getWorldDirection(new THREE.Vector3());
+        const right = new THREE.Vector3().crossVectors(view, camera.up);
+        if (right.lengthSq() > 1e-10) right.normalize();
+        else right.set(1, 0, 0);
+        const up = new THREE.Vector3().crossVectors(right, view).normalize();
+        // TrackballControls.pan 用屏幕像素量级；这里沿用原 span
+        const offset = right.multiplyScalar(-panX * span * 0.02).add(up.multiplyScalar(panY * span * 0.02));
+        camera.position.add(offset);
+        orbit.target.add(offset);
+        orbit.update?.();
       }
       if (pad.zoom) {
-        const scale = Math.exp(-Math.abs(pad.zoom) * dt * 1.35);
-        if (pad.zoom > 0) orbit.dollyIn?.(scale);
-        else orbit.dollyOut?.(scale);
+        const eye = new THREE.Vector3().subVectors(camera.position, orbit.target);
+        const scale = Math.exp(-pad.zoom * dt * 1.35);
+        eye.multiplyScalar(scale);
+        camera.position.copy(orbit.target).add(eye);
+        orbit.update?.();
       }
     }
     if (pad.fit) props.onFit();

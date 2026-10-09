@@ -924,6 +924,8 @@ export class Feudal3dEngine {
 
   // 相机（绕 target 的球坐标）+ 过渡动画
   private cam: CamState = { ...DEFAULT_CAM };
+  /** 轨迹球轨道的相机 up；越过极点也不用 yaw/pitch 夹死 */
+  private camUp = new THREE.Vector3(0, 1, 0);
   private camAnim: { from: CamState; to: CamState; start: number; dur: number } | null = null;
   private gamepadClock = 0;
   private gamepadSeen = false;
@@ -5341,6 +5343,11 @@ export class Feudal3dEngine {
     };
   }
 
+  /** 程序化视角（适应窗口/正对草图面）时，把 up 收回世界 Y，避免轨迹球滚转残留 */
+  private resetCamUpForEuler() {
+    this.camUp.set(0, Math.cos(this.cam.pitch) >= 0 ? 1 : -1, 0);
+  }
+
   private applyCam() {
     const d = this.camDir(this.cam.yaw, this.cam.pitch);
     const place = this.cameraPlacement(d);
@@ -5349,7 +5356,16 @@ export class Feudal3dEngine {
       this.cam.ty + d.y * place.dist,
       this.cam.tz + d.z * place.dist,
     );
-    this.camera.up.set(0, Math.cos(this.cam.pitch) >= 0 ? 1 : -1, 0);
+    // up 与视线正交；退化时回退世界 Y / X
+    const up = this.camUp.clone().sub(d.clone().multiplyScalar(this.camUp.dot(d)));
+    if (up.lengthSq() < 1e-10) {
+      up.set(0, Math.cos(this.cam.pitch) >= 0 ? 1 : -1, 0);
+      up.sub(d.clone().multiplyScalar(up.dot(d)));
+      if (up.lengthSq() < 1e-10) up.set(1, 0, 0);
+    }
+    up.normalize();
+    this.camUp.copy(up);
+    this.camera.up.copy(up);
     this.camera.lookAt(this.cam.tx, this.cam.ty, this.cam.tz);
     const half = (CAM_FOV_DEG * Math.PI) / 360;
     this.camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(half) * this.cam.dist / place.dist));
@@ -5483,6 +5499,8 @@ export class Feudal3dEngine {
     // yaw 走最短弧
     to = { ...to, yaw: from.yaw + wrapPi(to.yaw - from.yaw) };
     this.camAnim = { from, to, start: performance.now(), dur };
+    // 动画用欧拉插值，结束后 up 按世界 Y 对齐
+    this.resetCamUpForEuler();
   }
 
   private panBy(dx: number, dy: number) {
@@ -5496,15 +5514,39 @@ export class Feudal3dEngine {
   }
 
   private rotateBy(dx: number, dy: number) {
-    // yaw 自由环绕 360°；pitch 只夹在近 ±90°，越过极点会翻 camera.up 拧视角
-    this.cam.yaw = this.wrapCamAngle(this.cam.yaw - dx * 0.0075);
-    this.cam.pitch = THREE.MathUtils.clamp(this.cam.pitch + dy * 0.0075, -1.52, 1.52);
-  }
+    // 轨迹球：绕当前屏幕 up / right 转，越过极点不夹死；水平拖在任何俯仰角都有响应
+    if (!dx && !dy) return;
+    const sens = 0.0075;
+    const eye = this.camDir(this.cam.yaw, this.cam.pitch);
+    let up = this.camUp.clone().sub(eye.clone().multiplyScalar(this.camUp.dot(eye)));
+    if (up.lengthSq() < 1e-10) {
+      up = Math.abs(eye.y) < 0.99 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+      up.sub(eye.clone().multiplyScalar(up.dot(eye)));
+    }
+    up.normalize();
+    const right = new THREE.Vector3().crossVectors(up, eye);
+    if (right.lengthSq() < 1e-10) return;
+    right.normalize();
 
-  private wrapCamAngle(a: number): number {
-    while (a > Math.PI) a -= Math.PI * 2;
-    while (a <= -Math.PI) a += Math.PI * 2;
-    return a;
+    const qYaw = new THREE.Quaternion().setFromAxisAngle(up, -dx * sens);
+    eye.applyQuaternion(qYaw).normalize();
+    up.applyQuaternion(qYaw);
+    up.sub(eye.clone().multiplyScalar(up.dot(eye)));
+    if (up.lengthSq() < 1e-10) up.set(0, 1, 0);
+    else up.normalize();
+    right.crossVectors(up, eye);
+    if (right.lengthSq() > 1e-10 && dy) {
+      right.normalize();
+      const qPitch = new THREE.Quaternion().setFromAxisAngle(right, -dy * sens);
+      eye.applyQuaternion(qPitch).normalize();
+      up.applyQuaternion(qPitch);
+      up.sub(eye.clone().multiplyScalar(up.dot(eye)));
+      if (up.lengthSq() < 1e-10) up.set(0, 1, 0);
+      else up.normalize();
+    }
+    this.camUp.copy(up);
+    this.cam.pitch = Math.asin(THREE.MathUtils.clamp(eye.y, -1, 1));
+    this.cam.yaw = Math.atan2(eye.x, eye.z);
   }
 
   private resize() {
@@ -5533,6 +5575,7 @@ export class Feudal3dEngine {
       this.cam.yaw = f.yaw + (t.yaw - f.yaw) * e;
       this.cam.pitch = f.pitch + (t.pitch - f.pitch) * e;
       this.cam.dist = f.dist + (t.dist - f.dist) * e;
+      this.resetCamUpForEuler();
       if (k >= 1) this.camAnim = null;
     }
     this.applyCam();
