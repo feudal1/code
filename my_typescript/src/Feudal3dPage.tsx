@@ -21,7 +21,12 @@ import { FEUDAL3D_VIEW_EVENT, setAgentPageState, type Feudal3dView } from "./age
 import { FEUDAL3D_DEMO_DOCUMENT, feudal3dAssemblyOpenApiUrl, loadLastFeudal3dDocument, saveLastFeudal3dDocument } from "./feudal3dDocument";
 import { onDocChanged } from "./docBus";
 import { sheetKFactor } from "./feudal3dSheet";
-import { Feudal3dReferencePanel } from "./Feudal3dReferencePanel";
+import {
+  Feudal3dReferencePanel,
+  MODEL_REF_SITES,
+  initialModelRefSiteId,
+  openRefSitePopup,
+} from "./Feudal3dReferencePanel";
 import {
   buildFeudal3dClipboardProject,
   copyFeudal3dModelText,
@@ -799,8 +804,13 @@ export default function Feudal3dPage() {
   const [showDrawing, setShowDrawing] = useState(false);
   const [showStep, setShowStep] = useState(false);
   const [shotActive, setShotActive] = useState(false);
-  /** 右侧懒石网参考面板 */
+  /** 右侧模型参考面板（懒石网可内嵌，其它站右半屏打开） */
   const [refPanelOpen, setRefPanelOpen] = useState(false);
+  const [refSiteId, setRefSiteId] = useState(initialModelRefSiteId);
+  const [refSitesMenuOpen, setRefSitesMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!topMoreOpen) setRefSitesMenuOpen(false);
+  }, [topMoreOpen]);
   const sheetMode = st.workspace === "sheet";
   useEffect(() => {
     setSketchXform(null);
@@ -1384,7 +1394,7 @@ export default function Feudal3dPage() {
                 <button
                   type="button"
                   style={topMoreOpen ? miniPrimaryBtnStyle : miniBtnStyle}
-                  title="更多：复刻SW / 装配 / 最近项目 / 复制模型 / 粘贴模型 / 工程图 / 框选截图 / 参考：懒石网 / 日志"
+                  title="更多：复刻SW / 装配 / 最近项目 / 复制模型 / 粘贴模型 / 工程图 / 框选截图 / 模型参考站点 / 日志"
                   aria-haspopup="menu"
                   aria-expanded={topMoreOpen}
                   onClick={() => setTopMoreOpen((v) => !v)}
@@ -1403,7 +1413,54 @@ export default function Feudal3dPage() {
                     <div style={{ display: "grid", width: "100%" }} onClick={() => setTopMoreOpen(false)}>
                       <Feudal3dRegionScreenshot partName={!assemblyOpen ? st.partName || undefined : undefined} buttonStyle={topMoreItemStyle} />
                     </div>
-                    <button type="button" role="menuitem" style={refPanelOpen ? topMoreItemPrimaryStyle : topMoreItemStyle} title="在右侧面板打开懒石网机械设备模型做参考（可拖宽、可关闭）" onClick={() => { setTopMoreOpen(false); setRefPanelOpen((v) => !v); }}>{refPanelOpen ? "关闭参考：懒石网" : "参考：懒石网"}</button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      style={refPanelOpen || refSitesMenuOpen ? topMoreItemPrimaryStyle : topMoreItemStyle}
+                      title="机械模型/图纸参考站：懒石网可内嵌，其它站在右半屏打开"
+                      aria-expanded={refSitesMenuOpen}
+                      onClick={() => setRefSitesMenuOpen((v) => !v)}
+                    >
+                      模型参考站点{refSitesMenuOpen ? "▴" : "▾"}
+                    </button>
+                    {refSitesMenuOpen ? (
+                      <div role="group" aria-label="模型参考站点列表" style={{ display: "flex", flexDirection: "column", gap: 2, padding: "2px 0 4px 8px", borderLeft: "2px solid #e5e7eb", margin: "0 0 2px 4px" }}>
+                        {refPanelOpen ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            style={topMoreItemStyle}
+                            title="关闭右侧参考面板"
+                            onClick={() => { setTopMoreOpen(false); setRefPanelOpen(false); }}
+                          >
+                            关闭参考面板
+                          </button>
+                        ) : null}
+                        {MODEL_REF_SITES.map((site) => {
+                          const active = refPanelOpen && refSiteId === site.id;
+                          return (
+                            <button
+                              key={site.id}
+                              type="button"
+                              role="menuitem"
+                              style={active ? topMoreItemPrimaryStyle : topMoreItemStyle}
+                              title={site.tip || site.url}
+                              onClick={() => {
+                                setRefSiteId(site.id);
+                                try { window.localStorage.setItem("feudal3d.modelRef.siteId", site.id); } catch { /* ignore */ }
+                                setRefPanelOpen(true);
+                                setTopMoreOpen(false);
+                                if (site.embed === "external") {
+                                  openRefSitePopup(site.url, `feudal3d-ref-${site.id}`);
+                                }
+                              }}
+                            >
+                              {site.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
                     <button type="button" role="menuitem" style={topMoreItemStyle} title="建模操作与生成到 SolidWorks 的结果日志" onClick={() => { setTopMoreOpen(false); setShowLog(true); }}>日志{logRecords.length > 0 ? ` ${logRecords.length}` : ""}</button>
                     {st.partName ? (
                       <button type="button" role="menuitem" style={topMoreItemStyle} title={`复制当前零件名：${st.partName}`} onClick={() => void copyPartName()}>{nameCopied ? "已复制 ✓" : "复制零件名"}</button>
@@ -1856,7 +1913,7 @@ export default function Feudal3dPage() {
         />
       ) : null}
     </div>
-    {refPanelOpen ? <Feudal3dReferencePanel onClose={() => setRefPanelOpen(false)} /> : null}
+    {refPanelOpen ? <Feudal3dReferencePanel siteId={refSiteId} onSiteIdChange={setRefSiteId} onClose={() => setRefPanelOpen(false)} /> : null}
     </div>
   );
 }
