@@ -1980,7 +1980,7 @@ function View({ root, fit, selected, hidden, isolated, componentNames, facePicks
     const componentId = e.object.userData.componentId || "";
     if (pickFaces) onPickFace?.(facePickFromHit(e), componentId);
     else if (!moveMode || componentId) onSelect(componentId);
-  }} /><OrbitControls ref={orbit} makeDefault enableRotate={!moveMode} minPolarAngle={0} maxPolarAngle={Math.PI} onChange={() => onCameraOrientationRef.current?.(camera.quaternion.clone())} /></>;
+  }} /><OrbitControls ref={orbit} makeDefault enableRotate={!moveMode} minPolarAngle={0.05} maxPolarAngle={Math.PI - 0.05} minAzimuthAngle={-Infinity} maxAzimuthAngle={Infinity} onChange={() => onCameraOrientationRef.current?.(camera.quaternion.clone())} /></>;
 }
 
 type OrbitPad = {

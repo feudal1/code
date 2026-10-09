@@ -5496,12 +5496,9 @@ export class Feudal3dEngine {
   }
 
   private rotateBy(dx: number, dy: number) {
-    this.cam.yaw -= dx * 0.0075;
-    let pitch = this.cam.pitch + dy * 0.0075;
-    while (pitch > Math.PI) pitch -= Math.PI * 2;
-    while (pitch <= -Math.PI) pitch += Math.PI * 2;
-    this.cam.yaw = this.wrapCamAngle(this.cam.yaw);
-    this.cam.pitch = pitch;
+    // yaw 自由环绕 360°；pitch 只夹在近 ±90°，越过极点会翻 camera.up 拧视角
+    this.cam.yaw = this.wrapCamAngle(this.cam.yaw - dx * 0.0075);
+    this.cam.pitch = THREE.MathUtils.clamp(this.cam.pitch + dy * 0.0075, -1.52, 1.52);
   }
 
   private wrapCamAngle(a: number): number {
