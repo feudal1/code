@@ -27,6 +27,7 @@ import {
   initialModelRefSiteId,
   openRefSitePopup,
 } from "./Feudal3dReferencePanel";
+import Feudal3dDailyPracticePanel from "./Feudal3dDailyPracticePanel";
 import {
   buildFeudal3dClipboardProject,
   copyFeudal3dModelText,
@@ -808,6 +809,8 @@ export default function Feudal3dPage() {
   const [refPanelOpen, setRefPanelOpen] = useState(false);
   const [refSiteId, setRefSiteId] = useState(initialModelRefSiteId);
   const [refSitesMenuOpen, setRefSitesMenuOpen] = useState(false);
+  /** 右侧每日练习面板（参考图 + 分步计时） */
+  const [practiceOpen, setPracticeOpen] = useState(false);
   useEffect(() => {
     if (!topMoreOpen) setRefSitesMenuOpen(false);
   }, [topMoreOpen]);
@@ -1394,7 +1397,7 @@ export default function Feudal3dPage() {
                 <button
                   type="button"
                   style={topMoreOpen ? miniPrimaryBtnStyle : miniBtnStyle}
-                  title="更多：复刻SW / 装配 / 最近项目 / 复制模型 / 粘贴模型 / 工程图 / 框选截图 / 模型参考站点 / 日志"
+                  title="更多：复刻SW / 装配 / 最近项目 / 复制模型 / 粘贴模型 / 工程图 / 框选截图 / 模型参考站点 / 每日练习 / 日志"
                   aria-haspopup="menu"
                   aria-expanded={topMoreOpen}
                   onClick={() => setTopMoreOpen((v) => !v)}
@@ -1448,6 +1451,7 @@ export default function Feudal3dPage() {
                               onClick={() => {
                                 setRefSiteId(site.id);
                                 try { window.localStorage.setItem("feudal3d.modelRef.siteId", site.id); } catch { /* ignore */ }
+                                setPracticeOpen(false);
                                 setRefPanelOpen(true);
                                 setTopMoreOpen(false);
                                 if (site.embed === "external") {
@@ -1461,6 +1465,22 @@ export default function Feudal3dPage() {
                         })}
                       </div>
                     ) : null}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      style={practiceOpen ? topMoreItemPrimaryStyle : topMoreItemStyle}
+                      title="每日练习：右侧参考图 + 分步计时，对照图纸手动建模"
+                      onClick={() => {
+                        setTopMoreOpen(false);
+                        setPracticeOpen((v) => {
+                          const next = !v;
+                          if (next) setRefPanelOpen(false);
+                          return next;
+                        });
+                      }}
+                    >
+                      每日练习{practiceOpen ? " ✓" : ""}
+                    </button>
                     <button type="button" role="menuitem" style={topMoreItemStyle} title="建模操作与生成到 SolidWorks 的结果日志" onClick={() => { setTopMoreOpen(false); setShowLog(true); }}>日志{logRecords.length > 0 ? ` ${logRecords.length}` : ""}</button>
                     {st.partName ? (
                       <button type="button" role="menuitem" style={topMoreItemStyle} title={`复制当前零件名：${st.partName}`} onClick={() => void copyPartName()}>{nameCopied ? "已复制 ✓" : "复制零件名"}</button>
@@ -1914,6 +1934,13 @@ export default function Feudal3dPage() {
       ) : null}
     </div>
     {refPanelOpen ? <Feudal3dReferencePanel siteId={refSiteId} onSiteIdChange={setRefSiteId} onClose={() => setRefPanelOpen(false)} /> : null}
+    {practiceOpen ? (
+      <Feudal3dDailyPracticePanel
+        featureVersion={st.featureVersion}
+        features={st.features}
+        onClose={() => setPracticeOpen(false)}
+      />
+    ) : null}
     </div>
   );
 }

@@ -7,6 +7,7 @@ import { defineConfig, type Logger, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import electron from "vite-plugin-electron/simple";
 import { lazystonesProxyPlugin } from "./vite-lazystones-proxy";
+import { feudal3dPracticePlugin } from "./vite-feudal3d-practice";
 
 const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 
@@ -68,11 +69,20 @@ function isPublicTunnelHost(hostHeader: string): boolean {
     host.endsWith(".cpolar.cn") ||
     host.endsWith(".cpolar.top") ||
     host.endsWith(".trycloudflare.com") ||
+    host.endsWith(".tunnelmole.net") ||
+    host.endsWith(".tunnelmole.com") ||
+    host.endsWith(".free.pinggy.net") ||
+    host.endsWith(".run.pinggy-free.link") ||
+    host.endsWith(".a.free.pinggy.link") ||
+    host.endsWith(".a.pinggy.link") ||
+    host.endsWith(".pinggy.io") ||
     host.endsWith(".ngrok-free.app") ||
     host.endsWith(".ngrok-free.dev") ||
     host.endsWith(".ngrok.app") ||
     host.endsWith(".ngrok.io") ||
-    host.endsWith(".lhr.life")
+    host.endsWith(".lhr.life") ||
+    host.endsWith(".localhost.run") ||
+    host.endsWith(".serveo.net")
   );
 }
 
@@ -387,6 +397,7 @@ export default defineConfig(({ mode }) => ({
     viteStartupTimingPlugin(),
     /** 懒石网参考面板同源代理；须在 servePackedBuildOnTunnelPlugin 之前 */
     lazystonesProxyPlugin(),
+    feudal3dPracticePlugin(),
     servePackedBuildOnTunnelPlugin(),
     swPluginLogProxyStatePlugin(),
     react(),
