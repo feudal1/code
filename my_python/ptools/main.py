@@ -27,11 +27,9 @@ from ptools import COMMAND_REGISTRY, MAIN_COMMAND_REGISTRY
 
 # 导入 cmd_wrappers / 内嵌命令模块以注册所有命令包装器（逐个导入，缺依赖的跳过）
 for _module in (
-    "ptools.cmd_wrappers.blender_commands",
     "ptools.cmd_wrappers.cad_commands",
     "ptools.cmd_wrappers.llm_commands",
     "ptools.cmd_wrappers.pdf_commands",
-    "ptools.cmd_wrappers.ue_commands",
     "ptools.cmd_wrappers.memory_commands",
 ):
     try:
