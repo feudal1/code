@@ -1,0 +1,462 @@
+import fs from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
+import { defineConfig, type Logger, type Plugin } from "vite";
+import react from "@vitejs/plugin-react";
+import electron from "vite-plugin-electron/simple";
+import { lazystonesProxyPlugin } from "./vite-lazystones-proxy";
+import { feudal3dPracticePlugin } from "./vite-feudal3d-practice";
+
+const projectRoot = path.dirname(fileURLToPath(import.meta.url));
+
+/** 供 Vite 代理与 dedupe 插件共享：null=未知，true=通，false=断 */
+const swPluginLogProxyUp = { current: null as boolean | null };
+
+let swPluginLogViteLogger: Logger | undefined;
+
+function stripAnsi(text: string): string {
+  return text.replace(/\u001b\[[0-9;]*m/g, "");
+}
+
+function isSwPluginLogProxyError(text: string): boolean {
+  const plain = stripAnsi(text);
+  return plain.includes("http proxy error") && plain.includes("sw-plugin-log");
+}
+
+function logSwPluginLogDisconnect(err: Error): void {
+  const msg = `[vite] /api/sw-plugin-log 代理已断开 ← 127.0.0.1:8789 (${err.message})`;
+  if (swPluginLogViteLogger) {
+    swPluginLogViteLogger.warn(msg, { timestamp: true });
+  } else {
+    console.warn(msg);
+  }
+}
+
+function logSwPluginLogReconnect(): void {
+  const msg = "[vite] /api/sw-plugin-log 代理已恢复 → 127.0.0.1:8789";
+  if (swPluginLogViteLogger) {
+    swPluginLogViteLogger.info(msg, { timestamp: true });
+  } else {
+    console.log(msg);
+  }
+}
+
+/** 插件日志代理：断开/恢复各提示一次，持续断开不刷屏（自行打印并屏蔽 Vite 默认重复日志） */
+function swPluginLogProxyStatePlugin(): Plugin {
+  return {
+    name: "sw-plugin-log-proxy-state",
+    configureServer(server) {
+      swPluginLogViteLogger = server.config.logger;
+      const origError = swPluginLogViteLogger.error.bind(swPluginLogViteLogger);
+      swPluginLogViteLogger.error = (msg, options) => {
+        const text = typeof msg === "string" ? msg : String(msg);
+        if (isSwPluginLogProxyError(text)) return;
+        origError(msg, options);
+      };
+    },
+  };
+}
+
+/**
+ * 开发态与生产预览（vite preview）共用的代理规则：SW API 经 chat-proxy(8787)；
+ * 插件日志直连插件 HTTP(8789)。抽成函数避免 server/preview 两处配置漂移。
+ */
+function isPublicTunnelHost(hostHeader: string): boolean {
+  const host = hostHeader.split(":")[0].toLowerCase();
+  return (
+    host.endsWith(".cpolar.cn") ||
+    host.endsWith(".cpolar.top") ||
+    host.endsWith(".trycloudflare.com") ||
+    host.endsWith(".tunnelmole.net") ||
+    host.endsWith(".tunnelmole.com") ||
+    host.endsWith(".free.pinggy.net") ||
+    host.endsWith(".run.pinggy-free.link") ||
+    host.endsWith(".a.free.pinggy.link") ||
+    host.endsWith(".a.pinggy.link") ||
+    host.endsWith(".pinggy.io") ||
+    host.endsWith(".ngrok-free.app") ||
+    host.endsWith(".ngrok-free.dev") ||
+    host.endsWith(".ngrok.app") ||
+    host.endsWith(".ngrok.io") ||
+    host.endsWith(".lhr.life") ||
+    host.endsWith(".localhost.run") ||
+    host.endsWith(".serveo.net")
+  );
+}
+
+const TUNNEL_STATIC_MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".map": "application/json",
+};
+
+/** In-memory cache of compressed dist-web files, keyed by path+mtime+encoding. */
+const tunnelCompressCache = new Map<string, Buffer>();
+const COMPRESSIBLE_EXT = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg", ".map"]);
+
+function pickEncoding(req: IncomingMessage): "br" | "gzip" | null {
+  const ae = String(req.headers["accept-encoding"] || "");
+  if (/\bbr\b/.test(ae)) return "br";
+  if (/\bgzip\b/.test(ae)) return "gzip";
+  return null;
+}
+
+function compressFor(enc: "br" | "gzip", key: string, raw: Buffer): Buffer {
+  const k = `${key}|${enc}`;
+  const hit = tunnelCompressCache.get(k);
+  if (hit) return hit;
+  const out =
+    enc === "br"
+      ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9 } })
+      : zlib.gzipSync(raw, { level: 9 });
+  if (tunnelCompressCache.size > 400) tunnelCompressCache.clear();
+  tunnelCompressCache.set(k, out);
+  return out;
+}
+
+function endMaybeCompressed(req: IncomingMessage, res: ServerResponse, raw: Buffer, key: string, compressible: boolean): void {
+  res.setHeader("Vary", "Accept-Encoding");
+  const enc = compressible && raw.length > 1024 ? pickEncoding(req) : null;
+  const body = enc ? compressFor(enc, key, raw) : raw;
+  if (enc) res.setHeader("Content-Encoding", enc);
+  res.setHeader("Content-Length", String(body.length));
+  res.end(body);
+}
+
+function sendTunnelIndexHtml(req: IncomingMessage, res: ServerResponse, filePath: string): void {
+  const html = fs.readFileSync(filePath, "utf8");
+  const js = html.match(/assets\/index-[^"']+\.js/)?.[0] ?? "?";
+  const marked = html.replace(
+    "<head>",
+    `<head>\n    <!-- tunnel-packed ${js} -->`,
+  );
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.setHeader("Pragma", "no-cache");
+  const st = fs.statSync(filePath);
+  endMaybeCompressed(req, res, Buffer.from(marked, "utf8"), `${filePath}|${st.mtimeMs}`, true);
+}
+
+function sendTunnelFile(req: IncomingMessage, res: ServerResponse, filePath: string, urlPath: string): void {
+  const ext = path.extname(filePath).toLowerCase();
+  res.statusCode = 200;
+  res.setHeader("Content-Type", TUNNEL_STATIC_MIME[ext] || "application/octet-stream");
+  // Vite's hashed /assets/* never change content under the same name.
+  const hashed = urlPath.startsWith("/assets/") && /-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/.test(urlPath);
+  res.setHeader(
+    "Cache-Control",
+    ext === ".html" ? "no-store" : hashed ? "public, max-age=31536000, immutable" : "public, max-age=120",
+  );
+  const st = fs.statSync(filePath);
+  endMaybeCompressed(req, res, fs.readFileSync(filePath), `${filePath}|${st.mtimeMs}`, COMPRESSIBLE_EXT.has(ext));
+}
+
+/**
+ * cpolar 等隧道扛不住 Vite 开发态成百上千个未打包模块（连接被掐、页面黑屏）。
+ * 公网 Host 直接吐 dist-web；本机 localhost / 局域网仍走 HMR。
+ */
+function servePackedBuildOnTunnelPlugin(): Plugin {
+  return {
+    name: "serve-web-build-on-tunnel",
+    configureServer(server) {
+      const distDir = path.resolve(projectRoot, "dist-web");
+      let logged = false;
+      // 公网 Host 仍须把 buildApiProxy() 的前缀交给 Vite proxy，勿被 dist-web SPA 吞掉
+      const proxySkipPrefixes = Object.keys(buildApiProxy());
+      server.middlewares.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
+        if (!isPublicTunnelHost(String(req.headers.host || ""))) {
+          next();
+          return;
+        }
+        const urlPath = decodeURIComponent((req.url || "/").split("?")[0] || "/");
+        const isProxied = proxySkipPrefixes.some(
+          (prefix) => urlPath === prefix || urlPath.startsWith(`${prefix}/`),
+        );
+        if (
+          isProxied ||
+          urlPath.startsWith("/@") ||
+          urlPath.startsWith("/node_modules")
+        ) {
+          next();
+          return;
+        }
+        if (!logged) {
+          logged = true;
+          server.config.logger.info("[vite] 公网隧道 Host 改走 dist-web 打包页（避免开发模块被掐断）");
+        }
+        const indexHtml = path.join(distDir, "index.html");
+        if (!fs.existsSync(indexHtml)) {
+          res.statusCode = 503;
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          res.end(
+            "<!doctype html><meta charset=utf-8><title>正在打包</title>" +
+              "<body style='font:16px/1.6 sans-serif;max-width:560px;margin:48px auto;padding:0 16px'>" +
+              "<h2>公网入口正在准备</h2>" +
+              "<p>隧道已通，但还没有打包产物。本机执行 <code>npm run build:web</code>，或重新跑 t.ps1。</p>" +
+              "<p>开发调试请用 <code>http://127.0.0.1:5173</code>。</p>" +
+              "</body>",
+          );
+          return;
+        }
+        const relative = urlPath === "/" ? "" : urlPath.replace(/^\/+/, "").replace(/\\/g, "/");
+        const candidate = path.resolve(distDir, relative);
+        const distPrefix = distDir.endsWith(path.sep) ? distDir : distDir + path.sep;
+        if (candidate !== distDir && !candidate.startsWith(distPrefix)) {
+          res.statusCode = 400;
+          res.end("Bad path");
+          return;
+        }
+        if (relative && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          sendTunnelFile(req, res, candidate, urlPath);
+          return;
+        }
+        const ext = path.extname(urlPath);
+        if (ext && ext !== ".html") {
+          res.statusCode = 404;
+          res.end("Not found");
+          return;
+        }
+        sendTunnelIndexHtml(req, res, indexHtml);
+      });
+    },
+  };
+}
+
+/**
+ * 开发态与生产预览（vite preview）共用的代理规则：SW API 经 chat-proxy(8787)；
+ * 插件日志直连插件 HTTP(8789)。抽成函数避免 server/preview 两处配置漂移。
+ */
+function buildApiProxy() {
+  return {
+    /** 插件日志直连 8789；须写在通配 /api 之前 */
+    /** 行情日线。腾讯不给浏览器跨域，开发态经 Vite 转发。 */
+    /** e-hentai 本机反向代理（eh-proxy :8801）；须写在通配 /api 之前 */
+    "/eh-proxy": {
+      target: "http://127.0.0.1:8801",
+      changeOrigin: true,
+      rewrite: (path: string) => path.replace(/^\/eh-proxy/, "") || "/",
+      timeout: 60_000,
+      proxyTimeout: 60_000,
+    },
+    /**
+     * 日奈剧情演绎（仓库 hina-story/，server.py :8765）：静态页 + /hina-story/api/chat 流式 AI 代理。
+     * 密钥只在 server.py 端读取 ~/.config/hina-story/ai.json；须写在通配 /api 之前。
+     */
+    "/hina-story": {
+      target: "http://127.0.0.1:8765",
+      changeOrigin: true,
+      rewrite: (path: string) => path.replace(/^\/hina-story/, "") || "/",
+      timeout: 180_000,
+      proxyTimeout: 180_000,
+      configure: (proxy: any) => {
+        proxy.on("error", (_err: Error, _req: any, res: any) => {
+          if (res && "writeHead" in res && !res.headersSent && !res.writableEnded) {
+            res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+            res.end("日奈剧情演绎服务未启动：cd hina-story && python3 server.py --port 8765");
+          }
+        });
+      },
+    },
+    "/api/stock-kline": {
+      target: "https://web.ifzq.gtimg.cn",
+      changeOrigin: true,
+      rewrite: (path: string) => path.replace(/^\/api\/stock-kline/, "/appstock/app/fqkline/get"),
+    },
+    /** 东方财富主要指标（年报/季报盈利） */
+    "/api/stock-zyzb": {
+      target: "https://emweb.securities.eastmoney.com",
+      changeOrigin: true,
+      rewrite: (path: string) =>
+        path.replace(/^\/api\/stock-zyzb/, "/PC_HSF10/NewFinanceAnalysis/ZYZBAjaxNew"),
+    },
+    /** 东方财富十大流通股东（按报告期） */
+    "/api/stock-sdltgd": {
+      target: "https://emweb.securities.eastmoney.com",
+      changeOrigin: true,
+      rewrite: (path: string) =>
+        path.replace(/^\/api\/stock-sdltgd/, "/PC_HSF10/ShareholderResearch/PageSDLTGD"),
+    },
+    /** 东方财富股东研究汇总（报告期列表） */
+    "/api/stock-holders": {
+      target: "https://emweb.securities.eastmoney.com",
+      changeOrigin: true,
+      rewrite: (path: string) =>
+        path.replace(/^\/api\/stock-holders/, "/PC_HSF10/ShareholderResearch/PageAjax"),
+    },
+    "/api/sw-plugin-log": {
+      target: "http://127.0.0.1:8789",
+      changeOrigin: true,
+      configure: (proxy: any) => {
+        proxy.on("error", (err: Error, _req: any, res: any) => {
+          if (swPluginLogProxyUp.current !== false) {
+            swPluginLogProxyUp.current = false;
+            logSwPluginLogDisconnect(err);
+          }
+          if (
+            res &&
+            "writeHead" in res &&
+            !res.headersSent &&
+            !res.writableEnded
+          ) {
+            res.writeHead(502, { "Content-Type": "text/plain" });
+            res.end("Bad Gateway");
+          }
+        });
+        proxy.on("proxyRes", () => {
+          if (swPluginLogProxyUp.current !== true) {
+            swPluginLogProxyUp.current = true;
+            logSwPluginLogReconnect();
+          }
+        });
+      },
+    },
+    /**
+     * 其余 /api/*（含流程大厅 part-bom-*、装配体 BOM、对话等）统一转到 chat-proxy。
+     * 用通配避免再漏路由：浏览器/内网穿透只映射 Vite 端口时依赖此代理。
+     */
+    "/api": {
+      target: "http://127.0.0.1:8787",
+      changeOrigin: true,
+      timeout: 130_000,
+      proxyTimeout: 130_000,
+    },
+  };
+}
+
+/** 启动计时基准：vite.config.ts 被加载（= vite 进程里配置生效）的时刻。 */
+const VITE_CONFIG_T0 = Date.now();
+
+function viteStartupTimingLog(step: string): void {
+  console.log(`[startup-timing] vite:${step} +${((Date.now() - VITE_CONFIG_T0) / 1000).toFixed(2)}s`);
+}
+
+/** dev server 监听 / electron 主进程 bundle 完成的打点，输出与 main.ts 的 [startup-timing] 同流。 */
+function viteStartupTimingPlugin(): Plugin {
+  return {
+    name: "startup-timing",
+    configureServer(server) {
+      if (server.httpServer) {
+        server.httpServer.once("listening", () => viteStartupTimingLog("listening"));
+      } else {
+        viteStartupTimingLog("listening(middleware)");
+      }
+    },
+  };
+}
+
+/** electron 主进程子构建（vite-plugin-electron 的 inline config）里的打点插件。 */
+function electronMainBuildTimingPlugin(): Plugin {
+  return {
+    name: "startup-timing-electron-main",
+    closeBundle() {
+      viteStartupTimingLog("electron-main-built");
+    },
+  };
+}
+
+/** 任务栏窗口冷启动要拉的第一批模块，server 起来就后台预转换，首请求直接命中缓存。 */
+const TASKBAR_WARMUP_FILES = [
+  "./src/main.tsx",
+  "./src/DesktopTaskbar.tsx",
+  "./src/desktopTaskbar.css",
+  "./src/electronApi.ts",
+  "./src/chatProxyUrl.ts",
+  "./src/instanceScope.ts",
+  "./src/rootTabs.ts",
+];
+
+export default defineConfig(({ mode }) => ({
+  /** Electron file:// 要相对路径；浏览器 / 公网隧道用绝对路径，避免 /assembly-bom 下资源 404 */
+  base: mode === "web" ? "/" : "./",
+  /**
+   * react / react-dom 首启动就进预打包清单，避免渲染端按需发现新依赖后
+   * 「重新优化 → 整页 reload」把任务栏首屏拖成两次加载。
+   */
+  optimizeDeps: {
+    include: ["react", "react-dom", "react-dom/client"],
+  },
+  /** 开发态：SW API 经 chat-proxy(8787)；插件日志直连插件 HTTP(8789)，仅 npm run dev 时也可看日志 */
+  server: {
+    host: true,
+    /** 局域网用计算机名（如 pc-20251107puiw）访问时，Vite 5.4+ 会校验 Host 头 */
+    allowedHosts: true,
+    proxy: buildApiProxy(),
+    warmup: {
+      clientFiles: TASKBAR_WARMUP_FILES,
+    },
+    watch: {
+      // build:web / electron 主进程产物只是构建输出，变化不该触发 dev 页面整页 reload
+      ignored: ["**/dist-web/**", "**/dist-electron/**"],
+    },
+  },
+  /**
+   * 生产预览（npm run preview:web，供 BOM 公网隧道使用，比 dev 未打包模块走隧道快很多）
+   * 需要和 dev 一样代理 /api，否则打包页面的 BOM/对话请求会 404。
+   */
+  preview: {
+    host: true,
+    allowedHosts: true,
+    proxy: buildApiProxy(),
+  },
+  plugins: [
+    viteStartupTimingPlugin(),
+    /** 懒石网参考面板同源代理；须在 servePackedBuildOnTunnelPlugin 之前 */
+    lazystonesProxyPlugin(),
+    feudal3dPracticePlugin(),
+    servePackedBuildOnTunnelPlugin(),
+    swPluginLogProxyStatePlugin(),
+    react(),
+    ...(mode === "web"
+      ? []
+      : [
+          electron({
+            main: {
+              entry: "electron/main.ts",
+              vite: {
+                plugins: [electronMainBuildTimingPlugin()],
+                build: {
+                  rollupOptions: {
+                    /** CJS 库（sql.js / exceljs）打进 ESM main 会在运行时 module.exports 报错 */
+                    external: ["sql.js", "exceljs"],
+                  },
+                },
+              },
+            },
+            preload: {
+              input: "electron/preload.ts",
+              /**
+               * package.json 为 "type":"module" 时，simple 插件会把 CJS 产物命名为 *.mjs，
+               * Node 会按 ESModule 解析 → preload 内 require 报错，electronAPI 永远不注入。
+               * 强制使用 .cjs 扩展名，保证 CommonJS 预加载可执行。
+               */
+              vite: {
+                build: {
+                  rollupOptions: {
+                    output: {
+                      entryFileNames: "preload.cjs",
+                      chunkFileNames: "[name].cjs",
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        ]),
+  ],
+}));
