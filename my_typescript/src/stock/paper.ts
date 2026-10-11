@@ -191,11 +191,13 @@ export function lotSharesForCash(cash: number, price: number, fraction: number):
  * 只对最新一根日线做一次决定。
  * 当日已有成交则跳过。同日又买又卖：有仓则卖光，空仓则不买。
  * 卖出优先于买入。没有信号则持有不动。
+ * options.pickable === false 时禁止新开买入（卖出仍执行）；缺省不拦。
  */
 export function decidePaperBar(
   ledger: PaperLedger,
   bar: { date: string; close: number },
   signals: Analysis2Signal[],
+  options?: { pickable?: boolean; pickDetail?: string },
 ): { action: PaperAction; next: PaperLedger } {
   const price = bar.close;
   if (!Number.isFinite(price) || price <= 0) throw new Error("收盘价无效");
@@ -231,6 +233,21 @@ export function decidePaperBar(
     return {
       action: { kind: "sell", date: bar.date, shares, price, reason },
       next: applyTrade(ledger, trade),
+    };
+  }
+
+  if (buys.length > 0 && options?.pickable === false) {
+    const labels = buys.map((s) => s.ruleLabel).join("、");
+    const gate = options.pickDetail?.trim() || "挑股筛选未通过";
+    return {
+      action: {
+        kind: "skip",
+        date: bar.date,
+        shares: 0,
+        price,
+        reason: `有买入信号（${labels}）但${gate}`,
+      },
+      next: ledger,
     };
   }
 

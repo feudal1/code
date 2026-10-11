@@ -1,5 +1,6 @@
 /**
  * 000157 模拟盘：收盘后按股票分析2 对最新一根日线决定买或卖。
+ * 买入前须通过挑股筛选（年报/季报盈利 + 大银行近期增持）；卖出不受限。
  * 运行：cd my_typescript && npx tsx scripts/paper-000157-decide.mts
  * 账本：src/stock/paper-000157.json（与页面共用）
  */
@@ -15,6 +16,7 @@ import {
   parsePaperLedger,
   type PaperLedger,
 } from "../src/stock/paper.ts";
+import { fetchPickFiltersDirect } from "../src/stock/pickFilters.ts";
 import { parseTencentDaily, tencentDailyUrl, tencentSymbol } from "../src/stock/quote.ts";
 
 const CODE = "000157";
@@ -51,9 +53,15 @@ async function main(): Promise<void> {
   const macd = calcMacd(daily.klines);
   const kdj = calcKdj(daily.klines);
   const signals = analyzeAnalysis2(macd, kdj);
+  const pick = await fetchPickFiltersDirect(CODE);
   const { ledger, existed } = loadLedger();
   if (ledger.code !== CODE) throw new Error(`账本代码不是 ${CODE}`);
-  const { action, next } = decidePaperBar(ledger, { date: last.date, close: last.close }, signals);
+  const { action, next } = decidePaperBar(
+    ledger,
+    { date: last.date, close: last.close },
+    signals,
+    { pickable: pick.pickable, pickDetail: pick.detail },
+  );
   if (!existed || next !== ledger) saveLedger(next);
   const mtm = markToMarket(next, last.close);
   const line = [
@@ -62,12 +70,17 @@ async function main(): Promise<void> {
     String(action.shares),
     action.price.toFixed(2),
     action.reason,
+    `pickable=${pick.pickable}`,
+    `annual=${pick.annualProfit}`,
+    `quarterly=${pick.quarterlyProfit}`,
+    `banks=${pick.banksAdded.join("|") || "-"}`,
     `cash=${next.cash.toFixed(2)}`,
     `shares=${next.shares}`,
     `pnl=${mtm.pnl.toFixed(2)}`,
     `pnlPercent=${mtm.pnlPercent.toFixed(2)}`,
   ].join(" ");
   console.log(line);
+  console.log(`挑股：${pick.detail}`);
 }
 
 main().catch((err: unknown) => {
