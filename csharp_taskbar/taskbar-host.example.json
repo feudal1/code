@@ -1,5 +1,0 @@
-{
-  "url": "http://localhost:5173/?shell=taskbar",
-  "barHeight": 40,
-  "subtitleScript": "..\\desktop_subtitle.py"
-}
