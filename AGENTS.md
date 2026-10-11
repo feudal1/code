@@ -1,6 +1,14 @@
-# AGENTS.md（code 仓库 → 已全量拆分归档）
+# AGENTS.md（code 主仓库 → 子模块聚合）
 
-本仓库内容已全部拆分到各独立仓库（2026-10-11 第二轮拆分），此后本仓库只作归档保留，不再放新东西。
+本仓库是主仓库，8 个项目仓库以 **git submodule** 挂在根目录下。内容已全量拆分（2026-10-11），新东西放对应子仓库。
+
+**一次性拉全部**（其他电脑）：
+
+```bash
+git clone --recurse-submodules https://gitee.com/feudal_1/code.git
+# 已克隆的补拉子模块：git submodule update --init --recursive
+# 子模块统一拉到各仓库 master 最新：git submodule update --remote
+```
 
 | 仓库 | 路径 | 内容 |
 |------|------|------|

@@ -1,0 +1,24 @@
+[submodule "ts-assistant"]
+	path = ts-assistant
+	url = https://gitee.com/feudal_1/ts-assistant.git
+[submodule "cad-sw-plugin"]
+	path = cad-sw-plugin
+	url = https://gitee.com/feudal_1/cad-sw-plugin.git
+[submodule "cad-acad-plugin"]
+	path = cad-acad-plugin
+	url = https://gitee.com/feudal_1/cad-acad-plugin.git
+[submodule "python-tools"]
+	path = python-tools
+	url = https://gitee.com/feudal_1/python-tools.git
+[submodule "mod-making"]
+	path = mod-making
+	url = https://gitee.com/feudal_1/mod-making.git
+[submodule "taskbar-host"]
+	path = taskbar-host
+	url = https://gitee.com/feudal_1/taskbar-host.git
+[submodule "kira-plugins"]
+	path = kira-plugins
+	url = https://gitee.com/feudal_1/kira-plugins.git
+[submodule "hina-story"]
+	path = hina-story
+	url = https://gitee.com/feudal_1/hina-story.git
