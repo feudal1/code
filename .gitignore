@@ -77,6 +77,9 @@ csharp_cad/
 csharp_sw/
 third_party/
 
+# workbuddy 工具本机会话记忆，不入库
+.workbuddy/
+
 # ts-assistant 本机运行残留（含密钥 / 依赖 / 运行数据，永不入库）
 my_typescript/.env
 my_typescript/bom-tunnel.config.json
