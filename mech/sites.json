@@ -1,0 +1,76 @@
+[
+  {
+    "section": "国内机械CAD模型分享网站（工业/非标/毕设）",
+    "name": "沐风网",
+    "url": "https://www.mfcad.com/",
+    "desc": "国内老牌机械社区，大量 SolidWorks 装配体、非标设备、夹具、减速器模型与 CAD 图纸。部分免费，部分消耗积分（上传模型可赚积分），适合课程设计、毕设参考。"
+  },
+  {
+    "section": "国内机械CAD模型分享网站（工业/非标/毕设）",
+    "name": "开拔网",
+    "url": "https://www.sanweimoxing.com/",
+    "desc": "主打机械三维模型：非标自动化、机器人、生产线、模具、汽车结构；SW / UG / CATIA 模型较多，国内工程师分享居多。"
+  },
+  {
+    "section": "国内机械CAD模型分享网站（工业/非标/毕设）",
+    "name": "3DSOURCE零件库（叁迪）",
+    "url": "https://www.3dsource.cn/",
+    "desc": "国内标准件库：螺栓、轴承、导轨、气缸、减速机等，一键下载 STEP，可直接插入 SolidWorks、Creo，适合机械选型。"
+  },
+  {
+    "section": "国内机械CAD模型分享网站（工业/非标/毕设）",
+    "name": "制造云",
+    "url": "https://www.zhizaoyun.com/",
+    "desc": "海量机械图纸与设备装配模型，行业案例多，含自动化生产线、工程机械模型，可上传模型分享。"
+  },
+  {
+    "section": "国内机械CAD模型分享网站（工业/非标/毕设）",
+    "name": "MISUMI米思米中国官网",
+    "url": "https://www.misumi.com.cn/",
+    "desc": "自动化标准件（模组、丝杆、联轴器、型材），在线配置参数后导出 STEP / SW 原生模型，厂商原厂尺寸可靠。"
+  },
+  {
+    "section": "国外机械模型社区&零件库",
+    "name": "GrabCAD",
+    "url": "https://grabcad.com/library",
+    "desc": "全球最大工程师 CAD 社区，海量机械装配模型（发动机、机器人、机床、变速箱、夹具等），大量 STEP / SLDPRT，注册免费下载。",
+    "note": "强烈推荐。注意版权：商用需看作者协议。"
+  },
+  {
+    "section": "国外机械模型社区&零件库",
+    "name": "TraceParts",
+    "url": "https://www.traceparts.cn/zh/",
+    "desc": "全球厂商零件库（SMC、Festo、SKF、西门子等），支持中文，免费下载 STEP / IGS / DWG，国标、德标、ISO 标准件齐全。"
+  },
+  {
+    "section": "国外机械模型社区&零件库",
+    "name": "PARTcommunity（3Dfindit / CADENAS）",
+    "url": "https://www.3dfindit.com/",
+    "desc": "德国 CADENAS 零件库（原 PARTcommunity，现门户为 3Dfindit），大量国内外厂商机电零部件，多格式导出。国内旧 LinkAble 入口已失效。",
+    "note": "中文资讯可参考 https://www.cadenas.cn/"
+  },
+  {
+    "section": "国外机械模型社区&零件库",
+    "name": "Step.parts",
+    "url": "https://www.step.parts/",
+    "desc": "开源 STEP 零件集合，电子、机械通用小件，全部 STEP 格式，免费直接下载，适合结构设计快速找小零件。"
+  },
+  {
+    "section": "3D打印创客机械模型",
+    "name": "Thingiverse",
+    "url": "https://www.thingiverse.com/",
+    "desc": "老牌开源创客平台，大量可 3D 打印机械结构、机器人、齿轮机构，以 STL 模型为主。"
+  },
+  {
+    "section": "3D打印创客机械模型",
+    "name": "Printables（Prusa）",
+    "url": "https://www.printables.com/",
+    "desc": "Prusa 官方创客平台，高质量 3D 打印机械模型，常附带打印参数。"
+  },
+  {
+    "section": "3D打印创客机械模型",
+    "name": "Sketchfab",
+    "url": "https://sketchfab.com/",
+    "desc": "在线 3D 预览平台，大量机械、机甲、工程机械模型，支持 FBX / STL / STEP 等下载，适合可视化展示。"
+  }
+]

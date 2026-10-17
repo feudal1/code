@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>机械CAD模型站点</title>
+<style>
+  :root {
+    --bg: #f6f7f4;
+    --card: #ffffff;
+    --ink: #1e2a24;
+    --muted: #5a6a62;
+    --cn: #2a7a5c;
+    --intl: #3a5a9a;
+    --print: #8a5a2a;
+    --warn: #8a4a2a;
+    --border: #d5ddd6;
+    --badge: #c45c26;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.6;
+    padding: 28px 16px 48px;
+  }
+  .wrap {
+    width: 100%;
+    max-width: 720px;
+    margin: 0 auto;
+  }
+  header {
+    text-align: center;
+    margin-bottom: 28px;
+  }
+  header h1 {
+    font-size: 1.55rem;
+    font-weight: 650;
+    margin: 0 0 8px;
+    color: var(--ink);
+  }
+  .note {
+    font-size: 0.85rem;
+    color: var(--muted);
+    margin: 0;
+  }
+  section {
+    margin-bottom: 28px;
+  }
+  section h2 {
+    font-size: 1.02rem;
+    font-weight: 650;
+    margin: 0 0 12px;
+    padding-left: 10px;
+    border-left: 4px solid var(--cn);
+    color: var(--ink);
+  }
+  section.intl h2 { border-left-color: var(--intl); }
+  section.print h2 { border-left-color: var(--print); }
+  .links {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  a.card {
+    display: block;
+    text-decoration: none;
+    color: inherit;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px 18px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.04);
+    transition: transform 0.12s, box-shadow 0.12s;
+  }
+  a.card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 22px rgba(0,0,0,0.07);
+  }
+  a.card .bar {
+    height: 4px;
+    border-radius: 2px;
+    margin-bottom: 10px;
+    width: 48px;
+  }
+  a.card.cn .bar { background: var(--cn); }
+  a.card.intl .bar { background: var(--intl); }
+  a.card.print .bar { background: var(--print); }
+  a.card .top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 4px;
+  }
+  a.card .label {
+    font-size: 1.08rem;
+    font-weight: 650;
+  }
+  a.card.cn .label { color: var(--cn); }
+  a.card.intl .label { color: var(--intl); }
+  a.card.print .label { color: var(--print); }
+  .badge {
+    display: inline-block;
+    font-size: 0.72rem;
+    font-weight: 650;
+    color: #fff;
+    background: var(--badge);
+    padding: 2px 8px;
+    border-radius: 999px;
+    line-height: 1.4;
+  }
+  a.card .host {
+    font-size: 0.78rem;
+    color: var(--muted);
+    margin: 0 0 6px;
+    word-break: break-all;
+  }
+  a.card .desc {
+    font-size: 0.88rem;
+    color: var(--muted);
+    margin: 0;
+  }
+  a.card .extra {
+    font-size: 0.82rem;
+    color: var(--warn);
+    margin: 8px 0 0;
+  }
+  footer.warn-box {
+    margin-top: 8px;
+    background: #fff8f2;
+    border: 1px solid #e8d5c4;
+    border-radius: 14px;
+    padding: 16px 18px;
+  }
+  footer.warn-box h2 {
+    font-size: 0.98rem;
+    margin: 0 0 10px;
+    color: var(--warn);
+    border: none;
+    padding: 0;
+  }
+  footer.warn-box ul {
+    margin: 0;
+    padding-left: 1.2em;
+    color: var(--muted);
+    font-size: 0.88rem;
+  }
+  footer.warn-box li { margin-bottom: 6px; }
+  footer.warn-box li:last-child { margin-bottom: 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>机械CAD模型站点</h1>
+    <p class="note">工业/非标/毕设参考 · 点击卡片打开官网</p>
+  </header>
+
+  <section class="cn">
+    <h2>国内机械CAD模型分享网站（工业/非标/毕设）</h2>
+    <div class="links">
+      <a class="card cn" href="https://www.mfcad.com/" target="_blank" rel="noopener noreferrer">
+        <div class="bar"></div>
+        <div class="top"><div class="label">沐风网</div></div>
+        <p class="host">mfcad.com</p>
+        <p class="desc">国内老牌机械社区，大量 SolidWorks 装配体、非标设备、夹具、减速器模型与 CAD 图纸。部分免费，部分消耗积分（上传模型可赚积分），适合课程设计、毕设参考。</p>
+      </a>
+      <a class="card cn" href="https://www.sanweimoxing.com/" target="_blank" rel="noopener noreferrer">
+        <div class="bar"></div>
+        <div class="top"><div class="label">开拔网</div></div>
+        <p class="host">sanweimoxing.com</p>
+        <p class="desc">主打机械三维模型：非标自动化、机器人、生产线、模具、汽车结构；SW / UG / CATIA 模型较多，国内工程师分享居多。</p>
+      </a>
+      <a class="card cn" href="https://www.3dsource.cn/" target="_blank" rel="noopener noreferrer">
+        <div class="bar"></div>
+        <div class="top"><div class="label">3DSOURCE零件库（叁迪）</div></div>
+        <p class="host">3dsource.cn</p>
+        <p class="desc">国内标准件库：螺栓、轴承、导轨、气缸、减速机等，一键下载 STEP，可直接插入 SolidWorks、Creo，适合机械选型。</p>
+      </a>
+      <a class="card cn" href="https://www.zhizaoyun.com/" target="_blank" rel="noopener noreferrer">
+        <div class="bar"></div>
+        <div class="top"><div class="label">制造云</div></div>
+        <p class="host">zhizaoyun.com</p>
+        <p class="desc">海量机械图纸与设备装配模型，行业案例多，含自动化生产线、工程机械模型，可上传模型分享。</p>
+      </a>
+      <a class="card cn" href="https://www.misumi.com.cn/" target="_blank" rel="noopener noreferrer">
+        <div class="bar"></div>
+        <div class="top"><div class="label">MISUMI米思米中国官网</div></div>
+        <p class="host">misumi.com.cn</p>
+        <p class="desc">自动化标准件（模组、丝杆、联轴器、型材），在线配置参数后导出 STEP / SW 原生模型，厂商原厂尺寸可靠。</p>
+      </a>
+    </div>
+  </section>
+
+  <section class="intl">
+    <h2>国外机械模型社区&amp;零件库</h2>
+    <div class="links">
+      <a class="card intl" href="https://grabcad.com/library" target="_blank" rel="noopener noreferrer">
+        <div class="bar"></div>
+        <div class="top">
+          <div class="label">GrabCAD</div>
+          <span class="badge">推荐</span>
+        </div>
+        <p class="host">grabcad.com/library</p>
+        <p class="desc">全球最大工程师 CAD 社区，海量机械装配模型（发动机、机器人、机床、变速箱、夹具等），大量 STEP / SLDPRT，注册免费下载。</p>
+        <p class="extra">注意版权：商用需看作者协议。</p>
+      </a>
+      <a class="card intl" href="https://www.traceparts.cn/zh/" target="_blank" rel="noopener noreferrer">
+        <div class="bar"></div>
+        <div class="top"><div class="label">TraceParts</div></div>
+        <p class="host">traceparts.cn</p>
+        <p class="desc">全球厂商零件库（SMC、Festo、SKF、西门子等），支持中文，免费下载 STEP / IGS / DWG，国标、德标、ISO 标准件齐全。</p>
+      </a>
+      <a class="card intl" href="https://www.3dfindit.com/" target="_blank" rel="noopener noreferrer">
+        <div class="bar"></div>
+        <div class="top"><div class="label">PARTcommunity（3Dfindit）</div></div>
+        <p class="host">3dfindit.com · CADENAS</p>
+        <p class="desc">德国 CADENAS 零件库（原 PARTcommunity，现门户为 3Dfindit），大量国内外厂商机电零部件，多格式导出。国内旧 LinkAble 入口已失效。</p>
+      </a>
+      <a class="card intl" href="https://www.step.parts/" target="_blank" rel="noopener noreferrer">
+        <div class="bar"></div>
+        <div class="top"><div class="label">Step.parts</div></div>
+        <p class="host">step.parts</p>
+        <p class="desc">开源 STEP 零件集合，电子、机械通用小件，全部 STEP 格式，免费直接下载，适合结构设计快速找小零件。</p>
+      </a>
+    </div>
+  </section>
+
+  <section class="print">
+    <h2>3D打印创客机械模型</h2>
+    <div class="links">
+      <a class="card print" href="https://www.thingiverse.com/" target="_blank" rel="noopener noreferrer">
+        <div class="bar"></div>
+        <div class="top"><div class="label">Thingiverse</div></div>
+        <p class="host">thingiverse.com</p>
+        <p class="desc">老牌开源创客平台，大量可 3D 打印机械结构、机器人、齿轮机构，以 STL 模型为主。</p>
+      </a>
+      <a class="card print" href="https://www.printables.com/" target="_blank" rel="noopener noreferrer">
+        <div class="bar"></div>
+        <div class="top"><div class="label">Printables（Prusa）</div></div>
+        <p class="host">printables.com</p>
+        <p class="desc">Prusa 官方创客平台，高质量 3D 打印机械模型，常附带打印参数。</p>
+      </a>
+      <a class="card print" href="https://sketchfab.com/" target="_blank" rel="noopener noreferrer">
+        <div class="bar"></div>
+        <div class="top"><div class="label">Sketchfab</div></div>
+        <p class="host">sketchfab.com</p>
+        <p class="desc">在线 3D 预览平台，大量机械、机甲、工程机械模型，支持 FBX / STL / STEP 等下载，适合可视化展示。</p>
+      </a>
+    </div>
+  </section>
+
+  <footer class="warn-box">
+    <h2>重要提醒</h2>
+    <ul>
+      <li>网上下载的模型大多仅适合学习参考，直接商用需要看原作者版权协议；企业项目优先选用原厂零件库（TraceParts / 米思米 / 3DSOURCE），尺寸精度更可靠。</li>
+      <li>上传分享模型时，注意不要上传公司涉密、未公开的项目图纸。</li>
+    </ul>
+  </footer>
+</div>
+</body>
+</html>
