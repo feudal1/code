@@ -88,3 +88,7 @@ my_typescript/launch-t.vbs
 my_typescript/node_modules/
 my_typescript/tsconfig.tsbuildinfo
 my_typescript/server/data/
+
+# 拆库后本机残留（他人参考代码 / 视频构建产物，不入库）
+otherpeoplecode/
+phil_video_build/
