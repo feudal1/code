@@ -22,3 +22,6 @@
 [submodule "hina-story"]
 	path = hina-story
 	url = git@gitee.com:feudal_1/hina-story.git
+[submodule "feudal3d"]
+	path = feudal3d
+	url = git@gitee.com:feudal_1/feudal3d.git

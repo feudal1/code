@@ -1,6 +1,6 @@
 # AGENTS.md（code 主仓库 → 子模块聚合）
 
-本仓库是主仓库，8 个项目仓库以 **git submodule** 挂在根目录下。内容已全量拆分（2026-10-11），新东西放对应子仓库。
+本仓库是主仓库，项目仓库以 **git submodule** 挂在根目录下。内容已全量拆分（2026-10-11），新东西放对应子仓库。
 
 **一次性拉全部**（其他电脑）：
 
@@ -12,7 +12,8 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 
 | 仓库 | 路径 | 内容 |
 |------|------|------|
-| **ts-assistant** | `E:\code\ts-assistant` | TS 工作助手：chat-proxy 8787 + Vite 5173 web 应用、AI 工作流程、AI 记忆库、日程表、监督代理、Feudal3D 页面 |
+| **ts-assistant** | `E:\code\code\ts-assistant` | TS 工作助手：chat-proxy 8787 + Vite 5173 web 应用、AI 工作流程、AI 记忆库、日程表、监督代理。Feudal3D 页签再导出同级 feudal3d |
+| **feudal3d** | `E:\code\code\feudal3d` | Feudal3D 建模。单独 `npm run dev`：页面 5183 + 接口 8794，不依赖 ts-assistant |
 | **cad-sw-plugin** | `E:\code\cad-sw-plugin` | SolidWorks 命令桥插件 + SW API 参考脚本 |
 | **cad-acad-plugin** | `E:\code\cad-acad-plugin` | AutoCAD C# 插件（原 csharp_cad）+ Interop 依赖库 |
 | **python-tools** | `E:\code\python-tools` | Python 命令桥（ptools）、game_buddy 陪玩、TTS/字幕、GPT-SoVITS（vendor）、PA_Agent 部署笔记 |
