@@ -1,27 +1,27 @@
 [submodule "ts-assistant"]
 	path = ts-assistant
-	url = git@gitee.com:feudal_1/ts-assistant.git
+	url = https://gitee.com/feudal_1/ts-assistant.git
 [submodule "cad-sw-plugin"]
 	path = cad-sw-plugin
-	url = git@gitee.com:feudal_1/cad-sw-plugin.git
+	url = https://gitee.com/feudal_1/cad-sw-plugin.git
 [submodule "cad-acad-plugin"]
 	path = cad-acad-plugin
-	url = git@gitee.com:feudal_1/cad-acad-plugin.git
+	url = https://gitee.com/feudal_1/cad-acad-plugin.git
 [submodule "python-tools"]
 	path = python-tools
-	url = git@gitee.com:feudal_1/python-tools.git
+	url = https://gitee.com/feudal_1/python-tools.git
 [submodule "mod-making"]
 	path = mod-making
-	url = git@gitee.com:feudal_1/mod-making.git
+	url = https://gitee.com/feudal_1/mod-making.git
 [submodule "taskbar-host"]
 	path = taskbar-host
-	url = git@gitee.com:feudal_1/taskbar-host.git
+	url = https://gitee.com/feudal_1/taskbar-host.git
 [submodule "kira-plugins"]
 	path = kira-plugins
-	url = git@gitee.com:feudal_1/kira-plugins.git
+	url = https://gitee.com/feudal_1/kira-plugins.git
 [submodule "hina-story"]
 	path = hina-story
-	url = git@gitee.com:feudal_1/hina-story.git
+	url = https://gitee.com/feudal_1/hina-story.git
 [submodule "feudal3d"]
 	path = feudal3d
-	url = git@gitee.com:feudal_1/feudal3d.git
+	url = https://gitee.com/feudal_1/feudal3d.git
