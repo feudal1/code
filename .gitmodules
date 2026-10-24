@@ -25,3 +25,6 @@
 [submodule "feudal3d"]
 	path = feudal3d
 	url = https://gitee.com/feudal_1/feudal3d.git
+[submodule "rl-aircraft"]
+	path = rl-aircraft
+	url = https://gitee.com/feudal_1/rl-aircraft.git

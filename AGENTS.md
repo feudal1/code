@@ -21,6 +21,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **taskbar-host** | `E:\code\taskbar-host` | 桌面任务栏宿主（csharp_taskbar，按需手动启动） |
 | **kira-plugins** | `E:\code\kira-plugins` | KiraAI 插件集（webchat/kara/zcode/shy/restart/feudal_kira）+ QQBOT 桥 |
 | **hina-story** | `E:\code\hina-story` | 日奈剧情工坊 web 应用 |
+| **rl-aircraft** | `E:\code\rl-aircraft` | 强化学习飞行器：四旋翼定点悬停环境（集体推力 + 机体角速度） |
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
 - 远程均在 Gitee `feudal_1` 名下同名仓库。
