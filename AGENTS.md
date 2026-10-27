@@ -22,6 +22,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **kira-plugins** | `E:\code\kira-plugins` | KiraAI 插件集（webchat/kara/zcode/shy/restart/feudal_kira）+ QQBOT 桥 |
 | **hina-story** | `E:\code\hina-story` | 日奈剧情工坊 web 应用 |
 | **rl-aircraft** | `E:\code\rl-aircraft` | 强化学习飞行器：四旋翼定点悬停环境（集体推力 + 机体角速度） |
+| **ai-tools** | `E:\code\ai-tools` | AI 工具仓库 · 记忆代码库：/takeover 对话原文（`memory/*.ts`）+ `/takeover` 命令正本（`command/takeover.md`）。只记 /takeover 开始的对话，每轮由 AI 写回并 git commit |
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
 - 远程均在 Gitee `feudal_1` 名下同名仓库。
