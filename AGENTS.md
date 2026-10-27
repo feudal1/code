@@ -12,7 +12,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 
 | 仓库 | 路径 | 内容 |
 |------|------|------|
-| **ts-assistant** | `E:\code\code\ts-assistant` | TS 工作助手：chat-proxy 8787 + Vite 5173 web 应用、AI 工作流程、AI 记忆库、日程表、监督代理。Feudal3D 页签再导出同级 feudal3d |
+| **ts-assistant** | `E:\code\code\ts-assistant` | TS 工作助手：chat-proxy 8787 + Vite 5173 web 应用、AI 工作流程、AI 记忆库、日程表、监督代理。`ai-tools/` = 记忆代码库（/takeover 对话原文 `memory/*.ts` + 命令正本）。Feudal3D 页签再导出同级 feudal3d |
 | **feudal3d** | `E:\code\code\feudal3d` | Feudal3D 建模。单独 `npm run dev`：页面 5183 + 接口 8794，不依赖 ts-assistant |
 | **cad-sw-plugin** | `E:\code\cad-sw-plugin` | SolidWorks 命令桥插件 + SW API 参考脚本 |
 | **cad-acad-plugin** | `E:\code\cad-acad-plugin` | AutoCAD C# 插件（原 csharp_cad）+ Interop 依赖库 |
@@ -22,7 +22,6 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **kira-plugins** | `E:\code\kira-plugins` | KiraAI 插件集（webchat/kara/zcode/shy/restart/feudal_kira）+ QQBOT 桥 |
 | **hina-story** | `E:\code\hina-story` | 日奈剧情工坊 web 应用 |
 | **rl-aircraft** | `E:\code\rl-aircraft` | 强化学习飞行器：四旋翼定点悬停环境（集体推力 + 机体角速度） |
-| **ai-tools** | `E:\code\ai-tools` | AI 工具仓库 · 记忆代码库：/takeover 对话原文（`memory/*.ts`）+ `/takeover` 命令正本（`command/takeover.md`）。只记 /takeover 开始的对话，每轮由 AI 写回并 git commit |
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
 - 远程均在 Gitee `feudal_1` 名下同名仓库。
