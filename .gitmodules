@@ -28,3 +28,6 @@
 [submodule "rl-aircraft"]
 	path = rl-aircraft
 	url = https://gitee.com/feudal_1/rl-aircraft.git
+[submodule "game-buddy"]
+	path = game-buddy
+	url = git@gitee.com:feudal_1/game-buddy.git
