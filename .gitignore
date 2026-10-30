@@ -14,6 +14,9 @@ Thumbs.db
 desktop.ini
 .DS_Store
 
+# Gitee API 令牌（本机密钥，永不入库）
+gitee_token.txt
+
 # Generated distribution / packaging output (build artifact)
 distribution/
 my_typescript/dist/

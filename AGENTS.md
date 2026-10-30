@@ -18,6 +18,8 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **cad-acad-plugin** | `E:\code\cad-acad-plugin` | AutoCAD C# 插件（原 csharp_cad）+ Interop 依赖库 |
 | **python-tools** | `E:\code\python-tools` | Python 命令桥（ptools）、game_buddy 陪玩、TTS/字幕、GPT-SoVITS（vendor）、PA_Agent 部署笔记 |
 | **mod-making** | `E:\code\mod-making` | 游戏角色 mod 制作（re4r/mhw/endfield/blender/ue + 指南 + UE 打包配套） |
+| **skyrim-ai** | `E:\code\skyrim-ai` | 老滚5 AI 随从：Mantella + 自家 LLM 网关 + GPT-SoVITS 津风语音桥（8792）+ 完整指南，引擎依赖 python-tools |
+| **game-buddy** | `E:\code\game-buddy` | 游戏陪玩字幕应用（L4D2/MHW），热键直连 ZCode 会话或走 chat-proxy 朗读 |
 | **taskbar-host** | `E:\code\taskbar-host` | 桌面任务栏宿主（csharp_taskbar，按需手动启动） |
 | **kira-plugins** | `E:\code\kira-plugins` | KiraAI 插件集（webchat/kara/zcode/shy/restart/feudal_kira）+ QQBOT 桥 |
 | **hina-story** | `E:\code\hina-story` | 日奈剧情工坊 web 应用 |
@@ -26,6 +28,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
 - 远程均在 Gitee `feudal_1` 名下同名仓库。
 - 处理任务前先切到对应仓库；不要再引用 `E:\code\code\...` 旧路径。
+- Gitee API 令牌（建库/改仓库设置用）存本机 `E:\code\gitee_token.txt`（已 gitignore，**别提交、别外传**）；用法：`POST https://gitee.com/api/v5/user/repos`，body 带 `access_token`。
 
 ## PA_Agent 行情 AI 分析（E:\别人的code\PA_Agent）
 

@@ -31,3 +31,6 @@
 [submodule "game-buddy"]
 	path = game-buddy
 	url = git@gitee.com:feudal_1/game-buddy.git
+[submodule "skyrim-ai"]
+	path = skyrim-ai
+	url = https://gitee.com/feudal_1/skyrim-ai.git
