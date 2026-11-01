@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gamebuddy": {
+      "command": "C:/Users/Administrator/AppData/Local/Programs/Python/Python310/python.exe",
+      "args": ["E:/code/game-buddy/app/gb_mcp_server.py"]
+    }
+  }
+}
