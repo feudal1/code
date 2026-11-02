@@ -19,7 +19,8 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **python-tools** | `E:\code\python-tools` | Python 命令桥（ptools）、game_buddy 陪玩、TTS/字幕、GPT-SoVITS（vendor）、PA_Agent 部署笔记 |
 | **mod-making** | `E:\code\mod-making` | 游戏角色 mod 制作（re4r/mhw/endfield/blender/ue + 指南 + UE 打包配套） |
 | **skyrim-ai** | `E:\code\skyrim-ai` | 老滚5 AI 随从：Mantella + 自家 LLM 网关 + GPT-SoVITS 津风语音桥（8792）+ 完整指南，引擎依赖 python-tools |
-| **game-buddy** | `E:\code\game-buddy` | 游戏陪玩字幕应用（L4D2/MHW），热键直连 ZCode 会话或走 chat-proxy 朗读；开机启动由本仓库独立计划任务可选注册，不随 ts-assistant 强制启动 |
+| **game-buddy** | `E:\code\game-buddy` | 游戏陪玩字幕应用（L4D2/MHW），热键直连 ZCode 会话或走 chat-proxy 朗读；开机启动由本仓库独立计划任务可选注册，不随 ts-assistant 强制启动。另挂 FiveM AI 陪玩人物口 `app/aiped.py`（8809） |
+| **fivem-ai-ped** | `E:\code\fivem-ai-ped` | FiveM AI 陪玩人物「身体」：纯客户端 Lua 资源（自动生成/跟随/头顶说话/F9 说话框），对话字幕语音全走 game-buddy 8809 口 |
 | **taskbar-host** | `E:\code\taskbar-host` | 桌面任务栏宿主（csharp_taskbar）。2026-11-02 起随工作助手开机拉起（ts-assistant `start-on-boot.ps1`），条上显示 game-buddy「AI看摄像头」倒计时；exe 要先 `node build.mjs` |
 | **kira-plugins** | `E:\code\kira-plugins` | KiraAI 插件集（webchat/kara/zcode/shy/restart/feudal_kira）+ QQBOT 桥 |
 | **hina-story** | `E:\code\hina-story` | 日奈剧情工坊 web 应用 |
