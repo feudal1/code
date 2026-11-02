@@ -34,3 +34,6 @@
 [submodule "skyrim-ai"]
 	path = skyrim-ai
 	url = https://gitee.com/feudal_1/skyrim-ai.git
+[submodule "fivem-ai-ped"]
+	path = fivem-ai-ped
+	url = https://gitee.com/feudal_1/fivem-ai-ped.git
