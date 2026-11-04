@@ -37,3 +37,6 @@
 [submodule "fivem-ai-ped"]
 	path = fivem-ai-ped
 	url = https://gitee.com/feudal_1/fivem-ai-ped.git
+[submodule "game-dev"]
+	path = game-dev
+	url = https://gitee.com/feudal_1/game-dev.git
