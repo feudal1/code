@@ -29,6 +29,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
 - 远程均在 Gitee `feudal_1` 名下同名仓库。
+- **公开性例外（2026-11-04 用户明确指定）：`as`、`solidgai` 必须保持私有，不得开源或公开。以后即使用户笼统说“仓库都开源”，也要保留这两个例外，除非用户明确点名撤销限制。**
 - 处理任务前先切到对应仓库；不要再引用 `E:\code\code\...` 旧路径。
 - Gitee API 令牌（建库/改仓库设置用）存本机 `E:\code\gitee_token.txt`（已 gitignore，**别提交、别外传**）；用法：`POST https://gitee.com/api/v5/user/repos`，body 带 `access_token`。
 
