@@ -40,3 +40,9 @@
 [submodule "game-dev"]
 	path = game-dev
 	url = https://gitee.com/feudal_1/game-dev.git
+[submodule "feudalworld-assets"]
+	path = feudalworld-assets
+	url = git@gitee.com:feudal_1/feudalworld-assets.git
+[submodule "video-editing"]
+	path = video-editing
+	url = https://gitee.com/feudal_1/video_editing.git

@@ -26,6 +26,8 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **kira-plugins** | `E:\code\kira-plugins` | KiraAI 插件集（webchat/kara/zcode/shy/restart/feudal_kira）+ QQBOT 桥 |
 | **hina-story** | `E:\code\hina-story` | 日奈剧情工坊 web 应用 |
 | **rl-aircraft** | `E:\code\rl-aircraft` | 强化学习飞行器：四旋翼定点悬停环境（集体推力 + 机体角速度） |
+| **feudalworld-assets** | `E:\code\feudalworld-assets` | FeudalWorld 私有资源库：角色/动作/武器/场景原文件压缩分包（≤40MiB/包，SHA-256 见 manifest.json），配 ts-assistant 的 `scripts/feudalworld-assets.py` 使用 |
+| **video-editing** | `E:\code\video-editing` | 视频素材分析与精华剪辑工具（OCR 字幕/转写/渲染），原片、缓存、导出视频存仓库外，媒体不进库 |
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
 - 远程均在 Gitee `feudal_1` 名下同名仓库。
