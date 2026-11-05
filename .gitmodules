@@ -46,3 +46,6 @@
 [submodule "video-editing"]
 	path = video-editing
 	url = https://gitee.com/feudal_1/video_editing.git
+[submodule "voice-training"]
+	path = voice-training
+	url = https://gitee.com/feudal_1/voice-training.git
