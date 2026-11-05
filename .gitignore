@@ -97,6 +97,15 @@ otherpeoplecode/
 phil_video_build/
 mantella_source/
 py311/
+
+# ZCode 会话本地数据（计划/缓存，不入库）
+.zcode/
+
+# UnrealPak 本机运行残留（Programs + Saved 配置，不入库）
+Engine/
+
+# feudal3d 第二工作副本（RL 训练用，独立 clone 在 fix/screw-box-lid 分支，不入聚合库）
+feudal3d-training/
 mantella_conv.py
 mantella_ctx.py
 mantella_log.py
