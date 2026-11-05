@@ -28,6 +28,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **rl-aircraft** | `E:\code\rl-aircraft` | 强化学习飞行器：四旋翼定点悬停环境（集体推力 + 机体角速度） |
 | **feudalworld-assets** | `E:\code\feudalworld-assets` | FeudalWorld 私有资源库：角色/动作/武器/场景原文件压缩分包（≤40MiB/包，SHA-256 见 manifest.json），配 ts-assistant 的 `scripts/feudalworld-assets.py` 使用 |
 | **video-editing** | `E:\code\video-editing` | 视频素材分析与精华剪辑工具（OCR 字幕/转写/渲染），原片、缓存、导出视频存仓库外，媒体不进库 |
+| **phil_video_build** | `E:\code\phil_video_build` | 天津风讲题：数学精讲视频管线（`script.json` 日语旁白 + 中文字幕 + 印刷体板书 → `tts_batch.py` GPT-SoVITS 逐句 wav → `make_clear.py` 出片），媒体不进库。样板课 `green/` 格林公式，新课复制样板目录改稿；入口指南 `MATH_VIDEO.md` |
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
 - 远程均在 Gitee `feudal_1` 名下同名仓库。
