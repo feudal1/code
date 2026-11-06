@@ -52,3 +52,6 @@
 [submodule "phil_video_build"]
 	path = phil_video_build
 	url = git@gitee.com:feudal_1/phil_video_build.git
+[submodule "stock-sim-qqbot"]
+	path = stock-sim-qqbot
+	url = https://gitee.com/feudal_1/stock-sim-qqbot.git
