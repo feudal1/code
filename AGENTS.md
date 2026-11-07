@@ -29,6 +29,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **feudalworld-assets** | `E:\code\feudalworld-assets` | FeudalWorld 私有资源库：角色/动作/武器/场景原文件压缩分包（≤40MiB/包，SHA-256 见 manifest.json），配 ts-assistant 的 `scripts/feudalworld-assets.py` 使用 |
 | **video-editing** | `E:\code\video-editing` | 视频素材分析与精华剪辑工具（OCR 字幕/转写/渲染），原片、缓存、导出视频存仓库外，媒体不进库 |
 | **phil_video_build** | `E:\code\phil_video_build` | 天津风讲题：数学精讲视频管线（`script.json` 日语旁白 + 中文字幕 + 印刷体板书 → `tts_batch.py` GPT-SoVITS 逐句 wav → `make_clear.py` 出片），媒体不进库。样板课 `green/` 格林公式，新课复制样板目录改稿；入口指南 `MATH_VIDEO.md` |
+| **mech_video_build** | `E:\code\mech_video_build` | 机械原理讲解视频：phil_video_build fork + 逐帧机构动画扩展（板书 `anim` 字段 → 12fps 参数化运动学帧序列与静帧混排编码），样板课 `fourbar/`（四杆机构与曲柄滑块，成片约 6 分半）；入口 `MECH_VIDEO.md`，选题路线图 `research/MECH_TOPICS.md`，媒体不进库 |
 | **stock-sim-qqbot** | `E:\code\stock-sim-qqbot` | A 股 30 分钟纸面模拟 + 官方 QQ C2C 每日买卖播报（**私有，不开源**）；策略 S12 + 近两个月超大单+大单净流入筛选；回测脚本与扩样报告在 `research/` |
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。

@@ -55,3 +55,6 @@
 [submodule "stock-sim-qqbot"]
 	path = stock-sim-qqbot
 	url = https://gitee.com/feudal_1/stock-sim-qqbot.git
+[submodule "mech_video_build"]
+	path = mech_video_build
+	url = https://gitee.com/feudal_1/mech_video_build.git
