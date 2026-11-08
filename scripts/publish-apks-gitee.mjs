@@ -151,4 +151,4 @@ try {
   console.warn(`[gitee] 发行版说明更新失败（附件已传好）：${e instanceof Error ? e.message : e}`);
 }
 
-console.log(`\n下载页：https://gitee.com/${OWNER}/${REPO}/releases/tag/${TAG}`);
+console.log(`\n下载页：https://gitee.com/${OWNER}/${REPO}/releases/latest`);
