@@ -56,9 +56,13 @@ function apkVersion(apkPath) {
       fs.readFileSync(path.join(path.dirname(apkPath), "output-metadata.json"), "utf8"),
     );
     const el = meta?.elements?.[0];
-    return el?.versionName ? `v${el.versionName}` : "";
+    return {
+      label: el?.versionName ? `v${el.versionName}` : "",
+      versionName: String(el?.versionName || ""),
+      versionCode: Number(el?.versionCode) || 0,
+    };
   } catch {
-    return "";
+    return { label: "", versionName: "", versionCode: 0 };
   }
 }
 
@@ -119,12 +123,60 @@ for (const [key, app] of targets) {
     console.log(`[gitee] 删旧附件 ${app.file} #${att.id}`);
   }
   const ver = apkVersion(app.apk);
+  app.version = ver;
   const sizeMB = (fs.statSync(app.apk).size / 1048576).toFixed(1);
   const fd = new FormData();
   fd.append("file", new Blob([fs.readFileSync(app.apk)]), app.file);
   const up = await api(token, `/releases/${release.id}/attach_files`, { method: "POST", body: fd });
-  console.log(`[gitee] ${app.label} ${ver} ${sizeMB}MB → ${up.browser_download_url}`);
-  lines.push(`- [${app.label} ${ver}](${up.browser_download_url})（${sizeMB}MB）`);
+  console.log(`[gitee] ${app.label} ${ver.label} ${sizeMB}MB → ${up.browser_download_url}`);
+  app.downloadUrl = up.browser_download_url;
+  lines.push(`- [${app.label} ${ver.label}](${up.browser_download_url})（${sizeMB}MB）`);
+}
+
+// apks.json 版本清单：App 启动自检拉这个固定直链比 versionCode，判断有没有新版。
+// 只发一个包时另一个包沿用线上旧清单，别拿本地未发布的构建号虚报新版。
+try {
+  let prevManifest = {};
+  try {
+    const r = await fetch(
+      `https://gitee.com/${OWNER}/${REPO}/releases/download/${TAG}/apks.json`,
+      { signal: AbortSignal.timeout(10000) },
+    );
+    if (r.ok) prevManifest = await r.json();
+  } catch {
+    /* 首次发布没有旧清单 */
+  }
+  for (const att of attachments.filter((a) => a.name === "apks.json")) {
+    await api(token, `/releases/${release.id}/attach_files/${att.id}`, { method: "DELETE" });
+  }
+  const manifest = { updatedAt: new Date().toISOString() };
+  for (const [key, app] of Object.entries(APPS)) {
+    const prev = prevManifest?.[key];
+    if (app.downloadUrl) {
+      const v = app.version ?? { versionName: "", versionCode: 0 };
+      manifest[key] = {
+        versionName: v.versionName,
+        versionCode: v.versionCode,
+        sizeBytes: fs.statSync(app.apk).size,
+        url: app.downloadUrl,
+        label: app.label,
+      };
+    } else {
+      manifest[key] = prev ?? {
+        versionName: "",
+        versionCode: 0,
+        sizeBytes: 0,
+        url: `https://gitee.com/${OWNER}/${REPO}/releases/download/${TAG}/${app.file}`,
+        label: app.label,
+      };
+    }
+  }
+  const fd = new FormData();
+  fd.append("file", new Blob([JSON.stringify(manifest, null, 2) + "\n"], { type: "application/json" }), "apks.json");
+  const up = await api(token, `/releases/${release.id}/attach_files`, { method: "POST", body: fd });
+  console.log(`[gitee] 版本清单 → ${up.browser_download_url}`);
+} catch (e) {
+  console.warn(`[gitee] apks.json 上传失败（APK 已传好）：${e instanceof Error ? e.message : e}`);
 }
 
 // 发行版说明同步成当前版本清单（保留不在这次发布范围的另一行旧附件说明）
