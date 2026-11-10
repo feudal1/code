@@ -1,15 +1,17 @@
 /**
  * 安卓 APK 发布到 Gitee 发行版（替代 InfinityFree FTP 上传）。
  *
- * 两个包挂同一个发行版：feudal_1/code 的 tag `apks`「安卓安装包」。
- * 文件名固定 feudal3d.apk / kaoyan.apk → 下载链接稳定：
+ * 三个包挂同一个发行版：feudal_1/code 的 tag `apks`「安卓安装包」。
+ * 文件名固定 feudal3d.apk / kaoyan.apk / story.apk → 下载链接稳定：
  *   https://gitee.com/feudal_1/code/releases/download/apks/feudal3d.apk
  *   https://gitee.com/feudal_1/code/releases/download/apks/kaoyan.apk
+ *   https://gitee.com/feudal_1/code/releases/download/apks/story.apk
  *
  * 用法：
- *   node scripts/publish-apks-gitee.mjs             # 两个包都发
+ *   node scripts/publish-apks-gitee.mjs             # 三个包都发
  *   node scripts/publish-apks-gitee.mjs feudal3d    # 只发一个
  *   node scripts/publish-apks-gitee.mjs kaoyan
+ *   node scripts/publish-apks-gitee.mjs story
  *
  * 凭据：E:\code\gitee_token.txt（第二行 32 位 token；也可 GITEE_TOKEN 环境变量）。
  * APK 先各自打包：feudal3d `npm run apk:release` / ts-assistant\apk-kaoyan `npm run apk:release`。
@@ -35,6 +37,11 @@ const APPS = {
     label: "考研数学",
     file: "kaoyan.apk",
     apk: path.join(codeRoot, "ts-assistant", "apk-kaoyan", "android", "app", "build", "outputs", "apk", "release", "app-release.apk"),
+  },
+  story: {
+    label: "剧情对话",
+    file: "story.apk",
+    apk: path.join(codeRoot, "ts-assistant", "apk-story", "android", "app", "build", "outputs", "apk", "release", "app-release.apk"),
   },
 };
 
@@ -96,7 +103,7 @@ async function ensureRelease(token) {
       tag_name: TAG,
       name: RELEASE_NAME,
       target_commitish: "master",
-      body: "Feudal3D 建模 + 考研数学 安卓安装包（发布脚本自动更新）。",
+      body: "Feudal3D 建模 + 考研数学 + 剧情对话 安卓安装包（发布脚本自动更新）。",
     }),
   });
 }
@@ -187,7 +194,7 @@ try {
     .split("\n")
     .filter((l) => l.trim() && !targets.some(([k]) => l.includes(`${APPS[k].label} v`) || l.includes(`/${APPS[k].file}`)));
   const body = [
-    "Feudal3D 建模 + 考研数学 安卓安装包（发布脚本自动更新）。",
+    "Feudal3D 建模 + 考研数学 + 剧情对话 安卓安装包（发布脚本自动更新）。",
     "",
     ...lines,
     ...kept.filter((l) => !lines.some((n) => n === l)),
