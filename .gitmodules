@@ -48,7 +48,7 @@
 	url = https://gitee.com/feudal_1/video_editing.git
 [submodule "voice-training"]
 	path = voice-training
-	url = https://gitee.com/feudal_1/voice-training.git
+	url = git@gitee.com:feudal_1/voice-training.git
 [submodule "phil_video_build"]
 	path = phil_video_build
 	url = git@gitee.com:feudal_1/phil_video_build.git
@@ -57,7 +57,7 @@
 	url = https://gitee.com/feudal_1/stock-sim-qqbot.git
 [submodule "mech_video_build"]
 	path = mech_video_build
-	url = https://gitee.com/feudal_1/mech_video_build.git
+	url = git@gitee.com:feudal_1/mech_video_build.git
 [submodule "private-data"]
 	path = private-data
 	url = git@gitee.com:feudal_1/private-data.git
