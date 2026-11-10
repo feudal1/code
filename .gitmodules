@@ -58,3 +58,6 @@
 [submodule "mech_video_build"]
 	path = mech_video_build
 	url = https://gitee.com/feudal_1/mech_video_build.git
+[submodule "private-data"]
+	path = private-data
+	url = git@gitee.com:feudal_1/private-data.git

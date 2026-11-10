@@ -31,10 +31,11 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **phil_video_build** | `E:\code\phil_video_build` | 天津风讲题：数学精讲视频管线（`script.json` 日语旁白 + 中文字幕 + 印刷体板书 → `tts_batch.py` GPT-SoVITS 逐句 wav → `make_clear.py` 出片），媒体不进库。样板课 `green/` 格林公式，新课复制样板目录改稿；入口指南 `MATH_VIDEO.md` |
 | **mech_video_build** | `E:\code\mech_video_build` | 机械原理讲解视频：phil_video_build fork + 逐帧机构动画扩展（板书 `anim` 字段 → 12fps 参数化运动学帧序列与静帧混排编码），样板课 `fourbar/`（四杆机构与曲柄滑块，成片约 6 分半）；入口 `MECH_VIDEO.md`，选题路线图 `research/MECH_TOPICS.md`，媒体不进库 |
 | **stock-sim-qqbot** | `E:\code\stock-sim-qqbot` | A 股 30 分钟纸面模拟 + 官方 QQ C2C 每日买卖播报（**私有，不开源**）；策略 S12 + 近两个月超大单+大单净流入筛选；回测脚本与扩样报告在 `research/` |
+| **private-data** | `E:\code\private-data` | 私人数据仓库（**私有，不开源**） |
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
 - 远程均在 Gitee `feudal_1` 名下同名仓库。
-- **公开性例外：`as`、`solidgai`（2026-11-04 用户明确指定）以及 `stock-sim-qqbot`（2026-11-06，用户明确指定不开源）必须保持私有，不得开源或公开。以后即使用户笼统说“仓库都开源”，也要保留这些例外，除非用户明确点名撤销限制。**
+- **公开性例外：`as`、`solidgai`（2026-11-04 用户明确指定）、`stock-sim-qqbot`（2026-11-06，用户明确指定不开源）以及 `private-data`（2026-11-10 用户明确指定为私人数据闭源仓库）必须保持私有，不得开源或公开。以后即使用户笼统说“仓库都开源”，也要保留这些例外，除非用户明确点名撤销限制。**
 - 处理任务前先切到对应仓库；不要再引用 `E:\code\code\...` 旧路径。
 - Gitee API 令牌（建库/改仓库设置用）存本机 `E:\code\gitee_token.txt`（已 gitignore，**别提交、别外传**；文件第二行是 32 位 token）；用法：`POST https://gitee.com/api/v5/user/repos`，body 带 `access_token`。
 - **安卓 APK 发布**：`node scripts/publish-apks-gitee.mjs`（可加 `feudal3d`/`kaoyan` 参数只发一个）。feudal3d + 考研两个 release 包挂本仓库 `apks` 发行版（同名附件自动覆盖），直链 `https://gitee.com/feudal_1/code/releases/download/apks/feudal3d.apk` / `kaoyan.apk`，下载页 `releases/latest`。每次发版同步更新 `apks.json` 版本清单附件（App 启动自检拿它比 versionCode）。InfinityFree `htdocs/apk/` 上传已弃用；各仓库另有 `npm run apk:publish` 快捷命令。
