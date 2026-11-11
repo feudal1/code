@@ -1,0 +1,731 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>两级减速箱 · 程序化装配体爆炸视图</title>
+<style>
+  :root{--accent:#ff6a2a;--blue:#4da3ff;--panel:rgba(14,16,20,.82);--line:rgba(255,255,255,.09);--txt:#e8eaee;--dim:#8b9099}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;overflow:hidden;background:#0a0c10;font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;color:var(--txt)}
+  #view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  .panel{position:fixed;background:var(--panel);border:1px solid var(--line);border-radius:12px;backdrop-filter:blur(10px);box-shadow:0 8px 30px rgba(0,0,0,.45)}
+  #brand{top:14px;left:16px;padding:9px 14px;pointer-events:none}
+  #brand b{font-size:14px;letter-spacing:.12em}
+  #brand span{display:block;font-size:10px;color:var(--dim);letter-spacing:.18em;margin-top:2px}
+  #ctrl{left:14px;bottom:14px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;max-width:280px}
+  .row{display:flex;align-items:center;gap:8px}
+  .row label{font-size:11px;color:var(--dim);width:42px;flex:none}
+  input[type=range]{flex:1;accent-color:var(--accent);height:18px}
+  .btns{display:flex;flex-wrap:wrap;gap:6px}
+  button{background:#1b1e24;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:11px;cursor:pointer;transition:.15s}
+  button:hover{border-color:var(--accent);color:var(--accent)}
+  button.on{background:var(--accent);color:#000;border-color:var(--accent)}
+  #info{right:14px;top:50%;transform:translateY(-50%);width:230px;padding:12px 14px;display:none}
+  #info h3{margin:0 0 2px;font-size:14px;word-break:break-all}
+  #info .sys{display:inline-block;margin:6px 0;font-size:10px;color:var(--accent);border:1px solid var(--accent);border-radius:10px;padding:1px 8px}
+  #info .spec{font-size:11px;color:#c7ccd4;line-height:1.6;white-space:pre-line}
+  #steps{left:50%;bottom:14px;transform:translateX(-50%);padding:8px 14px;display:none;align-items:center;gap:10px}
+  #steps .dot{width:26px;height:26px;border-radius:50%;background:#1b1e24;border:1px solid var(--line);font:11px/26px monospace;text-align:center;cursor:pointer;color:var(--dim)}
+  #steps .dot.cur{background:#ff6a2a;color:#000;border-color:var(--accent)}
+  #steps .dot.done{color:var(--accent);border-color:var(--accent)}
+  #stepName{font-size:11px;color:var(--dim);min-width:120px}
+  #backTop{left:50%;top:16px;transform:translateX(-50%);display:none;padding:7px 18px}
+  #plist{right:14px;top:14px;width:210px;padding:8px 10px;max-height:70vh;overflow:auto}
+  #plist .pi{font-size:10px;color:var(--dim);padding:3px 6px;border-radius:5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #plist .pi:hover{background:rgba(255,255,255,.06);color:var(--txt)}
+  #plist .pi.sel{color:var(--accent)}
+  #hint{left:50%;bottom:14px;transform:translateX(-50%);padding:6px 14px;font-size:10px;color:var(--dim);pointer-events:none;white-space:nowrap}
+  #load{position:fixed;inset:0;background:#0a0c10;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:50;transition:opacity .5s}
+  #load h1{font-size:15px;letter-spacing:.35em;font-weight:300}
+  #loadsub{font-size:10px;color:var(--dim);margin-top:10px}
+  #fpsTag{right:14px;bottom:14px;padding:4px 10px;font:10px monospace;color:var(--dim)}
+  @media (max-width:900px){
+    #plist{display:none}
+    #info{width:180px;top:auto;bottom:150px;transform:none}
+    #ctrl{max-width:210px}
+    #hint{display:none}
+  }
+</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.161.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.161.0/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="load"><h1>两级减速箱 · 装配体</h1><div id="loadsub">程序化建模中…</div></div>
+<div id="brand" class="panel"><b>两级减速箱 · 爆炸拆解</b><span id="brandSub">PROCEDURAL · EXPLODED VIEW</span></div>
+<div id="plist" class="panel"></div>
+<div id="info" class="panel">
+  <h3 id="infoName">—</h3>
+  <span class="sys" id="infoSys">—</span>
+  <div class="spec" id="infoSpec"></div>
+</div>
+<div id="ctrl" class="panel">
+  <div class="row"><label>爆炸</label><input id="exSlider" type="range" min="0" max="100" value="0"></div>
+  <div class="btns">
+    <button id="bStep">分步 S</button>
+    <button id="bXray">透视 X</button>
+    <button id="bDemo">拆解演示 E</button>
+    <button id="bSpin">自转 空格</button>
+    <button id="bShot">截图</button>
+    <button id="bFit">复位</button>
+  </div>
+</div>
+<div id="steps" class="panel">
+  <button id="stepPrev">‹</button><span id="stepDots"></span><span id="stepName"></span><button id="stepNext">›</button>
+</div>
+<button id="backTop" class="panel">返回整机 ⤢</button>
+<div id="hint" class="panel">拖动旋转 · 单击看零件 · 双击聚焦 · 空格自转 · Esc 逐级退出</div>
+<div id="fpsTag" class="panel"></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutlinePass } from 'three/addons/postprocessing/OutlinePass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+/* ---------- renderer / scene ---------- */
+const canvas = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.95;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+{
+  const c = document.createElement('canvas'); c.width = c.height = 512;
+  const g = c.getContext('2d');
+  const r = g.createRadialGradient(256, 200, 40, 256, 256, 420);
+  r.addColorStop(0, '#1a1e26'); r.addColorStop(.55, '#0e1117'); r.addColorStop(1, '#07080b');
+  g.fillStyle = r; g.fillRect(0, 0, 512, 512);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  scene.background = t;
+}
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.01, 5000);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true; controls.dampingFactor = 0.055;
+controls.maxPolarAngle = Math.PI * 0.55;
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+scene.environmentIntensity = 0.55;
+const key = new THREE.DirectionalLight(0xfff4e8, 1.9); key.position.set(4, 6, 3); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02;
+scene.add(key);
+const rim = new THREE.DirectionalLight(0x9db8ff, 0.8); rim.position.set(-5, 3, -6); scene.add(rim);
+const fill = new THREE.DirectionalLight(0xffe0c8, 0.3); fill.position.set(0, -5, 2); scene.add(fill);
+scene.add(new THREE.HemisphereLight(0x8899bb, 0x14161a, 0.35));
+const ground = new THREE.Mesh(new THREE.CircleGeometry(2000, 48),
+  new THREE.ShadowMaterial({ opacity: 0.34 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+
+/* ---------- composer ---------- */
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 }));
+composer.addPass(new RenderPass(scene, camera));
+const outHover = new OutlinePass(new THREE.Vector2(innerWidth, innerHeight), scene, camera);
+outHover.edgeStrength = 2.2; outHover.edgeThickness = 1; outHover.pulsePeriod = 2.4;
+outHover.visibleEdgeColor.set(0x4da3ff); outHover.hiddenEdgeColor.set(0x1a3050);
+composer.addPass(outHover);
+const outSel = new OutlinePass(new THREE.Vector2(innerWidth, innerHeight), scene, camera);
+outSel.edgeStrength = 4.5; outSel.edgeThickness = 1.4;
+outSel.visibleEdgeColor.set(0xff6a2a); outSel.hiddenEdgeColor.set(0x66300f);
+composer.addPass(outSel);
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.15, 0.42, 1.02));
+composer.addPass(new OutputPass());
+composer.setSize(innerWidth, innerHeight);
+
+/* ---------- 状态 ---------- */
+const state = { explode: 0, step: -1, xray: false, selected: null, focus: null, spin: false, demo: null };
+const parts = [];
+const pickables = [];
+const ghostMat = new THREE.MeshStandardMaterial({ color: 0x8fa3bd, metalness: .4, roughness: .6, transparent: true, opacity: .10, depthWrite: false });
+let modelScale = 1, maxDim = 1, axisDir = new THREE.Vector3(1, 0, 0), axisCenter = new THREE.Vector3();
+let dollyCur = 1, dollyApplied = 1, dollyMax = 1;
+const easeIO = t => t * t * (3 - 2 * t);
+const ui = {};
+for (const id of ['info','infoName','infoSys','infoSpec','exSlider','steps','stepDots','stepName','backTop','plist','brandSub','loadsub','load','fpsTag'])
+  ui[id] = document.getElementById(id);
+
+/* ---------- 材质 ---------- */
+const castMat   = new THREE.MeshStandardMaterial({ color: 0x46586c, metalness: .45, roughness: .62 });  // 铸铁端板/端盖
+const castDark  = new THREE.MeshStandardMaterial({ color: 0x2a3340, metalness: .4,  roughness: .7 });
+const gearMat   = new THREE.MeshStandardMaterial({ color: 0xc9cdd6, metalness: .9,  roughness: .3 });   // 大齿轮
+const pinionMat = new THREE.MeshStandardMaterial({ color: 0x9aa2b0, metalness: .85, roughness: .42 });  // 小齿轮
+const shaftMat  = new THREE.MeshStandardMaterial({ color: 0xdfe4ec, metalness: 1,   roughness: .18 });  // 轴
+const ringMat   = new THREE.MeshStandardMaterial({ color: 0xe8ecf4, metalness: 1,   roughness: .12 });  // 轴承圈
+const ballMat   = new THREE.MeshStandardMaterial({ color: 0xf4f6fa, metalness: 1,   roughness: .08 });
+const rodMat    = new THREE.MeshStandardMaterial({ color: 0x5a6270, metalness: .8,  roughness: .5 });
+const nutMat    = new THREE.MeshStandardMaterial({ color: 0xc8a860, metalness: .9,  roughness: .35 });  // 螺母
+const boreDark  = new THREE.MeshStandardMaterial({ color: 0x11141a, metalness: .3,  roughness: .9 });
+const keyMat    = new THREE.MeshStandardMaterial({ color: 0xb8c2d0, metalness: .9,  roughness: .35 });
+
+/* ---------- 机械参数 ----------
+   两级圆柱齿轮减速箱(骨架式):三根轴沿 X,输入 z=+13.05 / 中间 z=0 / 输出 z=-13.05
+   模数 m=0.45,小齿轮 z14(r3.15),大齿轮 z44(r9.9),啮合中心距 13.05,总速比 ≈9.9:1 */
+const M = 0.45, ZP = 14, ZG = 44;
+const RP = M * ZP / 2, RG = M * ZG / 2, MESH = RP + RG;   // 3.15 + 9.9 = 13.05
+const SHY = 10;                       // 轴心高度
+const Z_IN = MESH, Z_MID = 0, Z_OUT = -MESH;
+const PLX = 12, PLT = 1.4;            // 端板 x=±12, 厚1.4
+const XG1 = 2, XG2 = -4;              // 两级齿轮副中心 x
+
+/* ---------- 零件构造工具 ---------- */
+const model = new THREE.Group();
+scene.add(model);
+
+// 直齿轮:梯形齿廓 + 中心孔 + 可选减重孔,挤压沿 X
+function gearGeo(m, z, faceW, boreR, holes = []) {
+  const rTip = m * z / 2 + m, rRoot = m * z / 2 - 1.1 * m, T = Math.PI * 2 / z;
+  const s = new THREE.Shape();
+  for (let i = 0; i < z; i++) {
+    const a = i * T;
+    for (const [f, r] of [[-0.22, rRoot], [-0.14, rTip], [0.14, rTip], [0.22, rRoot], [0.36, rRoot]]) {
+      const x = Math.cos(a + f * T) * r, y = Math.sin(a + f * T) * r;
+      (i === 0 && f === -0.22) ? s.moveTo(x, y) : s.lineTo(x, y);
+    }
+  }
+  s.closePath();
+  const bore = new THREE.Path(); bore.absarc(0, 0, boreR, 0, Math.PI * 2, true); s.holes.push(bore);
+  for (const h of holes) { const p = new THREE.Path(); p.absarc(h.x, h.y, h.r, 0, Math.PI * 2, true); s.holes.push(p); }
+  const g = new THREE.ExtrudeGeometry(s, { depth: faceW, bevelEnabled: false, curveSegments: 4 });
+  g.rotateY(Math.PI / 2);
+  g.translate(-faceW / 2, 0, 0);
+  return g;
+}
+
+// 阶梯轴:车削轮廓 [x, r] → LatheGeometry → 轴沿 X
+function shaftGeo(profile) {
+  const pts = profile.map(([x, r]) => new THREE.Vector2(r, x));
+  const g = new THREE.LatheGeometry(pts, 48);
+  g.rotateZ(Math.PI / 2);
+  return g;
+}
+
+// 环形圈(轴承内外圈/轮毂):[rin,rout] × [x0,x1]
+function ringGeo(rin, rout, x0, x1, seg = 48) {
+  const pts = [new THREE.Vector2(rin, x0), new THREE.Vector2(rout, x0),
+               new THREE.Vector2(rout, x1), new THREE.Vector2(rin, x1), new THREE.Vector2(rin, x0)];
+  const g = new THREE.LatheGeometry(pts, seg);
+  g.rotateZ(Math.PI / 2);
+  return g;
+}
+
+const cylX = (r, len, seg = 32) => new THREE.CylinderGeometry(r, r, len, seg).rotateZ(Math.PI / 2);
+
+// 深沟球轴承(示意):外圈 + 内圈 + 8 钢球
+function bearingPart() {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(ringGeo(4.3, 5.2, -1, 1), ringMat));
+  g.add(new THREE.Mesh(ringGeo(2.0, 3.3, -1, 1), ringMat));
+  const balls = new THREE.InstancedMesh(new THREE.SphereGeometry(0.78, 16, 12), ballMat, 8);
+  const m4 = new THREE.Matrix4();
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4;
+    m4.setPosition(0, Math.cos(a) * 3.8, Math.sin(a) * 3.8);
+    balls.setMatrixAt(i, m4);
+  }
+  g.add(balls);
+  return g;
+}
+
+// 盲端盖:外盖盘 + 内凸台(插入轴承孔) + 4 螺栓,sign=-1 时绕 Y 翻转
+function capPart(sign = 1) {
+  const g = new THREE.Group();
+  const face = new THREE.Mesh(cylX(5.6, 0.9), castMat); face.position.x = 0.45; g.add(face);
+  const pilot = new THREE.Mesh(cylX(4.6, 1.2), castMat); pilot.position.x = -0.6; g.add(pilot);
+  const bolt = cylX(0.45, 0.7, 12);
+  for (let i = 0; i < 4; i++) {
+    const b = new THREE.Mesh(bolt, nutMat);
+    const a = i * Math.PI / 2 + Math.PI / 4;
+    b.position.set(0.5, Math.cos(a) * 4.4, Math.sin(a) * 4.4);
+    g.add(b);
+  }
+  if (sign < 0) g.rotation.y = Math.PI;
+  return g;
+}
+
+/* ---------- 装配 ---------- */
+const partNodes = [];
+function addPart(name, group, x, y, z, ex) {
+  group.name = name;
+  group.position.set(x, y, z);
+  group.userData.ex = ex;   // {dir,dist,delay,step,shell,spec}
+  model.add(group);
+  partNodes.push(group);
+  return group;
+}
+const NX = new THREE.Vector3(-1, 0, 0), PX = new THREE.Vector3(1, 0, 0);
+
+// 端板(组原点 = 板中心 y 8.75,轴心局部 y = 1.25)
+function platePart(sign) {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(new RoundedBoxGeometry(PLT, 25.5, 37, 4, 0.6), castMat));
+  for (const z of [Z_IN, Z_MID, Z_OUT]) {
+    const boss = new THREE.Mesh(cylX(6.0, 1.8), castMat);
+    boss.position.set(sign * (PLT / 2 + 0.8), 1.25, z);
+    g.add(boss);
+    const bore = new THREE.Mesh(cylX(5.05, 0.3, 32), boreDark);
+    bore.position.set(sign * (PLT / 2 + 1.55), 1.25, z);
+    g.add(bore);
+    const boreIn = new THREE.Mesh(cylX(5.05, 0.3, 32), boreDark);
+    boreIn.position.set(-sign * (PLT / 2 - 0.1), 1.25, z);
+    g.add(boreIn);
+  }
+  for (const z of [-10, 10]) {
+    const foot = new THREE.Mesh(new RoundedBoxGeometry(3, 1.8, 7, 3, 0.3), castDark);
+    foot.position.set(0, -13.35, z);
+    g.add(foot);
+  }
+  return g;
+}
+
+/* ---------- 装配 ---------- */
+{
+  // 端板 L/R
+  addPart('左端板', platePart(-1), -PLX, 8.75, 0,
+    { dir: NX, dist: 20, delay: 0.06, step: 1, shell: true, spec: '铸铁端板 · 3×轴承座孔\n拉杆连接 · 地脚螺栓孔×4' });
+  addPart('右端板', platePart(+1), +PLX, 8.75, 0,
+    { dir: PX, dist: 20, delay: 0.06, step: 1, shell: true, spec: '铸铁端板 · 3×轴承座孔\n拉杆连接 · 地脚螺栓孔×4' });
+
+  // 盲端盖 ×4(输入左/中间左右/输出右)
+  addPart('端盖·输入', capPart(-1), -(PLX + PLT / 2 + 1.7), SHY, Z_IN,
+    { dir: NX, dist: 30, delay: 0, step: 0, shell: true, spec: '闷盖 · 螺栓×4\n防尘/封闭轴承腔' });
+  addPart('端盖·中间左', capPart(-1), -(PLX + PLT / 2 + 1.7), SHY, Z_MID,
+    { dir: NX, dist: 30, delay: 0, step: 0, shell: true, spec: '闷盖 · 螺栓×4' });
+  addPart('端盖·中间右', capPart(+1), +(PLX + PLT / 2 + 1.7), SHY, Z_MID,
+    { dir: PX, dist: 30, delay: 0, step: 0, shell: true, spec: '闷盖 · 螺栓×4' });
+  addPart('端盖·输出', capPart(+1), +(PLX + PLT / 2 + 1.7), SHY, Z_OUT,
+    { dir: PX, dist: 30, delay: 0, step: 0, shell: true, spec: '闷盖 · 螺栓×4\n防尘/封闭轴承腔' });
+
+  // 拉杆×4 + 螺母×8
+  {
+    const g = new THREE.Group();
+    const rod = cylX(0.7, 28);
+    const nut = new THREE.CylinderGeometry(1.05, 1.05, 0.9, 6).rotateZ(Math.PI / 2);
+    for (const y of [-1.5, 19.8]) for (const z of [-15.5, 15.5]) {
+      const r = new THREE.Mesh(rod, rodMat); r.position.set(0, y - 8.75, z); g.add(r);
+      for (const s of [-1, 1]) {
+        const n = new THREE.Mesh(nut, nutMat);
+        n.position.set(s * 13.6, y - 8.75, z); g.add(n);
+      }
+    }
+    addPart('拉杆×4·螺母×8', g, 0, 8.75, 0,
+      { dir: PX, dist: 19, delay: 0, step: 0, shell: false, spec: 'M8 拉杆 · 连接双端板\n整体向右抽出' });
+  }
+
+  // 轴承 ×6(在端板孔位)
+  const bPos = [[-PLX, SHY, Z_IN, '输入左'], [+PLX, SHY, Z_IN, '输入右'],
+                [-PLX, SHY, Z_MID, '中间左'], [+PLX, SHY, Z_MID, '中间右'],
+                [-PLX, SHY, Z_OUT, '输出左'], [+PLX, SHY, Z_OUT, '输出右']];
+  for (const [x, y, z, tag] of bPos)
+    addPart('轴承·' + tag, bearingPart(), x, y, z,
+      { dir: x < 0 ? NX : PX, dist: 22, delay: 0.14, step: 2, shell: false,
+        spec: '深沟球轴承 6204(示意)\n内圈 Ø40 / 外圈 Ø104 / 8 钢球' });
+
+  // 输入轴(x −14..+19,右端伸出)+ 小齿轮 + 键
+  {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(shaftGeo([
+      [-14, 0.01], [-14, 1.3], [-13.6, 1.5], [-13.6, 2.0], [-10.4, 2.0],
+      [-10.4, 2.6], [-10, 2.6], [-10, 2.35], [0.2, 2.35], [0.2, 1.75],
+      [4.2, 1.75], [4.2, 2.35], [10, 2.35], [10, 2.6], [10.4, 2.6],
+      [10.4, 2.0], [13.6, 2.0], [13.6, 1.6], [18.6, 1.6], [19, 1.3], [19, 0.01]
+    ]), shaftMat));
+    const k = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.45, 0.5), keyMat);
+    k.position.set(2.2, 1.8, 0); g.add(k);   // 小齿轮键
+    const k2 = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.4, 0.45), keyMat);
+    k2.position.set(16.5, 1.55, 0); g.add(k2); // 轴端键
+    addPart('输入轴', g, 0, SHY, Z_IN,
+      { dir: PX, dist: 10, delay: 0.38, step: 3, shell: false,
+        spec: '高速轴 · 42CrMo\n右端电机接口 · 双键位' });
+  }
+  addPart('齿轮 z14·输入', (() => {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(gearGeo(M, ZP, 4.5, 1.7), pinionMat));
+    return g;
+  })(), XG1, SHY, Z_IN,
+    { dir: PX, dist: 9, delay: 0.28, step: 3, shell: false,
+      spec: '主动小齿轮\n模数 0.45 · 齿数 14 · 直齿' });
+
+  // 中间轴(x −13.4..+13.4)+ 大齿轮 + 小齿轮
+  {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(shaftGeo([
+      [-13.4, 0.01], [-13.4, 1.7], [-13, 1.8], [-13, 2.0], [-10.4, 2.0],
+      [-10.4, 2.55], [-10, 2.55], [-10, 2.35], [-6.5, 2.35], [-6.5, 1.78],
+      [-1.5, 1.78], [-1.5, 2.35], [-0.3, 2.35], [-0.3, 2.62], [4.4, 2.62],
+      [4.4, 2.35], [10, 2.35], [10, 2.55], [10.4, 2.5], [10.4, 2.0],
+      [13, 2.0], [13, 1.7], [13.4, 1.7], [13.4, 0.01]
+    ]), shaftMat));
+    const k = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.45, 0.6), keyMat);
+    k.position.set(2.05, 2.45, 0); g.add(k);
+    const k2 = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.4, 0.5), keyMat);
+    k2.position.set(-4, 1.68, 0); g.add(k2);
+    addPart('中间轴', g, 0, SHY, Z_MID,
+      { dir: PX, dist: 4, delay: 0.4, step: 3, shell: false,
+        spec: '中间轴 · 42CrMo\n双键位 · 不伸出箱体' });
+  }
+  addPart('大齿轮 z44·中间', (() => {
+    const g = new THREE.Group();
+    const holes = [];
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 2 + Math.PI / 4;
+      holes.push({ x: Math.cos(a) * 5.8, y: Math.sin(a) * 5.8, r: 1.9 });
+    }
+    g.add(new THREE.Mesh(gearGeo(M, ZG, 4, 2.62, holes), gearMat));
+    const hub = new THREE.Mesh(ringGeo(2.6, 4.4, -2.6, 2.6), pinionMat);
+    g.add(hub);
+    return g;
+  })(), XG1, SHY, Z_MID,
+    { dir: NX, dist: 8, delay: 0.28, step: 3, shell: false,
+      spec: '一级大齿轮\n模数 0.45 · 齿数 44 · 减重孔×4' });
+  addPart('齿轮 z14·中间', (() => {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(gearGeo(M, ZP, 4.5, 1.7), pinionMat));
+    return g;
+  })(), XG2, SHY, Z_MID,
+    { dir: PX, dist: 8, delay: 0.3, step: 3, shell: false,
+      spec: '二级小齿轮\n模数 0.45 · 齿数 14' });
+
+  // 输出轴(x −19..+14,左端伸出)+ 大齿轮
+  {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(shaftGeo([
+      [-19, 0.01], [-19, 1.3], [-18.6, 1.6], [-13.6, 1.6], [-13.6, 2.0],
+      [-10.4, 2.0], [-10.4, 2.55], [-10, 2.55], [-10, 2.35], [-6.5, 2.35],
+      [-6.5, 2.62], [-1.4, 2.62], [-1.4, 2.35], [10, 2.35], [10, 2.55],
+      [10.4, 2.55], [10.4, 2.0], [13.6, 2.0], [13.6, 1.4], [14, 1.3], [14, 0.01]
+    ]), shaftMat));
+    const k = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.45, 0.6), keyMat);
+    k.position.set(-3.9, 2.45, 0); g.add(k);
+    const k2 = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.4, 0.45), keyMat);
+    k2.position.set(-16.5, 1.55, 0); g.add(k2);
+    addPart('输出轴', g, 0, SHY, Z_OUT,
+      { dir: NX, dist: 10, delay: 0.38, step: 3, shell: false,
+        spec: '低速轴 · 42CrMo\n左端工作机接口' });
+  }
+  addPart('大齿轮 z44·输出', (() => {
+    const g = new THREE.Group();
+    const holes = [];
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 2 + Math.PI / 4;
+      holes.push({ x: Math.cos(a) * 5.8, y: Math.sin(a) * 5.8, r: 1.9 });
+    }
+    g.add(new THREE.Mesh(gearGeo(M, ZG, 4, 2.62, holes), gearMat));
+    const hub = new THREE.Mesh(ringGeo(2.6, 4.4, -2.6, 2.6), pinionMat);
+    g.add(hub);
+    return g;
+  })(), XG2, SHY, Z_OUT,
+    { dir: NX, dist: 9, delay: 0.28, step: 3, shell: false,
+      spec: '二级大齿轮\n模数 0.45 · 齿数 44 · 总速比 ≈9.9:1' });
+}
+
+/* ---------- 后处理:取景 / 注册零件 ---------- */
+const stepNames = ['端盖与拉杆', '端板', '轴承组', '齿轮与轴系'];
+{
+  model.updateMatrixWorld(true);
+  const bb = new THREE.Box3();
+  const entries = partNodes.map(n => ({ n, b: new THREE.Box3().setFromObject(n) })).filter(e => !e.b.isEmpty());
+  for (const e of entries) bb.union(e.b);
+  const size = bb.getSize(new THREE.Vector3());
+  bb.getCenter(axisCenter);
+  modelScale = size.length();
+  maxDim = Math.max(size.x, size.y, size.z);
+
+  const d = maxDim * 1.25;
+  camera.position.copy(axisCenter).add(new THREE.Vector3(-d * 0.75, d * 0.5, d));
+  controls.target.copy(axisCenter);
+  controls.minDistance = maxDim * 0.3; controls.maxDistance = maxDim * 8;
+  ground.position.y = bb.min.y - maxDim * 0.02;
+  key.shadow.camera.left = key.shadow.camera.bottom = -maxDim;
+  key.shadow.camera.right = key.shadow.camera.top = maxDim;
+  key.shadow.camera.far = maxDim * 8;
+  key.position.copy(axisCenter).add(new THREE.Vector3(4, 6, 3).normalize().multiplyScalar(maxDim * 3));
+
+  for (const kid of partNodes) {
+    const pbb = new THREE.Box3().setFromObject(kid);
+    const center = pbb.getCenter(new THREE.Vector3());
+    const psize = pbb.getSize(new THREE.Vector3()).length();
+    let tris = 0, verts = 0;
+    kid.traverse(m => {
+      if (m.isMesh) {
+        tris += (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3;
+        verts += m.geometry.attributes.position.count;
+        m.castShadow = m.receiveShadow = true;
+        pickables.push(m);
+      }
+    });
+    const ex = kid.userData.ex;
+    parts.push({
+      obj: kid, name: kid.name,
+      tris: Math.round(tris), verts, center, psize,
+      dir: ex.dir.clone(), localDir: ex.dir.clone(),   // 世界=局部(根组无变换)
+      dist: ex.dist, delay: ex.delay ?? 0,
+      home: kid.position.clone(), exCur: 0,
+      shell: !!ex.shell, outer: 0, step: ex.step, stepName: stepNames[ex.step],
+      spec: ex.spec || ''
+    });
+  }
+  window.__STEPNAMES__ = stepNames;
+  // 全炸包围盒 → 按相机取景基精确反推所需距离(逐角点解 f)
+  camera.lookAt(controls.target); camera.updateMatrixWorld(true);
+  const invQ = camera.quaternion.clone().invert();
+  const baseDist = camera.position.distanceTo(controls.target);
+  const halfV = camera.fov / 2 * Math.PI / 180;
+  const halfH = Math.atan(Math.tan(halfV) * camera.aspect);
+  const exbb = new THREE.Box3();
+  for (const p of parts) {
+    const ec = p.center.clone().addScaledVector(p.dir, p.dist);
+    const r = p.psize * 0.5;
+    exbb.union(new THREE.Box3().setFromCenterAndSize(ec, new THREE.Vector3(r * 2, r * 2, r * 2)));
+  }
+  let need = 0;
+  for (let i = 0; i < 8; i++) {
+    const v = new THREE.Vector3(i & 1 ? exbb.min.x : exbb.max.x,
+      i & 2 ? exbb.min.y : exbb.max.y, i & 4 ? exbb.min.z : exbb.max.z)
+      .sub(controls.target).applyQuaternion(invQ);
+    need = Math.max(need, Math.max(Math.abs(v.y) / Math.tan(halfV), Math.abs(v.x) / Math.tan(halfH)) + v.z);
+  }
+  dollyMax = Math.max(1, need / baseDist);
+
+  ui.brandSub.textContent = `${parts.length} 零件 · ${parts.reduce((s, p) => s + p.tris, 0).toLocaleString()} tris · 程序化`;
+  buildPartList();
+  ui.load.style.opacity = 0; setTimeout(() => ui.load.remove(), 400);
+  setTimeout(intro);   // 等模块尾部 const(clock/B/camTween)初始化完再进主循环
+}
+
+/* ---------- 爆炸 / 分步 ---------- */
+function applyExplode() {
+  for (const p of parts) {
+    let target;
+    if (state.step >= 0) {
+      target = p.step <= state.step ? 1 : 0;
+      p.exCur += (target - p.exCur) * 0.14;
+    } else {
+      target = easeIO(Math.min(1, Math.max(0, (state.explode - p.delay) / 0.45)));
+      p.exCur += (target - p.exCur) * 0.55;
+      if (Math.abs(target - p.exCur) < 0.002) p.exCur = target;
+    }
+    p.obj.position.copy(p.home).addScaledVector(p.localDir, p.dist * p.exCur);
+  }
+  state.visEx = parts.reduce((m, p) => Math.max(m, p.exCur), 0);
+}
+const STEPN = () => window.__STEPNAMES__;
+function setStep(n) {
+  state.step = Math.max(-1, Math.min(3, n));
+  if (state.step >= 0) { state.explode = 0; ui.exSlider.value = 0; }
+  ui.steps.style.display = state.step >= 0 ? 'flex' : 'none';
+  [...ui.stepDots.children].forEach((d, i) => d.className = 'dot' + (i === state.step ? ' cur' : i < state.step ? ' done' : ''));
+  ui.stepName.textContent = state.step >= 0 ? (STEPN()?.[state.step] || '') : '';
+  syncBtn();
+}
+{ for (let i = 0; i < 4; i++) { const d = document.createElement('div'); d.className = 'dot'; d.textContent = i + 1; d.onclick = () => setStep(i); ui.stepDots.appendChild(d); } }
+
+/* ---------- 透视 ---------- */
+function refreshMaterials() {
+  for (const p of parts) p.obj.traverse(m => {
+    if (!m.isMesh) return;
+    if (m.userData.origMat === undefined) m.userData.origMat = m.material;
+    if (state.xray && p.shell) { m.material = ghostMat; m.castShadow = false; }
+    else { m.material = m.userData.origMat; m.castShadow = true; }
+  });
+}
+
+/* ---------- 拾取 ---------- */
+const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+let hoverPart = null;
+function partFromObject(o) {
+  let cur = o;
+  while (cur && cur !== scene) {
+    const p = parts.find(p => p.obj === cur); if (p) return p;
+    cur = cur.parent;
+  }
+  return null;
+}
+function pickAt(ev) {
+  const r = canvas.getBoundingClientRect();
+  ptr.x = ((ev.clientX - r.left) / r.width) * 2 - 1;
+  ptr.y = -((ev.clientY - r.top) / r.height) * 2 + 1;
+  ray.setFromCamera(ptr, camera);
+  for (const h of ray.intersectObjects(pickables, false)) {
+    const p = partFromObject(h.object); if (p) return p;
+  }
+  return null;
+}
+function selectPart(p) {
+  state.selected = p;
+  outSel.selectedObjects = p ? [p.obj] : [];
+  ui.info.style.display = p ? 'block' : 'none';
+  [...ui.plist.children].forEach(el => el.classList.toggle('sel', p && el.dataset.name === p.name));
+  if (p) {
+    ui.infoName.textContent = p.name;
+    ui.infoSys.textContent = p.stepName || '';
+    ui.infoSpec.textContent = (p.spec ? p.spec + '\n' : '') + `三角面 ${p.tris.toLocaleString()}\n顶点 ${p.verts.toLocaleString()}`;
+  }
+}
+const camTween = { t: 1, dur: 1.15, p0: new THREE.Vector3(), p1: new THREE.Vector3(), t0: new THREE.Vector3(), t1: new THREE.Vector3() };
+function flyTo(pos, tgt, dur = 1.15) {
+  camTween.p0.copy(camera.position); camTween.t0.copy(controls.target);
+  camTween.p1.copy(pos); camTween.t1.copy(tgt); camTween.t = 0; camTween.dur = dur;
+}
+function focusPart(p) {
+  const box = new THREE.Box3().setFromObject(p.obj);
+  const c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3()).length();
+  flyTo(c.clone().addScaledVector(camera.position.clone().sub(c).normalize(), Math.max(sz * 1.6, sz + modelScale * 0.08)), c);
+  state.focus = p; ui.backTop.style.display = 'block';
+}
+function unfocus() {
+  state.focus = null; ui.backTop.style.display = 'none';
+  const d = modelScale * 0.62 * 1.7;
+  flyTo(axisCenter.clone().add(new THREE.Vector3(-d * 0.8, d * 0.55, d)), axisCenter.clone());
+}
+function buildPartList() {
+  ui.plist.innerHTML = '';
+  for (const p of parts) {
+    const d = document.createElement('div');
+    d.className = 'pi'; d.dataset.name = p.name;
+    d.textContent = p.name;
+    d.onclick = () => selectPart(p);
+    ui.plist.appendChild(d);
+  }
+}
+
+/* ---------- 事件 ---------- */
+let downPos = null;
+canvas.addEventListener('pointerdown', e => { downPos = [e.clientX, e.clientY]; state.spin = false; syncBtn(); });
+canvas.addEventListener('pointermove', e => {
+  if (downPos) return;
+  const p = pickAt(e);
+  if (p !== hoverPart) { hoverPart = p; outHover.selectedObjects = p ? [p.obj] : []; canvas.style.cursor = p ? 'pointer' : ''; }
+});
+canvas.addEventListener('pointerup', e => {
+  if (!downPos) return;
+  const moved = Math.hypot(e.clientX - downPos[0], e.clientY - downPos[1]); downPos = null;
+  if (moved > 6) return;
+  selectPart(pickAt(e));
+});
+canvas.addEventListener('dblclick', e => { const p = pickAt(e); if (p) focusPart(p); else unfocus(); });
+ui.backTop.onclick = () => unfocus();
+ui.exSlider.oninput = e => { state.explode = e.target.value / 100; state.step = -1; ui.steps.style.display = 'none'; };
+
+const B = id => document.getElementById(id);
+function syncBtn() {
+  B('bStep').className = state.step >= 0 ? 'on' : '';
+  B('bXray').className = state.xray ? 'on' : '';
+  B('bSpin').className = state.spin ? 'on' : '';
+}
+B('bStep').onclick = () => setStep(state.step >= 0 ? -1 : 0);
+B('bXray').onclick = () => { state.xray = !state.xray; refreshMaterials(); syncBtn(); };
+B('bDemo').onclick = () => { state.demo = { dir: 1, t: 0 }; };
+B('bSpin').onclick = () => { state.spin = !state.spin; syncBtn(); };
+B('bFit').onclick = () => unfocus();
+B('bShot').onclick = () => {
+  const w = Math.round(canvas.clientWidth * 2), h = Math.round(canvas.clientHeight * 2);
+  const rt = new THREE.WebGLRenderTarget(w, h, { samples: 4 });
+  rt.texture.colorSpace = THREE.SRGBColorSpace;
+  const prev = renderer.getRenderTarget();
+  renderer.setRenderTarget(rt); renderer.render(scene, camera);
+  const px = new Uint8Array(w * h * 4);
+  renderer.readRenderTargetPixels(rt, 0, 0, w, h, px);
+  renderer.setRenderTarget(prev); rt.dispose();
+  const out = document.createElement('canvas'); out.width = w; out.height = h;
+  const g2 = out.getContext('2d'), img = g2.createImageData(w, h);
+  for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+  g2.putImageData(img, 0, 0);
+  const a = document.createElement('a'); a.download = 'gearbox.png'; a.href = out.toDataURL('image/png'); a.click();
+};
+document.getElementById('stepPrev').onclick = () => setStep(state.step - 1);
+document.getElementById('stepNext').onclick = () => setStep(state.step + 1);
+addEventListener('keydown', e => {
+  switch (e.key.toLowerCase()) {
+    case 'x': B('bXray').click(); break;
+    case 's': B('bStep').click(); break;
+    case 'e': B('bDemo').click(); break;
+    case ' ': state.spin = !state.spin; syncBtn(); e.preventDefault(); break;
+    case 'pageup': if (state.step >= 0) setStep(state.step - 1); break;
+    case 'pagedown': if (state.step >= 0) setStep(state.step + 1); break;
+    case 'escape':
+      if (state.focus) unfocus();
+      else if (state.step >= 0) setStep(-1);
+      else selectPart(null);
+      break;
+  }
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+});
+
+/* ---------- 主循环 ---------- */
+const clock = new THREE.Clock();
+let fpsAcc = 0, fpsN = 0, fpsT = 0;
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (camTween.t < 1) {
+    camTween.t = Math.min(1, camTween.t + dt / camTween.dur);
+    const e = easeIO(camTween.t);
+    camera.position.lerpVectors(camTween.p0, camTween.p1, e);
+    controls.target.lerpVectors(camTween.t0, camTween.t1, e);
+  }
+  if (state.spin && camTween.t >= 1) {
+    const off = camera.position.clone().sub(controls.target);
+    const sp = new THREE.Spherical().setFromVector3(off); sp.theta += dt * 0.12;
+    camera.position.copy(controls.target).add(new THREE.Vector3().setFromSpherical(sp));
+  }
+  if (state.demo) {
+    state.demo.t += dt * state.demo.dir / 1.9;
+    if (state.demo.t >= 1) { state.demo.t = 1; state.demo.dir = -1; }
+    if (state.demo.t <= 0) { state.demo.t = 0; state.demo = null; }
+    state.explode = easeIO(state.demo?.t ?? 0); ui.exSlider.value = state.explode * 100;
+  }
+  applyExplode();
+  controls.update();
+  dollyCur += (1 + (dollyMax - 1) * (state.visEx || 0) - dollyCur) * Math.min(1, dt * 3);
+  if (camTween.t >= 1 && Math.abs(dollyCur - dollyApplied) > 1e-4) {
+    const off = camera.position.clone().sub(controls.target).multiplyScalar(dollyCur / dollyApplied);
+    camera.position.copy(controls.target).add(off);
+    dollyApplied = dollyCur;
+  }
+  composer.render();
+  fpsAcc += dt; fpsN++; fpsT += dt;
+  if (fpsT > 1) { ui.fpsTag.textContent = `${Math.round(fpsN / fpsAcc)} fps`; fpsAcc = fpsN = fpsT = 0; }
+}
+function intro() {
+  state.explode = 0.55;
+  const t0 = performance.now();
+  const iv = setInterval(() => {
+    const t = (performance.now() - t0) / 1600;
+    state.explode = 0.55 * (1 - easeIO(Math.min(1, t)));
+    ui.exSlider.value = state.explode * 100;
+    if (t >= 1) { clearInterval(iv); state.spin = true; syncBtn(); applyHash(); }
+  }, 16);
+  animate();
+}
+function applyHash() {  // #ex=0..1 / #step=0..3 / #nospin / #diag
+  const m = location.hash;
+  if (m.includes('nospin')) { state.spin = false; syncBtn(); }
+  const hs = m.match(/step=(\d)/), he = m.match(/ex=([\d.]+)/);
+  if (hs) setStep(+hs[1]);
+  else if (he) { state.explode = Math.min(1, +he[1]); ui.exSlider.value = state.explode * 100; }
+  if (m.includes('diag')) setTimeout(() => {
+    parts.forEach(p => { p.exCur = 1; p.obj.position.copy(p.home).addScaledVector(p.localDir, p.dist); });
+    state.visEx = 1; state.explode = 1; ui.exSlider.value = 100;
+    dollyCur = dollyApplied = dollyMax;
+    const off = camera.position.clone().sub(controls.target).multiplyScalar(dollyMax);
+    camera.position.copy(controls.target).add(off);
+  }, 3000);
+}
+addEventListener('hashchange', applyHash);
+</script>
+</body>
+</html>
