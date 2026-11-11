@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>装配体爆炸视图 · GearboxAssy</title>
+<style>
+  :root{--accent:#ff6a2a;--blue:#4da3ff;--panel:rgba(14,16,20,.82);--line:rgba(255,255,255,.09);--txt:#e8eaee;--dim:#8b9099}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;overflow:hidden;background:#0a0c10;font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;color:var(--txt)}
+  #view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  .panel{position:fixed;background:var(--panel);border:1px solid var(--line);border-radius:12px;backdrop-filter:blur(10px);box-shadow:0 8px 30px rgba(0,0,0,.45)}
+  #brand{top:14px;left:16px;padding:9px 14px;pointer-events:none}
+  #brand b{font-size:14px;letter-spacing:.12em}
+  #brand span{display:block;font-size:10px;color:var(--dim);letter-spacing:.18em;margin-top:2px}
+  #ctrl{left:14px;bottom:14px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;max-width:280px}
+  .row{display:flex;align-items:center;gap:8px}
+  .row label{font-size:11px;color:var(--dim);width:42px;flex:none}
+  input[type=range]{flex:1;accent-color:var(--accent);height:18px}
+  .btns{display:flex;flex-wrap:wrap;gap:6px}
+  button{background:#1b1e24;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:11px;cursor:pointer;transition:.15s}
+  button:hover{border-color:var(--accent);color:var(--accent)}
+  button.on{background:var(--accent);color:#000;border-color:var(--accent)}
+  #info{right:14px;top:50%;transform:translateY(-50%);width:230px;padding:12px 14px;display:none}
+  #info h3{margin:0 0 2px;font-size:14px;word-break:break-all}
+  #info .sys{display:inline-block;margin:6px 0;font-size:10px;color:var(--accent);border:1px solid var(--accent);border-radius:10px;padding:1px 8px}
+  #info .spec{font-size:11px;color:#c7ccd4;line-height:1.6;white-space:pre-line}
+  #steps{left:50%;bottom:14px;transform:translateX(-50%);padding:8px 14px;display:none;align-items:center;gap:10px}
+  #steps .dot{width:26px;height:26px;border-radius:50%;background:#1b1e24;border:1px solid var(--line);font:11px/26px monospace;text-align:center;cursor:pointer;color:var(--dim)}
+  #steps .dot.cur{background:var(--accent);color:#000;border-color:var(--accent)}
+  #steps .dot.done{color:var(--accent);border-color:var(--accent)}
+  #stepName{font-size:11px;color:var(--dim);min-width:120px}
+  #backTop{left:50%;top:16px;transform:translateX(-50%);display:none;padding:7px 18px}
+  #plist{right:14px;top:14px;width:210px;padding:8px 10px;max-height:70vh;overflow:auto}
+  #plist .pi{font-size:10px;color:var(--dim);padding:3px 6px;border-radius:5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #plist .pi:hover{background:rgba(255,255,255,.06);color:var(--txt)}
+  #plist .pi.sel{color:var(--accent)}
+  #hint{left:50%;bottom:14px;transform:translateX(-50%);padding:6px 14px;font-size:10px;color:var(--dim);pointer-events:none;white-space:nowrap}
+  #load{position:fixed;inset:0;background:#0a0c10;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:50;transition:opacity .5s}
+  #load h1{font-size:15px;letter-spacing:.35em;font-weight:300}
+  #loadbar{width:220px;height:2px;background:#1c1f26;margin-top:18px;border-radius:2px;overflow:hidden}
+  #loadbar i{display:block;height:100%;width:0%;background:var(--accent);transition:width .3s}
+  #loadsub{font-size:10px;color:var(--dim);margin-top:10px}
+  #fpsTag{right:14px;bottom:14px;padding:4px 10px;font:10px monospace;color:var(--dim)}
+  @media (max-width:900px){
+    #plist{display:none}
+    #info{width:180px;top:auto;bottom:150px;transform:none}
+    #ctrl{max-width:210px}
+    #hint{display:none}
+  }
+</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.161.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.161.0/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="load"><h1>装配体爆炸视图</h1><div id="loadbar"><i></i></div><div id="loadsub">加载 GearboxAssy.glb</div></div>
+<div id="brand" class="panel"><b>齿轮箱总成 · 爆炸拆解</b><span id="brandSub">GLB · EXPLODED VIEW</span></div>
+<div id="plist" class="panel"></div>
+<div id="info" class="panel">
+  <h3 id="infoName">—</h3>
+  <span class="sys" id="infoSys">—</span>
+  <div class="spec" id="infoSpec"></div>
+</div>
+<div id="ctrl" class="panel">
+  <div class="row"><label>爆炸</label><input id="exSlider" type="range" min="0" max="100" value="0"></div>
+  <div class="btns">
+    <button id="bStep">分步 S</button>
+    <button id="bXray">透视 X</button>
+    <button id="bDemo">拆解演示 E</button>
+    <button id="bSpin">自转 空格</button>
+    <button id="bShot">截图</button>
+    <button id="bFit">复位</button>
+  </div>
+</div>
+<div id="steps" class="panel">
+  <button id="stepPrev">‹</button><span id="stepDots"></span><span id="stepName"></span><button id="stepNext">›</button>
+</div>
+<button id="backTop" class="panel">返回整机 ⤢</button>
+<div id="hint" class="panel">拖动旋转 · 单击看零件 · 双击聚焦 · 空格自转 · Esc 逐级退出</div>
+<div id="fpsTag" class="panel"></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutlinePass } from 'three/addons/postprocessing/OutlinePass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+/* ---------- renderer / scene ---------- */
+const canvas = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.95;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+{
+  const c = document.createElement('canvas'); c.width = c.height = 512;
+  const g = c.getContext('2d');
+  const r = g.createRadialGradient(256, 200, 40, 256, 256, 420);
+  r.addColorStop(0, '#1a1e26'); r.addColorStop(.55, '#0e1117'); r.addColorStop(1, '#07080b');
+  g.fillStyle = r; g.fillRect(0, 0, 512, 512);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  scene.background = t;
+}
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.01, 5000);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true; controls.dampingFactor = 0.055;
+controls.maxPolarAngle = Math.PI * 0.55;
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+scene.environmentIntensity = 0.55;
+const key = new THREE.DirectionalLight(0xfff4e8, 1.9); key.position.set(4, 6, 3); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02;
+scene.add(key);
+const rim = new THREE.DirectionalLight(0x9db8ff, 0.8); rim.position.set(-5, 3, -6); scene.add(rim);
+const fill = new THREE.DirectionalLight(0xffe0c8, 0.3); fill.position.set(0, -5, 2); scene.add(fill);
+scene.add(new THREE.HemisphereLight(0x8899bb, 0x14161a, 0.35));
+const ground = new THREE.Mesh(new THREE.CircleGeometry(2000, 48),
+  new THREE.ShadowMaterial({ opacity: 0.34 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+
+/* ---------- composer ---------- */
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 }));
+composer.addPass(new RenderPass(scene, camera));
+const outHover = new OutlinePass(new THREE.Vector2(innerWidth, innerHeight), scene, camera);
+outHover.edgeStrength = 2.2; outHover.edgeThickness = 1; outHover.pulsePeriod = 2.4;
+outHover.visibleEdgeColor.set(0x4da3ff); outHover.hiddenEdgeColor.set(0x1a3050);
+composer.addPass(outHover);
+const outSel = new OutlinePass(new THREE.Vector2(innerWidth, innerHeight), scene, camera);
+outSel.edgeStrength = 4.5; outSel.edgeThickness = 1.4;
+outSel.visibleEdgeColor.set(0xff6a2a); outSel.hiddenEdgeColor.set(0x66300f);
+composer.addPass(outSel);
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.15, 0.42, 1.02));
+composer.addPass(new OutputPass());
+composer.setSize(innerWidth, innerHeight);
+
+/* ---------- 状态 ---------- */
+const state = { explode: 0, step: -1, xray: false, selected: null, focus: null, spin: false, demo: null };
+const parts = [];          // {obj,name,tris,verts,delay,dir,dist,home,center,shell,exCur,step}
+const pickables = [];
+const ghostMat = new THREE.MeshStandardMaterial({ color: 0x8fa3bd, metalness: .4, roughness: .6, transparent: true, opacity: .10, depthWrite: false });
+let modelScale = 1, maxDim = 1, axisDir = new THREE.Vector3(1, 0, 0), axisCenter = new THREE.Vector3();
+const easeIO = t => t * t * (3 - 2 * t);
+const ui = {};
+for (const id of ['info','infoName','infoSys','infoSpec','exSlider','steps','stepDots','stepName','backTop','plist','brandSub','loadbar','loadsub','load','fpsTag'])
+  ui[id] = document.getElementById(id);
+
+/* ---------- 加载 ---------- */
+new GLTFLoader().load('GearboxAssy.glb', g => {
+  ui.loadbar.style.width = '100%';
+  const root = g.scene;
+  scene.add(root);
+  root.updateMatrixWorld(true);
+
+  // 零件节点：Mesh 本身是零件；children 全是 Mesh 的 Group = 多图元网格，也算一个零件
+  const partNodes = [];
+  (function walk(n) {
+    if (n.isMesh) { partNodes.push(n); return; }
+    if (n.children.length && n.children.every(c => c.isMesh)) { partNodes.push(n); return; }
+    for (const c of n.children) walk(c);
+  })(root);
+
+  // 零件包围盒：中位数中心剔除离群件后再取并集（防 stray 节点撑大取景）
+  const bb = new THREE.Box3();
+  const entries = partNodes.map(n => ({ n, b: new THREE.Box3().setFromObject(n) })).filter(e => !e.b.isEmpty());
+  const centers = entries.map(e => e.b.getCenter(new THREE.Vector3()));
+  const med = v => { const a = [...v].sort((x, y) => x - y); return a[Math.floor(a.length / 2)]; };
+  const medC = new THREE.Vector3(med(centers.map(c => c.x)), med(centers.map(c => c.y)), med(centers.map(c => c.z)));
+  let tmp = new THREE.Box3();
+  for (const e of entries) tmp.union(e.b);
+  const roughDim = tmp.getSize(new THREE.Vector3()).length();
+  const dists = centers.map(c => c.distanceTo(medC)).sort((a, b) => a - b);
+  const medD = dists[Math.floor(dists.length / 2)];
+  const inR = Math.max(medD * 4, roughDim * 0.02);
+  for (const e of entries) {
+    const c = e.b.getCenter(new THREE.Vector3());
+    if (c.distanceTo(medC) < inR) bb.union(e.b);
+    else console.log('OUTLIER', e.n.name, 'd=', c.distanceTo(medC).toFixed(2), 'sz=', e.b.getSize(new THREE.Vector3()).length().toFixed(2));
+  }
+  console.log('PARTS', entries.length, 'roughDim', roughDim.toFixed(2), 'bb', JSON.stringify(bb.getSize(new THREE.Vector3())));
+  const size = bb.getSize(new THREE.Vector3());
+  bb.getCenter(axisCenter);
+  const dims = [size.x, size.y, size.z];
+  const axis = dims.indexOf(Math.max(...dims));           // 0/1/2
+  axisDir = new THREE.Vector3(); axisDir.setComponent(axis, 1);
+  modelScale = size.length();
+  maxDim = Math.max(...dims);
+
+  // 相机与地面
+  const d = maxDim * 1.25;
+  camera.position.copy(axisCenter).add(new THREE.Vector3(-d * 0.8, d * 0.5, d));
+  controls.target.copy(axisCenter);
+  controls.minDistance = maxDim * 0.3; controls.maxDistance = maxDim * 8;
+  ground.position.y = bb.min.y - maxDim * 0.02;
+  key.shadow.camera.left = key.shadow.camera.bottom = -maxDim;
+  key.shadow.camera.right = key.shadow.camera.top = maxDim;
+  key.shadow.camera.far = maxDim * 8;
+  key.position.copy(axisCenter).add(new THREE.Vector3(4, 6, 3).normalize().multiplyScalar(maxDim * 3));
+
+  // 每个零件节点 = 一个零件
+  const usedNames = new Set();
+  for (const kid of partNodes) {
+    const pbb = new THREE.Box3().setFromObject(kid);
+    if (pbb.isEmpty()) continue;
+    const center = pbb.getCenter(new THREE.Vector3());
+    const psize = pbb.getSize(new THREE.Vector3()).length();
+    let tris = 0, verts = 0;
+    kid.traverse(m => {
+      if (m.isMesh) {
+        tris += (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3;
+        verts += m.geometry.attributes.position.count;
+        m.castShadow = m.receiveShadow = true;
+        pickables.push(m);
+      }
+    });
+    // 爆炸方向：轴上件沿轴滑动（按位置交替/按轴向符号），外围件沿径向
+    const toPart = center.clone().sub(axisCenter);
+    const axial = toPart.dot(axisDir);
+    const radial = toPart.clone().addScaledVector(axisDir, -axial);
+    let dir;
+    if (radial.length() < maxDim * 0.12) dir = axisDir.clone().multiplyScalar(axial >= 0 ? 1 : -1);
+    else dir = radial.normalize();
+    // 世界方向 → 零件局部方向（抵消父级旋转/缩放）
+    const pq = new THREE.Quaternion(), ps = new THREE.Vector3();
+    kid.parent.getWorldQuaternion(pq); kid.parent.getWorldScale(ps);
+    const localDir = dir.clone().applyQuaternion(pq.invert()).divide(ps).normalize();
+    // 分层：径向距离越大越先拆；同层按轴向错开
+    const outer = radial.length() / (maxDim * 0.5);
+    // 边缘件封顶飞距：炸出点不超过离中心 ~0.9·maxDim，保证全炸时能收进画面
+    let dist = Math.min(maxDim * (0.28 + outer * 0.6),
+      Math.max(maxDim * 0.12, maxDim * 0.75 - Math.max(0, toPart.dot(dir))));
+    let pname = kid.name || kid.children[0]?.name || 'part';
+    if (usedNames.has(pname)) { let k = 2; while (usedNames.has(pname + '_' + k)) k++; pname += '_' + k; }
+    usedNames.add(pname);
+    parts.push({
+      obj: kid, name: pname,
+      tris: Math.round(tris), verts, center, psize,
+      dir, localDir, dist,
+      delay: Math.min(0.5, (1 - Math.min(outer, 1)) * 0.55),
+      home: kid.position.clone(), exCur: 0,
+      shell: outer > 0.55 || psize > maxDim * 0.55, outer
+    });
+  }
+  // 分步：按 outer 分 4 层（外壳→外围→中间→轴系）
+  const sorted = [...parts].sort((a, b) => b.outer - a.outer);
+  const stepNames = ['外壳与盖板', '外围组件', '中部齿轮组', '轴系核心'];
+  parts.forEach(p => {
+    const rank = sorted.indexOf(p) / sorted.length;
+    p.step = Math.min(3, Math.floor(rank * 4));
+    p.stepName = stepNames[p.step];
+  });
+  window.__STEPNAMES__ = stepNames;
+  // 全炸包围球 → 相机需要后退多远才能收进画面
+  let exR = 0;
+  for (const p of parts) {
+    const ec = p.center.clone().addScaledVector(p.dir, p.dist);
+    exR = Math.max(exR, ec.distanceTo(axisCenter) + p.psize * 0.5);
+  }
+  const baseDist = camera.position.distanceTo(controls.target);
+  exR *= 1.15; // 安全余量：零件几何伸出 bbox 中心球之外的部分
+  dollyMax = Math.max(1, exR / Math.sin(Math.min(camera.fov / 2,
+    Math.atan(Math.tan(camera.fov / 2 * Math.PI / 180) * camera.aspect) * 180 / Math.PI) * Math.PI / 180) / baseDist);
+  console.log('exR', exR.toFixed(1), 'baseDist', baseDist.toFixed(1), 'dollyMax', dollyMax.toFixed(2));
+  window.__EXPLODEDIAG__ = () => {
+    parts.forEach(p => { p.exCur = 1; p.obj.position.copy(p.home).addScaledVector(p.localDir, p.dist); });
+    state.visEx = 1; state.explode = 1; ui.exSlider.value = 100;
+    dollyCur = dollyApplied = dollyMax;
+    const off = camera.position.clone().sub(controls.target).multiplyScalar(dollyMax);
+    camera.position.copy(controls.target).add(off);
+    const rows = parts.map(p => {
+      const b = new THREE.Box3().setFromObject(p.obj);
+      const ndc = b.getCenter(new THREE.Vector3()).project(camera);
+      return { n: p.name, exC: b.getCenter(new THREE.Vector3()).sub(axisCenter).toArray().map(v => +v.toFixed(1)), lo: +(b.min.y - axisCenter.y).toFixed(1), d: +p.dist.toFixed(1), psize: +p.psize.toFixed(1), ndc: [+ndc.x.toFixed(2), +ndc.y.toFixed(2)] };
+    }).sort((a, b) => a.lo - b.lo);
+    console.log(JSON.stringify({ camD: +camera.position.distanceTo(controls.target).toFixed(1), dollyCur: +dollyCur.toFixed(2), dollyApplied: +dollyApplied.toFixed(2), dollyMax: +dollyMax.toFixed(2), visEx: state.visEx, ex: state.explode, step: state.step, tween: camTween.t, rows: rows.slice(0, 5) }));
+  };
+  ui.brandSub.textContent = `${parts.length} 零件 · ${parts.reduce((s, p) => s + p.tris, 0).toLocaleString()} tris · GLB`;
+  buildPartList();
+  ui.load.style.opacity = 0; setTimeout(() => ui.load.remove(), 500);
+  intro();
+}, xhr => {
+  if (xhr.total) ui.loadbar.style.width = (xhr.loaded / xhr.total * 90) + '%';
+}, err => { ui.loadsub.textContent = '加载失败: ' + err.message; });
+
+function collectLeafGroups(root) {  // 保留备用
+  const out = [];
+  root.traverse(n => { if (n.isMesh) out.push(n); });
+  return out;
+}
+
+/* ---------- 爆炸 / 分步 ---------- */
+function applyExplode() {
+  for (const p of parts) {
+    let target;
+    if (state.step >= 0) {
+      target = p.step <= state.step ? 1 : 0;
+      p.exCur += (target - p.exCur) * 0.14;
+    } else {
+      target = easeIO(Math.min(1, Math.max(0, (state.explode - p.delay) / 0.45)));
+      p.exCur += (target - p.exCur) * 0.55;
+      if (Math.abs(target - p.exCur) < 0.002) p.exCur = target;
+    }
+    p.obj.position.copy(p.home).addScaledVector(p.localDir, p.dist * p.exCur);
+  }
+  state.visEx = parts.reduce((m, p) => Math.max(m, p.exCur), 0);
+}
+const STEPN = () => window.__STEPNAMES__;
+function setStep(n) {
+  state.step = Math.max(-1, Math.min(3, n));
+  if (state.step >= 0) { state.explode = 0; ui.exSlider.value = 0; }
+  ui.steps.style.display = state.step >= 0 ? 'flex' : 'none';
+  [...ui.stepDots.children].forEach((d, i) => d.className = 'dot' + (i === state.step ? ' cur' : i < state.step ? ' done' : ''));
+  ui.stepName.textContent = state.step >= 0 ? (STEPN()?.[state.step] || '') : '';
+  syncBtn();
+}
+{ for (let i = 0; i < 4; i++) { const d = document.createElement('div'); d.className = 'dot'; d.textContent = i + 1; d.onclick = () => setStep(i); ui.stepDots.appendChild(d); } }
+
+/* ---------- 透视 ---------- */
+function refreshMaterials() {
+  for (const p of parts) p.obj.traverse(m => {
+    if (!m.isMesh) return;
+    if (m.userData.origMat === undefined) m.userData.origMat = m.material;
+    if (state.xray && p.shell) { m.material = ghostMat; m.castShadow = false; }
+    else { m.material = m.userData.origMat; m.castShadow = true; }
+  });
+}
+
+/* ---------- 拾取 ---------- */
+const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+let hoverPart = null;
+function partFromObject(o) {
+  let cur = o;
+  while (cur && cur !== scene) {
+    const p = parts.find(p => p.obj === cur); if (p) return p;
+    cur = cur.parent;
+  }
+  return null;
+}
+function pickAt(ev) {
+  const r = canvas.getBoundingClientRect();
+  ptr.x = ((ev.clientX - r.left) / r.width) * 2 - 1;
+  ptr.y = -((ev.clientY - r.top) / r.height) * 2 + 1;
+  ray.setFromCamera(ptr, camera);
+  for (const h of ray.intersectObjects(pickables, false)) {
+    const p = partFromObject(h.object); if (p) return p;
+  }
+  return null;
+}
+function selectPart(p) {
+  state.selected = p;
+  outSel.selectedObjects = p ? [p.obj] : [];
+  ui.info.style.display = p ? 'block' : 'none';
+  [...ui.plist.children].forEach(el => el.classList.toggle('sel', p && el.dataset.name === p.name));
+  if (p) {
+    ui.infoName.textContent = p.name;
+    ui.infoSys.textContent = p.stepName || '';
+    ui.infoSpec.textContent = `三角面 ${p.tris.toLocaleString()}\n顶点 ${p.verts.toLocaleString()}\n爆炸方向 (${p.dir.x.toFixed(2)}, ${p.dir.y.toFixed(2)}, ${p.dir.z.toFixed(2)})`;
+  }
+}
+const camTween = { t: 1, dur: 1.15, p0: new THREE.Vector3(), p1: new THREE.Vector3(), t0: new THREE.Vector3(), t1: new THREE.Vector3() };
+let dollyCur = 1, dollyApplied = 1, dollyMax = 1;
+function flyTo(pos, tgt, dur = 1.15) {
+  camTween.p0.copy(camera.position); camTween.t0.copy(controls.target);
+  camTween.p1.copy(pos); camTween.t1.copy(tgt); camTween.t = 0; camTween.dur = dur;
+}
+function focusPart(p) {
+  const box = new THREE.Box3().setFromObject(p.obj);
+  const c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3()).length();
+  flyTo(c.clone().addScaledVector(camera.position.clone().sub(c).normalize(), Math.max(sz * 1.6, sz + modelScale * 0.08)), c);
+  state.focus = p; ui.backTop.style.display = 'block';
+}
+function unfocus() {
+  state.focus = null; ui.backTop.style.display = 'none';
+  const d = modelScale * 0.62 * 1.7;
+  flyTo(axisCenter.clone().add(new THREE.Vector3(-d * 0.8, d * 0.55, d)), axisCenter.clone());
+}
+function buildPartList() {
+  ui.plist.innerHTML = '';
+  for (const p of parts) {
+    const d = document.createElement('div');
+    d.className = 'pi'; d.dataset.name = p.name;
+    d.textContent = p.name;
+    d.onclick = () => selectPart(p);
+    ui.plist.appendChild(d);
+  }
+}
+
+/* ---------- 事件 ---------- */
+let downPos = null;
+canvas.addEventListener('pointerdown', e => { downPos = [e.clientX, e.clientY]; state.spin = false; syncBtn(); });
+canvas.addEventListener('pointermove', e => {
+  if (downPos) return;
+  const p = pickAt(e);
+  if (p !== hoverPart) { hoverPart = p; outHover.selectedObjects = p ? [p.obj] : []; canvas.style.cursor = p ? 'pointer' : ''; }
+});
+canvas.addEventListener('pointerup', e => {
+  if (!downPos) return;
+  const moved = Math.hypot(e.clientX - downPos[0], e.clientY - downPos[1]); downPos = null;
+  if (moved > 6) return;
+  selectPart(pickAt(e));
+});
+canvas.addEventListener('dblclick', e => { const p = pickAt(e); if (p) focusPart(p); else unfocus(); });
+ui.backTop.onclick = () => unfocus();
+ui.exSlider.oninput = e => { state.explode = e.target.value / 100; state.step = -1; ui.steps.style.display = 'none'; };
+
+const B = id => document.getElementById(id);
+function syncBtn() {
+  B('bStep').className = state.step >= 0 ? 'on' : '';
+  B('bXray').className = state.xray ? 'on' : '';
+  B('bSpin').className = state.spin ? 'on' : '';
+}
+B('bStep').onclick = () => setStep(state.step >= 0 ? -1 : 0);
+B('bXray').onclick = () => { state.xray = !state.xray; refreshMaterials(); syncBtn(); };
+B('bDemo').onclick = () => { state.demo = { dir: 1, t: 0 }; };
+B('bSpin').onclick = () => { state.spin = !state.spin; syncBtn(); };
+B('bFit').onclick = () => unfocus();
+B('bShot').onclick = () => {
+  const w = Math.round(canvas.clientWidth * 2), h = Math.round(canvas.clientHeight * 2);
+  const rt = new THREE.WebGLRenderTarget(w, h, { samples: 4 });
+  rt.texture.colorSpace = THREE.SRGBColorSpace;
+  const prev = renderer.getRenderTarget();
+  renderer.setRenderTarget(rt); renderer.render(scene, camera);
+  const px = new Uint8Array(w * h * 4);
+  renderer.readRenderTargetPixels(rt, 0, 0, w, h, px);
+  renderer.setRenderTarget(prev); rt.dispose();
+  const out = document.createElement('canvas'); out.width = w; out.height = h;
+  const g2 = out.getContext('2d'), img = g2.createImageData(w, h);
+  for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+  out.getContext('2d'); g2.putImageData(img, 0, 0);
+  const a = document.createElement('a'); a.download = 'exploded.png'; a.href = out.toDataURL('image/png'); a.click();
+};
+document.getElementById('stepPrev').onclick = () => setStep(state.step - 1);
+document.getElementById('stepNext').onclick = () => setStep(state.step + 1);
+addEventListener('keydown', e => {
+  switch (e.key.toLowerCase()) {
+    case 'x': B('bXray').click(); break;
+    case 's': B('bStep').click(); break;
+    case 'e': B('bDemo').click(); break;
+    case ' ': state.spin = !state.spin; syncBtn(); e.preventDefault(); break;
+    case 'pageup': if (state.step >= 0) setStep(state.step - 1); break;
+    case 'pagedown': if (state.step >= 0) setStep(state.step + 1); break;
+    case 'escape':
+      if (state.focus) unfocus();
+      else if (state.step >= 0) setStep(-1);
+      else selectPart(null);
+      break;
+  }
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+});
+
+/* ---------- 主循环 ---------- */
+const clock = new THREE.Clock();
+let fpsAcc = 0, fpsN = 0, fpsT = 0;
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (camTween.t < 1) {
+    camTween.t = Math.min(1, camTween.t + dt / camTween.dur);
+    const e = easeIO(camTween.t);
+    camera.position.lerpVectors(camTween.p0, camTween.p1, e);
+    controls.target.lerpVectors(camTween.t0, camTween.t1, e);
+  }
+  if (state.spin && camTween.t >= 1) {
+    const off = camera.position.clone().sub(controls.target);
+    const sp = new THREE.Spherical().setFromVector3(off); sp.theta += dt * 0.12;
+    camera.position.copy(controls.target).add(new THREE.Vector3().setFromSpherical(sp));
+  }
+  if (state.demo) {
+    state.demo.t += dt * state.demo.dir / 1.9;
+    if (state.demo.t >= 1) { state.demo.t = 1; state.demo.dir = -1; }
+    if (state.demo.t <= 0) { state.demo.t = 0; state.demo = null; }
+    state.explode = easeIO(state.demo?.t ?? 0); ui.exSlider.value = state.explode * 100;
+  }
+  applyExplode();
+  controls.update();
+  // 爆炸时相机自动后退，保证散件都在画面内
+  dollyCur += (1 + (dollyMax - 1) * (state.visEx || 0) - dollyCur) * Math.min(1, dt * 3);
+  if (camTween.t >= 1 && Math.abs(dollyCur - dollyApplied) > 1e-4) {
+    const off = camera.position.clone().sub(controls.target).multiplyScalar(dollyCur / dollyApplied);
+    camera.position.copy(controls.target).add(off);
+    dollyApplied = dollyCur;
+  }
+  composer.render();
+  fpsAcc += dt; fpsN++; fpsT += dt;
+  if (fpsT > 1) { ui.fpsTag.textContent = `${Math.round(fpsN / fpsAcc)} fps`; fpsAcc = fpsN = fpsT = 0; }
+}
+function intro() {
+  state.explode = 0.55;
+  const t0 = performance.now();
+  const iv = setInterval(() => {
+    const t = (performance.now() - t0) / 1600;
+    state.explode = 0.55 * (1 - easeIO(Math.min(1, t)));
+    ui.exSlider.value = state.explode * 100;
+    if (t >= 1) { clearInterval(iv); state.spin = true; syncBtn(); applyHash(); }
+  }, 16);
+  animate();
+}
+function applyHash() {  // #ex=0..1 / #step=0..3 / #nospin —— 便于分享和截图
+  const m = location.hash;
+  if (m.includes('nospin')) { state.spin = false; syncBtn(); }
+  const hs = m.match(/step=(\d)/), he = m.match(/ex=([\d.]+)/);
+  if (hs) setStep(+hs[1]);
+  else if (he) { state.explode = Math.min(1, +he[1]); ui.exSlider.value = state.explode * 100; }
+  if (m.includes('diag')) setTimeout(() => window.__EXPLODEDIAG__ && window.__EXPLODEDIAG__(), 3000);
+}
+addEventListener('hashchange', applyHash);
+</script>
+</body>
+</html>
