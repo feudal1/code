@@ -132,8 +132,13 @@ for (const [key, app] of targets) {
   const ver = apkVersion(app.apk);
   app.version = ver;
   const sizeMB = (fs.statSync(app.apk).size / 1048576).toFixed(1);
+  // 显式带 APK MIME——不带类型时 Gitee 按内容嗅探成 application/zip，浏览器下载下来变压缩包要改名
   const fd = new FormData();
-  fd.append("file", new Blob([fs.readFileSync(app.apk)]), app.file);
+  fd.append(
+    "file",
+    new Blob([fs.readFileSync(app.apk)], { type: "application/vnd.android.package-archive" }),
+    app.file,
+  );
   const up = await api(token, `/releases/${release.id}/attach_files`, { method: "POST", body: fd });
   console.log(`[gitee] ${app.label} ${ver.label} ${sizeMB}MB → ${up.browser_download_url}`);
   app.downloadUrl = up.browser_download_url;
