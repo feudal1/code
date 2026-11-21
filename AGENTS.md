@@ -37,6 +37,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 - 远程均在 Gitee `feudal_1` 名下同名仓库。
 - **公开性例外：`as`、`solidgai`（2026-11-04 用户明确指定）、`stock-sim-qqbot`（2026-11-06，用户明确指定不开源）以及 `private-data`（2026-11-10 用户明确指定为私人数据闭源仓库）必须保持私有，不得开源或公开。以后即使用户笼统说“仓库都开源”，也要保留这些例外，除非用户明确点名撤销限制。**
 - 处理任务前先切到对应仓库；不要再引用 `E:\code\code\...` 旧路径。
+- **别人的/第三方项目**下载到 `E:\别人的code\<项目名>`（如 `E:\别人的code\PA_Agent`），不进本仓库、不挂 submodule。需要用外部项目时统一放那里。
 - Gitee API 令牌（建库/改仓库设置用）存本机 `E:\code\gitee_token.txt`（已 gitignore，**别提交、别外传**；文件第二行是 32 位 token）；用法：`POST https://gitee.com/api/v5/user/repos`，body 带 `access_token`。
 - **安卓 APK 发布**：`node scripts/publish-apks-gitee.mjs`（可加 `feudal3d`/`kaoyan` 参数只发一个）。feudal3d + 考研两个 release 包挂本仓库 `apks` 发行版（同名附件自动覆盖），直链 `https://gitee.com/feudal_1/code/releases/download/apks/feudal3d.apk` / `kaoyan.apk`，下载页 `releases/latest`。每次发版同步更新 `apks.json` 版本清单附件（App 启动自检拿它比 versionCode）。InfinityFree `htdocs/apk/` 上传已弃用；各仓库另有 `npm run apk:publish` 快捷命令。
 
