@@ -510,7 +510,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** B站页：热门推荐，src 存 bili://bvid/cid，点播时再解析真实地址 */
     private void fetchBili(List<String> titles, List<String> srcsOut) {
-        String body = httpGet("https://api.bilibili.com/x/web-interface/popular?ps=30&pn=1", true);
+        String body = httpGet("https://api.bilibili.com/x/web-interface/popular?ps=30&pn="
+                + (1 + new java.util.Random().nextInt(5)), true); // 每次随机前 5 页，打开不重样
         if (body == null) return;
         try {
             JSONArray arr = new JSONObject(body).getJSONObject("data").getJSONArray("list");
@@ -546,9 +547,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     if (n.contains("美剧") || n.contains("欧美")) { typeId = c.optString("type_id", ""); break; }
                 }
             }
-            body = httpGet(api + "ac=videolist&pg=1" + (typeId.length() > 0 ? "&t=" + typeId : ""), true);
+            String tq = typeId.length() > 0 ? "&t=" + typeId : "";
+            body = httpGet(api + "ac=videolist&pg=1" + tq, true);
             if (body == null) return;
-            JSONArray list = new JSONObject(body).optJSONArray("list");
+            JSONObject root = new JSONObject(body);
+            int pc = (int) Math.max(1, root.optLong("pagecount", 1));
+            int pg = pc > 1 ? 1 + new java.util.Random().nextInt(Math.min(pc, 300)) : 1; // 每次随机一页
+            if (pg != 1) {
+                body = httpGet(api + "ac=videolist&pg=" + pg + tq, true);
+                if (body == null) return;
+                root = new JSONObject(body);
+            }
+            JSONArray list = root.optJSONArray("list");
             if (list == null) return;
             int count = 0;
             for (int i = 0; i < list.length() && count < 100; i++) {
