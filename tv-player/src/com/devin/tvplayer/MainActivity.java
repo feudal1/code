@@ -16,6 +16,7 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AbsListView;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.FrameLayout;
@@ -106,6 +107,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     @SuppressWarnings("unchecked")
     private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
     private final boolean[] tabLoaded = new boolean[4];
+    private final int[] tabPage = new int[4];    // 最近拉到第几页（可续页用）
+    private final int[] tabMaxPage = new int[4];
+    private volatile boolean loadingMore = false;
+    private String vodTypeId = null;             // null=未探测, ""=接口里没美剧分类
     private TextView tabBar;
     private View listBox;
 
@@ -137,6 +142,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 String src = srcs.get(pos);
                 if (src.startsWith("bili://")) resolveBili(src, adapter.getItem(pos));
                 else play(src, adapter.getItem(pos));
+            }
+        });
+        fileList.setOnScrollListener(new AbsListView.OnScrollListener() {
+            public void onScrollStateChanged(AbsListView v, int s) {}
+            public void onScroll(AbsListView v, int first, int vis, int total) {
+                if (total > 0 && first + vis >= total) loadMore(); // 滚到底续下一页
             }
         });
         LinearLayout box = new LinearLayout(this);
@@ -260,8 +271,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     final List<String> labels = new ArrayList<String>();
                     final List<String> paths = new ArrayList<String>();
                     if (t == 1) fetchMathVideos(remoteBase, labels, paths);
-                    else if (t == 2) fetchBili(labels, paths);
-                    else fetchVod(labels, paths);
+                    else if (t == 2) fetchBili(labels, paths, 1 + new java.util.Random().nextInt(5));
+                    else {
+                        fetchVod(labels, paths, 1); // 先第 1 页摸 pagecount
+                        if (tabMaxPage[3] > 1) {
+                            int pg = 1 + new java.util.Random().nextInt(Math.min(tabMaxPage[3], 300));
+                            if (pg != 1) {
+                                List<String> l2 = new ArrayList<String>();
+                                List<String> p2 = new ArrayList<String>();
+                                fetchVod(l2, p2, pg);
+                                if (p2.size() > 0) { labels.clear(); paths.clear(); labels.addAll(l2); paths.addAll(p2); }
+                            }
+                        }
+                    }
                     for (int i = 0; i < paths.size(); i++) labels.set(i, labels.get(i) + marker(paths.get(i)));
                     postCache(t, labels, paths);
                 }
@@ -300,6 +322,38 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
         b.append("←→切源");
         tabBar.setText(b.toString());
+    }
+
+    /** 列表滚到底：可翻页的页（B站/美剧）后台拉下一页追加，翻到头绕回第 1 页 */
+    private void loadMore() {
+        if (loadingMore || (tab != 2 && tab != 3)) return;
+        loadingMore = true;
+        final int t = tab;
+        new Thread(new Runnable() {
+            public void run() {
+                final List<String> labels = new ArrayList<String>();
+                final List<String> paths = new ArrayList<String>();
+                if (t == 2) {
+                    fetchBili(labels, paths, tabPage[2] + 1 > 10 ? 1 : tabPage[2] + 1);
+                } else {
+                    int max = Math.max(1, tabMaxPage[3]);
+                    fetchVod(labels, paths, tabPage[3] + 1 > max ? 1 : tabPage[3] + 1);
+                }
+                for (int i = 0; i < paths.size(); i++) labels.set(i, labels.get(i) + marker(paths.get(i)));
+                ui.post(new Runnable() {
+                    public void run() {
+                        loadingMore = false;
+                        if (paths.size() == 0) return;
+                        tabLabels[t].addAll(labels);
+                        tabSrcs[t].addAll(paths);
+                        if (tab == t) {
+                            for (String l : labels) adapter.add(l);
+                            srcs.addAll(paths);
+                        }
+                    }
+                });
+            }
+        }, "more" + t).start();
     }
 
     private void applyList(List<String> labels, List<String> paths) {
@@ -509,12 +563,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     /** B站页：热门推荐，src 存 bili://bvid/cid，点播时再解析真实地址 */
-    private void fetchBili(List<String> titles, List<String> srcsOut) {
-        String body = httpGet("https://api.bilibili.com/x/web-interface/popular?ps=30&pn="
-                + (1 + new java.util.Random().nextInt(5)), true); // 每次随机前 5 页，打开不重样
+    private void fetchBili(List<String> titles, List<String> srcsOut, int pn) {
+        String body = httpGet("https://api.bilibili.com/x/web-interface/popular?ps=30&pn=" + pn, true);
         if (body == null) return;
         try {
             JSONArray arr = new JSONObject(body).getJSONObject("data").getJSONArray("list");
+            if (arr.length() > 0) tabPage[2] = pn;
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject it = arr.optJSONObject(i);
                 if (it == null) continue;
@@ -531,35 +585,39 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
-    /** 美剧页：MacCMS vod 采集接口；先 ac=list 找「美剧/欧美」分类 id，再 ac=videolist 展平剧集 */
-    private void fetchVod(List<String> titles, List<String> srcsOut) {
-        String api = vodBase + (vodBase.contains("?") ? "&" : "?");
+    /** 美剧分类探测：ac=list 里找 type_name 含「美剧/欧美」的 type_id，结果缓存复用 */
+    private String detectVodType(String api) {
         String body = httpGet(api + "ac=list&pg=1", true);
-        if (body == null) return;
+        if (body == null) return "";
         try {
             JSONArray cls = new JSONObject(body).optJSONArray("class");
-            String typeId = "";
             if (cls != null) {
                 for (int i = 0; i < cls.length(); i++) {
                     JSONObject c = cls.optJSONObject(i);
                     if (c == null) continue;
                     String n = c.optString("type_name", "");
-                    if (n.contains("美剧") || n.contains("欧美")) { typeId = c.optString("type_id", ""); break; }
+                    if (n.contains("美剧") || n.contains("欧美")) return c.optString("type_id", "");
                 }
             }
-            String tq = typeId.length() > 0 ? "&t=" + typeId : "";
-            body = httpGet(api + "ac=videolist&pg=1" + tq, true);
-            if (body == null) return;
+        } catch (Exception e) {
+            evlog("detectVodType " + e);
+        }
+        return "";
+    }
+
+    /** 美剧页：MacCMS vod 采集接口 ac=videolist 指定页，展平 vod_play_url 剧集（上限 100 条） */
+    private void fetchVod(List<String> titles, List<String> srcsOut, int pg) {
+        String api = vodBase + (vodBase.contains("?") ? "&" : "?");
+        if (vodTypeId == null) vodTypeId = detectVodType(api);
+        String tq = vodTypeId.length() > 0 ? "&t=" + vodTypeId : "";
+        String body = httpGet(api + "ac=videolist&pg=" + pg + tq, true);
+        if (body == null) return;
+        try {
             JSONObject root = new JSONObject(body);
-            int pc = (int) Math.max(1, root.optLong("pagecount", 1));
-            int pg = pc > 1 ? 1 + new java.util.Random().nextInt(Math.min(pc, 300)) : 1; // 每次随机一页
-            if (pg != 1) {
-                body = httpGet(api + "ac=videolist&pg=" + pg + tq, true);
-                if (body == null) return;
-                root = new JSONObject(body);
-            }
+            tabMaxPage[3] = (int) Math.max(1, root.optLong("pagecount", 1));
             JSONArray list = root.optJSONArray("list");
             if (list == null) return;
+            tabPage[3] = pg;
             int count = 0;
             for (int i = 0; i < list.length() && count < 100; i++) {
                 JSONObject v = list.optJSONObject(i);
