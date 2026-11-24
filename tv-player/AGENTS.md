@@ -10,18 +10,19 @@
 
 ## 功能
 
-- 列表分三页，**列表态 ←→ 方向键切页**，顶部标签条显示当前页：
-  - **片库** = conf 源在线视频置顶 + **本地** `/sdcard/*.mp4|ts|mkv|m4v` 随后
+- 列表分四页，**列表态 ←→ 方向键切页**，顶部标签条显示当前页：
+  - **片库** = conf `list=`/`url=` 在线源置顶 + **本地** `/sdcard/*.mp4|ts|mkv|m4v` 随后（数学视频不混这页，用户明确要求分开）
+  - **数学** = chat-proxy `remote=` 数学视频接口（`source=url` 直链直接用、本地条目拼 `/api/math-videos/file?id=`、`bilibili` 跳过）
   - **B站** = 热门推荐（`api.bilibili.com/x/web-interface/popular`，条目存 `bili://bvid/cid` 伪协议，点播时 `x/player/playurl?fnval=1&platform=html5` 解析 mp4 直链；播放带 UA + `Referer: bilibili.com` 头，进度存档 key 用 bili:// 串因为 cdn 地址会过期）
   - **美剧** = MacCMS vod 采集接口：先 `ac=list` 找 type_name 含「美剧/欧美」的 type_id，再 `ac=videolist&t=<id>` 展平 `vod_play_url`（`第01集$url#…`，取 `$$$` 前第一个源，上限 100 条）；conf `vod=<api base>` 换站，默认 `https://api.wujinapi.me/api.php/provide/vod`
 - **m3u8 一律走 `<remote>/api/proxy.m3u8?u=` 中转**（proxify 函数）：电视直连外链 CDN 大多不通（ppqrrs 实测 ping 不通），老设备 https+HLS 也容易挂；chat-proxy 该端点代取并把 m3u8 分段地址重写回本端点（实现见 ts-assistant 仓库 `server/chat-proxy.mjs`，改服务端后要重启「工作项目助手-chat-proxy」计划任务）。B站 mp4 实测 https 直连能播，不走中转。
 - 进度角标 `[N%]`/`[已看完]` 存 prefs（key=src 串，pos 与 `<src>.d` 时长）。
 - 在线配置 `/sdcard/tvplayer.conf`（每行一条，`#` 注释，改完 GET `/refresh` 或重启生效）：
-  - `remote=<base>` chat-proxy 数学视频接口（`source=url` 直链直接用、本地条目拼 `/api/math-videos/file?id=`、`bilibili` 跳过），缺省 `http://192.168.1.7:8787`
+  - `remote=<base>` chat-proxy 基址：喂「数学」页 + m3u8 中转（`/api/proxy`），缺省 `http://192.168.1.7:8787`
   - `list=<url>` 通用播放列表可多条：m3u（`#EXTINF` 名 / `group-title` 分组）或 JSON（数组或 `{items|list|data|videos:[{title|name,url|src|link|file,group|tag}]}`；相对地址按列表 URL 解析）；直接指 `/api/math-videos` 地址也认（id+repo 条目按 math-videos 规则拼）
   - `url=<地址>[|<标题>]` 单条在线片源（mp4/m3u8/随便什么直链）
 - 遥控：方向键（列表导航 / 播放中左右 ±10s、上下音量）、OK 暂停/继续、返回回列表、MENU 切列表。
 - 播放引擎 = MediaPlayer（实测这台电视播 http mp4 流正常，也吃 HLS；screencap 截不到视频层显示纯黑属正常，别再当黑屏 bug 修）。SurfaceView holder 必须 `setType(SURFACE_TYPE_PUSH_BUFFERS)`。
-- HTTP 控制口 `:7755`：`GET /play?url=&dec=&nosurface=`（url 也认 `bili://`）、`/pause` `/resume` `/toggle` `/stop` `/seek?ms=` `/vol?pct=` `/codecs` `/status` `/list` `/refresh`（会重读 conf + 清全部页缓存）、`/tab?n=0|1|2`（远程切列表页）；`POST /upload?name=` 传文件到 /sdcard（带 OSD 进度）。
+- HTTP 控制口 `:7755`：`GET /play?url=&dec=&nosurface=`（url 也认 `bili://`）、`/pause` `/resume` `/toggle` `/stop` `/seek?ms=` `/vol?pct=` `/codecs` `/status` `/list` `/refresh`（会重读 conf + 清全部页缓存）、`/tab?n=0|1|2|3`（远程切列表页）；`POST /upload?name=` 传文件到 /sdcard（带 OSD 进度）。
 - 深链 `tvplay://x?url=<编码地址>` 直接开播（singleTask 也走 onNewIntent）。
 - 事件日志 `/sdcard/tvplay_crash.log`（沿用初代的文件，不是只有崩溃）。

@@ -48,7 +48,7 @@ import java.util.List;
 
 /**
  * TVPlay：海尔老电视（Android 5.1）用的极简遥控器播放器。
- * 三个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ B站热门 / 美剧(vod 采集接口)。
+ * 四个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 数学(chat-proxy) / B站热门 / 美剧(vod 采集接口)。
  * 遥控：方向键选择/快进快退/音量，OK 暂停，返回回列表。
  * 控制口 :7755 —— GET /play?url= /pause /resume /toggle /stop /seek?ms= /vol?pct=
  *              /codecs /status /list /refresh；POST /upload?name= 传文件到 /sdcard。
@@ -96,16 +96,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final List<String> directItems = new ArrayList<String>(); // "title|src"
     private String curKey = ""; // 进度存档 key（B站条目用 bili:// 而不是会过期的 cdn 地址）
 
-    // 三个列表页：片库(conf 源+本地) / B站热门 / 美剧(vod 采集接口)；列表态 ←→ 切页
-    private static final String[] TAB_NAMES = {"片库", "B站", "美剧"};
+    // 四个列表页：片库(conf 源+本地) / 数学(chat-proxy) / B站热门 / 美剧(vod 采集接口)；列表态 ←→ 切页
+    private static final String[] TAB_NAMES = {"片库", "数学", "B站", "美剧"};
     private static final String DEFAULT_VOD = "https://api.wujinapi.me/api.php/provide/vod";
     private int tab = 0;
     private String vodBase = DEFAULT_VOD;
     @SuppressWarnings("unchecked")
-    private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
     @SuppressWarnings("unchecked")
-    private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
-    private final boolean[] tabLoaded = new boolean[3];
+    private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    private final boolean[] tabLoaded = new boolean[4];
     private TextView tabBar;
     private View listBox;
 
@@ -259,7 +259,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 } else {
                     final List<String> labels = new ArrayList<String>();
                     final List<String> paths = new ArrayList<String>();
-                    if (t == 1) fetchBili(labels, paths);
+                    if (t == 1) fetchMathVideos(remoteBase, labels, paths);
+                    else if (t == 2) fetchBili(labels, paths);
                     else fetchVod(labels, paths);
                     for (int i = 0; i < paths.size(); i++) labels.set(i, labels.get(i) + marker(paths.get(i)));
                     postCache(t, labels, paths);
@@ -328,7 +329,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private void fetchRemote() {
         List<String> titles = new ArrayList<String>();
         List<String> srcList = new ArrayList<String>();
-        fetchMathVideos(remoteBase, titles, srcList);
         for (String lu : new ArrayList<String>(listUrls)) fetchPlaylist(lu, titles, srcList);
         for (String it : new ArrayList<String>(directItems)) {
             int p = it.indexOf('|');
