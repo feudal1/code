@@ -32,6 +32,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **mech_video_build** | `E:\code\mech_video_build` | 机械原理讲解视频：phil_video_build fork + 逐帧机构动画扩展（板书 `anim` 字段 → 12fps 参数化运动学帧序列与静帧混排编码），样板课 `fourbar/`（四杆机构与曲柄滑块，成片约 6 分半）；入口 `MECH_VIDEO.md`，选题路线图 `research/MECH_TOPICS.md`，媒体不进库 |
 | **stock-sim-qqbot** | `E:\code\stock-sim-qqbot` | A 股 30 分钟纸面模拟 + 官方 QQ C2C 每日买卖播报（**私有，不开源**）；策略 S12 + 近两个月超大单+大单净流入筛选；回测脚本与扩样报告在 `research/` |
 | **private-data** | `E:\code\private-data` | 私人数据仓库（**私有，不开源**） |
+| **tv-player** | `E:\code\tv-player` | 海尔老电视（Android 5.1）极简遥控器播放器 `com.devin.tvplayer`：本地 /sdcard 视频 + 在线视频（拉 chat-proxy `/api/math-videos`，电脑出新片电视上直接能看）；HTTP 控制口 7755；无依赖单 Java 文件，`build.ps1` 一键出包 |
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
 - 远程均在 Gitee `feudal_1` 名下同名仓库。
