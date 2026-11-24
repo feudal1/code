@@ -19,6 +19,7 @@ import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 
@@ -47,13 +48,15 @@ import java.util.List;
 
 /**
  * TVPlay：海尔老电视（Android 5.1）用的极简遥控器播放器。
- * 列表 = 在线视频（chat-proxy /api/math-videos，电脑出新片即出，不用拷贝）
- *       + /sdcard 本地 mp4/ts/mkv/m4v。
+ * 三个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ B站热门 / 美剧(vod 采集接口)。
  * 遥控：方向键选择/快进快退/音量，OK 暂停，返回回列表。
  * 控制口 :7755 —— GET /play?url= /pause /resume /toggle /stop /seek?ms= /vol?pct=
  *              /codecs /status /list /refresh；POST /upload?name= 传文件到 /sdcard。
  * 深链：tvplay://x?url=<编码后的地址> 直接开播。
- * 在线源地址在 /sdcard/tvplayer.conf 写 remote=http://<电脑>:8787，缺省 192.168.1.7。
+ * 在线配置 /sdcard/tvplayer.conf（每行一条，# 注释）：
+ *   remote=<base>   chat-proxy 数学视频接口（默认内建 http://192.168.1.7:8787）
+ *   list=<url>      通用播放列表，可多条：m3u（#EXTINF 名/group-title 分组）或 JSON [{title,url}]
+ *   url=<地址>[|<标题>]  单条在线片源
  */
 public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
@@ -89,6 +92,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private volatile boolean nosurface = false;
     private ServerSocket http;
     private String remoteBase = DEFAULT_REMOTE;
+    private final List<String> listUrls = new ArrayList<String>();
+    private final List<String> directItems = new ArrayList<String>(); // "title|src"
+    private String curKey = ""; // 进度存档 key（B站条目用 bili:// 而不是会过期的 cdn 地址）
+
+    // 三个列表页：片库(conf 源+本地) / B站热门 / 美剧(vod 采集接口)；列表态 ←→ 切页
+    private static final String[] TAB_NAMES = {"片库", "B站", "美剧"};
+    private static final String DEFAULT_VOD = "https://api.wujinapi.me/api.php/provide/vod";
+    private int tab = 0;
+    private String vodBase = DEFAULT_VOD;
+    @SuppressWarnings("unchecked")
+    private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    @SuppressWarnings("unchecked")
+    private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    private final boolean[] tabLoaded = new boolean[3];
+    private TextView tabBar;
+    private View listBox;
 
     // ---------- 生命周期 ----------
 
@@ -110,16 +129,29 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
         adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, new ArrayList<String>());
         fileList = new ListView(this);
-        fileList.setBackgroundColor(0xE6000000);
         fileList.setAdapter(adapter);
         fileList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int pos, long id) {
-                if (pos >= 0 && pos < srcs.size()) play(srcs.get(pos), adapter.getItem(pos));
+                if (pos < 0 || pos >= srcs.size()) return;
+                String src = srcs.get(pos);
+                if (src.startsWith("bili://")) resolveBili(src, adapter.getItem(pos));
+                else play(src, adapter.getItem(pos));
             }
         });
-        fileList.setVisibility(View.GONE);
-        root.addView(fileList, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(0xE6000000);
+        tabBar = new TextView(this);
+        tabBar.setTextColor(0xFF9CCC65);
+        tabBar.setTextSize(17);
+        tabBar.setPadding(28, 18, 28, 8);
+        box.addView(tabBar, new LinearLayout.LayoutParams(-1, -2));
+        box.addView(fileList, new LinearLayout.LayoutParams(-1, -1));
+        listBox = box;
+        listBox.setVisibility(View.GONE);
+        root.addView(listBox, new FrameLayout.LayoutParams(-1, -1));
+        updateTabBar();
 
         osd = new TextView(this);
         osd.setTextColor(0xFFFFFFFF);
@@ -171,11 +203,28 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             InputStream in = new java.io.FileInputStream(CONF_PATH);
             int n = in.read(buf);
             in.close();
+            listUrls.clear();
+            directItems.clear();
             for (String line : new String(buf, 0, Math.max(0, n), "UTF-8").split("\\r?\\n")) {
                 line = line.trim();
+                if (line.startsWith("#")) continue;
                 if (line.startsWith("remote=")) {
                     String v = line.substring(7).trim();
                     if (v.length() > 0) remoteBase = v.replaceAll("/+$", "");
+                } else if (line.startsWith("list=")) {
+                    String v = line.substring(5).trim();
+                    if (v.length() > 0) listUrls.add(v);
+                } else if (line.startsWith("vod=")) {
+                    String v = line.substring(4).trim();
+                    if (v.length() > 0) vodBase = v;
+                } else if (line.startsWith("url=")) {
+                    String v = line.substring(4).trim();
+                    if (v.length() > 0) {
+                        int p = v.indexOf('|');
+                        String src = (p > 0 ? v.substring(0, p) : v).trim();
+                        String title = p > 0 ? v.substring(p + 1).trim() : tail(src);
+                        if (src.length() > 0) directItems.add(title + "|" + src);
+                    }
                 }
             }
         } catch (Exception ignored) {}
@@ -183,28 +232,73 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     // ---------- 列表 ----------
 
-    private void refreshList() {
+    private void refreshList() { loadTab(tab); }
+
+    /** 后台拉当前页内容，拉完写缓存并在仍停留该页时刷新显示 */
+    private void loadTab(final int t) {
         new Thread(new Runnable() {
             public void run() {
-                final List<String> labels = new ArrayList<String>();
-                final List<String> paths = new ArrayList<String>();
-                scanLocal(labels, paths);
-                ui.post(new Runnable() { public void run() { applyList(labels, paths); } });
-                // 在线列表网络拉取，拉到后再整体替换一次
-                fetchRemote();
-                final List<String> labels2 = new ArrayList<String>();
-                final List<String> paths2 = new ArrayList<String>();
-                synchronized (remoteTitles) {
-                    for (int i = 0; i < remoteTitles.size(); i++) {
-                        labels2.add(remoteTitles.get(i) + marker(remoteSrcs.get(i)));
-                        paths2.add(remoteSrcs.get(i));
+                if (t == 0) {
+                    readConf(); // conf 改动随 /refresh 生效，不用重启
+                    final List<String> labels = new ArrayList<String>();
+                    final List<String> paths = new ArrayList<String>();
+                    scanLocal(labels, paths);
+                    postCache(t, labels, paths); // 本地先上屏，在线拉到再整体替换
+                    fetchRemote();
+                    final List<String> labels2 = new ArrayList<String>();
+                    final List<String> paths2 = new ArrayList<String>();
+                    synchronized (remoteTitles) {
+                        for (int i = 0; i < remoteTitles.size(); i++) {
+                            labels2.add(remoteTitles.get(i) + marker(remoteSrcs.get(i)));
+                            paths2.add(remoteSrcs.get(i));
+                        }
                     }
+                    labels2.addAll(labels);
+                    paths2.addAll(paths);
+                    postCache(t, labels2, paths2);
+                } else {
+                    final List<String> labels = new ArrayList<String>();
+                    final List<String> paths = new ArrayList<String>();
+                    if (t == 1) fetchBili(labels, paths);
+                    else fetchVod(labels, paths);
+                    for (int i = 0; i < paths.size(); i++) labels.set(i, labels.get(i) + marker(paths.get(i)));
+                    postCache(t, labels, paths);
                 }
-                labels2.addAll(labels);
-                paths2.addAll(paths);
-                ui.post(new Runnable() { public void run() { applyList(labels2, paths2); } });
             }
-        }, "refresh").start();
+        }, "tab" + t).start();
+    }
+
+    private void postCache(final int t, final List<String> labels, final List<String> paths) {
+        ui.post(new Runnable() {
+            public void run() {
+                tabLabels[t].clear(); tabLabels[t].addAll(labels);
+                tabSrcs[t].clear(); tabSrcs[t].addAll(paths);
+                tabLoaded[t] = true;
+                if (tab == t) applyList(labels, paths);
+            }
+        });
+    }
+
+    private void setTab(int t) {
+        tab = ((t % TAB_NAMES.length) + TAB_NAMES.length) % TAB_NAMES.length;
+        updateTabBar();
+        if (tabLoaded[tab]) {
+            applyList(tabLabels[tab], tabSrcs[tab]);
+        } else {
+            List<String> l = new ArrayList<String>();
+            l.add("加载中…");
+            applyList(l, new ArrayList<String>());
+        }
+        loadTab(tab);
+    }
+
+    private void updateTabBar() {
+        StringBuilder b = new StringBuilder(" ");
+        for (int i = 0; i < TAB_NAMES.length; i++) {
+            b.append(i == tab ? "【" + TAB_NAMES[i] + "】" : "  " + TAB_NAMES[i]).append("   ");
+        }
+        b.append("←→切源");
+        tabBar.setText(b.toString());
     }
 
     private void applyList(List<String> labels, List<String> paths) {
@@ -213,7 +307,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         srcs.clear();
         srcs.addAll(paths);
         if (!listVisible) showList();
-        else osd("选择视频播放 (" + srcs.size() + ")  http://" + localIp() + ":" + HTTP_PORT);
+        else osd("选择视频播放 (" + srcs.size() + ") ←→切源  http://" + localIp() + ":" + HTTP_PORT);
     }
 
     private void scanLocal(List<String> labels, List<String> paths) {
@@ -234,41 +328,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private void fetchRemote() {
         List<String> titles = new ArrayList<String>();
         List<String> srcList = new ArrayList<String>();
-        HttpURLConnection c = null;
-        try {
-            c = (HttpURLConnection) new URL(remoteBase + "/api/math-videos").openConnection();
-            c.setConnectTimeout(5000);
-            c.setReadTimeout(8000);
-            InputStream in = c.getInputStream();
-            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-            byte[] b = new byte[8192];
-            for (int n; (n = in.read(b)) >= 0; ) bos.write(b, 0, n);
-            in.close();
-            JSONObject root = new JSONObject(new String(bos.toByteArray(), "UTF-8"));
-            JSONArray items = root.optJSONArray("items");
-            if (items != null) {
-                for (int i = 0; i < items.length(); i++) {
-                    JSONObject it = items.optJSONObject(i);
-                    if (it == null) continue;
-                    String source = it.optString("source", "local");
-                    if ("bilibili".equals(source)) continue; // 原生播放器放不了 B 站 iframe
-                    String playUrl;
-                    if ("url".equals(source)) {
-                        playUrl = it.optString("url", "");
-                    } else {
-                        playUrl = remoteBase + "/api/math-videos/file?id=" + URLEncoder.encode(it.optString("id", ""), "UTF-8");
-                    }
-                    if (playUrl.length() == 0) continue;
-                    String tag = repoTag(it.optString("repo", ""), it.optString("lesson", ""));
-                    String title = it.optString("title", "");
-                    String lesson = it.optString("lesson", "");
-                    if (lesson.length() > 0 && !tag.equals(lesson)) title = lesson + "/" + title;
-                    titles.add("【" + tag + "】" + title);
-                    srcList.add(playUrl);
-                }
-            }
-        } catch (Exception e) {
-            evlog("fetchRemote " + e);
+        fetchMathVideos(remoteBase, titles, srcList);
+        for (String lu : new ArrayList<String>(listUrls)) fetchPlaylist(lu, titles, srcList);
+        for (String it : new ArrayList<String>(directItems)) {
+            int p = it.indexOf('|');
+            titles.add("【在线】" + it.substring(0, p));
+            srcList.add(proxify(it.substring(p + 1)));
         }
         synchronized (remoteTitles) {
             remoteTitles.clear();
@@ -276,6 +341,264 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             remoteSrcs.clear();
             remoteSrcs.addAll(srcList);
         }
+    }
+
+    private static String httpGet(String url) { return httpGet(url, false); }
+
+    private static String httpGet(String url, boolean withUa) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(8000);
+            if (withUa) {
+                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+                if (url.contains("bilibili")) c.setRequestProperty("Referer", "https://www.bilibili.com");
+            }
+            InputStream in = c.getInputStream();
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            for (int n; (n = in.read(b)) >= 0; ) bos.write(b, 0, n);
+            in.close();
+            return new String(bos.toByteArray(), "UTF-8");
+        } catch (Exception e) {
+            evlog("httpGet " + url + " " + e);
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** remote= 数学视频接口：JSON {items:[{id,repo,source,url,title,lesson}]} */
+    private void fetchMathVideos(String base, List<String> titles, List<String> srcs) {
+        String body = httpGet(base + "/api/math-videos");
+        if (body == null) return;
+        try {
+            JSONArray items = new JSONObject(body).optJSONArray("items");
+            if (items == null) return;
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it == null) continue;
+                String playUrl = mathVideoPlayUrl(base, it);
+                if (playUrl.length() == 0) continue;
+                String tag = repoTag(it.optString("repo", ""), it.optString("lesson", ""));
+                String title = it.optString("title", "");
+                String lesson = it.optString("lesson", "");
+                if (lesson.length() > 0 && !tag.equals(lesson)) title = lesson + "/" + title;
+                titles.add("【" + tag + "】" + title);
+                srcs.add(playUrl);
+            }
+        } catch (Exception e) {
+            evlog("fetchMathVideos " + e);
+        }
+    }
+
+    /** math-videos 条目 → 可播地址；bilibili 返回空（原生放不了 iframe） */
+    private static String mathVideoPlayUrl(String base, JSONObject it) {
+        String source = it.optString("source", "local");
+        if ("bilibili".equals(source)) return "";
+        if ("url".equals(source)) return it.optString("url", "");
+        try {
+            return base + "/api/math-videos/file?id=" + URLEncoder.encode(it.optString("id", ""), "UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** list= 通用播放列表：m3u（#EXTINF 名/group-title 分组）或 JSON [{title,url}] / {items|list|data:[...]} */
+    private void fetchPlaylist(String listUrl, List<String> titles, List<String> srcs) {
+        String body = httpGet(listUrl);
+        if (body == null) return;
+        String t = body.trim();
+        if (t.startsWith("#EXTM3U")) parseM3U(body, listUrl, titles, srcs);
+        else if (t.startsWith("{") || t.startsWith("[")) parseJsonList(t, listUrl, titles, srcs);
+    }
+
+    private void parseM3U(String body, String listUrl, List<String> titles, List<String> srcs) {
+        String name = null, group = null;
+        for (String line : body.split("\\r?\\n")) {
+            line = line.trim();
+            if (line.startsWith("#EXTINF")) {
+                int c = line.lastIndexOf(',');
+                name = c >= 0 ? line.substring(c + 1).trim() : null;
+                group = null;
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("group-title=\"([^\"]*)\"").matcher(line);
+                if (m.find()) group = m.group(1);
+            } else if (line.length() > 0 && !line.startsWith("#")) {
+                String src = proxify(resolveUrl(listUrl, line));
+                String tag = group != null && group.length() > 0 ? group : "在线";
+                titles.add("【" + tag + "】" + (name != null && name.length() > 0 ? name : tail(src)));
+                srcs.add(src);
+                name = null;
+                group = null;
+            }
+        }
+    }
+
+    private void parseJsonList(String body, String listUrl, List<String> titles, List<String> srcs) {
+        try {
+            JSONArray arr = null;
+            if (body.startsWith("[")) {
+                arr = new JSONArray(body);
+            } else {
+                JSONObject o = new JSONObject(body);
+                for (String k : new String[]{"items", "list", "data", "videos"}) {
+                    JSONArray a = o.optJSONArray(k);
+                    if (a != null) { arr = a; break; }
+                }
+            }
+            if (arr == null) return;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                String src = first(it, "url", "src", "link", "playUrl", "play_url", "file");
+                if (src.length() == 0 && it.has("id") && it.has("repo")) {
+                    src = mathVideoPlayUrl(origin(listUrl), it); // 直接指到 /api/math-videos 的地址也吃
+                }
+                if (src.length() == 0) continue;
+                src = proxify(resolveUrl(listUrl, src));
+                String title = first(it, "title", "name", "label");
+                if (title.length() == 0) title = tail(src);
+                String tag = first(it, "group", "tag", "category", "lesson");
+                titles.add("【" + (tag.length() > 0 ? tag : "在线") + "】" + title);
+                srcs.add(src);
+            }
+        } catch (Exception e) {
+            evlog("parseJsonList " + e);
+        }
+    }
+
+    private static String first(JSONObject o, String... keys) {
+        for (String k : keys) {
+            String v = o.optString(k, "");
+            if (v.length() > 0) return v;
+        }
+        return "";
+    }
+
+    private static String origin(String url) {
+        int i = url.indexOf("://");
+        if (i < 0) return url;
+        int j = url.indexOf('/', i + 3);
+        return j < 0 ? url : url.substring(0, j);
+    }
+
+    private static String resolveUrl(String base, String rel) {
+        if (rel.startsWith("http://") || rel.startsWith("https://") || rel.startsWith("tvplay:")) return rel;
+        String o = origin(base);
+        if (rel.startsWith("/")) return o + rel;
+        int i = base.lastIndexOf('/');
+        return (i > 8 ? base.substring(0, i + 1) : base + "/") + rel;
+    }
+
+    /** m3u8 一律走 chat-proxy /api/proxy 中转：外链 CDN 电视多半够不着，且老设备 https+HLS 容易挂 */
+    private String proxify(String src) {
+        if (!src.startsWith("http") || !src.contains(".m3u8")) return src;
+        try {
+            return remoteBase + "/api/proxy.m3u8?u=" + URLEncoder.encode(src, "UTF-8");
+        } catch (Exception e) {
+            return src;
+        }
+    }
+
+    private static String tail(String url) {
+        int q = url.indexOf('?');
+        String u = q > 0 ? url.substring(0, q) : url;
+        int i = u.lastIndexOf('/');
+        return i >= 0 && i < u.length() - 1 ? u.substring(i + 1) : u;
+    }
+
+    /** B站页：热门推荐，src 存 bili://bvid/cid，点播时再解析真实地址 */
+    private void fetchBili(List<String> titles, List<String> srcsOut) {
+        String body = httpGet("https://api.bilibili.com/x/web-interface/popular?ps=30&pn=1", true);
+        if (body == null) return;
+        try {
+            JSONArray arr = new JSONObject(body).getJSONObject("data").getJSONArray("list");
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                String bvid = it.optString("bvid", "");
+                long cid = it.optLong("cid", 0);
+                if (bvid.length() == 0 || cid == 0) continue;
+                JSONObject ow = it.optJSONObject("owner");
+                String up = ow != null ? ow.optString("name", "") : "";
+                titles.add("【" + (up.length() > 0 ? up : "B站") + "】" + it.optString("title", bvid));
+                srcsOut.add("bili://" + bvid + "/" + cid);
+            }
+        } catch (Exception e) {
+            evlog("fetchBili " + e);
+        }
+    }
+
+    /** 美剧页：MacCMS vod 采集接口；先 ac=list 找「美剧/欧美」分类 id，再 ac=videolist 展平剧集 */
+    private void fetchVod(List<String> titles, List<String> srcsOut) {
+        String api = vodBase + (vodBase.contains("?") ? "&" : "?");
+        String body = httpGet(api + "ac=list&pg=1", true);
+        if (body == null) return;
+        try {
+            JSONArray cls = new JSONObject(body).optJSONArray("class");
+            String typeId = "";
+            if (cls != null) {
+                for (int i = 0; i < cls.length(); i++) {
+                    JSONObject c = cls.optJSONObject(i);
+                    if (c == null) continue;
+                    String n = c.optString("type_name", "");
+                    if (n.contains("美剧") || n.contains("欧美")) { typeId = c.optString("type_id", ""); break; }
+                }
+            }
+            body = httpGet(api + "ac=videolist&pg=1" + (typeId.length() > 0 ? "&t=" + typeId : ""), true);
+            if (body == null) return;
+            JSONArray list = new JSONObject(body).optJSONArray("list");
+            if (list == null) return;
+            int count = 0;
+            for (int i = 0; i < list.length() && count < 100; i++) {
+                JSONObject v = list.optJSONObject(i);
+                if (v == null) continue;
+                String name = v.optString("vod_name", "?");
+                String pu = v.optString("vod_play_url", "");
+                int d = pu.indexOf("$$$");
+                if (d >= 0) pu = pu.substring(0, d);
+                for (String ep : pu.split("#")) {
+                    int s = ep.indexOf('$');
+                    if (s < 0) continue;
+                    String src = ep.substring(s + 1).trim();
+                    if (!src.startsWith("http")) continue;
+                    titles.add("【" + name + "】" + ep.substring(0, s).trim());
+                    srcsOut.add(proxify(src));
+                    if (++count >= 100) break;
+                }
+            }
+        } catch (Exception e) {
+            evlog("fetchVod " + e);
+        }
+    }
+
+    /** bili://bvid/cid → playurl 接口取 mp4 durl，再正常开播（进度 key 仍记 bili:// 串） */
+    private void resolveBili(final String src, final String label) {
+        osd("解析中… " + label);
+        new Thread(new Runnable() {
+            public void run() {
+                String[] p = src.substring(7).split("/");
+                String playUrl = null;
+                if (p.length >= 2) {
+                    String body = httpGet("https://api.bilibili.com/x/player/playurl?bvid=" + p[0]
+                            + "&cid=" + p[1] + "&fnval=1&platform=html5&high_quality=1", true);
+                    try {
+                        playUrl = new JSONObject(body).getJSONObject("data")
+                                .getJSONArray("durl").getJSONObject(0).getString("url");
+                    } catch (Exception e) {
+                        evlog("bili playurl " + e);
+                    }
+                }
+                final String f = playUrl;
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (f != null) play(f, label, src);
+                        else osd("解析失败");
+                    }
+                });
+            }
+        }, "biliResolve").start();
     }
 
     private static String repoTag(String repo, String lesson) {
@@ -296,23 +619,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     // ---------- 播放 ----------
 
-    private void play(final String src, final String label) {
+    private void play(final String src, final String label) { play(src, label, src); }
+
+    private void play(final String src, final String label, final String prefKey) {
         releasePlayer();
         curSrc = src;
+        curKey = prefKey;
         curTitle = label;
         prepared = false;
         finished = false;
         evlog("start src=[" + src + "]");
         try {
             mp = new MediaPlayer();
-            mp.setDataSource(src);
+            if (src.startsWith("http")) {
+                java.util.Map<String, String> h = new java.util.HashMap<String, String>();
+                h.put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+                if (src.contains("bili") || src.contains("upos") || src.contains("hdslb")) {
+                    h.put("Referer", "https://www.bilibili.com"); // B站 cdn 要 Referer 才给流
+                }
+                mp.setDataSource(this, Uri.parse(src), h);
+            } else {
+                mp.setDataSource(src);
+            }
             if (!nosurface && surfaceReady) mp.setDisplay(holder);
             mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
             mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
                 public void onPrepared(MediaPlayer m) {
                     prepared = true;
                     long dur = m.getDuration();
-                    long resume = prefs.getLong(src, 0);
+                    long resume = prefs.getLong(prefKey, 0);
                     if (resume > 5000 && resume < dur - 10000) m.seekTo((int) resume);
                     m.start();
                     try { if (!wl.isHeld()) wl.acquire(); } catch (Exception ignored) {}
@@ -357,10 +692,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private void savePos() { if (prepared && mp != null) savePos(mp.getDuration()); }
 
     private void savePos(long dur) {
-        if (curSrc.length() == 0) return;
+        if (curKey.length() == 0) return;
         long pos = 0;
         try { if (mp != null) pos = mp.getCurrentPosition(); } catch (Exception ignored) {}
-        prefs.edit().putLong(curSrc, finished ? dur : pos).putLong(curSrc + ".d", dur).apply();
+        prefs.edit().putLong(curKey, finished ? dur : pos).putLong(curKey + ".d", dur).apply();
     }
 
     private void startSaver() {
@@ -418,14 +753,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void showList() {
         listVisible = true;
-        fileList.setVisibility(View.VISIBLE);
+        listBox.setVisibility(View.VISIBLE);
         fileList.requestFocus();
-        osd("选择视频播放 (" + srcs.size() + ")  http://" + localIp() + ":" + HTTP_PORT);
+        osd("选择视频播放 (" + srcs.size() + ") ←→切源  http://" + localIp() + ":" + HTTP_PORT);
     }
 
     private void hideList() {
         listVisible = false;
-        fileList.setVisibility(View.GONE);
+        listBox.setVisibility(View.GONE);
     }
 
     // ---------- 按键 ----------
@@ -445,11 +780,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 toggle();
                 return true;
             case KeyEvent.KEYCODE_DPAD_LEFT:
-                if (!listVisible) { seek(-10000); return true; }
-                break;
+                if (listVisible) { setTab(tab - 1); return true; }
+                seek(-10000); return true;
             case KeyEvent.KEYCODE_DPAD_RIGHT:
-                if (!listVisible) { seek(10000); return true; }
-                break;
+                if (listVisible) { setTab(tab + 1); return true; }
+                seek(10000); return true;
             case KeyEvent.KEYCODE_DPAD_UP:
                 if (!listVisible) { vol(1); return true; }
                 break;
@@ -556,7 +891,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             String dec = arg(q, "dec");
             nosurface = "1".equals(arg(q, "nosurface"));
             if (url != null) {
-                ui.post(new Runnable() { public void run() { play(url, url); } });
+                ui.post(new Runnable() { public void run() {
+                    if (url.startsWith("bili://")) resolveBili(url, url);
+                    else play(url, url);
+                } });
                 return "ok";
             }
             return "need url";
@@ -605,7 +943,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             return o.toString();
         }
         if ("/refresh".equals(path)) {
+            for (int i = 0; i < tabLoaded.length; i++) tabLoaded[i] = false;
             refreshList();
+            return "ok";
+        }
+        if ("/tab".equals(path)) {
+            String n = arg(q, "n");
+            if (n != null) {
+                final int t = Integer.parseInt(n);
+                ui.post(new Runnable() { public void run() { setTab(t); } });
+            }
             return "ok";
         }
         if ("/list".equals(path)) {
