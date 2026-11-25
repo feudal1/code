@@ -144,6 +144,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             public void onItemClick(AdapterView<?> parent, View view, int pos, long id) {
                 if (pos < 0 || pos >= srcs.size()) return;
                 String src = srcs.get(pos);
+                if (src.length() == 0) return; // 提示占位行
                 if (src.startsWith("bili://")) resolveBili(src, adapter.getItem(pos));
                 else play(src, adapter.getItem(pos));
             }
@@ -274,26 +275,39 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 } else {
                     final List<String> labels = new ArrayList<String>();
                     final List<String> paths = new ArrayList<String>();
-                    if (t == 1) fetchMathVideos(remoteBase, labels, paths);
-                    else if (t == 2) fetchBili(labels, paths, 1 + new java.util.Random().nextInt(5));
-                    else if (t == 3) fetchBiliZone(labels, paths, 36, 1, 3);
-                    else {
-                        fetchVod(labels, paths, 1); // 先第 1 页摸 pagecount
-                        if (tabMaxPage[4] > 1) {
-                            int pg = 1 + new java.util.Random().nextInt(Math.min(tabMaxPage[4], 300));
-                            if (pg != 1) {
-                                List<String> l2 = new ArrayList<String>();
-                                List<String> p2 = new ArrayList<String>();
-                                fetchVod(l2, p2, pg);
-                                if (p2.size() > 0) { labels.clear(); paths.clear(); labels.addAll(l2); paths.addAll(p2); }
-                            }
-                        }
+                    loadTabPage(t, labels, paths);
+                    if (paths.size() == 0) { // 接口抖一下别直接空页，隔 1.2s 再试一次
+                        try { Thread.sleep(1200); } catch (InterruptedException ignored) {}
+                        loadTabPage(t, labels, paths);
                     }
-                    for (int i = 0; i < paths.size(); i++) labels.set(i, labels.get(i) + marker(paths.get(i)));
+                    if (paths.size() == 0) {
+                        labels.add("【提示】拉取失败：左右切页或按 MENU 重试");
+                    } else {
+                        for (int i = 0; i < paths.size(); i++) labels.set(i, labels.get(i) + marker(paths.get(i)));
+                    }
                     postCache(t, labels, paths);
                 }
             }
         }, "tab" + t).start();
+    }
+
+    /** 各可翻页 tab 的首页拉取（B站推荐随机页 / 知识区第 1 页 / 美剧先摸 pagecount 再随机页） */
+    private void loadTabPage(int t, List<String> labels, List<String> paths) {
+        if (t == 1) fetchMathVideos(remoteBase, labels, paths);
+        else if (t == 2) fetchBili(labels, paths, 1 + new java.util.Random().nextInt(5));
+        else if (t == 3) fetchBiliZone(labels, paths, 36, 1, 3);
+        else {
+            fetchVod(labels, paths, 1); // 先第 1 页摸 pagecount
+            if (tabMaxPage[4] > 1) {
+                int pg = 1 + new java.util.Random().nextInt(Math.min(tabMaxPage[4], 300));
+                if (pg != 1) {
+                    List<String> l2 = new ArrayList<String>();
+                    List<String> p2 = new ArrayList<String>();
+                    fetchVod(l2, p2, pg);
+                    if (p2.size() > 0) { labels.clear(); paths.clear(); labels.addAll(l2); paths.addAll(p2); }
+                }
+            }
+        }
     }
 
     private void postCache(final int t, final List<String> labels, final List<String> paths) {
@@ -331,7 +345,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     /** 列表滚到底：推荐页随机换分区、知识页顺着翻、美剧页顺翻绕回；全部按 src 去重不再出旧内容 */
-    private void loadMore() {
+    private void loadMore() { loadMore(0); }
+
+    /** depth：连续拉到空页/全重复页时自动再拉一页（最多连 4 次），滚下去基本一定有新内容 */
+    private void loadMore(final int depth) {
         if (loadingMore || tab < 2) return;
         loadingMore = true;
         final int t = tab;
@@ -358,7 +375,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                         for (int i = paths.size() - 1; i >= 0; i--) {
                             if (!tabSeen[t].add(paths.get(i))) { paths.remove(i); labels.remove(i); }
                         }
-                        if (paths.size() == 0) return;
+                        if (paths.size() == 0) {
+                            if (depth < 3) loadMore(depth + 1); // 全是看过的/空页，自动再拉一页
+                            return;
+                        }
                         tabLabels[t].addAll(labels);
                         tabSrcs[t].addAll(paths);
                         if (tab == t) {
@@ -422,7 +442,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             c.setReadTimeout(8000);
             if (withUa) {
                 c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
-                if (url.contains("bilibili")) c.setRequestProperty("Referer", "https://www.bilibili.com");
+                if (url.contains("bilibili")) {
+                    c.setRequestProperty("Referer", "https://www.bilibili.com");
+                    // 匿名请求带个随机 buvid3，少吃 -352 风控
+                    c.setRequestProperty("Cookie", "buvid3=" + java.util.UUID.randomUUID().toString() + "infoc");
+                }
             }
             InputStream in = c.getInputStream();
             java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
