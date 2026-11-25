@@ -49,7 +49,7 @@ import java.util.List;
 
 /**
  * TVPlay：海尔老电视（Android 5.1）用的极简遥控器播放器。
- * 四个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 数学(chat-proxy) / B站热门 / 美剧(vod 采集接口)。
+ * 五个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 数学(chat-proxy) / B站推荐 / B站知识区 / 美剧(vod 采集接口)。
  * 遥控：方向键选择/快进快退/音量，OK 暂停，返回回列表。
  * 控制口 :7755 —— GET /play?url= /pause /resume /toggle /stop /seek?ms= /vol?pct=
  *              /codecs /status /list /refresh；POST /upload?name= 传文件到 /sdcard。
@@ -97,18 +97,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final List<String> directItems = new ArrayList<String>(); // "title|src"
     private String curKey = ""; // 进度存档 key（B站条目用 bili:// 而不是会过期的 cdn 地址）
 
-    // 四个列表页：片库(conf 源+本地) / 数学(chat-proxy) / B站热门 / 美剧(vod 采集接口)；列表态 ←→ 切页
-    private static final String[] TAB_NAMES = {"片库", "数学", "B站", "美剧"};
+    // 五个列表页：片库(conf 源+本地) / 数学(chat-proxy) / B站推荐 / B站知识区 / 美剧(vod)；列表态 ←→ 切页
+    private static final String[] TAB_NAMES = {"片库", "数学", "推荐", "知识", "美剧"};
+    // 推荐页续拉随机换分区，避免 popular 榜单十几页翻完永远重复
+    private static final int[] ZONE_POOL = {1, 3, 4, 36, 160, 188, 211, 119, 129, 177, 181, 5, 217, 223, 234};
     private static final String DEFAULT_VOD = "https://api.wujinapi.me/api.php/provide/vod";
     private int tab = 0;
     private String vodBase = DEFAULT_VOD;
     @SuppressWarnings("unchecked")
-    private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
     @SuppressWarnings("unchecked")
-    private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
-    private final boolean[] tabLoaded = new boolean[4];
-    private final int[] tabPage = new int[4];    // 最近拉到第几页（可续页用）
-    private final int[] tabMaxPage = new int[4];
+    private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    @SuppressWarnings("unchecked")
+    private final java.util.Set<String>[] tabSeen = new java.util.Set[]{new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>()};
+    private final boolean[] tabLoaded = new boolean[5];
+    private final int[] tabPage = new int[5];    // 最近拉到第几页（可续页用）
+    private final int[] tabMaxPage = new int[5];
     private volatile boolean loadingMore = false;
     private String vodTypeId = null;             // null=未探测, ""=接口里没美剧分类
     private TextView tabBar;
@@ -272,10 +276,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     final List<String> paths = new ArrayList<String>();
                     if (t == 1) fetchMathVideos(remoteBase, labels, paths);
                     else if (t == 2) fetchBili(labels, paths, 1 + new java.util.Random().nextInt(5));
+                    else if (t == 3) fetchBiliZone(labels, paths, 36, 1, 3);
                     else {
                         fetchVod(labels, paths, 1); // 先第 1 页摸 pagecount
-                        if (tabMaxPage[3] > 1) {
-                            int pg = 1 + new java.util.Random().nextInt(Math.min(tabMaxPage[3], 300));
+                        if (tabMaxPage[4] > 1) {
+                            int pg = 1 + new java.util.Random().nextInt(Math.min(tabMaxPage[4], 300));
                             if (pg != 1) {
                                 List<String> l2 = new ArrayList<String>();
                                 List<String> p2 = new ArrayList<String>();
@@ -296,6 +301,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             public void run() {
                 tabLabels[t].clear(); tabLabels[t].addAll(labels);
                 tabSrcs[t].clear(); tabSrcs[t].addAll(paths);
+                tabSeen[t].clear(); tabSeen[t].addAll(paths);
                 tabLoaded[t] = true;
                 if (tab == t) applyList(labels, paths);
             }
@@ -324,25 +330,34 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         tabBar.setText(b.toString());
     }
 
-    /** 列表滚到底：可翻页的页（B站/美剧）后台拉下一页追加，翻到头绕回第 1 页 */
+    /** 列表滚到底：推荐页随机换分区、知识页顺着翻、美剧页顺翻绕回；全部按 src 去重不再出旧内容 */
     private void loadMore() {
-        if (loadingMore || (tab != 2 && tab != 3)) return;
+        if (loadingMore || tab < 2) return;
         loadingMore = true;
         final int t = tab;
         new Thread(new Runnable() {
             public void run() {
                 final List<String> labels = new ArrayList<String>();
                 final List<String> paths = new ArrayList<String>();
+                java.util.Random r = new java.util.Random();
                 if (t == 2) {
-                    fetchBili(labels, paths, tabPage[2] + 1 > 10 ? 1 : tabPage[2] + 1);
+                    fetchBiliZone(labels, paths, ZONE_POOL[r.nextInt(ZONE_POOL.length)], 1 + r.nextInt(10), 2);
+                    if (paths.size() == 0) { // 这页空了就再换一个区试一次
+                        fetchBiliZone(labels, paths, ZONE_POOL[r.nextInt(ZONE_POOL.length)], 1 + r.nextInt(10), 2);
+                    }
+                } else if (t == 3) {
+                    fetchBiliZone(labels, paths, 36, tabPage[3] + 1, 3);
                 } else {
-                    int max = Math.max(1, tabMaxPage[3]);
-                    fetchVod(labels, paths, tabPage[3] + 1 > max ? 1 : tabPage[3] + 1);
+                    int max = Math.max(1, tabMaxPage[4]);
+                    fetchVod(labels, paths, tabPage[4] + 1 > max ? 1 : tabPage[4] + 1);
                 }
                 for (int i = 0; i < paths.size(); i++) labels.set(i, labels.get(i) + marker(paths.get(i)));
                 ui.post(new Runnable() {
                     public void run() {
                         loadingMore = false;
+                        for (int i = paths.size() - 1; i >= 0; i--) {
+                            if (!tabSeen[t].add(paths.get(i))) { paths.remove(i); labels.remove(i); }
+                        }
                         if (paths.size() == 0) return;
                         tabLabels[t].addAll(labels);
                         tabSrcs[t].addAll(paths);
@@ -569,19 +584,37 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         try {
             JSONArray arr = new JSONObject(body).getJSONObject("data").getJSONArray("list");
             if (arr.length() > 0) tabPage[2] = pn;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject it = arr.optJSONObject(i);
-                if (it == null) continue;
-                String bvid = it.optString("bvid", "");
-                long cid = it.optLong("cid", 0);
-                if (bvid.length() == 0 || cid == 0) continue;
-                JSONObject ow = it.optJSONObject("owner");
-                String up = ow != null ? ow.optString("name", "") : "";
-                titles.add("【" + (up.length() > 0 ? up : "B站") + "】" + it.optString("title", bvid));
-                srcsOut.add("bili://" + bvid + "/" + cid);
-            }
+            addBiliItems(arr, titles, srcsOut);
         } catch (Exception e) {
             evlog("fetchBili " + e);
+        }
+    }
+
+    /** B站分区新投稿（newlist 接口，不用登录）：rid 分区号、pn 页号；tabIdx 记页码防知识页拉空后乱序 */
+    private void fetchBiliZone(List<String> titles, List<String> srcsOut, int rid, int pn, int tabIdx) {
+        String body = httpGet("https://api.bilibili.com/x/web-interface/newlist?rid=" + rid + "&ps=20&pn=" + pn, true);
+        if (body == null) return;
+        try {
+            JSONArray arr = new JSONObject(body).getJSONObject("data").getJSONArray("archives");
+            if (arr.length() > 0) tabPage[tabIdx] = pn;
+            else tabPage[tabIdx] = 0; // 拉空归零，下次续拉绕回第 1 页
+            addBiliItems(arr, titles, srcsOut);
+        } catch (Exception e) {
+            evlog("fetchBiliZone " + e);
+        }
+    }
+
+    private void addBiliItems(JSONArray arr, List<String> titles, List<String> srcsOut) {
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject it = arr.optJSONObject(i);
+            if (it == null) continue;
+            String bvid = it.optString("bvid", "");
+            long cid = it.optLong("cid", 0);
+            if (bvid.length() == 0) continue;
+            JSONObject ow = it.optJSONObject("owner");
+            String up = ow != null ? ow.optString("name", "") : "";
+            titles.add("【" + (up.length() > 0 ? up : "B站") + "】" + it.optString("title", bvid));
+            srcsOut.add("bili://" + bvid + "/" + cid); // cid 可能为 0，resolveBili 会走 view 接口补
         }
     }
 
@@ -614,10 +647,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (body == null) return;
         try {
             JSONObject root = new JSONObject(body);
-            tabMaxPage[3] = (int) Math.max(1, root.optLong("pagecount", 1));
+            tabMaxPage[4] = (int) Math.max(1, root.optLong("pagecount", 1));
             JSONArray list = root.optJSONArray("list");
             if (list == null) return;
-            tabPage[3] = pg;
+            tabPage[4] = pg;
             int count = 0;
             for (int i = 0; i < list.length() && count < 100; i++) {
                 JSONObject v = list.optJSONObject(i);
@@ -649,8 +682,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 String[] p = src.substring(7).split("/");
                 String playUrl = null;
                 if (p.length >= 2) {
+                    String cid = p[1];
+                    if ("0".equals(cid) || cid.length() == 0) { // newlist 等接口可能不给 cid，view 接口补
+                        String v = httpGet("https://api.bilibili.com/x/web-interface/view?bvid=" + p[0], true);
+                        try {
+                            cid = String.valueOf(new JSONObject(v).getJSONObject("data").optLong("cid", 0));
+                        } catch (Exception e) {
+                            evlog("bili view " + e);
+                        }
+                    }
                     String body = httpGet("https://api.bilibili.com/x/player/playurl?bvid=" + p[0]
-                            + "&cid=" + p[1] + "&fnval=1&platform=html5&high_quality=1", true);
+                            + "&cid=" + cid + "&fnval=1&platform=html5&high_quality=1", true);
                     try {
                         playUrl = new JSONObject(body).getJSONObject("data")
                                 .getJSONArray("durl").getJSONObject(0).getString("url");
