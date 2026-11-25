@@ -49,7 +49,7 @@ import java.util.List;
 
 /**
  * TVPlay：海尔老电视（Android 5.1）用的极简遥控器播放器。
- * 五个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 数学(chat-proxy) / B站推荐 / B站知识区 / 美剧(vod 采集接口)。
+ * 六个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 数学(chat-proxy) / B站推荐 / B站知识区 / B站搜「人工智能」 / 美剧(vod 采集接口)。
  * 遥控：方向键选择/快进快退/音量，OK 暂停，返回回列表。
  * 控制口 :7755 —— GET /play?url= /pause /resume /toggle /stop /seek?ms= /vol?pct=
  *              /codecs /status /list /refresh；POST /upload?name= 传文件到 /sdcard。
@@ -97,22 +97,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final List<String> directItems = new ArrayList<String>(); // "title|src"
     private String curKey = ""; // 进度存档 key（B站条目用 bili:// 而不是会过期的 cdn 地址）
 
-    // 五个列表页：片库(conf 源+本地) / 数学(chat-proxy) / B站推荐 / B站知识区 / 美剧(vod)；列表态 ←→ 切页
-    private static final String[] TAB_NAMES = {"片库", "数学", "推荐", "知识", "美剧"};
+    // 六个列表页：片库 / 数学 / B站推荐 / B站知识区 / B站搜「人工智能」 / 美剧；列表态 ←→ 切页
+    private static final String[] TAB_NAMES = {"片库", "数学", "推荐", "知识", "AI", "美剧"};
+    private static final String AI_KEYWORD = "人工智能";
     // 推荐页续拉随机换分区，避免 popular 榜单十几页翻完永远重复
     private static final int[] ZONE_POOL = {1, 3, 4, 36, 160, 188, 211, 119, 129, 177, 181, 5, 217, 223, 234};
     private static final String DEFAULT_VOD = "https://api.wujinapi.me/api.php/provide/vod";
     private int tab = 0;
     private String vodBase = DEFAULT_VOD;
     @SuppressWarnings("unchecked")
-    private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
     @SuppressWarnings("unchecked")
-    private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
     @SuppressWarnings("unchecked")
-    private final java.util.Set<String>[] tabSeen = new java.util.Set[]{new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>()};
-    private final boolean[] tabLoaded = new boolean[5];
-    private final int[] tabPage = new int[5];    // 最近拉到第几页（可续页用）
-    private final int[] tabMaxPage = new int[5];
+    private final java.util.Set<String>[] tabSeen = new java.util.Set[]{new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>()};
+    private final boolean[] tabLoaded = new boolean[6];
+    private final int[] tabPage = new int[6];    // 最近拉到第几页（可续页用）
+    private final int[] tabMaxPage = new int[6];
     private volatile boolean loadingMore = false;
     private String vodTypeId = null;             // null=未探测, ""=接口里没美剧分类
     private TextView tabBar;
@@ -296,10 +297,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (t == 1) fetchMathVideos(remoteBase, labels, paths);
         else if (t == 2) fetchBili(labels, paths, 1 + new java.util.Random().nextInt(5));
         else if (t == 3) fetchBiliZone(labels, paths, 36, 1, 3);
+        else if (t == 4) {
+            fetchBiliSearch(labels, paths, AI_KEYWORD, 1 + new java.util.Random().nextInt(3));
+            if (paths.size() == 0) fetchBiliZone(labels, paths, 188, 1, 4); // 搜索被风控时兜底科技区
+        }
         else {
             fetchVod(labels, paths, 1); // 先第 1 页摸 pagecount
-            if (tabMaxPage[4] > 1) {
-                int pg = 1 + new java.util.Random().nextInt(Math.min(tabMaxPage[4], 300));
+            if (tabMaxPage[5] > 1) {
+                int pg = 1 + new java.util.Random().nextInt(Math.min(tabMaxPage[5], 300));
                 if (pg != 1) {
                     List<String> l2 = new ArrayList<String>();
                     List<String> p2 = new ArrayList<String>();
@@ -364,9 +369,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     }
                 } else if (t == 3) {
                     fetchBiliZone(labels, paths, 36, tabPage[3] + 1, 3);
+                } else if (t == 4) {
+                    fetchBiliSearch(labels, paths, AI_KEYWORD, tabPage[4] + 1 > 50 ? 1 : tabPage[4] + 1);
+                    if (paths.size() == 0) fetchBiliZone(labels, paths, 188, tabPage[4] + 1, 4);
                 } else {
-                    int max = Math.max(1, tabMaxPage[4]);
-                    fetchVod(labels, paths, tabPage[4] + 1 > max ? 1 : tabPage[4] + 1);
+                    int max = Math.max(1, tabMaxPage[5]);
+                    fetchVod(labels, paths, tabPage[5] + 1 > max ? 1 : tabPage[5] + 1);
                 }
                 for (int i = 0; i < paths.size(); i++) labels.set(i, labels.get(i) + marker(paths.get(i)));
                 ui.post(new Runnable() {
@@ -432,6 +440,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
+    /** JSON 接口拉取：直连拿不到 JSON（B站风控回 HTML 等）就改走 chat-proxy /api/proxy 代取 */
+    private String fetchJson(String url) {
+        String body = httpGet(url, true);
+        if (body != null) {
+            String t = body.trim();
+            if (t.startsWith("{") || t.startsWith("[")) return t;
+        }
+        try {
+            body = httpGet(remoteBase + "/api/proxy?u=" + URLEncoder.encode(url, "UTF-8"), true);
+            if (body != null) {
+                String t = body.trim();
+                if (t.startsWith("{") || t.startsWith("[")) return t;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
     private static String httpGet(String url) { return httpGet(url, false); }
 
     private static String httpGet(String url, boolean withUa) {
@@ -442,10 +467,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             c.setReadTimeout(8000);
             if (withUa) {
                 c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
-                if (url.contains("bilibili")) {
-                    c.setRequestProperty("Referer", "https://www.bilibili.com");
-                    // 匿名请求带个随机 buvid3，少吃 -352 风控
+                if (url.contains("api.bilibili.com")) {
+                    // 匿名请求带个随机 buvid3，少吃 -352 风控；api 接口千万别带 Referer（会回 HTML 错误页）
                     c.setRequestProperty("Cookie", "buvid3=" + java.util.UUID.randomUUID().toString() + "infoc");
+                } else if (url.contains("bili") || url.contains("upos") || url.contains("hdslb")) {
+                    c.setRequestProperty("Referer", "https://www.bilibili.com"); // 媒体 CDN 反而必须带
                 }
             }
             InputStream in = c.getInputStream();
@@ -603,7 +629,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** B站页：热门推荐，src 存 bili://bvid/cid，点播时再解析真实地址 */
     private void fetchBili(List<String> titles, List<String> srcsOut, int pn) {
-        String body = httpGet("https://api.bilibili.com/x/web-interface/popular?ps=30&pn=" + pn, true);
+        String body = fetchJson("https://api.bilibili.com/x/web-interface/popular?ps=30&pn=" + pn);
         if (body == null) return;
         try {
             JSONArray arr = new JSONObject(body).getJSONObject("data").getJSONArray("list");
@@ -616,7 +642,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** B站分区新投稿（newlist 接口，不用登录）：rid 分区号、pn 页号；tabIdx 记页码防知识页拉空后乱序 */
     private void fetchBiliZone(List<String> titles, List<String> srcsOut, int rid, int pn, int tabIdx) {
-        String body = httpGet("https://api.bilibili.com/x/web-interface/newlist?rid=" + rid + "&ps=20&pn=" + pn, true);
+        String body = fetchJson("https://api.bilibili.com/x/web-interface/newlist?rid=" + rid + "&ps=20&pn=" + pn);
         if (body == null) return;
         try {
             JSONArray arr = new JSONObject(body).getJSONObject("data").getJSONArray("archives");
@@ -625,6 +651,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             addBiliItems(arr, titles, srcsOut);
         } catch (Exception e) {
             evlog("fetchBiliZone " + e);
+        }
+    }
+
+    /** B站搜索页（search/type 免登录）：按关键词翻页，条目没 cid 用 bili://bvid/0 点播时 view 接口补 */
+    private void fetchBiliSearch(List<String> titles, List<String> srcsOut, String keyword, int pn) {
+        String body;
+        try {
+            body = fetchJson("https://api.bilibili.com/x/web-interface/search/type?search_type=video&pagesize=20&order=click&page="
+                    + pn + "&keyword=" + URLEncoder.encode(keyword, "UTF-8"));
+        } catch (Exception e) {
+            return;
+        }
+        if (body == null) return;
+        try {
+            JSONArray arr = new JSONObject(body).getJSONObject("data").getJSONArray("result");
+            if (arr.length() > 0) tabPage[4] = pn;
+            else tabPage[4] = 0;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                String bvid = it.optString("bvid", "");
+                if (bvid.length() == 0) continue;
+                String up = it.optString("author", "");
+                String title = it.optString("title", bvid).replaceAll("<[^>]+>", ""); // 搜索词带 <em> 高亮标签
+                titles.add("【" + (up.length() > 0 ? up : "B站") + "】" + title);
+                srcsOut.add("bili://" + bvid + "/0");
+            }
+        } catch (Exception e) {
+            evlog("fetchBiliSearch " + e);
         }
     }
 
@@ -644,7 +699,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** 美剧分类探测：ac=list 里找 type_name 含「美剧/欧美」的 type_id，结果缓存复用 */
     private String detectVodType(String api) {
-        String body = httpGet(api + "ac=list&pg=1", true);
+        String body = fetchJson(api + "ac=list&pg=1");
         if (body == null) return "";
         try {
             JSONArray cls = new JSONObject(body).optJSONArray("class");
@@ -667,14 +722,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         String api = vodBase + (vodBase.contains("?") ? "&" : "?");
         if (vodTypeId == null) vodTypeId = detectVodType(api);
         String tq = vodTypeId.length() > 0 ? "&t=" + vodTypeId : "";
-        String body = httpGet(api + "ac=videolist&pg=" + pg + tq, true);
+        String body = fetchJson(api + "ac=videolist&pg=" + pg + tq);
         if (body == null) return;
         try {
             JSONObject root = new JSONObject(body);
-            tabMaxPage[4] = (int) Math.max(1, root.optLong("pagecount", 1));
+            tabMaxPage[5] = (int) Math.max(1, root.optLong("pagecount", 1));
             JSONArray list = root.optJSONArray("list");
             if (list == null) return;
-            tabPage[4] = pg;
+            tabPage[5] = pg;
             int count = 0;
             for (int i = 0; i < list.length() && count < 100; i++) {
                 JSONObject v = list.optJSONObject(i);
@@ -708,15 +763,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 if (p.length >= 2) {
                     String cid = p[1];
                     if ("0".equals(cid) || cid.length() == 0) { // newlist 等接口可能不给 cid，view 接口补
-                        String v = httpGet("https://api.bilibili.com/x/web-interface/view?bvid=" + p[0], true);
+                        String v = fetchJson("https://api.bilibili.com/x/web-interface/view?bvid=" + p[0]);
                         try {
                             cid = String.valueOf(new JSONObject(v).getJSONObject("data").optLong("cid", 0));
                         } catch (Exception e) {
                             evlog("bili view " + e);
                         }
                     }
-                    String body = httpGet("https://api.bilibili.com/x/player/playurl?bvid=" + p[0]
-                            + "&cid=" + cid + "&fnval=1&platform=html5&high_quality=1", true);
+                    String body = fetchJson("https://api.bilibili.com/x/player/playurl?bvid=" + p[0] + "&cid=" + cid + "&fnval=1&platform=html5&high_quality=1");
                     try {
                         playUrl = new JSONObject(body).getJSONObject("data")
                                 .getJSONArray("durl").getJSONObject(0).getString("url");
