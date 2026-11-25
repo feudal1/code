@@ -16,7 +16,7 @@
   - **推荐** = B站热门（`popular` 随机前 5 页）；条目存 `bili://bvid/cid` 伪协议，点播时 `x/player/playurl?fnval=1&platform=html5` 解析 mp4 直链（cid=0 走 `view` 接口补）；播放带 UA + `Referer: bilibili.com`，进度 key 用 bili:// 串因为 cdn 地址会过期
   - **知识** = B站知识区（`newlist?rid=36` 分区新投稿，免登录，cid 直出）
   - **AI** = B站搜索 `search/type?keyword=人工智能&order=click`（搜索接口匿名风控很凶常回 HTML/412，拉空兜底 `newlist?rid=188` 科技区）；**B站 api 接口一律不能带 Referer**（带了必回 aba 错误页 HTML，buvid3 随机 cookie 有助过风控），所有 JSON 接口走 `fetchJson`（直连返回非 JSON 自动改走 chat-proxy `/api/proxy` 代取）；chat-proxy 侧 Referer 也只给 upos/bilivideo/hdslb 媒体 CDN
-  - **美剧** = MacCMS vod 采集接口：先 `ac=list` 找 type_name 含「美剧/欧美」的 type_id，再 `ac=videolist&t=<id>` 展平 `vod_play_url`（`第01集$url#…`，取 `$$$` 前第一个源，上限 100 条）；conf `vod=<api base>` 换站，默认 `https://api.wujinapi.me/api.php/provide/vod`
+  - **美剧** = MacCMS vod 采集接口：先 `ac=list` 找 type_name 含「美剧/欧美」的 type_id，再 `ac=videolist&t=<id>` 每剧一行（`【美剧】剧名 备注（N集）`，src=`vod://vod_id` 存 vodMap），**点进去才展开分集**（首行「返回剧集列表」back://，返回键同效）；`vod_play_url` 取 `$$$` 前第一个源；conf `vod=<api base>` 换站，默认 `https://api.wujinapi.me/api.php/provide/vod`
 - **滚到底自动续页**（推荐/知识/AI/美剧四页）：推荐页每次随机换分区（`ZONE_POOL` 15 个区 + 随机页号，popular 榜单十几页就见底永远重复是历史教训）、知识页 rid=36 顺序翻（拉空归零绕回）、美剧页顺序翻到头绕回第 1 页；所有续拉条目按 src 在 `tabSeen` 去重，滚下去永远新内容；每次打开该页都随机起点。
 - **m3u8 一律走 `<remote>/api/proxy.m3u8?u=` 中转**（proxify 函数）：电视直连外链 CDN 大多不通（ppqrrs 实测 ping 不通），老设备 https+HLS 也容易挂；chat-proxy 该端点代取并把 m3u8 分段地址重写回本端点（实现见 ts-assistant 仓库 `server/chat-proxy.mjs`，改服务端后要重启「工作项目助手-chat-proxy」计划任务）。B站 mp4 实测 https 直连能播，不走中转。
 - 进度角标 `[N%]`/`[已看完]` 存 prefs（key=src 串，pos 与 `<src>.d` 时长）。

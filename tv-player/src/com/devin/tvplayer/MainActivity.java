@@ -115,7 +115,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final int[] tabPage = new int[6];    // 最近拉到第几页（可续页用）
     private final int[] tabMaxPage = new int[6];
     private volatile boolean loadingMore = false;
+    private volatile boolean inEpPicker = false; // 美剧页点进某剧看分集中
     private String vodTypeId = null;             // null=未探测, ""=接口里没美剧分类
+    /** vod://<vod_id> → {集名, 播放地址}[] 分集表（美剧页点进去再选集） */
+    private final java.util.Map<String, java.util.List<String[]>> vodMap = new java.util.HashMap<String, java.util.List<String[]>>();
     private TextView tabBar;
     private View listBox;
 
@@ -146,7 +149,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 if (pos < 0 || pos >= srcs.size()) return;
                 String src = srcs.get(pos);
                 if (src.length() == 0) return; // 提示占位行
-                if (src.startsWith("bili://")) resolveBili(src, adapter.getItem(pos));
+                if (src.equals("back://")) exitEps();
+                else if (src.startsWith("vod://")) showEps(src);
+                else if (src.startsWith("bili://")) resolveBili(src, adapter.getItem(pos));
                 else play(src, adapter.getItem(pos));
             }
         });
@@ -328,6 +333,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void setTab(int t) {
+        inEpPicker = false;
         tab = ((t % TAB_NAMES.length) + TAB_NAMES.length) % TAB_NAMES.length;
         updateTabBar();
         if (tabLoaded[tab]) {
@@ -354,7 +360,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** depth：连续拉到空页/全重复页时自动再拉一页（最多连 4 次），滚下去基本一定有新内容 */
     private void loadMore(final int depth) {
-        if (loadingMore || tab < 2) return;
+        if (loadingMore || tab < 2 || inEpPicker) return;
         loadingMore = true;
         final int t = tab;
         new Thread(new Runnable() {
@@ -738,19 +744,48 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 String pu = v.optString("vod_play_url", "");
                 int d = pu.indexOf("$$$");
                 if (d >= 0) pu = pu.substring(0, d);
+                List<String[]> eps = new ArrayList<String[]>();
                 for (String ep : pu.split("#")) {
                     int s = ep.indexOf('$');
                     if (s < 0) continue;
                     String src = ep.substring(s + 1).trim();
                     if (!src.startsWith("http")) continue;
-                    titles.add("【" + name + "】" + ep.substring(0, s).trim());
-                    srcsOut.add(proxify(src));
-                    if (++count >= 100) break;
+                    eps.add(new String[]{ep.substring(0, s).trim(), proxify(src)});
                 }
+                if (eps.size() == 0) continue;
+                String id = "vod://" + v.optString("vod_id", "x" + i);
+                vodMap.put(id, eps); // 点进去才展开分集
+                String rmk = v.optString("vod_remarks", "");
+                titles.add("【美剧】" + name + (rmk.length() > 0 ? " " + rmk : "") + "（" + eps.size() + "集）");
+                srcsOut.add(id);
+                if (++count >= 100) break;
             }
         } catch (Exception e) {
             evlog("fetchVod " + e);
         }
+    }
+
+    /** 美剧页点进某部剧：列出分集，首行「返回」回剧集列表 */
+    private void showEps(String id) {
+        List<String[]> eps = vodMap.get(id);
+        if (eps == null || eps.size() == 0) return;
+        List<String> labels = new ArrayList<String>();
+        List<String> paths = new ArrayList<String>();
+        labels.add("« 返回剧集列表");
+        paths.add("back://");
+        for (String[] e : eps) {
+            labels.add(e[0] + marker(e[1]));
+            paths.add(e[1]);
+        }
+        inEpPicker = true;
+        applyList(labels, paths);
+        fileList.setSelection(0);
+    }
+
+    private void exitEps() {
+        inEpPicker = false;
+        applyList(tabLabels[tab], tabSrcs[tab]);
+        fileList.setSelection(0);
     }
 
     /** bili://bvid/cid → playurl 接口取 mp4 durl，再正常开播（进度 key 仍记 bili:// 串） */
@@ -958,6 +993,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         evlog("keyDown code=" + code + " list=" + listVisible + " player=" + prepared);
         switch (code) {
             case KeyEvent.KEYCODE_BACK:
+                if (listVisible && inEpPicker) { exitEps(); return true; } // 分集态返回 = 回剧集列表
                 if (listVisible) return super.onKeyDown(code, e); // 列表态按返回 = 退出
                 releasePlayer();
                 showList();
@@ -1081,6 +1117,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             if (url != null) {
                 ui.post(new Runnable() { public void run() {
                     if (url.startsWith("bili://")) resolveBili(url, url);
+                    else if (url.startsWith("vod://")) showEps(url);
                     else play(url, url);
                 } });
                 return "ok";
