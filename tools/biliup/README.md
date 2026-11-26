@@ -1,0 +1,33 @@
+# B站投稿链路（tools/biliup）
+
+往 B 站 `feudal_` 账号（mid 7327538）投稿视频的本机链路。**普通视频传 B 站，不要放进 ts-assistant 的「数学视频」库**（`phil_video_build`/`mech_video_build` 是给电视端 `/api/math-videos` 的讲题课）。
+
+## 环境
+
+- Python 依赖：`bilitool`（上传器）+ `requests`，装在**系统 python**（非 venv），`tools\biliup` 目录下直接 `python xxx.py` 可跑。
+- 登录态：`bilitool.model.Model().get_config()["cookies"]`（SESSDATA/bili_jct/DedeUserID/access_key），存 bilitool 自己的配置文件，不在这个目录。
+- 验证登录：
+  ```bash
+  python -c "import requests;from bilitool.model.model import Model;ck=Model().get_config()['cookies'];print(requests.get('https://api.bilibili.com/x/web-interface/nav',cookies=ck,timeout=15).json()['data']['isLogin'])"
+  ```
+- cookie 过期重登：`python bili_login.py`（生成 `bili_login_qr.png`，手机 B 站 App 扫码）。
+
+## 投稿
+
+模板脚本：`publish_fw.py`（2026-11-24 FeudalWorld 稿件）、`publish_web.py`（2026-11-15 RE4R mod 稿件）、`publish_mech3d.py`（2026-11-26 机械原理 3D 课第一讲，`BV1hGySzWEmN`）。复制改开头 6 个常量：
+
+| 常量 | 说明 |
+|------|------|
+| `VIDEO` | 本地 mp4 路径（分块直传，文件不挪） |
+| `COVER` | 封面 jpg；没有现成图就用 ffmpeg 抽帧：`ffmpeg -y -ss <秒> -i <视频> -frames:v 1 -update 1 cover.jpg` |
+| `TITLE` / `DESC` / `TAG` | 标题 / 简介 / 逗号分隔标签 |
+| `TID` | 分区号：17=单机游戏（其它见 <https://github.com/FortuneDayssss/BilibiliUploader/wiki> 分区表） |
+| `COPYRIGHT` | 1=自制，2=转载 |
+
+流程（脚本内置）：`cover_up` 传封面 → `probe`+`preupload` → upos 分块上传 → `finish_upload` → `POST /x/vu/web/add/v3`（client/add 已停用，只能走 web 端点）→ 成功打印 `bvid`。
+
+跑法：`python publish_fw.py`（145MB 约 50s @3MB/s）。投完 `SUCCESS bvid = BVxxxx`。
+
+## 录屏源
+
+本机 OBS 录制落 `C:\Users\Administrator\Videos\YYYY-MM-DD HH-MM-SS.mp4`，按时间找「今天的视频」。
