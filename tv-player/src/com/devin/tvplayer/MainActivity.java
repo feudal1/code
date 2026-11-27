@@ -49,7 +49,7 @@ import java.util.List;
 
 /**
  * TVPlay：海尔老电视（Android 5.1）用的极简遥控器播放器。
- * 六个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 数学(chat-proxy) / B站推荐 / B站知识区 / B站搜「人工智能」 / 美剧(vod 采集接口)。
+ * 八个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 数学(chat-proxy) / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活·美食·萌宠 / 美剧(vod 采集接口，剧单→点进去选集) / 美国电影(vod)。
  * 遥控：方向键选择/快进快退/音量，OK 暂停，返回回列表。
  * 控制口 :7755 —— GET /play?url= /pause /resume /toggle /stop /seek?ms= /vol?pct=
  *              /codecs /status /list /refresh；POST /upload?name= 传文件到 /sdcard。
@@ -97,26 +97,38 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final List<String> directItems = new ArrayList<String>(); // "title|src"
     private String curKey = ""; // 进度存档 key（B站条目用 bili:// 而不是会过期的 cdn 地址）
 
-    // 六个列表页：片库 / 数学 / B站推荐 / B站知识区 / B站搜「人工智能」 / 美剧；列表态 ←→ 切页
-    private static final String[] TAB_NAMES = {"片库", "数学", "推荐", "知识", "AI", "美剧"};
+    // 八个列表页：片库 / 数学 / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活·美食·萌宠 / 美剧 / 美国电影；列表态 ←→ 切页
+    private static final String[] TAB_NAMES = {"片库", "数学", "推荐", "知识", "AI", "生活", "美剧", "电影"};
     private static final String AI_KEYWORD = "人工智能";
     // 推荐页续拉随机换分区，避免 popular 榜单十几页翻完永远重复
     private static final int[] ZONE_POOL = {1, 3, 4, 36, 160, 188, 211, 119, 129, 177, 181, 5, 217, 223, 234};
+    private static final int[] LIFE_ZONES = {160, 211, 217}; // 生活页=B站生活区/美食圈/动物圈混合
     private static final String DEFAULT_VOD = "https://api.wujinapi.me/api.php/provide/vod";
+    private static final String VOD_JSZY = "https://jszyapi.com/api.php/provide/vod"; // 第二个采集站（极速）
+    // vod 片源表：每行 {api 基址(空串=conf 的 vod=), 想要的分类名}；type_name 先精确再包含匹配，每页随机挑一源
+    private static final String[][] VOD_DRAMA = {
+            {"", "美国剧"}, {"", "欧美剧"}, {"", "美剧"},
+            {VOD_JSZY, "欧美剧"}, {VOD_JSZY, "美剧"},
+    };
+    private static final String[][] VOD_MOVIE = {
+            {"", "Netflix电影"}, {"", "欧美电影"},
+            {VOD_JSZY, "科幻片"}, {VOD_JSZY, "动作片"},
+    };
     private int tab = 0;
     private String vodBase = DEFAULT_VOD;
     @SuppressWarnings("unchecked")
-    private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
     @SuppressWarnings("unchecked")
-    private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
     @SuppressWarnings("unchecked")
-    private final java.util.Set<String>[] tabSeen = new java.util.Set[]{new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>()};
-    private final boolean[] tabLoaded = new boolean[6];
-    private final int[] tabPage = new int[6];    // 最近拉到第几页（可续页用）
-    private final int[] tabMaxPage = new int[6];
+    private final java.util.Set<String>[] tabSeen = new java.util.Set[]{new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>()};
+    private final boolean[] tabLoaded = new boolean[8];
+    private final int[] tabPage = new int[8];    // 最近拉到第几页（可续页用）
+    private final int[] tabMaxPage = new int[8];
     private volatile boolean loadingMore = false;
-    private volatile boolean inEpPicker = false; // 美剧页点进某剧看分集中
-    private String vodTypeId = null;             // null=未探测, ""=接口里没美剧分类
+    private volatile boolean inEpPicker = false; // vod 页点进某部片看分集/源中
+    /** "基址|分类名" → type_id（""=该站没有这分类），探测结果缓存复用 */
+    private final java.util.Map<String, String> vodTypeCache = new java.util.HashMap<String, String>();
     /** vod://<vod_id> → {集名, 播放地址}[] 分集表（美剧页点进去再选集） */
     private final java.util.Map<String, java.util.List<String[]>> vodMap = new java.util.HashMap<String, java.util.List<String[]>>();
     private TextView tabBar;
@@ -297,23 +309,27 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }, "tab" + t).start();
     }
 
-    /** 各可翻页 tab 的首页拉取（B站推荐随机页 / 知识区第 1 页 / 美剧先摸 pagecount 再随机页） */
+    /** 各可翻页 tab 的首页拉取（B站推荐随机页 / 知识区第 1 页 / 生活区随机分区 / vod 页先摸 pagecount 再随机页） */
     private void loadTabPage(int t, List<String> labels, List<String> paths) {
+        java.util.Random r = new java.util.Random();
         if (t == 1) fetchMathVideos(remoteBase, labels, paths);
-        else if (t == 2) fetchBili(labels, paths, 1 + new java.util.Random().nextInt(5));
+        else if (t == 2) fetchBili(labels, paths, 1 + r.nextInt(5));
         else if (t == 3) fetchBiliZone(labels, paths, 36, 1, 3);
         else if (t == 4) {
-            fetchBiliSearch(labels, paths, AI_KEYWORD, 1 + new java.util.Random().nextInt(3));
+            fetchBiliSearch(labels, paths, AI_KEYWORD, 1 + r.nextInt(3));
             if (paths.size() == 0) fetchBiliZone(labels, paths, 188, 1, 4); // 搜索被风控时兜底科技区
         }
+        else if (t == 5) fetchBiliZone(labels, paths, LIFE_ZONES[r.nextInt(LIFE_ZONES.length)], 1 + r.nextInt(10), 5);
         else {
-            fetchVod(labels, paths, 1); // 先第 1 页摸 pagecount
-            if (tabMaxPage[5] > 1) {
-                int pg = 1 + new java.util.Random().nextInt(Math.min(tabMaxPage[5], 300));
+            String[][] feeds = t == 6 ? VOD_DRAMA : VOD_MOVIE;
+            String tag = t == 6 ? "美剧" : "电影";
+            fetchVod(labels, paths, 1, feeds, tag, t); // 先第 1 页摸 pagecount
+            if (tabMaxPage[t] > 1) {
+                int pg = 1 + r.nextInt(Math.min(tabMaxPage[t], 300));
                 if (pg != 1) {
                     List<String> l2 = new ArrayList<String>();
                     List<String> p2 = new ArrayList<String>();
-                    fetchVod(l2, p2, pg);
+                    fetchVod(l2, p2, pg, feeds, tag, t);
                     if (p2.size() > 0) { labels.clear(); paths.clear(); labels.addAll(l2); paths.addAll(p2); }
                 }
             }
@@ -378,9 +394,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 } else if (t == 4) {
                     fetchBiliSearch(labels, paths, AI_KEYWORD, tabPage[4] + 1 > 50 ? 1 : tabPage[4] + 1);
                     if (paths.size() == 0) fetchBiliZone(labels, paths, 188, tabPage[4] + 1, 4);
+                } else if (t == 5) {
+                    fetchBiliZone(labels, paths, LIFE_ZONES[r.nextInt(LIFE_ZONES.length)], 1 + r.nextInt(10), 5);
                 } else {
-                    int max = Math.max(1, tabMaxPage[5]);
-                    fetchVod(labels, paths, tabPage[5] + 1 > max ? 1 : tabPage[5] + 1);
+                    int max = Math.max(1, tabMaxPage[t]);
+                    fetchVod(labels, paths, tabPage[t] + 1 > max ? 1 : tabPage[t] + 1,
+                            t == 6 ? VOD_DRAMA : VOD_MOVIE, t == 6 ? "美剧" : "电影", t);
                 }
                 for (int i = 0; i < paths.size(); i++) labels.set(i, labels.get(i) + marker(paths.get(i)));
                 ui.post(new Runnable() {
@@ -703,75 +722,93 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
-    /** 美剧分类探测：ac=list 里找 type_name 含「美剧/欧美」的 type_id，结果缓存复用 */
-    private String detectVodType(String api) {
+    /** vod 分类探测：ac=list 里找分类，先精确匹配 type_name，再包含匹配（跳过综艺/动漫/电影等明显不符的），结果缓存复用 */
+    private String detectVodType(String api, String want) {
         String body = fetchJson(api + "ac=list&pg=1");
         if (body == null) return "";
         try {
             JSONArray cls = new JSONObject(body).optJSONArray("class");
-            if (cls != null) {
-                for (int i = 0; i < cls.length(); i++) {
-                    JSONObject c = cls.optJSONObject(i);
-                    if (c == null) continue;
-                    String n = c.optString("type_name", "");
-                    if (n.contains("美剧") || n.contains("欧美")) return c.optString("type_id", "");
+            if (cls == null) return "";
+            String fuzzy = "";
+            for (int i = 0; i < cls.length(); i++) {
+                JSONObject c = cls.optJSONObject(i);
+                if (c == null) continue;
+                String n = c.optString("type_name", "");
+                if (n.equals(want)) return c.optString("type_id", "");
+                if (fuzzy.length() == 0 && n.contains(want)
+                        && !n.contains("综艺") && !n.contains("动漫") && !n.contains("电影") && !n.contains("体育")) {
+                    fuzzy = c.optString("type_id", "");
                 }
             }
+            return fuzzy;
         } catch (Exception e) {
             evlog("detectVodType " + e);
         }
         return "";
     }
 
-    /** 美剧页：MacCMS vod 采集接口 ac=videolist 指定页，展平 vod_play_url 剧集（上限 100 条） */
-    private void fetchVod(List<String> titles, List<String> srcsOut, int pg) {
-        String api = vodBase + (vodBase.contains("?") ? "&" : "?");
-        if (vodTypeId == null) vodTypeId = detectVodType(api);
-        String tq = vodTypeId.length() > 0 ? "&t=" + vodTypeId : "";
-        String body = fetchJson(api + "ac=videolist&pg=" + pg + tq);
-        if (body == null) return;
-        try {
-            JSONObject root = new JSONObject(body);
-            tabMaxPage[5] = (int) Math.max(1, root.optLong("pagecount", 1));
-            JSONArray list = root.optJSONArray("list");
-            if (list == null) return;
-            tabPage[5] = pg;
-            int count = 0;
-            for (int i = 0; i < list.length() && count < 100; i++) {
-                JSONObject v = list.optJSONObject(i);
-                if (v == null) continue;
-                String name = v.optString("vod_name", "?");
-                String pu = v.optString("vod_play_url", "");
-                int d = pu.indexOf("$$$");
-                if (d >= 0) pu = pu.substring(0, d);
-                List<String[]> eps = new ArrayList<String[]>();
-                for (String ep : pu.split("#")) {
-                    int s = ep.indexOf('$');
-                    if (s < 0) continue;
-                    String src = ep.substring(s + 1).trim();
-                    if (!src.startsWith("http")) continue;
-                    eps.add(new String[]{ep.substring(0, s).trim(), proxify(src)});
-                }
-                if (eps.size() == 0) continue;
-                String id = "vod://" + v.optString("vod_id", "x" + i);
-                vodMap.put(id, eps); // 点进去才展开分集
-                String rmk = v.optString("vod_remarks", "");
-                titles.add("【美剧】" + name + (rmk.length() > 0 ? " " + rmk : "") + "（" + eps.size() + "集）");
-                srcsOut.add(id);
-                if (++count >= 100) break;
+    /** vod 页（美剧/电影）：feeds 里随机挑一源，分类探测后 ac=videolist 取指定页；每部片一行存 vodMap，点进去再展开 */
+    private void fetchVod(List<String> titles, List<String> srcsOut, int pg, String[][] feeds, String tag, int tabIdx) {
+        java.util.Random r = new java.util.Random();
+        int start = r.nextInt(feeds.length);
+        for (int k = 0; k < feeds.length; k++) {
+            String[] f = feeds[(start + k) % feeds.length];
+            String base = f[0].length() > 0 ? f[0] : vodBase;
+            String api = base + (base.contains("?") ? "&" : "?");
+            String ck = base + "|" + f[1];
+            String tid = vodTypeCache.containsKey(ck) ? vodTypeCache.get(ck) : null;
+            if (tid == null) {
+                tid = detectVodType(api, f[1]);
+                vodTypeCache.put(ck, tid);
             }
-        } catch (Exception e) {
-            evlog("fetchVod " + e);
+            if (tid.length() == 0) continue; // 这站没这分类，换下一源
+            String body = fetchJson(api + "ac=videolist&pg=" + pg + "&t=" + tid);
+            if (body == null) continue;
+            try {
+                JSONObject root = new JSONObject(body);
+                JSONArray list = root.optJSONArray("list");
+                if (list == null || list.length() == 0) continue;
+                tabMaxPage[tabIdx] = (int) Math.max(1, root.optLong("pagecount", 1));
+                tabPage[tabIdx] = pg;
+                String siteKey = Integer.toHexString(base.hashCode());
+                int count = 0;
+                for (int i = 0; i < list.length() && count < 100; i++) {
+                    JSONObject v = list.optJSONObject(i);
+                    if (v == null) continue;
+                    String name = v.optString("vod_name", "?");
+                    String pu = v.optString("vod_play_url", "");
+                    int d = pu.indexOf("$$$");
+                    if (d >= 0) pu = pu.substring(0, d);
+                    List<String[]> eps = new ArrayList<String[]>();
+                    for (String ep : pu.split("#")) {
+                        int s = ep.indexOf('$');
+                        if (s < 0) continue;
+                        String src = ep.substring(s + 1).trim();
+                        if (!src.startsWith("http")) continue;
+                        eps.add(new String[]{ep.substring(0, s).trim(), proxify(src)});
+                    }
+                    if (eps.size() == 0) continue;
+                    String id = "vod://" + siteKey + ":" + v.optString("vod_id", "x" + i);
+                    vodMap.put(id, eps); // 点进去才展开分集
+                    String rmk = v.optString("vod_remarks", "");
+                    titles.add("【" + tag + "】" + name + (rmk.length() > 0 ? " " + rmk : "") + (eps.size() > 1 ? "（" + eps.size() + "集）" : ""));
+                    srcsOut.add(id);
+                    if (++count >= 100) break;
+                }
+                if (count > 0) return;
+            } catch (Exception e) {
+                evlog("fetchVod " + e);
+            }
         }
     }
 
-    /** 美剧页点进某部剧：列出分集，首行「返回」回剧集列表 */
+    /** vod 页点进某部片：列出分集/源，首行「返回」回片单 */
     private void showEps(String id) {
         List<String[]> eps = vodMap.get(id);
         if (eps == null || eps.size() == 0) return;
         List<String> labels = new ArrayList<String>();
         List<String> paths = new ArrayList<String>();
-        labels.add("« 返回剧集列表");
+        labels.add("« 返回片单");
         paths.add("back://");
         for (String[] e : eps) {
             labels.add(e[0] + marker(e[1]));
