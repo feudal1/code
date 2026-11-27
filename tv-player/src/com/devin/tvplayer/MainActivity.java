@@ -49,7 +49,7 @@ import java.util.List;
 
 /**
  * TVPlay：海尔老电视（Android 5.1）用的极简遥控器播放器。
- * 八个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 数学(chat-proxy) / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活·美食·萌宠 / 美剧(vod 采集接口，剧单→点进去选集) / 美国电影(vod)。
+ * 十个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 数学(chat-proxy) / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活区 / B站美食圈 / B站动物圈 / 美剧(vod 采集接口，剧单→点进去选集) / 美国电影(vod)。
  * 遥控：方向键选择/快进快退/音量，OK 暂停，返回回列表。
  * 控制口 :7755 —— GET /play?url= /pause /resume /toggle /stop /seek?ms= /vol?pct=
  *              /codecs /status /list /refresh；POST /upload?name= 传文件到 /sdcard。
@@ -97,12 +97,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final List<String> directItems = new ArrayList<String>(); // "title|src"
     private String curKey = ""; // 进度存档 key（B站条目用 bili:// 而不是会过期的 cdn 地址）
 
-    // 八个列表页：片库 / 数学 / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活·美食·萌宠 / 美剧 / 美国电影；列表态 ←→ 切页
-    private static final String[] TAB_NAMES = {"片库", "数学", "推荐", "知识", "AI", "生活", "美剧", "电影"};
+    // 十个列表页：片库 / 数学 / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活区 / B站美食圈 / B站动物圈 / 美剧 / 美国电影；列表态 ←→ 切页
+    private static final String[] TAB_NAMES = {"片库", "数学", "推荐", "知识", "AI", "生活", "美食", "萌宠", "美剧", "电影"};
     private static final String AI_KEYWORD = "人工智能";
     // 推荐页续拉随机换分区，避免 popular 榜单十几页翻完永远重复
     private static final int[] ZONE_POOL = {1, 3, 4, 36, 160, 188, 211, 119, 129, 177, 181, 5, 217, 223, 234};
-    private static final int[] LIFE_ZONES = {160, 211, 217}; // 生活页=B站生活区/美食圈/动物圈混合
+    private static final int[] LIFE_RID = {160, 211}; // 生活=rid160 / 美食=rid211；萌宠用搜索（动物圈217 newlist 恒空，B站分区接口里这区已废）
     private static final String DEFAULT_VOD = "https://api.wujinapi.me/api.php/provide/vod";
     private static final String VOD_JSZY = "https://jszyapi.com/api.php/provide/vod"; // 第二个采集站（极速）
     // vod 片源表：每行 {api 基址(空串=conf 的 vod=), 想要的分类名}；type_name 先精确再包含匹配，每页随机挑一源
@@ -117,14 +117,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private int tab = 0;
     private String vodBase = DEFAULT_VOD;
     @SuppressWarnings("unchecked")
-    private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
     @SuppressWarnings("unchecked")
-    private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
     @SuppressWarnings("unchecked")
-    private final java.util.Set<String>[] tabSeen = new java.util.Set[]{new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>()};
-    private final boolean[] tabLoaded = new boolean[8];
-    private final int[] tabPage = new int[8];    // 最近拉到第几页（可续页用）
-    private final int[] tabMaxPage = new int[8];
+    private final java.util.Set<String>[] tabSeen = new java.util.Set[]{new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>()};
+    private final boolean[] tabLoaded = new boolean[10];
+    private final int[] tabPage = new int[10];    // 最近拉到第几页（可续页用）
+    private final int[] tabMaxPage = new int[10];
     private volatile boolean loadingMore = false;
     private volatile boolean inEpPicker = false; // vod 页点进某部片看分集/源中
     /** "基址|分类名" → type_id（""=该站没有这分类），探测结果缓存复用 */
@@ -316,13 +316,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         else if (t == 2) fetchBili(labels, paths, 1 + r.nextInt(5));
         else if (t == 3) fetchBiliZone(labels, paths, 36, 1, 3);
         else if (t == 4) {
-            fetchBiliSearch(labels, paths, AI_KEYWORD, 1 + r.nextInt(3));
+            fetchBiliSearch(labels, paths, AI_KEYWORD, 1 + r.nextInt(3), 4);
             if (paths.size() == 0) fetchBiliZone(labels, paths, 188, 1, 4); // 搜索被风控时兜底科技区
         }
-        else if (t == 5) fetchBiliZone(labels, paths, LIFE_ZONES[r.nextInt(LIFE_ZONES.length)], 1 + r.nextInt(10), 5);
+        else if (t >= 5 && t <= 6) fetchBiliZone(labels, paths, LIFE_RID[t - 5], 1 + r.nextInt(10), t);
+        else if (t == 7) {
+            fetchBiliSearch(labels, paths, "萌宠", 1 + r.nextInt(3), 7);
+            if (paths.size() == 0) fetchBiliZone(labels, paths, 160, 1, 7); // 搜索被风控兜底生活区
+        }
         else {
-            String[][] feeds = t == 6 ? VOD_DRAMA : VOD_MOVIE;
-            String tag = t == 6 ? "美剧" : "电影";
+            String[][] feeds = t == 8 ? VOD_DRAMA : VOD_MOVIE;
+            String tag = t == 8 ? "美剧" : "电影";
             fetchVod(labels, paths, 1, feeds, tag, t); // 先第 1 页摸 pagecount
             if (tabMaxPage[t] > 1) {
                 int pg = 1 + r.nextInt(Math.min(tabMaxPage[t], 300));
@@ -392,14 +396,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 } else if (t == 3) {
                     fetchBiliZone(labels, paths, 36, tabPage[3] + 1, 3);
                 } else if (t == 4) {
-                    fetchBiliSearch(labels, paths, AI_KEYWORD, tabPage[4] + 1 > 50 ? 1 : tabPage[4] + 1);
+                    fetchBiliSearch(labels, paths, AI_KEYWORD, tabPage[4] + 1 > 50 ? 1 : tabPage[4] + 1, 4);
                     if (paths.size() == 0) fetchBiliZone(labels, paths, 188, tabPage[4] + 1, 4);
-                } else if (t == 5) {
-                    fetchBiliZone(labels, paths, LIFE_ZONES[r.nextInt(LIFE_ZONES.length)], 1 + r.nextInt(10), 5);
+                } else if (t >= 5 && t <= 6) {
+                    fetchBiliZone(labels, paths, LIFE_RID[t - 5], tabPage[t] + 1, t);
+                } else if (t == 7) {
+                    fetchBiliSearch(labels, paths, "萌宠", tabPage[7] + 1 > 50 ? 1 : tabPage[7] + 1, 7);
+                    if (paths.size() == 0) fetchBiliZone(labels, paths, 160, tabPage[7] + 1, 7);
                 } else {
                     int max = Math.max(1, tabMaxPage[t]);
                     fetchVod(labels, paths, tabPage[t] + 1 > max ? 1 : tabPage[t] + 1,
-                            t == 6 ? VOD_DRAMA : VOD_MOVIE, t == 6 ? "美剧" : "电影", t);
+                            t == 8 ? VOD_DRAMA : VOD_MOVIE, t == 8 ? "美剧" : "电影", t);
                 }
                 for (int i = 0; i < paths.size(); i++) labels.set(i, labels.get(i) + marker(paths.get(i)));
                 ui.post(new Runnable() {
@@ -679,8 +686,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
-    /** B站搜索页（search/type 免登录）：按关键词翻页，条目没 cid 用 bili://bvid/0 点播时 view 接口补 */
-    private void fetchBiliSearch(List<String> titles, List<String> srcsOut, String keyword, int pn) {
+    /** B站搜索页（search/type 免登录）：按关键词翻页，条目没 cid 用 bili://bvid/0 点播时 view 接口补；tabIdx 记页码 */
+    private void fetchBiliSearch(List<String> titles, List<String> srcsOut, String keyword, int pn, int tabIdx) {
         String body;
         try {
             body = fetchJson("https://api.bilibili.com/x/web-interface/search/type?search_type=video&pagesize=20&order=click&page="
@@ -691,8 +698,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (body == null) return;
         try {
             JSONArray arr = new JSONObject(body).getJSONObject("data").getJSONArray("result");
-            if (arr.length() > 0) tabPage[4] = pn;
-            else tabPage[4] = 0;
+            if (arr.length() > 0) tabPage[tabIdx] = pn;
+            else tabPage[tabIdx] = 0;
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject it = arr.optJSONObject(i);
                 if (it == null) continue;

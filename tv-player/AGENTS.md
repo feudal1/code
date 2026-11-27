@@ -10,16 +10,16 @@
 
 ## 功能
 
-- 列表分八页，**列表态 ←→ 方向键切页**，顶部标签条显示当前页：
+- 列表分十页，**列表态 ←→ 方向键切页**，顶部标签条显示当前页：
   - **片库** = conf `list=`/`url=` 在线源置顶 + **本地** `/sdcard/*.mp4|ts|mkv|m4v` 随后（数学视频不混这页，用户明确要求分开）
   - **数学** = chat-proxy `remote=` 数学视频接口（`source=url` 直链直接用、本地条目拼 `/api/math-videos/file?id=`、`bilibili` 跳过）
   - **推荐** = B站热门（`popular` 随机前 5 页）；条目存 `bili://bvid/cid` 伪协议，点播时 `x/player/playurl?fnval=1&platform=html5` 解析 mp4 直链（cid=0 走 `view` 接口补）；播放带 UA + `Referer: bilibili.com`，进度 key 用 bili:// 串因为 cdn 地址会过期
   - **知识** = B站知识区（`newlist?rid=36` 分区新投稿，免登录，cid 直出）
   - **AI** = B站搜索 `search/type?keyword=人工智能&order=click`（搜索接口匿名风控很凶常回 HTML/412，拉空兜底 `newlist?rid=188` 科技区）；**B站 api 接口一律不能带 Referer**（带了必回 aba 错误页 HTML，buvid3 随机 cookie 有助过风控），所有 JSON 接口走 `fetchJson`（直连返回非 JSON 自动改走 chat-proxy `/api/proxy` 代取）；chat-proxy 侧 Referer 也只给 upos/bilivideo/hdslb 媒体 CDN
-  - **生活** = B站生活/美食/萌宠混合（每页随机从 rid=160 生活、211 美食圈、217 动物圈 挑一个区拉 newlist）
+  - **生活 / 美食 / 萌宠** = 三个独立页（用户要求分开不混合）：生活=`newlist?rid=160`、美食=`newlist?rid=211`、萌宠=搜索「萌宠」order=click（**动物圈 rid=217 及子区 newlist 恒空，dynamic/region 接口已 -404，B站这区对老接口废了**，风控兜底生活区）
   - **美剧** = MacCMS vod 多源：`VOD_DRAMA` 表每行 {api 基址, 想要的分类名}，每页随机挑一源 → `ac=list` 探测 type_id（先精确再包含匹配，跳过综艺/动漫/电影/体育；`vodTypeCache` 按「基址|分类」缓存）→ `ac=videolist&t=<id>` 每剧一行，src=`vod://<基址hash>:<vod_id>` 存 vodMap，**点进去才展开分集**（首行「返回片单」back://，返回键同效）；`vod_play_url` 取 `$$$` 前第一个源。当前源 = conf `vod=` 基址（默认 wujinapi，分类**美国剧**/欧美剧——早期代码按「欧美」模糊匹配命中了欧美综艺，全是电视节目不是剧，教训：分类名要精确优先）+ `jszyapi.com`（欧美剧）
   - **电影** = 同上机制 `VOD_MOVIE` 表：wujinapi **Netflix电影** + jszyapi 科幻片/动作片（美片为主）；电影条目点进去就「正片」一行
-- **滚到底自动续页**（推荐/知识/AI/生活/美剧/电影六页）：推荐页每次随机换分区（`ZONE_POOL` 15 个区 + 随机页号，popular 榜单十几页就见底永远重复是历史教训）、知识页 rid=36 顺序翻（拉空归零绕回）、生活页随机换三区之一、vod 页顺序翻到头绕回第 1 页；所有续拉条目按 src 在 `tabSeen` 去重，滚下去永远新内容；每次打开该页都随机起点。
+- **滚到底自动续页**（推荐/知识/AI/生活/美食/萌宠/美剧/电影八页）：推荐页每次随机换分区（`ZONE_POOL` 15 个区 + 随机页号，popular 榜单十几页就见底永远重复是历史教训）、知识/生活/美食页各自 rid 顺序翻（拉空归零绕回）、萌宠页搜索顺序翻、vod 页顺序翻到头绕回第 1 页；所有续拉条目按 src 在 `tabSeen` 去重，滚下去永远新内容；每次打开该页都随机起点。
 - **m3u8 一律走 `<remote>/api/proxy.m3u8?u=` 中转**（proxify 函数）：电视直连外链 CDN 大多不通（ppqrrs 实测 ping 不通），老设备 https+HLS 也容易挂；chat-proxy 该端点代取并把 m3u8 分段地址重写回本端点（实现见 ts-assistant 仓库 `server/chat-proxy.mjs`，改服务端后要重启「工作项目助手-chat-proxy」计划任务）。B站 mp4 实测 https 直连能播，不走中转。
 - 进度角标 `[N%]`/`[已看完]` 存 prefs（key=src 串，pos 与 `<src>.d` 时长）。
 - 在线配置 `/sdcard/tvplayer.conf`（每行一条，`#` 注释，改完 GET `/refresh` 或重启生效）：
@@ -28,6 +28,6 @@
   - `url=<地址>[|<标题>]` 单条在线片源（mp4/m3u8/随便什么直链）
 - 遥控：方向键（列表导航 / 播放中左右 ±10s、上下音量）、OK 暂停/继续、返回回列表、MENU 切列表。
 - 播放引擎 = MediaPlayer（实测这台电视播 http mp4 流正常，也吃 HLS；screencap 截不到视频层显示纯黑属正常，别再当黑屏 bug 修）。SurfaceView holder 必须 `setType(SURFACE_TYPE_PUSH_BUFFERS)`。
-- HTTP 控制口 `:7755`：`GET /play?url=&dec=&nosurface=`（url 也认 `bili://`）、`/pause` `/resume` `/toggle` `/stop` `/seek?ms=` `/vol?pct=` `/codecs` `/status` `/list` `/refresh`（会重读 conf + 清全部页缓存）、`/tab?n=0..7`（远程切列表页）；`POST /upload?name=` 传文件到 /sdcard（带 OSD 进度）。
+- HTTP 控制口 `:7755`：`GET /play?url=&dec=&nosurface=`（url 也认 `bili://`）、`/pause` `/resume` `/toggle` `/stop` `/seek?ms=` `/vol?pct=` `/codecs` `/status` `/list` `/refresh`（会重读 conf + 清全部页缓存）、`/tab?n=0..9`（远程切列表页）；`POST /upload?name=` 传文件到 /sdcard（带 OSD 进度）。
 - 深链 `tvplay://x?url=<编码地址>` 直接开播（singleTask 也走 onNewIntent）。
 - 事件日志 `/sdcard/tvplay_crash.log`（沿用初代的文件，不是只有崩溃）。
