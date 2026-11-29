@@ -1,20 +1,22 @@
 /**
  * 安卓 APK 发布到 Gitee 发行版（替代 InfinityFree FTP 上传）。
  *
- * 三个包挂同一个发行版：feudal_1/code 的 tag `apks`「安卓安装包」。
- * 文件名固定 feudal3d.apk / kaoyan.apk / story.apk → 下载链接稳定：
+ * 四个包挂同一个发行版：feudal_1/code 的 tag `apks`「安卓安装包」。
+ * 文件名固定 feudal3d.apk / kaoyan.apk / story.apk / tvplay.apk → 下载链接稳定：
  *   https://gitee.com/feudal_1/code/releases/download/apks/feudal3d.apk
  *   https://gitee.com/feudal_1/code/releases/download/apks/kaoyan.apk
  *   https://gitee.com/feudal_1/code/releases/download/apks/story.apk
+ *   https://gitee.com/feudal_1/code/releases/download/apks/tvplay.apk
  *
  * 用法：
- *   node scripts/publish-apks-gitee.mjs             # 三个包都发
+ *   node scripts/publish-apks-gitee.mjs             # 四个包都发
  *   node scripts/publish-apks-gitee.mjs feudal3d    # 只发一个
  *   node scripts/publish-apks-gitee.mjs kaoyan
  *   node scripts/publish-apks-gitee.mjs story
+ *   node scripts/publish-apks-gitee.mjs tvplayer
  *
  * 凭据：E:\code\gitee_token.txt（第二行 32 位 token；也可 GITEE_TOKEN 环境变量）。
- * APK 先各自打包：feudal3d `npm run apk:release` / ts-assistant\apk-kaoyan `npm run apk:release`。
+ * APK 先各自打包：feudal3d / ts-assistant\apk-* 用 `npm run apk:release`，tv-player 用 `build.ps1`。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -43,6 +45,12 @@ const APPS = {
     file: "story.apk",
     apk: path.join(codeRoot, "ts-assistant", "apk-story", "android", "app", "build", "outputs", "apk", "release", "app-release.apk"),
   },
+  tvplayer: {
+    label: "电视播放器",
+    file: "tvplay.apk",
+    apk: path.join(codeRoot, "tv-player", "tvplay.apk"),
+    manifest: path.join(codeRoot, "tv-player", "AndroidManifest.xml"),
+  },
 };
 
 function readToken() {
@@ -57,7 +65,7 @@ function readToken() {
   return token;
 }
 
-function apkVersion(apkPath) {
+function apkVersion(apkPath, manifestPath) {
   try {
     const meta = JSON.parse(
       fs.readFileSync(path.join(path.dirname(apkPath), "output-metadata.json"), "utf8"),
@@ -69,8 +77,15 @@ function apkVersion(apkPath) {
       versionCode: Number(el?.versionCode) || 0,
     };
   } catch {
-    return { label: "", versionName: "", versionCode: 0 };
+    /* 非 Gradle 包装下面手写 manifest 版本 */
   }
+  if (manifestPath && fs.existsSync(manifestPath)) {
+    const xml = fs.readFileSync(manifestPath, "utf8");
+    const versionName = xml.match(/android:versionName="([^"]+)"/)?.[1] || "";
+    const versionCode = Number(xml.match(/android:versionCode="([^"]+)"/)?.[1]) || 0;
+    return { label: versionName ? `v${versionName}` : "", versionName, versionCode };
+  }
+  return { label: "", versionName: "", versionCode: 0 };
 }
 
 async function api(token, urlPath, init = {}) {
@@ -103,7 +118,7 @@ async function ensureRelease(token) {
       tag_name: TAG,
       name: RELEASE_NAME,
       target_commitish: "master",
-      body: "Feudal3D 建模 + 考研数学 + 剧情对话 安卓安装包（发布脚本自动更新）。",
+      body: "Feudal3D 建模 + 考研数学 + 剧情对话 + 电视播放器 安卓安装包（发布脚本自动更新）。",
     }),
   });
 }
@@ -113,7 +128,7 @@ const targets = Object.entries(APPS).filter(([k]) => !only || k === only);
 if (!targets.length) throw new Error(`未知包名 ${only}（可选 ${Object.keys(APPS).join(" / ")}）`);
 for (const [key, app] of targets) {
   if (!fs.existsSync(app.apk)) {
-    throw new Error(`找不到 ${key} 的 release 包：${app.apk}（先各自 npm run apk:release）`);
+    throw new Error(`找不到 ${key} 的 release 包：${app.apk}（先构建对应 APK）`);
   }
 }
 
@@ -129,7 +144,7 @@ for (const [key, app] of targets) {
     await api(token, `/releases/${release.id}/attach_files/${att.id}`, { method: "DELETE" });
     console.log(`[gitee] 删旧附件 ${app.file} #${att.id}`);
   }
-  const ver = apkVersion(app.apk);
+  const ver = apkVersion(app.apk, app.manifest);
   app.version = ver;
   const sizeMB = (fs.statSync(app.apk).size / 1048576).toFixed(1);
   // 显式带 APK MIME——不带类型时 Gitee 按内容嗅探成 application/zip，浏览器下载下来变压缩包要改名
@@ -199,7 +214,7 @@ try {
     .split("\n")
     .filter((l) => l.trim() && !targets.some(([k]) => l.includes(`${APPS[k].label} v`) || l.includes(`/${APPS[k].file}`)));
   const body = [
-    "Feudal3D 建模 + 考研数学 + 剧情对话 安卓安装包（发布脚本自动更新）。",
+    "Feudal3D 建模 + 考研数学 + 剧情对话 + 电视播放器 安卓安装包（发布脚本自动更新）。",
     "",
     ...lines,
     ...kept.filter((l) => !lines.some((n) => n === l)),
