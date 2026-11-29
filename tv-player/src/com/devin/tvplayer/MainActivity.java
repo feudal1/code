@@ -55,7 +55,7 @@ import java.util.List;
  *              /codecs /status /list /refresh；POST /upload?name= 传文件到 /sdcard。
  * 深链：tvplay://x?url=<编码后的地址> 直接开播。
  * 在线配置 /sdcard/tvplayer.conf（每行一条，# 注释）：
- *   remote=<base>   chat-proxy 数学视频接口（默认内建 http://192.168.1.7:8787）
+ *   remote=<base>   chat-proxy 数学视频接口；不写或写 remote=auto 时从 Gist/latest.json 自动找电脑地址
  *   list=<url>      通用播放列表，可多条：m3u（#EXTINF 名/group-title 分组）或 JSON [{title,url}]
  *   url=<地址>[|<标题>]  单条在线片源
  */
@@ -65,6 +65,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final String LOG_PATH = "/sdcard/tvplay_crash.log";
     private static final String CONF_PATH = "/sdcard/tvplayer.conf";
     private static final String DEFAULT_REMOTE = "http://192.168.1.7:8787";
+    private static final String[] LATEST_URLS = {
+            "https://gist.githubusercontent.com/feudal1/23062ac03eb13fccda5fdf845ec27258/raw/latest.json",
+            "https://feudal.ifree.page/latest.json",
+            "http://feudal.ifree.page/latest.json",
+    };
     private static final long SAVE_PERIOD_MS = 2000;
     private static final long DONE_PCT = 95;
 
@@ -92,7 +97,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private volatile boolean surfaceReady = false;
     private volatile boolean nosurface = false;
     private ServerSocket http;
-    private String remoteBase = DEFAULT_REMOTE;
+    private volatile String remoteBase = DEFAULT_REMOTE;
+    private boolean confRemote = false;
+    private String confRemoteBase = "";
+    private String failedConfBase = "";
+    private String discoveredRemote = "";
+    private volatile boolean remoteDiscovering = false;
     private final List<String> listUrls = new ArrayList<String>();
     private final List<String> directItems = new ArrayList<String>(); // "title|src"
     private String curKey = ""; // 进度存档 key（B站条目用 bili:// 而不是会过期的 cdn 地址）
@@ -144,6 +154,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         wl = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ON_AFTER_RELEASE, "tvplay:wake");
         ui = new Handler();
         prefs = getSharedPreferences("tvplay", 0);
+        discoveredRemote = normalizeBase(prefs.getString("discovered_remote", ""));
 
         FrameLayout root = new FrameLayout(this);
         sv = new SurfaceView(this);
@@ -200,6 +211,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         setContentView(root);
 
         readConf();
+        startRemoteDiscovery();
         refreshList();
         handleIntent(getIntent());
         startHttp();
@@ -232,19 +244,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // ---------- 配置 ----------
 
     private void readConf() {
+        listUrls.clear();
+        directItems.clear();
+        String confBase = "";
+        boolean forceAuto = false;
         try {
             byte[] buf = new byte[4096];
             InputStream in = new java.io.FileInputStream(CONF_PATH);
             int n = in.read(buf);
             in.close();
-            listUrls.clear();
-            directItems.clear();
             for (String line : new String(buf, 0, Math.max(0, n), "UTF-8").split("\\r?\\n")) {
                 line = line.trim();
                 if (line.startsWith("#")) continue;
                 if (line.startsWith("remote=")) {
                     String v = line.substring(7).trim();
-                    if (v.length() > 0) remoteBase = v.replaceAll("/+$", "");
+                    if ("auto".equalsIgnoreCase(v)) forceAuto = true;
+                    else if (v.length() > 0) confBase = normalizeBase(v);
                 } else if (line.startsWith("list=")) {
                     String v = line.substring(5).trim();
                     if (v.length() > 0) listUrls.add(v);
@@ -262,6 +277,132 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 }
             }
         } catch (Exception ignored) {}
+        if (!forceAuto && confBase.length() > 0) {
+            confRemote = true;
+            confRemoteBase = confBase;
+            remoteBase = confBase.equals(failedConfBase) && discoveredRemote.length() > 0 ? discoveredRemote : confBase;
+        } else {
+            confRemote = false;
+            confRemoteBase = "";
+            failedConfBase = "";
+            remoteBase = discoveredRemote.length() > 0 ? discoveredRemote : DEFAULT_REMOTE;
+        }
+    }
+
+    private void startRemoteDiscovery() {
+        if (remoteDiscovering) return;
+        remoteDiscovering = true;
+        new Thread(new Runnable() {
+            public void run() {
+                String found = "";
+                try {
+                    found = findRemoteBase();
+                } catch (Exception e) {
+                    evlog("startRemoteDiscovery " + e);
+                } finally {
+                    remoteDiscovering = false;
+                }
+                if (found.length() > 0) applyDiscoveredRemote(found);
+            }
+        }, "remote-discovery").start();
+    }
+
+    private String findRemoteBase() {
+        String preferred = confRemote && confRemoteBase.length() > 0
+                ? confRemoteBase
+                : (discoveredRemote.length() > 0 ? discoveredRemote : DEFAULT_REMOTE);
+        if (probeRemote(preferred)) return preferred;
+        List<String> lan = new ArrayList<String>();
+        List<String> tunnel = new ArrayList<String>();
+        for (String u0 : LATEST_URLS) {
+            String u = u0 + (u0.contains("?") ? "&" : "?") + "t=" + System.currentTimeMillis();
+            String body = httpGet(u, true, 4000, 5000);
+            if (body == null) continue;
+            try {
+                JSONObject o = new JSONObject(body.trim());
+                addUnique(lan, lanBase(o));
+                addUnique(tunnel, tunnelBase(o));
+            } catch (Exception e) {
+                evlog("latest parse " + u0 + " " + e);
+            }
+        }
+        for (String base : lan) if (probeRemote(base)) return base;
+        for (String base : tunnel) if (probeRemote(base)) return base;
+        return "";
+    }
+
+    private void applyDiscoveredRemote(String base) {
+        final String b = normalizeBase(base);
+        if (b.length() == 0 || b.equals(remoteBase)) return;
+        boolean preferred = confRemote && b.equals(confRemoteBase);
+        if (preferred) {
+            failedConfBase = "";
+        } else {
+            discoveredRemote = b;
+            prefs.edit().putString("discovered_remote", b).apply();
+            if (confRemote) failedConfBase = confRemoteBase;
+        }
+        remoteBase = b;
+        evlog("remoteBase auto " + b);
+        ui.post(new Runnable() {
+            public void run() {
+                osd("已自动找到电脑 " + b);
+                for (int i = 0; i < tabLoaded.length; i++) tabLoaded[i] = false;
+                refreshList();
+            }
+        });
+    }
+
+    private static boolean probeRemote(String base) {
+        String body = httpGet(base + "/api/math-videos", false, 2500, 3500);
+        if (body == null) return false;
+        String t = body.trim();
+        return t.startsWith("{") && t.contains("\"items\"");
+    }
+
+    private static String lanBase(JSONObject o) {
+        String v = first(o, "lanUrl", "localUrl");
+        String host = hostOf(v);
+        if (isPrivateIp(host)) return "http://" + host + ":8787";
+        if (v.length() > 0) return origin(v);
+        String ip = o.optString("lanIp", "");
+        if (isPrivateIp(ip)) return "http://" + ip + ":8787";
+        return "";
+    }
+
+    private static String tunnelBase(JSONObject o) {
+        for (String k : new String[]{"url", "httpsUrl", "tailscaleUrl", "httpUrl"}) {
+            String base = normalizeBase(o.optString(k, ""));
+            if (base.length() == 0) continue;
+            String host = hostOf(base);
+            if (host.length() == 0 || host.endsWith(".ts.net") || host.startsWith("100.")) continue;
+            if (isPrivateIp(host)) return "http://" + host + ":8787";
+            return origin(base);
+        }
+        return "";
+    }
+
+    private static void addUnique(List<String> out, String v) {
+        v = normalizeBase(v);
+        if (v.length() > 0 && !out.contains(v)) out.add(v);
+    }
+
+    private static String normalizeBase(String raw) {
+        String v = raw == null ? "" : raw.trim().replaceAll("/+$", "");
+        return v.startsWith("http://") || v.startsWith("https://") ? v : "";
+    }
+
+    private static String hostOf(String url) {
+        try {
+            return new URL(url).getHost().toLowerCase();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static boolean isPrivateIp(String host) {
+        if (host.startsWith("192.168.") || host.startsWith("10.")) return true;
+        return host.matches("172\\.(1[6-9]|2[0-9]|3[0-1])\\..*");
     }
 
     // ---------- 列表 ----------
@@ -492,11 +633,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static String httpGet(String url) { return httpGet(url, false); }
 
     private static String httpGet(String url, boolean withUa) {
+        return httpGet(url, withUa, 5000, 8000);
+    }
+
+    private static String httpGet(String url, boolean withUa, int connectMs, int readMs) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
-            c.setConnectTimeout(5000);
-            c.setReadTimeout(8000);
+            c.setConnectTimeout(connectMs);
+            c.setReadTimeout(readMs);
             if (withUa) {
                 c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
                 if (url.contains("api.bilibili.com")) {
@@ -523,7 +668,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     /** remote= 数学视频接口：JSON {items:[{id,repo,source,url,title,lesson}]} */
     private void fetchMathVideos(String base, List<String> titles, List<String> srcs) {
         String body = httpGet(base + "/api/math-videos");
-        if (body == null) return;
+        if (body == null) {
+            startRemoteDiscovery();
+            return;
+        }
         try {
             JSONArray items = new JSONObject(body).optJSONArray("items");
             if (items == null) return;
@@ -1212,6 +1360,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             return o.toString();
         }
         if ("/refresh".equals(path)) {
+            startRemoteDiscovery();
             for (int i = 0; i < tabLoaded.length; i++) tabLoaded[i] = false;
             refreshList();
             return "ok";

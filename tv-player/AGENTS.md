@@ -23,7 +23,7 @@
 - **m3u8 一律走 `<remote>/api/proxy.m3u8?u=` 中转**（proxify 函数）：电视直连外链 CDN 大多不通（ppqrrs 实测 ping 不通），老设备 https+HLS 也容易挂；chat-proxy 该端点代取并把 m3u8 分段地址重写回本端点（实现见 ts-assistant 仓库 `server/chat-proxy.mjs`，改服务端后要重启「工作项目助手-chat-proxy」计划任务）。B站 mp4 实测 https 直连能播，不走中转。
 - 进度角标 `[N%]`/`[已看完]` 存 prefs（key=src 串，pos 与 `<src>.d` 时长）。
 - 在线配置 `/sdcard/tvplayer.conf`（每行一条，`#` 注释，改完 GET `/refresh` 或重启生效）：
-  - `remote=<base>` chat-proxy 基址：喂「数学」页 + m3u8 中转（`/api/proxy`），缺省 `http://192.168.1.7:8787`
+  - `remote=<base>` chat-proxy 基址：喂「数学」页 + m3u8 中转（`/api/proxy`）；不写或写 `remote=auto` 时启用自动发现——先测当前基址，连不上就读最新 Gist + InfinityFree `latest.json` 的 `lanUrl/lanIp/url`，LAN 地址改拼 `:8787`，验证 `/api/math-videos` 能通后切换并写入 prefs；手动 `<base>` 优先但连不上也会用自动发现兜底，恢复后可切回，缺省 `http://192.168.1.7:8787`
   - `list=<url>` 通用播放列表可多条：m3u（`#EXTINF` 名 / `group-title` 分组）或 JSON（数组或 `{items|list|data|videos:[{title|name,url|src|link|file,group|tag}]}`；相对地址按列表 URL 解析）；直接指 `/api/math-videos` 地址也认（id+repo 条目按 math-videos 规则拼）
   - `url=<地址>[|<标题>]` 单条在线片源（mp4/m3u8/随便什么直链）
 - 遥控：方向键（列表导航 / 播放中左右 ±10s、上下音量）、OK 暂停/继续、返回回列表、MENU 切列表。
