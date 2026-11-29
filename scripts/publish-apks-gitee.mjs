@@ -45,6 +45,12 @@ const APPS = {
     file: "story.apk",
     apk: path.join(codeRoot, "ts-assistant", "apk-story", "android", "app", "build", "outputs", "apk", "release", "app-release.apk"),
   },
+  kancolle: {
+    label: "feudalkancolle 舰C",
+    file: "kancolle.apk",
+    apk: path.join(codeRoot, "feudalkancolle", "android", "kancolle.apk"),
+    manifest: path.join(codeRoot, "feudalkancolle", "android", "AndroidManifest.xml"),
+  },
   tvplayer: {
     label: "电视播放器",
     file: "tvplay.apk",
