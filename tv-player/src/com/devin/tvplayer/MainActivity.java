@@ -12,6 +12,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.PowerManager;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -161,9 +162,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         holder = sv.getHolder();
         holder.setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS); // 老设备 MediaPlayer 出画面必须
         holder.addCallback(this);
+        setupTouchControls();
         root.addView(sv, new FrameLayout.LayoutParams(-1, -1));
 
-        adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, new ArrayList<String>());
+        adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, new ArrayList<String>()) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView row = (TextView) super.getView(position, convertView, parent);
+                row.setTextColor(0xFFFFFFFF);
+                row.setTextSize(16);
+                row.setPadding(30, 20, 30, 20);
+                return row;
+            }
+        };
         fileList = new ListView(this);
         fileList.setAdapter(adapter);
         fileList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
@@ -187,11 +198,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(0xE6000000);
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView prevTab = makeTabButton("◀", -1);
+        TextView nextTab = makeTabButton("▶", 1);
         tabBar = new TextView(this);
         tabBar.setTextColor(0xFF9CCC65);
         tabBar.setTextSize(17);
-        tabBar.setPadding(28, 18, 28, 8);
-        box.addView(tabBar, new LinearLayout.LayoutParams(-1, -2));
+        tabBar.setPadding(16, 18, 16, 8);
+        tabRow.addView(prevTab, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(0, -2);
+        tabLp.weight = 1;
+        tabRow.addView(tabBar, tabLp);
+        tabRow.addView(nextTab, new LinearLayout.LayoutParams(-2, -2));
+        box.addView(tabRow, new LinearLayout.LayoutParams(-1, -2));
         box.addView(fileList, new LinearLayout.LayoutParams(-1, -1));
         listBox = box;
         listBox.setVisibility(View.GONE);
@@ -507,12 +527,24 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         loadTab(tab);
     }
 
+    private TextView makeTabButton(String label, final int dir) {
+        TextView b = new TextView(this);
+        b.setText(label);
+        b.setTextColor(0xFFFFFFFF);
+        b.setTextSize(22);
+        b.setPadding(28, 10, 28, 10);
+        b.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { setTab(tab + dir); }
+        });
+        return b;
+    }
+
     private void updateTabBar() {
         StringBuilder b = new StringBuilder(" ");
         for (int i = 0; i < TAB_NAMES.length; i++) {
             b.append(i == tab ? "【" + TAB_NAMES[i] + "】" : "  " + TAB_NAMES[i]).append("   ");
         }
-        b.append("←→切源");
+        b.append("◀▶切源");
         tabBar.setText(b.toString());
     }
 
@@ -578,7 +610,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         srcs.clear();
         srcs.addAll(paths);
         if (!listVisible) showList();
-        else osd("选择视频播放 (" + srcs.size() + ") ←→切源  http://" + localIp() + ":" + HTTP_PORT);
+        else osd("选择视频播放 (" + srcs.size() + ") ◀▶切源  http://" + localIp() + ":" + HTTP_PORT);
     }
 
     private void scanLocal(List<String> labels, List<String> paths) {
@@ -1164,13 +1196,44 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         return String.format("%d:%02d", s / 60, s % 60);
     }
 
+    private void setupTouchControls() {
+        sv.setOnTouchListener(new View.OnTouchListener() {
+            float downX;
+            float downY;
+            long downAt;
+            public boolean onTouch(View v, MotionEvent e) {
+                if (listVisible) return false;
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    downX = e.getX();
+                    downY = e.getY();
+                    downAt = System.currentTimeMillis();
+                    return true;
+                }
+                if (e.getActionMasked() != MotionEvent.ACTION_UP) return true;
+                float dx = e.getX() - downX;
+                float dy = e.getY() - downY;
+                float ax = Math.abs(dx);
+                float ay = Math.abs(dy);
+                if (ax < 24 && ay < 24) {
+                    if (System.currentTimeMillis() - downAt > 500) showList();
+                    else toggle();
+                } else if (ax > ay && ax > 90) {
+                    seek(dx > 0 ? 10000 : -10000);
+                } else if (ay > 90) {
+                    vol(dy < 0 ? 1 : -1);
+                }
+                return true;
+            }
+        });
+    }
+
     // ---------- 列表显隐 ----------
 
     private void showList() {
         listVisible = true;
         listBox.setVisibility(View.VISIBLE);
         fileList.requestFocus();
-        osd("选择视频播放 (" + srcs.size() + ") ←→切源  http://" + localIp() + ":" + HTTP_PORT);
+        osd("选择视频播放 (" + srcs.size() + ") ◀▶切源  http://" + localIp() + ":" + HTTP_PORT);
     }
 
     private void hideList() {

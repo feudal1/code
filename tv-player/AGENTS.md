@@ -26,7 +26,7 @@
   - `remote=<base>` chat-proxy 基址：喂「数学」页 + m3u8 中转（`/api/proxy`）；不写或写 `remote=auto` 时启用自动发现——先测当前基址，连不上就读最新 Gist + InfinityFree `latest.json` 的 `lanUrl/lanIp/url`，LAN 地址改拼 `:8787`，验证 `/api/math-videos` 能通后切换并写入 prefs；手动 `<base>` 优先但连不上也会用自动发现兜底，恢复后可切回，缺省 `http://192.168.1.7:8787`
   - `list=<url>` 通用播放列表可多条：m3u（`#EXTINF` 名 / `group-title` 分组）或 JSON（数组或 `{items|list|data|videos:[{title|name,url|src|link|file,group|tag}]}`；相对地址按列表 URL 解析）；直接指 `/api/math-videos` 地址也认（id+repo 条目按 math-videos 规则拼）
   - `url=<地址>[|<标题>]` 单条在线片源（mp4/m3u8/随便什么直链）
-- 遥控：方向键（列表导航 / 播放中左右 ±10s、上下音量）、OK 暂停/继续、返回回列表、MENU 切列表。
+- 遥控/触屏：方向键（列表导航 / 播放中左右 ±10s、上下音量）、OK 暂停/继续、返回回列表、MENU 切列表；手机触屏点条目播放，顶部 ◀▶ 切页，播放中点按暂停/继续、左右滑 ±10s、上下滑音量、长按回列表。列表行必须显式设白字——系统 `simple_list_item_1` 在部分手机上是黑字，黑背景里会像没内容。
 - 播放引擎 = MediaPlayer（实测这台电视播 http mp4 流正常，也吃 HLS；screencap 截不到视频层显示纯黑属正常，别再当黑屏 bug 修）。SurfaceView holder 必须 `setType(SURFACE_TYPE_PUSH_BUFFERS)`。
 - HTTP 控制口 `:7755`：`GET /play?url=&dec=&nosurface=`（url 也认 `bili://`）、`/pause` `/resume` `/toggle` `/stop` `/seek?ms=` `/vol?pct=` `/codecs` `/status` `/list` `/refresh`（会重读 conf + 清全部页缓存）、`/tab?n=0..9`（远程切列表页）；`POST /upload?name=` 传文件到 /sdcard（带 OSD 进度）。
 - 深链 `tvplay://x?url=<编码地址>` 直接开播（singleTask 也走 onNewIntent）。
