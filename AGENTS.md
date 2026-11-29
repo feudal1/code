@@ -31,6 +31,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **phil_video_build** | `E:\code\phil_video_build` | 天津风讲题：数学精讲视频管线（`script.json` 日语旁白 + 中文字幕 + 印刷体板书 → `tts_batch.py` GPT-SoVITS 逐句 wav → `make_clear.py` 出片），媒体不进库。样板课 `green/` 格林公式，新课复制样板目录改稿；入口指南 `MATH_VIDEO.md` |
 | **mech_video_build** | `E:\code\mech_video_build` | 机械原理讲解视频：phil_video_build fork + 逐帧机构动画扩展（板书 `anim` 字段 → 12fps 参数化运动学帧序列与静帧混排编码），样板课 `fourbar/`（四杆机构与曲柄滑块，成片约 6 分半）；入口 `MECH_VIDEO.md`，选题路线图 `research/MECH_TOPICS.md`，媒体不进库 |
 | **mech_course_3d** | `E:\code\mech_course_3d` | 机械原理 3D 演示课（当前**私有**）：机构全部用 Feudal3D 参数化建模（`models/*.f3d.json`，应用里能直接打开），无头 Chromium 驱动真实 Feudal3D 页面逐帧渲染，日语旁白 + 中文字幕。`kit/` = 建模 + 运动学 + 渲染器 + 全程干涉扫描（`npm run check`），`course/` = 讲稿时间轴 / 标注 / 验收；第一讲 `lessons/01_linkage_3d/`（四杆与曲柄滑块，约 8 分半）；入口 `AGENTS.md`，媒体不进库 |
+| **feudalkancolle** | \E:\code\feudalkancolle\ | 舰C配队知识库+手机捕获端：全舰船/装备数据（kcdata）、海域带路（舰娘百科 wikitext）、掉落统计（kanlog.info），Devin 直接答配队/制空/桶耗题；配对捕获服务器 8812 + 安卓 APK（内置 HTTP 代理抓 kcsapi） |
 | **stock-sim-qqbot** | `E:\code\stock-sim-qqbot` | A 股 30 分钟纸面模拟 + 官方 QQ C2C 每日买卖播报（**私有，不开源**）；策略 S12 + 近两个月超大单+大单净流入筛选；回测脚本与扩样报告在 `research/` |
 | **private-data** | `E:\code\private-data` | 私人数据仓库（**私有，不开源**） |
 | **tv-player** | `E:\code\tv-player` | 海尔老电视（Android 5.1）极简遥控器播放器 `com.devin.tvplayer`：本地 /sdcard 视频 + 在线视频（拉 chat-proxy `/api/math-videos`，电脑出新片电视上直接能看）；HTTP 控制口 7755；无依赖单 Java 文件，`build.ps1` 一键出包 |

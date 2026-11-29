@@ -64,3 +64,6 @@
 [submodule "mech_course_3d"]
 	path = mech_course_3d
 	url = git@gitee.com:feudal_1/mech_course_3d.git
+[submodule "feudalkancolle"]
+	path = feudalkancolle
+	url = https://gitee.com/feudal_1/feudalkancolle.git
