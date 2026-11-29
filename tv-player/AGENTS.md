@@ -20,7 +20,7 @@
   - **美剧** = MacCMS vod 多源：`VOD_DRAMA` 表每行 {api 基址, 想要的分类名}，每页随机挑一源 → `ac=list` 探测 type_id（先精确再包含匹配，跳过综艺/动漫/电影/体育；`vodTypeCache` 按「基址|分类」缓存）→ `ac=videolist&t=<id>` 每剧一行，src=`vod://<基址hash>:<vod_id>` 存 vodMap，**点进去才展开分集**（首行「返回片单」back://，返回键同效）；`vod_play_url` 取 `$$$` 前第一个源。当前源 = conf `vod=` 基址（默认 wujinapi，分类**美国剧**/欧美剧——早期代码按「欧美」模糊匹配命中了欧美综艺，全是电视节目不是剧，教训：分类名要精确优先）+ `jszyapi.com`（欧美剧）
   - **电影** = 同上机制 `VOD_MOVIE` 表：wujinapi **Netflix电影** + jszyapi 科幻片/动作片（美片为主）；电影条目点进去就「正片」一行
 - **滚到底自动续页**（推荐/知识/AI/生活/美食/萌宠/美剧/电影八页）：推荐页每次随机换分区（`ZONE_POOL` 15 个区 + 随机页号，popular 榜单十几页就见底永远重复是历史教训）、知识/生活/美食页各自 rid 顺序翻（拉空归零绕回）、萌宠页搜索顺序翻、vod 页顺序翻到头绕回第 1 页；所有续拉条目按 src 在 `tabSeen` 去重，滚下去永远新内容；每次打开该页都随机起点。
-- **m3u8 一律走 `<remote>/api/proxy.m3u8?u=` 中转**（proxify 函数）：电视直连外链 CDN 大多不通（ppqrrs 实测 ping 不通），老设备 https+HLS 也容易挂；chat-proxy 该端点代取并把 m3u8 分段地址重写回本端点（实现见 ts-assistant 仓库 `server/chat-proxy.mjs`，改服务端后要重启「工作项目助手-chat-proxy」计划任务）。B站 mp4 实测 https 直连能播，不走中转。
+- **m3u8 一律走 `<remote>/api/proxy.m3u8?u=` 中转**（proxify 函数）：电视直连外链 CDN 大多不通（ppqrrs 实测 ping 不通），老设备 https+HLS 也容易挂；chat-proxy 该端点代取并把 m3u8 分段、AES key/MAP 等 `URI=` 全部改写成绝对地址回本端点（实现见 ts-assistant 仓库 `server/chat-proxy.mjs`，改服务端后要重启「工作项目助手-chat-proxy」计划任务）。jszyapi 的 `vod_play_url` 常给 `/play/<id>` 播放器网页而不是媒体流，App 用 `normalizeVodSrc` 补成 `/play/<id>/index.m3u8`。B站 mp4 实测 https 直连能播，不走中转。
 - 进度角标 `[N%]`/`[已看完]` 存 prefs（key=src 串，pos 与 `<src>.d` 时长）。
 - 在线配置 `/sdcard/tvplayer.conf`（每行一条，`#` 注释，改完 GET `/refresh` 或重启生效）：
   - `remote=<base>` chat-proxy 基址：喂「数学」页 + m3u8 中转（`/api/proxy`）；不写或写 `remote=auto` 时启用自动发现——先测当前基址，连不上就读最新 Gist + InfinityFree `latest.json` 的 `lanUrl/lanIp/url`，LAN 地址改拼 `:8787`，验证 `/api/math-videos` 能通后切换并写入 prefs；手动 `<base>` 优先但连不上也会用自动发现兜底，恢复后可切回，缺省 `http://192.168.1.7:8787`

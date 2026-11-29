@@ -832,6 +832,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
+    private static String normalizeVodSrc(String src) {
+        if (src.matches("(?i)^https?://[^/]+/play/[A-Za-z0-9_-]+/?$")) {
+            return src.replaceAll("/+$", "") + "/index.m3u8";
+        }
+        return src;
+    }
+
     private static String tail(String url) {
         int q = url.indexOf('?');
         String u = q > 0 ? url.substring(0, q) : url;
@@ -854,13 +861,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** B站分区新投稿（newlist 接口，不用登录）：rid 分区号、pn 页号；tabIdx 记页码防知识页拉空后乱序 */
     private void fetchBiliZone(List<String> titles, List<String> srcsOut, int rid, int pn, int tabIdx) {
-        String body = fetchJson("https://api.bilibili.com/x/web-interface/newlist?rid=" + rid + "&ps=20&pn=" + pn);
+        boolean food = rid == 211;
+        String body = fetchJson("https://api.bilibili.com/x/web-interface/newlist?rid=" + rid + "&ps=" + (food ? 50 : 20) + "&pn=" + pn);
         if (body == null) return;
         try {
             JSONArray arr = new JSONObject(body).getJSONObject("data").getJSONArray("archives");
             if (arr.length() > 0) tabPage[tabIdx] = pn;
             else tabPage[tabIdx] = 0; // 拉空归零，下次续拉绕回第 1 页
-            addBiliItems(arr, titles, srcsOut);
+            addBiliItems(arr, titles, srcsOut, food);
         } catch (Exception e) {
             evlog("fetchBiliZone " + e);
         }
@@ -896,9 +904,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void addBiliItems(JSONArray arr, List<String> titles, List<String> srcsOut) {
+        addBiliItems(arr, titles, srcsOut, false);
+    }
+
+    private void addBiliItems(JSONArray arr, List<String> titles, List<String> srcsOut, boolean skipPortrait) {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject it = arr.optJSONObject(i);
             if (it == null) continue;
+            if (skipPortrait && isPortraitVideo(it)) continue;
             String bvid = it.optString("bvid", "");
             long cid = it.optLong("cid", 0);
             if (bvid.length() == 0) continue;
@@ -907,6 +920,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             titles.add("【" + (up.length() > 0 ? up : "B站") + "】" + it.optString("title", bvid));
             srcsOut.add("bili://" + bvid + "/" + cid); // cid 可能为 0，resolveBili 会走 view 接口补
         }
+    }
+
+    private static boolean isPortraitVideo(JSONObject it) {
+        JSONObject d = it.optJSONObject("dimension");
+        if (d == null) return false;
+        int w = d.optInt("width", 0);
+        int h = d.optInt("height", 0);
+        int rotate = d.optInt("rotate", 0);
+        if (rotate == 90 || rotate == 270) {
+            int t = w;
+            w = h;
+            h = t;
+        }
+        return w > 0 && h > w;
     }
 
     /** vod 分类探测：ac=list 里找分类，先精确匹配 type_name，再包含匹配（跳过综艺/动漫/电影等明显不符的），结果缓存复用 */
@@ -970,7 +997,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     for (String ep : pu.split("#")) {
                         int s = ep.indexOf('$');
                         if (s < 0) continue;
-                        String src = ep.substring(s + 1).trim();
+                        String src = normalizeVodSrc(ep.substring(s + 1).trim());
                         if (!src.startsWith("http")) continue;
                         eps.add(new String[]{ep.substring(0, s).trim(), proxify(src)});
                     }
