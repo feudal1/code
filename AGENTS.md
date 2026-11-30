@@ -13,6 +13,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | 仓库 | 路径 | 内容 |
 |------|------|------|
 | **ts-assistant** | `E:\code\code\ts-assistant` | TS 工作助手：chat-proxy 8787 + Vite 5173 web 应用、AI 工作流程、AI 记忆库、日程表、监督代理。`ai-tools/` = 记忆代码库（/duihua 对话原文 `memory/*.ts` + 命令正本）。Feudal3D 页签再导出同级 feudal3d |
+| **devin-dashboard** | `E:\code\devin-dashboard` | Devin 本地会话总览页（独立仓库）：零依赖 Node `server.mjs` + vanilla web，8817 端口只读 `%APPDATA%\devin\cli\sessions.db` 和 session_locks，显示全部本地 Devin 会话、打开/工作中/等待/中断/结束状态与主链消息；`npm run check` 自验 |
 | **feudal3d** | `E:\code\feudal3d` | Feudal3D 建模。单独 `npm run dev`：页面 5183 + 接口 8794，不依赖 ts-assistant。装配页带外部摆位钩子（`window.__feudal3dAssembly.setTransforms` 等，mech_course_3d 渲染器靠它逐帧驱动）和电机仿真实时碰撞提示（撞上退回并暂停） |
 | **cad-sw-plugin** | `E:\code\cad-sw-plugin` | SolidWorks 命令桥插件 + SW API 参考脚本 |
 | **cad-acad-plugin** | `E:\code\cad-acad-plugin` | AutoCAD C# 插件（原 csharp_cad）+ Interop 依赖库 |

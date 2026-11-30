@@ -67,3 +67,6 @@
 [submodule "feudalkancolle"]
 	path = feudalkancolle
 	url = https://gitee.com/feudal_1/feudalkancolle.git
+[submodule "devin-dashboard"]
+	path = devin-dashboard
+	url = https://gitee.com/feudal_1/devin-dashboard.git
