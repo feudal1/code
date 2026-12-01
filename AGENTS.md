@@ -15,6 +15,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **ts-assistant** | `E:\code\code\ts-assistant` | TS 工作助手：chat-proxy 8787 + Vite 5173 web 应用、AI 工作流程、AI 记忆库、日程表、监督代理。`ai-tools/` = 记忆代码库（/duihua 对话原文 `memory/*.ts` + 命令正本）。Feudal3D 页签再导出同级 feudal3d |
 | **devin-dashboard** | `E:\code\devin-dashboard` | Devin 会话总览页（独立仓库）：零依赖 Node `server.mjs` + vanilla web，8817 端口只读 `%APPDATA%\devin\cli\sessions.db`、session_locks 和云端 ACP 会话列表，显示本地+云端全部 Devin 会话、工作中/等待/中断/结束状态与本地主链消息（云端可跳网页）；`npm run check` 自验 |
 | **feudal3d** | `E:\code\feudal3d` | Feudal3D 建模。单独 `npm run dev`：页面 5183 + 接口 8794，不依赖 ts-assistant。装配页带外部摆位钩子（`window.__feudal3dAssembly.setTransforms` 等，mech_course_3d 渲染器靠它逐帧驱动）和电机仿真实时碰撞提示（撞上退回并暂停） |
+| **quadruped-stairs** | `E:\code\quadruped-stairs` | 四足蜘蛛机器人爬楼梯专用研究仓库：MuJoCo 楼梯环境、地形步态、步态+形态 CEM 搜索、实物四足/理想化四足续训脚本与种子；CAD 正本仍在 feudal3d，`sim/runs` 与视频不进库；自验 `python -m unittest discover -s sim -p test_stair_models.py -v` |
 | **cad-sw-plugin** | `E:\code\cad-sw-plugin` | SolidWorks 命令桥插件 + SW API 参考脚本 |
 | **cad-acad-plugin** | `E:\code\cad-acad-plugin` | AutoCAD C# 插件（原 csharp_cad）+ Interop 依赖库 |
 | **python-tools** | `E:\code\python-tools` | Python 命令桥（ptools）、game_buddy 陪玩、TTS/字幕、GPT-SoVITS（vendor）、PA_Agent 部署笔记 |
