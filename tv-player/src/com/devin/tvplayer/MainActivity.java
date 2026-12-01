@@ -50,13 +50,13 @@ import java.util.List;
 
 /**
  * TVPlay：海尔老电视（Android 5.1）用的极简遥控器播放器。
- * 十个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 数学(chat-proxy) / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活区 / B站美食圈 / B站动物圈 / 美剧(vod 采集接口，剧单→点进去选集) / 美国电影(vod)。
+ * 十个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 教学(chat-proxy) / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活区 / B站美食圈 / B站动物圈 / 美剧(vod 采集接口，剧单→点进去选集) / 美国电影(vod)。
  * 遥控：方向键选择/快进快退/音量，OK 暂停，返回回列表。
  * 控制口 :7755 —— GET /play?url= /pause /resume /toggle /stop /seek?ms= /vol?pct=
  *              /codecs /status /list /refresh；POST /upload?name= 传文件到 /sdcard。
  * 深链：tvplay://x?url=<编码后的地址> 直接开播。
  * 在线配置 /sdcard/tvplayer.conf（每行一条，# 注释）：
- *   remote=<base>   chat-proxy 数学视频接口；不写或写 remote=auto 时从 Gist/latest.json 自动找电脑地址
+ *   remote=<base>   chat-proxy 教学视频接口；不写或写 remote=auto 时从 Gist/latest.json 自动找电脑地址
  *   list=<url>      通用播放列表，可多条：m3u（#EXTINF 名/group-title 分组）或 JSON [{title,url}]
  *   url=<地址>[|<标题>]  单条在线片源
  */
@@ -108,8 +108,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final List<String> directItems = new ArrayList<String>(); // "title|src"
     private String curKey = ""; // 进度存档 key（B站条目用 bili:// 而不是会过期的 cdn 地址）
 
-    // 十个列表页：片库 / 数学 / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活区 / B站美食圈 / B站动物圈 / 美剧 / 美国电影；列表态 ←→ 切页
-    private static final String[] TAB_NAMES = {"片库", "数学", "推荐", "知识", "AI", "生活", "美食", "萌宠", "美剧", "电影"};
+    // 十个列表页：片库 / 教学 / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活区 / B站美食圈 / B站动物圈 / 美剧 / 美国电影；列表态 ←→ 切页
+    private static final String[] TAB_NAMES = {"片库", "教学", "推荐", "知识", "AI", "生活", "美食", "萌宠", "美剧", "电影"};
     private static final String AI_KEYWORD = "人工智能";
     // 推荐页续拉随机换分区，避免 popular 榜单十几页翻完永远重复
     private static final int[] ZONE_POOL = {1, 3, 4, 36, 160, 188, 211, 119, 129, 177, 181, 5, 217, 223, 234};
@@ -697,7 +697,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
-    /** remote= 数学视频接口：JSON {items:[{id,repo,source,url,title,lesson}]} */
+    /** remote= 教学视频接口：JSON {items:[{id,repo,source,url,title,lesson}]} */
     private void fetchMathVideos(String base, List<String> titles, List<String> srcs) {
         String body = httpGet(base + "/api/math-videos");
         if (body == null) {
