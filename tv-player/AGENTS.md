@@ -12,7 +12,7 @@
 
 - 列表分十页，**列表态 ←→ 方向键切页**，顶部标签条显示当前页：
   - **片库** = conf `list=`/`url=` 在线源置顶 + **本地** `/sdcard/*.mp4|ts|mkv|m4v` 随后（教学视频不混这页，用户明确要求分开）
-  - **教学** = chat-proxy `remote=` 教学视频接口（`source=url` 直链直接用、本地条目拼 `/api/math-videos/file?id=`、`bilibili` 跳过）
+  - **教学** = chat-proxy `remote=` 教学视频接口（`source=url` 直链直接用、本地条目拼 `/api/teaching-videos/file?id=`、`bilibili` 跳过）
   - **推荐** = B站热门（`popular` 随机前 5 页）；条目存 `bili://bvid/cid` 伪协议，点播时 `x/player/playurl?fnval=1&platform=html5` 解析 mp4 直链（cid=0 走 `view` 接口补）；播放带 UA + `Referer: bilibili.com`，进度 key 用 bili:// 串因为 cdn 地址会过期
   - **知识** = B站知识区（`newlist?rid=36` 分区新投稿，免登录，cid 直出）
   - **AI** = B站搜索 `search/type?keyword=人工智能&order=click`（搜索接口匿名风控很凶常回 HTML/412，拉空兜底 `newlist?rid=188` 科技区）；**B站 api 接口一律不能带 Referer**（带了必回 aba 错误页 HTML，buvid3 随机 cookie 有助过风控），所有 JSON 接口走 `fetchJson`（直连返回非 JSON 自动改走 chat-proxy `/api/proxy` 代取）；chat-proxy 侧 Referer 也只给 upos/bilivideo/hdslb 媒体 CDN
@@ -23,8 +23,8 @@
 - **m3u8 一律走 `<remote>/api/proxy.m3u8?u=` 中转**（proxify 函数）：电视直连外链 CDN 大多不通（ppqrrs 实测 ping 不通），老设备 https+HLS 也容易挂；chat-proxy 该端点代取并把 m3u8 分段、AES key/MAP 等 `URI=` 全部改写成绝对地址回本端点（实现见 ts-assistant 仓库 `server/chat-proxy.mjs`，改服务端后要重启「工作项目助手-chat-proxy」计划任务）。jszyapi 的 `vod_play_url` 常给 `/play/<id>` 播放器网页而不是媒体流，App 用 `normalizeVodSrc` 补成 `/play/<id>/index.m3u8`。B站 mp4 实测 https 直连能播，不走中转。
 - 进度角标 `[N%]`/`[已看完]` 存 prefs（key=src 串，pos 与 `<src>.d` 时长）。
 - 在线配置 `/sdcard/tvplayer.conf`（每行一条，`#` 注释，改完 GET `/refresh` 或重启生效）：
-  - `remote=<base>` chat-proxy 基址：喂「教学」页 + m3u8 中转（`/api/proxy`）；不写或写 `remote=auto` 时启用自动发现——先测当前基址，连不上就读最新 Gist + InfinityFree `latest.json` 的 `lanUrl/lanIp/url`，LAN 地址改拼 `:8787`，验证 `/api/math-videos` 能通后切换并写入 prefs；手动 `<base>` 优先但连不上也会用自动发现兜底，恢复后可切回，缺省 `http://192.168.1.7:8787`
-  - `list=<url>` 通用播放列表可多条：m3u（`#EXTINF` 名 / `group-title` 分组）或 JSON（数组或 `{items|list|data|videos:[{title|name,url|src|link|file,group|tag}]}`；相对地址按列表 URL 解析）；直接指 `/api/math-videos` 地址也认（id+repo 条目按 math-videos 规则拼）
+  - `remote=<base>` chat-proxy 基址：喂「教学」页 + m3u8 中转（`/api/proxy`）；不写或写 `remote=auto` 时启用自动发现——先测当前基址，连不上就读最新 Gist + InfinityFree `latest.json` 的 `lanUrl/lanIp/url`，LAN 地址改拼 `:8787`，验证 `/api/teaching-videos` 能通后切换并写入 prefs；手动 `<base>` 优先但连不上也会用自动发现兜底，恢复后可切回，缺省 `http://192.168.1.7:8787`
+  - `list=<url>` 通用播放列表可多条：m3u（`#EXTINF` 名 / `group-title` 分组）或 JSON（数组或 `{items|list|data|videos:[{title|name,url|src|link|file,group|tag}]}`；相对地址按列表 URL 解析）；直接指 `/api/teaching-videos` 地址也认（id+repo 条目按 teaching-videos 规则拼）
   - `url=<地址>[|<标题>]` 单条在线片源（mp4/m3u8/随便什么直链）
 - 遥控/触屏：方向键（列表导航 / 播放中左右 ±10s、上下音量）、OK 暂停/继续、返回回列表、MENU 切列表；手机触屏点条目播放，顶部 ◀▶ 切页，播放中点按暂停/继续、左右滑 ±10s、上下滑音量、长按回列表。列表行必须显式设白字——系统 `simple_list_item_1` 在部分手机上是黑字，黑背景里会像没内容。
 - 播放引擎 = MediaPlayer（实测这台电视播 http mp4 流正常，也吃 HLS；screencap 截不到视频层显示纯黑属正常，别再当黑屏 bug 修）。SurfaceView holder 必须 `setType(SURFACE_TYPE_PUSH_BUFFERS)`。

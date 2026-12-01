@@ -374,7 +374,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private static boolean probeRemote(String base) {
-        String body = httpGet(base + "/api/math-videos", false, 2500, 3500);
+        String body = httpGet(base + "/api/teaching-videos", false, 2500, 3500);
         if (body == null) return false;
         String t = body.trim();
         return t.startsWith("{") && t.contains("\"items\"");
@@ -699,7 +699,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** remote= 教学视频接口：JSON {items:[{id,repo,source,url,title,lesson}]} */
     private void fetchMathVideos(String base, List<String> titles, List<String> srcs) {
-        String body = httpGet(base + "/api/math-videos");
+        String body = httpGet(base + "/api/teaching-videos");
         if (body == null) {
             startRemoteDiscovery();
             return;
@@ -724,13 +724,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
-    /** math-videos 条目 → 可播地址；bilibili 返回空（原生放不了 iframe） */
+    /** teaching-videos 条目 → 可播地址；bilibili 返回空（原生放不了 iframe） */
     private static String mathVideoPlayUrl(String base, JSONObject it) {
         String source = it.optString("source", "local");
         if ("bilibili".equals(source)) return "";
         if ("url".equals(source)) return it.optString("url", "");
         try {
-            return base + "/api/math-videos/file?id=" + URLEncoder.encode(it.optString("id", ""), "UTF-8");
+            return base + "/api/teaching-videos/file?id=" + URLEncoder.encode(it.optString("id", ""), "UTF-8");
         } catch (Exception e) {
             return "";
         }
@@ -784,7 +784,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 if (it == null) continue;
                 String src = first(it, "url", "src", "link", "playUrl", "play_url", "file");
                 if (src.length() == 0 && it.has("id") && it.has("repo")) {
-                    src = mathVideoPlayUrl(origin(listUrl), it); // 直接指到 /api/math-videos 的地址也吃
+                    src = mathVideoPlayUrl(origin(listUrl), it); // 直接指到 /api/teaching-videos 的地址也吃
                 }
                 if (src.length() == 0) continue;
                 src = proxify(resolveUrl(listUrl, src));
