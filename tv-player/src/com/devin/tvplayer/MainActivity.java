@@ -53,7 +53,7 @@ import java.util.List;
  * 十个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 教学(chat-proxy) / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活区 / B站美食圈 / B站动物圈 / 美剧(vod 采集接口，剧单→点进去选集) / 美国电影(vod)。
  * 遥控：方向键选择/快进快退/音量，OK 暂停，返回回列表。
  * 控制口 :7755 —— GET /play?url= /pause /resume /toggle /stop /seek?ms= /vol?pct=
- *              /codecs /status /list /refresh；POST /upload?name= 传文件到 /sdcard。
+ *              /codecs /status /list /refresh /update；POST /upload?name= 传文件到 /sdcard。
  * 深链：tvplay://x?url=<编码后的地址> 直接开播。
  * 在线配置 /sdcard/tvplayer.conf（每行一条，# 注释）：
  *   remote=<base>   chat-proxy 教学视频接口；不写或写 remote=auto 时从 Gist/latest.json 自动找电脑地址
@@ -73,6 +73,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     };
     private static final long SAVE_PERIOD_MS = 2000;
     private static final long DONE_PCT = 95;
+    private static final String UPDATE_MANIFEST_URL = "https://gitee.com/feudal_1/code/releases/download/apks/apks.json";
+    private static final String UPDATE_APK_URL = "https://gitee.com/feudal_1/code/releases/download/apks/tvplay.apk";
+    private static final String UPDATE_TMP_PATH = "/sdcard/tvplay_update.apk.tmp";
+    private static final String UPDATE_APK_PATH = "/sdcard/tvplay_update.apk";
+    private static final long UPDATE_PERIOD_MS = 6 * 60 * 60 * 1000L;
 
     private SurfaceView sv;
     private SurfaceHolder holder;
@@ -144,6 +149,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final java.util.Map<String, java.util.List<String[]>> vodMap = new java.util.HashMap<String, java.util.List<String[]>>();
     private TextView tabBar;
     private View listBox;
+    private volatile boolean updateChecking = false;
+    private final Runnable updateTick = new Runnable() {
+        public void run() {
+            if (!running) return;
+            startUpdateCheck(false);
+            if (ui != null) ui.postDelayed(this, UPDATE_PERIOD_MS);
+        }
+    };
 
     // ---------- 生命周期 ----------
 
@@ -235,6 +248,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         refreshList();
         handleIntent(getIntent());
         startHttp();
+        startUpdateCheck(false);
+        ui.postDelayed(updateTick, UPDATE_PERIOD_MS);
     }
 
     @Override
@@ -695,6 +710,204 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    // ---------- 自动更新 ----------
+
+    /** 启动后和每 6 小时检查 Gitee 发行版 apks.json；发现新版自动下载并调起系统安装器 */
+    private void startUpdateCheck(final boolean manual) {
+        if (updateChecking) {
+            if (manual) osd("正在检查更新");
+            return;
+        }
+        updateChecking = true;
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    checkUpdateOnce(manual);
+                } catch (Exception e) {
+                    evlog("update check " + e);
+                    if (manual) osd("检查更新失败");
+                } finally {
+                    updateChecking = false;
+                }
+            }
+        }, "update-check").start();
+    }
+
+    private void checkUpdateOnce(boolean manual) throws Exception {
+        android.content.pm.PackageInfo cur = getPackageManager().getPackageInfo(getPackageName(), 0);
+        final int curCode = cur.versionCode;
+        final String curName = cur.versionName == null ? "" : cur.versionName;
+        if (manual) osd("检查更新…");
+        String body = httpGet(UPDATE_MANIFEST_URL + "?t=" + System.currentTimeMillis(), true, 6000, 10000);
+        if (body == null || !body.trim().startsWith("{")) {
+            evlog("update manifest unavailable");
+            if (manual) osd("更新清单拉取失败");
+            return;
+        }
+        JSONObject info = new JSONObject(body).optJSONObject("tvplayer");
+        if (info == null) {
+            evlog("update manifest missing tvplayer");
+            if (manual) osd("更新清单缺少 tvplayer");
+            return;
+        }
+        final int newCode = info.optInt("versionCode", 0);
+        final String newName = info.optString("versionName", "");
+        if (newCode <= curCode) {
+            evlog("update none cur=" + curCode + " remote=" + newCode);
+            if (manual) osd("已是最新版 v" + curName);
+            return;
+        }
+        String url = info.optString("url", "");
+        if (url.length() == 0) url = UPDATE_APK_URL;
+        final long size = info.optLong("sizeBytes", 0);
+        final File apk = new File(UPDATE_APK_PATH);
+        boolean ready = isUpdateApkReady(apk, newCode, size);
+        if (!ready) {
+            osd("发现新版 v" + newName + "，开始下载…");
+            ready = downloadUpdate(url, apk, size, newName) && isUpdateApkReady(apk, newCode, size);
+        }
+        if (!ready) {
+            evlog("update download invalid remote=" + newCode);
+            osd("新版 v" + newName + " 下载失败");
+            return;
+        }
+        evlog("update ready v" + newName + " code=" + newCode);
+        ui.post(new Runnable() {
+            public void run() { installDownloadedUpdate(apk, newName); }
+        });
+    }
+
+    /** 已下载文件必须能解析出同包名、同 versionCode，避免把错误页/半截包拿去安装 */
+    private boolean isUpdateApkReady(File apk, int expectCode, long expectSize) {
+        if (!apk.exists() || apk.length() < 10000) return false;
+        if (expectSize > 0 && apk.length() != expectSize) return false;
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+            return pi != null && getPackageName().equals(pi.packageName) && pi.versionCode == expectCode;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean downloadUpdate(String url, File outFile, long expectedSize, String versionName) {
+        File tmp = new File(UPDATE_TMP_PATH);
+        HttpURLConnection c = null;
+        try {
+            if (tmp.exists()) tmp.delete();
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setInstanceFollowRedirects(true);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(20000);
+            c.setRequestProperty("User-Agent", "TVPlay-Update/1.0");
+            InputStream in = c.getInputStream();
+            FileOutputStream fos = new FileOutputStream(tmp);
+            byte[] buf = new byte[65536];
+            long got = 0;
+            long total = c.getContentLength();
+            if (total <= 0) total = expectedSize;
+            long last = 0;
+            for (int n; (n = in.read(buf)) >= 0; ) {
+                fos.write(buf, 0, n);
+                got += n;
+                long now = System.currentTimeMillis();
+                if (now - last > 900) {
+                    last = now;
+                    if (total > 0) osd("下载新版 v" + versionName + " " + (got * 100 / total) + "%");
+                    else osd("下载新版 v" + versionName + " " + got / 1048576 + "MB");
+                }
+            }
+            fos.close();
+            in.close();
+            if (got < 10000) throw new Exception("apk too small " + got);
+            if (expectedSize > 0 && got != expectedSize) throw new Exception("size mismatch " + got + "/" + expectedSize);
+            if (outFile.exists()) outFile.delete();
+            if (!tmp.renameTo(outFile)) throw new Exception("rename failed");
+            return true;
+        } catch (Exception e) {
+            evlog("downloadUpdate " + e);
+            try { if (tmp.exists()) tmp.delete(); } catch (Exception ignored) {}
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** 先尽力静默安装（pm/su 可用时真正全自动），不行再弹系统安装界面让用户确认 */
+    private void installDownloadedUpdate(File apk, String versionName) {
+        try {
+            osd("新版 v" + versionName + " 已下载，正在安装");
+            if (trySilentInstall(apk)) {
+                evlog("update silent install ok v" + versionName);
+                return; // 成功后系统通常会立即结束旧进程
+            }
+            Intent it = new Intent(Intent.ACTION_VIEW);
+            it.setDataAndType(Uri.fromFile(apk), "application/vnd.android.package-archive");
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(it);
+        } catch (Exception e) {
+            evlog("install update " + e);
+            osd("安装器启动失败");
+        }
+    }
+
+    private boolean trySilentInstall(File apk) {
+        String path = apk.getAbsolutePath();
+        if (execInstall(new String[]{"pm", "install", "-r", path})) return true;
+        String[] suPaths = {"/system/bin/su", "/system/xbin/su", "/su/bin/su"};
+        for (String su : suPaths) {
+            if (new File(su).exists() && execInstall(new String[]{su, "-c", "pm install -r " + path})) return true;
+        }
+        return false;
+    }
+
+    private static boolean execInstall(String[] cmd) {
+        Process p = null;
+        try {
+            p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            try { p.getOutputStream().close(); } catch (Exception ignored) {} // su 要交互输入时直接失败，不挂住更新线程
+            final InputStream pin = p.getInputStream();
+            final java.io.ByteArrayOutputStream bout = new java.io.ByteArrayOutputStream();
+            Thread drain = new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        byte[] b = new byte[4096];
+                        for (int n; (n = pin.read(b)) >= 0; ) bout.write(b, 0, n);
+                    } catch (Exception ignored) {}
+                }
+            });
+            drain.setDaemon(true);
+            drain.start();
+            int rc = waitProcess(p, 8000);
+            try { drain.join(500); } catch (Exception ignored) {}
+            String outText = new String(bout.toByteArray(), "UTF-8");
+            evlog("execInstall rc=" + rc + " out=" + outText.trim());
+            return rc == 0 && outText.contains("Success"); // pm 失败时有些老系统也返回 0，必须看输出
+        } catch (Exception e) {
+            evlog("execInstall " + e);
+            return false;
+        } finally {
+            if (p != null) try { p.destroy(); } catch (Exception ignored) {}
+        }
+    }
+
+    /** Android 5 没有 waitFor(timeout)，用线程 join 实现，避免 su 弹授权框时永远卡住 */
+    private static int waitProcess(final Process p, long timeoutMs) throws Exception {
+        final int[] rc = {Integer.MIN_VALUE};
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                try { rc[0] = p.waitFor(); } catch (Exception ignored) {}
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        t.join(timeoutMs);
+        if (t.isAlive()) {
+            try { p.destroy(); } catch (Exception ignored) {}
+            return Integer.MIN_VALUE;
+        }
+        return rc[0];
     }
 
     /** remote= 教学视频接口：JSON {items:[{id,repo,source,url,title,lesson}]} */
@@ -1448,6 +1661,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 o.append("\n");
             }
             return o.toString();
+        }
+        if ("/update".equals(path)) {
+            startUpdateCheck(true);
+            return "checking";
         }
         if ("/refresh".equals(path)) {
             startRemoteDiscovery();

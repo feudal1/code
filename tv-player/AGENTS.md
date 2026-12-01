@@ -28,6 +28,7 @@
   - `url=<地址>[|<标题>]` 单条在线片源（mp4/m3u8/随便什么直链）
 - 遥控/触屏：方向键（列表导航 / 播放中左右 ±10s、上下音量）、OK 暂停/继续、返回回列表、MENU 切列表；手机触屏点条目播放，顶部 ◀▶ 切页，播放中点按暂停/继续、左右滑 ±10s、上下滑音量、长按回列表。列表行必须显式设白字——系统 `simple_list_item_1` 在部分手机上是黑字，黑背景里会像没内容。
 - 播放引擎 = MediaPlayer（实测这台电视播 http mp4 流正常，也吃 HLS；screencap 截不到视频层显示纯黑属正常，别再当黑屏 bug 修）。SurfaceView holder 必须 `setType(SURFACE_TYPE_PUSH_BUFFERS)`。
-- HTTP 控制口 `:7755`：`GET /play?url=&dec=&nosurface=`（url 也认 `bili://`）、`/pause` `/resume` `/toggle` `/stop` `/seek?ms=` `/vol?pct=` `/codecs` `/status` `/list` `/refresh`（会重读 conf + 清全部页缓存）、`/tab?n=0..9`（远程切列表页）；`POST /upload?name=` 传文件到 /sdcard（带 OSD 进度）。
+- HTTP 控制口 `:7755`：`GET /play?url=&dec=&nosurface=`（url 也认 `bili://`）、`/pause` `/resume` `/toggle` `/stop` `/seek?ms=` `/vol?pct=` `/codecs` `/status` `/list` `/refresh`（会重读 conf + 清全部页缓存）、`/tab?n=0..9`（远程切列表页）、`/update`（手动触发更新检查）；`POST /upload?name=` 传文件到 /sdcard（带 OSD 进度）。
+- 自动更新：启动时 + 每 6 小时拉 `https://gitee.com/feudal_1/code/releases/download/apks/apks.json` 的 `tvplayer.versionCode`，高于本机就下载 `url`/固定 `tvplay.apk` 到 `/sdcard/tvplay_update.apk`（先 `.tmp`，校验大小、包名、versionCode）。下载后先试 `pm install -r`/已存在的 `su` 静默安装；普通未 root 设备没有这个权限，会自动退回系统安装界面，仍需电视上确认一次。签名不匹配会被系统拒绝。
 - 深链 `tvplay://x?url=<编码地址>` 直接开播（singleTask 也走 onNewIntent）。
 - 事件日志 `/sdcard/tvplay_crash.log`（沿用初代的文件，不是只有崩溃）。
