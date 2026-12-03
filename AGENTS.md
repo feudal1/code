@@ -12,9 +12,10 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 
 | 仓库 | 路径 | 内容 |
 |------|------|------|
-| **ts-assistant** | `E:\code\code\ts-assistant` | TS 工作助手：chat-proxy 8787 + Vite 5173 web 应用、AI 工作流程、AI 记忆库、日程表、监督代理。`ai-tools/` = 记忆代码库（/duihua 对话原文 `memory/*.ts` + 命令正本）。Feudal3D 页签再导出同级 feudal3d |
+| **ts-assistant** | `E:\code\code\ts-assistant` | TS 工作助手：chat-proxy 8787 + Vite 5173 web 应用、AI 工作流程、AI 记忆库、日程表、监督代理。`ai-tools/` = 记忆代码库（/duihua 对话原文 `memory/*.ts` + 命令正本）。Feudal3D / FeudalWorld 页签再导出同级 feudal3d / feudalworld |
 | **devin-dashboard** | `E:\code\devin-dashboard` | Devin 会话总览页（独立仓库）：零依赖 Node `server.mjs` + vanilla web，8817 端口只读 `%APPDATA%\devin\cli\sessions.db`、session_locks 和云端 ACP 会话列表，显示本地+云端全部 Devin 会话、工作中/等待/中断/结束状态与本地主链消息（云端可跳网页）；`npm run check` 自验 |
 | **feudal3d** | `E:\code\feudal3d` | Feudal3D 建模。单独 `npm run dev`：页面 5183 + 接口 8794，不依赖 ts-assistant。装配页带外部摆位钩子（`window.__feudal3dAssembly.setTransforms` 等，mech_course_3d 渲染器靠它逐帧驱动）和电机仿真实时碰撞提示（撞上退回并暂停） |
+| **feudalworld** | `E:\code\feudalworld` | FeudalWorld 河湾小镇 + Endfield 页角色/载具/世界代码（`src/endfield`、`src/feudalworld`、`src/EndfieldPage.tsx`）。ts-assistant 里同名文件只是再导出；服务端 `/api/endfield/*`、`/api/feudalworld-*` 接口仍在 ts-assistant `server/`。独立试玩 `npm run dev`（5193，不依赖工作助手）/ `npm run build` 出静态包；自验 `npm test` |
 | **quadruped-stairs** | `E:\code\quadruped-stairs` | 四足蜘蛛机器人爬楼梯专用研究仓库：MuJoCo 楼梯环境、地形步态、步态+形态 CEM 搜索、实物四足/理想化四足续训脚本与种子；CAD 正本仍在 feudal3d，`sim/runs` 与视频不进库；自验 `python -m unittest discover -s sim -p test_stair_models.py -v` |
 | **cad-sw-plugin** | `E:\code\cad-sw-plugin` | SolidWorks 命令桥插件 + SW API 参考脚本 |
 | **cad-acad-plugin** | `E:\code\cad-acad-plugin` | AutoCAD C# 插件（原 csharp_cad）+ Interop 依赖库 |
@@ -28,7 +29,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **kira-plugins** | `E:\code\kira-plugins` | KiraAI 插件集（webchat/kara/zcode/shy/restart/feudal_kira）+ QQBOT 桥 |
 | **hina-story** | `E:\code\hina-story` | 日奈剧情工坊 web 应用 |
 | **rl-aircraft** | `E:\code\rl-aircraft` | 强化学习飞行器：四旋翼定点悬停环境（集体推力 + 机体角速度） |
-| **feudalworld-assets** | `E:\code\feudalworld-assets` | FeudalWorld 私有资源库：角色/动作/武器/场景原文件压缩分包（≤40MiB/包，SHA-256 见 manifest.json），配 ts-assistant 的 `scripts/feudalworld-assets.py` 使用 |
+| **feudalworld-assets** | `E:\code\feudalworld-assets` | FeudalWorld 私有资源库：角色/动作/武器/场景原文件压缩分包（≤40MiB/包，SHA-256 见 manifest.json），配 feudalworld 仓库的 `scripts/feudalworld-assets.py` 使用 |
 | **video-editing** | `E:\code\video-editing` | 视频素材分析与精华剪辑工具（OCR 字幕/转写/渲染），原片、缓存、导出视频存仓库外，媒体不进库 |
 | **phil_video_build** | `E:\code\phil_video_build` | 天津风讲题：数学精讲视频管线（`script.json` 日语旁白 + 中文字幕 + 印刷体板书 → `tts_batch.py` GPT-SoVITS 逐句 wav → `make_clear.py` 出片），媒体不进库。样板课 `green/` 格林公式，新课复制样板目录改稿；入口指南 `MATH_VIDEO.md` |
 | **mech_video_build** | `E:\code\mech_video_build` | 机械原理讲解视频：phil_video_build fork + 逐帧机构动画扩展（板书 `anim` 字段 → 12fps 参数化运动学帧序列与静帧混排编码），样板课 `fourbar/`（四杆机构与曲柄滑块，成片约 6 分半）；入口 `MECH_VIDEO.md`，选题路线图 `research/MECH_TOPICS.md`，媒体不进库 |

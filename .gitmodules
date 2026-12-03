@@ -73,3 +73,6 @@
 [submodule "quadruped-stairs"]
 	path = quadruped-stairs
 	url = https://gitee.com/feudal_1/quadruped-stairs.git
+[submodule "feudalworld"]
+	path = feudalworld
+	url = https://gitee.com/feudal_1/feudalworld.git
