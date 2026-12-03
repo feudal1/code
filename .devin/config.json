@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__gamebuddy__devin_progress",
+      "mcp__gamebuddy__quadruped_training",
+      "mcp__gamebuddy__quadruped_training_control"
+    ]
+  }
+}
