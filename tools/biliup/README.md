@@ -28,6 +28,10 @@
 
 跑法：`python publish_fw.py`（145MB 约 50s @3MB/s）。投完 `SUCCESS bvid = BVxxxx`。
 
+## 给已有稿件追加分 P
+
+模板脚本：`append_re4r_aha_p2.py`（2026-12-04 给 `BV1uskrzxEbF` 追加 P2）。流程：先按普通上传链路把新 mp4 传到 upos，拿到新分 P 的 `filename`/`cid`（即 `biz_id`），再把**原分 P + 新分 P** 全量放进 `videos` 数组，`POST https://member.bilibili.com/x/vu/web/edit`（query 带 `csrf` 和毫秒 `t`），body 带 `aid`；编辑稿 `web_os` 用 1（新投稿 add/v3 用 3），`is_360` 用 -1。提交后整稿会重新进入审核， member 端 `x/web/archive/videos?aid=<aid>` 能立刻看到新分 P，公开播放页要等审核/转码完成。
+
 ## 录屏源
 
-本机 OBS 录制落 `C:\Users\Administrator\Videos\YYYY-MM-DD HH-MM-SS.mp4`，按时间找「今天的视频」。
+本机 OBS 录制主要落 `H:\video\YYYY-MM-DD HH-MM-SS.mp4`（旧路径 `C:\Users\Administrator\Videos\YYYY-MM-DD HH-MM-SS.mp4`），按时间找「今天的视频」。
