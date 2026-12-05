@@ -132,6 +132,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     };
     private int tab = 0;
     private String vodBase = DEFAULT_VOD;
+    private static String biliSessdata = "";
+    private String biliFallbackSrc = "";
+    private String biliFallbackLabel = "";
     @SuppressWarnings("unchecked")
     private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
     @SuppressWarnings("unchecked")
@@ -281,6 +284,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private void readConf() {
         listUrls.clear();
         directItems.clear();
+        biliSessdata = "";
         String confBase = "";
         boolean forceAuto = false;
         try {
@@ -301,6 +305,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 } else if (line.startsWith("vod=")) {
                     String v = line.substring(4).trim();
                     if (v.length() > 0) vodBase = v;
+                } else if (line.startsWith("bili_sessdata=")) {
+                    biliSessdata = line.substring(14).trim();
                 } else if (line.startsWith("url=")) {
                     String v = line.substring(4).trim();
                     if (v.length() > 0) {
@@ -693,7 +699,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
                 if (url.contains("api.bilibili.com")) {
                     // 匿名请求带个随机 buvid3，少吃 -352 风控；api 接口千万别带 Referer（会回 HTML 错误页）
-                    c.setRequestProperty("Cookie", "buvid3=" + java.util.UUID.randomUUID().toString() + "infoc");
+                    c.setRequestProperty("Cookie", "buvid3=" + java.util.UUID.randomUUID().toString() + "infoc" + (biliSessdata.length() > 0 ? "; SESSDATA=" + biliSessdata : ""));
                 } else if (url.contains("bili") || url.contains("upos") || url.contains("hdslb")) {
                     c.setRequestProperty("Referer", "https://www.bilibili.com"); // 媒体 CDN 反而必须带
                 }
@@ -1253,7 +1259,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     /** bili://bvid/cid → playurl 接口取 mp4 durl，再正常开播（进度 key 仍记 bili:// 串） */
+        /** bili:// 优先走 chat-proxy 混流端点拿 1080p ts 流，播放失败（onError）再回落直连 mp4 */
     private void resolveBili(final String src, final String label) {
+        String[] pp = src.substring(7).split("/");
+        if (remoteBase.length() > 0 && pp.length >= 1 && pp[0].length() > 0) {
+            String cid = pp.length >= 2 ? pp[1] : "0";
+            biliFallbackSrc = src;
+            biliFallbackLabel = label;
+            play(remoteBase + "/api/bili-hd.ts?bvid=" + pp[0] + "&cid=" + cid, label, src);
+            return;
+        }
+        resolveBiliDirect(src, label);
+    }
+
+    private void resolveBiliDirect(final String src, final String label) {
         osd("解析中… " + label);
         new Thread(new Runnable() {
             public void run() {
@@ -1269,7 +1288,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                             evlog("bili view " + e);
                         }
                     }
-                    String body = fetchJson("https://api.bilibili.com/x/player/playurl?bvid=" + p[0] + "&cid=" + cid + "&fnval=1&platform=html5&high_quality=1");
+                    String body = fetchJson("https://api.bilibili.com/x/player/playurl?bvid=" + p[0] + "&cid=" + cid + "&fnval=1&platform=html5&high_quality=1&qn=116");
                     try {
                         playUrl = new JSONObject(body).getJSONObject("data")
                                 .getJSONArray("durl").getJSONObject(0).getString("url");
@@ -1345,6 +1364,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                 public boolean onError(MediaPlayer m, int what, int extra) {
                     evlog("player error " + what + "/" + extra);
+                    if (biliFallbackSrc.length() > 0 && biliFallbackSrc.equals(curKey)) {
+                        String s = biliFallbackSrc, l = biliFallbackLabel;
+                        biliFallbackSrc = ""; biliFallbackLabel = "";
+                        osd("混流失败转普通");
+                        resolveBiliDirect(s, l);
+                        return true;
+                    }
                     osd("播放错误 " + what);
                     return true;
                 }

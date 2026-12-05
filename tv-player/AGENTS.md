@@ -6,14 +6,14 @@
 
 - 构建：`powershell -ExecutionPolicy Bypass -File build.ps1`（javac → d8 → aapt2 link → jar 塞 dex → zipalign → apksigner；工具链 = `E:\tools\jdk-21` + `%LOCALAPPDATA%\Android\Sdk\build-tools\36.0.0` + `platforms\android-36`）。产物 `tvplay.apk`。
 - 签名 `tvplay.keystore`（CN=TVPlay）由构建脚本自动生成，**gitignored**，备份在 `E:\my_data\tvplayer-sign\`。2026-11-24 v1.1 起换用本 keystore；初代（外部会话建的，源码和签名都没留下）签名不同，升级要先 `adb uninstall com.devin.tvplayer`（观看进度 SharedPreferences 会丢）。
-- 装到电视：`adb connect 192.168.1.11:5555` → `adb install -r tvplay.apk`（同签名可直接 -r）。电视 5555 端口常开。
+- 装到电视：`adb connect 192.168.1.3:5555` → `adb install -r tvplay.apk`（同签名可直接 -r）。电视 5555 端口常开。**注意 192.168.1.11/240 是 vivo 平板不是电视**（2026-12-05 踩坑：电视 = HRA920L/`ro.product.model` 可查，IP 会变，装之前先 `getprop ro.product.model` 确认是 HRA920L）。adb 用 `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`，不在 PATH。
 
 ## 功能
 
 - 列表分十页，**列表态 ←→ 方向键切页**，顶部标签条显示当前页：
   - **片库** = conf `list=`/`url=` 在线源置顶 + **本地** `/sdcard/*.mp4|ts|mkv|m4v` 随后（教学视频不混这页，用户明确要求分开）
   - **教学** = chat-proxy `remote=` 教学视频接口（`source=url` 直链直接用、本地条目拼 `/api/teaching-videos/file?id=`、`bilibili` 跳过）
-  - **推荐** = B站热门（`popular` 随机前 5 页）；条目存 `bili://bvid/cid` 伪协议，点播时 `x/player/playurl?fnval=1&platform=html5` 解析 mp4 直链（cid=0 走 `view` 接口补）；播放带 UA + `Referer: bilibili.com`，进度 key 用 bili:// 串因为 cdn 地址会过期
+  - **推荐** = B站热门（`popular` 随机前 5 页）；条目存 `bili://bvid/cid` 伪协议。播放链（2026-12-05 v1.9 起）：**优先走 `<remote>/api/bili-hd.ts?bvid=&cid=` 服务端混流**（chat-proxy `server/biliHdMux.mjs`：用 `.local/bili-cookie.txt` 登录态解析 dash，ffmpeg `-c copy` 实时混流成 **MPEG-TS** 管道输出，有 1080p 就给 1080p；最佳 ≤720p 时 302 回普通 mp4 直链保住进度/seek），播放失败 onError 自动回落 `resolveBiliDirect` 老链（`x/player/playurl?fnval=1&platform=html5&high_quality=1&qn=116` 解析 mp4 直链，cid=0 走 `view` 接口补）；播放带 UA + `Referer: bilibili.com`，进度 key 用 bili:// 串因为 cdn 地址会过期。**关键教训**：① mp4 durl 免登录封顶 360p（不加 qn）/720p（qn=64+），**登录也封顶 720p**，1080p 只有 dash 音视频分离流；② 老电视 MediaPlayer **吃不了分片 fmp4**（pipe 输出的 empty_moov，秒报 completed），但能播 MPEG-TS 流（代价：dur=-1 没时长、不能 seek）；③ 登录 cookie 必须带 buvid3（`x/frontend/finger/spi` 现取）否则 nav/playurl 当未登录；④ ffmpeg 在 `E:\tools\ffmpeg\ffmpeg.exe`（imageio-ffmpeg v7.1 复制件）；⑤ cookie 存 chat-proxy `.local/bili-cookie.txt`（gitignored），2026-12-05 扫码登录，SESSDATA 约一年有效
   - **知识** = B站知识区（`newlist?rid=36` 分区新投稿，免登录，cid 直出）
   - **AI** = B站搜索 `search/type?keyword=人工智能&order=click`（搜索接口匿名风控很凶常回 HTML/412，拉空兜底 `newlist?rid=188` 科技区）；**B站 api 接口一律不能带 Referer**（带了必回 aba 错误页 HTML，buvid3 随机 cookie 有助过风控），所有 JSON 接口走 `fetchJson`（直连返回非 JSON 自动改走 chat-proxy `/api/proxy` 代取）；chat-proxy 侧 Referer 也只给 upos/bilivideo/hdslb 媒体 CDN
   - **生活 / 美食 / 萌宠** = 三个独立页（用户要求分开不混合）：生活=`newlist?rid=160`、美食=`newlist?rid=211`、萌宠=搜索「萌宠」order=click（**动物圈 rid=217 及子区 newlist 恒空，dynamic/region 接口已 -404，B站这区对老接口废了**，风控兜底生活区）
@@ -26,6 +26,7 @@
   - `remote=<base>` chat-proxy 基址：喂「教学」页 + m3u8 中转（`/api/proxy`）；不写或写 `remote=auto` 时启用自动发现——先测当前基址，连不上就读最新 Gist + InfinityFree `latest.json` 的 `lanUrl/lanIp/url`，LAN 地址改拼 `:8787`，验证 `/api/teaching-videos` 能通后切换并写入 prefs；手动 `<base>` 优先但连不上也会用自动发现兜底，恢复后可切回，缺省 `http://192.168.1.7:8787`
   - `list=<url>` 通用播放列表可多条：m3u（`#EXTINF` 名 / `group-title` 分组）或 JSON（数组或 `{items|list|data|videos:[{title|name,url|src|link|file,group|tag}]}`；相对地址按列表 URL 解析）；直接指 `/api/teaching-videos` 地址也认（id+repo 条目按 teaching-videos 规则拼）
   - `url=<地址>[|<标题>]` 单条在线片源（mp4/m3u8/随便什么直链）
+  - `bili_sessdata=<SESSDATA>` B站登录态（可选）：bili api 请求带 SESSDATA cookie。对清晰度影响不大（mp4 横竖封顶 720p），真正的 1080p 靠服务端混流
 - 遥控/触屏：方向键（列表导航 / 播放中左右 ±10s、上下音量）、OK 暂停/继续、返回回列表、MENU 切列表；手机触屏点条目播放，顶部 ◀▶ 切页，播放中点按暂停/继续、左右滑 ±10s、上下滑音量、长按回列表。列表行必须显式设白字——系统 `simple_list_item_1` 在部分手机上是黑字，黑背景里会像没内容。
 - 播放引擎 = MediaPlayer（实测这台电视播 http mp4 流正常，也吃 HLS；screencap 截不到视频层显示纯黑属正常，别再当黑屏 bug 修）。SurfaceView holder 必须 `setType(SURFACE_TYPE_PUSH_BUFFERS)`。
 - HTTP 控制口 `:7755`：`GET /play?url=&dec=&nosurface=`（url 也认 `bili://`）、`/pause` `/resume` `/toggle` `/stop` `/seek?ms=` `/vol?pct=` `/codecs` `/status` `/list` `/refresh`（会重读 conf + 清全部页缓存）、`/tab?n=0..9`（远程切列表页）、`/update`（手动触发更新检查）；`POST /upload?name=` 传文件到 /sdcard（带 OSD 进度）。
