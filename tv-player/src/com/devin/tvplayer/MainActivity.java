@@ -122,13 +122,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final String DEFAULT_VOD = "https://api.wujinapi.me/api.php/provide/vod";
     private static final String VOD_JSZY = "https://jszyapi.com/api.php/provide/vod"; // 第二个采集站（极速）
     // vod 片源表：每行 {api 基址(空串=conf 的 vod=), 想要的分类名}；type_name 先精确再包含匹配，每页随机挑一源
+    private static final String VOD_ZUIDA = "https://api.zuidapi.com/api.php/provide/vod"; // 最大资源：实测有 1080p 变体流
+    private static final String VOD_HUYA = "https://www.huyaapi.com/api.php/provide/vod"; // 虎牙：playlist 快、真 1080p
+    private static final String VOD_JINYING = "https://jinyingzy.com/api.php/provide/vod"; // 金鹰：playlist 快、真 1080p
+    private static final String VOD_NIUNIU = "https://api.niuniuzy.me/api.php/provide/vod"; // 牛牛：1080p，有 Netflix 分类
     private static final String[][] VOD_DRAMA = {
-            {"", "美国剧"}, {"", "欧美剧"}, {"", "美剧"},
-            {VOD_JSZY, "欧美剧"}, {VOD_JSZY, "美剧"},
+            {VOD_HUYA, "欧美剧"}, {VOD_JINYING, "欧美剧"},
+            {VOD_NIUNIU, "Netflix自制剧"}, {VOD_NIUNIU, "欧美剧"},
+            {VOD_ZUIDA, "Netflix自制剧"}, {VOD_ZUIDA, "欧美剧"},
+            {"", "美国剧"}, {VOD_JSZY, "欧美剧"},
     };
     private static final String[][] VOD_MOVIE = {
-            {"", "Netflix电影"}, {"", "欧美电影"},
-            {VOD_JSZY, "科幻片"}, {VOD_JSZY, "动作片"},
+            {VOD_NIUNIU, "Netflix电影"}, {VOD_ZUIDA, "Netflix电影"},
+            {VOD_HUYA, "动作片"}, {VOD_HUYA, "科幻片"},
+            {VOD_JINYING, "动作片"}, {VOD_JINYING, "科幻片"},
+            {"", "Netflix电影"}, {VOD_JSZY, "科幻片"},
     };
     private int tab = 0;
     private String vodBase = DEFAULT_VOD;
@@ -1045,7 +1053,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private String proxify(String src) {
         if (!src.startsWith("http") || !src.contains(".m3u8")) return src;
         try {
-            return remoteBase + "/api/proxy.m3u8?u=" + URLEncoder.encode(src, "UTF-8");
+            return remoteBase + "/api/hls.m3u8?u=" + URLEncoder.encode(src, "UTF-8");
         } catch (Exception e) {
             return src;
         }
@@ -1211,7 +1219,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     String name = v.optString("vod_name", "?");
                     String pu = v.optString("vod_play_url", "");
                     int d = pu.indexOf("$$$");
-                    if (d >= 0) pu = pu.substring(0, d);
+                    if (d >= 0) {
+                        // 多源并行时优先名字带 m3u8 的源（直链流，另一个一般是播放器网页）
+                        String[] froms = v.optString("vod_play_from", "").split("\\$\\$\\$");
+                        String[] urls = pu.split("\\$\\$\\$");
+                        int pick = 0;
+                        for (int fi = 0; fi < froms.length; fi++) {
+                            if (froms[fi].toLowerCase().contains("m3u8") && fi < urls.length) { pick = fi; break; }
+                        }
+                        pu = pick < urls.length ? urls[pick] : urls[0];
+                    }
                     List<String[]> eps = new ArrayList<String[]>();
                     for (String ep : pu.split("#")) {
                         int s = ep.indexOf('$');
