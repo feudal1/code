@@ -55,6 +55,16 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 - 本机**没有装 MetaTrader 5**，数据源用国内源（当前 `eastmoney`+`000157`+`1h`，AkShare 走 Baostock 兜底）。别建议装 MT5。
 - AI 走 `rabbitapi.online` 网关 grok-4.7：不流式推思考内容，「思考 0 字」数分钟属正常，别当故障修。
 
+## 磁盘：录像和安装包不要放 E 盘
+
+E 盘是代码盘，空闲要留给仓库。2026-12-07 清过一次：六足仿真 `runs` 里约 50 GB 的 mp4、`E:\tools\uup_pkg`（Windows 安装包）、`E:\part2.bin`、`E:\CAD2010(64bit).exe`。
+
+- 仿真过程录像、搜索试拍、临时成片写到 `H:\video\<项目>\`。H 盘不在就写 `G:\video\<项目>\`。不要写到 `E:\`，也不要堆在仓库的 `runs\` 里。
+- 策略 JSON、种子、日志可以留在仓库 `runs\`（体积小，续训要用）。mp4 不要留。
+- 出片时同一目录的 mp4 合计超过 **8 GB**，按修改时间删最旧的，删到低于 8 GB。正在写的那条和 JSON 不动。`feudal3d-summit\simulation\hexapod\video_sink.py` 和 `quadruped-stairs\sim\video_sink.py` 的 `place_video()` 已经这么做；新的出片入口要走它，不要自己把 mp4 写到 E 盘。
+- 讲课正片（`phil_video_build`、`mech_video_build`、`mech_course_3d` 的成片）是成品，不进这 8 GB 自动清理。媒体本来就不进 git，成品同样放 `H:\video\`，不要留在 E 盘课目录里。
+- Windows 安装包、UUP、ISO、`part*.bin` 这类一次性大文件下到 `H:\Downloads-archive` 或用完即删，不要留在 `E:\` 根目录或 `E:\tools`。
+
 ## 改完验收 → 自动 git push
 
 - 功能做完且自验通过，或用户说 OK / 可用 / 验收通过 → **立刻主动 git push**，不要攒着。
