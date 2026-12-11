@@ -76,3 +76,6 @@
 [submodule "feudalworld"]
 	path = feudalworld
 	url = https://gitee.com/feudal_1/feudalworld.git
+[submodule "phone-audio"]
+	path = phone-audio
+	url = git@gitee.com:feudal_1/phone-audio.git
