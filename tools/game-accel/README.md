@@ -22,9 +22,13 @@
 
 ## 注意
 
+- **DMM 客户端是 Electron**：Windows 上它**不认** `HTTP_PROXY` 环境变量（实测只设环境变量 → 弹出「ネットワークに問題があるため、起動に失敗しました」）。所以入口是 `DMMGamePlayer.exe` 时 bat 会自动加 `--proxy-server=http://<代理>`（Chromium 开关，实测能正常到登录页）。环境变量照样设上，给游戏子进程用。
+- **出口要日本**：bat 会走代理查一次 `api.ip.sb/geoip`，非 JP 会提示去 Clash 切日本节点。本机 Clash 规则里 `dmm.com` / `dmm.co.jp` / `dmmgames.com` 已直接指到「舰C」组（当前 = 日本-优化2），走代理就是日本出口。
+- **游戏本体 `gakumas.exe` 是独立 Unity 进程**，只继承环境变量、拿不到 `--proxy-server`；如果进游戏还报连不上，就要 Clash TUN + 进程规则（`PROCESS-NAME,gakumas.exe`）或 Proxifier。
 - **DMM 客户端单实例**：它已经在跑时，再启动只会激活老进程，游戏也就拿不到这次的代理环境变量。所以默认会先关掉客户端再带代理重开（`RESTART_LAUNCHER=0` 可关掉这个行为）。
 - 游戏本体也可以直接指 `H:\idolmaster\gakumas\gakumas.exe`（DMM 的 GCL 游戏没客户端令牌可能登不上，优先用客户端入口）。
-- 环境变量只对认 env 的程序生效（Electron/Chromium、.NET、Unity 的 libcurl 等多数认）。如果游戏完全走自己的网络栈还是没变化，把 `MODE` 改成 `1`；再不行只能 Proxifier 或 Clash TUN + 进程规则，Windows 本身没有「按进程代理」的原生能力。
+- 兼容模式忘了还原：`GakumasAccel.bat --restore`（`netsh winhttp reset proxy`）。
+- 游戏已经在跑时脚本直接退出，不会重复启动。
 - 兼容模式忘了还原：`GakumasAccel.bat --restore`（`netsh winhttp reset proxy`）。
 - 游戏已经在跑时脚本直接退出，不会重复启动。
 

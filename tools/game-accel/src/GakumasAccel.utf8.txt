@@ -109,6 +109,20 @@ for /f %%C in ('curl -s -o nul -m 8 -x "%HTTP_PROXY%" -w "%%{http_code}" https:/
     if "%%C"=="204" (echo [i] 代理出口连通正常) else (echo [!] 代理出口返回 %%C，可能线路不通)
 )
 
+REM 出口国家自检：DMM 只认日本 IP
+set "EXIT_CC=?"
+for /f %%G in ('powershell -NoProfile -Command "try{(Invoke-RestMethod -Proxy 'http://%PROXY_HOST%:%PROXY_PORT%' -Uri 'https://api.ip.sb/geoip' -TimeoutSec 10).country_code}catch{'?'}"') do set "EXIT_CC=%%G"
+if /i "%EXIT_CC%"=="JP" (
+    echo [i] 代理出口：日本
+) else (
+    echo [!] 代理出口国家：%EXIT_CC%  （DMM 需要日本地址）
+    echo     请在 Clash 里把「舰C」或「节点选择」切到日本节点后重试。
+)
+
+REM DMM 客户端是 Electron：Windows 上不认 HTTP_PROXY 环境变量，要 Chromium 的 --proxy-server
+set "PROXY_ARGS="
+if /i "%EXE_NAME%"=="DMMGamePlayer.exe" set "PROXY_ARGS=--proxy-server=%HTTP_PROXY%"
+
 REM ---------- 5. DMM 客户端已在运行：先关掉，不然游戏继承不到代理 ----------
 call :proc_running %EXE_NAME%
 if not errorlevel 1 (
@@ -135,8 +149,8 @@ if "%MODE%"=="1" (
 
 REM ---------- 7. 启动 ----------
 echo.
-echo 启动：%GAME_EXE%
-start "" "%GAME_EXE%"
+echo 启动：%GAME_EXE% %PROXY_ARGS%
+start "" "%GAME_EXE%" %PROXY_ARGS%
 
 if "%MODE%"=="1" (
     echo.
