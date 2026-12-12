@@ -19,6 +19,9 @@ REM 也可直接写游戏本体 H:\idolmaster\gakumas\gakumas.exe（不带 DMM �
 set "GAME_EXE=C:\Program Files\DMMGamePlayer\DMMGamePlayer.exe"
 REM DMM 客户端已经在跑时，先关掉再带代理环境变量重开（否则游戏拿不到代理）
 set "RESTART_LAUNCHER=1"
+REM 浏览器（Edge）登录页也要走代理：1 = 临时把系统代理指向 Clash，EDGE_PROXY_MINUTES 分钟后自动还原
+set "EDGE_PROXY=1"
+set "EDGE_PROXY_MINUTES=20"
 REM ============================================================
 
 set "PATH_FILE=%~dp0game-path.txt"
@@ -27,6 +30,7 @@ cd /d "%~dp0"
 
 if /i "%~1"=="--restore" (
     call :restore
+    call :browser_proxy_off
     echo.
     pause
     exit /b 0
@@ -141,7 +145,12 @@ if not errorlevel 1 (
     )
 )
 
-REM ---------- 6. 兼容模式：临时改 WinHTTP ----------
+REM ---------- 6. 浏览器（Edge）登录页也走代理 ----------
+if "%EDGE_PROXY%"=="1" (
+    call :browser_proxy_on
+)
+
+REM ---------- 7. 兼容模式：临时改 WinHTTP ----------
 if "%MODE%"=="1" (
     netsh winhttp set proxy "%PROXY_HOST%:%PROXY_PORT%" >nul 2>&1
     echo [i] 兼容模式：已临时设置 WinHTTP 代理（不认环境变量的客户端靠它）
@@ -161,7 +170,8 @@ if "%MODE%"=="1" (
     pause
 ) else (
     echo.
-    echo [OK] 已启动。代理只注入到这一个进程树，其他软件完全不受影响。
+    echo [OK] 已启动。游戏/客户端只从这里拿代理，其他软件不受影响。
+    if "%EDGE_PROXY%"=="1" echo [i] Edge 等浏览器也临时走代理，%EDGE_PROXY_MINUTES% 分钟后自动还原（立刻还原：GakumasAccel.bat --restore）
     ping -n 9 127.0.0.1 >nul
 )
 exit /b 0
@@ -191,4 +201,14 @@ goto :eof
 :restore
 netsh winhttp reset proxy >nul 2>&1
 echo [OK] 已还原 WinHTTP 系统代理设置。
+goto :eof
+
+REM 浏览器（Edge）用的系统代理：写 HKCU Internet Settings，用完还原
+:browser_proxy_on
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0browser-proxy.ps1" -Port %PROXY_PORT%
+start "" conhost --headless powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0browser-proxy.ps1" -Off -AfterMinutes %EDGE_PROXY_MINUTES% >nul 2>&1
+goto :eof
+
+:browser_proxy_off
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0browser-proxy.ps1" -Off
 goto :eof

@@ -19,6 +19,9 @@ REM Ò²¿ÉÖ±½ÓÐ´ÓÎÏ·±¾Ìå H:\idolmaster\gakumas\gakumas.exe£¨²»´ø DMM ÁîÅÆ¿ÉÄÜµÇ²»É
 set "GAME_EXE=C:\Program Files\DMMGamePlayer\DMMGamePlayer.exe"
 REM DMM ¿Í»§¶ËÒÑ¾­ÔÚÅÜÊ±£¬ÏÈ¹ØµôÔÙ´ø´úÀí»·¾³±äÁ¿ÖØ¿ª£¨·ñÔòÓÎÏ·ÄÃ²»µ½´úÀí£©
 set "RESTART_LAUNCHER=1"
+REM ä¯ÀÀÆ÷£¨Edge£©µÇÂ¼Ò³Ò²Òª×ß´úÀí£º1 = ÁÙÊ±°ÑÏµÍ³´úÀíÖ¸Ïò Clash£¬EDGE_PROXY_MINUTES ·ÖÖÓºó×Ô¶¯»¹Ô­
+set "EDGE_PROXY=1"
+set "EDGE_PROXY_MINUTES=20"
 REM ============================================================
 
 set "PATH_FILE=%~dp0game-path.txt"
@@ -27,6 +30,7 @@ cd /d "%~dp0"
 
 if /i "%~1"=="--restore" (
     call :restore
+    call :browser_proxy_off
     echo.
     pause
     exit /b 0
@@ -141,7 +145,12 @@ if not errorlevel 1 (
     )
 )
 
-REM ---------- 6. ¼æÈÝÄ£Ê½£ºÁÙÊ±¸Ä WinHTTP ----------
+REM ---------- 6. ä¯ÀÀÆ÷£¨Edge£©µÇÂ¼Ò³Ò²×ß´úÀí ----------
+if "%EDGE_PROXY%"=="1" (
+    call :browser_proxy_on
+)
+
+REM ---------- 7. ¼æÈÝÄ£Ê½£ºÁÙÊ±¸Ä WinHTTP ----------
 if "%MODE%"=="1" (
     netsh winhttp set proxy "%PROXY_HOST%:%PROXY_PORT%" >nul 2>&1
     echo [i] ¼æÈÝÄ£Ê½£ºÒÑÁÙÊ±ÉèÖÃ WinHTTP ´úÀí£¨²»ÈÏ»·¾³±äÁ¿µÄ¿Í»§¶Ë¿¿Ëü£©
@@ -161,7 +170,8 @@ if "%MODE%"=="1" (
     pause
 ) else (
     echo.
-    echo [OK] ÒÑÆô¶¯¡£´úÀíÖ»×¢Èëµ½ÕâÒ»¸ö½ø³ÌÊ÷£¬ÆäËûÈí¼þÍêÈ«²»ÊÜÓ°Ïì¡£
+    echo [OK] ÒÑÆô¶¯¡£ÓÎÏ·/¿Í»§¶ËÖ»´ÓÕâÀïÄÃ´úÀí£¬ÆäËûÈí¼þ²»ÊÜÓ°Ïì¡£
+    if "%EDGE_PROXY%"=="1" echo [i] Edge µÈä¯ÀÀÆ÷Ò²ÁÙÊ±×ß´úÀí£¬%EDGE_PROXY_MINUTES% ·ÖÖÓºó×Ô¶¯»¹Ô­£¨Á¢¿Ì»¹Ô­£ºGakumasAccel.bat --restore£©
     ping -n 9 127.0.0.1 >nul
 )
 exit /b 0
@@ -191,4 +201,14 @@ goto :eof
 :restore
 netsh winhttp reset proxy >nul 2>&1
 echo [OK] ÒÑ»¹Ô­ WinHTTP ÏµÍ³´úÀíÉèÖÃ¡£
+goto :eof
+
+REM ä¯ÀÀÆ÷£¨Edge£©ÓÃµÄÏµÍ³´úÀí£ºÐ´ HKCU Internet Settings£¬ÓÃÍê»¹Ô­
+:browser_proxy_on
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0browser-proxy.ps1" -Port %PROXY_PORT%
+start "" conhost --headless powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0browser-proxy.ps1" -Off -AfterMinutes %EDGE_PROXY_MINUTES% >nul 2>&1
+goto :eof
+
+:browser_proxy_off
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0browser-proxy.ps1" -Off
 goto :eof
