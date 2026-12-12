@@ -28,6 +28,22 @@
 
 跑法：`python publish_fw.py`（145MB 约 50s @3MB/s）。投完 `SUCCESS bvid = BVxxxx`。
 
+## 新建合集并把稿件加进去（2026-12-12 实测）
+
+合集（新版 `合集·XXX`，不是旧版「列表」）可以直接走创作中心接口，不必开浏览器点：
+
+1. **建合集**：`POST https://member.bilibili.com/x2/creative/web/season/add?csrf=<bili_jct>`
+   body JSON `{"title": "...", "cover": "<cover_up 返回的 URL>", "desc": "...", "captcha_token": ""}`
+   → `data` 就是新的 `season_id`。封面 URL 用 `BiliUploader.cover_up()` 传图后拿到的 `https://archive.biliimg.com/...jpg`。
+2. **查默认分组 sectionId**：`GET /x2/creative/web/seasons?pn=1&ps=30&order=desc&sort=mtime&filter=1`
+   → `data.seasons[].season.id` = season_id；`data.seasons[].sections.sections[].id` = 默认分组 `sectionId`（「正片」）。
+3. **把稿件加进合集**：`POST /x2/creative/web/season/section/episodes/add?csrf=<bili_jct>`
+   body JSON `{"sectionId": <sectionId>, "episodes": [{"title": "...", "cid": <cid>, "aid": <aid>, "charging_pay": 0}], "csrf": "<bili_jct>"}`
+   - `cid` 用 `/x/client/archive/view?aid=<aid>` 查；
+   - **`charging_pay` 必须是 0/1 整数，传 `false` 会返回 `-400 请求错误`**（踩过）。
+
+脚本示例：`C:\Users\Administrator\AppData\Local\Temp\opencode\publish_tomori.py`（2026-12-12 高松灯两首翻唱）。投完稿件 state=-1 审核中属正常，公开页要等审核。
+
 ## 给已有稿件追加分 P
 
 模板脚本：`append_re4r_aha_p2.py`（2026-12-04 给 `BV1uskrzxEbF` 追加 P2）。流程：先按普通上传链路把新 mp4 传到 upos，拿到新分 P 的 `filename`/`cid`（即 `biz_id`），再把**原分 P + 新分 P** 全量放进 `videos` 数组，`POST https://member.bilibili.com/x/vu/web/edit`（query 带 `csrf` 和毫秒 `t`），body 带 `aid`；编辑稿 `web_os` 用 1（新投稿 add/v3 用 3），`is_360` 用 -1。提交后整稿会重新进入审核， member 端 `x/web/archive/videos?aid=<aid>` 能立刻看到新分 P，公开播放页要等审核/转码完成。
