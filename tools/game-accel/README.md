@@ -1,4 +1,4 @@
-# 学园偶像大师 专属加速（只代理游戏进程）
+﻿# 学园偶像大师 专属加速（只代理游戏进程）
 
 `GakumasAccel.bat`：把你的本地代理端口只注入到游戏进程树里，PC 上其他软件走直连 —— 不全局代理、不改系统设置。
 
@@ -22,8 +22,8 @@
 
 ## 注意
 
-- **Edge 登录页也要走代理**：DMM 的「ブラウザでログイン」会打开 Edge，Edge 只认系统代理（不认 `HTTP_PROXY`）。所以 `GakumasAccel.bat` 启动时会临时把 **HKCU 系统代理（WinINET）** 指向 Clash，Edge 立刻就生效（实测 msedge 立刻连上 7890），并在 **20 分钟**后自动还原（`EDGE_PROXY_MINUTES` 可改）；`GakumasAccel.bat --restore` 或 `EdgeProxy.bat off` 立刻还原。想单独开/关浏览器代理：`EdgeProxy.bat [端口] [分钟]`。
-- 系统代理开着期间，所有读 WinINET 的程序（浏览器等）都会走 Clash；Clash 的规则会把 `dmm.com` 送到「舰C」组（日本），其他域名照旧按规则分流。所以默认只开 20 分钟。
+- **Edge 登录页也要走代理**：DMM 的「ブラウザでログイン」会打开 Edge，Edge 只认系统代理（不认 `HTTP_PROXY`）。所以 `GakumasAccel.bat` 启动时会临时把 **HKCU 系统代理（WinINET）** 指向 Clash，Edge 立刻就生效（实测 msedge 立刻连上 7890），并在 **2 分钟**后自动还原（`EDGE_PROXY_MINUTES` 可改）；`GakumasAccel.bat --restore` 或 `EdgeProxy.bat off` 立刻还原。想单独开/关浏览器代理：`EdgeProxy.bat [端口] [分钟]`（默认 2 分钟，如 `EdgeProxy.bat 7890 10`）。
+- 系统代理开着期间，所有读 WinINET 的程序（浏览器等）都会走 Clash；Clash 的规则会把 `dmm.com` 送到「舰C」组（日本），其他域名照旧按规则分流。所以默认只开 2 分钟。
 - **DMM 客户端是 Electron**：Windows 上它**不认** `HTTP_PROXY` 环境变量（实测只设环境变量 → 弹出「ネットワークに問題があるため、起動に失敗しました」）。所以入口是 `DMMGamePlayer.exe` 时 bat 会自动加 `--proxy-server=http://<代理>`（Chromium 开关，实测能正常到登录页）。环境变量照样设上，给游戏子进程用。
 - **出口要日本**：bat 会走代理查一次 `api.ip.sb/geoip`，非 JP 会提示去 Clash 切日本节点。本机 Clash 规则里 `dmm.com` / `dmm.co.jp` / `dmmgames.com` 已直接指到「舰C」组（当前 = 日本-优化2），走代理就是日本出口。
 - **游戏本体 `gakumas.exe` 是独立 Unity 进程**，只继承环境变量、拿不到 `--proxy-server`；如果进游戏还报连不上，就要 Clash TUN + 进程规则（`PROCESS-NAME,gakumas.exe`）或 Proxifier。

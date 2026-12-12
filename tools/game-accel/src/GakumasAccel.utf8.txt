@@ -14,14 +14,14 @@ set "PROXY_TYPE=http"
 REM 模式：0 = 只给游戏进程设环境变量，完全不改系统（推荐，默认）
 REM       1 = 兼容模式：再临时改 WinHTTP 系统代理，游戏退出后自动还原
 set "MODE=0"
-REM 游戏入口：默认 DMM GAME PLAYER（游戏由它拉起，代理环境变量会传给子进程）
+REM 游戏入口默认值：DMM GAME PLAYER（游戏由它拉起，代理环境变量会传给子进程）
 REM 也可直接写游戏本体 H:\idolmaster\gakumas\gakumas.exe（不带 DMM 令牌可能登不上）
-set "GAME_EXE=C:\Program Files\DMMGamePlayer\DMMGamePlayer.exe"
+set "DEFAULT_EXE=C:\Program Files\DMMGamePlayer\DMMGamePlayer.exe"
 REM DMM 客户端已经在跑时，先关掉再带代理环境变量重开（否则游戏拿不到代理）
 set "RESTART_LAUNCHER=1"
 REM 浏览器（Edge）登录页也要走代理：1 = 临时把系统代理指向 Clash，EDGE_PROXY_MINUTES 分钟后自动还原
 set "EDGE_PROXY=1"
-set "EDGE_PROXY_MINUTES=20"
+set "EDGE_PROXY_MINUTES=2"
 REM ============================================================
 
 set "PATH_FILE=%~dp0game-path.txt"
@@ -54,12 +54,12 @@ if not errorlevel 1 (
 REM ---------- 1. 找入口程序 ----------
 if not "%~1"=="" set "GAME_EXE=%~1"
 if not defined GAME_EXE if exist "%PATH_FILE%" set /p GAME_EXE=<"%PATH_FILE%"
-if not defined GAME_EXE goto :after_path_check
-if exist "%GAME_EXE%" goto :after_path_check
-echo [!] 记录的入口不存在：%GAME_EXE%
-set "GAME_EXE="
-:after_path_check
-if not defined GAME_EXE if exist "%PATH_FILE%" del "%PATH_FILE%" >nul 2>&1
+if defined GAME_EXE if not exist "%GAME_EXE%" (
+    echo [!] 记住的入口已失效：%GAME_EXE%
+    set "GAME_EXE="
+    if exist "%PATH_FILE%" del "%PATH_FILE%" >nul 2>&1
+)
+if not defined GAME_EXE set "GAME_EXE=%DEFAULT_EXE%"
 if not defined GAME_EXE call :pick_exe
 if not defined GAME_EXE (
     echo [x] 没有选择游戏入口，放弃。
