@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>声音上传 · 平板</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>声音上传</h1>
+      <p class="sub">点一次「上传」：电脑会自动弹出播放页并开始播，不用事先开浏览器。</p>
+
+      <div class="card">
+        <p style="margin: 0 0 0.5rem; font-size: 0.9rem">采集方式</p>
+        <label><input type="radio" name="mode" value="mic" checked /> 麦克风（环境声）</label>
+        <br />
+        <label
+          ><input type="radio" name="mode" value="screen" /> 屏幕共享（部分 Android
+          可带系统/应用声音）</label
+        >
+        <div id="status" class="status">未开始</div>
+        <meter id="level" min="0" max="1" value="0"></meter>
+        <button type="button" class="btn btn-primary" id="btnStart">开始上传声音</button>
+        <button type="button" class="btn btn-danger" id="btnStop" disabled>停止</button>
+      </div>
+
+      <ul class="hint">
+        <li>须用 <strong>HTTPS</strong> 打开本页（电脑运行 <code>npm run cert</code> 后重启服务）。</li>
+        <li>要播视频/游戏等系统声：选「屏幕共享」，并勾选共享声音（视系统而定）。</li>
+      </ul>
+      <p class="hint"><a href="/">返回首页</a></p>
+    </div>
+    <script type="module" src="/send.js"></script>
+  </body>
+</html>

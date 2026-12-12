@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>电脑播放 · 手机声音</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>电脑播放</h1>
+      <p class="sub">通常由手机点「上传」时自动打开；连上后会自动收听。</p>
+
+      <div class="card">
+        <div id="status" class="status">连接中…</div>
+        <button
+          type="button"
+          class="btn btn-primary"
+          id="unlock"
+          hidden
+          style="margin-top: 0.5rem"
+        >
+          点一下启用声音
+        </button>
+        <button type="button" class="btn btn-danger" id="btnStop">停止</button>
+        <audio id="player" style="width: 100%; margin-top: 0.75rem; height: 2.25rem"></audio>
+      </div>
+
+      <p class="hint"><a href="/">返回首页</a></p>
+    </div>
+    <script type="module" src="/play.js"></script>
+  </body>
+</html>

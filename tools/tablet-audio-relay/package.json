@@ -1,0 +1,19 @@
+{
+  "name": "tablet-audio-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "平板网页上传声音，电脑网页实时播放（局域网 WebSocket 中继）",
+  "scripts": {
+    "start": "node server.mjs",
+    "cert": "node scripts/gen-cert.mjs",
+    "register-task": "powershell -ExecutionPolicy Bypass -File register-task.ps1"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "selfsigned": "^3.0.1",
+    "ws": "^8.18.0"
+  }
+}

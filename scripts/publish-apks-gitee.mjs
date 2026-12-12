@@ -14,6 +14,7 @@
  *   node scripts/publish-apks-gitee.mjs kaoyan
  *   node scripts/publish-apks-gitee.mjs story
  *   node scripts/publish-apks-gitee.mjs tvplayer
+ *   node scripts/publish-apks-gitee.mjs gamebuddy
  *
  * 凭据：E:\code\gitee_token.txt（第二行 32 位 token；也可 GITEE_TOKEN 环境变量）。
  * APK 先各自打包：feudal3d / ts-assistant\apk-* 用 `npm run apk:release`，tv-player 用 `build.ps1`。
@@ -56,6 +57,12 @@ const APPS = {
     file: "tvplay.apk",
     apk: path.join(codeRoot, "tv-player", "tvplay.apk"),
     manifest: path.join(codeRoot, "tv-player", "AndroidManifest.xml"),
+  },
+  gamebuddy: {
+    label: "陪玩转播",
+    file: "gamebuddy.apk",
+    apk: path.join(codeRoot, "game-buddy", "android", "gamebuddy.apk"),
+    manifest: path.join(codeRoot, "game-buddy", "android", "AndroidManifest.xml"),
   },
 };
 

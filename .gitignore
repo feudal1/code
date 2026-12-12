@@ -113,3 +113,24 @@ mantella_msgs.py
 mantella_mt.py
 mantella_repo.json
 mantella_tree.json
+
+# 根目录临时文件收纳，不入库
+/_scratch/
+
+# 本地大目录：模型/训练产物/第三方克隆/临时抓包（2026-12-12 收纳，不入库）
+--karaoke/
+UmodelSaved/
+applio/
+checkpoints/
+refs/
+rvc-models-dl/
+rvc-train/
+textures/
+feudal3d-summit/
+kaoyan-bank/
+pi-servo/
+opencode-dashboard/
+cursor-dashboard/
+cookie.json
+hexapod-staged-transfer.patch
+tv-player/tools/

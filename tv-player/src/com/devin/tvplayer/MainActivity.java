@@ -50,13 +50,13 @@ import java.util.List;
 
 /**
  * TVPlay：海尔老电视（Android 5.1）用的极简遥控器播放器。
- * 十个列表页，列表态 ←→ 切换：片库（conf 源 + /sdcard 本地）/ 教学(chat-proxy) / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活区 / B站美食圈 / B站动物圈 / 美剧(vod 采集接口，剧单→点进去选集) / 美国电影(vod)。
+ * 十二个列表页：片库 / 教学 / B站推荐 / 知识 / AI / 生活 / 美食 / 萌宠 / 美剧 / 电影 / 清剧 / 宝莱坞(MacCMS 快源名剧搜索)。
  * 遥控：方向键选择/快进快退/音量，OK 暂停，返回回列表。
  * 控制口 :7755 —— GET /play?url= /pause /resume /toggle /stop /seek?ms= /vol?pct=
  *              /codecs /status /list /refresh /update；POST /upload?name= 传文件到 /sdcard。
  * 深链：tvplay://x?url=<编码后的地址> 直接开播。
  * 在线配置 /sdcard/tvplayer.conf（每行一条，# 注释）：
- *   remote=<base>   chat-proxy 教学视频接口；不写或写 remote=auto 时从 Gist/latest.json 自动找电脑地址
+ *   remote=auto     可选：强制只用 Gist/latest.json 自动发现（默认用 APK 内置 BUILTIN_REMOTE + 后台发现）
  *   list=<url>      通用播放列表，可多条：m3u（#EXTINF 名/group-title 分组）或 JSON [{title,url}]
  *   url=<地址>[|<标题>]  单条在线片源
  */
@@ -65,7 +65,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final int HTTP_PORT = 7755;
     private static final String LOG_PATH = "/sdcard/tvplay_crash.log";
     private static final String CONF_PATH = "/sdcard/tvplayer.conf";
-    private static final String DEFAULT_REMOTE = "http://192.168.1.7:8787";
+    /** chat-proxy 基址，写死在 APK 里；换电脑 IP 时改这里重新打包即可，不必依赖 /sdcard/tvplayer.conf */
+    private static final String BUILTIN_REMOTE = "http://192.168.1.230:8787";
+    private static final String DEFAULT_REMOTE = BUILTIN_REMOTE;
+    /** 电脑换 IP 后 latest.json 可能只有 Tailscale；局域网再试这些 chat-proxy 地址 */
+    private static final String[] REMOTE_LAN_FALLBACKS = {
+            BUILTIN_REMOTE,
+            "http://192.168.1.7:8787",
+    };
     private static final String[] LATEST_URLS = {
             "https://gist.githubusercontent.com/feudal1/23062ac03eb13fccda5fdf845ec27258/raw/latest.json",
             "https://feudal.ifree.page/latest.json",
@@ -113,8 +120,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final List<String> directItems = new ArrayList<String>(); // "title|src"
     private String curKey = ""; // 进度存档 key（B站条目用 bili:// 而不是会过期的 cdn 地址）
 
-    // 十个列表页：片库 / 教学 / B站推荐 / B站知识区 / B站搜「人工智能」 / B站生活区 / B站美食圈 / B站动物圈 / 美剧 / 美国电影；列表态 ←→ 切页
-    private static final String[] TAB_NAMES = {"片库", "教学", "推荐", "知识", "AI", "生活", "美食", "萌宠", "美剧", "电影"};
+    // 列表页；列表态 ←→ 切页
+    private static final int TAB_COUNT = 14;
+    private static final String[] TAB_NAMES = {"片库", "教学", "推荐", "知识", "AI", "生活", "美食", "萌宠", "美剧", "电影", "清剧", "宝莱坞", "动漫", "收藏"};
+    private static final int VOD_FILTER_NONE = 0;
+    private static final int VOD_FILTER_QING = 1;
+    private static final int VOD_FILTER_BOLLY = 2;
     private static final String AI_KEYWORD = "人工智能";
     // 推荐页续拉随机换分区，避免 popular 榜单十几页翻完永远重复
     private static final int[] ZONE_POOL = {1, 3, 4, 36, 160, 188, 211, 119, 129, 177, 181, 5, 217, 223, 234};
@@ -138,20 +149,306 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             {VOD_JINYING, "动作片"}, {VOD_JINYING, "科幻片"},
             {"", "Netflix电影"}, {VOD_JSZY, "科幻片"},
     };
+    // 清剧：快源内地剧/国产剧 + 关键词搜名剧；片单浏览时过滤宫斗标题
+    private static final String[][] VOD_QING = {
+            {VOD_HUYA, "内地剧"}, {VOD_JINYING, "内地剧"}, {VOD_ZUIDA, "国产剧"},
+            {VOD_NIUNIU, "内地剧"},
+    };
+    private static final String[] QING_SEARCH = {
+            "康熙王朝", "雍正王朝", "走向共和", "铁齿铜牙纪晓岚", "宰相刘罗锅",
+            "李卫当官", "于成龙", "神医喜来乐", "大清盐商", "少年康熙",
+            "红顶商人胡雪岩", "杨乃武与小白菜", "大宅门", "闯关东", "林则徐", "末代皇帝",
+    };
+    private static final String[] QING_APIS = {VOD_JINYING, VOD_HUYA, VOD_ZUIDA};
+    private static final String[] BOLLYWOOD_SEARCH = {
+            "三傻大闹宝莱坞", "摔跤吧爸爸", "巴霍巴利王", "神秘巨星", "小萝莉的猴神大叔",
+            "贫民窟的百万富翁", "一个母亲的复仇", "起跑线", "调音师", "误杀瞒天记",
+            "宝莱坞", "地球上的星星", "午餐盒", "脑残粉", "天空的颜色",
+    };
+    private static final String[] BOLLYWOOD_APIS = {VOD_JINYING, VOD_HUYA, VOD_ZUIDA};
+    /** 收藏置顶：《钢铁…》2000 电视剧 20 集（金鹰/虎牙等 MacCMS 无条目，构建时固定分集表，零网络解析） */
+    private static final String FAV_STEEL_VOD_KEY = "vod://favsteel:2000";
+    private static final String FAV_STEEL_BVID = "BV1kaPTzEEtU";
+    private static final long[] FAV_STEEL_CIDS = {
+            36373859620L, 36373922169L, 36373924274L, 36373925562L, 36373990588L,
+            36374382556L, 36374384430L, 36374972964L, 36375431860L, 36375432706L,
+            36375494859L, 36375758758L, 36376150557L, 36376151128L, 36376152098L,
+            36376152921L, 36376153941L, 36376216172L, 36376216915L, 36376217553L,
+    };
+    private static final String FAV_STEEL_LABEL = "钢铁是怎样炼成的（2000·20集）";
+    private static final String FAV_HORN_VOD_KEY = "vod://favhorn:kzs";
+    private static final String FAV_HORN_LABEL = "号角与白鸽 · 抗战史（33期）";
+    /** {分集短标题, bvid, cid} — 号角与白鸽【抗战史】构建时写死 */
+    private static final String[][] FAV_HORN_PARTS = {
+            {"全面抗战的爆发：从七七事变到平津沦陷", "BV1Wdc4e5ELy", "27862958409"},
+            {"淞沪会战：老蒋如何在三个月内打光国军精锐？", "BV1w99VYXEUi", "28623569005"},
+            {"南京保卫战：南京，有没有不战而亡？", "BV1bSR2YtE3f", "29280176694"},
+            {"太原会战：国共两党共赴国难，10万官兵血洒晋北大地", "BV11nL3zaEzt", "29587080740"},
+            {"太原保卫战：抗战史上最混乱的城市保卫战", "BV1jeV6zbEyj", "29804201622"},
+            {"徐州会战：“杂牌军”如何打胜仗？", "BV17yJJzXEyN", "30088891000"},
+            {"台儿庄战役：用血和肉守卫我们的1平方公里", "BV1QqTkzkEyM", "30419977902"},
+            {"滕县保卫战：天府子弟，抗日报国！", "BV1VaNjzPEPo", "30561996291"},
+            {"徐州突围：60万大军如何跳出包围圈？", "BV1zX3KzhEWF", "30826301715"},
+            {"兰封会战：从兰封到花园口，决堤救得了中国吗？", "BV15MgNzUEQw", "31106666210"},
+            {"武汉会战（上）：哪里才是日军的“停止线”？", "BV1QzbGzLEYS", "31622760728"},
+            {"万家岭大捷：“老虎仔”薛岳如何绞杀106师团？", "BV1yAaBz2EXX", "32197051765"},
+            {"武汉会战（下）：武汉沦陷是走向失败还是胜利？", "BV1gtn8zuECD", "32623297294"},
+            {"广州战役：中国的南大门是如何不战而失的？", "BV1iE4NzfER9", "32999934764"},
+            {"南昌会战：中国，到底怎样才会投降？", "BV1MoUHBeEQP", "34179777127"},
+            {"反攻南昌：钩心斗角能打赢日本人吗？", "BV1kD2kB3EqK", "34590821181"},
+            {"随枣会战：中国军队如何狂追日军数百里？", "BV1cpijBuE8s", "35182479246"},
+            {"第一次长沙会战：谁为日军布下了“罗网”？", "BV1LmzCBmE5W", "35583559951"},
+            {"桂南会战：从大胜走向大败，抗战史上处罚最严厉的会战", "BV1zKcKziEMw", "35927822063"},
+            {"昆仑关大捷：第一次对日攻坚战的胜利是如何取得的？", "BV1QTw4zJESn", "36690330712"},
+            {"抗战时期，中国唯一的一支机械化新军是如何建立的？", "BV1hpAEzcEeS", "36833527559"},
+            {"五原大捷：如何在塞北荒原收复一座城？", "BV1SMQ4BpEmu", "37472111623"},
+            {"1939年冬季攻势：抗战中的“冰与火之歌”是如何打响的？", "BV1kMoKBhE1b", "37663344057"},
+            {"张自忠：“悲情”上将如何陨落抗日战场？", "BV1MnGi6UEaG", "38553453609"},
+            {"枣宜会战：反转反转再反转，枣宜会战为何惨败至此？", "BV1Gn7D6CE5P", "38906957305"},
+            {"上高会战：谁打出了抗战史上“最精彩的一战”？", "BV18Xj46zE9A", "39278022086"},
+            {"中条山会战：谁打出了抗战史上“最耻辱的一战”？", "BV1bqTs6zEK9", "39718029466"},
+            {"第二次长沙会战：如何从正面一路平推到长沙？", "BV1iJ346eEFs", "40440562331"},
+            {"第三次长沙会战：如何将日军引诱到包围圈？", "BV16s4R6ZEyF", "41325694471"},
+            {"入缅援英：中国军队为何要远征缅甸？", "BV1TLaH6sEnr", "42308337717"},
+            {"缅中败局：谁坑害了中国远征军？", "BV1rvnd6EE6v", "43069147602"},
+            {"败走印度：缅北大撤军到底有多惨？", "BV1MYWq6UEm4", "43567416869"},
+            {"抗战时期，日军为什么不占领陕西、四川？", "BV1mB1CzNEGt", "44100946857"},
+    };
+    private static final String FAV_LUHUO_VOD_KEY = "vod://favluhuo:2850224";
+    private static final String FAV_LUHUO_MID = "2850224";
+    private static final String FAV_LUHUO_LABEL = "路祸社";
+    private static final long FAV_LUHUO_CACHE_MS = 6L * 3600L * 1000L;
+
+    private static final String FAV_PXDX_VOD_KEY = "vod://favpxdx:1433916603";
+    private static final String FAV_PXDX_MID = "1433916603";
+    private static final String FAV_PXDX_LABEL = "上校派大星";
+
+    private static final String FAV_FLZT_VOD_KEY = "vod://favflzt:199787639";
+    private static final String FAV_FLZT_MID = "199787639";
+    private static final String FAV_FLZT_LABEL = "法外狂徒张三的日记";
+
+    private static final String FAV_CHUHAN_VOD_KEY = "vod://favchuhan:48449";
+    private static final String FAV_CHUHAN_LABEL = "楚汉传奇 · 楚汉争霸（金鹰·80集）";
+    /** {分集名, 原始 m3u8 页址} — 金鹰 jinyingm3u8 / 楚汉传奇 */
+    private static final String[][] FAV_CHUHAN_PARTS = {
+            {"第1集", "https://hd.kuktxu.com/play/QdJx9Zva/index.m3u8"},
+            {"第2集", "https://hd.kuktxu.com/play/xbolgQkd/index.m3u8"},
+            {"第3集", "https://hd.kuktxu.com/play/QbYm9vWb/index.m3u8"},
+            {"第4集", "https://hd.kuktxu.com/play/negE9LDb/index.m3u8"},
+            {"第5集", "https://hd.kuktxu.com/play/0dNB69Nd/index.m3u8"},
+            {"第6集", "https://hd.kuktxu.com/play/7e54z9Ad/index.m3u8"},
+            {"第7集", "https://hd.kuktxu.com/play/ZdPEV12e/index.m3u8"},
+            {"第8集", "https://hd.kuktxu.com/play/7axxrvEa/index.m3u8"},
+            {"第9集", "https://hd.kuktxu.com/play/oeEpV94d/index.m3u8"},
+            {"第10集", "https://hd.kuktxu.com/play/6dBmYrob/index.m3u8"},
+            {"第11集", "https://hd.kuktxu.com/play/PdRJVlwd/index.m3u8"},
+            {"第12集", "https://hd.kuktxu.com/play/9avvplna/index.m3u8"},
+            {"第13集", "https://hd.kuktxu.com/play/9avvplMa/index.m3u8"},
+            {"第14集", "https://hd.kuktxu.com/play/vbmj9O3d/index.m3u8"},
+            {"第15集", "https://hd.kuktxu.com/play/Pe9NE1Ya/index.m3u8"},
+            {"第16集", "https://hd.kuktxu.com/play/Qe1Nvzja/index.m3u8"},
+            {"第17集", "https://hd.kuktxu.com/play/wdLzVZva/index.m3u8"},
+            {"第18集", "https://hd.kuktxu.com/play/vbmj9Ond/index.m3u8"},
+            {"第19集", "https://hd.kuktxu.com/play/QdJx9Nya/index.m3u8"},
+            {"第20集", "https://hd.kuktxu.com/play/kazzw62a/index.m3u8"},
+            {"第21集", "https://hd.kuktxu.com/play/QbYm9yYb/index.m3u8"},
+            {"第22集", "https://hd.kuktxu.com/play/zbqnkQyd/index.m3u8"},
+            {"第23集", "https://hd.kuktxu.com/play/ZdPEVz6e/index.m3u8"},
+            {"第24集", "https://hd.kuktxu.com/play/Qe1Nv6qa/index.m3u8"},
+            {"第25集", "https://hd.kuktxu.com/play/xe70B9Ba/index.m3u8"},
+            {"第26集", "https://hd.kuktxu.com/play/mbkL02vd/index.m3u8"},
+            {"第27集", "https://hd.kuktxu.com/play/oeEpVxWd/index.m3u8"},
+            {"第28集", "https://hd.kuktxu.com/play/0dNB602d/index.m3u8"},
+            {"第29集", "https://hd.kuktxu.com/play/7axxr1la/index.m3u8"},
+            {"第30集", "https://hd.kuktxu.com/play/xbolgyYd/index.m3u8"},
+            {"第31集", "https://hd.kuktxu.com/play/xbolgjLd/index.m3u8"},
+            {"第32集", "https://hd.kuktxu.com/play/negE9njb/index.m3u8"},
+            {"第33集", "https://hd.kuktxu.com/play/negE9nrb/index.m3u8"},
+            {"第34集", "https://hd.kuktxu.com/play/NbW09qEd/index.m3u8"},
+            {"第35集", "https://hd.kuktxu.com/play/vbmj9ERd/index.m3u8"},
+            {"第36集", "https://hd.kuktxu.com/play/Qe1Nv9Za/index.m3u8"},
+            {"第37集", "https://hd.kuktxu.com/play/PdRJVLVd/index.m3u8"},
+            {"第38集", "https://hd.kuktxu.com/play/Pe9NEgJa/index.m3u8"},
+            {"第39集", "https://hd.kuktxu.com/play/6dBmYnQb/index.m3u8"},
+            {"第40集", "https://hd.kuktxu.com/play/9avvpj8a/index.m3u8"},
+            {"第41集", "https://hd.kuktxu.com/play/wdLzVPDa/index.m3u8"},
+            {"第42集", "https://hd.kuktxu.com/play/Le3XxwAa/index.m3u8"},
+            {"第43集", "https://hd.kuktxu.com/play/NbW09Wxd/index.m3u8"},
+            {"第44集", "https://hd.kuktxu.com/play/oeEpVKgd/index.m3u8"},
+            {"第45集", "https://hd.kuktxu.com/play/0dNB67vd/index.m3u8"},
+            {"第46集", "https://hd.kuktxu.com/play/Pe9NELDa/index.m3u8"},
+            {"第47集", "https://hd.kuktxu.com/play/vbmj9MGd/index.m3u8"},
+            {"第48集", "https://hd.kuktxu.com/play/9avvp95a/index.m3u8"},
+            {"第49集", "https://hd.kuktxu.com/play/vbmj9M9d/index.m3u8"},
+            {"第50集", "https://hd.kuktxu.com/play/Le3XxKRa/index.m3u8"},
+            {"第51集", "https://hd.kuktxu.com/play/zbqnkD0d/index.m3u8"},
+            {"第52集", "https://hd.kuktxu.com/play/6dBmYRkb/index.m3u8"},
+            {"第53集", "https://hd.kuktxu.com/play/9avvp90a/index.m3u8"},
+            {"第54集", "https://hd.kuktxu.com/play/Qe1NvQVa/index.m3u8"},
+            {"第55集", "https://hd.kuktxu.com/play/PdRJVwOd/index.m3u8"},
+            {"第56集", "https://hd.kuktxu.com/play/xe70BOya/index.m3u8"},
+            {"第57集", "https://hd.kuktxu.com/play/wdLzV5Xa/index.m3u8"},
+            {"第58集", "https://hd.kuktxu.com/play/mbkL0DNd/index.m3u8"},
+            {"第59集", "https://hd.kuktxu.com/play/kazzw9Za/index.m3u8"},
+            {"第60集", "https://hd.kuktxu.com/play/QdJx9lJa/index.m3u8"},
+            {"第61集", "https://hd.kuktxu.com/play/QbYm9rMb/index.m3u8"},
+            {"第62集", "https://hd.kuktxu.com/play/ZdPEVg1e/index.m3u8"},
+            {"第63集", "https://hd.kuktxu.com/play/xbolg8Bd/index.m3u8"},
+            {"第64集", "https://hd.kuktxu.com/play/negE98Gb/index.m3u8"},
+            {"第65集", "https://hd.kuktxu.com/play/7e54zVKd/index.m3u8"},
+            {"第66集", "https://hd.kuktxu.com/play/5eVRp5Me/index.m3u8"},
+            {"第67集", "https://hd.kuktxu.com/play/0dNB6Wpd/index.m3u8"},
+            {"第68集", "https://hd.kuktxu.com/play/NbW09ovd/index.m3u8"},
+            {"第69集", "https://hd.kuktxu.com/play/oeEpVW0d/index.m3u8"},
+            {"第70集", "https://hd.kuktxu.com/play/QbYm9YKb/index.m3u8"},
+            {"第71集", "https://hd.kuktxu.com/play/negE9yYb/index.m3u8"},
+            {"第72集", "https://hd.kuktxu.com/play/ZdPEVKwe/index.m3u8"},
+            {"第73集", "https://hd.kuktxu.com/play/7e54zwBd/index.m3u8"},
+            {"第74集", "https://hd.kuktxu.com/play/mbkL0j5d/index.m3u8"},
+            {"第75集", "https://hd.kuktxu.com/play/kazzw4Ya/index.m3u8"},
+            {"第76集", "https://hd.kuktxu.com/play/zbqnkp2d/index.m3u8"},
+            {"第77集", "https://hd.kuktxu.com/play/xbolgmjd/index.m3u8"},
+            {"第78集", "https://hd.kuktxu.com/play/oeEpVyvd/index.m3u8"},
+            {"第79集", "https://hd.kuktxu.com/play/7axxry9a/index.m3u8"},
+            {"第80集完结", "https://hd.kuktxu.com/play/QdJx9K2a/index.m3u8"},
+    };
+
+    private static final String FAV_JOE_VOD_KEY = "vod://favjoe:54909";
+    private static final String FAV_JOE_LABEL = "明日之丈（金鹰·79集）";
+    /** {分集名, m3u8} — 金鹰 jinyingm3u8 */
+    private static final String[][] FAV_JOE_PARTS = {
+            {"第1集", "https://hd.kuktxu.com/play/vbmmlErb/index.m3u8"},
+            {"第2集", "https://hd.kuktxu.com/play/7axAO13b/index.m3u8"},
+            {"第3集", "https://hd.kuktxu.com/play/xboopyBb/index.m3u8"},
+            {"第4集", "https://hd.kuktxu.com/play/vbmmlE9b/index.m3u8"},
+            {"第5集", "https://hd.kuktxu.com/play/7e5kJLKb/index.m3u8"},
+            {"第6集", "https://hd.kuktxu.com/play/NbWrk8Qa/index.m3u8"},
+            {"第7集", "https://hd.kuktxu.com/play/wdLOMYAb/index.m3u8"},
+            {"第8集", "https://hd.kuktxu.com/play/mbkk9r6b/index.m3u8"},
+            {"第9集", "https://hd.kuktxu.com/play/0dNgQ8De/index.m3u8"},
+            {"第10集", "https://hd.kuktxu.com/play/9avyKj0e/index.m3u8"},
+            {"第11集", "https://hd.kuktxu.com/play/mbkk9rNb/index.m3u8"},
+            {"第12集", "https://hd.kuktxu.com/play/ZdPkXQ1b/index.m3u8"},
+            {"第13集", "https://hd.kuktxu.com/play/kazDV7Zd/index.m3u8"},
+            {"第14集", "https://hd.kuktxu.com/play/QbYwo5Me/index.m3u8"},
+            {"第15集", "https://hd.kuktxu.com/play/Qe1Ox6mb/index.m3u8"},
+            {"第16集", "https://hd.kuktxu.com/play/Le3gB9Oe/index.m3u8"},
+            {"第17集", "https://hd.kuktxu.com/play/6dBAl8Nb/index.m3u8"},
+            {"第18集", "https://hd.kuktxu.com/play/negO12Ge/index.m3u8"},
+            {"第19集", "https://hd.kuktxu.com/play/oeEErxYe/index.m3u8"},
+            {"第20集", "https://hd.kuktxu.com/play/Pe9oR2Bb/index.m3u8"},
+            {"第21集", "https://hd.kuktxu.com/play/PdRm2MKb/index.m3u8"},
+            {"第22集", "https://hd.kuktxu.com/play/9avyKjXe/index.m3u8"},
+            {"第23集", "https://hd.kuktxu.com/play/6dBAlrYb/index.m3u8"},
+            {"第24集", "https://hd.kuktxu.com/play/zbqqwl0b/index.m3u8"},
+            {"第25集", "https://hd.kuktxu.com/play/PdRm2lEb/index.m3u8"},
+            {"第26集", "https://hd.kuktxu.com/play/9avyKQ5e/index.m3u8"},
+            {"第27集", "https://hd.kuktxu.com/play/vbmmlqGb/index.m3u8"},
+            {"第28集", "https://hd.kuktxu.com/play/zbqqwlpb/index.m3u8"},
+            {"第29集", "https://hd.kuktxu.com/play/wdLOMZrb/index.m3u8"},
+            {"第30集", "https://hd.kuktxu.com/play/QdJMGNJb/index.m3u8"},
+            {"第31集", "https://hd.kuktxu.com/play/xe7mNp1b/index.m3u8"},
+            {"第32集", "https://hd.kuktxu.com/play/Pe9oR9Db/index.m3u8"},
+            {"第33集", "https://hd.kuktxu.com/play/oeEEr6ve/index.m3u8"},
+            {"第34集", "https://hd.kuktxu.com/play/negO173e/index.m3u8"},
+            {"第35集", "https://hd.kuktxu.com/play/wdLOMnwb/index.m3u8"},
+            {"第36集", "https://hd.kuktxu.com/play/7e5kJAvb/index.m3u8"},
+            {"第37集", "https://hd.kuktxu.com/play/xboop6jb/index.m3u8"},
+            {"第38集", "https://hd.kuktxu.com/play/ZdPkXgnb/index.m3u8"},
+            {"第39集", "https://hd.kuktxu.com/play/Qe1OxQRb/index.m3u8"},
+            {"第40集", "https://hd.kuktxu.com/play/9avyKJre/index.m3u8"},
+            {"第41集", "https://hd.kuktxu.com/play/zbqqw6rb/index.m3u8"},
+            {"第42集", "https://hd.kuktxu.com/play/xe7mNnrb/index.m3u8"},
+            {"第43集", "https://hd.kuktxu.com/play/QbYwoVne/index.m3u8"},
+            {"第44集", "https://hd.kuktxu.com/play/mbkk9wEb/index.m3u8"},
+            {"第45集", "https://hd.kuktxu.com/play/QbYwoqpe/index.m3u8"},
+            {"第46集", "https://hd.kuktxu.com/play/zbqqwVGb/index.m3u8"},
+            {"第47集", "https://hd.kuktxu.com/play/0dNgQ56e/index.m3u8"},
+            {"第48集", "https://hd.kuktxu.com/play/6dBAlQXb/index.m3u8"},
+            {"第49集", "https://hd.kuktxu.com/play/vbmmlGOb/index.m3u8"},
+            {"第50集", "https://hd.kuktxu.com/play/kazDVQ8d/index.m3u8"},
+            {"第51集", "https://hd.kuktxu.com/play/negO1QYe/index.m3u8"},
+            {"第52集", "https://hd.kuktxu.com/play/mbkk9BXb/index.m3u8"},
+            {"第53集", "https://hd.kuktxu.com/play/NbWrkoga/index.m3u8"},
+            {"第54集", "https://hd.kuktxu.com/play/xboopA3b/index.m3u8"},
+            {"第55集", "https://hd.kuktxu.com/play/Qe1OxYPb/index.m3u8"},
+            {"第56集", "https://hd.kuktxu.com/play/9avyKDme/index.m3u8"},
+            {"第57集", "https://hd.kuktxu.com/play/NbWrkjJa/index.m3u8"},
+            {"第58集", "https://hd.kuktxu.com/play/zbqqw62b/index.m3u8"},
+            {"第59集", "https://hd.kuktxu.com/play/7axAO79b/index.m3u8"},
+            {"第60集", "https://hd.kuktxu.com/play/mbkk9B5b/index.m3u8"},
+            {"第61集", "https://hd.kuktxu.com/play/oeEErWke/index.m3u8"},
+            {"第62集", "https://hd.kuktxu.com/play/Le3gBKMe/index.m3u8"},
+            {"第63集", "https://hd.kuktxu.com/play/Le3gBJQe/index.m3u8"},
+            {"第64集", "https://hd.kuktxu.com/play/xboopXKb/index.m3u8"},
+            {"第65集", "https://hd.kuktxu.com/play/PdRm2wqb/index.m3u8"},
+            {"第66集", "https://hd.kuktxu.com/play/Pe9oRLxb/index.m3u8"},
+            {"第67集", "https://hd.kuktxu.com/play/negO1M6e/index.m3u8"},
+            {"第68集", "https://hd.kuktxu.com/play/Pe9oRX3b/index.m3u8"},
+            {"第69集", "https://hd.kuktxu.com/play/9avyKJVe/index.m3u8"},
+            {"第70集", "https://hd.kuktxu.com/play/kazDVqmd/index.m3u8"},
+            {"第71集", "https://hd.kuktxu.com/play/ZdPkX6Wb/index.m3u8"},
+            {"第72集", "https://hd.kuktxu.com/play/vbmmlXpb/index.m3u8"},
+            {"第73集", "https://hd.kuktxu.com/play/0dNgQWze/index.m3u8"},
+            {"第74集", "https://hd.kuktxu.com/play/7e5kJKRb/index.m3u8"},
+            {"第75集", "https://hd.kuktxu.com/play/QdJMGzob/index.m3u8"},
+            {"第76集", "https://hd.kuktxu.com/play/xe7mNOjb/index.m3u8"},
+            {"第77集", "https://hd.kuktxu.com/play/7axAOLrb/index.m3u8"},
+            {"第78集", "https://hd.kuktxu.com/play/vbmmlX0b/index.m3u8"},
+            {"第79集完结", "https://hd.kuktxu.com/play/QdJMGEPb/index.m3u8"},
+    };
+
+    private static final String FAV_EVA_VOD_KEY = "vod://faveva:35935";
+    private static final String FAV_EVA_LABEL = "新世纪福音战士（金鹰·TV）";
+    /** {分集名, m3u8} — 含 21–24 分割篇 */
+    private static final String[][] FAV_EVA_PARTS = {
+            {"第01集", "https://hd.kuktxu.com/play/negnJ83d/index.m3u8"},
+            {"第02集", "https://hd.kuktxu.com/play/vbmYZ8rb/index.m3u8"},
+            {"第03集", "https://hd.kuktxu.com/play/zbqlx6Ga/index.m3u8"},
+            {"第04集", "https://hd.kuktxu.com/play/7ax2kLqd/index.m3u8"},
+            {"第05集", "https://hd.kuktxu.com/play/6dBPB9Na/index.m3u8"},
+            {"第06集", "https://hd.kuktxu.com/play/QdJN6WPd/index.m3u8"},
+            {"第07集", "https://hd.kuktxu.com/play/0dNYkWpb/index.m3u8"},
+            {"第08集", "https://hd.kuktxu.com/play/PdRP6jKa/index.m3u8"},
+            {"第09集", "https://hd.kuktxu.com/play/QbYyEqnb/index.m3u8"},
+            {"第10集", "https://hd.kuktxu.com/play/Le3y1Vxb/index.m3u8"},
+            {"第11集", "https://hd.kuktxu.com/play/xe7p3Vra/index.m3u8"},
+            {"第12集", "https://hd.kuktxu.com/play/negnJM3d/index.m3u8"},
+            {"第13集", "https://hd.kuktxu.com/play/vbmYZNrb/index.m3u8"},
+            {"第14集", "https://hd.kuktxu.com/play/zbqlxLGa/index.m3u8"},
+            {"第15集", "https://hd.kuktxu.com/play/negnJXYd/index.m3u8"},
+            {"第16集", "https://hd.kuktxu.com/play/vbmYZXOb/index.m3u8"},
+            {"第17集", "https://hd.kuktxu.com/play/zbqlx82a/index.m3u8"},
+            {"第18集", "https://hd.kuktxu.com/play/7ax2kj9d/index.m3u8"},
+            {"第19集", "https://hd.kuktxu.com/play/6dBPBEXa/index.m3u8"},
+            {"第20集", "https://hd.kuktxu.com/play/QdJN6X2d/index.m3u8"},
+            {"第21-1集", "https://hd.kuktxu.com/play/PdRP6Bqa/index.m3u8"},
+            {"第21-2集", "https://hd.kuktxu.com/play/xe7p3Jja/index.m3u8"},
+            {"第22-1集", "https://hd.kuktxu.com/play/negnJDYd/index.m3u8"},
+            {"第22-2集", "https://hd.kuktxu.com/play/vbmYZ0Ob/index.m3u8"},
+            {"第23-1集", "https://hd.kuktxu.com/play/zbqlxp2a/index.m3u8"},
+            {"第23-2集", "https://hd.kuktxu.com/play/7ax2kz9d/index.m3u8"},
+            {"第24-1集", "https://hd.kuktxu.com/play/6dBPBXXa/index.m3u8"},
+            {"第24-2集", "https://hd.kuktxu.com/play/QdJN6K2d/index.m3u8"},
+            {"第25集", "https://hd.kuktxu.com/play/0dNYkK6b/index.m3u8"},
+            {"第26集", "https://hd.kuktxu.com/play/PdRP6Kqa/index.m3u8"},
+    };
+
+    private int bollywoodSearchIdx = 0;
     private int tab = 0;
     private String vodBase = DEFAULT_VOD;
     private static String biliSessdata = "";
     private String biliFallbackSrc = "";
     private String biliFallbackLabel = "";
     @SuppressWarnings("unchecked")
-    private final List<String>[] tabLabels = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    private final List<String>[] tabLabels = newArrayLists(TAB_COUNT);
     @SuppressWarnings("unchecked")
-    private final List<String>[] tabSrcs = new List[]{new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>(), new ArrayList<String>()};
+    private final List<String>[] tabSrcs = newArrayLists(TAB_COUNT);
     @SuppressWarnings("unchecked")
-    private final java.util.Set<String>[] tabSeen = new java.util.Set[]{new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>(), new java.util.HashSet<String>()};
-    private final boolean[] tabLoaded = new boolean[10];
-    private final int[] tabPage = new int[10];    // 最近拉到第几页（可续页用）
-    private final int[] tabMaxPage = new int[10];
+    private final java.util.Set<String>[] tabSeen = newHashSets(TAB_COUNT);
+    private final boolean[] tabLoaded = new boolean[TAB_COUNT];
+    private final int[] tabPage = new int[TAB_COUNT];    // 最近拉到第几页（可续页用）
+    private final int[] tabMaxPage = new int[TAB_COUNT];
     private volatile boolean loadingMore = false;
     private volatile boolean inEpPicker = false; // vod 页点进某部片看分集/源中
     /** "基址|分类名" → type_id（""=该站没有这分类），探测结果缓存复用 */
@@ -169,6 +466,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     };
 
+    @SuppressWarnings("unchecked")
+    private static List<String>[] newArrayLists(int n) {
+        List<String>[] a = (List<String>[]) new List[n];
+        for (int i = 0; i < n; i++) a[i] = new ArrayList<String>();
+        return a;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Set<String>[] newHashSets(int n) {
+        java.util.Set<String>[] a = (java.util.Set<String>[]) new java.util.Set[n];
+        for (int i = 0; i < n; i++) a[i] = new java.util.HashSet<String>();
+        return a;
+    }
+
     // ---------- 生命周期 ----------
 
     @Override
@@ -180,6 +491,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         ui = new Handler();
         prefs = getSharedPreferences("tvplay", 0);
         discoveredRemote = normalizeBase(prefs.getString("discovered_remote", ""));
+        ensureFavSteelVodMap(); // 收藏《钢铁…》分集表常驻，不依赖收藏页是否已加载
+        ensureFavHornVodMap();
+        ensureFavChuhanVodMap();
+        ensureFavJoeVodMap();
+        ensureFavEvaVodMap();
 
         FrameLayout root = new FrameLayout(this);
         sv = new SurfaceView(this);
@@ -206,9 +522,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             public void onItemClick(AdapterView<?> parent, View view, int pos, long id) {
                 if (pos < 0 || pos >= srcs.size()) return;
                 String src = srcs.get(pos);
-                if (src.length() == 0) return; // 提示占位行
+                if (src.length() == 0 || src.startsWith("noop://")) return; // 占位/暂无片源
                 if (src.equals("back://")) exitEps();
                 else if (src.startsWith("vod://")) showEps(src);
+                else if (src.startsWith("bmddm://")) onBmddmPick(src, adapter.getItem(pos));
                 else if (src.startsWith("bili://")) resolveBili(src, adapter.getItem(pos));
                 else play(src, adapter.getItem(pos));
             }
@@ -293,7 +610,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         listUrls.clear();
         directItems.clear();
         biliSessdata = "";
-        String confBase = "";
         boolean forceAuto = false;
         try {
             byte[] buf = new byte[4096];
@@ -305,8 +621,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 if (line.startsWith("#")) continue;
                 if (line.startsWith("remote=")) {
                     String v = line.substring(7).trim();
+                    // 电脑地址以 APK 内置 BUILTIN_REMOTE 为准；conf 里 remote=http://旧IP 不再生效
                     if ("auto".equalsIgnoreCase(v)) forceAuto = true;
-                    else if (v.length() > 0) confBase = normalizeBase(v);
                 } else if (line.startsWith("list=")) {
                     String v = line.substring(5).trim();
                     if (v.length() > 0) listUrls.add(v);
@@ -326,16 +642,27 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 }
             }
         } catch (Exception ignored) {}
-        if (!forceAuto && confBase.length() > 0) {
-            confRemote = true;
-            confRemoteBase = confBase;
-            remoteBase = confBase.equals(failedConfBase) && discoveredRemote.length() > 0 ? discoveredRemote : confBase;
-        } else {
-            confRemote = false;
-            confRemoteBase = "";
-            failedConfBase = "";
-            remoteBase = discoveredRemote.length() > 0 ? discoveredRemote : DEFAULT_REMOTE;
+        if (isAbandonedRemote(discoveredRemote)) {
+            discoveredRemote = "";
+            prefs.edit().remove("discovered_remote").apply();
         }
+        confRemote = false;
+        confRemoteBase = "";
+        failedConfBase = "";
+        if (forceAuto) {
+            remoteBase = discoveredRemote.length() > 0 ? discoveredRemote : BUILTIN_REMOTE;
+        } else if (discoveredRemote.length() > 0) {
+            remoteBase = discoveredRemote;
+        } else {
+            remoteBase = BUILTIN_REMOTE;
+        }
+    }
+
+    /** 已弃用的电脑 LAN 地址（prefs/conf 里清掉，避免升级后仍指旧机） */
+    private static boolean isAbandonedRemote(String base) {
+        if (base == null || base.length() == 0) return false;
+        String h = hostOf(base);
+        return "192.168.1.7".equals(h);
     }
 
     private void startRemoteDiscovery() {
@@ -361,6 +688,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 ? confRemoteBase
                 : (discoveredRemote.length() > 0 ? discoveredRemote : DEFAULT_REMOTE);
         if (probeRemote(preferred)) return preferred;
+        if (confRemote && confRemoteBase.length() > 0 && confRemoteBase.equals(preferred)) {
+            failedConfBase = confRemoteBase;
+        }
+        for (int i = 0; i < REMOTE_LAN_FALLBACKS.length; i++) {
+            String fb = REMOTE_LAN_FALLBACKS[i];
+            if (fb.equals(preferred) || fb.equals(failedConfBase)) continue;
+            if (probeRemote(fb)) return fb;
+        }
         List<String> lan = new ArrayList<String>();
         List<String> tunnel = new ArrayList<String>();
         for (String u0 : LATEST_URLS) {
@@ -370,6 +705,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             try {
                 JSONObject o = new JSONObject(body.trim());
                 addUnique(lan, lanBase(o));
+                String lip = o.optString("lanIp", "");
+                if (isPrivateIp(lip)) addUnique(lan, "http://" + lip + ":8787");
                 addUnique(tunnel, tunnelBase(o));
             } catch (Exception e) {
                 evlog("latest parse " + u0 + " " + e);
@@ -377,6 +714,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
         for (String base : lan) if (probeRemote(base)) return base;
         for (String base : tunnel) if (probeRemote(base)) return base;
+        for (int i = 0; i < REMOTE_LAN_FALLBACKS.length; i++) {
+            String fb = REMOTE_LAN_FALLBACKS[i];
+            if (probeRemote(fb)) return fb;
+        }
         return "";
     }
 
@@ -484,7 +825,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     final List<String> labels = new ArrayList<String>();
                     final List<String> paths = new ArrayList<String>();
                     loadTabPage(t, labels, paths);
-                    if (paths.size() == 0) { // 接口抖一下别直接空页，隔 1.2s 再试一次
+                    if (t != 13 && paths.size() == 0) { // 接口抖一下别直接空页，隔 1.2s 再试一次
                         try { Thread.sleep(1200); } catch (InterruptedException ignored) {}
                         loadTabPage(t, labels, paths);
                     }
@@ -514,16 +855,26 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             fetchBiliSearch(labels, paths, "萌宠", 1 + r.nextInt(3), 7);
             if (paths.size() == 0) fetchBiliZone(labels, paths, 160, 1, 7); // 搜索被风控兜底生活区
         }
-        else {
+        else if (t == 10) {
+            fetchVodQingCurated(labels, paths);
+            if (paths.size() == 0) fetchVod(labels, paths, 1 + r.nextInt(5), VOD_QING, "清剧", t, VOD_FILTER_QING);
+        } else if (t == 11) {
+            fetchVodBollywoodCurated(labels, paths);
+            if (paths.size() == 0) fetchVodBollywoodMore(labels, paths, t);
+        } else if (t == 12) {
+            fetchBmddm(labels, paths, Math.max(1, tabPage[12]));
+        } else if (t == 13) {
+            fetchFavoritesCurated(labels, paths, t);
+        } else if (t == 8 || t == 9) {
             String[][] feeds = t == 8 ? VOD_DRAMA : VOD_MOVIE;
             String tag = t == 8 ? "美剧" : "电影";
-            fetchVod(labels, paths, 1, feeds, tag, t); // 先第 1 页摸 pagecount
+            fetchVod(labels, paths, 1, feeds, tag, t, VOD_FILTER_NONE); // 先第 1 页摸 pagecount
             if (tabMaxPage[t] > 1) {
                 int pg = 1 + r.nextInt(Math.min(tabMaxPage[t], 300));
                 if (pg != 1) {
                     List<String> l2 = new ArrayList<String>();
                     List<String> p2 = new ArrayList<String>();
-                    fetchVod(l2, p2, pg, feeds, tag, t);
+                    fetchVod(l2, p2, pg, feeds, tag, t, VOD_FILTER_NONE);
                     if (p2.size() > 0) { labels.clear(); paths.clear(); labels.addAll(l2); paths.addAll(p2); }
                 }
             }
@@ -531,6 +882,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void postCache(final int t, final List<String> labels, final List<String> paths) {
+        if (t == 13) {
+            addFavPinnedHornVod(labels, paths);
+            addFavPinnedLuhuoVod(labels, paths);
+            addFavPinnedChuhanVod(labels, paths);
+            addFavPinnedJoeVod(labels, paths);
+            addFavPinnedEvaVod(labels, paths);
+            addFavPinnedSteelVod(labels, paths);
+            addFavPinnedPxdVod(labels, paths);
+            addFavPinnedFlztVod(labels, paths);
+        }
         ui.post(new Runnable() {
             public void run() {
                 tabLabels[t].clear(); tabLabels[t].addAll(labels);
@@ -583,8 +944,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     /** depth：连续拉到空页/全重复页时自动再拉一页（最多连 4 次），滚下去基本一定有新内容 */
     private void loadMore(final int depth) {
         if (loadingMore || tab < 2 || inEpPicker) return;
-        loadingMore = true;
         final int t = tab;
+        if (!tabLoaded[t]) return;
+        loadingMore = true;
         new Thread(new Runnable() {
             public void run() {
                 final List<String> labels = new ArrayList<String>();
@@ -605,10 +967,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 } else if (t == 7) {
                     fetchBiliSearch(labels, paths, "萌宠", tabPage[7] + 1 > 50 ? 1 : tabPage[7] + 1, 7);
                     if (paths.size() == 0) fetchBiliZone(labels, paths, 160, tabPage[7] + 1, 7);
-                } else {
+                } else if (t == 10) {
+                    int max = Math.max(1, tabMaxPage[t]);
+                    fetchVod(labels, paths, tabPage[t] + 1 > max ? 1 : tabPage[t] + 1, VOD_QING, "清剧", t, VOD_FILTER_QING);
+                } else if (t == 11) {
+                    fetchVodBollywoodMore(labels, paths, t);
+                } else if (t == 12) {
+                    fetchBmddm(labels, paths, tabPage[12] + 1);
+                } else if (t == 13) {
+                    // 收藏页仅置顶条目，不续拉搜索
+                } else if (t == 8 || t == 9) {
                     int max = Math.max(1, tabMaxPage[t]);
                     fetchVod(labels, paths, tabPage[t] + 1 > max ? 1 : tabPage[t] + 1,
-                            t == 8 ? VOD_DRAMA : VOD_MOVIE, t == 8 ? "美剧" : "电影", t);
+                            t == 8 ? VOD_DRAMA : VOD_MOVIE, t == 8 ? "美剧" : "电影", t, VOD_FILTER_NONE);
                 }
                 for (int i = 0; i < paths.size(); i++) labels.set(i, labels.get(i) + marker(paths.get(i)));
                 ui.post(new Runnable() {
@@ -924,6 +1295,113 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         return rc[0];
     }
 
+    /** bmddm.com（黑猫动漫）：经 chat-proxy 刮削片单 */
+    private void fetchBmddm(List<String> titles, List<String> srcsOut, int pg) {
+        if (remoteBase.length() == 0) return;
+        String body = httpGet(remoteBase + "/api/bmddm-videos?pg=" + pg);
+        if (body == null) {
+            startRemoteDiscovery();
+            return;
+        }
+        try {
+            JSONObject root = new JSONObject(body);
+            JSONArray items = root.optJSONArray("items");
+            if (items == null || items.length() == 0) return;
+            tabPage[12] = pg;
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it == null) continue;
+                String id = it.optString("id", "");
+                String name = it.optString("title", "?");
+                if (id.length() == 0) continue;
+                titles.add("【动漫】" + name);
+                srcsOut.add("bmddm://" + id);
+            }
+        } catch (Exception e) {
+            evlog("fetchBmddm " + e);
+        }
+    }
+
+    private void onBmddmPick(String src, final String label) {
+        String path = src.length() > 9 ? src.substring(9) : "";
+        String[] parts = path.split("/");
+        if (parts.length >= 3) {
+            resolveBmddm(parts[0], parts[1], parts[2], label);
+            return;
+        }
+        if (parts.length == 1 && parts[0].length() > 0) showBmddmEps(parts[0], label);
+    }
+
+    private void showBmddmEps(final String showId, final String listLabel) {
+        osd("加载分集…");
+        new Thread(new Runnable() {
+            public void run() {
+                String body = httpGet(remoteBase + "/api/bmddm-episodes?show=" + showId);
+                final List<String> labels = new ArrayList<String>();
+                final List<String> paths = new ArrayList<String>();
+                labels.add("« 返回片单");
+                paths.add("back://");
+                if (body != null) {
+                    try {
+                        JSONObject root = new JSONObject(body);
+                        JSONArray eps = root.optJSONArray("episodes");
+                        if (eps != null) {
+                            for (int i = 0; i < eps.length(); i++) {
+                                JSONObject e = eps.optJSONObject(i);
+                                if (e == null) continue;
+                                String title = e.optString("title", "集");
+                                String line = e.optString("line", "0");
+                                String ep = e.optString("ep", "0");
+                                labels.add(title);
+                                paths.add("bmddm://" + showId + "/" + line + "/" + ep);
+                            }
+                        }
+                    } catch (Exception ex) {
+                        evlog("showBmddmEps " + ex);
+                    }
+                }
+                if (paths.size() <= 1) {
+                    labels.add("【提示】分集拉取失败");
+                    paths.add("");
+                }
+                ui.post(new Runnable() {
+                    public void run() {
+                        inEpPicker = true;
+                        applyList(labels, paths);
+                        fileList.setSelection(0);
+                    }
+                });
+            }
+        }, "bmddm-eps").start();
+    }
+
+    private void resolveBmddm(final String showId, final String line, final String ep, final String label) {
+        osd("解析播放地址…");
+        new Thread(new Runnable() {
+            public void run() {
+                String body = httpGet(remoteBase + "/api/bmddm-play?show=" + showId + "&line=" + line + "&ep=" + ep);
+                String play = "";
+                if (body != null) {
+                    try {
+                        play = new JSONObject(body).optString("url", "");
+                    } catch (Exception e) {
+                        evlog("resolveBmddm " + e);
+                    }
+                }
+                if (play.length() == 0) {
+                    ui.post(new Runnable() {
+                        public void run() { osd("bmddm 解析失败，检查电脑 chat-proxy"); }
+                    });
+                    return;
+                }
+                final String prox = proxify(play);
+                ui.post(new Runnable() {
+                    public void run() { play(prox, label.length() > 0 ? label : showId); }
+                });
+            }
+        }, "bmddm-play").start();
+    }
+
     /** remote= 教学视频接口：JSON {items:[{id,repo,source,url,title,lesson}]} */
     private void fetchMathVideos(String base, List<String> titles, List<String> srcs) {
         String body = httpGet(base + "/api/teaching-videos");
@@ -1188,8 +1666,717 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         return "";
     }
 
-    /** vod 页（美剧/电影）：feeds 里随机挑一源，分类探测后 ac=videolist 取指定页；每部片一行存 vodMap，点进去再展开 */
-    private void fetchVod(List<String> titles, List<String> srcsOut, int pg, String[][] feeds, String tag, int tabIdx) {
+    private static boolean isGongDouName(String name) {
+        if (name == null || name.length() == 0) return false;
+        String[] k = {"甄嬛", "如懿", "延禧", "宫锁", "美人心计", "步步惊心", "宫心计", "武媚娘", "倾世皇妃", "宫怨", "媚者"};
+        for (int i = 0; i < k.length; i++) if (name.contains(k[i])) return true;
+        return false;
+    }
+
+    /** 内地剧翻页时粗筛清朝相关片名，避免整页古装言情 */
+    private static boolean isQingThemedName(String name) {
+        if (name == null || name.length() == 0) return false;
+        String[] k = {"清", "康熙", "雍正", "乾隆", "慈禧", "和珅", "纪晓岚", "刘罗锅", "李卫", "王朝", "共和",
+                "洋务", "道光", "光绪", "宣统", "林则徐", "李鸿章", "曾国藩", "于成龙", "喜来乐", "盐商", "虎门",
+                "溥仪", "末代皇", "胡雪岩", "闯关东", "大宅门", "杨乃武", "漕运", "八旗", "鸦片战争", "状元", "师爷"};
+        for (int i = 0; i < k.length; i++) if (name.contains(k[i])) return true;
+        return false;
+    }
+
+    /** 清剧首页：按名剧关键词 wd= 搜，源轮询金鹰/虎牙/最大 */
+    private void fetchVodQingCurated(List<String> titles, List<String> srcsOut) {
+        java.util.Random r = new java.util.Random();
+        int apiStart = r.nextInt(QING_APIS.length);
+        java.util.HashSet<String> seenName = new java.util.HashSet<String>();
+        for (int qi = 0; qi < QING_SEARCH.length; qi++) {
+            String kw = QING_SEARCH[qi];
+            String base = QING_APIS[(apiStart + qi) % QING_APIS.length];
+            String api = base + (base.contains("?") ? "&" : "?");
+            String body = fetchJson(api + "ac=videolist&wd=" + urlEnc(kw));
+            if (body == null) continue;
+            try {
+                JSONArray list = new JSONObject(body).optJSONArray("list");
+                if (list == null) continue;
+                for (int i = 0; i < list.length() && srcsOut.size() < 80; i++) {
+                    JSONObject v = list.optJSONObject(i);
+                    if (v == null) continue;
+                    String name = v.optString("vod_name", "");
+                    if (isGongDouName(name)) continue;
+                    String dedupe = name.replaceAll("\\s+", "");
+                    if (!seenName.add(dedupe)) continue;
+                    ingestOneVod(v, base, "清剧", titles, srcsOut);
+                }
+            } catch (Exception e) {
+                evlog("fetchVodQing " + e);
+            }
+        }
+        tabPage[10] = 1;
+        tabMaxPage[10] = Math.max(tabMaxPage[10], 1);
+    }
+
+    private static boolean isBollywoodJunkName(String name) {
+        if (name == null || name.length() == 0) return true;
+        String[] k = {"短剧", "千金", "假千金", "印度尼西亚", "印尼", "肯尼亚", "网剧", "爽剧", "逆风翻盘", "擦边"};
+        for (int i = 0; i < k.length; i++) if (name.contains(k[i])) return true;
+        return false;
+    }
+
+    private static boolean isBollywoodLike(String name) {
+        if (isBollywoodJunkName(name)) return false;
+        String[] k = {"宝莱坞", "Bollywood", "印地语", "巴霍巴利", "阿米尔", "沙鲁克", "萨尔曼", "赫里尼克",
+                "摔跤吧", "三傻大闹", "神秘巨星", "猴神大叔", "贫民窟的百万", "母亲的复仇", "起跑线",
+                "调音师", "误杀瞒天", "印度", "孟买", "泰米尔", "泰卢固", "咖喱", "星星", "冠军女儿", "午餐盒"};
+        for (int i = 0; i < k.length; i++) if (name.contains(k[i])) return true;
+        return false;
+    }
+
+    /** 宝莱坞首页：名剧/名片 wd= 搜，源轮询金鹰/虎牙/最大 */
+    private void fetchVodBollywoodCurated(List<String> titles, List<String> srcsOut) {
+        java.util.Random r = new java.util.Random();
+        int apiStart = r.nextInt(BOLLYWOOD_APIS.length);
+        java.util.HashSet<String> seenName = new java.util.HashSet<String>();
+        bollywoodSearchIdx = 0;
+        for (int qi = 0; qi < BOLLYWOOD_SEARCH.length; qi++) {
+            String kw = BOLLYWOOD_SEARCH[qi];
+            String base = BOLLYWOOD_APIS[(apiStart + qi) % BOLLYWOOD_APIS.length];
+            String api = base + (base.contains("?") ? "&" : "?");
+            String body = fetchJson(api + "ac=videolist&wd=" + urlEnc(kw));
+            if (body == null) continue;
+            try {
+                JSONArray list = new JSONObject(body).optJSONArray("list");
+                if (list == null) continue;
+                for (int i = 0; i < list.length() && srcsOut.size() < 80; i++) {
+                    JSONObject v = list.optJSONObject(i);
+                    if (v == null) continue;
+                    String name = v.optString("vod_name", "");
+                    if (!isBollywoodLike(name)) continue;
+                    String dedupe = name.replaceAll("\\s+", "");
+                    if (!seenName.add(dedupe)) continue;
+                    ingestOneVod(v, base, "宝莱坞", titles, srcsOut);
+                }
+            } catch (Exception e) {
+                evlog("fetchVodBollywood " + e);
+            }
+        }
+        bollywoodSearchIdx = 0;
+        tabPage[11] = 1;
+        tabMaxPage[11] = BOLLYWOOD_SEARCH.length;
+    }
+
+    /** 收藏首页：置顶行写死 + 路祸社 UP 列表按 TTL 动态拉取 */
+    private void fetchFavoritesCurated(List<String> titles, List<String> srcsOut, int tabIdx) {
+        loadFavLuhuoVodMap(false);
+        loadFavPxdVodMap(false);
+        loadFavFlztVodMap(false);
+        addFavPinnedHornVod(titles, srcsOut);
+        addFavPinnedLuhuoVod(titles, srcsOut);
+        addFavPinnedChuhanVod(titles, srcsOut);
+        addFavPinnedJoeVod(titles, srcsOut);
+        addFavPinnedEvaVod(titles, srcsOut);
+        addFavPinnedSteelVod(titles, srcsOut);
+        addFavPinnedPxdVod(titles, srcsOut);
+        addFavPinnedFlztVod(titles, srcsOut);
+        tabPage[tabIdx] = 1;
+        tabMaxPage[tabIdx] = 1;
+    }
+
+    /** 构建时写入的分集表进 vodMap；列表只出一行，点进选集（与美剧集相同交互） */
+    private void ensureFavSteelVodMap() {
+        if (vodMap.containsKey(FAV_STEEL_VOD_KEY)) return;
+        List<String[]> eps = new ArrayList<String[]>();
+        for (int i = 0; i < FAV_STEEL_CIDS.length; i++) {
+            eps.add(new String[]{
+                    "第" + String.format("%02d", i + 1) + "集",
+                    "bili://" + FAV_STEEL_BVID + "/" + FAV_STEEL_CIDS[i],
+            });
+        }
+        vodMap.put(FAV_STEEL_VOD_KEY, eps);
+    }
+
+    private void addFavPinnedSteelVod(List<String> titles, List<String> srcsOut) {
+        ensureFavSteelVodMap();
+        String src = FAV_STEEL_VOD_KEY;
+        int idx = srcsOut.indexOf(src);
+        if (idx >= 0) {
+            titles.remove(idx);
+            srcsOut.remove(idx);
+        }
+        titles.add("【收藏】" + FAV_STEEL_LABEL);
+        srcsOut.add(src);
+    }
+
+    private void ensureFavHornVodMap() {
+        if (vodMap.containsKey(FAV_HORN_VOD_KEY)) return;
+        List<String[]> eps = new ArrayList<String[]>();
+        for (int i = 0; i < FAV_HORN_PARTS.length; i++) {
+            String[] p = FAV_HORN_PARTS[i];
+            if (p.length < 3) continue;
+            eps.add(new String[]{
+                    String.format("%02d %s", i + 1, p[0]),
+                    "bili://" + p[1] + "/" + p[2],
+            });
+        }
+        vodMap.put(FAV_HORN_VOD_KEY, eps);
+    }
+
+    private void addFavPinnedHornVod(List<String> titles, List<String> srcsOut) {
+        ensureFavHornVodMap();
+        String src = FAV_HORN_VOD_KEY;
+        int idx = srcsOut.indexOf(src);
+        if (idx >= 0) {
+            titles.remove(idx);
+            srcsOut.remove(idx);
+        }
+        titles.add(0, "【收藏】" + FAV_HORN_LABEL);
+        srcsOut.add(0, src);
+    }
+
+    private static final int[] WBI_MIXIN_KEY_ENC_TAB = {
+            46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
+            33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61,
+            26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20,
+            34, 44, 52,
+    };
+
+    private static String wbiKeyFromUrl(String url) {
+        int i = url.lastIndexOf('/');
+        String name = i >= 0 ? url.substring(i + 1) : url;
+        int dot = name.indexOf('.');
+        return dot >= 0 ? name.substring(0, dot) : name;
+    }
+
+    private static String wbiMixinKey(String imgKey, String subKey) {
+        String orig = imgKey + subKey;
+        StringBuilder mixin = new StringBuilder();
+        for (int idx : WBI_MIXIN_KEY_ENC_TAB) mixin.append(orig.charAt(idx));
+        return mixin.substring(0, 32);
+    }
+
+    private static String biliQuerySorted(java.util.Map<String, String> params) throws Exception {
+        java.util.TreeMap<String, String> sorted = new java.util.TreeMap<String, String>(params);
+        StringBuilder qs = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : sorted.entrySet()) {
+            if (qs.length() > 0) qs.append('&');
+            qs.append(URLEncoder.encode(e.getKey(), "UTF-8"));
+            qs.append('=');
+            qs.append(URLEncoder.encode(e.getValue(), "UTF-8"));
+        }
+        return qs.toString();
+    }
+
+    private String[] loadBiliWbiKeys() throws Exception {
+        String body = fetchJson("https://api.bilibili.com/x/web-interface/nav");
+        if (body == null) throw new Exception("nav null");
+        JSONObject wbi = new JSONObject(body).getJSONObject("data").getJSONObject("wbi_img");
+        return new String[]{
+                wbiKeyFromUrl(wbi.getString("img_url")),
+                wbiKeyFromUrl(wbi.getString("sub_url")),
+        };
+    }
+
+    private String wbiSignedSearchUrl(java.util.Map<String, String> params, String imgKey, String subKey) throws Exception {
+        params.put("wts", String.valueOf(System.currentTimeMillis() / 1000L));
+        String qs = biliQuerySorted(params);
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+        byte[] digest = md.digest((qs + wbiMixinKey(imgKey, subKey)).getBytes("UTF-8"));
+        StringBuilder rid = new StringBuilder();
+        for (byte b : digest) rid.append(String.format("%02x", b & 0xff));
+        return "https://api.bilibili.com/x/space/wbi/arc/search?" + qs + "&w_rid=" + rid.toString();
+    }
+
+    private boolean applyFavLuhuoCacheJson(String json) {
+        try {
+            JSONArray arr = new JSONArray(json);
+            List<String[]> eps = new ArrayList<String[]>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                String bvid = it.optString("bvid", "");
+                if (bvid.length() == 0) continue;
+                String title = it.optString("title", bvid);
+                if (title.length() > 34) title = title.substring(0, 34);
+                eps.add(new String[]{
+                        String.format("%03d %s", i + 1, title),
+                        "bili://" + bvid + "/0",
+                });
+            }
+            if (eps.size() == 0) return false;
+            vodMap.put(FAV_LUHUO_VOD_KEY, eps);
+            return true;
+        } catch (Exception e) {
+            evlog("applyFavLuhuoCache " + e);
+            return false;
+        }
+    }
+
+  /** 拉取 UP 路祸社投稿（WBI 空间翻页）；成功返回 true */
+    private boolean loadFavLuhuoVodMap(boolean force) {
+        if (!force) {
+            List<String[]> cur = vodMap.get(FAV_LUHUO_VOD_KEY);
+            if (cur != null && cur.size() > 0) return true;
+            long ts = prefs.getLong("fav_luhuo_ts", 0L);
+            String cached = prefs.getString("fav_luhuo_json", "");
+            if (cached.length() > 2 && System.currentTimeMillis() - ts < FAV_LUHUO_CACHE_MS) {
+                if (applyFavLuhuoCacheJson(cached)) return true;
+            }
+        }
+        try {
+            String[] wbi = loadBiliWbiKeys();
+            JSONArray cache = new JSONArray();
+            List<String[]> eps = new ArrayList<String[]>();
+            java.util.HashMap<String, String> base = new java.util.HashMap<String, String>();
+            base.put("mid", FAV_LUHUO_MID);
+            base.put("ps", "30");
+            base.put("order", "pubdate");
+            for (int pn = 1; pn <= 25; pn++) {
+                base.put("pn", String.valueOf(pn));
+                String url = wbiSignedSearchUrl(new java.util.HashMap<String, String>(base), wbi[0], wbi[1]);
+                String body = fetchJson(url);
+                if (body == null) break;
+                JSONObject root = new JSONObject(body);
+                if (root.optInt("code", -1) != 0) {
+                    evlog("luhuo arc pn=" + pn + " " + root.optString("message"));
+                    break;
+                }
+                JSONArray vlist = root.getJSONObject("data").getJSONObject("list").getJSONArray("vlist");
+                if (vlist.length() == 0) break;
+                for (int i = 0; i < vlist.length(); i++) {
+                    JSONObject v = vlist.getJSONObject(i);
+                    String bvid = v.optString("bvid", "");
+                    if (bvid.length() == 0) continue;
+                    String title = v.optString("title", bvid);
+                    JSONObject c = new JSONObject();
+                    c.put("bvid", bvid);
+                    c.put("title", title);
+                    cache.put(c);
+                }
+                if (pn < 25) Thread.sleep(350);
+            }
+            for (int i = 0; i < cache.length(); i++) {
+                JSONObject it = cache.getJSONObject(i);
+                String bvid = it.getString("bvid");
+                String title = it.optString("title", bvid);
+                if (title.length() > 34) title = title.substring(0, 34);
+                eps.add(new String[]{
+                        String.format("%03d %s", i + 1, title),
+                        "bili://" + bvid + "/0",
+                });
+            }
+            if (eps.size() == 0) return false;
+            vodMap.put(FAV_LUHUO_VOD_KEY, eps);
+            prefs.edit().putString("fav_luhuo_json", cache.toString()).putLong("fav_luhuo_ts", System.currentTimeMillis()).apply();
+            evlog("luhuo loaded " + eps.size());
+            return true;
+        } catch (Exception e) {
+            evlog("loadFavLuhuoVodMap " + e);
+            return false;
+        }
+    }
+
+    private void ensureFavLuhuoVodMap() {
+        loadFavLuhuoVodMap(false);
+    }
+
+    private void addFavPinnedLuhuoVod(List<String> titles, List<String> srcsOut) {
+        ensureFavLuhuoVodMap();
+        List<String[]> eps = vodMap.get(FAV_LUHUO_VOD_KEY);
+        String tag = FAV_LUHUO_LABEL;
+        if (eps != null && eps.size() > 0) tag = FAV_LUHUO_LABEL + "（" + eps.size() + "期·新→旧）";
+        else tag = FAV_LUHUO_LABEL + "（列表未拉到）";
+        String src = FAV_LUHUO_VOD_KEY;
+        int idx = srcsOut.indexOf(src);
+        if (idx >= 0) {
+            titles.remove(idx);
+            srcsOut.remove(idx);
+        }
+        int at = Math.min(1, titles.size());
+        titles.add(at, "【收藏】" + tag);
+        srcsOut.add(at, src);
+    }
+
+    private boolean applyFavPxdCacheJson(String json) {
+        try {
+            JSONArray arr = new JSONArray(json);
+            List<String[]> eps = new ArrayList<String[]>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                String bvid = it.optString("bvid", "");
+                if (bvid.length() == 0) continue;
+                String title = it.optString("title", bvid);
+                if (title.length() > 34) title = title.substring(0, 34);
+                eps.add(new String[]{
+                        String.format("%03d %s", i + 1, title),
+                        "bili://" + bvid + "/0",
+                });
+            }
+            if (eps.size() == 0) return false;
+            vodMap.put(FAV_PXDX_VOD_KEY, eps);
+            return true;
+        } catch (Exception e) {
+            evlog("applyFavPxdCache " + e);
+            return false;
+        }
+    }
+
+    /** 拉取 UP 上校派大星投稿（WBI 空间翻页）；成功返回 true */
+    private boolean loadFavPxdVodMap(boolean force) {
+        if (!force) {
+            List<String[]> cur = vodMap.get(FAV_PXDX_VOD_KEY);
+            if (cur != null && cur.size() > 0) return true;
+            long ts = prefs.getLong("fav_pxdx_ts", 0L);
+            String cached = prefs.getString("fav_pxdx_json", "");
+            if (cached.length() > 2 && System.currentTimeMillis() - ts < FAV_LUHUO_CACHE_MS) {
+                if (applyFavPxdCacheJson(cached)) return true;
+            }
+        }
+        try {
+            String[] wbi = loadBiliWbiKeys();
+            JSONArray cache = new JSONArray();
+            List<String[]> eps = new ArrayList<String[]>();
+            java.util.HashMap<String, String> base = new java.util.HashMap<String, String>();
+            base.put("mid", FAV_PXDX_MID);
+            base.put("ps", "30");
+            base.put("order", "pubdate");
+            for (int pn = 1; pn <= 25; pn++) {
+                base.put("pn", String.valueOf(pn));
+                String url = wbiSignedSearchUrl(new java.util.HashMap<String, String>(base), wbi[0], wbi[1]);
+                String body = fetchJson(url);
+                if (body == null) break;
+                JSONObject root = new JSONObject(body);
+                if (root.optInt("code", -1) != 0) {
+                    evlog("pxdx arc pn=" + pn + " " + root.optString("message"));
+                    break;
+                }
+                JSONArray vlist = root.getJSONObject("data").getJSONObject("list").getJSONArray("vlist");
+                if (vlist.length() == 0) break;
+                for (int i = 0; i < vlist.length(); i++) {
+                    JSONObject v = vlist.getJSONObject(i);
+                    String bvid = v.optString("bvid", "");
+                    if (bvid.length() == 0) continue;
+                    String title = v.optString("title", bvid);
+                    JSONObject c = new JSONObject();
+                    c.put("bvid", bvid);
+                    c.put("title", title);
+                    cache.put(c);
+                }
+                if (pn < 25) Thread.sleep(350);
+            }
+            for (int i = 0; i < cache.length(); i++) {
+                JSONObject it = cache.getJSONObject(i);
+                String bvid = it.getString("bvid");
+                String title = it.optString("title", bvid);
+                if (title.length() > 34) title = title.substring(0, 34);
+                eps.add(new String[]{
+                        String.format("%03d %s", i + 1, title),
+                        "bili://" + bvid + "/0",
+                });
+            }
+            if (eps.size() == 0) return false;
+            vodMap.put(FAV_PXDX_VOD_KEY, eps);
+            prefs.edit().putString("fav_pxdx_json", cache.toString()).putLong("fav_pxdx_ts", System.currentTimeMillis()).apply();
+            evlog("pxdx loaded " + eps.size());
+            return true;
+        } catch (Exception e) {
+            evlog("loadFavPxdVodMap " + e);
+            return false;
+        }
+    }
+
+    private void ensureFavPxdVodMap() {
+        loadFavPxdVodMap(false);
+    }
+
+    private void addFavPinnedPxdVod(List<String> titles, List<String> srcsOut) {
+        ensureFavPxdVodMap();
+        List<String[]> eps = vodMap.get(FAV_PXDX_VOD_KEY);
+        String tag = FAV_PXDX_LABEL;
+        if (eps != null && eps.size() > 0) tag = FAV_PXDX_LABEL + "（" + eps.size() + "期·新→旧）";
+        else tag = FAV_PXDX_LABEL + "（列表未拉到）";
+        String src = FAV_PXDX_VOD_KEY;
+        int idx = srcsOut.indexOf(src);
+        if (idx >= 0) {
+            titles.remove(idx);
+            srcsOut.remove(idx);
+        }
+        titles.add("【收藏】" + tag);
+        srcsOut.add(src);
+    }
+
+    private boolean applyFavFlztCacheJson(String json) {
+        try {
+            JSONArray arr = new JSONArray(json);
+            List<String[]> eps = new ArrayList<String[]>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                String bvid = it.optString("bvid", "");
+                if (bvid.length() == 0) continue;
+                String title = it.optString("title", bvid);
+                if (title.length() > 34) title = title.substring(0, 34);
+                eps.add(new String[]{
+                        String.format("%03d %s", i + 1, title),
+                        "bili://" + bvid + "/0",
+                });
+            }
+            if (eps.size() == 0) return false;
+            vodMap.put(FAV_FLZT_VOD_KEY, eps);
+            return true;
+        } catch (Exception e) {
+            evlog("applyFavFlztCache " + e);
+            return false;
+        }
+    }
+
+    /** 拉取 UP 法外狂徒张三的日记投稿（WBI 空间翻页）；成功返回 true */
+    private boolean loadFavFlztVodMap(boolean force) {
+        if (!force) {
+            List<String[]> cur = vodMap.get(FAV_FLZT_VOD_KEY);
+            if (cur != null && cur.size() > 0) return true;
+            long ts = prefs.getLong("fav_flzt_ts", 0L);
+            String cached = prefs.getString("fav_flzt_json", "");
+            if (cached.length() > 2 && System.currentTimeMillis() - ts < FAV_LUHUO_CACHE_MS) {
+                if (applyFavFlztCacheJson(cached)) return true;
+            }
+        }
+        try {
+            String[] wbi = loadBiliWbiKeys();
+            JSONArray cache = new JSONArray();
+            List<String[]> eps = new ArrayList<String[]>();
+            java.util.HashMap<String, String> base = new java.util.HashMap<String, String>();
+            base.put("mid", FAV_FLZT_MID);
+            base.put("ps", "30");
+            base.put("order", "pubdate");
+            for (int pn = 1; pn <= 25; pn++) {
+                base.put("pn", String.valueOf(pn));
+                String url = wbiSignedSearchUrl(new java.util.HashMap<String, String>(base), wbi[0], wbi[1]);
+                String body = fetchJson(url);
+                if (body == null) break;
+                JSONObject root = new JSONObject(body);
+                if (root.optInt("code", -1) != 0) {
+                    evlog("flzt arc pn=" + pn + " " + root.optString("message"));
+                    break;
+                }
+                JSONArray vlist = root.getJSONObject("data").getJSONObject("list").getJSONArray("vlist");
+                if (vlist.length() == 0) break;
+                for (int i = 0; i < vlist.length(); i++) {
+                    JSONObject v = vlist.getJSONObject(i);
+                    String bvid = v.optString("bvid", "");
+                    if (bvid.length() == 0) continue;
+                    String title = v.optString("title", bvid);
+                    JSONObject c = new JSONObject();
+                    c.put("bvid", bvid);
+                    c.put("title", title);
+                    cache.put(c);
+                }
+                if (pn < 25) Thread.sleep(350);
+            }
+            for (int i = 0; i < cache.length(); i++) {
+                JSONObject it = cache.getJSONObject(i);
+                String bvid = it.getString("bvid");
+                String title = it.optString("title", bvid);
+                if (title.length() > 34) title = title.substring(0, 34);
+                eps.add(new String[]{
+                        String.format("%03d %s", i + 1, title),
+                        "bili://" + bvid + "/0",
+                });
+            }
+            if (eps.size() == 0) return false;
+            vodMap.put(FAV_FLZT_VOD_KEY, eps);
+            prefs.edit().putString("fav_flzt_json", cache.toString()).putLong("fav_flzt_ts", System.currentTimeMillis()).apply();
+            evlog("flzt loaded " + eps.size());
+            return true;
+        } catch (Exception e) {
+            evlog("loadFavFlztVodMap " + e);
+            return false;
+        }
+    }
+
+    private void ensureFavFlztVodMap() {
+        loadFavFlztVodMap(false);
+    }
+
+    private void addFavPinnedFlztVod(List<String> titles, List<String> srcsOut) {
+        ensureFavFlztVodMap();
+        List<String[]> eps = vodMap.get(FAV_FLZT_VOD_KEY);
+        String tag = FAV_FLZT_LABEL;
+        if (eps != null && eps.size() > 0) tag = FAV_FLZT_LABEL + "（" + eps.size() + "期·新→旧）";
+        else tag = FAV_FLZT_LABEL + "（列表未拉到）";
+        String src = FAV_FLZT_VOD_KEY;
+        int idx = srcsOut.indexOf(src);
+        if (idx >= 0) {
+            titles.remove(idx);
+            srcsOut.remove(idx);
+        }
+        titles.add("【收藏】" + tag);
+        srcsOut.add(src);
+    }
+
+    private void ensureFavChuhanVodMap() {
+        if (vodMap.containsKey(FAV_CHUHAN_VOD_KEY)) return;
+        List<String[]> eps = new ArrayList<String[]>();
+        for (int i = 0; i < FAV_CHUHAN_PARTS.length; i++) {
+            String[] p = FAV_CHUHAN_PARTS[i];
+            if (p.length < 2) continue;
+            eps.add(new String[]{
+                    String.format("%02d %s", i + 1, p[0]),
+                    proxify(normalizeVodSrc(p[1])),
+            });
+        }
+        vodMap.put(FAV_CHUHAN_VOD_KEY, eps);
+    }
+
+    private void addFavPinnedChuhanVod(List<String> titles, List<String> srcsOut) {
+        ensureFavChuhanVodMap();
+        String src = FAV_CHUHAN_VOD_KEY;
+        int idx = srcsOut.indexOf(src);
+        if (idx >= 0) {
+            titles.remove(idx);
+            srcsOut.remove(idx);
+        }
+        int at = Math.min(2, titles.size());
+        titles.add(at, "【收藏】" + FAV_CHUHAN_LABEL);
+        srcsOut.add(at, src);
+    }
+
+
+    private void ensureFavJoeVodMap() {
+        if (vodMap.containsKey(FAV_JOE_VOD_KEY)) return;
+        List<String[]> eps = new ArrayList<String[]>();
+        for (int i = 0; i < FAV_JOE_PARTS.length; i++) {
+            String[] p = FAV_JOE_PARTS[i];
+            if (p.length < 2) continue;
+            eps.add(new String[]{
+                    String.format("%02d %s", i + 1, p[0]),
+                    proxify(normalizeVodSrc(p[1])),
+            });
+        }
+        vodMap.put(FAV_JOE_VOD_KEY, eps);
+    }
+
+    private void addFavPinnedJoeVod(List<String> titles, List<String> srcsOut) {
+        ensureFavJoeVodMap();
+        String src = FAV_JOE_VOD_KEY;
+        int idx = srcsOut.indexOf(src);
+        if (idx >= 0) {
+            titles.remove(idx);
+            srcsOut.remove(idx);
+        }
+        int at = Math.min(3, titles.size());
+        titles.add(at, "【收藏】" + FAV_JOE_LABEL);
+        srcsOut.add(at, src);
+    }
+
+    private void ensureFavEvaVodMap() {
+        if (vodMap.containsKey(FAV_EVA_VOD_KEY)) return;
+        List<String[]> eps = new ArrayList<String[]>();
+        for (int i = 0; i < FAV_EVA_PARTS.length; i++) {
+            String[] p = FAV_EVA_PARTS[i];
+            if (p.length < 2) continue;
+            eps.add(new String[]{
+                    String.format("%02d %s", i + 1, p[0]),
+                    proxify(normalizeVodSrc(p[1])),
+            });
+        }
+        vodMap.put(FAV_EVA_VOD_KEY, eps);
+    }
+
+    private void addFavPinnedEvaVod(List<String> titles, List<String> srcsOut) {
+        ensureFavEvaVodMap();
+        String src = FAV_EVA_VOD_KEY;
+        int idx = srcsOut.indexOf(src);
+        if (idx >= 0) {
+            titles.remove(idx);
+            srcsOut.remove(idx);
+        }
+        int at = Math.min(4, titles.size());
+        titles.add(at, "【收藏】" + FAV_EVA_LABEL);
+        srcsOut.add(at, src);
+    }
+
+    /** 宝莱坞续页：轮询关键词再搜一批 */
+    private void fetchVodBollywoodMore(List<String> titles, List<String> srcsOut, int tabIdx) {
+        if (BOLLYWOOD_SEARCH.length == 0) return;
+        java.util.Random r = new java.util.Random();
+        for (int attempt = 0; attempt < BOLLYWOOD_SEARCH.length; attempt++) {
+            int qi = (bollywoodSearchIdx + attempt) % BOLLYWOOD_SEARCH.length;
+            String kw = BOLLYWOOD_SEARCH[qi];
+            String base = BOLLYWOOD_APIS[r.nextInt(BOLLYWOOD_APIS.length)];
+            String api = base + (base.contains("?") ? "&" : "?");
+            String body = fetchJson(api + "ac=videolist&wd=" + urlEnc(kw));
+            bollywoodSearchIdx = (qi + 1) % BOLLYWOOD_SEARCH.length;
+            tabPage[tabIdx] = qi + 1;
+            if (body == null) continue;
+            try {
+                JSONArray list = new JSONObject(body).optJSONArray("list");
+                if (list == null) continue;
+                int count = 0;
+                for (int i = 0; i < list.length() && count < 40; i++) {
+                    JSONObject v = list.optJSONObject(i);
+                    if (v == null) continue;
+                    if (!isBollywoodLike(v.optString("vod_name", ""))) continue;
+                    if (ingestOneVod(v, base, "宝莱坞", titles, srcsOut)) count++;
+                }
+                if (count > 0) return;
+            } catch (Exception e) {
+                evlog("fetchVodBollywoodMore " + e);
+            }
+        }
+    }
+
+    private static String urlEnc(String s) {
+        try {
+            return URLEncoder.encode(s, "UTF-8");
+        } catch (Exception e) {
+            return s;
+        }
+    }
+
+    /** 写入一条 vod 片单行；成功返回 true */
+    private boolean ingestOneVod(JSONObject v, String base, String tag, List<String> titles, List<String> srcsOut) {
+        try {
+            String name = v.optString("vod_name", "?");
+            String pu = v.optString("vod_play_url", "");
+            int d = pu.indexOf("$$$");
+            if (d >= 0) {
+                String[] froms = v.optString("vod_play_from", "").split("\\$\\$\\$");
+                String[] urls = pu.split("\\$\\$\\$");
+                int pick = 0;
+                for (int fi = 0; fi < froms.length; fi++) {
+                    if (froms[fi].toLowerCase().contains("m3u8") && fi < urls.length) { pick = fi; break; }
+                }
+                pu = pick < urls.length ? urls[pick] : urls[0];
+            }
+            List<String[]> eps = new ArrayList<String[]>();
+            for (String ep : pu.split("#")) {
+                int s = ep.indexOf('$');
+                if (s < 0) continue;
+                String src = normalizeVodSrc(ep.substring(s + 1).trim());
+                if (!src.startsWith("http")) continue;
+                eps.add(new String[]{ep.substring(0, s).trim(), proxify(src)});
+            }
+            if (eps.size() == 0) return false;
+            String siteKey = Integer.toHexString(base.hashCode());
+            String id = "vod://" + siteKey + ":" + v.optString("vod_id", "x");
+            vodMap.put(id, eps);
+            String rmk = v.optString("vod_remarks", "");
+            titles.add("【" + tag + "】" + name + (rmk.length() > 0 ? " " + rmk : "") + (eps.size() > 1 ? "（" + eps.size() + "集）" : ""));
+            srcsOut.add(id);
+            return true;
+        } catch (Exception e) {
+            evlog("ingestOneVod " + e);
+            return false;
+        }
+    }
+
+    private boolean passesVodNameFilter(String name, int filter) {
+        if (filter == VOD_FILTER_QING) return !isGongDouName(name) && isQingThemedName(name);
+        if (filter == VOD_FILTER_BOLLY) return isBollywoodLike(name);
+        return true;
+    }
+
+    /** vod 页：feeds 里随机挑一源，分类探测后 ac=videolist 取指定页 */
+    private void fetchVod(List<String> titles, List<String> srcsOut, int pg, String[][] feeds, String tag, int tabIdx, int nameFilter) {
         java.util.Random r = new java.util.Random();
         int start = r.nextInt(feeds.length);
         for (int k = 0; k < feeds.length; k++) {
@@ -1211,39 +2398,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 if (list == null || list.length() == 0) continue;
                 tabMaxPage[tabIdx] = (int) Math.max(1, root.optLong("pagecount", 1));
                 tabPage[tabIdx] = pg;
-                String siteKey = Integer.toHexString(base.hashCode());
                 int count = 0;
                 for (int i = 0; i < list.length() && count < 100; i++) {
                     JSONObject v = list.optJSONObject(i);
                     if (v == null) continue;
                     String name = v.optString("vod_name", "?");
-                    String pu = v.optString("vod_play_url", "");
-                    int d = pu.indexOf("$$$");
-                    if (d >= 0) {
-                        // 多源并行时优先名字带 m3u8 的源（直链流，另一个一般是播放器网页）
-                        String[] froms = v.optString("vod_play_from", "").split("\\$\\$\\$");
-                        String[] urls = pu.split("\\$\\$\\$");
-                        int pick = 0;
-                        for (int fi = 0; fi < froms.length; fi++) {
-                            if (froms[fi].toLowerCase().contains("m3u8") && fi < urls.length) { pick = fi; break; }
-                        }
-                        pu = pick < urls.length ? urls[pick] : urls[0];
-                    }
-                    List<String[]> eps = new ArrayList<String[]>();
-                    for (String ep : pu.split("#")) {
-                        int s = ep.indexOf('$');
-                        if (s < 0) continue;
-                        String src = normalizeVodSrc(ep.substring(s + 1).trim());
-                        if (!src.startsWith("http")) continue;
-                        eps.add(new String[]{ep.substring(0, s).trim(), proxify(src)});
-                    }
-                    if (eps.size() == 0) continue;
-                    String id = "vod://" + siteKey + ":" + v.optString("vod_id", "x" + i);
-                    vodMap.put(id, eps); // 点进去才展开分集
-                    String rmk = v.optString("vod_remarks", "");
-                    titles.add("【" + tag + "】" + name + (rmk.length() > 0 ? " " + rmk : "") + (eps.size() > 1 ? "（" + eps.size() + "集）" : ""));
-                    srcsOut.add(id);
-                    if (++count >= 100) break;
+                    if (nameFilter != VOD_FILTER_NONE && !passesVodNameFilter(name, nameFilter)) continue;
+                    if (ingestOneVod(v, base, tag, titles, srcsOut)) count++;
                 }
                 if (count > 0) return;
             } catch (Exception e) {
@@ -1254,8 +2415,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** vod 页点进某部片：列出分集/源，首行「返回」回片单 */
     private void showEps(String id) {
+        if (FAV_STEEL_VOD_KEY.equals(id)) ensureFavSteelVodMap();
+        if (FAV_HORN_VOD_KEY.equals(id)) ensureFavHornVodMap();
+        if (FAV_LUHUO_VOD_KEY.equals(id)) {
+            if (vodMap.get(FAV_LUHUO_VOD_KEY) == null || vodMap.get(FAV_LUHUO_VOD_KEY).size() == 0) {
+                osd("正在拉取路祸社列表…");
+                loadFavLuhuoVodMap(true);
+            } else ensureFavLuhuoVodMap();
+        }
+        if (FAV_CHUHAN_VOD_KEY.equals(id)) ensureFavChuhanVodMap();
+        if (FAV_JOE_VOD_KEY.equals(id)) ensureFavJoeVodMap();
+        if (FAV_EVA_VOD_KEY.equals(id)) ensureFavEvaVodMap();
         List<String[]> eps = vodMap.get(id);
-        if (eps == null || eps.size() == 0) return;
+        if (eps == null || eps.size() == 0) {
+            osd("暂无分集数据");
+            return;
+        }
         List<String> labels = new ArrayList<String>();
         List<String> paths = new ArrayList<String>();
         labels.add("« 返回片单");
@@ -1266,7 +2441,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
         inEpPicker = true;
         applyList(labels, paths);
-        fileList.setSelection(0);
+        fileList.setSelection(paths.size() > 1 ? 1 : 0); // 默认落在第 1 集，避免再按 OK 误触「返回」
     }
 
     private void exitEps() {
@@ -1277,7 +2452,42 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** bili://bvid/cid → playurl 接口取 mp4 durl，再正常开播（进度 key 仍记 bili:// 串） */
         /** bili:// 优先走 chat-proxy 混流端点拿 1080p ts 流，播放失败（onError）再回落直连 mp4 */
+    private static boolean isFavSteelBiliSrc(String src) {
+        return src != null && src.startsWith("bili://" + FAV_STEEL_BVID + "/");
+    }
+
+    private static boolean isFavHornBiliSrc(String src) {
+        return isFavBiliPartsSrc(src, FAV_HORN_PARTS);
+    }
+
+    private static boolean isFavBiliPartsSrc(String src, String[][] parts) {
+        if (src == null || !src.startsWith("bili://")) return false;
+        for (String[] p : parts) {
+            if (p.length >= 2 && src.startsWith("bili://" + p[1] + "/")) return true;
+        }
+        return false;
+    }
+
+    private boolean isFavLuhuoBiliPlaySrc(String src) {
+        List<String[]> eps = vodMap.get(FAV_LUHUO_VOD_KEY);
+        if (eps == null || src == null) return false;
+        for (String[] e : eps) {
+            if (src.equals(e[1])) return true;
+        }
+        return false;
+    }
+
+    private boolean isFavCuratedBiliSrc(String src) {
+        return isFavSteelBiliSrc(src) || isFavHornBiliSrc(src) || isFavLuhuoBiliPlaySrc(src);
+    }
+
     private void resolveBili(final String src, final String label) {
+        if (isFavCuratedBiliSrc(src)) {
+            biliFallbackSrc = "";
+            biliFallbackLabel = "";
+            resolveBiliDirect(src, label); // 收藏剧 20 集：直链 mp4 比混流 TS 稳（老设备/平板不易秒退列表）
+            return;
+        }
         String[] pp = src.substring(7).split("/");
         if (remoteBase.length() > 0 && pp.length >= 1 && pp[0].length() > 0) {
             String cid = pp.length >= 2 ? pp[1] : "0";
@@ -1394,9 +2604,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             });
             mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
                 public void onCompletion(MediaPlayer m) {
+                    int dur = 0, pos = 0;
+                    try { dur = m.getDuration(); pos = m.getCurrentPosition(); } catch (Exception ignored) {}
+                    if (dur >= 0 && dur < 8000 && pos < 3000) {
+                        evlog("completed early dur=" + dur + " pos=" + pos);
+                        osd("播放异常，请换源或重试");
+                        if (biliFallbackSrc.length() > 0 && biliFallbackSrc.equals(curKey)) {
+                            String s = biliFallbackSrc, l = biliFallbackLabel;
+                            biliFallbackSrc = ""; biliFallbackLabel = "";
+                            resolveBiliDirect(s, l);
+                            return;
+                        }
+                        return;
+                    }
                     evlog("completed");
                     finished = true;
-                    savePos(m.getDuration());
+                    savePos(dur);
                     releasePlayer();
                     showList();
                 }
