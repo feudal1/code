@@ -44,6 +44,11 @@
 
 脚本示例：`C:\Users\Administrator\AppData\Local\Temp\opencode\publish_tomori.py`（2026-12-12 高松灯两首翻唱）。投完稿件 state=-1 审核中属正常，公开页要等审核。
 
+## 歌曲/翻唱稿
+
+- **成片必须有歌词（烧录进画面）**，不要只放壁纸；歌词排版、ASS 生成、B站合集、Pixiv 投稿全套经验见 `python-tools/ptools/tts/COVER.md`。
+- 已发布稿件换视频源：`POST https://member.bilibili.com/x/vu/web/edit?csrf=<bili_jct>`，把同一 aid 的 `videos[].filename` / `cid` 换成新上传的，`web_os=1`；BVID 不变，重新进审核（2026-12-12 两条实测成功）。
+
 ## 给已有稿件追加分 P
 
 模板脚本：`append_re4r_aha_p2.py`（2026-12-04 给 `BV1uskrzxEbF` 追加 P2）。流程：先按普通上传链路把新 mp4 传到 upos，拿到新分 P 的 `filename`/`cid`（即 `biz_id`），再把**原分 P + 新分 P** 全量放进 `videos` 数组，`POST https://member.bilibili.com/x/vu/web/edit`（query 带 `csrf` 和毫秒 `t`），body 带 `aid`；编辑稿 `web_os` 用 1（新投稿 add/v3 用 3），`is_360` 用 -1。提交后整稿会重新进入审核， member 端 `x/web/archive/videos?aid=<aid>` 能立刻看到新分 P，公开播放页要等审核/转码完成。
