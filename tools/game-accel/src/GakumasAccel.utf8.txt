@@ -1,4 +1,4 @@
-@echo off
+﻿@echo off
 setlocal EnableExtensions EnableDelayedExpansion
 title 学园偶像大师 专属加速（只代理游戏这一个进程）
 
@@ -14,10 +14,15 @@ set "PROXY_TYPE=http"
 REM 模式：0 = 只给游戏进程设环境变量，完全不改系统（推荐，默认）
 REM       1 = 兼容模式：再临时改 WinHTTP 系统代理，游戏退出后自动还原
 set "MODE=0"
-REM 游戏主程序路径；留空则依次尝试：脚本参数 > 上次记住的路径 > 弹窗选择
-set "GAME_EXE="
+REM 游戏入口：默认 DMM GAME PLAYER（游戏由它拉起，代理环境变量会传给子进程）
+REM 也可直接写游戏本体 H:\idolmaster\gakumas\gakumas.exe（不带 DMM 令牌可能登不上）
+set "GAME_EXE=C:\Program Files\DMMGamePlayer\DMMGamePlayer.exe"
+REM DMM 客户端已经在跑时，先关掉再带代理环境变量重开（否则游戏拿不到代理）
+set "RESTART_LAUNCHER=1"
 REM ============================================================
 
+set "PATH_FILE=%~dp0game-path.txt"
+set "GAME_NAME=gakumas.exe"
 cd /d "%~dp0"
 
 if /i "%~1"=="--restore" (
@@ -33,22 +38,37 @@ echo   PC 上只有这个游戏走代理，其他应用不受影响
 echo ==========================================
 echo.
 
-REM ---------- 1. 找游戏程序 ----------
-if not "%~1"=="" set "GAME_EXE=%~1"
-if not defined GAME_EXE if exist "%~dp0game-path.txt" set /p GAME_EXE=<"%~dp0game-path.txt"
-if defined GAME_EXE if not exist "%GAME_EXE%" (
-    echo [!] 记录的游戏路径不存在：%GAME_EXE%
-    set "GAME_EXE="
+REM ---------- 0. 游戏已经在跑就不重复启动 ----------
+call :proc_running %GAME_NAME%
+if not errorlevel 1 (
+    echo [i] %GAME_NAME% 已经在运行，不需要再加速启动。
+    echo.
+    pause
+    exit /b 0
 )
+
+REM ---------- 1. 找入口程序 ----------
+if not "%~1"=="" set "GAME_EXE=%~1"
+if not defined GAME_EXE if exist "%PATH_FILE%" set /p GAME_EXE=<"%PATH_FILE%"
+if not defined GAME_EXE goto :after_path_check
+if exist "%GAME_EXE%" goto :after_path_check
+echo [!] 记录的入口不存在：%GAME_EXE%
+set "GAME_EXE="
+:after_path_check
+if not defined GAME_EXE if exist "%PATH_FILE%" del "%PATH_FILE%" >nul 2>&1
 if not defined GAME_EXE call :pick_exe
 if not defined GAME_EXE (
-    echo [x] 没有选择游戏程序，放弃。
+    echo [x] 没有选择游戏入口，放弃。
     echo.
     pause
     exit /b 1
 )
-echo [i] 游戏：%GAME_EXE%
-if not exist "%~dp0game-path.txt" call :save_path
+for %%E in ("%GAME_EXE%") do set "EXE_NAME=%%~nxE"
+echo [i] 入口：%GAME_EXE%
+if not exist "%PATH_FILE%" (
+    >"%PATH_FILE%" echo %GAME_EXE%
+    echo [i] 已记住入口，下次直接用（要换就删掉 game-path.txt）
+)
 
 REM ---------- 2. 找代理端口 ----------
 if not defined PROXY_PORT (
@@ -68,7 +88,7 @@ if not defined PROXY_PORT (
 )
 echo [i] 代理：%PROXY_HOST%:%PROXY_PORT% (%PROXY_TYPE%)
 
-REM ---------- 3. 只给要启动的进程设代理环境变量 ----------
+REM ---------- 3. 只给接下来这个进程设代理环境变量 ----------
 if /i "%PROXY_TYPE%"=="socks5" (
     set "HTTP_PROXY=socks5h://%PROXY_HOST%:%PROXY_PORT%"
     set "HTTPS_PROXY=socks5h://%PROXY_HOST%:%PROXY_PORT%"
@@ -89,13 +109,31 @@ for /f %%C in ('curl -s -o nul -m 8 -x "%HTTP_PROXY%" -w "%%{http_code}" https:/
     if "%%C"=="204" (echo [i] 代理出口连通正常) else (echo [!] 代理出口返回 %%C，可能线路不通)
 )
 
-REM ---------- 5. 兼容模式：临时改 WinHTTP ----------
+REM ---------- 5. DMM 客户端已在运行：先关掉，不然游戏继承不到代理 ----------
+call :proc_running %EXE_NAME%
+if not errorlevel 1 (
+    if "%RESTART_LAUNCHER%"=="1" (
+        echo [!] %EXE_NAME% 已经在运行，它拉起的游戏拿不到这次设置的代理。
+        set /p KILLIT=    先关掉客户端再带代理重开吗？（Y/n）: 
+        if /i "!KILLIT!"=="n" (
+            echo [i] 保持原样启动（游戏不会走代理）。
+        ) else (
+            echo [i] 关闭 %EXE_NAME% ...
+            taskkill /IM "%EXE_NAME%" /T /F >nul 2>&1
+            ping -n 3 127.0.0.1 >nul
+        )
+    ) else (
+        echo [!] %EXE_NAME% 已在运行，游戏将继承旧进程的环境（不走代理）。
+    )
+)
+
+REM ---------- 6. 兼容模式：临时改 WinHTTP ----------
 if "%MODE%"=="1" (
     netsh winhttp set proxy "%PROXY_HOST%:%PROXY_PORT%" >nul 2>&1
     echo [i] 兼容模式：已临时设置 WinHTTP 代理（不认环境变量的客户端靠它）
 )
 
-REM ---------- 6. 启动 ----------
+REM ---------- 7. 启动 ----------
 echo.
 echo 启动：%GAME_EXE%
 start "" "%GAME_EXE%"
@@ -109,21 +147,26 @@ if "%MODE%"=="1" (
     pause
 ) else (
     echo.
-    echo [OK] 已启动。代理只注入到这个进程，其他软件完全不受影响。
-    echo      本窗口可以直接关掉。
-    timeout /t 6 >nul
+    echo [OK] 已启动。代理只注入到这一个进程树，其他软件完全不受影响。
+    ping -n 9 127.0.0.1 >nul
 )
 exit /b 0
 
 
 REM ============================================================
 :pick_exe
-for /f "usebackq delims=" %%F in (`powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms ^| Out-Null; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='选择学园偶像大师主程序'; $d.Filter='程序 (*.exe)^|*.exe^|所有文件 (*.*)^|*.*'; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Out.WriteLine($d.FileName)}"`) do set "GAME_EXE=%%F"
+for /f "usebackq delims=" %%F in (`powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms ^| Out-Null; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='选择学园偶像大师入口（DMMGamePlayer.exe 或 gakumas.exe）'; $d.Filter='程序 (*.exe)^|*.exe^|所有文件 (*.*)^|*.*'; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Out.WriteLine($d.FileName)}"`) do set "GAME_EXE=%%F"
 goto :eof
 
 :save_path
-set /p SAVE=    记住这个游戏路径吗？(Y/n): 
-if /i not "%SAVE%"=="n" >"%~dp0game-path.txt" echo %GAME_EXE%
+if not defined GAME_EXE goto :eof
+set /p SAVE=    记住这个入口吗？(Y/n): 
+if /i not "%SAVE%"=="n" >"%PATH_FILE%" echo %GAME_EXE%
+goto :eof
+
+REM 进程在跑返回 0，没跑返回 1
+:proc_running
+tasklist /FI "IMAGENAME eq %1" /NH 2>nul | find /i "%1" >nul
 goto :eof
 
 :probe
