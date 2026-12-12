@@ -19,8 +19,8 @@ REM 也可直接写游戏本体 H:\idolmaster\gakumas\gakumas.exe（不带 DMM �
 set "DEFAULT_EXE=C:\Program Files\DMMGamePlayer\DMMGamePlayer.exe"
 REM DMM 客户端已经在跑时，先关掉再带代理环境变量重开（否则游戏拿不到代理）
 set "RESTART_LAUNCHER=1"
-REM 浏览器（Edge）登录页也要走代理：1 = 临时把系统代理指向 Clash，EDGE_PROXY_MINUTES 分钟后自动还原
-set "EDGE_PROXY=1"
+REM 浏览器（Edge）登录页代理：1 = 启动时临时把系统代理指向 Clash，EDGE_PROXY_MINUTES 分钟后自动还原；0 = 不自动开（需要登录时跑 EdgeProxy.bat）
+set "EDGE_PROXY=0"
 set "EDGE_PROXY_MINUTES=2"
 REM ============================================================
 
@@ -172,6 +172,7 @@ if "%MODE%"=="1" (
     echo.
     echo [OK] 已启动。游戏/客户端只从这里拿代理，其他软件不受影响。
     if "%EDGE_PROXY%"=="1" echo [i] Edge 等浏览器也临时走代理，%EDGE_PROXY_MINUTES% 分钟后自动还原（立刻还原：GakumasAccel.bat --restore）
+    if "%EDGE_PROXY%"=="0" echo [i] 浏览器（Edge）这次不走代理；DMM 登录页打不开时先跑 EdgeProxy.bat 再登录
     ping -n 9 127.0.0.1 >nul
 )
 exit /b 0

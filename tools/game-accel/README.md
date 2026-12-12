@@ -19,10 +19,12 @@
 | `MODE` | `0` 只给进程设 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`，不动系统（默认）<br>`1` 兼容模式：额外 `netsh winhttp set proxy`，游戏退出后按提示还原 |
 | `GAME_EXE` | 默认 DMM 客户端；`game-path.txt` / 命令行参数优先 |
 | `RESTART_LAUNCHER` | `1`（默认）：DMM 客户端已经在跑时问一句「要不要先关掉再带代理重开」——不关的话游戏继承的是旧进程环境，拿不到代理 |
+| `EDGE_PROXY` | `0`（默认）：不改系统代理，需要登录 Edge 时手动跑 `EdgeProxy.bat`；`1` = 每次启动自动开浏览器代理 |
+| `EDGE_PROXY_MINUTES` | 浏览器代理自动还原的分钟数，默认 `2` |
 
 ## 注意
 
-- **Edge 登录页也要走代理**：DMM 的「ブラウザでログイン」会打开 Edge，Edge 只认系统代理（不认 `HTTP_PROXY`）。所以 `GakumasAccel.bat` 启动时会临时把 **HKCU 系统代理（WinINET）** 指向 Clash，Edge 立刻就生效（实测 msedge 立刻连上 7890），并在 **2 分钟**后自动还原（`EDGE_PROXY_MINUTES` 可改）；`GakumasAccel.bat --restore` 或 `EdgeProxy.bat off` 立刻还原。想单独开/关浏览器代理：`EdgeProxy.bat [端口] [分钟]`（默认 2 分钟，如 `EdgeProxy.bat 7890 10`）。
+- **Edge 登录页代理（默认关）**：DMM 的「ブラウザでログイン」会打开 Edge，Edge 只认系统代理（不认 `HTTP_PROXY`）。默认 `EDGE_PROXY=0` 不动系统代理；**需要登录时跑一次 `EdgeProxy.bat`**（默认开 2 分钟，到点自动还原，实测 Edge 立刻生效），`EdgeProxy.bat off` / `GakumasAccel.bat --restore` 立刻关。想让每次启动都自动开，把 bat 里 `EDGE_PROXY` 改成 `1`。
 - 系统代理开着期间，所有读 WinINET 的程序（浏览器等）都会走 Clash；Clash 的规则会把 `dmm.com` 送到「舰C」组（日本），其他域名照旧按规则分流。所以默认只开 2 分钟。
 - **DMM 客户端是 Electron**：Windows 上它**不认** `HTTP_PROXY` 环境变量（实测只设环境变量 → 弹出「ネットワークに問題があるため、起動に失敗しました」）。所以入口是 `DMMGamePlayer.exe` 时 bat 会自动加 `--proxy-server=http://<代理>`（Chromium 开关，实测能正常到登录页）。环境变量照样设上，给游戏子进程用。
 - **出口要日本**：bat 会走代理查一次 `api.ip.sb/geoip`，非 JP 会提示去 Clash 切日本节点。本机 Clash 规则里 `dmm.com` / `dmm.co.jp` / `dmmgames.com` 已直接指到「舰C」组（当前 = 日本-优化2），走代理就是日本出口。

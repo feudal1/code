@@ -19,8 +19,8 @@ REM Ò²¿ÉÖ±½ÓÐ´ÓÎÏ·±¾Ìå H:\idolmaster\gakumas\gakumas.exe£¨²»´ø DMM ÁîÅÆ¿ÉÄÜµÇ²»É
 set "DEFAULT_EXE=C:\Program Files\DMMGamePlayer\DMMGamePlayer.exe"
 REM DMM ¿Í»§¶ËÒÑ¾­ÔÚÅÜÊ±£¬ÏÈ¹ØµôÔÙ´ø´úÀí»·¾³±äÁ¿ÖØ¿ª£¨·ñÔòÓÎÏ·ÄÃ²»µ½´úÀí£©
 set "RESTART_LAUNCHER=1"
-REM ä¯ÀÀÆ÷£¨Edge£©µÇÂ¼Ò³Ò²Òª×ß´úÀí£º1 = ÁÙÊ±°ÑÏµÍ³´úÀíÖ¸Ïò Clash£¬EDGE_PROXY_MINUTES ·ÖÖÓºó×Ô¶¯»¹Ô­
-set "EDGE_PROXY=1"
+REM ä¯ÀÀÆ÷£¨Edge£©µÇÂ¼Ò³´úÀí£º1 = Æô¶¯Ê±ÁÙÊ±°ÑÏµÍ³´úÀíÖ¸Ïò Clash£¬EDGE_PROXY_MINUTES ·ÖÖÓºó×Ô¶¯»¹Ô­£»0 = ²»×Ô¶¯¿ª£¨ÐèÒªµÇÂ¼Ê±ÅÜ EdgeProxy.bat£©
+set "EDGE_PROXY=0"
 set "EDGE_PROXY_MINUTES=2"
 REM ============================================================
 
@@ -172,6 +172,7 @@ if "%MODE%"=="1" (
     echo.
     echo [OK] ÒÑÆô¶¯¡£ÓÎÏ·/¿Í»§¶ËÖ»´ÓÕâÀïÄÃ´úÀí£¬ÆäËûÈí¼þ²»ÊÜÓ°Ïì¡£
     if "%EDGE_PROXY%"=="1" echo [i] Edge µÈä¯ÀÀÆ÷Ò²ÁÙÊ±×ß´úÀí£¬%EDGE_PROXY_MINUTES% ·ÖÖÓºó×Ô¶¯»¹Ô­£¨Á¢¿Ì»¹Ô­£ºGakumasAccel.bat --restore£©
+    if "%EDGE_PROXY%"=="0" echo [i] ä¯ÀÀÆ÷£¨Edge£©Õâ´Î²»×ß´úÀí£»DMM µÇÂ¼Ò³´ò²»¿ªÊ±ÏÈÅÜ EdgeProxy.bat ÔÙµÇÂ¼
     ping -n 9 127.0.0.1 >nul
 )
 exit /b 0
