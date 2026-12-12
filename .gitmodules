@@ -79,3 +79,9 @@
 [submodule "phone-audio"]
 	path = phone-audio
 	url = git@gitee.com:feudal_1/phone-audio.git
+[submodule "opencode-dashboard"]
+	path = opencode-dashboard
+	url = git@gitee.com:feudal_1/opencode-dashboard.git
+[submodule "cursor-dashboard"]
+	path = cursor-dashboard
+	url = git@gitee.com:feudal_1/cursor-dashboard.git
