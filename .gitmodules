@@ -85,3 +85,6 @@
 [submodule "cursor-dashboard"]
 	path = cursor-dashboard
 	url = git@gitee.com:feudal_1/cursor-dashboard.git
+[submodule "qqbot-android"]
+	path = qqbot-android
+	url = git@gitee.com:feudal_1/qqbot-android.git

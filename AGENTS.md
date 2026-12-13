@@ -38,17 +38,18 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **mech_course_3d** | `E:\code\mech_course_3d` | 机械原理 3D 演示课（当前**私有**）：机构全部用 Feudal3D 参数化建模（`models/*.f3d.json`，应用里能直接打开），无头 Chromium 驱动真实 Feudal3D 页面逐帧渲染，日语旁白 + 中文字幕。`kit/` = 建模 + 运动学 + 渲染器 + 全程干涉扫描（`npm run check`），`course/` = 讲稿时间轴 / 标注 / 验收；第一讲 `lessons/01_linkage_3d/`（四杆与曲柄滑块，约 8 分半）；入口 `AGENTS.md`，媒体不进库 |
 | **feudalkancolle** | \E:\code\feudalkancolle\ | 舰C配队知识库+手机捕获端：全舰船/装备数据（kcdata）、海域带路（舰娘百科 wikitext）、掉落统计（kanlog.info），Devin 直接答配队/制空/桶耗题；配对捕获服务器 8812 + 安卓 APK（内置 HTTP 代理抓 kcsapi） |
 | **stock-sim-qqbot** | `E:\code\stock-sim-qqbot` | A 股 30 分钟纸面模拟 + 官方 QQ C2C 每日买卖播报（**私有，不开源**）；策略 S12 + 近两个月超大单+大单净流入筛选；回测脚本与扩样报告在 `research/` |
+| **qqbot-android** | `E:\code\qqbot-android` | 手机常驻 QQ 单聊机器人（**私有，不开源**）：零依赖 Java APK 直连 QQ 官方网关 + 模型供应商回退（opencode-go → wawazz → 找财猫），电脑不在线也能聊；聊天记录同步 InfinityFree `https://feudal.ifree.page/qqbot/`，电脑端网页或 `python -m qqbot_bridge history` 同看；APK 发私有仓 `apks` 发行版 |
 | **private-data** | `E:\code\private-data` | 私人数据仓库（**私有，不开源**） |
 | **tv-player** | `E:\code\tv-player` | 海尔老电视（Android 5.1）极简遥控器播放器 `com.devin.tvplayer`：本地 /sdcard 视频 + 在线视频（拉 chat-proxy `/api/math-videos`，电脑出新片电视上直接能看）；HTTP 控制口 7755；无依赖单 Java 文件，`build.ps1` 一键出包 |
 | **tools/biliup** | `E:\code\tools\biliup` | B站投稿链路（bilitool 分块上传 + web add/v3 投稿，登录态 `feudal_`）。**普通视频传 B 站走这里**，不要放进 math-videos 库；用法见该目录 `README.md` |
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
 - 远程均在 Gitee `feudal_1` 名下同名仓库。
-- **公开性例外：`as`、`solidgai`（2026-11-04 用户明确指定）、`stock-sim-qqbot`（2026-11-06，用户明确指定不开源）以及 `private-data`（2026-11-10 用户明确指定为私人数据闭源仓库）必须保持私有，不得开源或公开。以后即使用户笼统说“仓库都开源”，也要保留这些例外，除非用户明确点名撤销限制。**
+- **公开性例外：`as`、`solidgai`（2026-11-04 用户明确指定）、`stock-sim-qqbot`（2026-11-06，用户明确指定不开源）、`qqbot-android`（2026-12-13，APK 内含 QQ/模型凭据）以及 `private-data`（2026-11-10 用户明确指定为私人数据闭源仓库）必须保持私有，不得开源或公开。以后即使用户笼统说“仓库都开源”，也要保留这些例外，除非用户明确点名撤销限制。**
 - 处理任务前先切到对应仓库；不要再引用 `E:\code\code\...` 旧路径。
 - **别人的/第三方项目**下载到 `E:\别人的code\<项目名>`（如 `E:\别人的code\PA_Agent`），不进本仓库、不挂 submodule。需要用外部项目时统一放那里。
 - Gitee API 令牌（建库/改仓库设置用）存本机 `E:\code\gitee_token.txt`（已 gitignore，**别提交、别外传**；文件第二行是 32 位 token）；用法：`POST https://gitee.com/api/v5/user/repos`，body 带 `access_token`。
-- **安卓 APK 发布**：`node scripts/publish-apks-gitee.mjs`（可加 `feudal3d`/`kaoyan`/`story`/`tvplayer` 参数只发一个）。feudal3d + 考研 + 剧情对话 + 电视播放器 release 包挂本仓库 `apks` 发行版（同名附件自动覆盖），直链 `https://gitee.com/feudal_1/code/releases/download/apks/feudal3d.apk` / `kaoyan.apk` / `story.apk` / `tvplay.apk`，下载页 `releases/latest`。每次发版同步更新 `apks.json` 版本清单附件（App 启动自检拿它比 versionCode）。InfinityFree `htdocs/apk/` 上传已弃用；各仓库另有 `npm run apk:publish` 快捷命令。
+- **安卓 APK 发布**：`node scripts/publish-apks-gitee.mjs`（可加 `feudal3d`/`kaoyan`/`story`/`tvplayer` 参数只发一个）。feudal3d + 考研 + 剧情对话 + 电视播放器 release 包挂本仓库 `apks` 发行版（同名附件自动覆盖），直链 `https://gitee.com/feudal_1/code/releases/download/apks/feudal3d.apk` / `kaoyan.apk` / `story.apk` / `tvplay.apk`，下载页 `releases/latest`。每次发版同步更新 `apks.json` 版本清单附件（App 启动自检拿它比 versionCode）。InfinityFree `htdocs/apk/` 上传已弃用；各仓库另有 `npm run apk:publish` 快捷命令。**含凭据的 APK 不发这里**：qqbot-android 走自己的私有仓库发行版（`node E:\code\qqbot-android\scripts\publish-apk.mjs`）。
 
 ## PA_Agent 行情 AI 分析（E:\别人的code\PA_Agent）
 
