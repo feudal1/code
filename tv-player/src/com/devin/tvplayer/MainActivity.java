@@ -227,6 +227,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final String FAV_FLZT_MID = "199787639";
     private static final String FAV_FLZT_LABEL = "法外狂徒张三的日记";
 
+    /** 收藏：猎人战情室（俄乌/也门/缅甸沙盘）。投稿列表走 chat-proxy /api/bili-up-videos——
+     *  TV 直连 B站空间接口必被 -352 风控（缺 buvid + dm_img 参数 + 登录态），服务端带齐才有 832 条 */
+    private static final String FAV_LRZQS_VOD_KEY = "vod://favlrzqs:2109906209";
+    private static final String FAV_LRZQS_MID = "2109906209";
+    private static final String FAV_LRZQS_LABEL = "猎人战情室";
+
     private static final String FAV_CHUHAN_VOD_KEY = "vod://favchuhan:48449";
     private static final String FAV_CHUHAN_LABEL = "楚汉传奇 · 楚汉争霸（金鹰·80集）";
     /** {分集名, 原始 m3u8 页址} — 金鹰 jinyingm3u8 / 楚汉传奇 */
@@ -883,14 +889,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void postCache(final int t, final List<String> labels, final List<String> paths) {
         if (t == 13) {
-            addFavPinnedHornVod(labels, paths);
-            addFavPinnedLuhuoVod(labels, paths);
-            addFavPinnedChuhanVod(labels, paths);
-            addFavPinnedJoeVod(labels, paths);
-            addFavPinnedEvaVod(labels, paths);
-            addFavPinnedSteelVod(labels, paths);
-            addFavPinnedPxdVod(labels, paths);
-            addFavPinnedFlztVod(labels, paths);
+            addFavRows(labels, paths);
         }
         ui.post(new Runnable() {
             public void run() {
@@ -1763,19 +1762,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         tabMaxPage[11] = BOLLYWOOD_SEARCH.length;
     }
 
-    /** 收藏首页：置顶行写死 + 路祸社 UP 列表按 TTL 动态拉取 */
+    /** 收藏首页：写死/预置行 + UP 行（UP 列表只吃本地缓存，没缓存点进去再拉，保证这页秒开） */
     private void fetchFavoritesCurated(List<String> titles, List<String> srcsOut, int tabIdx) {
-        loadFavLuhuoVodMap(false);
-        loadFavPxdVodMap(false);
-        loadFavFlztVodMap(false);
-        addFavPinnedHornVod(titles, srcsOut);
-        addFavPinnedLuhuoVod(titles, srcsOut);
-        addFavPinnedChuhanVod(titles, srcsOut);
-        addFavPinnedJoeVod(titles, srcsOut);
-        addFavPinnedEvaVod(titles, srcsOut);
-        addFavPinnedSteelVod(titles, srcsOut);
-        addFavPinnedPxdVod(titles, srcsOut);
-        addFavPinnedFlztVod(titles, srcsOut);
+        addFavRows(titles, srcsOut);
         tabPage[tabIdx] = 1;
         tabMaxPage[tabIdx] = 1;
     }
@@ -1831,60 +1820,52 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         srcsOut.add(0, src);
     }
 
-    private static final int[] WBI_MIXIN_KEY_ENC_TAB = {
-            46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
-            33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61,
-            26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20,
-            34, 44, 52,
-    };
-
-    private static String wbiKeyFromUrl(String url) {
-        int i = url.lastIndexOf('/');
-        String name = i >= 0 ? url.substring(i + 1) : url;
-        int dot = name.indexOf('.');
-        return dot >= 0 ? name.substring(0, dot) : name;
-    }
-
-    private static String wbiMixinKey(String imgKey, String subKey) {
-        String orig = imgKey + subKey;
-        StringBuilder mixin = new StringBuilder();
-        for (int idx : WBI_MIXIN_KEY_ENC_TAB) mixin.append(orig.charAt(idx));
-        return mixin.substring(0, 32);
-    }
-
-    private static String biliQuerySorted(java.util.Map<String, String> params) throws Exception {
-        java.util.TreeMap<String, String> sorted = new java.util.TreeMap<String, String>(params);
-        StringBuilder qs = new StringBuilder();
-        for (java.util.Map.Entry<String, String> e : sorted.entrySet()) {
-            if (qs.length() > 0) qs.append('&');
-            qs.append(URLEncoder.encode(e.getKey(), "UTF-8"));
-            qs.append('=');
-            qs.append(URLEncoder.encode(e.getValue(), "UTF-8"));
+    /** 收藏里的 UP 页：走 chat-proxy 拉投稿列表（服务端带登录态 + 风控参数翻页，电视自己拉必 -352） */
+    private boolean loadFavUpVodMap(String key, String mid, String cachePrefix, boolean force) {
+        if (!force) {
+            List<String[]> cur = vodMap.get(key);
+            if (cur != null && cur.size() > 0) return true;
+            String cached = prefs.getString("fav_" + cachePrefix + "_json", "");
+            long ts = prefs.getLong("fav_" + cachePrefix + "_ts", 0L);
+            if (cached.length() > 2 && System.currentTimeMillis() - ts < FAV_LUHUO_CACHE_MS) {
+                if (applyFavUpCacheJson(key, cached)) return true;
+            }
         }
-        return qs.toString();
+        if (remoteBase.length() == 0) return false;
+        // 服务端一次给全量（猎人战情室 832 条约 30 秒，之后服务端缓存 30 分钟），读超时放大
+        String body = httpGet(remoteBase + "/api/bili-up-videos?mid=" + mid, false, 8000, 120000);
+        if (body == null) {
+            evlog("favUp " + cachePrefix + " http null");
+            return false;
+        }
+        try {
+            JSONObject root = new JSONObject(body);
+            JSONArray items = root.optJSONArray("items");
+            if (items == null || items.length() == 0) return false;
+            JSONArray cache = new JSONArray();
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it == null) continue;
+                String bvid = it.optString("bvid", "");
+                if (bvid.length() == 0) continue;
+                JSONObject c = new JSONObject();
+                c.put("bvid", bvid);
+                c.put("title", it.optString("title", bvid));
+                cache.put(c);
+            }
+            if (!applyFavUpCacheJson(key, cache.toString())) return false;
+            prefs.edit().putString("fav_" + cachePrefix + "_json", cache.toString())
+                    .putLong("fav_" + cachePrefix + "_ts", System.currentTimeMillis()).apply();
+            evlog("favUp " + cachePrefix + " loaded " + cache.length());
+            return true;
+        } catch (Exception e) {
+            evlog("loadFavUpVodMap " + cachePrefix + " " + e);
+            return false;
+        }
     }
 
-    private String[] loadBiliWbiKeys() throws Exception {
-        String body = fetchJson("https://api.bilibili.com/x/web-interface/nav");
-        if (body == null) throw new Exception("nav null");
-        JSONObject wbi = new JSONObject(body).getJSONObject("data").getJSONObject("wbi_img");
-        return new String[]{
-                wbiKeyFromUrl(wbi.getString("img_url")),
-                wbiKeyFromUrl(wbi.getString("sub_url")),
-        };
-    }
-
-    private String wbiSignedSearchUrl(java.util.Map<String, String> params, String imgKey, String subKey) throws Exception {
-        params.put("wts", String.valueOf(System.currentTimeMillis() / 1000L));
-        String qs = biliQuerySorted(params);
-        java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
-        byte[] digest = md.digest((qs + wbiMixinKey(imgKey, subKey)).getBytes("UTF-8"));
-        StringBuilder rid = new StringBuilder();
-        for (byte b : digest) rid.append(String.format("%02x", b & 0xff));
-        return "https://api.bilibili.com/x/space/wbi/arc/search?" + qs + "&w_rid=" + rid.toString();
-    }
-
-    private boolean applyFavLuhuoCacheJson(String json) {
+    /** [{bvid,title}] → vodMap[key] 的分集表（新→旧） */
+    private boolean applyFavUpCacheJson(String key, String json) {
         try {
             JSONArray arr = new JSONArray(json);
             List<String[]> eps = new ArrayList<String[]>();
@@ -1901,315 +1882,56 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 });
             }
             if (eps.size() == 0) return false;
-            vodMap.put(FAV_LUHUO_VOD_KEY, eps);
+            vodMap.put(key, eps);
             return true;
         } catch (Exception e) {
-            evlog("applyFavLuhuoCache " + e);
+            evlog("applyFavUpCache " + e);
             return false;
         }
     }
 
-  /** 拉取 UP 路祸社投稿（WBI 空间翻页）；成功返回 true */
-    private boolean loadFavLuhuoVodMap(boolean force) {
-        if (!force) {
-            List<String[]> cur = vodMap.get(FAV_LUHUO_VOD_KEY);
-            if (cur != null && cur.size() > 0) return true;
-            long ts = prefs.getLong("fav_luhuo_ts", 0L);
-            String cached = prefs.getString("fav_luhuo_json", "");
-            if (cached.length() > 2 && System.currentTimeMillis() - ts < FAV_LUHUO_CACHE_MS) {
-                if (applyFavLuhuoCacheJson(cached)) return true;
-            }
+    /** 置顶一行：只用本地 prefs 缓存上屏（不联网，收藏页要秒开）；没缓存写「点开加载」，点进去再后台拉 */
+    private void addFavPinnedUpVod(List<String> titles, List<String> srcsOut,
+                                   String key, String label, String cachePrefix, int pos) {
+        if (vodMap.get(key) == null) {
+            String cached = prefs.getString("fav_" + cachePrefix + "_json", "");
+            if (cached.length() > 2) applyFavUpCacheJson(key, cached);
         }
-        try {
-            String[] wbi = loadBiliWbiKeys();
-            JSONArray cache = new JSONArray();
-            List<String[]> eps = new ArrayList<String[]>();
-            java.util.HashMap<String, String> base = new java.util.HashMap<String, String>();
-            base.put("mid", FAV_LUHUO_MID);
-            base.put("ps", "30");
-            base.put("order", "pubdate");
-            for (int pn = 1; pn <= 25; pn++) {
-                base.put("pn", String.valueOf(pn));
-                String url = wbiSignedSearchUrl(new java.util.HashMap<String, String>(base), wbi[0], wbi[1]);
-                String body = fetchJson(url);
-                if (body == null) break;
-                JSONObject root = new JSONObject(body);
-                if (root.optInt("code", -1) != 0) {
-                    evlog("luhuo arc pn=" + pn + " " + root.optString("message"));
-                    break;
-                }
-                JSONArray vlist = root.getJSONObject("data").getJSONObject("list").getJSONArray("vlist");
-                if (vlist.length() == 0) break;
-                for (int i = 0; i < vlist.length(); i++) {
-                    JSONObject v = vlist.getJSONObject(i);
-                    String bvid = v.optString("bvid", "");
-                    if (bvid.length() == 0) continue;
-                    String title = v.optString("title", bvid);
-                    JSONObject c = new JSONObject();
-                    c.put("bvid", bvid);
-                    c.put("title", title);
-                    cache.put(c);
-                }
-                if (pn < 25) Thread.sleep(350);
-            }
-            for (int i = 0; i < cache.length(); i++) {
-                JSONObject it = cache.getJSONObject(i);
-                String bvid = it.getString("bvid");
-                String title = it.optString("title", bvid);
-                if (title.length() > 34) title = title.substring(0, 34);
-                eps.add(new String[]{
-                        String.format("%03d %s", i + 1, title),
-                        "bili://" + bvid + "/0",
-                });
-            }
-            if (eps.size() == 0) return false;
-            vodMap.put(FAV_LUHUO_VOD_KEY, eps);
-            prefs.edit().putString("fav_luhuo_json", cache.toString()).putLong("fav_luhuo_ts", System.currentTimeMillis()).apply();
-            evlog("luhuo loaded " + eps.size());
-            return true;
-        } catch (Exception e) {
-            evlog("loadFavLuhuoVodMap " + e);
-            return false;
-        }
-    }
-
-    private void ensureFavLuhuoVodMap() {
-        loadFavLuhuoVodMap(false);
-    }
-
-    private void addFavPinnedLuhuoVod(List<String> titles, List<String> srcsOut) {
-        ensureFavLuhuoVodMap();
-        List<String[]> eps = vodMap.get(FAV_LUHUO_VOD_KEY);
-        String tag = FAV_LUHUO_LABEL;
-        if (eps != null && eps.size() > 0) tag = FAV_LUHUO_LABEL + "（" + eps.size() + "期·新→旧）";
-        else tag = FAV_LUHUO_LABEL + "（列表未拉到）";
-        String src = FAV_LUHUO_VOD_KEY;
+        List<String[]> eps = vodMap.get(key);
+        String tag;
+        if (eps != null && eps.size() > 0) tag = label + "（" + eps.size() + " 期·新→旧）";
+        else tag = label + "（点开加载）";
+        String src = key;
         int idx = srcsOut.indexOf(src);
         if (idx >= 0) {
             titles.remove(idx);
             srcsOut.remove(idx);
         }
-        int at = Math.min(1, titles.size());
+        int at = Math.min(pos, titles.size());
         titles.add(at, "【收藏】" + tag);
         srcsOut.add(at, src);
     }
 
-    private boolean applyFavPxdCacheJson(String json) {
-        try {
-            JSONArray arr = new JSONArray(json);
-            List<String[]> eps = new ArrayList<String[]>();
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject it = arr.optJSONObject(i);
-                if (it == null) continue;
-                String bvid = it.optString("bvid", "");
-                if (bvid.length() == 0) continue;
-                String title = it.optString("title", bvid);
-                if (title.length() > 34) title = title.substring(0, 34);
-                eps.add(new String[]{
-                        String.format("%03d %s", i + 1, title),
-                        "bili://" + bvid + "/0",
-                });
-            }
-            if (eps.size() == 0) return false;
-            vodMap.put(FAV_PXDX_VOD_KEY, eps);
-            return true;
-        } catch (Exception e) {
-            evlog("applyFavPxdCache " + e);
-            return false;
-        }
+    /** 收藏页的行顺序统一在这里排（首页和 postCache 都走它，避免两处顺序不一致） */
+    private void addFavRows(List<String> titles, List<String> srcsOut) {
+        addFavPinnedHornVod(titles, srcsOut);                                                    // 0
+        addFavPinnedUpVod(titles, srcsOut, FAV_LRZQS_VOD_KEY, FAV_LRZQS_LABEL, "lrzqs", 1);
+        addFavPinnedUpVod(titles, srcsOut, FAV_LUHUO_VOD_KEY, FAV_LUHUO_LABEL, "luhuo", 2);
+        addFavPinnedChuhanVod(titles, srcsOut);
+        addFavPinnedJoeVod(titles, srcsOut);
+        addFavPinnedEvaVod(titles, srcsOut);
+        addFavPinnedSteelVod(titles, srcsOut);
+        addFavPinnedUpVod(titles, srcsOut, FAV_PXDX_VOD_KEY, FAV_PXDX_LABEL, "pxdx", Integer.MAX_VALUE);
+        addFavPinnedUpVod(titles, srcsOut, FAV_FLZT_VOD_KEY, FAV_FLZT_LABEL, "flzt", Integer.MAX_VALUE);
     }
 
-    /** 拉取 UP 上校派大星投稿（WBI 空间翻页）；成功返回 true */
-    private boolean loadFavPxdVodMap(boolean force) {
-        if (!force) {
-            List<String[]> cur = vodMap.get(FAV_PXDX_VOD_KEY);
-            if (cur != null && cur.size() > 0) return true;
-            long ts = prefs.getLong("fav_pxdx_ts", 0L);
-            String cached = prefs.getString("fav_pxdx_json", "");
-            if (cached.length() > 2 && System.currentTimeMillis() - ts < FAV_LUHUO_CACHE_MS) {
-                if (applyFavPxdCacheJson(cached)) return true;
-            }
-        }
-        try {
-            String[] wbi = loadBiliWbiKeys();
-            JSONArray cache = new JSONArray();
-            List<String[]> eps = new ArrayList<String[]>();
-            java.util.HashMap<String, String> base = new java.util.HashMap<String, String>();
-            base.put("mid", FAV_PXDX_MID);
-            base.put("ps", "30");
-            base.put("order", "pubdate");
-            for (int pn = 1; pn <= 25; pn++) {
-                base.put("pn", String.valueOf(pn));
-                String url = wbiSignedSearchUrl(new java.util.HashMap<String, String>(base), wbi[0], wbi[1]);
-                String body = fetchJson(url);
-                if (body == null) break;
-                JSONObject root = new JSONObject(body);
-                if (root.optInt("code", -1) != 0) {
-                    evlog("pxdx arc pn=" + pn + " " + root.optString("message"));
-                    break;
-                }
-                JSONArray vlist = root.getJSONObject("data").getJSONObject("list").getJSONArray("vlist");
-                if (vlist.length() == 0) break;
-                for (int i = 0; i < vlist.length(); i++) {
-                    JSONObject v = vlist.getJSONObject(i);
-                    String bvid = v.optString("bvid", "");
-                    if (bvid.length() == 0) continue;
-                    String title = v.optString("title", bvid);
-                    JSONObject c = new JSONObject();
-                    c.put("bvid", bvid);
-                    c.put("title", title);
-                    cache.put(c);
-                }
-                if (pn < 25) Thread.sleep(350);
-            }
-            for (int i = 0; i < cache.length(); i++) {
-                JSONObject it = cache.getJSONObject(i);
-                String bvid = it.getString("bvid");
-                String title = it.optString("title", bvid);
-                if (title.length() > 34) title = title.substring(0, 34);
-                eps.add(new String[]{
-                        String.format("%03d %s", i + 1, title),
-                        "bili://" + bvid + "/0",
-                });
-            }
-            if (eps.size() == 0) return false;
-            vodMap.put(FAV_PXDX_VOD_KEY, eps);
-            prefs.edit().putString("fav_pxdx_json", cache.toString()).putLong("fav_pxdx_ts", System.currentTimeMillis()).apply();
-            evlog("pxdx loaded " + eps.size());
-            return true;
-        } catch (Exception e) {
-            evlog("loadFavPxdVodMap " + e);
-            return false;
-        }
-    }
-
-    private void ensureFavPxdVodMap() {
-        loadFavPxdVodMap(false);
-    }
-
-    private void addFavPinnedPxdVod(List<String> titles, List<String> srcsOut) {
-        ensureFavPxdVodMap();
-        List<String[]> eps = vodMap.get(FAV_PXDX_VOD_KEY);
-        String tag = FAV_PXDX_LABEL;
-        if (eps != null && eps.size() > 0) tag = FAV_PXDX_LABEL + "（" + eps.size() + "期·新→旧）";
-        else tag = FAV_PXDX_LABEL + "（列表未拉到）";
-        String src = FAV_PXDX_VOD_KEY;
-        int idx = srcsOut.indexOf(src);
-        if (idx >= 0) {
-            titles.remove(idx);
-            srcsOut.remove(idx);
-        }
-        titles.add("【收藏】" + tag);
-        srcsOut.add(src);
-    }
-
-    private boolean applyFavFlztCacheJson(String json) {
-        try {
-            JSONArray arr = new JSONArray(json);
-            List<String[]> eps = new ArrayList<String[]>();
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject it = arr.optJSONObject(i);
-                if (it == null) continue;
-                String bvid = it.optString("bvid", "");
-                if (bvid.length() == 0) continue;
-                String title = it.optString("title", bvid);
-                if (title.length() > 34) title = title.substring(0, 34);
-                eps.add(new String[]{
-                        String.format("%03d %s", i + 1, title),
-                        "bili://" + bvid + "/0",
-                });
-            }
-            if (eps.size() == 0) return false;
-            vodMap.put(FAV_FLZT_VOD_KEY, eps);
-            return true;
-        } catch (Exception e) {
-            evlog("applyFavFlztCache " + e);
-            return false;
-        }
-    }
-
-    /** 拉取 UP 法外狂徒张三的日记投稿（WBI 空间翻页）；成功返回 true */
-    private boolean loadFavFlztVodMap(boolean force) {
-        if (!force) {
-            List<String[]> cur = vodMap.get(FAV_FLZT_VOD_KEY);
-            if (cur != null && cur.size() > 0) return true;
-            long ts = prefs.getLong("fav_flzt_ts", 0L);
-            String cached = prefs.getString("fav_flzt_json", "");
-            if (cached.length() > 2 && System.currentTimeMillis() - ts < FAV_LUHUO_CACHE_MS) {
-                if (applyFavFlztCacheJson(cached)) return true;
-            }
-        }
-        try {
-            String[] wbi = loadBiliWbiKeys();
-            JSONArray cache = new JSONArray();
-            List<String[]> eps = new ArrayList<String[]>();
-            java.util.HashMap<String, String> base = new java.util.HashMap<String, String>();
-            base.put("mid", FAV_FLZT_MID);
-            base.put("ps", "30");
-            base.put("order", "pubdate");
-            for (int pn = 1; pn <= 25; pn++) {
-                base.put("pn", String.valueOf(pn));
-                String url = wbiSignedSearchUrl(new java.util.HashMap<String, String>(base), wbi[0], wbi[1]);
-                String body = fetchJson(url);
-                if (body == null) break;
-                JSONObject root = new JSONObject(body);
-                if (root.optInt("code", -1) != 0) {
-                    evlog("flzt arc pn=" + pn + " " + root.optString("message"));
-                    break;
-                }
-                JSONArray vlist = root.getJSONObject("data").getJSONObject("list").getJSONArray("vlist");
-                if (vlist.length() == 0) break;
-                for (int i = 0; i < vlist.length(); i++) {
-                    JSONObject v = vlist.getJSONObject(i);
-                    String bvid = v.optString("bvid", "");
-                    if (bvid.length() == 0) continue;
-                    String title = v.optString("title", bvid);
-                    JSONObject c = new JSONObject();
-                    c.put("bvid", bvid);
-                    c.put("title", title);
-                    cache.put(c);
-                }
-                if (pn < 25) Thread.sleep(350);
-            }
-            for (int i = 0; i < cache.length(); i++) {
-                JSONObject it = cache.getJSONObject(i);
-                String bvid = it.getString("bvid");
-                String title = it.optString("title", bvid);
-                if (title.length() > 34) title = title.substring(0, 34);
-                eps.add(new String[]{
-                        String.format("%03d %s", i + 1, title),
-                        "bili://" + bvid + "/0",
-                });
-            }
-            if (eps.size() == 0) return false;
-            vodMap.put(FAV_FLZT_VOD_KEY, eps);
-            prefs.edit().putString("fav_flzt_json", cache.toString()).putLong("fav_flzt_ts", System.currentTimeMillis()).apply();
-            evlog("flzt loaded " + eps.size());
-            return true;
-        } catch (Exception e) {
-            evlog("loadFavFlztVodMap " + e);
-            return false;
-        }
-    }
-
-    private void ensureFavFlztVodMap() {
-        loadFavFlztVodMap(false);
-    }
-
-    private void addFavPinnedFlztVod(List<String> titles, List<String> srcsOut) {
-        ensureFavFlztVodMap();
-        List<String[]> eps = vodMap.get(FAV_FLZT_VOD_KEY);
-        String tag = FAV_FLZT_LABEL;
-        if (eps != null && eps.size() > 0) tag = FAV_FLZT_LABEL + "（" + eps.size() + "期·新→旧）";
-        else tag = FAV_FLZT_LABEL + "（列表未拉到）";
-        String src = FAV_FLZT_VOD_KEY;
-        int idx = srcsOut.indexOf(src);
-        if (idx >= 0) {
-            titles.remove(idx);
-            srcsOut.remove(idx);
-        }
-        titles.add("【收藏】" + tag);
-        srcsOut.add(src);
+    /** 收藏里的 UP 页 → {vodKey, mid, prefs 前缀, 名字}；不是 UP 页返回 null */
+    private static String[] favUpOf(String id) {
+        if (FAV_LRZQS_VOD_KEY.equals(id)) return new String[]{id, FAV_LRZQS_MID, "lrzqs", FAV_LRZQS_LABEL};
+        if (FAV_LUHUO_VOD_KEY.equals(id)) return new String[]{id, FAV_LUHUO_MID, "luhuo", FAV_LUHUO_LABEL};
+        if (FAV_PXDX_VOD_KEY.equals(id)) return new String[]{id, FAV_PXDX_MID, "pxdx", FAV_PXDX_LABEL};
+        if (FAV_FLZT_VOD_KEY.equals(id)) return new String[]{id, FAV_FLZT_MID, "flzt", FAV_FLZT_LABEL};
+        return null;
     }
 
     private void ensureFavChuhanVodMap() {
@@ -2234,7 +1956,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             titles.remove(idx);
             srcsOut.remove(idx);
         }
-        int at = Math.min(2, titles.size());
+        int at = titles.size(); // 顺序由 addFavRows 的调用次序决定
         titles.add(at, "【收藏】" + FAV_CHUHAN_LABEL);
         srcsOut.add(at, src);
     }
@@ -2262,7 +1984,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             titles.remove(idx);
             srcsOut.remove(idx);
         }
-        int at = Math.min(3, titles.size());
+        int at = titles.size();
         titles.add(at, "【收藏】" + FAV_JOE_LABEL);
         srcsOut.add(at, src);
     }
@@ -2289,7 +2011,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             titles.remove(idx);
             srcsOut.remove(idx);
         }
-        int at = Math.min(4, titles.size());
+        int at = titles.size();
         titles.add(at, "【收藏】" + FAV_EVA_LABEL);
         srcsOut.add(at, src);
     }
@@ -2414,14 +2136,28 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     /** vod 页点进某部片：列出分集/源，首行「返回」回片单 */
-    private void showEps(String id) {
+    private void showEps(final String id) {
         if (FAV_STEEL_VOD_KEY.equals(id)) ensureFavSteelVodMap();
         if (FAV_HORN_VOD_KEY.equals(id)) ensureFavHornVodMap();
-        if (FAV_LUHUO_VOD_KEY.equals(id)) {
-            if (vodMap.get(FAV_LUHUO_VOD_KEY) == null || vodMap.get(FAV_LUHUO_VOD_KEY).size() == 0) {
-                osd("正在拉取路祸社列表…");
-                loadFavLuhuoVodMap(true);
-            } else ensureFavLuhuoVodMap();
+        // UP 页：分集表还没拉到就后台拉一次（拉列表要几十秒，不能卡 UI 线程），拉完自动展开
+        final String[] up = favUpOf(id);
+        if (up != null) {
+            List<String[]> cur = vodMap.get(id);
+            if (cur == null || cur.size() == 0) {
+                osd("正在拉取" + up[3] + "列表…");
+                new Thread(new Runnable() {
+                    public void run() {
+                        final boolean ok = loadFavUpVodMap(id, up[1], up[2], true);
+                        ui.post(new Runnable() {
+                            public void run() {
+                                if (ok) showEps(id);
+                                else osd(up[3] + " 列表拉取失败，检查电脑 chat-proxy 是否在跑");
+                            }
+                        });
+                    }
+                }, "favUp-" + up[2]).start();
+                return;
+            }
         }
         if (FAV_CHUHAN_VOD_KEY.equals(id)) ensureFavChuhanVodMap();
         if (FAV_JOE_VOD_KEY.equals(id)) ensureFavJoeVodMap();
@@ -2468,17 +2204,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         return false;
     }
 
-    private boolean isFavLuhuoBiliPlaySrc(String src) {
-        List<String[]> eps = vodMap.get(FAV_LUHUO_VOD_KEY);
-        if (eps == null || src == null) return false;
-        for (String[] e : eps) {
-            if (src.equals(e[1])) return true;
+    /** src 是不是某个收藏 UP 页里的条目（这些走直连 mp4：能拖进度、进度角标正常，老电视不秒退） */
+    private boolean isFavUpPlaySrc(String src) {
+        if (src == null) return false;
+        String[] keys = {FAV_LRZQS_VOD_KEY, FAV_LUHUO_VOD_KEY};
+        for (String key : keys) {
+            List<String[]> eps = vodMap.get(key);
+            if (eps == null) continue;
+            for (String[] e : eps) {
+                if (src.equals(e[1])) return true;
+            }
         }
         return false;
     }
 
     private boolean isFavCuratedBiliSrc(String src) {
-        return isFavSteelBiliSrc(src) || isFavHornBiliSrc(src) || isFavLuhuoBiliPlaySrc(src);
+        return isFavSteelBiliSrc(src) || isFavHornBiliSrc(src) || isFavUpPlaySrc(src);
     }
 
     private void resolveBili(final String src, final String label) {
