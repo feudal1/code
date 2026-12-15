@@ -639,17 +639,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void handleIntent(Intent it) {
         if (it == null) return;
-        // 电视开机自启：进片库直接播央视（已经在播就不重复处理，闹钟补拉时也不会重开）
-        // TVPlay 被选成电视桌面（HOME）时，按 HOME/开机进来自动播央视
-        boolean asHome = it.getCategories() != null
-                && (it.getCategories().contains("android.intent.category.HOME")
-                    || it.getCategories().contains("yunostv_homeshell"));
-        if ((it.getBooleanExtra("autoplay_live", false) || asHome) && !prepared) {
+        Uri d = it.getData();
+        boolean deepLink = d != null && "tvplay".equals(d.getScheme());
+        // 一点开 TVPlay 就自动播 CCTV-9（HOME/开机/桌面图标/最近任务都算；已经在播就不重复处理）
+        if (!deepLink && !prepared) {
             autoplayLive = true;
             autoplayRetries = 0;
         }
-        Uri d = it.getData();
-        if (d != null && "tvplay".equals(d.getScheme())) {
+        if (deepLink) {
             String url = d.getQueryParameter("url");
             if (url != null && url.length() > 0) play(url, url);
         }
@@ -967,7 +964,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         });
     }
 
-    /** 开机自启后自动开播：固定 CCTV-1（不记上次的台）；列表还没到就隔 10 秒重试（最多 6 次，等电视网络起来） */
+    /** 打开 App 自动开播：固定 CCTV-9（不记上次的台）；列表还没到就隔 10 秒重试（最多 6 次，等电视网络起来） */
     private void maybeAutoplayLive() {
         if (!autoplayLive || prepared) return;
         int idx = 0, size = 0;
@@ -978,9 +975,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 idx = -1;
                 for (int i = 0; i < size; i++) {
                     String n = liveNames.get(i);
-                    if (n != null && n.matches("^CCTV-?1(\\s.*|$)")) { idx = i; break; }
+                    if (n != null && n.matches("^CCTV-?9(\\s.*|$)")) { idx = i; break; }
                 }
-                if (idx < 0) idx = 0; // 列表里没写 CCTV-1 就播第一个
+                if (idx < 0) idx = 0; // 列表里没写 CCTV-9 就播第一个
                 src = liveSrcs.get(idx);
                 name = liveNames.get(idx);
             }
@@ -994,7 +991,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             return;
         }
         autoplayLive = false;
-        osd("开机自动播放 " + name);
+        osd("自动播放 " + name);
         play(src, (idx + 1) + "/" + size + " " + name, src);
     }
 
