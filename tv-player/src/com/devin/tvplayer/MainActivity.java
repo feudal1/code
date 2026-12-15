@@ -81,6 +81,30 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final long SAVE_PERIOD_MS = 2000;
     private static final long DONE_PCT = 95;
     private static final String UPDATE_MANIFEST_URL = "https://gitee.com/feudal_1/code/releases/download/apks/apks.json";
+
+    // ---------- 央视直播（电脑不开机也能看：频道表内置，直连 CDN 不经 chat-proxy） ----------
+    /** 直播 CDN 前缀 + 频道号；地址规则 G_CCTV-<n>-HQ/G_CCTV-<n>-HQ.m3u8 */
+    private static final String LIVE_CDN = "http://shangyan-livod-cdn.cmsrict.com/gitv_live";
+    /** 可选：/sdcard/cctv.m3u 存在且是 #EXTM3U 就优先用它（改源不用重装 APK） */
+    private static final String LIVE_M3U_LOCAL = "/sdcard/cctv.m3u";
+    private static final String[][] LIVE_CHANNELS = {
+            {"1", "CCTV-1 综合"},
+            {"2", "CCTV-2 财经"},
+            {"3", "CCTV-3 综艺"},
+            {"4", "CCTV-4 中文国际"},
+            {"5", "CCTV-5 体育"},
+            {"6", "CCTV-6 电影"},
+            {"7", "CCTV-7 国防军事"},
+            {"8", "CCTV-8 电视剧"},
+            {"9", "CCTV-9 纪录"},
+            {"10", "CCTV-10 科教"},
+            {"11", "CCTV-11 戏曲"},
+            {"12", "CCTV-12 社会与法"},
+            {"13", "CCTV-13 新闻"},
+            {"14", "CCTV-14 少儿"},
+            {"15", "CCTV-15 音乐"},
+            {"17", "CCTV-17 农业农村"},
+    };
     private static final String UPDATE_APK_URL = "https://gitee.com/feudal_1/code/releases/download/apks/tvplay.apk";
     private static final String UPDATE_TMP_PATH = "/sdcard/tvplay_update.apk.tmp";
     private static final String UPDATE_APK_PATH = "/sdcard/tvplay_update.apk";
@@ -112,6 +136,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private volatile boolean listVisible = false;
     private volatile boolean surfaceReady = false;
     private volatile boolean nosurface = false;
+    /** 开机自启（BootReceiver 带 autoplay_live=true 拉起）时要自动播直播；播过一次就置 false */
+    private boolean autoplayLive = false;
+    private int autoplayRetries = 0;
     private ServerSocket http;
     private volatile String remoteBase = DEFAULT_REMOTE;
     private boolean confRemote = false;
@@ -538,6 +565,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 String src = srcs.get(pos);
                 if (src.length() == 0 || src.startsWith("noop://")) return; // 占位/暂无片源
                 if (src.equals("back://")) exitEps();
+                else if (src.equals("home://")) exitToTvHome();
                 else if (src.startsWith("vod://")) showEps(src);
                 else if (src.startsWith("bmddm://")) onBmddmPick(src, adapter.getItem(pos));
                 else if (src.startsWith("bili://")) resolveBili(src, adapter.getItem(pos));
@@ -611,10 +639,36 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void handleIntent(Intent it) {
         if (it == null) return;
+        // 电视开机自启：进片库直接播央视（已经在播就不重复处理，闹钟补拉时也不会重开）
+        // TVPlay 被选成电视桌面（HOME）时，按 HOME/开机进来自动播央视
+        boolean asHome = it.getCategories() != null && it.getCategories().contains("android.intent.category.HOME");
+        if ((it.getBooleanExtra("autoplay_live", false) || asHome) && !prepared) {
+            autoplayLive = true;
+            autoplayRetries = 0;
+        }
         Uri d = it.getData();
         if (d != null && "tvplay".equals(d.getScheme())) {
             String url = d.getQueryParameter("url");
             if (url != null && url.length() > 0) play(url, url);
+        }
+    }
+
+    /** 回电视自己的桌面（TVPlay 当 HOME 时用）：优酷桌面 → 海尔设置 → 系统设置 */
+    private void exitToTvHome() {
+        for (String pkg : new String[]{"com.youku.taitan.tv", "com.haier.tv.menusetting"}) {
+            try {
+                Intent it = getPackageManager().getLaunchIntentForPackage(pkg);
+                if (it != null) {
+                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(it);
+                    return;
+                }
+            } catch (Exception ignored) {}
+        }
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS));
+        } catch (Exception e) {
+            osd("找不到电视主页，按 HOME 键切回");
         }
     }
 
@@ -906,8 +960,37 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 tabSeen[t].clear(); tabSeen[t].addAll(paths);
                 tabLoaded[t] = true;
                 if (tab == t) applyList(labels, paths);
+                if (t == 0) maybeAutoplayLive(); // 开机自启：片库一到位就直接开播央视
             }
         });
+    }
+
+    /** 开机自启后自动开播：优先上次看的台，其次 CCTV-1；列表还没到就隔 10 秒重试（最多 6 次，等电视网络起来） */
+    private void maybeAutoplayLive() {
+        if (!autoplayLive || prepared) return;
+        int idx = 0, size = 0;
+        String src = "", name = "";
+        synchronized (liveSrcs) {
+            size = liveSrcs.size();
+            if (size > 0) {
+                String want = prefs.getString("last_live_src", "");
+                idx = liveSrcs.indexOf(want);
+                if (idx < 0) idx = 0;
+                src = liveSrcs.get(idx);
+                name = liveNames.get(idx);
+            }
+        }
+        if (size == 0) {
+            if (autoplayRetries++ < 6) {
+                ui.postDelayed(new Runnable() {
+                    public void run() { refreshList(); }
+                }, 10000);
+            }
+            return;
+        }
+        autoplayLive = false;
+        osd("开机自动播放 " + name);
+        play(src, (idx + 1) + "/" + size + " " + name, src);
     }
 
     private void setTab(int t) {
@@ -1043,11 +1126,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             liveNames.clear();
         }
         for (String lu : new ArrayList<String>(listUrls)) fetchPlaylist(lu, titles, srcList);
+        ensureLiveChannels(titles, srcList);
         for (String it : new ArrayList<String>(directItems)) {
             int p = it.indexOf('|');
             titles.add("【在线】" + it.substring(0, p));
             srcList.add(proxify(it.substring(p + 1)));
         }
+        // TVPlay 当默认桌面（HOME）时，给一条回优酷/海尔桌面的路，不然只能重启电视
+        titles.add("« 返回电视主页（优酷）");
+        srcList.add("home://");
         synchronized (remoteTitles) {
             remoteTitles.clear();
             remoteTitles.addAll(titles);
@@ -1454,7 +1541,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** list= 通用播放列表：m3u（#EXTINF 名/group-title 分组）或 JSON [{title,url}] / {items|list|data:[...]} */
     private void fetchPlaylist(String listUrl, List<String> titles, List<String> srcs) {
-        String body = httpGet(listUrl);
+        // 本地文件（/sdcard/xxx.m3u）直接读，断网/电脑不开也能用
+        String body;
+        if (listUrl.startsWith("/") || listUrl.startsWith("file://")) {
+            body = readLocalText(listUrl.startsWith("file://") ? listUrl.substring(7) : listUrl);
+        } else {
+            body = httpGet(listUrl);
+        }
         if (body == null) return;
         String t = body.trim();
         if (t.startsWith("#EXTM3U")) parseM3U(body, listUrl, titles, srcs);
@@ -1472,13 +1565,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 java.util.regex.Matcher m = java.util.regex.Pattern.compile("group-title=\"([^\"]*)\"").matcher(line);
                 if (m.find()) group = m.group(1);
             } else if (line.length() > 0 && !line.startsWith("#")) {
-                String src = proxify(resolveUrl(listUrl, line));
                 String tag = group != null && group.length() > 0 ? group : "在线";
+                String raw = resolveUrl(listUrl, line);
+                // 央视直播直连 CDN：不走电脑预取代理，电脑不开机也能看（直播也不需要预取）
+                boolean live = "央视".equals(tag) || listUrl.contains("/api/cctv");
+                String src = live ? raw : proxify(raw);
                 String title = name != null && name.length() > 0 ? name : tail(src);
                 titles.add("【" + tag + "】" + title);
                 srcs.add(src);
                 // 央视直播列表：记下顺序，播放中上下键换台用
-                if ("央视".equals(tag) || listUrl.contains("/api/cctv")) {
+                if (live) {
                     synchronized (liveSrcs) {
                         if (!liveSrcs.contains(src)) {
                             liveSrcs.add(src);
@@ -1488,6 +1584,58 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 }
                 name = null;
                 group = null;
+            }
+        }
+    }
+
+    /** 读本地文件（UTF-8），失败返回 null */
+    private static String readLocalText(String path) {
+        java.io.FileInputStream in = null;
+        try {
+            in = new java.io.FileInputStream(path);
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            for (int n; (n = in.read(b)) >= 0; ) bos.write(b, 0, n);
+            return new String(bos.toByteArray(), "UTF-8");
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try { if (in != null) in.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    /** 直播频道表：优先 /sdcard/cctv.m3u（手改不用重装），否则用内置 16 个央视台；conf 里已有直播列表就不动 */
+    private void ensureLiveChannels(List<String> titles, List<String> srcList) {
+        synchronized (liveSrcs) {
+            if (!liveSrcs.isEmpty()) return;
+        }
+        String body = readLocalText(LIVE_M3U_LOCAL);
+        if (body != null && body.trim().startsWith("#EXTM3U")) {
+            int before = titles.size();
+            parseM3U(body, "file://" + LIVE_M3U_LOCAL, titles, srcList);
+            synchronized (liveSrcs) {
+                if (!liveSrcs.isEmpty()) return;
+            }
+            while (titles.size() > before) {
+                titles.remove(titles.size() - 1);
+                srcList.remove(srcList.size() - 1);
+            }
+        }
+        for (String[] ch : LIVE_CHANNELS) {
+            addLiveChannel(titles, srcList,
+                    LIVE_CDN + "/G_CCTV-" + ch[0] + "-HQ/G_CCTV-" + ch[0] + "-HQ.m3u8", ch[1]);
+        }
+    }
+
+    private void addLiveChannel(List<String> titles, List<String> srcList, String url, String name) {
+        if (!srcList.contains(url)) {
+            titles.add("【央视】" + name);
+            srcList.add(url);
+        }
+        synchronized (liveSrcs) {
+            if (!liveSrcs.contains(url)) {
+                liveSrcs.add(url);
+                liveNames.add(name);
             }
         }
     }
@@ -2314,6 +2462,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** 「 [已看完]」/「 [N%]」进度角标，键就是 src 串（本地路径或 http 都行） */
     private String marker(String src) {
+        synchronized (liveSrcs) {
+            if (liveSrcs.contains(src)) return ""; // 直播没有进度/看完，别显示角标
+        }
         long pos = prefs.getLong(src, 0);
         long dur = prefs.getLong(src + ".d", 0);
         if (pos <= 5000 || dur <= 0) return "";
@@ -2332,6 +2483,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         curTitle = label;
         prepared = false;
         finished = false;
+        synchronized (liveSrcs) {
+            if (liveSrcs.contains(src)) {
+                prefs.edit().putString("last_live_src", src).remove(src).remove(src + ".d").apply(); // 下次开机接着播这个台
+            }
+        }
         evlog("start src=[" + src + "]");
         try {
             mp = new MediaPlayer();
@@ -2352,7 +2508,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     prepared = true;
                     long dur = m.getDuration();
                     long resume = prefs.getLong(prefKey, 0);
-                    if (resume > 5000 && resume < dur - 10000) m.seekTo((int) resume);
+                    if (!isLiveSrc(prefKey) && resume > 5000 && resume < dur - 10000) m.seekTo((int) resume);
                     m.start();
                     try { if (!wl.isHeld()) wl.acquire(); } catch (Exception ignored) {}
                     osd(label);
@@ -2417,6 +2573,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private void savePos(long dur) {
         if (curKey.length() == 0) return;
+        synchronized (liveSrcs) {
+            if (liveSrcs.contains(curKey)) return; // 直播时长是 -1，存进度没意义还会留角标
+        }
         long pos = 0;
         try { if (mp != null) pos = mp.getCurrentPosition(); } catch (Exception ignored) {}
         prefs.edit().putLong(curKey, finished ? dur : pos).putLong(curKey + ".d", dur).apply();
@@ -2568,7 +2727,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** 当前播的是不是直播频道（片库「央视」列表里的源） */
     private boolean isLiveNow() {
-        return curSrc != null && curSrc.length() > 0 && liveSrcs.contains(curSrc);
+        return curSrc != null && curSrc.length() > 0 && isLiveSrc(curSrc);
+    }
+
+    private boolean isLiveSrc(String src) {
+        if (src == null || src.length() == 0) return false;
+        synchronized (liveSrcs) {
+            return liveSrcs.contains(src);
+        }
     }
 
     /** 上下键换台：dir=+1 下一个台、-1 上一个台，到头绕回 */
