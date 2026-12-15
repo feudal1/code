@@ -641,7 +641,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (it == null) return;
         // 电视开机自启：进片库直接播央视（已经在播就不重复处理，闹钟补拉时也不会重开）
         // TVPlay 被选成电视桌面（HOME）时，按 HOME/开机进来自动播央视
-        boolean asHome = it.getCategories() != null && it.getCategories().contains("android.intent.category.HOME");
+        boolean asHome = it.getCategories() != null
+                && (it.getCategories().contains("android.intent.category.HOME")
+                    || it.getCategories().contains("yunostv_homeshell"));
         if ((it.getBooleanExtra("autoplay_live", false) || asHome) && !prepared) {
             autoplayLive = true;
             autoplayRetries = 0;

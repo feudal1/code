@@ -1,8 +1,8 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.devin.tvplayer"
-    android:versionCode="35"
-    android:versionName="2.9.3">
+    android:versionCode="37"
+    android:versionName="2.9.5">
 
     <uses-sdk android:minSdkVersion="22" android:targetSdkVersion="22" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -24,12 +24,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- 可选：把 TVPlay 选成电视桌面（HOME）→ 开机直接进 App 并自动播央视。
-                 不想换桌面就别在电视的「选择主页」里选它，选优酷即可还原。 -->
+            <!-- 鍙€夛細鎶?TVPlay 閫夋垚鐢佃妗岄潰锛圚OME锛夆啋 寮€鏈虹洿鎺ヨ繘 App 骞惰嚜鍔ㄦ挱澶銆?                 涓嶆兂鎹㈡闈㈠氨鍒湪鐢佃鐨勩€岄€夋嫨涓婚〉銆嶉噷閫夊畠锛岄€変紭閰峰嵆鍙繕鍘熴€?-->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <!-- 杩欏彴 YunOS 鐢佃鐨勬闈㈣蛋鐨勬槸鑷畾涔夌被鍒?yunostv_homeshell锛堜紭閰锋闈㈡敞鍐岀殑涔熸槸瀹冿級 -->
+                <category android:name="yunostv_homeshell" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -37,7 +38,7 @@
                 <data android:scheme="tvplay" />
             </intent-filter>
         </activity>
-        <!-- 电视开机自启：拉起播放器并自动播央视直播（电脑不开机也能看） -->
+        <!-- 鐢佃寮€鏈鸿嚜鍚細鎷夎捣鎾斁鍣ㄥ苟鑷姩鎾ぎ瑙嗙洿鎾紙鐢佃剳涓嶅紑鏈轰篃鑳界湅锛?-->
         <receiver
             android:name=".BootReceiver"
             android:exported="true"
@@ -52,3 +53,5 @@
         </receiver>
     </application>
 </manifest>
+
+
