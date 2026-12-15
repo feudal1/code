@@ -94,6 +94,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final List<String> srcs = new ArrayList<String>(); // 与列表行一一对应的播放地址
     private final List<String> remoteTitles = new ArrayList<String>();
     private final List<String> remoteSrcs = new ArrayList<String>();
+    /** 直播频道表（片库加载 list= 里的央视 m3u 时按 group-title="央视" 收集）：播这些源时上下键直接换台 */
+    private final List<String> liveSrcs = new ArrayList<String>();
+    private final List<String> liveNames = new ArrayList<String>();
 
     private SharedPreferences prefs;
     private Handler ui;
@@ -1035,6 +1038,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private void fetchRemote() {
         List<String> titles = new ArrayList<String>();
         List<String> srcList = new ArrayList<String>();
+        synchronized (liveSrcs) {
+            liveSrcs.clear();
+            liveNames.clear();
+        }
         for (String lu : new ArrayList<String>(listUrls)) fetchPlaylist(lu, titles, srcList);
         for (String it : new ArrayList<String>(directItems)) {
             int p = it.indexOf('|');
@@ -1467,8 +1474,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             } else if (line.length() > 0 && !line.startsWith("#")) {
                 String src = proxify(resolveUrl(listUrl, line));
                 String tag = group != null && group.length() > 0 ? group : "在线";
-                titles.add("【" + tag + "】" + (name != null && name.length() > 0 ? name : tail(src)));
+                String title = name != null && name.length() > 0 ? name : tail(src);
+                titles.add("【" + tag + "】" + title);
                 srcs.add(src);
+                // 央视直播列表：记下顺序，播放中上下键换台用
+                if ("央视".equals(tag) || listUrl.contains("/api/cctv")) {
+                    synchronized (liveSrcs) {
+                        if (!liveSrcs.contains(src)) {
+                            liveSrcs.add(src);
+                            liveNames.add(title);
+                        }
+                    }
+                }
                 name = null;
                 group = null;
             }
@@ -2520,15 +2537,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 return true;
             case KeyEvent.KEYCODE_DPAD_LEFT:
                 if (listVisible) { setTab(tab - 1); return true; }
+                if (isLiveNow()) { vol(-1); return true; } // 直播没有快退，左右改音量
                 seek(-10000); return true;
             case KeyEvent.KEYCODE_DPAD_RIGHT:
                 if (listVisible) { setTab(tab + 1); return true; }
+                if (isLiveNow()) { vol(1); return true; }
                 seek(10000); return true;
             case KeyEvent.KEYCODE_DPAD_UP:
-                if (!listVisible) { vol(1); return true; }
+                // 播央视直播时上键 = 下一个台（遥控器 CH+ 习惯），普通播放仍是音量
+                if (!listVisible) { if (isLiveNow()) { zap(1); return true; } vol(1); return true; }
                 break;
             case KeyEvent.KEYCODE_DPAD_DOWN:
-                if (!listVisible) { vol(-1); return true; }
+                if (!listVisible) { if (isLiveNow()) { zap(-1); return true; } vol(-1); return true; }
                 break;
             case KeyEvent.KEYCODE_VOLUME_UP:
                 vol(1);
@@ -2544,6 +2564,27 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 return true;
         }
         return super.onKeyDown(code, e);
+    }
+
+    /** 当前播的是不是直播频道（片库「央视」列表里的源） */
+    private boolean isLiveNow() {
+        return curSrc != null && curSrc.length() > 0 && liveSrcs.contains(curSrc);
+    }
+
+    /** 上下键换台：dir=+1 下一个台、-1 上一个台，到头绕回 */
+    private void zap(int dir) {
+        int size = 0, idx = 0;
+        String src = "", name = "";
+        synchronized (liveSrcs) {
+            size = liveSrcs.size();
+            if (size == 0) return;
+            idx = liveSrcs.indexOf(curSrc);
+            if (idx < 0) idx = dir > 0 ? -1 : 0;
+            idx = ((idx + dir) % size + size) % size;
+            src = liveSrcs.get(idx);
+            name = liveNames.get(idx);
+        }
+        play(src, (idx + 1) + "/" + size + " " + name, src); // OSD 显示「2/16 CCTV-2 财经」
     }
 
     // ---------- Surface ----------
