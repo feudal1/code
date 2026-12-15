@@ -965,7 +965,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         });
     }
 
-    /** 开机自启后自动开播：优先上次看的台，其次 CCTV-1；列表还没到就隔 10 秒重试（最多 6 次，等电视网络起来） */
+    /** 开机自启后自动开播：固定 CCTV-1（不记上次的台）；列表还没到就隔 10 秒重试（最多 6 次，等电视网络起来） */
     private void maybeAutoplayLive() {
         if (!autoplayLive || prepared) return;
         int idx = 0, size = 0;
@@ -973,9 +973,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         synchronized (liveSrcs) {
             size = liveSrcs.size();
             if (size > 0) {
-                String want = prefs.getString("last_live_src", "");
-                idx = liveSrcs.indexOf(want);
-                if (idx < 0) idx = 0;
+                idx = -1;
+                for (int i = 0; i < size; i++) {
+                    String n = liveNames.get(i);
+                    if (n != null && n.matches("^CCTV-?1(\\s.*|$)")) { idx = i; break; }
+                }
+                if (idx < 0) idx = 0; // 列表里没写 CCTV-1 就播第一个
                 src = liveSrcs.get(idx);
                 name = liveNames.get(idx);
             }
@@ -2485,7 +2488,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         finished = false;
         synchronized (liveSrcs) {
             if (liveSrcs.contains(src)) {
-                prefs.edit().putString("last_live_src", src).remove(src).remove(src + ".d").apply(); // 下次开机接着播这个台
+                prefs.edit().remove(src).remove(src + ".d").apply(); // 直播不存进度
             }
         }
         evlog("start src=[" + src + "]");
