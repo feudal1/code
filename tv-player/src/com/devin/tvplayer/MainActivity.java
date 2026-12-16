@@ -52,8 +52,9 @@ import java.util.List;
  * TVPlay：海尔老电视（Android 5.1）用的极简遥控器播放器。
  * 十二个列表页：片库 / 教学 / B站推荐 / 知识 / AI / 生活 / 美食 / 萌宠 / 美剧 / 电影 / 清剧 / 宝莱坞(MacCMS 快源名剧搜索)。
  * 遥控：方向键选择/快进快退/音量，OK 暂停，返回回列表。
- * 控制口 :7755 —— GET /play?url= /pause /resume /toggle /stop /seek?ms= /vol?pct=
+ * 控制口 :7755 —— GET /play?url= /live?n= /launch?pkg= /pause /resume /toggle /stop /seek?ms= /vol?pct=
  *              /codecs /status /list /refresh /update；POST /upload?name= 传文件到 /sdcard。
+ *              /live?n= 切央视频道（1..17 或 cctv-9/频道全名）；/launch?pkg= 打开应用（tvplay/self/youku/home）。
  * 深链：tvplay://x?url=<编码后的地址> 直接开播。
  * 在线配置 /sdcard/tvplayer.conf（每行一条，# 注释）：
  *   remote=auto     可选：强制只用 Gist/latest.json 自动发现（默认用 APK 内置 BUILTIN_REMOTE + 后台发现）
@@ -115,6 +116,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private ListView fileList;
     private ArrayAdapter<String> adapter;
     private TextView osd;
+    private final Runnable hideOsd = new Runnable() {
+        public void run() { if (osd != null) osd.setVisibility(View.GONE); }
+    };
     private final List<String> srcs = new ArrayList<String>(); // 与列表行一一对应的播放地址
     private final List<String> remoteTitles = new ArrayList<String>();
     private final List<String> remoteSrcs = new ArrayList<String>();
@@ -610,6 +614,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         olp.leftMargin = 30;
         olp.topMargin = 20;
         root.addView(osd, olp);
+        osd.setVisibility(View.GONE);
 
         setContentView(root);
 
@@ -626,6 +631,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         handleIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // 被 /launch、HOME 或最近任务拉回前台且当前没在播：补播 CCTV-9（onNewIntent 已置 autoplayLive）
+        if (autoplayLive && !prepared) maybeAutoplayLive();
     }
 
     @Override
@@ -668,6 +680,37 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS));
         } catch (Exception e) {
             osd("找不到电视主页，按 HOME 键切回");
+        }
+    }
+
+    /** HTTP /launch?pkg=：打开已装应用；tvplay/self 回自己，youku 回优酷，home 回电视主页 */
+    private void launchApp(String pkg) {
+        try {
+            String p = pkg == null ? "" : pkg.trim();
+            evlog("launch req [" + p + "]");
+            if ("home".equalsIgnoreCase(p)) { exitToTvHome(); return; }
+            if ("youku".equalsIgnoreCase(p)) p = "com.youku.taitan.tv";
+            if (p.length() == 0 || "tvplay".equalsIgnoreCase(p) || "self".equalsIgnoreCase(p)) {
+                // 从别的 App 回来不能只 startActivity（5.1 上自己拉自己任务不回前台）：直接把自己的任务提到最前
+                if (!prepared) autoplayLive = true;
+                try {
+                    android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+                    am.moveTaskToFront(getTaskId(), 0);
+                    evlog("launch self moveTask");
+                    return;
+                } catch (Exception e) {
+                    evlog("moveTask fail " + e);
+                }
+                p = getPackageName();
+            }
+            Intent it = getPackageManager().getLaunchIntentForPackage(p);
+            if (it == null) { evlog("launch no activity " + p); osd("找不到应用 " + p); return; }
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(it);
+            evlog("launch start " + p);
+        } catch (Exception e) {
+            evlog("launch fail " + e);
+            osd("打开失败 " + e.getMessage());
         }
     }
 
@@ -985,8 +1028,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (size == 0) {
             if (autoplayRetries++ < 6) {
                 ui.postDelayed(new Runnable() {
-                    public void run() { refreshList(); }
+                    public void run() {
+                        if (autoplayLive && !prepared) refreshList();
+                    }
                 }, 10000);
+            } else {
+                // 等不到直播列表（电视网络一直没起来）就退回菜单，别一直黑屏
+                autoplayLive = false;
+                showList();
             }
             return;
         }
@@ -1101,8 +1150,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         adapter.addAll(labels);
         srcs.clear();
         srcs.addAll(paths);
-        if (!listVisible) showList();
-        else osd("选择视频播放 (" + srcs.size() + ") ◀▶切源  http://" + localIp() + ":" + HTTP_PORT);
+        // 自动开播等待中 / 正在播放时，后台刷新到的列表不能把菜单弹出来盖住电视画面
+        if (listVisible) {
+            osd("选择视频播放 (" + srcs.size() + ") ◀▶切源  http://" + localIp() + ":" + HTTP_PORT);
+        } else if (!autoplayLive && !prepared && mp == null) {
+            showList();
+        }
     }
 
     private void scanLocal(List<String> labels, List<String> paths) {
@@ -2508,6 +2561,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
                 public void onPrepared(MediaPlayer m) {
                     prepared = true;
+                    // 老电视上 prepare 可能早于 surface 就绪：这里再挂一次显示，避免「有声音没图像」
+                    if (!nosurface && surfaceReady) {
+                        try { m.setDisplay(holder); } catch (Exception ignored) {}
+                    }
                     long dur = m.getDuration();
                     long resume = prefs.getLong(prefKey, 0);
                     if (!isLiveSrc(prefKey) && resume > 5000 && resume < dur - 10000) m.seekTo((int) resume);
@@ -2755,9 +2812,43 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         play(src, (idx + 1) + "/" + size + " " + name, src); // OSD 显示「2/16 CCTV-2 财经」
     }
 
+    /** 直接切 CCTV 频道：HTTP /live?n= 用。n 认 1..17、cctv-9，也认完整频道名（CCTV-9 纪录） */
+    private void playCctv(String arg) {
+        String want = arg == null ? "" : arg.trim();
+        if (want.length() == 0) return;
+        boolean empty;
+        synchronized (liveSrcs) { empty = liveSrcs.isEmpty(); }
+        if (empty) ensureLiveChannels(new ArrayList<String>(), new ArrayList<String>());
+        String num = want.replaceAll("(?i)^cctv[-\\s]?", "");
+        if (!num.matches("\\d+")) num = null;
+        int idx = -1, size = 0;
+        String name = "", src = "";
+        synchronized (liveSrcs) {
+            size = liveSrcs.size();
+            for (int i = 0; i < size; i++) {
+                String nm = liveNames.get(i);
+                if (nm == null) continue;
+                boolean hit = num != null
+                        ? nm.matches("(?i)^CCTV-?0*" + num + "(\\s.*|$)")
+                        : nm.equalsIgnoreCase(want);
+                if (hit) { idx = i; name = nm; src = liveSrcs.get(i); break; }
+            }
+        }
+        if (idx < 0) { osd("没有频道 " + arg); return; }
+        osd((idx + 1) + "/" + size + " " + name);
+        play(src, (idx + 1) + "/" + size + " " + name, src);
+    }
+
     // ---------- Surface ----------
 
-    public void surfaceCreated(SurfaceHolder h) { surfaceReady = true; }
+    public void surfaceCreated(SurfaceHolder h) {
+        surfaceReady = true;
+        evlog("surfaceCreated player=" + (mp != null));
+        // 播放器已经开始（甚至已经出声）但 surface 晚到时，补挂显示
+        if (!nosurface && mp != null) {
+            try { mp.setDisplay(h); } catch (Exception e) { evlog("setDisplay fail " + e); }
+        }
+    }
     public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) {}
     public void surfaceDestroyed(SurfaceHolder h) {
         evlog("surfaceDestroyed");
@@ -2848,6 +2939,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
             return "need url";
         }
+        if ("/live".equals(path)) {
+            final String n = arg(q, "n");
+            if (n == null || n.length() == 0) return "need n";
+            ui.post(new Runnable() { public void run() { playCctv(n); } });
+            return "ok";
+        }
+        if ("/launch".equals(path)) {
+            final String pkg = arg(q, "pkg");
+            ui.post(new Runnable() { public void run() { launchApp(pkg); } });
+            return "ok";
+        }
         if ("/pause".equals(path)) {
             ui.post(new Runnable() { public void run() { if (prepared && mp != null) mp.pause(); } });
             return "ok";
@@ -2929,7 +3031,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     playing = mp.isPlaying();
                 }
             } catch (Exception ignored) {}
-            return "{\"pos\":" + pos + ",\"dur\":" + dur + ",\"playing\":" + playing + ",\"url\":\"" + jsonEsc(curSrc) + "\"}";
+            return "{\"pos\":" + pos + ",\"dur\":" + dur + ",\"playing\":" + playing + ",\"surface\":" + surfaceReady
+                    + ",\"list\":" + listVisible + ",\"url\":\"" + jsonEsc(curSrc) + "\"}";
         }
         return "unknown: " + path;
     }
@@ -2974,7 +3077,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // ---------- 杂项 ----------
 
     private void osd(final String s) {
-        ui.post(new Runnable() { public void run() { osd.setText(s); } });
+        ui.post(new Runnable() {
+            public void run() {
+                osd.setText(s);
+                osd.setVisibility(View.VISIBLE);
+                ui.removeCallbacks(hideOsd);
+                ui.postDelayed(hideOsd, 3000); // 提示 3 秒后自动消失，别一直盖在电视画面上
+            }
+        });
     }
 
     private String localIp() {
