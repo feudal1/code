@@ -47,3 +47,4 @@
 - 深链 `tvplay://x?url=<编码地址>` 直接开播（singleTask 也走 onNewIntent）。
 - 物理遥控（v2.10.0，2026-12-16）：ESP8266/ESP32 直接 `GET http://<电视IP>:7755/live?n=<台号>` / `/launch?pkg=<包名>`，**不依赖电脑**；`onResume` 时若 `autoplayLive && !prepared` 补播 CCTV-9。v2.10.1 起 `/launch?pkg=tvplay` 用 `ActivityManager.moveTaskToFront(getTaskId())`（manifest 加 `REORDER_TASKS`）——5.1 上从别的 App 后台 `startActivity` 拉自己回不来；实测 TVBox → `/launch?pkg=tvplay` 能回前台并自动续播 CCTV-9。电视关机/待机 7755 不通，开机仍要红外。
 - 事件日志 `/sdcard/tvplay_crash.log`（沿用初代的文件，不是只有崩溃）。
+- 对外文章（2026-12-16）：CSDN《默认桌面改不动？老海尔电视（Android 5.1/YunOS）开机自动进入自建 TVPlay 实录》 https://blog.csdn.net/njsgcs/article/details/172569585 ；源稿 `docs/csdn-tvplay-autostart.md`。发布用 `feudalkancolle/scripts/publish_csdn.py`（Edge Cookie 走 VSS 影子拷贝，见 `feudalkancolle/docs/csdn-publish-notes.md`）。
