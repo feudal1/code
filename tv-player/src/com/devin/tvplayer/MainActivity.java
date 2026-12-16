@@ -55,6 +55,7 @@ import java.util.List;
  * 控制口 :7755 —— GET /play?url= /live?n= /launch?pkg= /pause /resume /toggle /stop /seek?ms= /vol?pct=
  *              /codecs /status /list /refresh /update；POST /upload?name= 传文件到 /sdcard。
  *              /live?n= 切央视频道（1..17 或 cctv-9/频道全名）；/launch?pkg= 打开应用（tvplay/self/youku/home）。
+ * UDP 发现 :7755 —— 广播 TVPLAY_DISCOVER，回 TVPLAY_IP <本机IP>（ESP 遥控自动找 IP，不用写死）。
  * 深链：tvplay://x?url=<编码后的地址> 直接开播。
  * 在线配置 /sdcard/tvplayer.conf（每行一条，# 注释）：
  *   remote=auto     可选：强制只用 Gist/latest.json 自动发现（默认用 APK 内置 BUILTIN_REMOTE + 后台发现）
@@ -144,6 +145,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private boolean autoplayLive = false;
     private int autoplayRetries = 0;
     private ServerSocket http;
+    private java.net.DatagramSocket udp;
     private volatile String remoteBase = DEFAULT_REMOTE;
     private boolean confRemote = false;
     private String confRemoteBase = "";
@@ -623,6 +625,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         refreshList();
         handleIntent(getIntent());
         startHttp();
+        startDiscovery();
         startUpdateCheck(false);
         ui.postDelayed(updateTick, UPDATE_PERIOD_MS);
     }
@@ -644,6 +647,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     protected void onDestroy() {
         running = false;
         try { if (http != null) http.close(); } catch (Exception ignored) {}
+        try { if (udp != null) udp.close(); } catch (Exception ignored) {}
         releasePlayer();
         try { if (wl.isHeld()) wl.release(); } catch (Exception ignored) {}
         super.onDestroy();
@@ -2872,6 +2876,30 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 }
             }
         }, "http").start();
+    }
+
+    /** UDP 发现口 :7755 —— ESP 广播 TVPLAY_DISCOVER，回 TVPLAY_IP <本机IP>（电视 IP 变了也能自动找到） */
+    private void startDiscovery() {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    java.net.DatagramSocket ds = new java.net.DatagramSocket(HTTP_PORT);
+                    udp = ds;
+                    byte[] buf = new byte[128];
+                    while (running) {
+                        java.net.DatagramPacket p = new java.net.DatagramPacket(buf, buf.length);
+                        ds.receive(p);
+                        String s = new String(p.getData(), 0, p.getLength(), "UTF-8").trim();
+                        if (s.startsWith("TVPLAY_DISCOVER")) {
+                            byte[] out = ("TVPLAY_IP " + localIp()).getBytes("UTF-8");
+                            ds.send(new java.net.DatagramPacket(out, out.length, p.getAddress(), p.getPort()));
+                        }
+                    }
+                } catch (Exception e) {
+                    if (running) evlog("udp discovery " + e);
+                }
+            }
+        }, "discover").start();
     }
 
     private static String arg(String q, String name) {
