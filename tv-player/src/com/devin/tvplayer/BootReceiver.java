@@ -5,6 +5,8 @@ import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.os.SystemClock;
 
 /**
  * 电视开机自启：收到 BOOT_COMPLETED 直接拉起播放器并带 autoplay_live=true，
@@ -17,6 +19,7 @@ import android.content.Intent;
  */
 public class BootReceiver extends BroadcastReceiver {
     private static final int REQ_BOOT_ALARM = 0x7B001;
+    private static volatile boolean netBootLaunched = false;
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -29,7 +32,20 @@ public class BootReceiver extends BroadcastReceiver {
         // 屏幕亮起来就拉起播放器（等同「开机就播央视」）。
         boolean wake = Intent.ACTION_SCREEN_ON.equals(action)
                 || Intent.ACTION_USER_PRESENT.equals(action);
-        if (!boot && !wake) {
+        // 开机后网络连上时系统会发 CONNECTIVITY_CHANGE / WIFI 状态广播（非 protected，试这条早启动）
+        boolean net = ConnectivityManager.CONNECTIVITY_ACTION.equals(action)
+                || "android.net.wifi.WIFI_STATE_CHANGED".equals(action)
+                || "android.net.wifi.STATE_CHANGE".equals(action);
+        boolean netBoot = false;
+        if (net) {
+            long up = SystemClock.elapsedRealtime();
+            log("net action=" + action + " up=" + (up / 1000) + "s");
+            if (up < 5 * 60 * 1000L && !netBootLaunched) {
+                netBootLaunched = true;
+                netBoot = true;
+            }
+        }
+        if (!boot && !wake && !netBoot) {
             return;
         }
         log("event action=" + action);
@@ -37,11 +53,6 @@ public class BootReceiver extends BroadcastReceiver {
             // 唤醒时桌面可能还没起来，晚 6 秒再拉一次；顺带补一次 20 秒的，避免被桌面盖住
             scheduleActivity(context, 6000L, 0xa1);
             scheduleActivity(context, 20000L, 0xa2);
-            return;
-        }
-        if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
-                && !"android.intent.action.QUICKBOOT_POWERON".equals(action)
-                && !"android.intent.action.HTC_QUICKBOOT_BOOT_COMPLETED".equals(action)) {
             return;
         }
         log("boot action=" + action);

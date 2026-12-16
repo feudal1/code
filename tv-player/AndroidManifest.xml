@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.devin.tvplayer"
-    android:versionCode="43"
-    android:versionName="2.10.2">
+    android:versionCode="45"
+    android:versionName="2.10.4">
 
     <uses-sdk android:minSdkVersion="22" android:targetSdkVersion="22" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -26,7 +26,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- 鍙€夛細鎶?TVPlay 閫夋垚鐢佃妗岄潰锛圚OME锛夆啋 寮€鏈虹洿鎺ヨ繘 App 骞惰嚜鍔ㄦ挱澶銆?                 涓嶆兂鎹㈡闈㈠氨鍒湪鐢佃鐨勩€岄€夋嫨涓婚〉銆嶉噷閫夊畠锛岄€変紭閰峰嵆鍙繕鍘熴€?-->
-            <intent-filter>
+            <intent-filter android:priority="200">
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -50,6 +50,9 @@
                 <action android:name="android.intent.action.HTC_QUICKBOOT_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.SCREEN_ON" />
                 <action android:name="android.intent.action.USER_PRESENT" />
+                <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
+                <action android:name="android.net.wifi.WIFI_STATE_CHANGED" />
+                <action android:name="android.net.wifi.STATE_CHANGE" />
             </intent-filter>
         </receiver>
     </application>
