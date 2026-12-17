@@ -32,7 +32,7 @@ powershell -File E:\code\tools\github-mirror\sync-github.ps1
 powershell -File E:\code\tools\github-mirror\verify-github.ps1
 ```
 
-只读校验（GitHub API GET + `git ls-remote`）：逐个仓库比对可见性、默认分支、全部分支/tag 的 SHA 与本地是否一致。`-NoRefCheck` 跳过 refs 对比，`-Limit N` 只查前 N 个。
+只读校验（GitHub API GET + `git ls-remote`）：逐个仓库比对可见性、默认分支、全部分支/tag 的 SHA 与本地是否一致。`-NoRefCheck` 跳过 refs 对比，`-Limit N` 只查前 N 个，`-Only name1,name2` 只查指定仓库；GitHub 上多出来的分支（例如 Gitee 有、本地没拉的分支）只提示，不算失败。
 
 ## 可见性规则
 
