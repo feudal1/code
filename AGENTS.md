@@ -44,7 +44,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **tools/biliup** | `E:\code\tools\biliup` | B站投稿链路（bilitool 分块上传 + web add/v3 投稿，登录态 `feudal_`）。**普通视频传 B 站走这里**，不要放进 math-videos 库；用法见该目录 `README.md` |
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
-- 远程均在 Gitee `feudal_1` 名下同名仓库。
+- 远程均在 Gitee `feudal_1` 名下同名仓库；另有 GitHub `feudal1` 同名镜像（2026-12-17 起），用 `E:\code\tools\github-mirror\sync-github.ps1` 同步、`verify-github.ps1` 校验，可见性与 Gitee 一致，下面这些私有例外保持私有。
 - **公开性例外：`as`、`solidgai`（2026-11-04 用户明确指定）、`stock-sim-qqbot`（2026-11-06，用户明确指定不开源）、`qqbot-android`（2026-12-13，APK 内含 QQ/模型凭据）以及 `private-data`（2026-11-10 用户明确指定为私人数据闭源仓库）必须保持私有，不得开源或公开。以后即使用户笼统说“仓库都开源”，也要保留这些例外，除非用户明确点名撤销限制。**
 - 处理任务前先切到对应仓库；不要再引用 `E:\code\code\...` 旧路径。
 - **别人的/第三方项目**下载到 `E:\别人的code\<项目名>`（如 `E:\别人的code\PA_Agent`），不进本仓库、不挂 submodule。需要用外部项目时统一放那里。
