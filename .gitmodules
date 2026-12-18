@@ -88,3 +88,6 @@
 [submodule "qqbot-android"]
 	path = qqbot-android
 	url = git@gitee.com:feudal_1/qqbot-android.git
+[submodule "se-feudal3d"]
+	path = se-feudal3d
+	url = git@gitee.com:feudal_1/se-feudal3d.git
