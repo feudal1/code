@@ -133,7 +133,10 @@ function attachWs(server) {
 }
 
 function startServer(create, opts) {
-  const server = create((req, res) => serveStatic(req, res), opts);
+  // https.createServer(options, listener)：options 必须在前，原先把顺序写反会导致
+  // 证书/私钥被忽略，平板首连 TLS 握手直接失败（no suitable signature algorithm）。
+  const handler = (req, res) => serveStatic(req, res);
+  const server = opts ? create(opts, handler) : create(handler);
   attachWs(server);
   server.listen(PORT, "0.0.0.0", () => {
     const scheme = opts ? "https" : "http";
