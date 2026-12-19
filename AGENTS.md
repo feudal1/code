@@ -41,12 +41,13 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **stock-sim-qqbot** | `E:\code\stock-sim-qqbot` | A 股 30 分钟纸面模拟 + 官方 QQ C2C 每日买卖播报（**私有，不开源**）；策略 S12 + 近两个月超大单+大单净流入筛选；回测脚本与扩样报告在 `research/` |
 | **qqbot-android** | `E:\code\qqbot-android` | 手机常驻 QQ 单聊机器人（**私有，不开源**）：零依赖 Java APK 直连 QQ 官方网关 + 模型供应商回退（opencode-go → wawazz → 找财猫），电脑不在线也能聊；聊天记录同步 InfinityFree `https://feudal.ifree.page/qqbot/`，电脑端网页或 `python -m qqbot_bridge history` 同看；APK 发私有仓 `apks` 发行版 |
 | **private-data** | `E:\code\private-data` | 私人数据仓库（**私有，不开源**） |
+| **ai-memory** | `E:\code\ai-memory` | AI 记忆库（**私有，不开源**）：`memories.jsonl` + 图片目录；`E:\my_data\ai_memory` 是指向它的 junction，工作助手记忆库/chat-proxy/QQ 群桥共用；`sync.ps1` 定时提交推送 |
 | **tv-player** | `E:\code\tv-player` | 海尔老电视（Android 5.1）极简遥控器播放器 `com.devin.tvplayer`：本地 /sdcard 视频 + 在线视频（拉 chat-proxy `/api/math-videos`，电脑出新片电视上直接能看）；HTTP 控制口 7755；无依赖单 Java 文件，`build.ps1` 一键出包 |
 | **tools/biliup** | `E:\code\tools\biliup` | B站投稿链路（bilitool 分块上传 + web add/v3 投稿，登录态 `feudal_`）。**普通视频传 B 站走这里**，不要放进 math-videos 库；用法见该目录 `README.md` |
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
 - 远程均在 Gitee `feudal_1` 名下同名仓库；另有 GitHub `feudal1` 同名镜像（2026-12-17 起），用 `E:\code\tools\github-mirror\sync-github.ps1` 同步、`verify-github.ps1` 校验，可见性与 Gitee 一致，下面这些私有例外保持私有。
-- **公开性例外：`as`、`solidgai`（2026-11-04 用户明确指定）、`stock-sim-qqbot`（2026-11-06，用户明确指定不开源）、`qqbot-android`（2026-12-13，APK 内含 QQ/模型凭据）以及 `private-data`（2026-11-10 用户明确指定为私人数据闭源仓库）必须保持私有，不得开源或公开。以后即使用户笼统说“仓库都开源”，也要保留这些例外，除非用户明确点名撤销限制。**
+- **公开性例外：`as`、`solidgai`（2026-11-04 用户明确指定）、`stock-sim-qqbot`（2026-11-06，用户明确指定不开源）、`qqbot-android`（2026-12-13，APK 内含 QQ/模型凭据）、`private-data`（2026-11-10 用户明确指定为私人数据闭源仓库）以及 `ai-memory`（2026-12-19 用户指定为 AI 记忆私有仓库）必须保持私有，不得开源或公开。以后即使用户笼统说“仓库都开源”，也要保留这些例外，除非用户明确点名撤销限制。**
 - 处理任务前先切到对应仓库；不要再引用 `E:\code\code\...` 旧路径。
 - **别人的/第三方项目**下载到 `E:\别人的code\<项目名>`（如 `E:\别人的code\PA_Agent`），不进本仓库、不挂 submodule。需要用外部项目时统一放那里。
 - Gitee API 令牌（建库/改仓库设置用）存本机 `E:\code\gitee_token.txt`（已 gitignore，**别提交、别外传**；文件第二行是 32 位 token）；用法：`POST https://gitee.com/api/v5/user/repos`，body 带 `access_token`。

@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Continue'
 $env:GIT_TERMINAL_PROMPT = '0'
 $Root = 'E:\code'
 $Owner = 'feudal1'
-$MandatoryPrivate = @('stock-sim-qqbot', 'qqbot-android', 'private-data', 'as', 'solidgai')
+$MandatoryPrivate = @('stock-sim-qqbot', 'qqbot-android', 'private-data', 'ai-memory', 'as', 'solidgai')
 $sshKey = Join-Path $env:USERPROFILE '.ssh\id_ed25519'
 if (Test-Path $sshKey) {
     $env:GIT_SSH_COMMAND = "ssh -p 443 -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -i `"$sshKey`""

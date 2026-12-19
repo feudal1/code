@@ -91,3 +91,6 @@
 [submodule "se-feudal3d"]
 	path = se-feudal3d
 	url = git@gitee.com:feudal_1/se-feudal3d.git
+[submodule "ai-memory"]
+	path = ai-memory
+	url = git@gitee.com:feudal_1/ai-memory.git

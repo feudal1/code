@@ -16,7 +16,7 @@ param(
 $ErrorActionPreference = 'Continue'
 $env:GIT_TERMINAL_PROMPT = '0'
 $Root = 'E:\code'
-$MandatoryPrivate = @('stock-sim-qqbot', 'qqbot-android', 'private-data', 'as', 'solidgai')
+$MandatoryPrivate = @('stock-sim-qqbot', 'qqbot-android', 'private-data', 'ai-memory', 'as', 'solidgai')
 $Owner = 'feudal1'
 # Repos that push over SSH (port 443) because their HTTPS pushes keep getting reset mid-upload.
 # They have a deploy key (title "feudal-mirror-local ...") for this machine's ~/.ssh/id_ed25519.
