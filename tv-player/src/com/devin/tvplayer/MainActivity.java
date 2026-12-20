@@ -284,6 +284,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final String FAV_HJSWJ_MID = "393865074";
     private static final String FAV_HJSWJ_LABEL = "黄家守卫军";
 
+    /** 收藏：壹根甘蔗（投稿 43 期，一次拉全） */
+    private static final String FAV_YGGZ_VOD_KEY = "vod://favyggz:153333159";
+    private static final String FAV_YGGZ_MID = "153333159";
+    private static final String FAV_YGGZ_LABEL = "壹根甘蔗";
+
     private static final String FAV_CHUHAN_VOD_KEY = "vod://favchuhan:48449";
     private static final String FAV_CHUHAN_LABEL = "楚汉传奇 · 楚汉争霸（金鹰·80集）";
     /** {分集名, 原始 m3u8 页址} — 金鹰 jinyingm3u8 / 楚汉传奇 */
@@ -2165,6 +2170,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         addFavPinnedUpVod(titles, srcsOut, FAV_LUHUO_VOD_KEY, FAV_LUHUO_LABEL, "luhuo", 3);
         addFavPinnedUpVod(titles, srcsOut, FAV_BAGUO_VOD_KEY, FAV_BAGUO_LABEL, "bago", 4);
         addFavPinnedUpVod(titles, srcsOut, FAV_HJSWJ_VOD_KEY, FAV_HJSWJ_LABEL, "hjswj", 5);
+        addFavPinnedUpVod(titles, srcsOut, FAV_YGGZ_VOD_KEY, FAV_YGGZ_LABEL, "yggz", 6);
         addFavPinnedChuhanVod(titles, srcsOut);
         addFavPinnedJoeVod(titles, srcsOut);
         addFavPinnedEvaVod(titles, srcsOut);
@@ -2180,6 +2186,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (FAV_LUHUO_VOD_KEY.equals(id)) return new String[]{id, FAV_LUHUO_MID, "luhuo", FAV_LUHUO_LABEL};
         if (FAV_BAGUO_VOD_KEY.equals(id)) return new String[]{id, FAV_BAGUO_MID, "bago", FAV_BAGUO_LABEL};
         if (FAV_HJSWJ_VOD_KEY.equals(id)) return new String[]{id, FAV_HJSWJ_MID, "hjswj", FAV_HJSWJ_LABEL};
+        if (FAV_YGGZ_VOD_KEY.equals(id)) return new String[]{id, FAV_YGGZ_MID, "yggz", FAV_YGGZ_LABEL};
         if (FAV_PXDX_VOD_KEY.equals(id)) return new String[]{id, FAV_PXDX_MID, "pxdx", FAV_PXDX_LABEL};
         if (FAV_FLZT_VOD_KEY.equals(id)) return new String[]{id, FAV_FLZT_MID, "flzt", FAV_FLZT_LABEL};
         return null;
@@ -2458,7 +2465,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     /** src 是不是某个收藏 UP 页里的条目（这些走直连 mp4：能拖进度、进度角标正常，老电视不秒退） */
     private boolean isFavUpPlaySrc(String src) {
         if (src == null) return false;
-        String[] keys = {FAV_LRZQS_VOD_KEY, FAV_YIMOL_VOD_KEY, FAV_LUHUO_VOD_KEY, FAV_BAGUO_VOD_KEY, FAV_HJSWJ_VOD_KEY};
+        String[] keys = {FAV_LRZQS_VOD_KEY, FAV_YIMOL_VOD_KEY, FAV_LUHUO_VOD_KEY, FAV_BAGUO_VOD_KEY, FAV_HJSWJ_VOD_KEY, FAV_YGGZ_VOD_KEY};
         for (String key : keys) {
             List<String[]> eps = vodMap.get(key);
             if (eps == null) continue;
