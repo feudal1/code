@@ -24,6 +24,8 @@
 | `TID` | 分区号：17=单机游戏（其它见 <https://github.com/FortuneDayssss/BilibiliUploader/wiki> 分区表） |
 | `COPYRIGHT` | 1=自制，2=转载 |
 
+> **简介固定推广（2026-12-21 用户要求）**：每个新投稿视频的 `DESC` 末尾都要加一行 `QQ群：767062338`（例如 `DESC = DESC.rstrip() + "\nQQ群：767062338"`）。不要漏。
+
 流程（脚本内置）：`cover_up` 传封面 → `probe`+`preupload` → upos 分块上传 → `finish_upload` → `POST /x/vu/web/add/v3`（client/add 已停用，只能走 web 端点）→ 成功打印 `bvid`。
 
 跑法：`python publish_fw.py`（145MB 约 50s @3MB/s）。投完 `SUCCESS bvid = BVxxxx`。
