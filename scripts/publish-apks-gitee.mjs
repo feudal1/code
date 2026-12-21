@@ -15,6 +15,7 @@
  *   node scripts/publish-apks-gitee.mjs story
  *   node scripts/publish-apks-gitee.mjs tvplayer
  *   node scripts/publish-apks-gitee.mjs gamebuddy
+ *   node scripts/publish-apks-gitee.mjs pet
  *
  * 凭据：E:\code\gitee_token.txt（第二行 32 位 token；也可 GITEE_TOKEN 环境变量）。
  * APK 先各自打包：feudal3d / ts-assistant\apk-* 用 `npm run apk:release`，tv-player 用 `build.ps1`。
@@ -63,6 +64,12 @@ const APPS = {
     file: "gamebuddy.apk",
     apk: path.join(codeRoot, "game-buddy", "android", "gamebuddy.apk"),
     manifest: path.join(codeRoot, "game-buddy", "android", "AndroidManifest.xml"),
+  },
+  pet: {
+    label: "陪玩桌宠",
+    file: "pet.apk",
+    apk: path.join(codeRoot, "game-buddy", "android-pet", "gamebuddy-pet.apk"),
+    manifest: path.join(codeRoot, "game-buddy", "android-pet", "AndroidManifest.xml"),
   },
 };
 
@@ -131,7 +138,7 @@ async function ensureRelease(token) {
       tag_name: TAG,
       name: RELEASE_NAME,
       target_commitish: "master",
-      body: "Feudal3D 建模 + 考研数学 + 剧情对话 + 电视播放器 安卓安装包（发布脚本自动更新）。",
+      body: "Feudal3D 建模 + 考研数学 + 剧情对话 + 电视播放器 + 陪玩桌宠 安卓安装包（发布脚本自动更新）。",
     }),
   });
 }
@@ -227,7 +234,7 @@ try {
     .split("\n")
     .filter((l) => l.trim() && !targets.some(([k]) => l.includes(`${APPS[k].label} v`) || l.includes(`/${APPS[k].file}`)));
   const body = [
-    "Feudal3D 建模 + 考研数学 + 剧情对话 + 电视播放器 安卓安装包（发布脚本自动更新）。",
+    "Feudal3D 建模 + 考研数学 + 剧情对话 + 电视播放器 + 陪玩桌宠 安卓安装包（发布脚本自动更新）。",
     "",
     ...lines,
     ...kept.filter((l) => !lines.some((n) => n === l)),

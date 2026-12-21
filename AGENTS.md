@@ -51,7 +51,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 - 处理任务前先切到对应仓库；不要再引用 `E:\code\code\...` 旧路径。
 - **别人的/第三方项目**下载到 `E:\别人的code\<项目名>`（如 `E:\别人的code\PA_Agent`），不进本仓库、不挂 submodule。需要用外部项目时统一放那里。
 - Gitee API 令牌（建库/改仓库设置用）存本机 `E:\code\gitee_token.txt`（已 gitignore，**别提交、别外传**；文件第二行是 32 位 token）；用法：`POST https://gitee.com/api/v5/user/repos`，body 带 `access_token`。
-- **安卓 APK 发布**：`node scripts/publish-apks-gitee.mjs`（可加 `feudal3d`/`kaoyan`/`story`/`tvplayer` 参数只发一个）。feudal3d + 考研 + 剧情对话 + 电视播放器 release 包挂本仓库 `apks` 发行版（同名附件自动覆盖），直链 `https://gitee.com/feudal_1/code/releases/download/apks/feudal3d.apk` / `kaoyan.apk` / `story.apk` / `tvplay.apk`，下载页 `releases/latest`。每次发版同步更新 `apks.json` 版本清单附件（App 启动自检拿它比 versionCode）。InfinityFree `htdocs/apk/` 上传已弃用；各仓库另有 `npm run apk:publish` 快捷命令。**含凭据的 APK 不发这里**：qqbot-android 走自己的私有仓库发行版（`node E:\code\qqbot-android\scripts\publish-apk.mjs`）。
+- **安卓 APK 发布**：`node scripts/publish-apks-gitee.mjs`（可加 `feudal3d`/`kaoyan`/`story`/`tvplayer`/`gamebuddy`/`pet` 参数只发一个）。feudal3d + 考研 + 剧情对话 + 电视播放器 + 陪玩桌宠 release 包挂本仓库 `apks` 发行版（同名附件自动覆盖），直链 `https://gitee.com/feudal_1/code/releases/download/apks/feudal3d.apk` / `kaoyan.apk` / `story.apk` / `tvplay.apk` / `pet.apk`，下载页 `releases/latest`。每次发版同步更新 `apks.json` 版本清单附件（App 启动自检拿它比 versionCode）。InfinityFree `htdocs/apk/` 上传已弃用；各仓库另有 `npm run apk:publish` 快捷命令。**含凭据的 APK 不发这里**：qqbot-android 走自己的私有仓库发行版（`node E:\code\qqbot-android\scripts\publish-apk.mjs`）。
 
 ## PA_Agent 行情 AI 分析（E:\别人的code\PA_Agent）
 
