@@ -1,4 +1,4 @@
-﻿# 学园偶像大师 专属加速（只代理游戏进程）
+# 学园偶像大师 专属加速（只代理游戏进程）
 
 `GakumasAccel.bat`：把你的本地代理端口只注入到游戏进程树里，PC 上其他软件走直连 —— 不全局代理、不改系统设置。
 
@@ -27,8 +27,8 @@
 - **Edge 登录页代理（默认关）**：DMM 的「ブラウザでログイン」会打开 Edge，Edge 只认系统代理（不认 `HTTP_PROXY`）。默认 `EDGE_PROXY=0` 不动系统代理；**需要登录时跑一次 `EdgeProxy.bat`**（默认开 2 分钟，到点自动还原，实测 Edge 立刻生效），`EdgeProxy.bat off` / `GakumasAccel.bat --restore` 立刻关。想让每次启动都自动开，把 bat 里 `EDGE_PROXY` 改成 `1`。
 - 系统代理开着期间，所有读 WinINET 的程序（浏览器等）都会走 Clash；Clash 的规则会把 `dmm.com` 送到「舰C」组（日本），其他域名照旧按规则分流。所以默认只开 2 分钟。
 - **DMM 客户端是 Electron**：Windows 上它**不认** `HTTP_PROXY` 环境变量（实测只设环境变量 → 弹出「ネットワークに問題があるため、起動に失敗しました」）。所以入口是 `DMMGamePlayer.exe` 时 bat 会自动加 `--proxy-server=http://<代理>`（Chromium 开关，实测能正常到登录页）。环境变量照样设上，给游戏子进程用。
-- **出口要日本**：bat 会走代理查一次 `api.ip.sb/geoip`，非 JP 会提示去 Clash 切日本节点。本机 Clash 规则里 `dmm.com` / `dmm.co.jp` / `dmmgames.com` 已直接指到「舰C」组（当前 = 日本-优化2），走代理就是日本出口。
-- **游戏本体 `gakumas.exe` 是独立 Unity 进程**，只继承环境变量、拿不到 `--proxy-server`；如果进游戏还报连不上，就要 Clash TUN + 进程规则（`PROCESS-NAME,gakumas.exe`）或 Proxifier。
+- **出口要日本**：bat 会走代理查一次 `api.ip.sb/geoip`，非 JP 会提示去 Clash 切日本节点。本机 Clash 规则里 `dmm.com` / `dmm.co.jp` / `dmmgames.com` 已直接指到「舰C」组（当前 = 日本-优化2），走代理就是日本出口。2026-12-22 起 `game-gakuen-idolmaster.jp`（游戏 API/资源）、`bandainamcoid.com`、`googleapis.com`（Firebase/Google 登录与相册）、`firebase*.com`、`gstatic.com`、`ip.sb` 也已加规则走「舰C」；若进游戏仍超时，先确认 mihomo `/rules` 里有这些规则且「舰C」当前节点为 `日本-优化2`（`日本-优化` 可能 503）。
+- **游戏本体 `gakumas.exe` 是独立 Unity 进程**，只继承环境变量、拿不到 `--proxy-server`；本机 mihomo 已加 `PROCESS-NAME,gakumas.exe,舰C` 兜底，环境变量代理即可覆盖游戏 API/Firebase；只有既不认环境变量又没 TUN 时才需要额外加 TUN 或 Proxifier。
 - **DMM 客户端单实例**：它已经在跑时，再启动只会激活老进程，游戏也就拿不到这次的代理环境变量。所以默认会先关掉客户端再带代理重开（`RESTART_LAUNCHER=0` 可关掉这个行为）。
 - 游戏本体也可以直接指 `H:\idolmaster\gakumas\gakumas.exe`（DMM 的 GCL 游戏没客户端令牌可能登不上，优先用客户端入口）。
 - 兼容模式忘了还原：`GakumasAccel.bat --restore`（`netsh winhttp reset proxy` + 还原浏览器代理）。
