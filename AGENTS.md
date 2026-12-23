@@ -59,6 +59,13 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 - **触发与上下文规则**：群里任何人说话都收；群主本人、@机器人、@群主这类点名消息立即回（不等安静窗口）；普通群友闲聊安静 **60 秒**攒批后合并回一条（`QQBOT_BATCH_QUIET` 可调，`QQBOT_BATCH_DIRECT_NOW=0` 可关点名直达）；群聊 prompt 带群成员画像 + 最近群聊 + 本批消息，群聊不读写共享滚动历史（`use_history=False`）；陪玩派后台任务时中途不回，完成后经 `game-buddy` → `http://127.0.0.1:8795/push` 回传；回复走 QQ 被动回复，同 msg_id 最多 5 段。
 - **常设自检/监控**：qqbot_bridge 进程每 60 秒自检并落盘 `E:\my_data\qqbot_group\health.json`，本地回传口提供 `GET http://127.0.0.1:8795/health`（同 `/status`，含 `rules`/最近收发/连续失败/等待回传/攒批积压/warnings）；点名超过 3 分钟未回、普通群消息超过安静窗口+3 分钟未回、连续发送失败、回传口未起、后台任务 45 分钟未回传、攒批超时都会写 WARNING 日志。CLI `cd E:\code\python-tools; .venv\Scripts\python.exe -m qqbot_bridge selfcheck`（ok/warn/error 退出码 0/2/1），`doctor` 也会打印规则与健康口。`ts-assistant/keep-chat-proxy.ps1` 的 8 秒巡检会补起 QQ 机器人任务并读 `/health` 把异常写 `%TEMP%\chat-proxy-watchdog.log`；工作助手「服务监控」页（devin-dashboard）新增 `qqbot-bridge` 服务项显示任务/进程/8795/链路自检。改完 `qqbot_bridge` 重启计划任务「QQ机器人-开机启动」生效。
 
+## 设计用到外购件：先上淘宝找实物（2026-12-23，用户要求）
+
+- **规则**：做任何设计任务（机械/结构/机器人/模型/装置等）时，只要用到外购件（电机、舵机、轴承、传感器、丝杠、联轴器、铝型材、电池、控制板、支架、轮子、打印件以外的成品/标准件等），**设计定稿前必须先去淘宝搜索实物**，按候选逐项核对实际能买到的型号后再设计，不能只凭旧尺寸包络或印象画图。
+- **必须先确认并记录的信息**：商品链接/店铺、品牌 + 准确型号、外形尺寸（长×宽×高、外径、轴径、孔距、安装孔位）、关键规格参数（电压/电流/扭矩/转速/行程/导程/精度/重量/材质/接口等）、实物尺寸图或照片来源、可选款/档位及含税运价格（按需记数量）、下单前仍需复核的事项。结果写进对应项目/设计文档或 BOM/采购记录（如 `feudal3d` 的 `scripts/*-procurement.md/json`、`examples/*/README.md`、`SOLAR.md`、`feudal3d-quadruped-build-notes.md` 等），并注明核对日期和来源链接。
+- **设计依据**：模型/装配中的外购件包络、安装孔位、避让空间和配合尺寸必须以淘宝实物页/卖家尺寸图核对后的数据为准；尚未核对的只能标为占位假设，并在设计记录或模型 `warnings` 中写明「未按实物核对，下单前须复核」，不能当成已确认尺寸。
+- **适用范围**：所有仓库、所有后续会话和子代理的设计任务（包括改型、加装配件、选型、BOM、采购清单）；历史模型若外购件尺寸未经实物核对，在下次修改或采购前先补查并更正。改动后同步更新对应模型生成脚本、BOM 和说明文档。
+
 ## PA_Agent 行情 AI 分析（E:\别人的code\PA_Agent）
 
 - 用户说的 **PA_Agent** = 部署在 `E:\别人的code\PA_Agent` 的第三方价格行为 AI K 线分析工具（PyQt6 窗口）。踩坑结论与补丁清单已迁至 **python-tools** 仓库 `PA_AGENT_DEPLOY.md`，处理 PA_Agent 的问题先读它。
