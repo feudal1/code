@@ -43,7 +43,7 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 | **private-data** | `E:\code\private-data` | 私人数据仓库（**私有，不开源**） |
 | **ai-memory** | `E:\code\ai-memory` | AI 记忆库（**私有，不开源**）：`memories.jsonl` + 图片目录；`E:\my_data\ai_memory` 是指向它的 junction，工作助手记忆库/chat-proxy/QQ 群桥共用；`sync.ps1` 定时提交推送 |
 | **tv-player** | `E:\code\tv-player` | 海尔老电视（Android 5.1）极简遥控器播放器 `com.devin.tvplayer`：本地 /sdcard 视频 + 在线视频（拉 chat-proxy `/api/math-videos`，电脑出新片电视上直接能看）；HTTP 控制口 7755；无依赖单 Java 文件，`build.ps1` 一键出包 |
-| **tools/biliup** | `E:\code\tools\biliup` | B站投稿链路（bilitool 分块上传 + web add/v3 投稿，登录态 `feudal_`）。**普通视频传 B 站走这里**，不要放进 math-videos 库；用法见该目录 `README.md`。**每个新投稿视频简介末尾必须加 QQ 群推广：`QQ群：767062338`**（2026-12-21 用户要求） |
+| **tools/biliup** | `E:\code\tools\biliup` | B站投稿链路（bilitool 分块上传 + web add/v3 投稿，登录态 `feudal_`）。**普通视频传 B 站走这里**，不要放进 math-videos 库；用法见该目录 `README.md`。**新投稿视频的简介/文案不要带 QQ 群号；群号 `767062338` 只放在 B 站「关注自动回复」（自动回复里的「被关注回复」）文案 `QQ群：767062338` 里**（2026-12-23 用户要求，替代 2026-12-21 的「简介末尾加群号」规则） |
 
 - 各仓库历史经 git-filter-repo 保留，均含拆库 README 与各自 AGENTS.md（会话先读对应仓库的）。
 - 远程均在 Gitee `feudal_1` 名下同名仓库；另有 GitHub `feudal1` 同名镜像（2026-12-17 起），用 `E:\code\tools\github-mirror\sync-github.ps1` 同步、`verify-github.ps1` 校验，可见性与 Gitee 一致，下面这些私有例外保持私有。

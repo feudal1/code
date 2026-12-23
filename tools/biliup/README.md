@@ -24,7 +24,7 @@
 | `TID` | 分区号：17=单机游戏（其它见 <https://github.com/FortuneDayssss/BilibiliUploader/wiki> 分区表） |
 | `COPYRIGHT` | 1=自制，2=转载 |
 
-> **简介固定推广（2026-12-21 用户要求）**：每个新投稿视频的 `DESC` 末尾都要加一行 `QQ群：767062338`（例如 `DESC = DESC.rstrip() + "\nQQ群：767062338"`）。不要漏。
+> **简介不带群号，群号放关注自动回复（2026-12-23 用户要求，替代 2026-12-21 旧规则）**：新投稿视频的 `DESC`/简介/文案里**不要**写 QQ 群号（旧规则里 `DESC = DESC.rstrip() + "\nQQ群：767062338"` 这段已作废，也不要在视频简介放任何群号推广；现成 `publish_*.py` 的 `DESC` 已核对均无群号，后续新脚本也别加）。QQ 群 `767062338` 只放在 B 站账号的**「关注自动回复」**——消息中心/App 的「自动回复 → 被关注回复」文案设为 `QQ群：767062338`，关注后自动发私信给新粉丝。该设置目前没有本机脚本/配置驱动，需在 B 站端手动维护（PC 接口 `api.vc.bilibili.com/x/im/auto_reply/set_reply_text` 和 `/link_setting/v1/link_setting/set` 对本账号返回 `700009 权限不足`，本机 cookie 改不了）。发布前自查 `DESC`/payload 的 `desc`，确认不含 `QQ群`、`767062338`。
 
 流程（脚本内置）：`cover_up` 传封面 → `probe`+`preupload` → upos 分块上传 → `finish_upload` → `POST /x/vu/web/add/v3`（client/add 已停用，只能走 web 端点）→ 成功打印 `bvid`。
 
