@@ -53,6 +53,12 @@ git clone --recurse-submodules https://gitee.com/feudal_1/code.git
 - Gitee API 令牌（建库/改仓库设置用）存本机 `E:\code\gitee_token.txt`（已 gitignore，**别提交、别外传**；文件第二行是 32 位 token）；用法：`POST https://gitee.com/api/v5/user/repos`，body 带 `access_token`。
 - **安卓 APK 发布**：`node scripts/publish-apks-gitee.mjs`（可加 `feudal3d`/`kaoyan`/`story`/`tvplayer`/`gamebuddy`/`pet` 参数只发一个）。feudal3d + 考研 + 剧情对话 + 电视播放器 + 陪玩桌宠 release 包挂本仓库 `apks` 发行版（同名附件自动覆盖），直链 `https://gitee.com/feudal_1/code/releases/download/apks/feudal3d.apk` / `kaoyan.apk` / `story.apk` / `tvplay.apk` / `pet.apk`，下载页 `releases/latest`。每次发版同步更新 `apks.json` 版本清单附件（App 启动自检拿它比 versionCode）。InfinityFree `htdocs/apk/` 上传已弃用；各仓库另有 `npm run apk:publish` 快捷命令。**含凭据的 APK 不发这里**：qqbot-android 走自己的私有仓库发行版（`node E:\code\qqbot-android\scripts\publish-apk.mjs`）。
 
+## QQ 群消息链路（常设规则与自检，2026-12-23）
+
+- 群消息收发在 `python-tools/qqbot_bridge`（`group.py`/`bot.py`/`health.py`）；规则正本和排错说明见 `kira-plugins/QQBOT_BRIDGE.md`，AI 侧行为见 `game-buddy/AGENTS.md` 顶部「QQ 群消息链路常设自检」条。
+- **触发与上下文规则**：群里任何人说话都收；群主本人、@机器人、@群主这类点名消息立即回（不等安静窗口）；普通群友闲聊安静 **60 秒**攒批后合并回一条（`QQBOT_BATCH_QUIET` 可调，`QQBOT_BATCH_DIRECT_NOW=0` 可关点名直达）；群聊 prompt 带群成员画像 + 最近群聊 + 本批消息，群聊不读写共享滚动历史（`use_history=False`）；陪玩派后台任务时中途不回，完成后经 `game-buddy` → `http://127.0.0.1:8795/push` 回传；回复走 QQ 被动回复，同 msg_id 最多 5 段。
+- **常设自检/监控**：qqbot_bridge 进程每 60 秒自检并落盘 `E:\my_data\qqbot_group\health.json`，本地回传口提供 `GET http://127.0.0.1:8795/health`（同 `/status`，含 `rules`/最近收发/连续失败/等待回传/攒批积压/warnings）；点名超过 3 分钟未回、普通群消息超过安静窗口+3 分钟未回、连续发送失败、回传口未起、后台任务 45 分钟未回传、攒批超时都会写 WARNING 日志。CLI `cd E:\code\python-tools; .venv\Scripts\python.exe -m qqbot_bridge selfcheck`（ok/warn/error 退出码 0/2/1），`doctor` 也会打印规则与健康口。`ts-assistant/keep-chat-proxy.ps1` 的 8 秒巡检会补起 QQ 机器人任务并读 `/health` 把异常写 `%TEMP%\chat-proxy-watchdog.log`；工作助手「服务监控」页（devin-dashboard）新增 `qqbot-bridge` 服务项显示任务/进程/8795/链路自检。改完 `qqbot_bridge` 重启计划任务「QQ机器人-开机启动」生效。
+
 ## PA_Agent 行情 AI 分析（E:\别人的code\PA_Agent）
 
 - 用户说的 **PA_Agent** = 部署在 `E:\别人的code\PA_Agent` 的第三方价格行为 AI K 线分析工具（PyQt6 窗口）。踩坑结论与补丁清单已迁至 **python-tools** 仓库 `PA_AGENT_DEPLOY.md`，处理 PA_Agent 的问题先读它。
