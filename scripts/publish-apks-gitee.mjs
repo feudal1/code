@@ -16,6 +16,7 @@
  *   node scripts/publish-apks-gitee.mjs tvplayer
  *   node scripts/publish-apks-gitee.mjs gamebuddy
  *   node scripts/publish-apks-gitee.mjs pet
+ *   node scripts/publish-apks-gitee.mjs kancolle   # 仅公开发布包 kancolle-public.apk（无内置 VPN/订阅）
  *
  * 凭据：E:\code\gitee_token.txt（第二行 32 位 token；也可 GITEE_TOKEN 环境变量）。
  * APK 先各自打包：feudal3d / ts-assistant\apk-* 用 `npm run apk:release`，tv-player 用 `build.ps1`。
@@ -48,9 +49,9 @@ const APPS = {
     apk: path.join(codeRoot, "ts-assistant", "apk-story", "android", "app", "build", "outputs", "apk", "release", "app-release.apk"),
   },
   kancolle: {
-    label: "feudalkancolle 舰C",
+    label: "feudalkancolle 舰C（公开版）",
     file: "kancolle.apk",
-    apk: path.join(codeRoot, "feudalkancolle", "android", "kancolle.apk"),
+    apk: path.join(codeRoot, "feudalkancolle", "android", "kancolle-public.apk"),
     manifest: path.join(codeRoot, "feudalkancolle", "android", "AndroidManifest.xml"),
   },
   tvplayer: {
@@ -129,18 +130,35 @@ async function ensureRelease(token) {
   try {
     return await api(token, `/releases/tags/${TAG}`);
   } catch {
-    /* 404 → 建 */
+    /* 404 或偶发 API 失败 → 再列发行版按 tag 找 */
+    try {
+      const all = await api(token, "/releases?per_page=100");
+      if (Array.isArray(all)) {
+        const hit = all.find((r) => r.tag_name === TAG);
+        if (hit) return hit;
+      }
+    } catch {
+      /* 继续尝试创建 */
+    }
   }
-  return await api(token, "/releases", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      tag_name: TAG,
-      name: RELEASE_NAME,
-      target_commitish: "master",
-      body: "Feudal3D 建模 + 考研数学 + 剧情对话 + 电视播放器 + 陪玩桌宠 安卓安装包（发布脚本自动更新）。",
-    }),
-  });
+  try {
+    return await api(token, "/releases", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        tag_name: TAG,
+        name: RELEASE_NAME,
+        target_commitish: "master",
+        body: "Feudal3D 建模 + 考研数学 + 剧情对话 + 电视播放器 + 陪玩桌宠 安卓安装包（发布脚本自动更新）。",
+      }),
+    });
+  } catch (e) {
+    const msg = String(e?.message || e);
+    if (msg.includes("已经存在") || msg.includes("already exists")) {
+      return await api(token, `/releases/tags/${TAG}`);
+    }
+    throw e;
+  }
 }
 
 const only = process.argv[2];
