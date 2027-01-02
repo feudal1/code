@@ -94,3 +94,6 @@
 [submodule "ai-memory"]
 	path = ai-memory
 	url = git@gitee.com:feudal_1/ai-memory.git
+[submodule "workbuddy-dashboard"]
+	path = workbuddy-dashboard
+	url = https://gitee.com/feudal_1/workbuddy-dashboard.git
