@@ -289,6 +289,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final String FAV_YGGZ_MID = "153333159";
     private static final String FAV_YGGZ_LABEL = "壹根甘蔗";
 
+    /** 收藏：子牧野（B站空间 39754246） */
+    private static final String FAV_ZIMUYE_VOD_KEY = "vod://favzimuye:39754246";
+    private static final String FAV_ZIMUYE_MID = "39754246";
+    private static final String FAV_ZIMUYE_LABEL = "子牧野";
+
     private static final String FAV_CHUHAN_VOD_KEY = "vod://favchuhan:48449";
     private static final String FAV_CHUHAN_LABEL = "楚汉传奇 · 楚汉争霸（金鹰·80集）";
     /** {分集名, 原始 m3u8 页址} — 金鹰 jinyingm3u8 / 楚汉传奇 */
@@ -2171,6 +2176,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         addFavPinnedUpVod(titles, srcsOut, FAV_BAGUO_VOD_KEY, FAV_BAGUO_LABEL, "bago", 4);
         addFavPinnedUpVod(titles, srcsOut, FAV_HJSWJ_VOD_KEY, FAV_HJSWJ_LABEL, "hjswj", 5);
         addFavPinnedUpVod(titles, srcsOut, FAV_YGGZ_VOD_KEY, FAV_YGGZ_LABEL, "yggz", 6);
+        addFavPinnedUpVod(titles, srcsOut, FAV_ZIMUYE_VOD_KEY, FAV_ZIMUYE_LABEL, "zimuye", 7);
         addFavPinnedChuhanVod(titles, srcsOut);
         addFavPinnedJoeVod(titles, srcsOut);
         addFavPinnedEvaVod(titles, srcsOut);
@@ -2187,6 +2193,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (FAV_BAGUO_VOD_KEY.equals(id)) return new String[]{id, FAV_BAGUO_MID, "bago", FAV_BAGUO_LABEL};
         if (FAV_HJSWJ_VOD_KEY.equals(id)) return new String[]{id, FAV_HJSWJ_MID, "hjswj", FAV_HJSWJ_LABEL};
         if (FAV_YGGZ_VOD_KEY.equals(id)) return new String[]{id, FAV_YGGZ_MID, "yggz", FAV_YGGZ_LABEL};
+        if (FAV_ZIMUYE_VOD_KEY.equals(id)) return new String[]{id, FAV_ZIMUYE_MID, "zimuye", FAV_ZIMUYE_LABEL};
         if (FAV_PXDX_VOD_KEY.equals(id)) return new String[]{id, FAV_PXDX_MID, "pxdx", FAV_PXDX_LABEL};
         if (FAV_FLZT_VOD_KEY.equals(id)) return new String[]{id, FAV_FLZT_MID, "flzt", FAV_FLZT_LABEL};
         return null;
